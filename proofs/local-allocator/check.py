@@ -12,7 +12,7 @@ member = here.parents[1] / 'crates/tidefs-local-member/src'
 emitters = {'EmitImportExtent': 'import_extent.rs', 'EmitImportScan': 'import_scan.rs'}
 with tempfile.TemporaryDirectory(prefix='tidefs-import-scan-') as tmp:
     work = Path(tmp)
-    for unit in ('Abandoned', 'ImportScan', 'ImportExtent', *emitters):
+    for unit in ('Abandoned', 'ImportScan', 'ImportExtent', 'VoterAppendWindow', *emitters):
         source = unit + '.v'
         shutil.copyfile(here / source, work / source)
         output = sp.check_output(['rocq', 'compile', '-q', '-output-directory', '.', source], cwd=work, text=True)
@@ -21,14 +21,16 @@ with tempfile.TemporaryDirectory(prefix='tidefs-import-scan-') as tmp:
             checked = sp.check_output(['rustfmt', '--edition', '2021', '--emit', 'stdout'], input=rust.encode(), cwd=work)
             if checked != (member / emitters[unit]).read_bytes():
                 raise SystemExit(f'{emitters[unit]} differs from the checked scan rules')
-    sp.run(['rocqchk', '-silent', *emitters], cwd=work, check=True)
+    sp.run(['rocq', 'check', '-silent', 'VoterAppendWindow', *emitters], cwd=work, check=True)
     claims = ('Abandoned.sparse_equals_dense', 'Abandoned.recovered_allocation_limit',
               'ImportScan.failed_read', 'ImportScan.failed_seek', 'ImportScan.checked_import',
               'ImportScan.rendered_window', 'ImportScan.rendered_hit', 'ImportScan.rendered_alignment',
               'ImportExtent.seek_legal', 'ImportExtent.seek_holes', 'ImportExtent.dense_without_holes',
               'ImportExtent.hard_error_refuses', 'ImportExtent.data_position_refines',
-              'ImportExtent.hole_position_refines', 'ImportExtent.import_on_file', 'ImportExtent.torn_byte_preserved')
-    (work / 'Audit.v').write_text('Require Import Abandoned ImportScan ImportExtent.\n' + ''.join(
+              'ImportExtent.hole_position_refines', 'ImportExtent.import_on_file', 'ImportExtent.torn_byte_preserved',
+              'VoterAppendWindow.recovered_owner_never_reenters_spent_prefix',
+              'VoterAppendWindow.permission_is_a_half_open_interval')
+    (work / 'Audit.v').write_text('Require Import Abandoned ImportScan ImportExtent VoterAppendWindow.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in claims))
     audit = sp.check_output(['rocq', 'compile', '-q', '-output-directory', '.', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(claims):

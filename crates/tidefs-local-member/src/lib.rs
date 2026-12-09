@@ -30,6 +30,7 @@ mod leaf;
 mod mount_space;
 pub use mount_space::MountSpace;
 mod pool;
+mod filesystem_window;
 mod pool_join;
 pub use pool_join::{FileJoinPort, JoinEdge};
 mod receipt;
@@ -699,6 +700,7 @@ pub struct FreshMember {
     head: Option<(RootStamp, RootSet)>,
     fenced: bool,
     owner_pid: u32,
+    filesystem_window: Option<filesystem_window::Window>,
 }
 
 impl FreshMember {
@@ -777,6 +779,7 @@ impl FreshMember {
             head: None,
             fenced: false,
             owner_pid: std::process::id(),
+            filesystem_window: None,
         })
     }
 
@@ -794,7 +797,7 @@ impl FreshMember {
     }
 
     fn prepare_image(
-        &self,
+        &mut self,
         key: FrameKey,
         payload: &[u8],
         bytes: &mut [u8; FRAME_BYTES],
@@ -819,11 +822,21 @@ impl FreshMember {
         if !self.member.layout.contains_frame(offset) {
             return Err(Error::NoSpace);
         }
+        let frame = encode_into(key, payload, bytes)?;
+        if let Some(window) = &mut self.filesystem_window {
+            if !self.recycled.is_empty() {
+                return Err(Error::InvalidAllocation);
+            }
+            if let Err(e) = window.admit(&self.member, offset) {
+                self.fenced = true;
+                return Err(e);
+            }
+        }
         Ok(FramePlacement {
             identity: self.member.identity,
             offset,
             allocation_generation,
-            frame: encode_into(key, payload, bytes)?,
+            frame,
         })
     }
 

@@ -24,16 +24,15 @@ Proof.
   repeat rewrite negb_true_iff. tauto.
 Qed.
 
-(* A raw voter scans under its exact exclusive open before serving. The
-   pending owner can reuse that result only while still holding the same
-   unmodified open. The ordinary barrier and journal replay still apply. *)
-Definition raw_may_serve verified mode journal replayed scanned :=
-  may_serve verified mode journal replayed && scanned.
-Theorem raw_serve_requires_scan_and_exact_replay verified mode journal replayed scanned :
-  raw_may_serve verified mode journal replayed scanned = true ->
-  scanned = true /\ replayed = true /\ verified = true /\
+(* The bound is checked under exclusive member custody, against the same
+   enrollment and committed prefix. Replay does not waive that check. *)
+Definition windowed_may_serve verified mode journal replayed window_checked :=
+  may_serve verified mode journal replayed && window_checked.
+Theorem windowed_serve_requires_seal_and_exact_replay verified mode journal replayed window_checked :
+  windowed_may_serve verified mode journal replayed window_checked = true ->
+  window_checked = true /\ replayed = true /\ verified = true /\
   exists e, mode = Bound e /\ journal = Some e.
 Proof.
-  unfold raw_may_serve. intros H. apply andb_true_iff in H as [ready ->].
+  unfold windowed_may_serve. intros H. apply andb_true_iff in H as [ready ->].
   split; [reflexivity|now apply serve_requires_exact_pair_and_replay in ready].
 Qed.

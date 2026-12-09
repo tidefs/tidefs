@@ -26,18 +26,6 @@ LABEL_AREA = 1 << 20
 ABANDONED = b'abandoned bytes; no root or journal names this slot'.ljust(BLOCK, b'\0')
 
 
-def append_prefix(path, end):
-    with path.open('rb') as member:
-        member.seek(LABEL_AREA)
-        digest = hashlib.sha256()
-        for start in range(LABEL_AREA, end, 1 << 20):
-            width = min(1 << 20, end - start)
-            chunk = member.read(width)
-            require(len(chunk) == width, 'truncated append arena')
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 @contextmanager
 def block_view(image, *, read_only=False, size=None):
     flags = ['--read-only'] if read_only else []
@@ -169,19 +157,34 @@ def stage(opts):
                         'block seed differs from the verified file seed or changed the media')
                 seed.run(*args, '--create')
                 seed.run(*args)
-            if opts.abandoned_frame:
-                offset = size // 2
-                with raw.open('r+b', buffering=0) as member:
-                    require(os.pread(member.fileno(), BLOCK, offset) == bytes(BLOCK),
-                            'expected a blank slot beyond the enrolled frontier')
-                    require(os.pwrite(member.fileno(), ABANDONED, offset) == BLOCK, 'short marker write')
-                    os.fsync(member.fileno())
-                (out / f'prefix-{i}.sha256').write_text(append_prefix(raw, offset + BLOCK))
         else:
             seed.run('cluster', 'filesystem-enroll', f'{POOL}/{FS}', *common, '--root', root,
                      '--slot', str(i), '--state-dir', journal, '--create')
             shutil.copyfile(image, directory / 'member')
     require(len(roots) == 1, 'independent members do not share the logical seed')
+    if opts.expect_foreign_window_refusal:
+        raw = out / 'member-1.raw'
+        other = out / 'member-2.raw'
+        original = windows(raw)[0]
+        wrong = windows(other)[0]
+        require(original[:8] == wrong[:8] == b'TIDEWIN1' and original != wrong,
+                'test needs two valid seals from different voters')
+        def write_primary(sector):
+            with raw.open('r+b', buffering=0) as f:
+                require(os.pwrite(f.fileno(), sector, 3 * BLOCK) == BLOCK, 'short test seal write')
+                os.fsync(f.fileno())
+        write_primary(wrong)
+        before = fingerprint(raw)
+        with block_view(raw) as device:
+            refused = seed.run('cluster', 'filesystem-enroll', f'{POOL}/{FS}',
+                               '--canonical-member', '01' * 16, '--devices', device,
+                               '--root', root, '--slot', '1',
+                               '--state-dir', out / 'build-state-1/journal', check=False)
+        require(refused.returncode == 1 and not refused.stdout and fingerprint(raw) == before,
+                'foreign but intact seal was ignored or the member changed')
+        write_primary(original)
+        print('intact foreign append window refused without a member write', flush=True)
+
     root = roots.pop()
     inputs = out / 'inputs.txt'
     with inputs.open('x') as meta:
@@ -459,13 +462,6 @@ def check_sealed_records(opts, root):
 
         if opts.raw_members:
             raw = opts.output / f'member-{i}.raw'
-            if opts.abandoned_frame:
-                end = raw.stat().st_size // 2 + BLOCK
-                require(append_prefix(raw, end) == (opts.output / f'prefix-{i}.sha256').read_text(),
-                        f'voter {i} reused the append arena at or below an abandoned slot')
-                with raw.open('rb') as member:
-                    member.seek(end)
-                    require(any(member.read(1 << 20)), f'voter {i} did not append after the abandoned slot')
             with block_view(raw, read_only=True) as device:
                 closed_member(device)
         else:
@@ -503,6 +499,24 @@ def root_generation(sector):
     return int.from_bytes(sector[56:64], 'little')
 
 
+def windows(path):
+    with path.open('rb', buffering=0) as f:
+        return [os.pread(f.fileno(), BLOCK, start + 3 * BLOCK)
+                for start in (0, path.stat().st_size - LABEL_AREA)]
+
+
+def plant_abandoned_frame(path):
+    primary, backup = windows(path)
+    require(primary[:8] == b'TIDEWIN1' and primary == backup, 'missing mirrored append window')
+    limit = int.from_bytes(primary[40:48], 'little')
+    offset = limit - BLOCK
+    with path.open('r+b', buffering=0) as f:
+        require(os.pread(f.fileno(), BLOCK, offset) == bytes(BLOCK), 'append window ended in used space')
+        require(os.pwrite(f.fileno(), ABANDONED, offset) == BLOCK, 'short abandoned write')
+        os.fsync(f.fileno())
+    return limit
+
+
 def interrupted_replay(opts, m, slot, member, before):
     m.wait('follower paused before its backup root write', lambda: m.heard(slot, 'FS-HOLD-ROOT backup '))
     m.stop(slot, cut=True)
@@ -515,6 +529,7 @@ def interrupted_replay(opts, m, slot, member, before):
     first = committed_edit(cold_journal(opts, slot, 'before-replay') / 'journal')
     print(f'voter {slot} cut before backup root; exact committed edit at index {first[0]}', flush=True)
 
+    abandoned_limit = plant_abandoned_frame(member) if opts.abandoned_frame else None
     m.start(slot, 'replay-cut', root_cut='primary')
     m.wait('cold replay paused before its primary root write', lambda: m.heard(slot, 'FS-HOLD-ROOT primary '))
     require(not m.heard(slot, 'listening on') and not m.heard(slot, 'holder service on'),
@@ -529,6 +544,13 @@ def interrupted_replay(opts, m, slot, member, before):
             and backup[72:104] == primary[-32:]
             and after[1 - parity] == after[3 - parity],
             'second cut did not leave exactly one new, linked catalog in the backup')
+    if abandoned_limit is not None:
+        with member.open('rb', buffering=0) as f:
+            require(os.pread(f.fileno(), BLOCK, abandoned_limit - BLOCK) == ABANDONED,
+                    'replay overwrote the prior reservation')
+        require(int.from_bytes(backup[136:144], 'little') >= abandoned_limit,
+                'replay catalog remained in the prior reservation')
+        print(f'replay appended above abandoned byte {abandoned_limit - 1}', flush=True)
     require(committed_edit(cold_journal(opts, slot, 'after-replay-cut') / 'journal') == first,
             'cold replay changed the exact committed edit')
     print(f'voter {slot} cut during cold replay; catalog edit in backup generation {root_generation(backup)} only',
@@ -553,12 +575,9 @@ def workload(opts):
             m.wait('idle raw counters', lambda: all(len(m.member_reads(i)) > samples[i] for i in VOTERS))
             before = {i: m.member_reads(i)[-1] for i in VOTERS}
             print(f'raw bytes read before mutation: {[512 * before[i] for i in VOTERS]}', flush=True)
-            if opts.expect_prepared:
-                # Blanks require reading the append suffix of almost the full
-                # device. The abandoned slot terminates the backwards scan early.
-                minimum = (opts.member_mib // (2 if opts.abandoned_frame else 1)) - 3
-                require(all(512 * sectors >= (minimum << 20) for sectors in before.values()),
-                        'a raw voter served before scanning its append suffix')
+            if opts.expect_bounded:
+                require(all(512 * sectors < 1 << 20 for sectors in before.values()),
+                        'a raw voter scanned the append suffix before service')
         replay_witness = None
         if opts.replay_cut:
             follower = next(i for i in VOTERS if i != leader)
@@ -584,7 +603,7 @@ def workload(opts):
                        lambda: len(m.member_reads(leader)) > sampled)
                 read_bytes = 512 * (m.member_reads(leader)[-1] - before[leader])
                 print(f'first mutation: {opts.member_mib} MiB device; leader {leader} read {read_bytes} bytes', flush=True)
-                if opts.expect_prepared:
+                if opts.expect_bounded:
                     require(read_bytes < 1 << 20, 'leader read the raw append suffix again on its first mutation')
             m.stop(leader, cut=True)
             print(f'killed leader VM {leader} after Linux mutation and fsync returned', flush=True)
@@ -638,20 +657,25 @@ def main():
                    help='member capacity for the cold append measurement')
     p.add_argument('--measure-raw-frontier', action='store_true',
                    help='sample raw voter read sectors around the first successful mutation')
-    p.add_argument('--expect-prepared', action='store_true',
-                   help='require the raw frontier scan before service, not on the first write')
+    p.add_argument('--expect-bounded', action='store_true',
+                   help='require less than 1 MiB of member reads before service and during the first edit')
+    p.add_argument('--expect-foreign-window-refusal', action='store_true',
+                   help='require refusal of another voter’s intact append window')
     p.add_argument('--abandoned-frame', action='store_true',
-                   help='plant an unreferenced nonzero block half way through each enrolled raw device')
+                   help='plant an unreferenced nonzero block in the prior reservation before cold replay')
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='kvm')
     args = p.parse_args()
-    if (args.measure_raw_frontier or args.abandoned_frame or args.member_mib != 8) and not args.raw_members:
+    if (args.measure_raw_frontier or args.abandoned_frame or args.expect_foreign_window_refusal
+            or args.member_mib != 8) and not args.raw_members:
         p.error('raw frontier tests require --raw-members')
-    if args.expect_prepared and not args.measure_raw_frontier:
-        p.error('--expect-prepared requires --measure-raw-frontier')
+    if args.expect_bounded and not args.measure_raw_frontier:
+        p.error('--expect-bounded requires --measure-raw-frontier')
     if args.measure_raw_frontier and args.reply_cut:
         p.error('counter sampling requires the acknowledgement before the leader cut')
     if args.replay_cut and (not args.raw_members or args.reply_cut or args.measure_raw_frontier):
         p.error('--replay-cut requires raw members and its own cut/counter scenario')
+    if args.abandoned_frame and not args.replay_cut:
+        p.error('--abandoned-frame requires --replay-cut')
     if args.seed_install_cut and not args.raw_members:
         p.error('--seed-install-cut requires --raw-members')
     require(os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt'),

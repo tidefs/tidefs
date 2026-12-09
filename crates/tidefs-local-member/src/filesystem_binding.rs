@@ -2,6 +2,7 @@
 //! Voter enrollment is selected by the same root as the filesystem. The
 //! ordinary catalog reader never treats this lifecycle record as a local mount.
 use super::*;
+use crate::filesystem_window::Window;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FilesystemBinding {
@@ -121,7 +122,7 @@ impl Enrollment {
         row[104..112].copy_from_slice(&self.cursor.term.to_le_bytes());
         row[112..144].copy_from_slice(&self.cursor.root);
         row[144..176].copy_from_slice(&self.cursor.history);
-        Tree::FilesystemBinding.encode(&row)
+        Tree::FilesystemWindowBinding.encode(&row)
     }
     fn check(self, view: &PoolView<'_>) -> Result<(), Error> {
         if view.filesystem_binding != Some(self)
@@ -139,10 +140,13 @@ impl Enrollment {
 }
 
 pub(super) fn read(bytes: &[u8]) -> Result<Option<Enrollment>, Error> {
-    if bytes.get(10..12) != Some(&(Tree::FilesystemBinding as u16).to_le_bytes()) {
+    if bytes.get(10..12) == Some(&(Tree::FilesystemBinding as u16).to_le_bytes()) {
+        return Err(Error::UnsupportedBacking);
+    }
+    if bytes.get(10..12) != Some(&(Tree::FilesystemWindowBinding as u16).to_le_bytes()) {
         return Ok(None);
     }
-    let mut rows = Tree::FilesystemBinding.rows(bytes)?;
+    let mut rows = Tree::FilesystemWindowBinding.rows(bytes)?;
     let row = rows.next().ok_or(Error::InvalidLeaf)?;
     if rows.next().is_some() {
         return Err(Error::InvalidLeaf);
@@ -250,6 +254,7 @@ impl MemberReader {
             return Err(Error::FilesystemBindingMismatch);
         }
         selected.check(&view)?;
+        Window::read(self, selected.binding, view.first_free)?;
         Ok((view.stamp(), selected.cursor))
     }
 
@@ -262,6 +267,7 @@ impl MemberReader {
         if view.missing_root_copies() != Some(0) {
             return Err(Error::FilesystemBindingMismatch);
         }
+        Window::read(self, expected, view.first_free)?;
         Ok(view.stamp())
     }
 }
@@ -301,6 +307,9 @@ impl LocalPool {
         };
         let generation = owner.revision()?;
         owner.reserve(2)?;
+        // The two enrollment dependencies are the last unguarded appends.
+        // Publish the window bound before the first root that requires it.
+        Window::initialize(owner.member.reader(), binding, owner.member.next + 2 * BLOCK)?;
         let catalog = owner.member.head.ok_or(Error::NoPublishedRoot)?.1.catalog;
         let leaf = Enrollment::initial(binding).encode()?;
         let lifecycle = owner
@@ -357,21 +366,10 @@ impl FilesystemVoterMember {
                 Ok(selected)
             },
         )?;
-        #[cfg(target_os = "linux")]
-        let pending = {
-            use std::os::unix::fs::FileTypeExt;
-            let mut pending = pending;
-            if pending.member.file.metadata()?.file_type().is_block_device() {
-                // The exact journal prefix has matched. Scan under the same
-                // claim before replay or service. No append, descriptor repair
-                // or mode change can happen to this pending owner before
-                // finish consumes it. Observations only hold shared borrows.
-                pending.raw_filesystem_frontier = Some(super::append_frontier(
-                    &pending.member, pending.first_free,
-                )?);
-            }
-            pending
-        };
+        let mut pending = pending;
+        pending.filesystem_window = Some(Window::read(
+            &pending.member, selected.binding, pending.first_free,
+        )?);
         Ok(Self {
             owner: Some(FilesystemOwner::Pending(Box::new(pending))),
             selected,

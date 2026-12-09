@@ -140,13 +140,19 @@ the final raw member against its original journal after the cut. Add
 `--seed-install-cut` (requires `strace`) to kill the installer during payload
 writes and check that the resulting device cannot be selected as a seed.
 
-Use `--raw-members --member-mib 512 --measure-raw-frontier --expect-prepared`
-to verify that the raw voters read their append suffix before the first
-mounted edit, not while that edit waits. Add `--abandoned-frame` to plant
-an unreferenced 4 KiB block beyond a zero gap after enrollment. The runner
-checks that the append arena through that block is unchanged after the
-cut and that new frames were appended above it. This scan can still take
-time proportional to raw capacity; it is not bounded startup recovery.
+Use `--raw-members --member-mib 512 --measure-raw-frontier --expect-bounded`
+to require less than 1 MiB of member reads before service and in the first
+mounted edit. Use `--expect-foreign-window-refusal` to check that enrollment
+verification rejects an intact seal from another voter, without changing
+media. These checks do not bound Raft journal replay or certify device loss.
+
+New enrollments publish a lifecycle leaf that requires two append-window
+sectors. Cold recovery starts beyond the greatest intact enrolled limit; it
+never scans or reuses the abandoned reservation. Normal writes reserve up to
+32 frames at a time, syncing and verifying each copy before using the credit.
+Cold takeover can burn unused credit. Re-enroll from a verified unbound seed
+for this validation; the older, unbounded enrollment format cannot start a
+voter on this package. This profile does not reclaim the append arena.
 
 ```sh
 python3 validation/clustered-filesystem/machine.py \
@@ -177,4 +183,7 @@ compares the committed edit across both cuts and checks the exact backup
 sector survives and is mirrored on the final restart. It also checks the
 surviving and cold quorums, clean grant return, fresh mounted readback and
 each member's apply cursor. This option runs separately from `--reply-cut`
-and `--measure-raw-frontier`.
+and `--measure-raw-frontier`. Add `--abandoned-frame` to plant a nonzero
+frame within the original voter’s reservation after the first cut. The
+second cut checks that replay placed the new catalog beyond that reservation
+and did not overwrite the abandoned frame.

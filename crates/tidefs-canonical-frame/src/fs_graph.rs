@@ -496,7 +496,7 @@ fn traverse(
         }
         let life = root_edge(id, record, 2, PoolTree::Lifecycle);
         let life = read_payload(&life, a, read, hash)?;
-        if [Tree::VolumeSnapshots, Tree::FilesystemBinding]
+        if [Tree::VolumeSnapshots, Tree::FilesystemBinding, Tree::FilesystemWindowBinding]
             .iter()
             .any(|role| life.get(10..12) == Some(&(*role as u16).to_le_bytes()))
         {

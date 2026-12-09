@@ -747,8 +747,8 @@ struct PendingTakeover {
     first_free: u64,
     intent: Option<volume_intent::Batch>,
     usage: CatalogUse,
-    // Populated only by clustered raw voter admission on the held member.
-    raw_filesystem_frontier: Option<(u64, AppendRecovery)>,
+    // Verified only after matching the enrolled voter to its journal.
+    filesystem_window: Option<crate::filesystem_window::Window>,
 }
 impl PendingTakeover {
     fn inspect<T>(
@@ -795,7 +795,7 @@ impl PendingTakeover {
                 first_free,
                 intent,
                 usage,
-                raw_filesystem_frontier: None,
+                filesystem_window: None,
             },
             selected,
         ))
@@ -814,7 +814,7 @@ impl PendingTakeover {
             first_free,
             intent,
             usage,
-            raw_filesystem_frontier,
+            filesystem_window,
         } = self;
         // Offline edit admission may have used pre-replay view contents.
         if intent.is_some() && mutation_frames != 0 {
@@ -834,8 +834,9 @@ impl PendingTakeover {
                 takeover_budget(first_free, first_free, layout.backup())
                     .ok_or(Error::InvalidAllocation)?,
             )
-        } else if let Some(frontier) = raw_filesystem_frontier {
-            frontier
+        } else if let Some(window) = &filesystem_window {
+            let next = window.cold_start();
+            (next, takeover_budget(first_free, next, layout.backup()).ok_or(Error::InvalidAllocation)?)
         } else {
             append_frontier(&member, first_free)?
         };
@@ -874,6 +875,7 @@ impl PendingTakeover {
             head: Some((root.stamp, root.roots)),
             fenced: false,
             owner_pid: std::process::id(),
+            filesystem_window,
         })?;
         // Neither reservation nor port refusal may repair a descriptor.
         if intent.is_some() && !writer.can_batch(1) {

@@ -23,7 +23,8 @@ pub enum Tree {
     Inodes = 7,
     VolumeSnapshots = 8,
     VolumeIndex = 9,
-    FilesystemBinding = 10,
+    FilesystemBinding = 10, // retired unbounded voter profile
+    FilesystemWindowBinding = 11,
 }
 impl Tree {
     pub const fn stride(self) -> usize {
@@ -34,7 +35,7 @@ impl Tree {
             Self::Names => 272,
             Self::FsRoot => 128,
             Self::VolumeSnapshots => 112,
-            Self::FilesystemBinding => 176,
+            Self::FilesystemBinding | Self::FilesystemWindowBinding => 176,
         }
     }
     pub const fn limit(self) -> usize {
