@@ -10239,9 +10239,8 @@ The original successor-writer read failure still lacks a correlated trace.
 Both lost-issuance rows on this executable passed, including the injected
 first quorum check failure on the successor's direct read.
 
-**Taken — session nine (within #2719):** keep the same read admission
-and deadline but test a small number of paced fresh voter checks after
-an insufficient quorum. Two diagnostics-only installed runs reproduced
+**Not landed — session nine (within #2719):** four paced voter checks
+within the existing deadline were not sufficient. Two diagnostics-only installed runs reproduced
 an uncut pre-handoff EIO at block 2049, frame 4099. In the fully traced
 run, voter 1 failed both checks for block witness round 120; follower
 calls timed out at the 100 ms Raft interval, and neither the sink nor
@@ -10249,7 +10248,24 @@ the source posted for that frame. Other logs show simultaneous heartbeat
 credit pressure. This locates the immediate refusal, not the underlying
 packet or scheduling delay. Diagnostic console log SHA-256
 `839b4c77156cf72c4a56774c4b0ebb3a441e54003e3263f8cbe3c3897a4f54bb`.
-Do not reuse quorum evidence, retry caller I/O or change the RDMA drain.
+The candidate passed the same-leader check regression and four of nine
+installed cases, including exact orderly handoff, the lost-issuance
+successor probe, and both minority refusals. It failed two uncut writes,
+source activation before the READY cut, and two reads after leader loss.
+Do not treat passing rows as healthy acceptance. Installed log SHA-256
+`c7400b06602f1928609c300da8c25039e7353b56ff6e7f3f44444ea179b6e1ff`.
+
+**Taken — session nine (within #2719/#2735):** test the Raft heartbeat and
+election intervals on the installed clustered block carrier, without
+changing the voter wire, read retry count, holder deadlines, write recovery,
+or grant and drain rules. The two uncut write failures showed new votes in
+terms 12 and 4. In one, the failed write was in only the old leader's
+published log prefix, past its committed boundary; in the other, it was not
+in any published prefix. The failed direct read after a leader cut showed
+another quorum timeout after a leader was elected. Read-only inspection of
+recovered ext4 copies (no new durability claim), log SHA-256
+`525372ef1cb66c149c2a27aa586c0d1dfeadc3799ecd2e5b1698f8beba27461b`.
+Keep applied state and canonical witness concurrency out of this slice.
 
 The clustered ublk handoff and lost-issuance rows now verify the old
 range, write and flush only the new block, then verify the entire range
