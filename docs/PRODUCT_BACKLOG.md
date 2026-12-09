@@ -7513,6 +7513,19 @@ handles open and booting a fresh guest recovered the live volume, clone,
 original snapshot, and file exactly. Only the plain span rollover was
 selected; no compacted inventory or new allocation was observed.
 
+**Taken — session six, ordinary live catalog append admission.** On the
+installed `b0b2b2640` package, an ordinary FUSE write was accepted; ublk then
+hit write-time `ENOSPC` after 801 synced overwrites. An idle sibling volume
+renamed back and forth 378 times; the next rename reported uncertain
+publication with `ENOSPC`, and the accepted FUSE write then failed `fsync`
+with `EIO`. The successful data-only pressure checks below did not exercise
+catalog publication. Protect admitted writes and recovery bytes before the
+ordinary singleton catalog-only rename (and initial dataset creation if it
+uses the same exact append path). Excludes VFS file rename, deletion and
+reclaim, snapshot rollback and externally leased/catalog authority changes.
+Baseline console SHA-256:
+`a6cccb157578ccf5fc6be7e1c498fa8ac4500eb451b75916ac16b257c0571ef8`.
+
 **An accepted write can still sync under sibling pressure.** The installed
 `b0b2b2640` package passed both `--mixed-hold-pressure` arms on a fresh
 16 MiB singleton member with Linux `7.0.0-44-generic`. A held FUSE write
