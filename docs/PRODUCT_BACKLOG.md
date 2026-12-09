@@ -2265,6 +2265,11 @@ snapshot scrub. Separate 5 MiB runs verified inline fallback at a zero
 worker limit and writable recovery with a limit of two after an owner kill
 following a survivor receipt flush. The prototype remains unmerged.
 
+**Taken — snajpagent, typed serial filesystem replacement:** use the exact
+Pool receipt fence on one prepared filesystem-root binding while preserving
+other roots and foreground credit. No write-path cutover, allocation,
+retirement, or background worker changes.
+
 The [serial rebake fixture](../crates/tidefs-local-object-store/tests/serial_rebake_selection.rs)
 exercises the conditional Pool publisher on a file-backed Linux raw
 singleton. A superseded root receipt is refused even when the new root
