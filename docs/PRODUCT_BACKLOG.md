@@ -8443,6 +8443,16 @@ file and surviving snapshot matched byte for byte. Rocq checked the
 selected-root exclusion rule, not the Rust or device-ordering implementation.
 This does not establish sustained full-member reuse or performance parity.
 
+`6d4572c48` also lets the Pool checkpoint retire obsolete filesystem
+snapshot descriptors and their placement receipts. The Pool uses its
+selected history for these descriptors; the mounted filesystem still owns
+reclaim for source roots and file contents. The `f55a4d833` regression on
+a 64 MiB Linux loop member found both removed descriptors absent after
+read-only reopen and verified the retained descriptor and file bytes. The
+parent control kept an obsolete descriptor. All 71 Pool runtime tests
+passed; Rocq checked the exclusion rule given authenticated references
+and exact, unheld pairs. It does not check the device writes.
+
 `aa2479db` makes the raw checkpoint select a write range outside the prior
 inventory, replay prefix, stop header and retained locations. Its two verified
 selector writes precede successor appends; each window has its own record
