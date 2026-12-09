@@ -56,8 +56,8 @@ with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
     shared = destination.parent.parent / 'tidefs-canonical-frame/src'
     for rendered, artifact in [('rename-policy', shared / 'rename_policy.inc'),
                                ('rename-edits', shared / 'rename_edits.inc'),
-                               ('last-link', destination / 'last_link.inc'),
-                               ('hard-link', destination / 'hard_link.inc'),
+                               ('last-link', shared / 'last_link.inc'),
+                               ('hard-link', shared / 'hard_link.inc'),
                                ('volume-range', destination / 'volume_range.inc'),
                                ('live-directory', destination / 'live_directory.inc'),
                                ('held-filesystem', destination / 'held_filesystem.inc'),

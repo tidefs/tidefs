@@ -2,14 +2,13 @@
 From Stdlib Require Import Strings.String.
 Require Import LastLink.
 Local Open Scope string_scope.
-(* Mirror run_prune's Option and finite scan. The only effectful primitive in
-   this target is removing the candidate from the private inode table. *)
-Definition rust_choice c := match c with Retain => "false" | Evict => "inodes.remove(&id);
-            true" end.
+(* The checked finite scan supplies still_linked. Selection itself never
+   modifies the table or an open pin; the caller applies the chosen eviction. *)
+Definition rust_choice c := match c with Retain => "None" | Evict => "Some(id)" end.
 Definition render_prune := "match candidate {
-    None => false,
+    None => None,
     Some(id) => {
-        if names.values().any(|v| *v == id) {
+        if still_linked(id)? {
             " ++ rust_choice (choose true) ++ "
         } else {
             " ++ rust_choice (choose false) ++ "

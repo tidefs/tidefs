@@ -106,8 +106,33 @@ fn map_edit(error: EditError) -> OpenError {
     match error {
         EditError::Missing => OpenError::NameMissing,
         EditError::Exists => OpenError::NameExists,
+        EditError::Full => OpenError::NoSpace,
         EditError::Invalid => OpenError::Unverified,
     }
+}
+
+#[derive(Clone, Copy)]
+pub enum DirectoryEdit<'a> {
+    Rename(Rename<'a>),
+    Link { to: &'a [u8], inode: NonZeroU64 },
+    Unlink { name: &'a [u8], inode: NonZeroU64 },
+}
+
+#[derive(Clone, Copy)]
+pub enum DirectoryEffect {
+    Rename(RenameEffect),
+    Link,
+    Unlink,
+}
+
+struct StagedDirectory {
+    before: Record,
+    g: NonZeroU64,
+    names: Edge,
+    inodes: Edge,
+    catalog: Edge,
+    alloc: Edge,
+    frontier: u64,
 }
 
 struct Birth {
@@ -565,17 +590,43 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
         })
     }
 
-    /// Commit the shared flat-directory rename. A non-linking replacement
-    /// removes the destination inode from the new root only; its old frame
-    /// remains immutable for the predecessor and the Linux open description.
+    /// Apply a verified change to the flat namespace. A last-link removal
+    /// retires the inode from the new root, not from held descriptions.
     #[inline(never)]
-    pub fn rename(
+    pub fn edit_directory(
         &mut self,
-        edit: Rename<'_>,
+        edit: DirectoryEdit<'_>,
         mut work: Scratch<'_>,
         candidate: &mut Sector,
         hash: impl Fn(&[u8]) -> [u8; 32],
-    ) -> Result<RenameEffect, OpenError> {
+    ) -> Result<DirectoryEffect, OpenError> {
+        let (effect, staged) = self.stage_directory(edit, &mut work, &hash)?;
+        if let Some(s) = staged {
+            self.commit_namespace(
+                work,
+                candidate,
+                s.before,
+                s.g,
+                Namespace {
+                    names: s.names,
+                    inodes: s.inodes,
+                },
+                s.catalog,
+                s.alloc,
+                s.frontier,
+                &hash,
+            )?;
+        }
+        Ok(effect)
+    }
+
+    #[inline(never)]
+    fn stage_directory(
+        &mut self,
+        edit: DirectoryEdit<'_>,
+        work: &mut Scratch<'_>,
+        hash: &impl Fn(&[u8]) -> [u8; 32],
+    ) -> Result<(DirectoryEffect, Option<StagedDirectory>), OpenError> {
         if self.fenced || !self.port.held() {
             return Err(OpenError::NotExclusive);
         }
@@ -583,9 +634,9 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
         let old = inspect_namespace(
             self.bytes,
             self.request,
-            &mut work,
+            work,
             |o, b| self.port.read(o, b),
-            &hash,
+            hash,
         )?;
         let View::Filesystem(fs) = old.view else {
             return Err(OpenError::Unverified);
@@ -594,15 +645,8 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
             self.fenced = true;
             return Err(OpenError::Unverified);
         }
-        let Rename {
-            from,
-            to,
-            source,
-            target,
-            mode,
-        } = edit;
         let [image, readback, scratch] = &mut *work.graph.sectors;
-        let verified = read_payload(&fs.names, scratch, &mut |o, b| self.port.read(o, b), &hash)?;
+        let verified = read_payload(&fs.names, scratch, &mut |o, b| self.port.read(o, b), hash)?;
         let leaf = &mut work.map[0];
         leaf[..verified.len()].copy_from_slice(verified);
         let mut names = Names {
@@ -610,18 +654,46 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
             count: row_err(Tree::Names.rows(verified))?.len(),
             rev: fs.names.frame.key.version,
         };
-        if names.lookup(from).map_err(map_edit)?.1 != Some(source)
-            || names.lookup(to).map_err(map_edit)?.1 != target
-        {
-            return Err(OpenError::Unverified);
-        }
-        let effect =
-            namespace_wire::rename(&mut names, from, to, source, target, mode).map_err(map_edit)?;
-        let prune = match effect {
-            RenameEffect::Keep => return Ok(effect),
-            RenameEffect::Move(Some(ino)) if !names.linked(ino).map_err(map_edit)? => Some(ino),
-            _ => None,
+        let (effect, displaced) = match edit {
+            DirectoryEdit::Rename(Rename {
+                from,
+                to,
+                source,
+                target,
+                mode,
+            }) => {
+                if names.lookup(from).map_err(map_edit)?.1 != Some(source)
+                    || names.lookup(to).map_err(map_edit)?.1 != target
+                {
+                    return Err(OpenError::Unverified);
+                }
+                let effect = namespace_wire::rename(&mut names, from, to, source, target, mode)
+                    .map_err(map_edit)?;
+                match effect {
+                    RenameEffect::Keep => return Ok((DirectoryEffect::Rename(effect), None)),
+                    RenameEffect::Move(displaced) => (DirectoryEffect::Rename(effect), displaced),
+                    RenameEffect::Swap => (DirectoryEffect::Rename(effect), None),
+                }
+            }
+            DirectoryEdit::Link { to, inode } => {
+                let live = names.linked(inode).map_err(map_edit)?;
+                let vacant = names.lookup(to).map_err(map_edit)?.1.is_none();
+                let room = names.count < Tree::Names.limit();
+                namespace_wire::link(&mut names, to, inode, live, vacant, room)
+                    .map_err(map_edit)?;
+                (DirectoryEffect::Link, None)
+            }
+            DirectoryEdit::Unlink { name, inode } => {
+                if names.lookup(name).map_err(map_edit)?.1 != Some(inode) {
+                    return Err(OpenError::Unverified);
+                }
+                let displaced =
+                    namespace_wire::unlink(&mut names, name, inode).map_err(map_edit)?;
+                (DirectoryEffect::Unlink, Some(displaced))
+            }
         };
+        let prune =
+            namespace_wire::last_link(displaced, |ino| names.linked(ino)).map_err(map_edit)?;
         let frames = 4 + u64::from(prune.is_some());
         if end - self.frontier < frames * BLOCK {
             return Err(OpenError::NoSpace);
@@ -646,15 +718,10 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
         let names = batch.stage(
             namespace_wire::meta_key(dataset, Tree::Names, g),
             names.payload()?,
-            &hash,
+            hash,
         )?;
         let inodes = if let Some(ino) = prune {
-            let table = read_payload(
-                &fs.inodes,
-                scratch,
-                &mut |o, b| batch.port.read(o, b),
-                &hash,
-            )?;
+            let table = read_payload(&fs.inodes, scratch, &mut |o, b| batch.port.read(o, b), hash)?;
             let rows = row_err(Tree::Inodes.rows(table))?;
             let h = row_err(
                 Tree::Inodes.header(rows.len().checked_sub(1).ok_or(GraphError::InvalidGraph)?),
@@ -673,12 +740,12 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
             batch.stage(
                 namespace_wire::meta_key(dataset, Tree::Inodes, g),
                 &leaf[..used],
-                &hash,
+                hash,
             )?
         } else {
             fs.inodes
         };
-        let manifest = stage_namespace(&mut batch, leaf, dataset, g, names, inodes, &hash)?;
+        let manifest = stage_namespace(&mut batch, leaf, dataset, g, names, inodes, hash)?;
         let (catalog, alloc, frontier) = stage_roots(
             &mut batch,
             work.map,
@@ -692,21 +759,21 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
             g,
             end,
             false,
-            &hash,
+            hash,
         )?;
         batch.port.sync()?;
-        self.commit_namespace(
-            work,
-            candidate,
-            old.tip,
-            g,
-            Namespace { names, inodes },
-            catalog,
-            alloc,
-            frontier,
-            &hash,
-        )?;
-        Ok(effect)
+        Ok((
+            effect,
+            Some(StagedDirectory {
+                before: old.tip,
+                g,
+                names,
+                inodes,
+                catalog,
+                alloc,
+                frontier,
+            }),
+        ))
     }
 
     #[inline(never)]

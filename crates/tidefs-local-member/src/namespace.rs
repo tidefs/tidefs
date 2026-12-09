@@ -37,11 +37,15 @@ fn stage_rename(
     mode: RenameMode,
 ) -> Result<RenameEffect, Error> {
     let target = names.get(to).copied();
-    namespace_wire::rename(&mut NameEdit(names), from, to, source, target, mode).map_err(|e| match e {
+    namespace_wire::rename(&mut NameEdit(names), from, to, source, target, mode).map_err(map_name_edit)
+}
+fn map_name_edit(e: EditError) -> Error {
+    match e {
         EditError::Missing => Error::NameNotFound,
         EditError::Exists => Error::NameExists,
+        EditError::Full => Error::NoSpace,
         EditError::Invalid => Error::InvalidNamespace,
-    })
+    }
 }
 fn submitted(effect: RenameEffect) -> Option<Option<NonZeroU64>> {
     match effect {
@@ -67,7 +71,15 @@ fn bound_rename_frames(changes_inode_table: bool) -> usize {
 }
 
 fn prune_last_link(names: &Names, inodes: &mut Inodes, candidate: Option<NonZeroU64>) -> bool {
-    include!("last_link.inc")
+    let Ok(victim) = namespace_wire::last_link(candidate, |id| {
+        Ok::<_, core::convert::Infallible>(names.values().any(|v| *v == id))
+    });
+    if let Some(id) = victim {
+        inodes.remove(&id);
+        true
+    } else {
+        false
+    }
 }
 #[derive(Clone)]
 pub(super) struct Filesystem {
@@ -749,14 +761,19 @@ impl LocalPool {
         let mut edit = self.begin_edit()?;
         let s = edit.filesystem(id)?;
         // A detached pin cannot supply a new directory binding.
-        include!("hard_link.inc");
+        let live = s.inodes.contains_key(&n);
+        let vacant = !s.names.contains_key(name);
+        let room = s.names.len() < Tree::Names.limit();
+        namespace_wire::link(&mut NameEdit(&mut s.names), name, n, live, vacant, room)
+            .map_err(map_name_edit)?;
         self.publish_names(id, edit, None)
     }
     fn unlink_file(&mut self, id: DatasetId, name: &[u8]) -> Result<RootStamp, Error> {
         valid_name(name)?;
         let mut edit = self.begin_edit()?;
         let s = edit.filesystem(id)?;
-        let old = s.names.remove(name).ok_or(Error::NameNotFound)?;
+        let (ino, _) = s.lookup(name)?;
+        let old = namespace_wire::unlink(&mut NameEdit(&mut s.names), name, ino).map_err(map_name_edit)?;
         self.publish_names(id, edit, Some(old))
     }
     fn publish_names(

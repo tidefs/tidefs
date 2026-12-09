@@ -34,6 +34,9 @@ def stage(opts, dst):
         if opts.native_truncate:
             sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
                     HERE / 'truncate.c', '-o', out / 'bin' / 'resize-probe'], check=True)
+        if opts.native_links:
+            sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
+                    HERE / 'links.c', '-o', out / 'bin' / 'links-probe'], check=True)
         if opts.native_create:
             sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
                     HERE / 'create.c', '-o', out / 'bin' / 'create-probe'], check=True)
@@ -69,6 +72,8 @@ def main():
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='tcg')
     p.add_argument('--neighbor-ublk', type=lambda s: s if s == 'builtin' else Path(s).resolve(),
                    help="exercise a populated indexed neighbor using the given ublk module or 'builtin'")
+    p.add_argument('--native-links', action='store_true',
+                   help='link and unlink through native VFS and cold-reopen the exact remaining namespace')
     p.add_argument('--native-create', action='store_true',
                    help='create regular files in native VFS and cold-reopen their exact identities')
     p.add_argument('--native-append', action='store_true',
@@ -86,10 +91,10 @@ def main():
     opts = p.parse_args()
     if opts.handback and not opts.descriptor_cut:
         p.error('--handback requires --descriptor-cut')
-    if sum(map(bool, (opts.native_create, opts.native_append, opts.native_rename,
+    if sum(map(bool, (opts.native_links, opts.native_create, opts.native_append, opts.native_rename,
                      opts.native_truncate, opts.native_overwrite, opts.descriptor_cut))) > 1:
         p.error('select one native write cut profile')
-    if opts.descriptor_cut or opts.native_truncate or opts.native_rename or opts.native_append or opts.native_create:
+    if opts.descriptor_cut or opts.native_truncate or opts.native_rename or opts.native_append or opts.native_create or opts.native_links:
         opts.native_overwrite = True
     if opts.native_overwrite and opts.neighbor_ublk is None:
         p.error('--native-overwrite also requires --neighbor-ublk')
@@ -123,6 +128,8 @@ def main():
             argv[command_line] += ' tidefs_native_append=1'
         if opts.native_create:
             argv[command_line] += ' tidefs_native_create=1'
+        if opts.native_links:
+            argv[command_line] += ' tidefs_native_links=1'
         expected = ['M3:native-writer-excludes-hard-link-open']
         if opts.descriptor_cut:
             from cut_disk import cut, inspect
@@ -142,6 +149,8 @@ def main():
                 ack = 'M3:native-append-fsynced'
             if opts.native_create:
                 ack = 'M3:native-create-fsynced'
+            if opts.native_links:
+                ack = 'M3:native-links-fsynced'
             cut_at_ack(argv, dst / 'write-cut.console', ack.encode(),
                        event_label=b'M3-host: SIGKILL QEMU after native file fsync')
             expected.append(ack)
@@ -164,6 +173,11 @@ def main():
                 raise SystemExit('missing birth identities in pre-cut console')
             born, empty = inodes[0]
             argv[command_line] += f' tidefs_birth_a={born} tidefs_birth_b={empty}'
+        if opts.native_links:
+            inodes = re.findall(r'^M3:linked-inode=([0-9]+)$', cut_log, re.MULTILINE)
+            if len(inodes) != 1:
+                raise SystemExit('missing linked inode in pre-cut console')
+            argv[command_line] += f' tidefs_linked_ino={inodes[0]}'
     with console.open('xb') as log:
         sp.run(argv, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, timeout=100, check=True)
     lines = console.read_text(errors='replace').splitlines()
@@ -183,6 +197,8 @@ def main():
         markers = ('M3:fuse-recovered-native-append', 'M3:exit=0')
     if opts.native_create:
         markers = ('M3:fuse-recovered-native-create', 'M3:exit=0')
+    if opts.native_links:
+        markers = ('M3:fuse-recovered-native-links', 'M3:exit=0')
     if opts.descriptor_cut:
         markers = ('M3:exact-root-reopened-read-only', 'M3:fuse-recovered-selected-bytes-and-hard-link', 'M3:exit=0')
     if (any(lines.count(m) != 1 for m in markers) or

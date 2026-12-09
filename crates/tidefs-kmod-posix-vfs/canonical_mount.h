@@ -37,7 +37,7 @@ extern void tc_writer_drop(void *state);
 extern int tc_writer_edit(void *state, u64 ino, const u8 *bytes, size_t len, ssize_t append_eof, struct tc_updated *out);
 extern int tc_writer_create(void *state, const u8 *name, size_t len, u64 max_ino,
 			    struct tc_updated *out);
-extern int tc_writer_rename(void *state, const u8 *from, size_t from_len,
+extern int tc_writer_names(void *state, const u8 *from, size_t from_len,
 			    const u8 *to, size_t to_len, u64 source, u64 target, int mode);
 extern int tc_writer_sync(void *state);
 int tc_put(void *ctx, u64 offset, const u8 *sector);
@@ -69,7 +69,7 @@ int tc_check_wb_error(void *ctx)
 	return file_check_and_advance_wb_err(m->member);
 }
 
-struct tc_rename_request {
+struct tc_names_edit {
 	const struct qstr *from, *to;
 	u64 source, target;
 	int mode;
@@ -80,7 +80,7 @@ struct tc_job {
 	struct tc_mount *m;
 	const char *argument;
 	const struct qstr *birth;
-	const struct tc_rename_request *rename;
+	const struct tc_names_edit *names;
 	struct tc_file *file;
 	const u8 *bytes; /* NULL for resize; otherwise full replacement bytes */
 	size_t len;
@@ -104,11 +104,12 @@ static void tc_work(struct work_struct *work)
 	else if (job->birth)
 		job->err = tc_writer_create(m->writer, job->birth->name, job->birth->len,
 					     ULONG_MAX, &job->updated);
-	else if (job->rename) {
-		const struct tc_rename_request *r = job->rename;
+	else if (job->names) {
+		const struct tc_names_edit *r = job->names;
 
-		job->err = tc_writer_rename(m->writer, r->from->name, r->from->len,
-					    r->to->name, r->to->len, r->source, r->target, r->mode);
+		job->err = tc_writer_names(m->writer, r->from ? r->from->name : NULL, r->from ? r->from->len : 0,
+					    r->to ? r->to->name : NULL, r->to ? r->to->len : 0,
+					    r->source, r->target, r->mode);
 	} else
 		job->err = tc_writer_edit(m->writer, job->file->ino, job->bytes,
 					  job->len, job->append ? (ssize_t)job->file->size : -1,
@@ -509,6 +510,98 @@ static int tc_create(struct mnt_idmap *idmap, struct inode *parent,
 	return 0;
 }
 
+static int tc_name_index(const struct tc_mount *m, const struct qstr *key)
+{
+	unsigned int i;
+
+	for (i = 0; i < m->names; i++) {
+		const struct tc_name *n = &m->name[i];
+
+		if (n->len == key->len && !memcmp(n->bytes, key->name, n->len))
+			return i;
+	}
+	return -1;
+}
+
+static void tc_remove_name(struct tc_mount *m, unsigned int at, struct inode *inode)
+{
+	struct tc_file *f = inode->i_private;
+
+	memmove(&m->name[at], &m->name[at + 1], (m->names - at - 1) * sizeof(m->name[0]));
+	m->names--;
+	f->links--;
+	drop_nlink(inode);
+}
+
+static int tc_names_result(struct tc_mount *m, int ret)
+{
+	if (ret < 0 && ret != -ENOENT && ret != -EEXIST && ret != -ENOSPC && ret != -EOVERFLOW)
+		m->fenced = true;
+	return ret;
+}
+
+static int tc_link(struct dentry *from, struct inode *dir, struct dentry *to)
+{
+	struct tc_mount *m = dir->i_sb->s_fs_info;
+	struct inode *inode = d_inode(from);
+	struct tc_file *f = inode->i_private;
+	struct tc_names_edit req = { .to = &to->d_name, .source = inode->i_ino, .mode = 3 };
+	struct tc_job job = { .m = m, .names = &req };
+	struct tc_name *n;
+	int ret;
+
+	if (!m->writable)
+		return -EROFS;
+	if (!req.to->len || req.to->len > sizeof(m->name[0].bytes))
+		return -ENAMETOOLONG;
+	mutex_lock(&m->io);
+	if (m->fenced)
+		ret = -EIO;
+	else if (!f || !f->links)
+		ret = -ENOENT;
+	else if (tc_name_index(m, req.to) >= 0)
+		ret = -EEXIST;
+	else if (m->names == TC_NAMES)
+		ret = -ENOSPC;
+	else
+		ret = tc_names_result(m, tc_run(&job));
+	if (!ret) {
+		n = &m->name[m->names++];
+		n->ino = req.source;
+		n->len = req.to->len;
+		memcpy(n->bytes, req.to->name, n->len);
+		f->links++;
+		inc_nlink(inode);
+		ihold(inode);
+		d_instantiate(to, inode);
+	}
+	mutex_unlock(&m->io);
+	return ret;
+}
+
+static int tc_unlink(struct inode *dir, struct dentry *entry)
+{
+	struct tc_mount *m = dir->i_sb->s_fs_info;
+	struct inode *inode = d_inode(entry);
+	struct tc_file *f = inode->i_private;
+	struct tc_names_edit req = { .from = &entry->d_name, .source = inode->i_ino, .mode = 4 };
+	struct tc_job job = { .m = m, .names = &req };
+	int ret, at;
+
+	if (!m->writable)
+		return -EROFS;
+	mutex_lock(&m->io);
+	at = tc_name_index(m, req.from);
+	if (m->fenced || !f || !f->links || at < 0 || m->name[at].ino != req.source)
+		ret = tc_names_result(m, -EIO);
+	else
+		ret = tc_names_result(m, tc_run(&job));
+	if (!ret)
+		tc_remove_name(m, at, inode);
+	mutex_unlock(&m->io);
+	return ret;
+}
+
 /* VFS holds the common parent exclusively across rename, versus shared
  * for lookup/iterate. The I/O mutex also excludes payload edits and sync.
  * Do not change dcache bindings here: VFS moves/exchanges the dentries.
@@ -520,13 +613,12 @@ static int tc_rename(struct mnt_idmap *idmap, struct inode *old_dir,
 	struct tc_mount *m = old_dir->i_sb->s_fs_info;
 	struct inode *victim = d_inode(to);
 	struct tc_file *dest = victim ? victim->i_private : NULL;
-	struct tc_rename_request req = {
+	struct tc_names_edit req = {
 		.from = &from->d_name, .to = &to->d_name,
 		.source = d_inode(from)->i_ino, .target = victim ? victim->i_ino : 0,
 	};
-	struct tc_job job = { .m = m, .rename = &req };
-	int src = -1, dst = -1, effect;
-	unsigned int i;
+	struct tc_job job = { .m = m, .names = &req };
+	int src, dst, effect;
 
 	if (!m->writable)
 		return -EROFS;
@@ -546,14 +638,8 @@ static int tc_rename(struct mnt_idmap *idmap, struct inode *old_dir,
 		effect = -EIO;
 		goto out;
 	}
-	for (i = 0; i < m->names; i++) {
-		struct tc_name *n = &m->name[i];
-
-		if (n->len == req.from->len && !memcmp(n->bytes, req.from->name, n->len))
-			src = i;
-		if (n->len == req.to->len && !memcmp(n->bytes, req.to->name, n->len))
-			dst = i;
-	}
+	src = tc_name_index(m, req.from);
+	dst = tc_name_index(m, req.to);
 	if (src < 0 || m->name[src].ino != req.source ||
 	    (dst >= 0 ? m->name[dst].ino : 0) != req.target ||
 	    (victim && (!dest || !dest->links))) {
@@ -568,19 +654,13 @@ static int tc_rename(struct mnt_idmap *idmap, struct inode *old_dir,
 			memcpy(m->name[src].bytes, req.to->name, req.to->len);
 		} else {
 			m->name[dst].ino = req.source;
-			memmove(&m->name[src], &m->name[src + 1],
-				(m->names - src - 1) * sizeof(m->name[0]));
-			m->names--;
-			dest->links--;
-			drop_nlink(victim);
+			tc_remove_name(m, src, victim);
 		}
 	} else if (effect == 2) {
 		m->name[src].ino = req.target;
 		m->name[dst].ino = req.source;
-	} else if (effect < 0 && effect != -ENOENT && effect != -EEXIST &&
-		   effect != -ENOSPC && effect != -EOVERFLOW) {
-		m->fenced = true;
 	}
+	tc_names_result(m, effect);
 out:
 	mutex_unlock(&m->io);
 	return effect < 0 ? effect : 0;
@@ -589,6 +669,8 @@ out:
 static const struct inode_operations tc_dir_iops = {
 	.lookup = tc_lookup,
 	.create = tc_create,
+	.link = tc_link,
+	.unlink = tc_unlink,
 	.rename = tc_rename,
 	.setattr = tc_refuse_setattr,
 };

@@ -30,6 +30,7 @@ pub enum RenameMode {
 pub enum EditError {
     Missing,
     Exists,
+    Full,
     Invalid,
 }
 
@@ -68,6 +69,35 @@ pub fn rename(
     mode: RenameMode,
 ) -> Result<RenameEffect, EditError> {
     include!("rename_edits.inc")
+}
+
+pub fn link(
+    names: &mut impl EditNames,
+    name: &[u8],
+    inode: NonZeroU64,
+    live: bool,
+    vacant: bool,
+    room: bool,
+) -> Result<(), EditError> {
+    include!("hard_link.inc")
+}
+
+/// The verified caller resolved the binding in this private map. Its old
+/// inode is a last-link candidate, never permission to discard an open pin.
+pub fn unlink(
+    names: &mut impl EditNames,
+    name: &[u8],
+    inode: NonZeroU64,
+) -> Result<NonZeroU64, EditError> {
+    names.erase(name)?;
+    Ok(inode)
+}
+
+pub fn last_link<E>(
+    candidate: Option<NonZeroU64>,
+    still_linked: impl FnOnce(NonZeroU64) -> Result<bool, E>,
+) -> Result<Option<NonZeroU64>, E> {
+    Ok(include!("last_link.inc"))
 }
 
 /// Birth occupies one name row and one inode row, with the selected

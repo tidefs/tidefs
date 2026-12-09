@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
 use core::ptr::NonNull;
-use fs_graph::clean_writer::{ExclusiveMember, NamespaceWriter, OpenError, Rename, Scratch};
+use fs_graph::clean_writer::{
+    DirectoryEdit, DirectoryEffect, ExclusiveMember, NamespaceWriter, OpenError, Rename, Scratch,
+};
 use kernel::{alloc::KBox, error::Error};
 
 unsafe extern "C" {
@@ -200,7 +202,7 @@ unsafe extern "C" fn tc_writer_create(
 }
 
 #[no_mangle]
-unsafe extern "C" fn tc_writer_rename(
+unsafe extern "C" fn tc_writer_names(
     state: *mut c_void,
     from: *const u8,
     from_len: usize,
@@ -213,29 +215,44 @@ unsafe extern "C" fn tc_writer_rename(
     use namespace_wire::{RenameEffect, RenameMode};
 
     let state = unsafe { &mut *state.cast::<State>() };
-    let (Some(source), mode) = (
-        NonZeroU64::new(source),
-        match mode {
-            0 => RenameMode::Replace,
-            1 => RenameMode::NoReplace,
-            2 => RenameMode::Exchange,
-            _ => return code::EINVAL.to_errno(),
-        },
-    ) else {
+    let Some(source) = NonZeroU64::new(source) else {
         return code::EINVAL.to_errno();
     };
-    let edit = Rename {
-        from: unsafe { core::slice::from_raw_parts(from, from_len) },
-        to: unsafe { core::slice::from_raw_parts(to, to_len) },
-        source,
-        target: NonZeroU64::new(target),
-        mode,
+    let from = if from.is_null() {
+        &[]
+    } else {
+        unsafe { core::slice::from_raw_parts(from, from_len) }
+    };
+    let to = if to.is_null() {
+        &[]
+    } else {
+        unsafe { core::slice::from_raw_parts(to, to_len) }
+    };
+    let edit = match mode {
+        0..=2 => DirectoryEdit::Rename(Rename {
+            from,
+            to,
+            source,
+            target: NonZeroU64::new(target),
+            mode: [
+                RenameMode::Replace,
+                RenameMode::NoReplace,
+                RenameMode::Exchange,
+            ][mode as usize],
+        }),
+        3 => DirectoryEdit::Link { to, inode: source },
+        4 => DirectoryEdit::Unlink {
+            name: from,
+            inode: source,
+        },
+        _ => return code::EINVAL.to_errno(),
     };
     let (candidate, work) = state.mem.work();
-    match state.owner.rename(edit, work, candidate, hash) {
-        Ok(RenameEffect::Keep) => 0,
-        Ok(RenameEffect::Move(_)) => 1,
-        Ok(RenameEffect::Swap) => 2,
+    match state.owner.edit_directory(edit, work, candidate, hash) {
+        Ok(DirectoryEffect::Rename(RenameEffect::Keep))
+        | Ok(DirectoryEffect::Link | DirectoryEffect::Unlink) => 0,
+        Ok(DirectoryEffect::Rename(RenameEffect::Move(_))) => 1,
+        Ok(DirectoryEffect::Rename(RenameEffect::Swap)) => 2,
         Err(e) => map(e).to_errno(),
     }
 }

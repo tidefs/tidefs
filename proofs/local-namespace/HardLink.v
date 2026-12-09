@@ -38,10 +38,10 @@ Proof.
 Qed.
 End Directory.
 Local Open Scope string_scope.
-Definition fails c := match c with
- | Live=>"!s.inodes.contains_key(&n)" | Vacant=>"s.names.contains_key(name)"
- | Room=>"s.names.len() >= Tree::Names.limit()" end.
-Definition effect c := match c with Missing=>"return Err(Error::NameNotFound)" | Occupied=>"return Err(Error::NameExists)" | Full=>"return Err(Error::NoSpace)" | Bind=>"s.names.insert(name.to_vec(), n);" end.
+Definition fails c := match c with Live=>"!live" | Vacant=>"!vacant" | Room=>"!room" end.
+Definition effect c := match c with Missing=>"return Err(EditError::Missing)"
+ | Occupied=>"return Err(EditError::Exists)" | Full=>"return Err(EditError::Full)"
+ | Bind=>"names.bind(name, inode)?; Ok(())" end.
 Fixpoint emit cs := match cs with []=>effect Bind | (c,e)::rest=>"if " ++ fails c ++ " { " ++ effect e ++ "; } " ++ emit rest end.
 Set Printing Width 2000.
 Redirect "hard-link" Eval vm_compute in ("{ " ++ emit guards ++ " }").
