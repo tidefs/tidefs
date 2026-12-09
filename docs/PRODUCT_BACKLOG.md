@@ -3317,6 +3317,10 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
+**Taken — snajpagent, canonical rebake owner release:** exercise read
+progress across a held prefix write and exact resumed publication in the
+signed singleton fixture. No allocator, executor, or selector changes.
+
 Two Linux singleton sweeps (`tidefs/tidefs@5d7f8fe7c` plus a scratch patch)
 handed the exact canonical prefix to a worker under a broad mutation fence.
 Conflicting Pool and Store appends refused while queued, after the worker
