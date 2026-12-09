@@ -7115,6 +7115,13 @@ This does not extend the media format beyond one payload frame per file.
 | Prior installed negative-control log | `e686337eea67d2d2791d35e92346ab80f36730e0da8c16e50f62ba380576a379` |
 | Rocq, focused Rust and CLI check | `9ba192229fdaac045011c3091e0cc8802f4657a6fb1273a8afc15a7b10da2aad` |
 
+**Taken — release integration (b851), held native VFS descriptor after last unlink.**
+Reproduce the detached write and truncate refusal on the installed native
+module. Check two held descriptors, same-name recreation and cold FUSE
+readback. Model how detached edits can remain visible only through the pin
+without changing the persisted namespace or a retained snapshot. Scope is
+regular files on the bounded writable native VFS, not a new disk format.
+
 ### M3: bounded native VFS hard link and unlink
 
 The installed `3ac46832173ed9a9031b61ef4bee4e5464b80a07` candidate passed `--native-links` on
