@@ -271,6 +271,7 @@ enum WriteHandoff {
     Parked { file: File, input: File, frame: RequestFrame, retry: RetryClock },
     Posted(UnixStream),
     Complete,
+    Uncertain,
 }
 
 #[must_use = "a posted member write must finish before publication"]
@@ -286,7 +287,7 @@ impl PendingWrite {
         match &self.handoff {
             WriteHandoff::Parked { retry, .. } => out.push(retry.0.as_raw_fd()),
             WriteHandoff::Posted(stream) => out.push(stream.as_raw_fd()),
-            WriteHandoff::Complete => {}
+            WriteHandoff::Complete | WriteHandoff::Uncertain => {}
         }
     }
 
@@ -309,12 +310,20 @@ impl PendingWrite {
             }
             WriteHandoff::Posted(stream) => stream,
             WriteHandoff::Complete => return Ok(true),
+            WriteHandoff::Uncertain => return Err(rustix::io::Errno::IO.into()),
         };
-        if !self.completion.poll(stream)? {
-            return Ok(false);
+        match self.completion.poll(stream) {
+            Ok(false) => Ok(false),
+            Ok(true) => {
+                self.handoff = WriteHandoff::Complete;
+                Ok(true)
+            }
+            Err(error) => {
+                self.client.fence_uncertain();
+                self.handoff = WriteHandoff::Uncertain;
+                Err(error)
+            }
         }
-        self.handoff = WriteHandoff::Complete;
-        Ok(true)
     }
 
     // Only the existing synchronous caller waits here. A detached caller
@@ -325,7 +334,7 @@ impl PendingWrite {
             let fd = match &self.handoff {
                 WriteHandoff::Parked { retry, .. } => retry.0.as_fd(),
                 WriteHandoff::Posted(stream) => stream.as_fd(),
-                WriteHandoff::Complete => unreachable!(),
+                WriteHandoff::Complete | WriteHandoff::Uncertain => unreachable!(),
             };
             match poll(&mut [PollFd::from_borrowed_fd(fd, PollFlags::IN)], None) {
                 Ok(_) | Err(rustix::io::Errno::INTR) => {}
