@@ -13144,6 +13144,14 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 
 ### Cluster custody, operator services and recovery
 
+**Taken — session nine, clustered block setup:** make initial canonical
+volume voter enrollment recoverable across the journal/member bind and
+reject mismatched custody before serving. Use the existing Pool and voter
+journal authorities; do not make a local plan or a restarted process proof
+of membership. Scope: canonical block startup and enrollment, its identity
+metadata, proof and installed tests. This does not claim FUSE mutations,
+canonical write apply, voter append/commit scheduling, or membership changes.
+
 **Taken — release integration agent:** qualify the first quorum-backed
 canonical FUSE mutation and readback. Use the same logical filesystem
 transaction and canonical member as the local carrier. Scope the first
