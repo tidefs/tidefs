@@ -3553,6 +3553,10 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
+**Taken — snajpagent, one immutable rebake input:** build and retain the
+shared provider's prepared prefix in one backing. Rerun signed success and
+final-seal failure on the private branch; no provider changes on master.
+
 The private signed rebake fixture (`tidefs/tidefs@0b0caf6ad`) injected the
 same Runtime final-seal failure after selection twice per path. Both serial
 and shared-provider runs returned an uncertain outcome, kept the live
