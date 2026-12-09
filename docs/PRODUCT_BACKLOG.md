@@ -728,6 +728,30 @@ its materialization and member-barrier errors on that close. The result
 is not permission to move those errors to a later `fsync`. Preserve the
 existing close and recovery checks while pursuing the performance target.
 
+**A raw block member still flushes on serial closes.** Using the same
+installed `0eed6c4b` on the same guest and the same 8,192-file archive
+window, we alternated fresh ext4 file members with a dedicated virtual
+block member. The extra 12 GiB virtual disk bypassed guest ext4 but stayed
+on the same host ZFS pool with flushes enabled. Both block runs recorded
+8,326 guest flush issues and successful completions during extraction,
+and 34 of each during explicit sync, with no trace loss. The flush
+requests occupied 6.45 and 7.16 s of the 28.24 and 35.92 s extracts. The
+explicit phase took 8.33 and 75.34 s despite those same 34 guest flushes.
+The device reported them complete in 0.019 and 0.027 s in aggregate; most
+of the explicit phase was outside the measured flush requests.
+
+The file controls took 463.88 and 80.39 s to extract, with 8,326 ext4
+backing-inode syncs each. The first file run and both block runs checked
+8,597 paths, 31,239,519 bytes and one symlink twice after acknowledged
+file and directory fsyncs and immediate owner kill, and again after
+clean reopen. The second file run reached the owner cut and verified
+first-pass names and stats, but the campaign time limit interrupted
+byte verification. The timings are too variable to attribute a speedup
+or change the reference storage. The block trace establishes that
+bypassing ext4 did not remove the close-path flushes. It is not a
+power-loss test. Trace summary SHA-256:
+`e876db52a62082771abe310d1822ffa35b59af665c9e98a7d1d7298226033683`.
+
 **Keep both mounted close failure checks.** The
 [fixture](../validation/mounted-close-member-write-failure/README.md) runs
 on fresh file-backed raw members using the installed default FUSE mount.
