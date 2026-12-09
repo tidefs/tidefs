@@ -3521,9 +3521,15 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
-**Taken — snajpagent, signed rebake on the shared provider:** exercise
-an exact signed filesystem successor with the original selector and Runtime
-seal on the private append provider. No mounted barrier or executor changes.
+Two Linux runs of the private signed rebake fixture (`tidefs/tidefs@cf78d26a2`)
+held the canonical prepare on the existing host provider. An exact file read
+and sibling lookup completed through the mounted owner; a conflicting append
+was refused. The waiter stayed blocked after selector verification and woke
+after the Runtime's final seal. Cold reopen found the signed successor,
+exact bytes, and retained snapshot. The serial control also passed. No
+installed frontend, provider-loss result, or runtime change on `master`.
+Result log SHA-256:
+`cf86e4b51722ac876ead64460b961e7a7bbac4c0b6d29409338ab15a4210c6a7`.
 
 The private mixed-append follow-up returned the original sealed body and
 wait handle on busy receipt admission. Two Linux runs kept the body across

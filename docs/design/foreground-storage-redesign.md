@@ -1346,9 +1346,20 @@ This keeps body range and credit with the continuation without taking a
 second append slot. Recheck the filesystem predecessor on wake as well as
 the Pool's current admission state.
 
-These fixtures used a synthetic Pool root and manual retries. They did not
-exercise mounted parking, provider loss before collection, or live signed
-filesystem publication on the shared lane. Keep ordinary Store sync and
+The synthetic Pool tests drove retries manually. A later Linux fixture used
+the same host provider for a signed filesystem rebake. It ran the serial
+path's typed validation, protected placement, and dependency seal before
+posting. While the provider held the prepared write, the mounted owner served
+an exact file read and a sibling lookup and refused a conflicting append.
+The waiter stayed blocked after the existing selector verified the receipt.
+Only after the Runtime's final seal did the waiter wake and the successor
+become visible through that Runtime. Cold reopen found the exact signed
+successor, file bytes, and retained snapshot.
+
+This verifies the narrow handoff, not a fully async publication. The owner
+still holds the selector and final seal, and the dependency seal runs before
+handoff. The fixture did not exercise a mounted frontend, provider loss
+before collection, or matched performance. Keep ordinary Store sync and
 selector repair unchanged.
 
 **Is this good enough?** This removes the prepare write's owner wait, not
