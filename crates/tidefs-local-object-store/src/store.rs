@@ -9681,6 +9681,8 @@ impl LocalObjectStore {
         Ok(Some(RawBodyReservation {
             file, range, path: self.root.clone(), limit: self.capacity_bytes(), payload_len,
             member: self.raw_span.expect("body arena has a selected span").identity().device_guid,
+            #[cfg(target_os = "linux")]
+            host: self.options.host_foreground_io.clone(),
         }))
     }
 
@@ -10120,9 +10122,20 @@ impl LocalObjectStore {
         file: &File,
         path: &Path,
         destination: ObjectLocation,
-        mut record: RecordHeader,
+        record: RecordHeader,
         payload: &[u8],
     ) -> Result<InventoryInstall> {
+        let (bytes, proof) = Self::encode_inventory_only_put(destination, record, payload)?;
+        file.write_all_at(&bytes, destination.record_offset)
+            .map_err(|source| io_error("stage inventory-only record", path, source))?;
+        Ok(proof)
+    }
+
+    fn encode_inventory_only_put(
+        destination: ObjectLocation,
+        mut record: RecordHeader,
+        payload: &[u8],
+    ) -> Result<(Vec<u8>, InventoryInstall)> {
         validate_location_header(destination, record)?;
         if payload.len() as u64 != record.payload_len {
             return Err(StoreError::InvalidOptions {
@@ -10142,12 +10155,7 @@ impl LocalObjectStore {
         bytes.extend_from_slice(payload);
         bytes.extend_from_slice(&footer);
         bytes.extend_from_slice(&trailer);
-        file.write_all_at(&bytes, destination.record_offset)
-            .map_err(|source| io_error("stage inventory-only record", path, source))?;
-        Ok(InventoryInstall {
-            destination,
-            digest: integrity.record_digest,
-        })
+        Ok((bytes, InventoryInstall { destination, digest: integrity.record_digest }))
     }
 
     fn repair_raw_selectors(&mut self) -> Result<()> {
@@ -12514,6 +12522,8 @@ struct CheckedRecordRange {
 /// frame or extend its address. An asynchronously posted operation would
 /// need to keep this token until its original completion, not just cancel.
 pub(crate) struct RawBodyReservation {
+    #[cfg(target_os = "linux")]
+    host: Option<crate::host_foreground_io::Client>,
     member: [u8; 16],
     file: File,
     range: Arc<Range<u64>>,
@@ -12536,8 +12546,9 @@ pub(crate) struct RawBodyWrite {
 }
 
 impl RawBodyWrite {
-    fn install(self, payload: &[u8]) -> Result<InstalledRawBody> {
+    fn encode(&self, payload: &[u8]) -> Result<(Vec<u8>, InventoryInstall)> {
         let Self { reservation, key, birth } = self;
+        let (key, birth) = (*key, *birth);
         let destination = ObjectLocation {
             key,
             segment_id: 0,
@@ -12559,10 +12570,42 @@ impl RawBodyWrite {
             payload_checksum: destination.payload_checksum,
             compression_algorithm: 0,
         };
-        let witness = LocalObjectStore::write_inventory_only_put(
-            &reservation.file, &reservation.path, destination, record, payload,
-        )?;
+        LocalObjectStore::encode_inventory_only_put(destination, record, payload)
+    }
+
+    fn install(self, payload: &[u8]) -> Result<InstalledRawBody> {
+        let (bytes, witness) = self.encode(payload)?;
+        let reservation = self.reservation;
+        #[cfg(target_os = "linux")]
+        if let Some(host) = &reservation.host {
+            return PendingRawBody {
+                pending: host.begin_write(&reservation.file, reservation.range.start, &bytes)
+                    .map_err(|source| io_error("submit reserved raw body", &reservation.path, source))?,
+                installed: InstalledRawBody { reservation, witness },
+            }.join();
+        }
+        reservation.file.write_all_at(&bytes, reservation.range.start)
+            .map_err(|source| io_error("write reserved raw body", &reservation.path, source))?;
         Ok(InstalledRawBody { reservation, witness })
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct PendingRawBody {
+    // Dropping before terminal success fences the whole host client. This
+    // allocation is never recycled in this incarnation; the received import
+    // lock also excludes a new owner until the syscall releases custody.
+    pending: crate::host_foreground_io::PendingWrite,
+    installed: InstalledRawBody,
+}
+
+#[cfg(target_os = "linux")]
+impl PendingRawBody {
+    fn join(self) -> Result<InstalledRawBody> {
+        self.pending.wait().map_err(|source| {
+            io_error("join reserved raw body", &self.installed.reservation.path, source)
+        })?;
+        Ok(self.installed)
     }
 }
 
