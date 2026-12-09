@@ -21138,6 +21138,15 @@ mod orphan_index_integration_tests {
 
     #[test]
     fn truncate_selects_old_chunk_reclaim_debt_with_new_eof() {
+        check_selected_rewrite_debt(None);
+    }
+
+    #[test]
+    fn replacement_selects_old_chunk_reclaim_debt_with_new_content() {
+        check_selected_rewrite_debt(Some(0x73));
+    }
+
+    fn check_selected_rewrite_debt(replacement: Option<u8>) {
         let root = tempfile::tempdir().unwrap();
         let member = root.path().join("member.img");
         std::fs::File::create(&member)
@@ -21193,7 +21202,11 @@ mod orphan_index_integration_tests {
         super::persistence::inject_next_sync_failure_after_boundary(
             super::FilesystemCommitBoundary::TransactionObjectsWritten,
         );
-        let error = fs.truncate_file("/cut", 0).unwrap_err();
+        let publish = |fs: &mut LocalFileSystem| match replacement {
+            Some(fill) => fs.replace_file("/cut", &vec![fill; old_bytes.len()]),
+            None => fs.truncate_file("/cut", 0),
+        };
+        let error = publish(&mut fs).unwrap_err();
         assert!(
             matches!(
                 error,
@@ -21209,10 +21222,11 @@ mod orphan_index_integration_tests {
         let queued = fs.reclaim_queue.lock().unwrap().entries();
         assert!(
             queued.iter().all(|(key, _)| !chunk_keys.contains(key)),
-            "failed truncate must restore its private retirement debt"
+            "failed rewrite must restore its private retirement debt"
         );
-        fs.truncate_file("/cut", 0).unwrap();
-        assert_eq!(fs.stat("/cut").unwrap().size, 0);
+        publish(&mut fs).unwrap();
+        let expected = replacement.map_or_else(Vec::new, |fill| vec![fill; old_bytes.len()]);
+        assert_eq!(fs.read_file("/cut").unwrap(), expected);
         let in_memory: BTreeSet<_> = fs
             .reclaim_queue
             .lock()
@@ -21226,11 +21240,11 @@ mod orphan_index_integration_tests {
             "old chunks must be nominated"
         );
         // Drop without an extra commit or clean export to read only what this
-        // truncate selected. A future operation must not have to save its debt.
+        // rewrite selected. A future operation must not have to save its debt.
         fs.recovery_policy = RecoveryPolicy::ReadOnly;
         drop(fs);
         let fs = open(RecoveryPolicy::ReadOnly);
-        assert_eq!(fs.stat("/cut").unwrap().size, 0);
+        assert_eq!(fs.read_file("/cut").unwrap(), expected);
         assert_eq!(fs.read_file("/keep").unwrap(), [0x35; 4096]);
         let selected: BTreeSet<_> = reclaim_persistence::load(&fs.store, keyspace)
             .unwrap()
@@ -21240,7 +21254,7 @@ mod orphan_index_integration_tests {
             .collect();
         assert!(
             chunk_keys.is_subset(&selected),
-            "selected EOF lost old chunk retirement debt"
+            "selected rewrite lost old chunk retirement debt"
         );
     }
 
