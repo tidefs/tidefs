@@ -4236,12 +4236,15 @@ a large miss penalty and a failure even without retention. This is not a
 matched Ceph comparison or evidence that the ordered allowance can land.
 No product or transport code changed.
 
-**Taken — Pool cache delivery, canonical block read fallback:** make one
-committed read use the same verified volume map spans for detached
-admission and its immediate locked fallback. Verify holes and allocated
-blocks through clustered ublk; preserve fresh authority, exact receipt
-checks, and the fresh selection after a detached plan declines. No change
-to frame source control, transport, write publication or retention policy.
+The immediate canonical block fallback reuses the authenticated spans
+selected under the same Pool owner instead of walking the map twice. A
+detached read that declines after leaving the owner still selects afresh.
+The runtime test counted one map walk for both an in-chunk gap and an
+absent chunk; it also verified exact bytes when both raw pins were held.
+Both Linux ublk/RXE builds refused two disconnected source reads and read
+the exact cold block and hole on the original descriptor after restoration.
+Fresh quorum, receipt verification, transport and cache policy did not
+change. The read-count result does not establish a latency improvement.
 
 The canonical voter Pool-read diagnostic (`7ce8b9a46`, runner `72104ca3a`)
 completed three batches of 32 exact 4 KiB direct ublk reads, each with a
