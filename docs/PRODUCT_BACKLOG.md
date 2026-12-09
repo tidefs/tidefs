@@ -8882,12 +8882,22 @@ initialized filesystem root; the selector change does not remove that dependency
 
 ### Local block volume and shared transaction owner
 
-**Taken — session 926a, raw Store append path lookups.** Profiled ordinary
-named Linux ublk with the member open. `append_record_once` still classifies
-the member pathname for each frame in an in-memory prepare batch. Use the
-already-open Store's backing kind; keep the exact writer, placement, error,
-readback and flush ordering. Check stat syscalls on the same ublk carrier
-and the exact acknowledged bytes in a fresh guest after a cut.
+**Raw Store append path lookups did not close the gap.** On Linux
+`7.0.0-44-generic`, matched scratch release builds `119b79a6b` and its
+parent `2ce86986b` ran three 160-write pairs each via named ublk and
+OpenZFS with RAM-backed loop members. Avoiding pathname classification
+on the already-open append file dropped probed member `statx` calls
+from 20,380 to 5,497 per owner lifetime. Without the probe, the candidate
+reached 475.33 writes/s at 2.76 ms median trial p95 versus 507.84 writes/s
+at 2.24 ms on the parent. OpenZFS reached 1,381.47 writes/s at 0.95 ms
+in the candidate's bracket. All arms reopened exactly. The candidate
+also completed 4,096 synced overwrites and a new allocation through the
+original ublk descriptor, then recovered live and snapshot data after
+whole-VM loss. Each separate inventory selector cut recovered its 750
+acknowledged writes. This change did not alter on-disk bytes or barriers
+and was not shipped. The RAM-backed comparison isolates neither media
+durability nor physical flush costs. Evidence manifest SHA-256:
+`ec2fec891cbc29ec7b5386c7b825ffee428d7e8d8bed16f4f7cc83cfecaddafc`.
 
 **Named ublk: exact reopen, below the OpenZFS performance target.** The
 installed default package from `35b69f59ef529a5dd39784ced50ea682a6835280`
