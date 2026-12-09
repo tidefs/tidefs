@@ -3126,6 +3126,10 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
+**Taken — snajpagent, signed rebake read custody:** exercise a detached
+member read whose requester stops before collection. Diagnostic only;
+no host executor, kernel cancellation, or selector changes.
+
 Two Linux singleton sweeps (`tidefs/tidefs@ebeadc588` plus a scratch patch)
 killed the existing signed publisher at three boundaries. Cuts before the
 successor append and after prepare readback left both selector copies on
