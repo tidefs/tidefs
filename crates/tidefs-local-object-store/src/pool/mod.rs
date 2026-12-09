@@ -28139,6 +28139,29 @@ mod tests {
     }
 
     #[test]
+    fn raw_singleton_reserves_exact_retirement_for_one_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let dead = ObjectKey::from_name(b"one unheld raw object");
+        let guard = ObjectKey::from_name(b"one retained raw object");
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        pool.put(IoClass::Data, dead, b"obsolete").unwrap();
+        pool.put(IoClass::Data, guard, b"keep").unwrap();
+        pool.sync_all().unwrap();
+        let frontier = pool.raw_primary_store().raw_member_next_record().unwrap();
+        assert!(pool.try_delete_unreachable_raw_batch(&[dead], |_| false).unwrap().is_empty());
+        assert_eq!(pool.raw_primary_store().raw_member_next_record(), Some(frontier));
+        assert_eq!(pool.try_delete_unreachable_raw_batch(&[dead], |_| true).unwrap(), [dead]);
+        assert_eq!(pool.raw_primary_store().raw_member_next_record(), Some(frontier + 5));
+        drop(pool);
+        let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert!(cold.get_with_current_receipt(IoClass::Data, dead).unwrap().is_none());
+        assert_eq!(cold.get_with_current_receipt(IoClass::Data, guard).unwrap().unwrap().0, b"keep");
+    }
+
+    #[test]
     fn raw_batch_deletion_replays_every_persisted_prefix_of_the_handoff() {
         use std::os::unix::fs::FileExt;
 
