@@ -1822,11 +1822,6 @@ labels; automatic mount children carry the full label in `argv[0]`. Mounted
 QA checked both paths. The executable, PID, UUID, socket, and admission
 rules are unchanged.
 
-**Taken — snajpagent, ordinary mounted read geometry:** isolate the
-128 KiB versus 1 MiB TideFS chunk choice with fixed application requests,
-matched singleton FUSE reads, and the existing OpenZFS control. No format,
-cache, worker, or default change.
-
 **Ordinary mounted sequential reads miss the OpenZFS target.** On the same
 Linux `7.0.0-44-generic` guest, release `tidefs/tidefs@15c8eeae5` and OpenZFS
 (module `2.4.1-1ubuntu5.1`, tools `2.2.2-0ubuntu9.5`) used fresh 512 MiB
@@ -1848,6 +1843,34 @@ reopen, and the final digest check. Run log SHA-256:
 The miss is large even with run-to-run variation. Attribute the read path
 before moving it to a host executor; this comparison does not locate the
 cost or qualify timed xfstests. No runtime change.
+
+**Retain 128 KiB chunks for ordinary sequential FUSE reads.** On the same
+Linux guest, unmodified `tidefs/tidefs@d7974619a` repeated the 64 MiB fixture
+with 128 KiB and 1 MiB chunks. Three rounds rotated both TideFS configurations
+and the 128 KiB OpenZFS recordsize control through all three run positions.
+Each run used a fresh 512 MiB member, synced the same file and directory,
+exported, and reopened read-only. All 18 untraced passes and four separate
+traced passes matched the expected SHA-256, length, and EOF.
+
+| Configuration | First MiB/s | Repeat MiB/s | First p95 | Repeat p95 |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS 128 KiB | 66.23 | 64.99 | 21.97 ms | 37.27 ms |
+| TideFS 1 MiB | 11.42 | 12.50 | 136.99 ms | 117.86 ms |
+| OpenZFS 128 KiB | 1,353.82 | 2,282.87 | 0.96 ms | 0.47 ms |
+
+These are medians across the three untraced runs. Guest CPU steal varied;
+one OpenZFS first pass had 79% steal. The 1 MiB layout was slower than
+128 KiB in every TideFS pair, and both missed the OpenZFS target in every
+round. The separate trace counted 4,096 successful member `pread64`s per
+pass for either size. The larger layout reduced each manifest-bearing
+return from 20,660 to 2,740 bytes but raised total returned member bytes
+from 75.23 to 514.48 MiB: both layouts still made 512 chunk-bearing reads.
+These are syscall bytes, not physical I/O. Keep request-sized verification
+as the design target rather than raising the default to reduce manifest
+size. No runtime, format, or default changed. Timing log SHA-256:
+`0df57585acdc41bcd887f4c86e113fe8ce52c11148ab2947374c183e4ef083b3`;
+trace log SHA-256:
+`c063b076b4ae5790ecf929a0ea574b38392f39b23ed4f5345096383b7e359e57`.
 
 **Sequential FUSE reads spend little time waiting for the Pool owner.**
 Three instrumented runs from `tidefs/tidefs@80926ecb1` repeated the TideFS
