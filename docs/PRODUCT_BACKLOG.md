@@ -2052,6 +2052,11 @@ Investigate the payload stage first. Avoid repeating manifest work only
 under an exact live view; removing receipt checks or moving the owner lock
 alone does not address the largest measured cost. No runtime change.
 
+**Taken — snajpagent, selected partial-read completion:** exercise
+Pool root selection and a held raw generation together. A superseded root
+must not authorize current-view delivery even when its old unit verifies.
+Test fixture only; no mounted admission, verifier, or allocator change.
+
 **A held raw lease protects partial reads across a disjoint append.**
 The Linux [raw checkpoint regression](../crates/tidefs-local-object-store/src/store.rs)
 held the old 1 MiB record while the owner appended a same-key replacement
