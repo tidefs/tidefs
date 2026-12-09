@@ -20,20 +20,14 @@ pub(super) struct Pending(Mutex<VecDeque<Candidate>>);
 #[derive(Debug)]
 pub(super) struct PackPin {
     candidate: Option<Candidate>,
+    identity: (u64, u64),
     queue: Weak<Pending>,
     pid: u32,
 }
 impl PackPin {
-    /// Compare against the descriptor we still hold, not a reopened name.
-    pub(super) fn same_file(&self, file: &File) -> Result<bool, Error> {
-        let own = self
-            .candidate
-            .as_ref()
-            .ok_or(Error::InvalidPack)?
-            .file
-            .metadata()?;
-        let other = file.metadata()?;
-        Ok((own.dev(), own.ino()) == (other.dev(), other.ino()))
+    /// The original descriptor remains live, so its inode cannot be reused.
+    pub(super) fn same_inode(&self, other: &std::fs::Metadata) -> bool {
+        self.identity == (other.dev(), other.ino())
     }
 }
 impl Drop for PackPin {
@@ -56,7 +50,9 @@ pub enum Retirement {
     Refused,
 }
 impl PackDirectory {
-    pub(super) fn pin(&self, id: PackId, file: File, bytes: u64) -> Arc<PackPin> {
+    pub(super) fn pin(
+        &self, id: PackId, file: File, bytes: u64, identity: (u64, u64),
+    ) -> Arc<PackPin> {
         Arc::new(PackPin {
             candidate: Some(Candidate {
                 id,
@@ -64,6 +60,7 @@ impl PackDirectory {
                 bytes,
                 unlinked: false,
             }),
+            identity,
             queue: Arc::downgrade(&self.pending),
             pid: self.pid,
         })
