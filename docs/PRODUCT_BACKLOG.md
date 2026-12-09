@@ -3088,6 +3088,10 @@ optional retention, a read grant, or a tier move. It keeps tail latency,
 resource limits, and authority separate from predicted savings. No cache,
 delegation, or planner behavior changed.
 
+**Taken — adaptive storage, FUSE retention cost:** compare cache admission
+and bypass on a FUSE reader with a separate FUSE Pool doing synced writes.
+Validation only; named ublk, whole-file copy, and cache policy are unchanged.
+
 **Taken — Pool cache delivery:** measure backend I/O and latency for repeated
 4 KiB reads through an ordinary named ublk volume, including two readers
 that share a Pool, against a matched OpenZFS zvol. Separate immutable map
