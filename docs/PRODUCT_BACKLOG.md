@@ -559,10 +559,11 @@ pending edit in the same allocation. On `3c5d08e11` it waited. Overlapping
 overwrites and zeroes still use the guarded reader and return the pending
 bytes. The file and volume reopened byte-for-byte.
 
-**Taken — two adjacent allocations in a mounted ublk read (snajpagent):**
-keep one raw pin and exact receipt validation for each allocation. Allow a
-bounded read across their boundary in one leaf. Check FUSE progress while
-the second member payload is held, exact bytes and guarded gaps.
+**Mounted ublk reads across two adjacent allocations:** an unedited read of
+up to 64 KiB in one leaf verifies both allocations under one raw pin. In the
+[Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+FUSE synced while the second member read was held. On `9916df4e3` it waited;
+a one-block hole still makes it wait. Both carriers reopened byte-for-byte.
 
 **Small mounted ublk writes detect zero blocks before Pool entry:** in the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
