@@ -22624,6 +22624,40 @@ mod tests {
     }
 
     #[test]
+    fn mirrored_clone_vacancy_refuses_partial_slots_on_either_member() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = Pool::create(
+            two_regular_file_pool_config(dir.path()),
+            PoolProperties {
+                redundancy_policy: PoolRedundancyPolicy::replicated(2),
+                ..PoolProperties::default()
+            },
+            &StoreOptions::default(),
+        )
+        .unwrap();
+        let manifest = ObjectKey::from_name(b"clone manifest");
+        let leaf = ObjectKey::from_name(b"clone leaf");
+        let keys = [manifest, leaf];
+        assert!(pool.raw_mirror_staging_keys_are_vacant(keys));
+        assert!(!pool.raw_mirror_staging_keys_are_vacant([Pool::canonical_root_key()]));
+
+        for member in 0..2 {
+            for key in [leaf, placement_receipt_object_key(manifest)] {
+                pool.devices[member]
+                    .put_pool_internal(key, b"unfinished copy")
+                    .unwrap();
+                assert!(!pool.raw_mirror_staging_keys_are_vacant(keys));
+                pool.devices[member].delete_pool_internal(key).unwrap();
+                assert!(pool.raw_mirror_staging_keys_are_vacant(keys));
+            }
+        }
+        pool.set_receipt_generation_authority_state(
+            ReceiptGenerationAuthorityState::RecoveryRequired,
+        );
+        assert!(!pool.raw_mirror_staging_keys_are_vacant(keys));
+    }
+
+    #[test]
     fn mirrored_raw_reclaim_witness_requires_both_current_payload_and_receipt_slots() {
         let dir = tempfile::tempdir().unwrap();
         let options = StoreOptions::default();
