@@ -117,14 +117,15 @@ def measure(disk, data, size, offsets):
                 'steal_pct': 100 * delta[7] / max(1, sum(delta)), 'exact': len(ns)}
 
 
-def fixture(cli, work):
+def fixture(cli, work, replayable):
     member = work / 'member'
     packs = work / 'packs'
     packs.mkdir(mode=0o700)
     pool, volume = '07' * 16, '04' * 16
     target = f'{pool}/{volume}'
     common = ['--canonical-member', '08' * 16, '--devices', member]
-    command(cli, 'pool', 'create', pool, '--file-devices', '--member-bytes', '33554432', *common)
+    profile = ['--replayable'] if replayable else []
+    command(cli, 'pool', 'create', pool, '--file-devices', '--member-bytes', '33554432', *common, *profile)
     floor = json.loads(command(cli, 'volume', 'create', target, '--size', str(SIZE), '--json', *common))['generation']
     args = [cli, 'block', 'attach', target, '--minimum-generation', str(floor), '--queue-depth', '8', *common]
     data = random.Random(20261209).randbytes(SIZE)
@@ -141,8 +142,8 @@ def wait_for_packs(packs, log):
     time.sleep(0.5)
 
 
-def compare(cli, work):
-    _, packs, args, data = fixture(cli, work)
+def compare(cli, work, replayable):
+    _, packs, args, data = fixture(cli, work, replayable)
     rng = random.Random(301)
     offsets = {size: [rng.randrange(0, SIZE, size) for _ in range(SAMPLES)] for size in READ_SIZES}
 
@@ -201,11 +202,12 @@ TRACE_EVENT = re.compile(r'^\s*\d+\s+(\d+)\.(\d+) (.+)$')
 PREAD = re.compile(r'^pread64\(\d+<([^>]+)>, .*?, (\d+), (\d+)\)\s+= (\d+)$')
 
 
-def backing_counts(member, packs, trace, intervals):
+def backing_counts(member, packs, trace, intervals, replayable):
     label_bytes = 1 << 20
     backup = member.stat().st_size - label_bytes
-    # Canonical redo layout: three header sectors, 51 sectors apart.
-    roots = {(3 + 51 * slot) * BLOCK + base for slot in range(3) for base in (0, backup)}
+    # root_wire::slot_offset and redo_layout::slot_start, respectively.
+    slots = (3, 54, 105) if replayable else (1, 2)
+    roots = {slot * BLOCK + base for slot in slots for base in (0, backup)}
     results = [Counter() for _ in intervals]
     for line in trace.read_text().splitlines():
         event = TRACE_EVENT.fullmatch(line)
@@ -235,8 +237,8 @@ def backing_counts(member, packs, trace, intervals):
     return results
 
 
-def profile(cli, work):
-    member, packs, args, data = fixture(cli, work)
+def profile(cli, work, replayable):
+    member, packs, args, data = fixture(cli, work, replayable)
     expected = {}
     for tag in ('member', 'pack'):
         log, trace = work / f'{tag}.log', work / f'{tag}.trace'
@@ -259,9 +261,9 @@ def profile(cli, work):
         if dest:
             hits = 2 * sum(frame_reads(size, [at]) for size, at in requests)
             assert f'auxiliary pack reads={hits} fallbacks=0 ' in log.read_text(), log.read_text()
-        for (size, at), counts in zip(requests, backing_counts(member, packs, trace, intervals)):
+        for (size, at), counts in zip(requests, backing_counts(member, packs, trace, intervals, replayable)):
             frames = frame_reads(size, [at])
-            assert counts['root'] == 6 and counts['arena'] > 0, counts
+            assert counts['root'] == (6 if replayable else 4) and counts['arena'] > 0, counts
             if dest:
                 assert counts['pack_header'] > 0 and counts['pack_body'] == frames, counts
                 assert counts['arena'] + frames == expected[size, at], counts
@@ -277,6 +279,7 @@ if __name__ == '__main__':
     parser.add_argument('sha')
     parser.add_argument('scratch', type=Path)
     parser.add_argument('--trace-reads', action='store_true', help='count only member and pack preads; no timing')
+    parser.add_argument('--replayable', action='store_true', help='use a fresh replayable member instead of append-only')
     opts = parser.parse_args()
     cli = opts.cli.resolve(strict=True)
     work = opts.scratch.resolve()
@@ -288,10 +291,10 @@ if __name__ == '__main__':
     assert store.f_bavail * store.f_frsize >= 512 << 20
     assert command('sha256sum', cli).split()[0] == opts.sha
     work.mkdir(mode=0o700)
-    print(opts.sha, command('uname', '-r'), flush=True)
+    print(opts.sha, command('uname', '-r'), 'replayable' if opts.replayable else 'append-only', flush=True)
     if opts.trace_reads:
-        profile(cli, work)
+        profile(cli, work, opts.replayable)
     else:
         print(command('zfs', 'version'), flush=True)
-        compare(cli, work)
+        compare(cli, work, opts.replayable)
     assert not ublk_present()
