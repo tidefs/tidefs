@@ -997,6 +997,13 @@ and the symlink target after the owner kill. Avoiding that lookup alone
 would not materially close the measured gap. Trace summary SHA-256:
 `a1e8ea6cc74b8c929ecfbee503078f85bd3a078109db7315562878db4ae6e13b`.
 
+**Taken — session eight, Linux directory attribute prefetch.** Test
+nonadaptive `READDIRPLUS` on the default local mount, without extending
+attribute lifetimes or changing the error, cookie, or invalidation paths.
+Compare exact list/stat and warm reads on the same extracted source
+window, and bound the cost of a pure name scan. Do not change directory
+lease or namespace authority, or claim the separate mirrored source row.
+
 **Keep both mounted close failure checks.** The
 [fixture](../validation/mounted-close-member-write-failure/README.md) runs
 on fresh file-backed raw members using the installed default FUSE mount.
