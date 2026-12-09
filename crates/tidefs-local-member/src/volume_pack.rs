@@ -96,11 +96,34 @@ impl PackedVolume {
         reader: &mut crate::pack::PackRead<'a>,
         ord: u64,
         expected: &FrameRef,
+        chunks: &BTreeMap<u64, FramePlacement>,
+        end: u64,
     ) -> Option<Result<Vec<u8>, Error>> {
-        self.rows
-            .get(&ord)
-            .filter(|p| &p.frame == expected)
-            .map(|p| reader.read(p))
+        let p = self.rows.get(&ord).filter(|p| &p.frame == expected)?;
+        Some(reader.read_ahead(p, || {
+            // Match each future row to the authenticated live map. Gaps,
+            // changed frames and pack boundaries end the span.
+            let last = (end - 1) / CHUNK;
+            if last - ord < 2 {
+                return 1;
+            }
+            let mut width = 1;
+            let limit = last.min(ord + u64::from(crate::pack::PACK_READ_SPAN) - 1);
+            for ((live_ord, live), (copy_ord, next)) in chunks
+                .range(ord + 1..=limit)
+                .zip(self.rows.range(ord + 1..=limit))
+            {
+                if *live_ord != ord + u64::from(width)
+                    || live_ord != copy_ord
+                    || live.frame != next.frame
+                    || !p.adjacent_at(next, width)
+                {
+                    break;
+                }
+                width += 1;
+            }
+            width
+        }))
     }
     pub(crate) fn set_read_mirror(&mut self, mirror: Option<Arc<crate::S3Mirror>>) {
         self.remote = mirror;

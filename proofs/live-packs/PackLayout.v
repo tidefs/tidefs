@@ -62,6 +62,28 @@ Proof.
   unfold first_frame; simpl. destruct (header_ok h && frame_ok f) eqn:E;
     [|discriminate]. apply andb_true_iff in E. intros [= <-]. tauto.
 Qed.
+(* A request-local span only supplies sectors. Failure discards the span,
+   and every selected sector still uses its own checked reference. *)
+Definition span_body start slot (span : option (list (nat * nat))) single :=
+  match span with
+  | Some sectors => if start <=? slot then
+      match nth_error sectors (slot - start) with Some bytes => Some bytes | None => single end
+    else single
+  | None => single
+  end.
+
+Theorem span_failure_uses_exact_read start slot single :
+  span_body start slot None single = single.
+Proof. reflexivity. Qed.
+
+Theorem span_read_checks_its_own_frame start slot span single pin pack p id count expected verify bytes :
+  read_checked pin pack (p,id,count) slot (span_body start slot span single) expected verify = Some bytes ->
+  pin=p /\ pack=id /\ slot<count /\ verify expected bytes=true.
+Proof. apply checked_pack_read_exact. Qed.
+
+Theorem span_within_pack count start width slot :
+  start + width <= count -> start <= slot < start + width -> body_slot count slot = true.
+Proof. unfold body_slot. rewrite Nat.ltb_lt. lia. Qed.
 Local Open Scope string_scope.
 Definition rustcheck c := match c with Owner=>"same"|Root=>"exact"|Volume=>"self.id == v.id" end.
 Definition cut_guard := concat " && " (map rustcheck required).
