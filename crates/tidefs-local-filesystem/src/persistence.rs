@@ -1889,6 +1889,224 @@ mod prior_manifest_tests {
         batch.finish().unwrap();
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn signed_serial_rebake_reopens_only_the_selected_filesystem_root() {
+        use crate::content::MountedContentReadAuthority;
+        use crate::recovery::{load_canonical_committed_state, load_state_from_transaction_pool};
+        use crate::{LocalFileSystem, RecoveryPolicy};
+        use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+        use tidefs_pool_runtime::ROOT_DATASET_ID;
+
+        let dir = tempfile::tempdir().unwrap();
+        let devices = [dir.path().join("member.img")];
+        std::fs::File::create(&devices[0])
+            .unwrap()
+            .set_len(64 << 20)
+            .unwrap();
+        let auth = RootAuthenticationKey::demo_key();
+        let open = |policy| {
+            let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                dir.path(),
+                &devices,
+                "tidefs",
+                PoolRedundancyPolicy::default(),
+                StoreOptions::default(),
+                auth,
+                policy,
+            )
+            .unwrap();
+            fs.stop_background_scheduler();
+            fs
+        };
+        let mut fs = open(RecoveryPolicy::default());
+        let chunk_size = content_chunk_size() as usize;
+        let payload = vec![0x6d; chunk_size];
+        fs.create_file("/data", 0o640).unwrap();
+        fs.write_file("/data", chunk_size as u64, &payload).unwrap();
+        fs.sync_all().unwrap();
+        fs.create_snapshot("hold").unwrap();
+        let id = ROOT_DATASET_ID;
+        let keyspace = FilesystemObjectKeyspace::new(id);
+        let (mut candidate, old_root) =
+            load_canonical_committed_state(fs.pool_runtime(), auth).unwrap();
+        let old_inode = fs.stat("/data").unwrap();
+        let inode = old_inode.inode_id;
+        let old_reference = *fs.pool_runtime().dataset_root(id).unwrap();
+        let snapshot_id = crate::snapshot::snapshot_record_dataset_id_for_dataset(
+            candidate.snapshots.values().next().unwrap(),
+            id,
+        );
+        let snapshot = fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap();
+        let mut expected = vec![0; chunk_size];
+        expected.extend_from_slice(&payload);
+        assert_eq!(fs.read_file("/data").unwrap(), expected);
+        let before = fs
+            .pool_runtime()
+            .capture_filesystem_root_replacement(id)
+            .unwrap();
+        let reader = MountedContentReadAuthority::for_dataset(fs.pool_runtime().pool(), id);
+        let ContentLayout::Chunked(mut layout) = reader.read_layout(inode, &old_inode).unwrap()
+        else {
+            panic!("expected a chunked fixture");
+        };
+        let data = layout
+            .chunks
+            .iter_mut()
+            .filter(|row| !row.is_hole())
+            .collect::<Vec<_>>();
+        let [row] = data
+            .try_into()
+            .unwrap_or_else(|_| panic!("expected one materialized chunk"));
+        let old_key = keyspace.content_chunk(inode, row.data_version, row.chunk_index);
+        let old_receipt = fs
+            .pool_runtime()
+            .pool()
+            .get_with_current_receipt(DeviceIoClass::Data, old_key)
+            .unwrap()
+            .unwrap()
+            .1;
+        let verified = reader.read_chunk(inode, row).unwrap().bytes;
+        assert_eq!(verified, payload);
+
+        // Prepare from committed state, leaving the live owner unchanged.
+        candidate.generation = old_root.generation + 1;
+        let mut new_inode = old_inode.clone();
+        new_inode.data_version += 1;
+        let new_key = keyspace.content_chunk(inode, new_inode.data_version, row.chunk_index);
+        let encoded = encode_content_chunk(
+            &new_inode,
+            row.chunk_index,
+            &verified,
+            &ContentCompressionPolicy::off(),
+        )
+        .unwrap();
+        let runtime = fs.pool_runtime_mut("stage serial rebake fixture").unwrap();
+        runtime
+            .pool_mut()
+            .prepare_canonical_root_dependencies(&[(new_key, &encoded)])
+            .unwrap();
+        let (_, new_receipt) = runtime
+            .pool()
+            .get_with_current_receipt(DeviceIoClass::Data, new_key)
+            .unwrap()
+            .unwrap();
+        assert_ne!(new_receipt.generation, old_receipt.generation);
+        assert_eq!(new_receipt.policy, old_receipt.policy);
+        assert_eq!(new_receipt.epoch, old_receipt.epoch);
+        row.data_version = new_inode.data_version;
+        row.checksum = checksum64(&encoded);
+        row.placement_receipt_generation = new_receipt.generation;
+        layout.data_version = new_inode.data_version;
+        let manifest = encode_content_manifest_sparse(&layout);
+        let manifest_key = keyspace.content(inode, new_inode.data_version);
+        runtime
+            .pool_mut()
+            .prepare_canonical_root_dependencies(&[(manifest_key, &manifest)])
+            .unwrap();
+        std::sync::Arc::make_mut(&mut candidate.inodes).insert(inode, new_inode.clone());
+        candidate.dirty_inodes.insert(inode);
+        candidate.dirty_content.insert(inode);
+        let (prior, _) = load_authenticated_runtime_manifest(runtime, id, auth).unwrap();
+        let tx =
+            next_mounted_commit_transaction_id(candidate.generation, &old_root.summary()).unwrap();
+        let next = prepare_state_with_pool_at_transaction_inner(
+            runtime.pool_mut(),
+            &candidate,
+            TransactionIdentity::VacantRingSuccessor(tx),
+            auth,
+            Some(&prior),
+            None,
+            false,
+        )
+        .unwrap()
+        .signed;
+        let staged = runtime
+            .prepare_snapshot_source_root(
+                id,
+                DatasetRootKind::Filesystem,
+                next.generation,
+                &encode_root_commit(&next),
+            )
+            .unwrap();
+        let (_, staged_receipt) = runtime
+            .pool()
+            .get_with_current_receipt(DeviceIoClass::Data, staged.object_key)
+            .unwrap()
+            .unwrap();
+        assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+        assert_eq!(fs.stat("/data").unwrap(), old_inode);
+        fs.close_mounted().unwrap();
+        drop(fs);
+
+        // Normal read-only recovery ignores the durable but unselected root.
+        let fs = open(RecoveryPolicy::ReadOnly);
+        assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
+        assert_eq!(
+            fs.pool_runtime().load_root_reference(staged).unwrap(),
+            encode_root_commit(&next)
+        );
+        assert_eq!(fs.stat("/data").unwrap(), old_inode);
+        assert_eq!(fs.read_file("/data").unwrap(), expected);
+        drop(fs);
+
+        let mut fs = open(RecoveryPolicy::default());
+        let runtime = fs.pool_runtime_mut("select serial rebake fixture").unwrap();
+        let frontiers = runtime.pool().raw_member_next_records();
+        assert!(!runtime
+            .publish_filesystem_root_replacement(&before, staged, &staged_receipt)
+            .unwrap());
+        assert_eq!(runtime.pool().raw_member_next_records(), frontiers);
+        let current = runtime.capture_filesystem_root_replacement(id).unwrap();
+        assert!(runtime
+            .publish_filesystem_root_replacement(&current, staged, &staged_receipt)
+            .unwrap());
+        // The fixture does not install state into the running frontend.
+        // Suppress its Drop write path and reopen through normal authority.
+        fs.arm_mutation_reopen_fence();
+        drop(fs);
+        let fs = open(RecoveryPolicy::ReadOnly);
+        let runtime = fs.pool_runtime();
+        assert_eq!(runtime.dataset_root(id), Some(&staged));
+        assert_eq!(fs.stat("/data").unwrap(), new_inode);
+        assert_eq!(fs.read_file("/data").unwrap(), expected);
+        assert_eq!(runtime.load_snapshot_root(snapshot_id).unwrap(), snapshot);
+        let retained = decode_root_commit(
+            &runtime
+                .load_root_reference(snapshot.source_reference)
+                .unwrap(),
+        )
+        .unwrap();
+        let retained_state =
+            load_state_from_transaction_pool(runtime.pool(), &retained, auth).unwrap();
+        let retained_inode = retained_state.inodes.get(&inode).unwrap();
+        assert_eq!(retained_inode, &old_inode);
+        assert_eq!(
+            MountedContentReadAuthority::for_dataset(runtime.pool(), id)
+                .read_all(inode, retained_inode)
+                .unwrap(),
+            expected
+        );
+        assert_eq!(
+            runtime
+                .pool()
+                .get_with_current_receipt(DeviceIoClass::Data, old_key)
+                .unwrap()
+                .unwrap()
+                .1,
+            old_receipt
+        );
+        assert_eq!(
+            runtime
+                .pool()
+                .get_with_current_receipt(DeviceIoClass::Data, new_key)
+                .unwrap()
+                .unwrap()
+                .1,
+            new_receipt
+        );
+    }
+
     #[test]
     fn lifecycle_transaction_identity_preserves_occupied_keys_and_advances_ring() {
         use tidefs_local_object_store::{
