@@ -9239,10 +9239,8 @@ impl FuseVfsAdapter {
     /// Atomically swap the directory entries for two existing inodes.
     ///
     /// Delegates to the engine's `rename` with `RENAME_EXCHANGE` flag.
-    /// Both entries must exist; inode contents and metadata are untouched.
-    /// Works for files and directories.  Returns `ENOENT` if either entry
-    /// is missing, `ENOTDIR`/`EISDIR` for type mismatches, `EXDEV` for
-    /// cross-device swaps.
+    /// Both entries must exist. Their names are swapped without changing
+    /// inode identity or file contents. A file can exchange names with a directory.
     #[tracing::instrument(skip(self, ctx), fields(parent = %parent, newparent = %newparent, op = "exchange"))]
     pub fn dispatch_exchange_entry(
         &self,
@@ -39287,7 +39285,7 @@ mod tests {
     // --- Exchange tests -----------------------------------------------
 
     #[test]
-    fn exchange_two_files_swaps_contents() {
+    fn exchange_swaps_name_bindings_and_preserves_inode_data() {
         let fixture = adapter_fixture();
         let ctx = root_ctx();
         let (root, ino_a, ino_b) = {
@@ -39313,59 +39311,28 @@ mod tests {
             .dispatch_exchange_entry(&ctx, root.get(), b"exch_a.txt", root.get(), b"exch_b.txt")
             .expect("exchange dispatch");
 
-        // Verify via fresh engine handles
-        {
-            let engine = fixture.adapter.engine.lock().unwrap();
-            let fh_a = engine
-                .open(ino_a, libc::O_RDONLY as u32, &ctx)
-                .expect("open A");
-            let data_a = engine.read(&fh_a, 0, 5, &ctx).expect("read A");
-            assert_eq!(data_a, b"bbbbb", "file A should now have B content");
-            engine.release(&fh_a).ok();
-            let fh_b = engine
-                .open(ino_b, libc::O_RDONLY as u32, &ctx)
-                .expect("open B");
-            let data_b = engine.read(&fh_b, 0, 5, &ctx).expect("read B");
-            assert_eq!(data_b, b"aaaaa", "file B should now have A content");
-            engine.release(&fh_b).ok();
-        }
-    }
-
-    #[test]
-    fn exchange_preserves_inode_numbers() {
-        let fixture = adapter_fixture();
-        let ctx = root_ctx();
-        let (root, ino_a, ino_b) = {
-            let engine = fixture.adapter.engine.lock().unwrap();
-            let root = engine.get_root_inode(&ctx).expect("root inode");
-            let (attr_a, fh_a) = engine
-                .create(root, b"ino_a.txt", 0o644, libc::O_RDWR as u32, &ctx)
-                .expect("create A");
-            engine.write(&fh_a, 0, b"aaa", &ctx).expect("write A");
-            engine.flush(&fh_a, &ctx).expect("flush A");
-            engine.release(&fh_a).ok();
-            let (attr_b, fh_b) = engine
-                .create(root, b"ino_b.txt", 0o644, libc::O_RDWR as u32, &ctx)
-                .expect("create B");
-            engine.write(&fh_b, 0, b"bbbb", &ctx).expect("write B");
-            engine.flush(&fh_b, &ctx).expect("flush B");
-            engine.release(&fh_b).ok();
-            (root, attr_a.inode_id, attr_b.inode_id)
-        };
-
-        let ino_a_orig = ino_a.get();
-        let ino_b_orig = ino_b.get();
-
-        fixture
+        let left = fixture
             .adapter
-            .dispatch_exchange_entry(&ctx, root.get(), b"ino_a.txt", root.get(), b"ino_b.txt")
-            .expect("exchange dispatch");
+            .dispatch_lookup(&ctx, root.get(), b"exch_a.txt")
+            .expect("lookup left name");
+        let right = fixture
+            .adapter
+            .dispatch_lookup(&ctx, root.get(), b"exch_b.txt")
+            .expect("lookup right name");
+        assert_eq!(left.inode_id, ino_b);
+        assert_eq!(right.inode_id, ino_a);
 
         let engine = fixture.adapter.engine.lock().unwrap();
-        let attr_a = engine.getattr(ino_a, None, &ctx).expect("getattr A");
-        let attr_b = engine.getattr(ino_b, None, &ctx).expect("getattr B");
-        assert_eq!(attr_a.inode_id.get(), ino_a_orig);
-        assert_eq!(attr_b.inode_id.get(), ino_b_orig);
+        for (inode, bytes) in [(ino_a, b"aaaaa"), (ino_b, b"bbbbb")] {
+            let handle = engine
+                .open(inode, libc::O_RDONLY as u32, &ctx)
+                .expect("open original inode");
+            assert_eq!(
+                engine.read(&handle, 0, 5, &ctx).expect("read original inode"),
+                bytes
+            );
+            engine.release(&handle).expect("release handle");
+        }
     }
 
     #[test]
@@ -39394,31 +39361,6 @@ mod tests {
             )
             .expect_err("exchange with missing file should fail");
         assert_eq!(err, tidefs_types_vfs_core::Errno::ENOENT);
-    }
-
-    #[test]
-    fn exchange_directory_returns_eisdir() {
-        let fixture = adapter_fixture();
-        let ctx = root_ctx();
-        let (root, _) = {
-            let engine = fixture.adapter.engine.lock().unwrap();
-            let root = engine.get_root_inode(&ctx).expect("root inode");
-            let (_, fh) = engine
-                .create(root, b"reg.txt", 0o644, libc::O_RDWR as u32, &ctx)
-                .expect("create file");
-            engine.flush(&fh, &ctx).ok();
-            engine.release(&fh).ok();
-            engine
-                .mkdir(root, b"subdir", 0o755, &ctx)
-                .expect("mkdir subdir");
-            (root, ())
-        };
-
-        let err = fixture
-            .adapter
-            .dispatch_exchange_entry(&ctx, root.get(), b"reg.txt", root.get(), b"subdir")
-            .expect_err("exchange with directory should fail");
-        assert_eq!(err, tidefs_types_vfs_core::Errno::EISDIR);
     }
 
     #[test]

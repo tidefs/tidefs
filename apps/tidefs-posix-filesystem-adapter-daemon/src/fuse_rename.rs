@@ -110,13 +110,8 @@ impl FuseRenameDispatch {
         })
     }
 
-    /// `RENAME_EXCHANGE`: atomically swap source and target directory
-    /// entries.  Both must exist and be type-compatible.
-    ///
-    /// # Errors
-    ///
-    /// Returns `ENOENT` (source or target missing), `ENOTDIR`,
-    /// `EINVAL` (type mismatch or invalid flags), or `EXDEV` on failure.
+    /// `RENAME_EXCHANGE`: atomically swap two existing directory entries.
+    /// The engine checks namespace constraints; the entry types need not match.
     pub fn dispatch_engine_rename_exchange(
         &self,
         engine: &dyn VfsEngine,

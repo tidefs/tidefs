@@ -7,16 +7,13 @@ use std::ffi::CString;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::{FileExt, MetadataExt};
+use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use tidefs_local_filesystem::{
-    human::local_filesystem::StoreOptions, vfs_engine_impl::VfsLocalFileSystem, LocalFileSystem,
-    RootAuthenticationKey,
-};
-use tidefs_posix_filesystem_adapter_daemon::fuse_vfs_adapter::FuseVfsAdapter;
+#[allow(dead_code)]
+mod fuse_mount_harness;
+use fuse_mount_harness::MountedVfs;
 
 const RENAME_NOREPLACE: u32 = 1;
 const RENAME_EXCHANGE: u32 = 2;
@@ -27,70 +24,6 @@ fn test_lock() -> MutexGuard<'static, ()> {
     TEST_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn unique_test_root() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    std::env::temp_dir().join(format!(
-        "tidefs-rename-exchange-smoke-{}-{nanos}",
-        std::process::id()
-    ))
-}
-
-fn mount_options() -> Vec<fuser::MountOption> {
-    vec![
-        fuser::MountOption::FSName("tidefs-rename-exchange-smoke".to_string()),
-        fuser::MountOption::RW,
-        fuser::MountOption::NoDev,
-        fuser::MountOption::NoSuid,
-        fuser::MountOption::Subtype("tidefs".to_string()),
-    ]
-}
-
-struct MountedVfs {
-    root: PathBuf,
-    mount: PathBuf,
-    session: Option<fuser::BackgroundSession>,
-}
-
-impl MountedVfs {
-    fn new() -> Self {
-        let root = unique_test_root();
-        let store = root.join("store");
-        let mount = root.join("mnt");
-        fs::create_dir_all(&store).expect("create store dir");
-        fs::create_dir_all(&mount).expect("create mount dir");
-
-        let filesystem = LocalFileSystem::open_with_root_authentication_key(
-            &store,
-            StoreOptions::default(),
-            RootAuthenticationKey::demo_key(),
-        )
-        .expect("open local filesystem");
-        let engine = VfsLocalFileSystem::new(filesystem);
-        let adapter = FuseVfsAdapter::new(Box::new(engine)).expect("create FUSE VFS adapter");
-        let session = fuser::spawn_mount2(adapter, &mount, &mount_options()).expect("mount FUSE");
-
-        Self {
-            root,
-            mount,
-            session: Some(session),
-        }
-    }
-
-    fn path(&self, relative: &str) -> PathBuf {
-        self.mount.join(relative.trim_start_matches('/'))
-    }
-}
-
-impl Drop for MountedVfs {
-    fn drop(&mut self) {
-        drop(self.session.take());
-        let _ = fs::remove_dir_all(&self.root);
-    }
 }
 
 fn rename_exchange(old_path: &Path, new_path: &Path) -> io::Result<()> {
@@ -132,13 +65,15 @@ fn assert_raw_errno(err: &io::Error, expected: i32) {
 #[test]
 fn rename_exchange_swaps_regular_files_and_preserves_inodes() {
     let _guard = test_lock();
-    let mnt = MountedVfs::new();
+    let mnt = MountedVfs::new("tidefs-rename-exchange-smoke", &[], &[]);
     let left = mnt.path("/left.txt");
     let right = mnt.path("/right.txt");
     fs::write(&left, b"left contents").expect("write left file");
     fs::write(&right, b"right contents").expect("write right file");
-    let left_before = fs::metadata(&left).expect("left metadata before exchange");
-    let right_before = fs::metadata(&right).expect("right metadata before exchange");
+    let left_fd = fs::File::open(&left).expect("open left before exchange");
+    let right_fd = fs::File::open(&right).expect("open right before exchange");
+    let left_before = left_fd.metadata().expect("left metadata before exchange");
+    let right_before = right_fd.metadata().expect("right metadata before exchange");
 
     rename_exchange(&left, &right).expect("RENAME_EXCHANGE regular files through FUSE mount");
 
@@ -154,12 +89,23 @@ fn rename_exchange_swaps_regular_files_and_preserves_inodes() {
         fs::read(&right).expect("read exchanged right"),
         b"left contents"
     );
+
+    let mut left_bytes = [0; b"left contents".len()];
+    let mut right_bytes = [0; b"right contents".len()];
+    left_fd
+        .read_exact_at(&mut left_bytes, 0)
+        .expect("read held left descriptor");
+    right_fd
+        .read_exact_at(&mut right_bytes, 0)
+        .expect("read held right descriptor");
+    assert_eq!(&left_bytes, b"left contents");
+    assert_eq!(&right_bytes, b"right contents");
 }
 
 #[test]
 fn rename_exchange_swaps_directories_across_parents() {
     let _guard = test_lock();
-    let mnt = MountedVfs::new();
+    let mnt = MountedVfs::new("tidefs-rename-exchange-smoke", &[], &[]);
     fs::create_dir(mnt.path("/a")).expect("create parent a");
     fs::create_dir(mnt.path("/b")).expect("create parent b");
     fs::create_dir(mnt.path("/a/left")).expect("create left dir");
@@ -203,23 +149,57 @@ fn rename_exchange_swaps_directories_across_parents() {
 }
 
 #[test]
-fn rename_exchange_file_and_directory_returns_current_unsupported_boundary() {
+fn rename_exchange_file_and_nonempty_directory_survives_remount() {
     let _guard = test_lock();
-    let mnt = MountedVfs::new();
-    let file = mnt.path("/plain-file");
-    let dir = mnt.path("/plain-dir");
+    let mut mnt = MountedVfs::new("tidefs-rename-exchange-smoke", &[], &["a", "b"]);
+    let file = mnt.path("/a/plain-file");
+    let dir = mnt.path("/b/plain-dir");
     fs::write(&file, b"plain file").expect("write file");
     fs::create_dir(&dir).expect("create dir");
+    fs::write(dir.join("child"), b"child data").expect("write child");
+    let file_ino = fs::metadata(&file).expect("file before exchange").ino();
+    let dir_ino = fs::metadata(&dir).expect("dir before exchange").ino();
+    let child_ino = fs::metadata(dir.join("child"))
+        .expect("child before exchange")
+        .ino();
 
-    let err = rename_exchange(&file, &dir).expect_err("file/dir exchange should fail");
+    rename_exchange(&file, &dir).expect("exchange file and nonempty directory across parents");
 
-    assert_raw_errno(&err, libc::EOPNOTSUPP);
+    let assert_exchanged = || {
+        let from = fs::metadata(&file).expect("directory at the file's old name");
+        let to = fs::metadata(&dir).expect("file at the directory's old name");
+        assert!(from.is_dir());
+        assert!(to.is_file());
+        assert_eq!(from.ino(), dir_ino);
+        assert_eq!(to.ino(), file_ino);
+        assert_eq!(fs::read(&dir).expect("read exchanged file"), b"plain file");
+        let child = file.join("child");
+        assert_eq!(
+            fs::metadata(&child)
+                .expect("read exchanged child metadata")
+                .ino(),
+            child_ino
+        );
+        assert_eq!(
+            fs::read(child).expect("read exchanged child"),
+            b"child data"
+        );
+    };
+    assert_exchanged();
+    for parent in [mnt.path("/a"), mnt.path("/b")] {
+        fs::File::open(parent)
+            .expect("open parent")
+            .sync_all()
+            .expect("sync parent");
+    }
+    mnt.remount();
+    assert_exchanged();
 }
 
 #[test]
 fn rename_exchange_missing_source_returns_enoent() {
     let _guard = test_lock();
-    let mnt = MountedVfs::new();
+    let mnt = MountedVfs::new("tidefs-rename-exchange-smoke", &[], &[]);
     let missing = mnt.path("/missing.txt");
     let present = mnt.path("/present.txt");
     fs::write(&present, b"present").expect("write present file");
@@ -232,7 +212,7 @@ fn rename_exchange_missing_source_returns_enoent() {
 #[test]
 fn rename_exchange_same_name_is_noop() {
     let _guard = test_lock();
-    let mnt = MountedVfs::new();
+    let mnt = MountedVfs::new("tidefs-rename-exchange-smoke", &[], &[]);
     let same = mnt.path("/same.txt");
     fs::write(&same, b"same contents").expect("write file");
     let before = fs::metadata(&same).expect("metadata before same-name exchange");
@@ -247,7 +227,7 @@ fn rename_exchange_same_name_is_noop() {
 #[test]
 fn rename_exchange_combined_with_noreplace_returns_einval() {
     let _guard = test_lock();
-    let mnt = MountedVfs::new();
+    let mnt = MountedVfs::new("tidefs-rename-exchange-smoke", &[], &[]);
     let left = mnt.path("/left.txt");
     let right = mnt.path("/right.txt");
     fs::write(&left, b"left").expect("write left file");
