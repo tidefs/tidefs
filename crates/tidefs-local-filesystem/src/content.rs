@@ -3222,7 +3222,8 @@ pub(crate) fn write_chunked_content_with_patch_batch<S: ContentWriteStore>(
 
 // Every touched predecessor chunk must be supplied in full. A growing short
 // predecessor tail must be replaced, since its old length cannot stay selected.
-// An unaligned suffix can zero-fill its prefix if the whole chunk is new.
+// Partial writes into wholly new chunks can be overlaid on zeros. Extents
+// arrive in file order; charge the union of their touched chunk ranges.
 pub(crate) fn detached_replacement_bytes(
     grain: u32,
     base_size: u64,
@@ -3237,19 +3238,25 @@ pub(crate) fn detached_replacement_bytes(
     let mut tail_supplied = base_size == size || tail_start == base_size;
     let mut reaches_eof = base_size == size;
     let mut total = 0_u64;
+    let mut previous_end = 0;
+    let mut charged_end = 0;
     for (start, len) in extents {
         let len = len as u64;
         let end = start.checked_add(len)?;
         let chunk_start = start - start % grain;
-        let prefix = start - chunk_start;
-        if len == 0 || end > size || (end != size && end % grain != 0)
-            || (prefix != 0 && (chunk_start < base_size || end != size))
+        let last_chunk_start = (end.saturating_sub(1) / grain) * grain;
+        if len == 0 || start < previous_end || end > size
+            || (start != chunk_start && chunk_start < base_size)
+            || (end != size && end % grain != 0 && last_chunk_start < base_size)
         {
             return None;
         }
         tail_supplied |= start <= tail_start && tail_start < end;
         reaches_eof |= end == size;
-        total = total.checked_add(end - chunk_start)?;
+        let chunk_end = end.saturating_add((grain - end % grain) % grain).min(size);
+        total = total.checked_add(chunk_end - chunk_start.max(charged_end))?;
+        previous_end = end;
+        charged_end = chunk_end;
     }
     (tail_supplied && reaches_eof && total != 0).then_some(total)
 }
@@ -3278,9 +3285,13 @@ pub(crate) fn write_mounted_content_with_patch_batch(
         } else {
             let size = request.new_record.size;
             let grain_bytes = u64::from(grain);
+            let mut covered_end = 0;
             let replaced = request.patches.iter().flat_map(|patch| {
                 let first = patch.offset / grain_bytes;
-                first..patch.offset.saturating_add(patch.bytes.len() as u64).div_ceil(grain_bytes)
+                let end = patch.offset.saturating_add(patch.bytes.len() as u64).div_ceil(grain_bytes);
+                let range = first.max(covered_end)..end;
+                covered_end = end;
+                range
             });
             let complete_chunks = detached_replacement_bytes(
                 grain, predecessor.file_size, size,

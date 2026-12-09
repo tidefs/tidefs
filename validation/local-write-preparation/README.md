@@ -75,8 +75,8 @@ the old short final chunk changes length. Reopen checks the exact prefix,
 the new data, and the gap with `SEEK_HOLE` and `SEEK_DATA`. Use `serial`
 on the baseline and `overlap` on the candidate with `--extents
 extend-disjoint` to add a second, separated extent at 1 MiB. Both gaps must
-remain sparse on reopen. `serial --extents extend-disjoint-partial` checks
-that a partially written interior chunk still takes the guarded path.
+remain sparse on reopen. `overlap --extents extend-disjoint-partial` uses
+the same check for a partially written wholly new interior chunk.
 Use `--extents extend-mixed` with `serial` on the baseline and `overlap` on
 the candidate for a batch replacing a full predecessor chunk and writing
 past EOF. Reopen checks the replacement, the old bytes on either side,
@@ -92,6 +92,9 @@ the candidate for a 64 KiB suffix starting 96 KiB inside a wholly new chunk.
 Reopen checks the zero prefix and both touched chunks. `serial --extents
 extend-suffix-over-limit` writes 448 KiB at the same offset and stays guarded:
 the 96 KiB zero prefix puts preparation over the byte limit.
+Use `--extents extend-shared-chunk` with `serial` on the baseline and
+`overlap` on the candidate for two separated writes in the same new chunk.
+Reopen checks both writes, the zeros between them, and the leading hole.
 
 Run `ready-serial` on the instrumented baseline and `ready-overlap` on the
 instrumented candidate to pause two 384 KiB encodes at once. The baseline's

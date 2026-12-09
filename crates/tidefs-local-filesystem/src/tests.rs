@@ -186,7 +186,20 @@ fn detached_unaligned_suffix_charges_its_zero_prefix() {
     let eof = start + len as u64;
     assert_eq!(detached_replacement_bytes(grain, 3 * chunk, eof, [(start, len)]), Some(3 * chunk / 4));
     assert_eq!(detached_replacement_bytes(grain, start, eof, [(start, len)]), None);
-    assert_eq!(detached_replacement_bytes(grain, 3 * chunk, 18 * chunk, [(start, len), (17 * chunk, chunk as usize)]), None);
+    assert_eq!(detached_replacement_bytes(grain, 3 * chunk, 18 * chunk, [(start, len), (17 * chunk, chunk as usize)]), Some(2 * chunk));
+}
+
+#[test]
+fn detached_partial_new_chunk_is_charged_once() {
+    let grain = content_chunk_size();
+    let chunk = u64::from(grain);
+    let first = chunk / 4;
+    let second = chunk / 2;
+    let len = (chunk / 8) as usize;
+    let eof = second + len as u64;
+    let extents = [(first, len), (second, len)];
+    assert_eq!(detached_replacement_bytes(grain, chunk, chunk + eof, extents.map(|(start, len)| (chunk + start, len))), Some(eof));
+    assert_eq!(detached_replacement_bytes(grain, chunk, chunk, extents), None);
 }
 
 fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, extents: &[(usize, usize)]) {

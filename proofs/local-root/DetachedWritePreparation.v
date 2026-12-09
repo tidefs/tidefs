@@ -398,3 +398,22 @@ Proof.
     assert (B : (index <? stop) = true) by (apply Nat.ltb_lt; lia).
     now rewrite A, B.
 Qed.
+
+(* Separate dirty slices may share a wholly new chunk. Overlaying both on
+   zeros gives the same visible bytes as overlaying both on the predecessor. *)
+Theorem shared_new_chunk_uses_only_captured_bytes old_eof index a b c d prior p q :
+  old_eof <= index -> (forall i, old_eof <= i -> prior i = 0) ->
+  overwrite_range_byte c d (overwrite_range_byte a b prior p) q index =
+  overwrite_range_byte c d (overwrite_range_byte a b (fun _ => 0) p) q index.
+Proof.
+  intros Hindex Hzero. unfold overwrite_range_byte.
+  destruct ((c <=? index) && (index <? d)), ((a <=? index) && (index <? b));
+    try reflexivity. now apply Hzero.
+Qed.
+
+(* A later dirty extent can start in a chunk already charged. Only its
+   end beyond the previous rounded end adds preparation bytes. *)
+Theorem shared_chunk_is_charged_once first previous next :
+  first <= previous -> previous <= next ->
+  previous - first + (next - previous) = next - first.
+Proof. lia. Qed.

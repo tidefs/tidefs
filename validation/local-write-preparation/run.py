@@ -39,7 +39,7 @@ MIXED_EXTENSIONS = ("extend-mixed", "extend-mixed-partial")
 TAIL_EXTENSIONS = ("extend-tail", "extend-tail-partial")
 SUFFIX_EXTENSIONS = ("extend-suffix", "extend-suffix-over-limit")
 EXTENSIONS = ("extend-sparse", "extend-sparse-unaligned", *DISJOINT_EXTENSIONS,
-              *MIXED_EXTENSIONS, *TAIL_EXTENSIONS, *SUFFIX_EXTENSIONS)
+              *MIXED_EXTENSIONS, *TAIL_EXTENSIONS, *SUFFIX_EXTENSIONS, "extend-shared-chunk")
 EXTENSION_START = 2 << 20
 LARGE_OVERWRITES = ("overwrite-large-chunk", "overwrite-large-full", "overwrite-disjoint",
                     "overwrite-disjoint-unaligned")
@@ -83,6 +83,9 @@ def overwrite(shape):
 
 def extension(shape):
     tail = (EXTENSION_START, APPEND_BYTES)
+    if shape == "extend-shared-chunk":
+        return [(EXTENSION_START + (16 << 10), CHILD[:32 << 10]),
+                (EXTENSION_START + (80 << 10), CHILD[80 << 10:112 << 10])]
     if shape in SUFFIX_EXTENSIONS:
         length = (64 if shape == "extend-suffix" else 448) << 10
         return [(EXTENSION_START + (96 << 10), LARGE_OVERWRITE[:length])]
@@ -184,6 +187,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
                               "extend-mixed": "16", "extend-mixed-partial": "16",
                               "extend-tail": "2", "extend-tail-partial": "2",
                               "extend-suffix": "17", "extend-suffix-over-limit": "17",
+                              "extend-shared-chunk": "16",
                               "overwrite-large-chunk": "4", "overwrite-disjoint": "4",
                               "overwrite-disjoint-unaligned": "4"}.get(shape)
                 if instrument and gate_chunk:
@@ -413,7 +417,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
                     assert os.lseek(f.fileno(), hole_start, os.SEEK_HOLE) == hole_start
                     first_extension = next(offset for offset, _ in extents if offset >= len(previous))
                     next_data = os.lseek(f.fileno(), hole_start, os.SEEK_DATA)
-                    if shape in SUFFIX_EXTENSIONS:
+                    if shape in SUFFIX_EXTENSIONS or shape == "extend-shared-chunk":
                         assert EXTENSION_START <= next_data <= first_extension
                     else:
                         assert next_data == first_extension
