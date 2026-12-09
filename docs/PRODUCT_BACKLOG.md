@@ -433,10 +433,13 @@ reported current topology, physical capacity, and FUSE counters on retry.
 The nonzero-offset child read still completed during the held writer.
 Neither status change alters stop or export completion.
 
-**Taken — bounded live FUSE catalog listing admission (snajpagent):**
-make `dataset list` return a retryable busy refusal when the mounted engine
-or Pool owner is held. Do not list cached rows or fall back to offline
-media. Verify live rows on retry; leave catalog mutations unchanged.
+**Bounded live FUSE catalog listing admission:** `dataset list` returns a
+retryable `owner_busy` refusal when the mounted engine or Pool owner is held.
+The [Linux FUSE regression](../validation/local-read-progress/README.md)
+held the writer's actual member barrier. Text and JSON both refused without
+rows; on `6cf012b09` both waited. Retry returned both mounted datasets and
+current capacity. The cold child read still completed during the hold; both
+files matched after reopen. Catalog mutation and offline listing are unchanged.
 
 **Independent ready new-file closes:** one preparation credit is reserved
 for the primary mount and one for attached mounts. An excess eligible close
