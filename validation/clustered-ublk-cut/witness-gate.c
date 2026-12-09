@@ -11,7 +11,7 @@
 
 /* Test-only: delay delivery of the actual payload pread to its decoder.
  * Match the fixture's distinct 0xcb prefix and the exact selected member
- * inode. One rename claims the gate; another read can pass the same bytes. */
+ * inode. Each armed name can block just one read. */
 ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
 {
     ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
@@ -22,12 +22,17 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
     if (!dir || strlen(dir) >= PATH_MAX - 16) return got;
 
     char armed[PATH_MAX], held[PATH_MAX], release[PATH_MAX];
-    snprintf(armed, sizeof armed, "%s/armed", dir);
     struct stat expected, actual;
-    if (stat(armed, &expected) || fstat(fd, &actual) ||
-        expected.st_dev != actual.st_dev || expected.st_ino != actual.st_ino) return got;
-    snprintf(held, sizeof held, "%s/held", dir);
-    if (rename(armed, held)) return got;
+    if (fstat(fd, &actual)) return got;
+    for (unsigned slot = 0;; ++slot) {
+        if (slot == 2) return got;
+        const char *suffix = slot ? "2" : "";
+        snprintf(armed, sizeof armed, "%s/armed%s", dir, suffix);
+        if (stat(armed, &expected) || expected.st_dev != actual.st_dev ||
+            expected.st_ino != actual.st_ino) continue;
+        snprintf(held, sizeof held, "%s/held%s", dir, suffix);
+        if (!rename(armed, held)) break;
+    }
 
     snprintf(release, sizeof release, "%s/release", dir);
     for (unsigned i = 0; i < 500; ++i) {
