@@ -3974,18 +3974,28 @@ The mounted reservation test also runs with a separately mounted child as
 its competing writer. Both cases check the selected reservation, the synced
 prefix, the zero tail and the competing file on read-only reopen after a
 mount-owner kill, before requiring the full original grant to be writable.
-File payload admission now protects other filesystems' selected grants and
-any greater unpublished grants. On a 96 MiB member, a separately mounted
-child on `4dc2225a` synced 86 MiB and the root could not sync even the first
-MiB of its grant. With peer grants protected, the root synced all of its
-4 MiB and 8 MiB grants after the child synced 83 MiB and 79 MiB respectively.
-Both files and the reservation ledger were verified after a mount-owner kill.
-This is a lower bound for peer admission, not full funding: with a 16 MiB
-grant, the child synced 72 MiB and the root still stopped after 15 MiB.
-In a comparison that stopped the child at 71 MiB, the root's last 1 MiB
-write and sync appended 1,091,421 bytes in 51 records. Future admission
-must cover durable publication as well as payload. The 16 MiB regression
-still requires the full grant.
+On a 96 MiB member, an ordinary writer on `d3ee8c8f` could sync 86 MiB to
+another inode and leave none of a synced 4, 8 or 16 MiB grant writable.
+Buffered write admission now protects grants outside the extent being
+converted. The Pool charges competing growth for a framed object and its
+placement receipts per filesystem accounting block, rather than counting
+the grant's logical bytes as its entire cost. The selected ledger and
+`space.reserved` remain in logical bytes.
+
+With incompressible 1 MiB writes and a sync after each write, the other
+inode synced 82, 78 and 69 MiB respectively; the grant holder synced and
+recovered all 4, 8 and 16 MiB. A separately mounted child also stopped at
+69 MiB with a 16 MiB parent grant, and the parent recovered all 16 MiB.
+Each run reopened read-only after killing the mount owner and checked both
+files and the remaining reservation. The unchanged 16 MiB mounted tests
+also require full conversion with buffered writes.
+
+This is not full funding for arbitrary sync intervals. On copies of the
+same 96 MiB image with a 64 MiB competitor already durable, syncing every
+4 KiB still stopped after 4,145,152 bytes, just as on `d3ee8c8f`. Reopen
+verified the written prefix, zero tail and all 12,632,064 unspent bytes.
+The allocator must still fund repeated metadata publication and preserve
+usable space for the remaining grant. Power loss is a separate gate.
 
 On two copies of the same exhausted Pool, 13,254,656 granted bytes remained.
 Truncating the competitor from 64 MiB to zero let the reserved file sync
