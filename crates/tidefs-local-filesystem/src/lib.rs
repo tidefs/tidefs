@@ -3081,6 +3081,13 @@ impl MountedRawStoreDiagnostics<'_> {
     }
 }
 
+struct ReflinkPlan {
+    source_layout: ContentLayout,
+    entries: BTreeMap<ObjectKey, u64>,
+    allocation_bytes: u64,
+    materialized_bytes: u64,
+}
+
 #[derive(Default)]
 struct RewriteTrimPlan {
     trimmable: Vec<ObjectKey>,
@@ -8957,14 +8964,21 @@ impl PoolDatasetOwner {
         source_inode_id: InodeId,
         source_record: &InodeRecord,
         dest_record: &InodeRecord,
-    ) -> Result<(BTreeMap<ObjectKey, u64>, u64, u64)> {
+    ) -> Result<ReflinkPlan> {
+        // The exclusive owner does not replace the source between admission
+        // and the clone. Hand the verified layout to the serial writer.
         let content_reader = self.mounted_content_reader();
         let source_layout = content_reader.read_layout(source_inode_id, source_record)?;
         let planned_entries =
             planned_reflink_allocation_entries_for_source_layout(dest_record, &source_layout)?;
         let allocation_bytes = allocation_bytes(&planned_entries)?;
         let materialized_bytes = materialized_content_bytes_for_layout(&source_layout)?;
-        Ok((planned_entries, allocation_bytes, materialized_bytes))
+        Ok(ReflinkPlan {
+            source_layout,
+            entries: planned_entries,
+            allocation_bytes,
+            materialized_bytes,
+        })
     }
 
     fn record_file_content_extents_from_layout(
@@ -10370,13 +10384,17 @@ impl PoolDatasetOwner {
             subtree_rev: 0,
         };
 
-        let (planned_entries, allocation_bytes, materialized_bytes) =
-            self.reflink_clone_content_plan(source_inode_id, &source_record, &dest_record)?;
+        let ReflinkPlan {
+            source_layout,
+            entries,
+            allocation_bytes,
+            materialized_bytes,
+        } = self.reflink_clone_content_plan(source_inode_id, &source_record, &dest_record)?;
         #[cfg(feature = "policy-observation")]
         let new_blocks = allocation_bytes / content_chunk_size() as u64;
         #[cfg(feature = "policy-observation")]
         self.ensure_obligation_capacity("staging_dirty", new_blocks, Some(planned_inode_id))?;
-        self.ensure_content_capacity_with_planned_inode(None, planned_entries)?;
+        self.ensure_content_capacity_with_planned_inode(None, entries)?;
 
         self.begin_mutation("reflink file")?; // was: let previous_state = self.filesystem.state.clone()
                                               // Re-verify dest parent exists after lock acquisition.
@@ -10406,8 +10424,8 @@ impl PoolDatasetOwner {
             reflink_chunked_content(
                 self.filesystem.dedup_enabled,
                 &mut content_store,
-                source_inode_id,
                 &source_record,
+                source_layout,
                 &dest_record,
                 &mut dedup,
                 &self.filesystem.content_compression_policy,
@@ -15502,16 +15520,17 @@ impl PoolDatasetOwner {
         dest_record.data_version = planned_tick;
         dest_record.metadata_version = planned_tick;
 
-        let (planned_entries, _allocation_bytes, _materialized_bytes) =
-            self.reflink_clone_content_plan(source_inode_id, &source_record, &dest_record)?;
+        let ReflinkPlan {
+            source_layout,
+            entries,
+            allocation_bytes: _allocation_bytes,
+            ..
+        } = self.reflink_clone_content_plan(source_inode_id, &source_record, &dest_record)?;
         #[cfg(feature = "policy-observation")]
         let new_blocks = _allocation_bytes / content_chunk_size() as u64;
         #[cfg(feature = "policy-observation")]
         self.ensure_obligation_capacity("staging_dirty", new_blocks, Some(dest_inode_id))?;
-        self.ensure_content_capacity_with_planned_inode(
-            Some(dest_inode_id),
-            planned_entries.clone(),
-        )?;
+        self.ensure_content_capacity_with_planned_inode(Some(dest_inode_id), entries)?;
 
         self.begin_mutation("reflink inode content")?; // was: let previous_state = self.filesystem.state.clone()
         let tick = self.bump_generation();
@@ -15529,8 +15548,8 @@ impl PoolDatasetOwner {
             reflink_chunked_content(
                 self.filesystem.dedup_enabled,
                 &mut content_store,
-                source_inode_id,
                 &source_record,
+                source_layout,
                 &dest_record,
                 &mut dedup,
                 &self.filesystem.content_compression_policy,

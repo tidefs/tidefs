@@ -3916,26 +3916,20 @@ pub(crate) fn content_chunk_start(grain: u32, chunk_index: u64) -> Result<u64> {
 pub(crate) fn reflink_chunked_content<S: ContentWriteStore>(
     dedup_enabled: bool,
     store: &mut S,
-    source_inode_id: InodeId,
     source_record: &InodeRecord,
+    source_layout: ContentLayout,
     dest_record: &InodeRecord,
     dedup_index: &mut DedupIndex,
     compression_policy: &ContentCompressionPolicy,
 ) -> Result<()> {
-    let source_layout =
-        read_content_layout_from_write_store(store, source_inode_id, source_record)?;
+    let source_inode_id = source_record.inode_id;
     match source_layout {
         ContentLayout::Inline(content) => {
             // Inline content cannot be shared at the chunk level; write the
             // entire content as a new inline object for the destination.
-            let dest_content = crate::records::ContentObject {
-                inode_id: dest_record.inode_id,
-                data_version: dest_record.data_version,
-                bytes: content.bytes.clone(),
-            };
             store.put(
                 content_object_key_for_version(dest_record.inode_id, dest_record.data_version),
-                &crate::encoding::encode_content(dest_record, &dest_content.bytes),
+                &crate::encoding::encode_content(dest_record, &content.bytes),
             )?;
         }
         ContentLayout::Chunked(ref manifest) => {
@@ -4704,11 +4698,13 @@ mod tests {
 
         let mut dedup_index = DedupIndex::new();
         let mut store = pool.primary_store_mut();
+        let layout = read_content_layout_from_write_store(&store, source.inode_id, &source)
+            .expect("verify source layout for reflink admission");
         let error = reflink_chunked_content(
             true,
             &mut store,
-            source.inode_id,
             &source,
+            layout,
             &destination,
             &mut dedup_index,
             &ContentCompressionPolicy::off(),

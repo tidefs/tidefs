@@ -6768,7 +6768,12 @@ impl VfsLocalFileSystem {
         dest_record.data_version = planned_tick;
         dest_record.metadata_version = planned_tick;
 
-        let (planned_entries, allocation_bytes, materialized_bytes) = fs
+        let crate::ReflinkPlan {
+            source_layout,
+            entries,
+            allocation_bytes,
+            materialized_bytes,
+        } = fs
             .reflink_clone_content_plan(source_fh.inode_id, &source_record, &dest_record)
             .map_err(|e| map_errno(&e))?;
         #[cfg(feature = "policy-observation")]
@@ -6776,7 +6781,7 @@ impl VfsLocalFileSystem {
         #[cfg(feature = "policy-observation")]
         fs.ensure_obligation_capacity("staging_dirty", new_blocks, Some(dest_fh.inode_id))
             .map_err(|e| map_errno(&e))?;
-        fs.ensure_content_capacity_with_planned_inode(Some(dest_fh.inode_id), planned_entries)
+        fs.ensure_content_capacity_with_planned_inode(Some(dest_fh.inode_id), entries)
             .map_err(|e| map_errno(&e))?;
 
         fs.begin_mutation("clone VFS file content")
@@ -6806,8 +6811,8 @@ impl VfsLocalFileSystem {
             reflink_chunked_content(
                 dedup_enabled,
                 &mut content_store,
-                source_fh.inode_id,
                 &source_record,
+                source_layout,
                 &dest_record,
                 &mut dedup,
                 &compression_policy,
