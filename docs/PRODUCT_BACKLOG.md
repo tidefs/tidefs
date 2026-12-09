@@ -3177,6 +3177,10 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
+**Taken — snajpagent, canonical rebake prefix handoff:** inspect the
+encoded prefix at the existing raw write boundary and distinguish the
+speculative Store cursor from the published state. Diagnostic only.
+
 `RebakeWriteCustody.v` checks separate release of write completion credit
 and append space. The serial append plan is not a reservation outside
 the Pool borrow, and the private provider's import lock does not exclude
