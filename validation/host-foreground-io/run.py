@@ -158,13 +158,15 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-receipt-barriers-cut', 'detached-file-receipt-barriers-child',
                     'detached-file-receipt-barriers-provider-loss',
                     'detached-file-receipt-saturation', 'detached-file-receipt-saturation-child',
-                    'detached-file-receipt-saturation-cut', 'detached-file-receipt-saturation-control')
+                    'detached-file-receipt-saturation-cut', 'detached-file-receipt-saturation-control',
+                    'detached-file-receipt-saturation-provider-loss')
 detached_file = scenario.startswith('detached-file')
 receipt_media_cut = {'detached-file-receipt-prefix-cut': 'prefix',
                      'detached-file-receipt-pair-cut': 'pair'}.get(scenario)
 receipt_hold = scenario.startswith('detached-file-receipt')
 body_saturation = scenario.startswith('detached-file-receipt-saturation')
 saturation_control = scenario == 'detached-file-receipt-saturation-control'
+saturation_provider_loss = scenario == 'detached-file-receipt-saturation-provider-loss'
 file_barriers = scenario.startswith('detached-file-receipt-barriers')
 barriers_control = scenario == 'detached-file-receipt-barriers-control'
 barriers_provider_loss = scenario == 'detached-file-receipt-barriers-provider-loss'
@@ -498,9 +500,9 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     parked = lambda: a.log.read_bytes().count(b'fuse file barrier parked')
                     until(lambda: parked() == 8, held)
                     assert not select([p.stdout for p in barrier_clients], [], [], .08)[0]
-                    overflow, replacement = extra_barriers[4:]
-                    overflow.stdin.write(b'g')
-                    assert select([overflow.stdout], [], [], 3)[0] and overflow.stdout.readline() == b'error 11\n'
+                    barrier_overflow, replacement = extra_barriers[4:]
+                    barrier_overflow.stdin.write(b'g')
+                    assert select([barrier_overflow.stdout], [], [], 3)[0] and barrier_overflow.stdout.readline() == b'error 11\n'
                     interrupted = barrier_rows[-1][0]
                     interrupted.send_signal(signal.SIGUSR1)
                     assert select([interrupted.stdout], [], [], 3)[0] and interrupted.stdout.readline() == b'interrupted\n'
@@ -560,10 +562,11 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         early = select([p.stdout for p in barrier_clients], [], [], .08)[0]
                         assert not early, [fd.readline() for fd in early]
                         assert (a.mount / 'guard').stat().st_size == len(guard)
-                    if barriers_provider_loss:
+                    if barriers_provider_loss or saturation_provider_loss:
                         worker.kill()
                         assert worker.wait(timeout=10) == -signal.SIGKILL
-                        for proc in barrier_clients:
+                        failed = [live_queued] if saturation_provider_loss else barrier_clients
+                        for proc in failed:
                             assert select([proc.stdout], [], [], 5)[0]
                             assert proc.stdout.readline() == b'error 5\n'
                         assert held.wait(timeout=5) != 0 and second.wait(timeout=5) != 0
@@ -575,6 +578,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         a.start('--read-only')
                         a.exact()
                         assert first.read_bytes() == other.read_bytes() == b''
+                        assert all(path.read_bytes() == b'' for path in parked_paths)
                         a.export()
                         print(f'{scenario}: provider loss refused parked barriers and preserved predecessors')
                         raise SystemExit(0)
@@ -617,7 +621,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     else:
                         release.write(b'g')
                         if file_barriers:
-                            for proc in (interrupted, overflow):
+                            for proc in (interrupted, barrier_overflow):
                                 proc.stdin.write(b'c')
                             for proc in barrier_clients:
                                 assert select([proc.stdout], [], [], 8)[0]

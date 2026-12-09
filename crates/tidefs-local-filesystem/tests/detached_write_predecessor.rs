@@ -75,7 +75,7 @@ fn completed_body_with_changed_predecessor_does_not_enter_the_filesystem() {
     let handle = engine.open(file.inode_id, O_WRONLY, &ctx).unwrap();
     let grain = content_chunk_size() as usize;
     let payload: Vec<_> = (0..grain).map(|i| (i / 59 ^ i / 1021) as u8).collect();
-    let mut attempt = engine.begin_deferred_write(&handle, &payload).unwrap()
+    let mut attempt = engine.begin_deferred_write(&handle, payload.into()).unwrap()
         .expect("file fits the staged carrier");
 
     let owner = engine.shared_pool_owner();
