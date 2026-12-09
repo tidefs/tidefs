@@ -1682,6 +1682,129 @@ mod tests {
     }
 
     #[test]
+    fn raw_snapshot_release_survives_reopen_and_retires_exact_pairs() {
+        use crate::{DeviceIoClass, ReclaimQueueFamily, RootAuthenticationKey, StoreOptions};
+        use std::path::PathBuf;
+        use tidefs_local_object_store::ObjectKey;
+
+        let dir = tempfile::tempdir().unwrap();
+        let member = if let Some(path) = std::env::var_os("TIDEFS_TEST_SNAPSHOT_RELEASE_MEMBER") {
+            let path = PathBuf::from(path);
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::unix::fs::FileTypeExt;
+                assert!(path.metadata().unwrap().file_type().is_block_device());
+            }
+            path
+        } else {
+            let path = dir.path().join("member.img");
+            std::fs::File::create(&path).unwrap().set_len(64 << 20).unwrap();
+            path
+        };
+        let open = |policy| {
+            let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                dir.path(),
+                std::slice::from_ref(&member),
+                "tidefs",
+                tidefs_local_object_store::pool::PoolRedundancyPolicy::default(),
+                StoreOptions::default(),
+                RootAuthenticationKey::demo_key(),
+                policy,
+            ).unwrap();
+            fs.stop_background_scheduler();
+            fs
+        };
+        let mut fs = open(RecoveryPolicy::default());
+        fs.enable_idle_reclaim();
+        let bytes = |tag: u8| (0..256 * 1024).map(|i| (i as u8).wrapping_add(tag)).collect::<Vec<_>>();
+        seed_file(&mut fs, "/guard", b"surviving guard");
+        fs.create_snapshot("keep").unwrap();
+        seed_file(&mut fs, "/released", &bytes(1));
+        fs.create_snapshot("release").unwrap();
+        fs.create_clone("last", "release").unwrap();
+        fs.write_file("/released", 0, &bytes(2)).unwrap();
+        fs.sync_all().unwrap();
+
+        let record = fs.snapshot_summary("release").unwrap().source_root;
+        let keyspace = fs.object_keyspace();
+        let root = crate::root_commit_from_summary(&record);
+        let (_, manifest, _) = crate::recovery::read_pool_authenticated_transaction_manifest(
+            fs.store.pool(), &root, RootAuthenticationKey::demo_key(), keyspace,
+        ).unwrap();
+        let known = keyspace.transaction_manifest(root.transaction_id);
+        let chunks: Vec<_> = manifest.entries.into_iter().filter(|entry| {
+            entry.role == crate::TransactionManifestObjectRole::VersionedContentChunk
+        }).map(|entry| entry.object_key).collect();
+        assert!(!chunks.is_empty());
+        let released: Vec<_> = { // Only chunks not named by current or surviving guard roots.
+            let current = fs.selected_committed_root_summary().unwrap();
+            let (_, live, _) = crate::recovery::read_pool_authenticated_transaction_manifest(
+                fs.store.pool(), &crate::root_commit_from_summary(&current),
+                RootAuthenticationKey::demo_key(), keyspace,
+            ).unwrap();
+            chunks.into_iter().filter(|key| !live.entries.iter().any(|entry| entry.object_key == *key)).collect()
+        };
+        assert!(!released.is_empty());
+        fs.filesystem.reclaim_queue.lock().unwrap().delete_batch(
+            &released.iter().map(|key| ReclaimObjectKey(*key.as_bytes())).collect(),
+        ).unwrap();
+
+        fs.delete_snapshot("release").unwrap();
+        let queued = |fs: &LocalFileSystem, key: ObjectKey| {
+            fs.filesystem.reclaim_queue.lock().unwrap().get(&ReclaimObjectKey(*key.as_bytes()))
+                .map(|entry| entry.family)
+        };
+        assert!(released.iter().all(|&key| queued(&fs, key).is_none()));
+        assert_eq!(fs.extract_snapshot_file_from_open_pool("last", "/released").unwrap(), bytes(1));
+        fs.delete_clone("last").unwrap();
+        assert_eq!(queued(&fs, known), Some(ReclaimQueueFamily::FilesystemMetadata));
+        assert!(released.iter().all(|&key| queued(&fs, key) == Some(ReclaimQueueFamily::Extent)));
+        fs.filesystem.recovery_policy = RecoveryPolicy::ReadOnly;
+        drop(fs);
+
+        let mut fs = open(RecoveryPolicy::ReadOnly);
+        assert_eq!(queued(&fs, known), Some(ReclaimQueueFamily::FilesystemMetadata));
+        assert!(released.iter().all(|&key| queued(&fs, key) == Some(ReclaimQueueFamily::Extent)));
+        assert_eq!(fs.read_file("/released").unwrap(), bytes(2));
+        assert_eq!(fs.extract_snapshot_file_from_open_pool("keep", "/guard").unwrap(), b"surviving guard");
+        drop(fs);
+
+        let mut fs = open(RecoveryPolicy::default());
+        fs.enable_idle_reclaim();
+        let keys: Vec<_> = released.into_iter().chain([known]).collect();
+        let pool = fs.store.pool_mut();
+        let scratch = vec![0x83; 3 << 20];
+        let pads = (0..14).map(|i| ObjectKey::from_name([0xe5, i])).collect::<Vec<_>>();
+        for &key in &pads {
+            pool.put(DeviceIoClass::Data, key, &scratch).unwrap();
+        }
+        for &key in &pads[..10] {
+            assert!(pool.delete_unreachable_data(key).unwrap());
+        }
+        pool.sync_all().unwrap();
+        assert!(pool.has_raw_online_checkpoint_work());
+        // Each candidate still has its exact raw placement and receipt on the
+        // predecessor; the real mounted worker must select their omission.
+        assert!(keys.iter().all(|&key| pool.get_with_current_receipt(DeviceIoClass::Data, key).unwrap().is_some()));
+        for _ in 0..128 {
+            fs.idle_reclaim_slice(1024, 1024, std::time::Duration::from_secs(1)).unwrap();
+            if keys.iter().all(|&key| fs.store.pool().raw_primary_store().version_locations_of(key).is_empty()) {
+                break;
+            }
+        }
+        fs.filesystem.recovery_policy = RecoveryPolicy::ReadOnly;
+        drop(fs);
+        let mut fs = open(RecoveryPolicy::ReadOnly);
+        for key in keys {
+            let raw = fs.store.pool().raw_primary_store();
+            assert!(raw.version_locations_of(key).is_empty(), "released birth still selected: {key:?}");
+            assert!(fs.store.pool().placement_receipt_for_key(DeviceIoClass::Data, key).unwrap().is_none());
+        }
+        assert_eq!(fs.read_file("/released").unwrap(), bytes(2));
+        assert_eq!(fs.extract_snapshot_file_from_open_pool("keep", "/guard").unwrap(), b"surviving guard");
+    }
+
+    #[test]
     fn snapshot_deadlist_snapshot_delete_enqueues_candidates_and_persists_work() {
         let dir = temp_dir();
 
