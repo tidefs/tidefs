@@ -7380,6 +7380,27 @@ observed refusal, not an explanation for all repeats or a full publication
 quote. Price the request's actual ordered body and control placements and
 protect existing claims; do not lower the scalar reserve to admit it.
 
+The split-layout companion's exact immutable Data batch (`e8c3441b`, test
+`fd1397f1`) placed the final 131,340-byte body and its receipt-backed
+manifest on a 64 MiB Linux loop member. Without consuming the exact quote,
+the same PUT refused. A subsequent no-fit batch on the candidate left the
+whole member byte-for-byte unchanged and consumed neither a birth nor a
+receipt generation; reopen verified the selected root, guard, payload and
+manifest. The fixture selects a split layout directly; it does not exercise
+mounted reclamation or justify delivering the layout.
+
+The mounted exact-claim companion (`2ef7fad9`, trace `353556f4`) still left
+short files. In the traced writeback run the last chunk and its manifest
+advanced the raw frontier from 39,130 to 39,134. Publication then required
+another 49,376-byte framed PUT with 460,210 bytes left in the control run but
+only 1,224 in body runs. The Store's length-based routing required body
+placement, so completing the Data batch did not ensure inode visibility.
+A permissive inline fallback with fixed protection and a size-capped
+fallback without that fixed padding both still failed the unchanged copy
+runner in both profiles. Do not paper over those failures by changing the
+runner or raising reserves. Align the reclaim quote with the actual
+filesystem metadata and selecting root, not just its payload manifest.
+
 Separately, `e8f7ff84a` makes an online raw checkpoint retryable if a detached
 reader pins the predecessor after planning and installation declines before
 I/O. A deterministic Linux regression failed before the fix. On a 64 MiB
