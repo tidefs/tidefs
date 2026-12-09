@@ -1362,13 +1362,67 @@ handoff. The fixture did not exercise a mounted frontend, provider loss
 before collection, or matched performance. Keep ordinary Store sync and
 selector repair unchanged.
 
+##### Keep the prepared input and completion private
+
+Keep the Runtime entry point on the typed filesystem replacement. The
+caller supplies the authenticated successor and its staged receipt. Runtime
+retains the candidate root and the exact capture; Pool retains the parent
+receipt and the planned placement; Store retains the append reservation and
+the two record installs. The provider receives only a request identity, a
+bounded immutable input, the member range, and custody of the member and
+import references. A provider result is not a root, receipt, or selector
+authority. Do not expose a public “select prepared birth” entry point or
+let the filesystem provide a finish callback.
+
+Quote the canonical payload against the post-dependency frontier and a
+generation from already durable credit. Encode the prefix once into the
+carrier's input backing with the shared frame encoder. Retain the payload
+and receipt as views of that backing through selector verification, not
+as separate owned copies. A descriptor-backed carrier can build and seal
+its input before submission instead of copying a complete Store buffer
+into a second file. Charge bounded encoding scratch and provider readback
+separately. Do not treat an input digest alone as either exact readback or
+an authorization to apply the two Store installs.
+
+Collect the original result. Under the same owner, match the exact request
+and immutable input identity against the reservation and recheck the
+capture, placement epoch, selected parent, and Store frontier. A foreign
+result cannot retire this attempt. If the original terminal result is
+failed, abandoned, or no longer current, fence the frontier for recovery.
+On success, release the provider slot, apply the two Store installs, and
+carry the private append exclusion into selection. Only this continuation
+may use it to enter the existing selector and final seal. The first
+integration can keep one owner borrow for those two phases; it must not
+open a general mutation window between them. Drop the retained byte views
+after selector verification. Wake frontier waiters only after Runtime
+installs the sealed successor or records a reopen fence. Neither a stable
+prefix nor a verified selector can acknowledge the live operation.
+
+If the provider is unavailable or the clean-path quote cannot be satisfied,
+defer optional rebake before submission. Keep the existing serial path for
+callers that already choose it; do not silently send background rebake there.
+After a possible post, do not fall back to serial, even if the client lost
+the reply. Inject a Runtime final-seal failure in the first compatibility
+test. The live capture must not advance or acknowledge, even if cold reopen
+recovers the already selected successor. Compare at the same cuts as the
+serial control. Do not claim that a general Store sync or the selector steps
+are bounded just because the append prefix is bounded.
+
+[PreparedSuccessorBoundary.v](../../proofs/local-root/PreparedSuccessorBoundary.v)
+checks that the exact request and backing are required at collection,
+that provider custody ends before the waiter may wake, and that selector
+verification without a successful final seal does not install or acknowledge
+the live root. It does not authenticate the bytes or model cold recovery.
+
 **Is this good enough?** This removes the prepare write's owner wait, not
-the serial frontier or the durability barriers. On inexpensive hosts, keep
-one small encoded buffer and avoid waking every waiter for every I/O phase.
-At wider scale, share execution across independent members and Pools, not
-a global append lock. Give ready foreground work priority over optional rebake
-reservation; a slow member can otherwise turn maintenance into foreground
-sync latency. This seam supplies no OpenZFS or Ceph performance result.
+the serial frontier or the durability barriers. One bounded backing avoids
+an extra full-buffer copy on inexpensive hosts, but creating and sealing
+it can cost more than copying a small prefix. Measure preparation CPU and
+peak scratch as well as owner hold time. At wider scale, share execution
+across independent members and Pools, not a global append lock. Avoid
+waking waiters between phases and give ready foreground work priority over
+optional rebake reservation. This seam supplies no OpenZFS or Ceph
+performance result.
 
 Measure owner hold, foreground sync p95, validated bytes and refusals on
 the mounted carrier at equal durability and protection before comparing

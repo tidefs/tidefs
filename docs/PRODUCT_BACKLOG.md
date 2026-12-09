@@ -3538,10 +3538,12 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
-**Taken — snajpagent, prepared successor production boundary:** define
-how a verified append reaches the existing selector and Runtime seal without
-sharing publication authority or retaining duplicate encoded buffers. No
-Pool barrier credit, provider, or frontend changes.
+The prepared successor design keeps one immutable encoded input and a
+private owner continuation through selector verification and Runtime seal.
+`PreparedSuccessorBoundary.v` checks exact terminal collection and delayed
+wake, install, and acknowledgment. First integration must inject a final
+seal failure after selection, then check live refusal and cold recovery
+separately. No Pool barrier, provider, frontend, or runtime changes.
 
 Two Linux runs of the private signed rebake fixture (`tidefs/tidefs@cf78d26a2`)
 held the canonical prepare on the existing host provider. An exact file read
