@@ -9,7 +9,7 @@ fi
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]; [ -c /dev/fuse ]
 mode=${1%%:*}; order=${1#*:}
-case "$mode" in seed|interrupt|advance|selected|final|refuse|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|span-seed|span-verify|pressure-fill|pressure-reopen) :;; *) exit 2;; esac
+case "$mode" in seed|interrupt|advance|selected|final|refuse|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen) :;; *) exit 2;; esac
 case "$order" in file-first|volume-first) :;; *) exit 2;; esac
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$($bb cat /test-key)"
 pool=mirrorcut
@@ -36,7 +36,7 @@ if [ "$mode" = refuse ]; then
     $bb grep -q 'raw canonical\|heterogeneous placement receipt\|checksum mismatch' /owner.log
     echo 'M2:mixed-damaged-prepare-refused'; exit 0
 fi
-if [ "$mode" = seed ] || [ "$mode" = busy-export ] || [ "$mode" = drain-fail ] || [ "$mode" = shutdown-fail ] || [ "$mode" = secondary-close-fail ] || [ "$mode" = span-seed ] || [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ] || [ "$mode" = pressure-fill ]; then
+if [ "$mode" = seed ] || [ "$mode" = busy-export ] || [ "$mode" = drain-fail ] || [ "$mode" = shutdown-fail ] || [ "$mode" = secondary-close-fail ] || [ "$mode" = span-seed ] || [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ] || [ "$mode" = pressure-fill ] || [ "$mode" = pressure-resize ]; then
     tidefsctl pool create "$pool" --no-mount --redundancy "$redundancy" --devices "$@"
     tidefsctl volume create "$pool/v" --size 8388608 --devices "$@"
     if [ "$mode" = shutdown-fail ] || [ "$mode" = secondary-close-fail ]; then
@@ -242,7 +242,7 @@ elif [ "$mode" = shutdown-fail ] || [ "$mode" = shutdown-recover ] || [ "$mode" 
     $bb cmp /expected-secondary /secondary/receipt
     echo 'M2:mixed-secondary-exact'
     m2-consumer verify-seed "$order"
-elif [ "$mode" = pressure-fill ]; then
+elif [ "$mode" = pressure-fill ] || [ "$mode" = pressure-resize ]; then
     m2-consumer busy-seed "$order"
     m2-consumer pressure-fill "$order"
 elif [ "$mode" = pressure-reopen ]; then
@@ -286,6 +286,19 @@ while [ -e "$disk" ] || [ -e "/sys/class/ublk-char/ublkc$id" ]; do
     kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 300 ] || { echo 'M2:mixed-attach-did-not-drain'; exit 1; }; $bb sleep .05
 done
 [ "$mode" != seed ]
+if [ "$mode" = pressure-resize ]; then
+    sectors_written() { $bb awk '{print $7}' /sys/block/vda/stat; }
+    before=$(sectors_written)
+    rc=0
+    tidefsctl volume resize "$pool/v" --size 1052672 >/resize.log 2>&1 || rc=$?
+    $bb cat /resize.log
+    [ "$rc" = 1 ]; $bb grep -Fiq 'no space' /resize.log
+    after=$(sectors_written)
+    if [ "$after" != "$before" ]; then
+        echo "M2:mixed-resize-spent-sectors $before $after"; exit 1
+    fi
+    echo M2:mixed-resize-refused-without-writes
+fi
 # Device deletion precedes return of the reservation. Retry only its exact
 # busy refusal; any other failure is visible and fails the gate.
 i=0
@@ -300,7 +313,7 @@ $bb cat /export.log
 wait "$owner"
 [ ! -e "$disk" ]; if $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; then exit 1; fi
 echo 'M2:mixed-clean-export'
-if [ "$mode" = pressure-fill ]; then
+if [ "$mode" = pressure-fill ] || [ "$mode" = pressure-resize ]; then
     tidefsctl pool scan --devices "$@" | $bb grep -q 'pool_state=EXPORTED'
     echo M2:mixed-pressure-exported-label
 fi
