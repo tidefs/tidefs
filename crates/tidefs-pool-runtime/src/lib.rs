@@ -2437,6 +2437,20 @@ impl PoolRuntime {
         volume_retirement::checkpoint(self, latest, files, permits_file_payload)
     }
 
+    /// Reuse the Pool's named retirement path from a standalone idle worker
+    /// or at a clean write admission boundary. Never touch held append credit.
+    pub fn checkpoint_standalone_raw_retirement(&mut self) -> Result<()> {
+        if self.external_mutation_deadline.is_some()
+            || self.publication_requires_reopen()
+            || self.pending_payload.total() != 0
+            || !self.pool.has_single_raw_checkpoint_inventory()
+        {
+            return Ok(());
+        }
+        self.checkpoint_mounted_raw_retirement(None, &[], |_, _| false)?;
+        Ok(())
+    }
+
     fn stage_volume_reclaim(
         &mut self,
         released_reference: DatasetRootRef,

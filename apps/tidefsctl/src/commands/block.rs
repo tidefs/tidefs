@@ -826,24 +826,53 @@ fn handle_attach(
     };
     let mut unpublished_removed = false;
     let mut publish = |disk| standalone_owner.publish(disk);
-    let disk = match &recovery_disk {
-        Some(disk) => PoolUblkDisk::Recover(disk),
-        None => PoolUblkDisk::Publish(PublishUblkDisk {
-            slot: pending.expect("fresh allocation has a recorded token"),
-            publish: &mut publish,
-            unpublished_removed: &mut unpublished_removed,
-        }),
-    };
-    let carrier_result = run_standalone_ublk_device(
-        disk,
-        &mut backend,
-        Arc::clone(&shutdown),
-        export_requests,
-        nr_hw_queues,
-        queue_depth,
-        drain_deadline_secs,
-        &mut |device| live_owner.standalone_disk_serving(device),
-    );
+    let carrier_result = std::thread::scope(|scope| {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        use std::time::Duration;
+
+        let (serving, retire) = channel();
+        let runtime = &runtime;
+        let worker = scope.spawn(move || {
+            if retire.recv().is_err() {
+                return;
+            }
+            while let Err(RecvTimeoutError::Timeout) =
+                retire.recv_timeout(Duration::from_millis(50))
+            {
+                if let Ok(mut runtime) = runtime.try_lock() {
+                    if let Err(error) = runtime.checkpoint_standalone_raw_retirement() {
+                        eprintln!("standalone Pool retirement stopped: {error}");
+                        break;
+                    }
+                }
+            }
+        });
+        let disk = match &recovery_disk {
+            Some(disk) => PoolUblkDisk::Recover(disk),
+            None => PoolUblkDisk::Publish(PublishUblkDisk {
+                slot: pending.expect("fresh allocation has a recorded token"),
+                publish: &mut publish,
+                unpublished_removed: &mut unpublished_removed,
+            }),
+        };
+        let result = run_standalone_ublk_device(
+            disk,
+            &mut backend,
+            Arc::clone(&shutdown),
+            export_requests,
+            nr_hw_queues,
+            queue_depth,
+            drain_deadline_secs,
+            &mut |device| {
+                live_owner.standalone_disk_serving(device);
+                let _ = serving.send(());
+            },
+        );
+        drop(serving);
+        // No retirement I/O can outlive the Pool's carrier custody.
+        worker.join().expect("standalone raw retirement worker");
+        result
+    });
     signal_thread.finish();
     let carrier_result =
         carrier_result.map_err(|error| format!("ublk live device failed: {error}"));

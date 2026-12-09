@@ -763,7 +763,10 @@ impl PoolVolumeBackend {
         let block_count = u64::try_from(block_count).map_err(|_| BackendError::OutOfBounds)?;
         match (&mut self.owner, &mut self.volume) {
             (PoolVolumeOwner::Standalone(runtime), volume) => {
-                let runtime = lock_pool_runtime(runtime)?;
+                let mut runtime = lock_pool_runtime(runtime)?;
+                runtime
+                    .checkpoint_standalone_raw_retirement()
+                    .map_err(map_pool_runtime_error)?;
                 volume
                     .zero_blocks(&runtime, start_block, block_count)
                     .map_err(map_pool_runtime_error)
@@ -855,7 +858,13 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
         let start_block = u64::try_from(start_block).map_err(|_| BackendError::OutOfBounds)?;
         match (&mut self.owner, &mut self.volume) {
             (PoolVolumeOwner::Standalone(runtime), volume) => {
-                let runtime = lock_pool_runtime(runtime)?;
+                let mut runtime = lock_pool_runtime(runtime)?;
+                // A continuously busy disk may never leave a clean window to
+                // the idle worker. Give due retirement a bounded turn before
+                // accepting a new claim, never during its durable flush.
+                runtime
+                    .checkpoint_standalone_raw_retirement()
+                    .map_err(map_pool_runtime_error)?;
                 volume
                     .write_blocks(&runtime, start_block, payload)
                     .map_err(map_pool_runtime_error)?

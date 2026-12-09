@@ -108,3 +108,24 @@ Theorem named_budget_refusal_preserves_nomination_history
   consume_named_history owner (admit_named_work limit roots receipts plan_keys)
     detached pairs selected = false.
 Proof. intro H. rewrite H. apply named_history_survives_partial_or_unselected_checkpoint. auto. Qed.
+
+(* The standalone carrier lends the same owner to one pressure-driven
+   singleton pass only after serving starts. A pending foreground claim
+   keeps its original allocation window; join precedes custody return. *)
+Definition standalone_tick serving local_singleton owner_open pending due :=
+  serving && local_singleton && owner_open && negb pending && due.
+
+Theorem standalone_tick_preserves_admission serving singleton open pending due :
+  standalone_tick serving singleton open pending due = true ->
+  serving = true /\ singleton = true /\ open = true /\ pending = false /\ due = true.
+Proof. now destruct serving, singleton, open, pending, due. Qed.
+
+(* The admission path cannot skip an eligible pass merely because the idle
+   worker missed the owner. Its pass is before a new claim, never in flush. *)
+Definition standalone_admission local_singleton owner_open pending due :=
+  standalone_tick true local_singleton owner_open pending due.
+
+Theorem standalone_clean_admission_services_due_work singleton open pending due :
+  singleton = true -> open = true -> pending = false -> due = true ->
+  standalone_admission singleton open pending due = true.
+Proof. now intros -> -> -> ->. Qed.
