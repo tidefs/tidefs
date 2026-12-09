@@ -50,11 +50,19 @@ if sys.argv[1] == 'direct-writer':
     raise SystemExit(0)
 
 
+if sys.argv[1] == 'probe-preopened':
+    fd = os.open(sys.argv[2], os.O_RDONLY | os.O_DIRECT)
+    print('open', flush=True)
+    assert sys.stdin.buffer.read(1) == b'g'
+    with mmap.mmap(-1, 4096) as buffer:
+        assert os.preadv(fd, [buffer], 0) == 0
+    os.close(fd)
+    raise SystemExit(0)
+
+
 if sys.argv[1] == 'probe-empty':
     fd = os.open(sys.argv[2], os.O_RDONLY | (os.O_DIRECT if sys.argv[3] == 'direct' else 0))
     print('open', flush=True)
-    with mmap.mmap(-1, 4096) as buffer:
-        assert os.preadv(fd, [buffer], 0) == 0
     os.close(fd)
     raise SystemExit(0)
 
@@ -321,6 +329,14 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     writers.append(proc)
                     assert select([proc.stdout], [], [], 5)[0] and proc.stdout.readline() == b'open\n'
                     return proc
+                probes = []
+                preopened = None
+                if scenario.endswith('-open'):
+                    preopened = sp.Popen([sys.executable, __file__, 'probe-preopened', first],
+                                          stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE)
+                    writers.append(preopened)
+                    assert select([preopened.stdout], [], [], 5)[0]
+                    assert preopened.stdout.readline() == b'open\n'
                 held = direct_writer(first, row / 'held-data')
                 second = direct_writer(other, row / 'other-data')
                 arm.touch()
@@ -351,26 +367,32 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     assert start + length <= other_start or other_start + other_length <= start
                     assert other.read_bytes() == other_payload
                     assert first.stat().st_size == 0, 'unacknowledged body changed A size'
-                    conflicting = scenario.endswith(('-truncate', '-chmod'))
-                    if scenario.endswith('-open'):
-                        for mode in ('buffered', 'direct'):
-                            probe = sp.run([sys.executable, __file__, 'probe-empty', first, mode],
-                                           capture_output=True, timeout=3)
-                            print(f'held predecessor {mode}: {probe.returncode} {probe.stdout!r} {probe.stderr!r}',
-                                  flush=True)
-                        assert held.poll() is None
-                    if conflicting:
-                        if scenario.endswith('-truncate'):
-                            change = ['truncate', '-s', str(len(held_payload) + 4096), first]
-                        else:
-                            change = ['chmod', '0640', first]
-                        result = sp.run(change, capture_output=True, timeout=4)
-                        assert result.returncode == 0, (result.stdout, result.stderr)
-                        assert held.poll() is None
-                        if scenario.endswith('-truncate'):
-                            assert first.stat().st_size == len(held_payload) + 4096
-                        else:
-                            assert first.stat().st_mode & 0o777 == 0o640
+                    if preopened:
+                        preopened.stdin.write(b'g')
+                        preopened.stdin.flush()
+                        out, err = preopened.communicate(timeout=3)
+                        assert preopened.returncode == 0, (out, err)
+                        print('preopened read observed EOF while A was held', flush=True)
+                        probes = [sp.Popen([sys.executable, __file__, 'probe-empty', first, mode],
+                                           stdout=sp.PIPE, stderr=sp.PIPE) for mode in ('buffered', 'direct')]
+                    if scenario.endswith('-truncate'):
+                        probes = [sp.Popen(['truncate', '-s', str(len(held_payload) + 4096), first])]
+                    if scenario.endswith('-chmod'):
+                        probes = [sp.Popen(['chmod', '0640', first])]
+                    writers.extend(probes)
+                    for probe in probes:
+                        deadline = time.monotonic() + 2
+                        stack = ''
+                        while time.monotonic() < deadline and probe.poll() is None:
+                            try:
+                                stack = Path(f'/proc/{probe.pid}/stack').read_text()
+                            except OSError:
+                                continue
+                            if 'rwsem_down_' in stack:
+                                break
+                            time.sleep(.025)
+                        print(f'held predecessor probe {probe.args!r}: status={probe.poll()}\n{stack}', flush=True)
+                        assert probe.poll() is None and 'rwsem_down_' in stack, stack
                     if scenario.endswith('-cut'):
                         a.kill()
                         assert held.wait(timeout=10) != 0
@@ -385,6 +407,9 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         release.write(b'g')
                         out, err = held.communicate(timeout=10)
                         assert held.returncode == 0 and out == b'write\nsync\n', (out, err)
+                for probe in probes:
+                    out, err = probe.communicate(timeout=4)
+                    assert probe.returncode == 0, (out, err)
                 if not scenario.endswith('-cut'):
                     a.export()
                 a.start('--read-only')
@@ -398,12 +423,6 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     assert first.read_bytes() == held_payload
                 if scenario.endswith('-chmod'):
                     assert first.stat().st_mode & 0o777 == 0o640
-                if scenario.endswith(('-truncate', '-chmod')):
-                    assert 'withdraw staged write' in a.log.read_text()
-                    with a.member.open('rb') as member, mmap.mmap(member.fileno(), 0, access=mmap.ACCESS_READ) as media:
-                        assert media[start:start + 8] == b'VLOSREC1'
-                        staged_key = media[start + 56:start + 88]
-                        assert media.find(b'TFSPRC3\0' + staged_key) == -1, 'stale body gained an ordinary receipt'
                 a.export()
                 print(f'{scenario}: exact same-member write, sync and reopen boundary passed')
                 raise SystemExit(0)
