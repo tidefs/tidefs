@@ -4890,6 +4890,14 @@ Run `validation/power-cut/run.py` with `--owner-loss`. This checks pending
 host operations, not guest resets, a lost reply after commit, or the pinned
 release package.
 
+### M3–M5: carry the installed snapshot-admission candidate through handoff and voter loss
+
+**Taken — release integration agent:** use the unchanged installed
+`b9788312d` M2 candidate for native VFS and block recovery, guest queue
+reset and handback, and clustered FUSE overwrite with a lost reply. The
+cluster check uses separate Linux VMs, not physical voter fencing; the
+clustered ublk transport diagnostic stays with its current owner.
+
 ### M3–M4: extend the installed M2 candidate through host and guest handoff
 
 The installed M2 candidate `25412ec7b5c12c2778336b1b771965c2821d3d42`
