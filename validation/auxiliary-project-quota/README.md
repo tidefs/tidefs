@@ -1,9 +1,9 @@
 # Kernel project limits on canonical auxiliary packs
 
 Run only in a disposable Linux guest with ublk, loop devices, and ext4
-project quotas. The test requires root, `setpriv`, `unshare`, `mkfs.ext4`,
-`chattr`, a C compiler, and Python 3. Use a new scratch path on admitted
-local backing and a pinned `tidefsctl` binary:
+project quotas. The test requires root with `CAP_SYS_RESOURCE`,
+`unshare`, `mkfs.ext4`, `chattr`, a C compiler, and Python 3. Use a new
+scratch path on admitted local backing and a pinned `tidefsctl` binary:
 
 ```sh
 TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
@@ -13,9 +13,9 @@ TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
 
 The runner creates a private ext4 loop image for two auxiliary pack
 directories. The authoritative members live outside that image. Each
-directory has its own project ID and hard limit. The runner removes
-`CAP_SYS_RESOURCE` from the bounding set of each TideFS child and checks
-that the capability is absent from both its effective and bounding sets.
+directory has its own project ID and hard limit. The runner checks that
+the TideFS process leader still has `CAP_SYS_RESOURCE`. The worker, not
+the launcher or device owner, must give up its quota override.
 It unmounts the loop image on exit; the scratch files and logs remain.
 
 The first directory's 16 KiB ceiling covers one 12 KiB pack plus the
