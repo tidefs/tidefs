@@ -694,6 +694,26 @@ not prove media behavior. No runtime change landed, and this does not qualify
 the whole archive or physical power-loss recovery. Comparison log SHA-256:
 `7fd56067680a2a6d8bbe8674730cbc0a9fecc24a61e684ca4fe18b96f52e7e02`.
 
+**The OpenZFS reference does not flush on these ordinary closes.** Two
+traced repeats used `sync=standard` on OpenZFS 2.2.2, the same Linux
+6.8/ext4 guest, one fresh sparse 12 GiB member per run, and the same warm
+8,192-file archive input. Each trace captured all 8,192 `zfs_close` calls
+from `tar`. Extraction issued no `zil_commit`, backing-inode ext4 sync,
+or guest-disk flush in either run. The explicit phase entered `zfs_fsync`
+and `zil_commit` 8,597 times each and saw three backing-inode syncs and
+three standalone guest disk flush issues per run. Both traces lost zero
+records. Total times through explicit sync were 1.58 and 1.47 s. Each run
+checked 8,597 paths, 31,239,519 bytes and one symlink target twice after
+clean export/import, not after a crash. Log SHA-256:
+`ed8bdc2db228908a7e6af117268e7c5835ad6ef6e720e06a12c8d336e9c71b25`.
+
+This explains why the application-level comparison is not a matched
+per-close durability benchmark: the OpenZFS reference defers the backing
+flush beyond ordinary close on this workload; TideFS currently surfaces
+its materialization and member-barrier errors on that close. The result
+is not permission to move those errors to a later `fsync`. Preserve the
+existing close and recovery checks while pursuing the performance target.
+
 **Keep both mounted close failure checks.** The
 [fixture](../validation/mounted-close-member-write-failure/README.md) runs
 on fresh file-backed raw members using the installed default FUSE mount.
