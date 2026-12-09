@@ -7618,7 +7618,7 @@ fn latest_committed_transaction_version_counts(
     let manifest = decode_transaction_manifest(
         &crate::persistence::get_pool_transaction_manifest_payload(
             runtime.pool(),
-            manifest_key,
+            FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
             &latest_root,
         )
         .expect("read committed manifest")
@@ -13154,7 +13154,7 @@ fn immutable_extent_map_survives_reopen_retains_snapshot_and_replaces_changed_ma
         let keyspace = fs.object_keyspace();
         let bytes = crate::persistence::get_pool_transaction_manifest_payload(
             fs.store.pool(),
-            keyspace.transaction_manifest(root.transaction_id),
+            keyspace,
             &root,
         )
         .unwrap()

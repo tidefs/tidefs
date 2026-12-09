@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+
+use tidefs_local_object_store::ObjectKey;
+
+use crate::error::FileSystemError;
+use crate::object_keys::FilesystemObjectKeyspace;
+use crate::Result;
+
+// The root and send/receive still authenticate exactly the logical VLFSPLAN
+// bytes. Only the local storage representation uses a page directory.
+const MAGIC: &[u8; 8] = b"VLFSMPG1";
+const MAX_PAGE: usize = 1024 * 1024;
+const MIN_PAGE: usize = 128 * 1024;
+const INLINE_BYTES: usize = 3 * MAX_PAGE;
+const LOGICAL_HEADER: usize = 36;
+const ROW_BYTES: usize = 44;
+const REF_BYTES: usize = 16;
+const MARKER_HEADER: usize = 16;
+
+pub(crate) fn requires_pages(entries: u64) -> bool {
+    entries > ((INLINE_BYTES - LOGICAL_HEADER) / ROW_BYTES) as u64
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct PageRef {
+    tx: u64,
+    index: u64,
+}
+
+impl PageRef {
+    pub(super) fn key(self, keyspace: FilesystemObjectKeyspace) -> ObjectKey {
+        let mut name = [0; 48];
+        name[..8].copy_from_slice(MAGIC);
+        name[8..40].copy_from_slice(keyspace.transaction_manifest(self.tx).as_bytes());
+        name[40..].copy_from_slice(&self.index.to_le_bytes());
+        ObjectKey::from_name(name)
+    }
+}
+
+fn split(logical: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut start = 0;
+    std::iter::from_fn(move || {
+        let remaining = logical.get(start..).filter(|tail| !tail.is_empty())?;
+        let header = if start == 0 { LOGICAL_HEADER } else { 0 };
+        let first = (MIN_PAGE - header).div_ceil(ROW_BYTES);
+        let last = (MAX_PAGE - header) / ROW_BYTES;
+        // Cut before a row with a stable key. The minimum keeps the index
+        // bounded; the maximum refuses unbounded runs even for adversarial
+        // keys. The first page also contains the logical transaction header.
+        let end = (first..last)
+            .map(|row| header + row * ROW_BYTES)
+            .take_while(|&offset| offset + ROW_BYTES <= remaining.len())
+            .find(|&offset| {
+                // The encoded ObjectKey starts four bytes into each row.
+                let a = remaining[offset + 4];
+                let b = remaining[offset + 5];
+                a == 0 && b & 31 == 0
+            })
+            .unwrap_or_else(|| remaining.len().min(header + last * ROW_BYTES));
+        start += end;
+        Some(&remaining[..end])
+    })
+}
+
+// Page identity lookup deliberately uses a row prefix only as a candidate
+// hint. Reuse always compares the entire page, under the authority of the
+// exact predecessor manifest bytes validated by the caller.
+#[derive(Default)]
+pub(super) struct VerifiedPages {
+    bytes: Vec<u8>,
+    ranges: BTreeMap<PageRef, Range<usize>>,
+    starting_rows: BTreeMap<[u8; ROW_BYTES], PageRef>,
+}
+
+impl VerifiedPages {
+    pub(super) fn from_authenticated(bytes: Vec<u8>, pages: Vec<(PageRef, Range<usize>)>) -> Self {
+        if pages.is_empty() {
+            return Self::default();
+        }
+        let mut ranges = BTreeMap::new();
+        let mut starting_rows = BTreeMap::new();
+        for (key, range) in pages {
+            if range.start != 0 {
+                let first = bytes[range.start..range.start + ROW_BYTES]
+                    .try_into()
+                    .expect("verified page starts with a whole row");
+                starting_rows.insert(first, key);
+            }
+            ranges.insert(key, range);
+        }
+        Self {
+            bytes,
+            ranges,
+            starting_rows,
+        }
+    }
+
+    pub(super) fn get(&self, key: PageRef) -> Option<&[u8]> {
+        self.ranges
+            .get(&key)
+            .map(|range| &self.bytes[range.clone()])
+    }
+
+    fn matching(&self, chunk: &[u8]) -> Option<PageRef> {
+        let first: &[u8; ROW_BYTES] = chunk.get(..ROW_BYTES)?.try_into().ok()?;
+        let key = *self.starting_rows.get(first)?;
+        (self.get(key)? == chunk).then_some(key)
+    }
+}
+
+pub(super) fn write(
+    keyspace: FilesystemObjectKeyspace,
+    transaction_id: u64,
+    bytes: &[u8],
+    prior: Option<&VerifiedPages>,
+    mut put: impl FnMut(ObjectKey, &[u8]) -> Result<()>,
+) -> Result<()> {
+    let manifest_key = keyspace.transaction_manifest(transaction_id);
+    if bytes.len() <= INLINE_BYTES {
+        return put(manifest_key, bytes);
+    }
+    let mut marker = Vec::new();
+    marker.extend_from_slice(MAGIC);
+    marker.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+    for (index, page) in split(bytes).enumerate() {
+        let key = if let Some(key) = prior
+            .filter(|_| index != 0)
+            .and_then(|prior| prior.matching(page))
+        {
+            key
+        } else {
+            let reference = PageRef {
+                tx: transaction_id,
+                index: index as u64,
+            };
+            put(reference.key(keyspace), page)?;
+            reference
+        };
+        marker.extend_from_slice(&key.tx.to_le_bytes());
+        marker.extend_from_slice(&key.index.to_le_bytes());
+    }
+    put(manifest_key, &marker)
+}
+
+pub(super) fn page_refs(
+    marker: &[u8],
+    transaction_id: u64,
+    expected_entries: Option<u64>,
+) -> Result<Option<(usize, Vec<PageRef>)>> {
+    if !marker.starts_with(MAGIC) {
+        if expected_entries.is_some_and(requires_pages) {
+            return Err(invalid_marker());
+        }
+        return Ok(None);
+    }
+    let length: [u8; 8] = marker
+        .get(8..MARKER_HEADER)
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(invalid_marker)?;
+    let len = usize::try_from(u64::from_le_bytes(length)).map_err(|_| invalid_marker())?;
+    let refs = &marker[MARKER_HEADER..];
+    let count = refs.len() / REF_BYTES;
+    if len <= INLINE_BYTES
+        || (len - LOGICAL_HEADER) % ROW_BYTES != 0
+        || expected_entries
+            .is_some_and(|count| count != ((len - LOGICAL_HEADER) / ROW_BYTES) as u64)
+        || refs.len() % REF_BYTES != 0
+        || count < len.div_ceil(MAX_PAGE)
+        || count > len.div_ceil(MIN_PAGE)
+    {
+        return Err(invalid_marker());
+    }
+    let mut seen = BTreeSet::new();
+    let mut keys = Vec::with_capacity(count);
+    for raw in refs.chunks_exact(REF_BYTES) {
+        let key = PageRef {
+            tx: u64::from_le_bytes(raw[..8].try_into().unwrap()),
+            index: u64::from_le_bytes(raw[8..].try_into().unwrap()),
+        };
+        if key.tx == 0 || key.tx > transaction_id || !seen.insert(key) {
+            return Err(invalid_marker());
+        }
+        keys.push(key);
+    }
+    Ok(Some((len, keys)))
+}
+
+fn invalid_marker() -> FileSystemError {
+    FileSystemError::CorruptState {
+        reason: "invalid filesystem transaction manifest page marker",
+    }
+}
+
+/// Reassemble logical bytes. Callers must still validate their root digest.
+/// Do not allocate a body from the marker alone; only copy exact read pages.
+pub(super) fn read(
+    stored: Vec<u8>,
+    transaction_id: u64,
+    expected_entries: Option<u64>,
+    mut read_page: impl FnMut(PageRef) -> Result<Option<Vec<u8>>>,
+    mut visited: impl FnMut(PageRef, Range<usize>),
+) -> Result<Vec<u8>> {
+    let Some((len, keys)) = page_refs(&stored, transaction_id, expected_entries)? else {
+        return Ok(stored);
+    };
+    let count = keys.len();
+    let mut bytes = Vec::new();
+    for (index, key) in keys.into_iter().enumerate() {
+        let page = read_page(key)?.ok_or(FileSystemError::CorruptState {
+            reason: "filesystem transaction manifest page is missing",
+        })?;
+        let last = index + 1 == count;
+        let header = if index == 0 { LOGICAL_HEADER } else { 0 };
+        if page.len() < header + ROW_BYTES
+            || page.len() > MAX_PAGE
+            || (page.len() - header) % ROW_BYTES != 0
+            || if last {
+                page.len() != len - bytes.len()
+            } else {
+                page.len() < MIN_PAGE || page.len() >= len - bytes.len()
+            }
+        {
+            return Err(FileSystemError::CorruptState {
+                reason: "filesystem transaction manifest page has wrong length",
+            });
+        }
+        visited(key, bytes.len()..bytes.len() + page.len());
+        bytes.extend_from_slice(&page);
+    }
+    Ok(bytes)
+}

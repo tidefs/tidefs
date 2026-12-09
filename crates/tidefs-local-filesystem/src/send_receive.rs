@@ -148,13 +148,14 @@ pub(crate) fn export_incremental_changed_records(
 
     // Build the set of (object_key, checksum) pairs from the base root.
     let from_root_commit = root_commit_from_summary(from_root);
-    let from_manifest_key = transaction_manifest_object_key(from_root_commit.transaction_id);
-    let from_manifest_bytes =
-        get_pool_transaction_manifest_payload(pool, from_manifest_key, &from_root_commit)?.ok_or(
-            FileSystemError::CorruptState {
-                reason: "incremental send: from_root is missing its transaction manifest",
-            },
-        )?;
+    let from_manifest_bytes = get_pool_transaction_manifest_payload(
+        pool,
+        FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
+        &from_root_commit,
+    )?
+    .ok_or(FileSystemError::CorruptState {
+        reason: "incremental send: from_root is missing its transaction manifest",
+    })?;
     let authentication =
         validate_root_authentication_record(&from_root_commit, root_authentication_key)?;
     if checksum64(&from_manifest_bytes) != from_root_commit.manifest_checksum
@@ -266,11 +267,14 @@ pub(crate) fn export_changed_record_root(
     let _validated_state =
         crate::recovery::load_state_from_transaction_pool(pool, &root, root_authentication_key)?;
     let manifest_key = transaction_manifest_object_key(root.transaction_id);
-    let manifest_bytes = get_pool_transaction_manifest_payload(pool, manifest_key, &root)?.ok_or(
-        FileSystemError::CorruptState {
-            reason: "send/receive export root is missing its transaction manifest",
-        },
-    )?;
+    let manifest_bytes = get_pool_transaction_manifest_payload(
+        pool,
+        FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
+        &root,
+    )?
+    .ok_or(FileSystemError::CorruptState {
+        reason: "send/receive export root is missing its transaction manifest",
+    })?;
     let authentication = validate_root_authentication_record(&root, root_authentication_key)?;
     if checksum64(&manifest_bytes) != root.manifest_checksum
         || root_authentication_digest(ROOT_AUTHENTICATION_MANIFEST_DOMAIN, &manifest_bytes)
@@ -810,8 +814,11 @@ fn has_unpinned_receive_source(
         return Ok(false);
     }
     let mut local = root_commit_from_summary(source);
-    let Some(manifest) =
-        get_pool_transaction_manifest_payload(pool, transaction_manifest_object_key(tx), &local)?
+    let Some(manifest) = get_pool_transaction_manifest_payload(
+        pool,
+        FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
+        &local,
+    )?
     else {
         return Ok(false);
     };

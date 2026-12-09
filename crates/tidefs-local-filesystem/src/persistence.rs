@@ -47,123 +47,50 @@ impl TransactionMetadataStore for LocalObjectStore {
     }
 }
 
-// Keep the signed root and transfer representation unchanged: they hash the
-// complete logical VLFSPLAN bytes. Only the storage representation changes.
-// A marker is deterministic from the authenticated count, and page identities
-// are derived from the dataset-scoped manifest key, not from disk pointers.
-const PAGED_MANIFEST_MAGIC: &[u8; 8] = b"VLFSMPG1";
-const MANIFEST_PAGE_BYTES: usize = 1024 * 1024;
-const INLINE_MANIFEST_BYTES: usize = 3 * MANIFEST_PAGE_BYTES;
+mod manifest_pages;
+use manifest_pages::VerifiedPages;
 
-const MANIFEST_HEADER_BYTES: usize = 36;
-const MANIFEST_ENTRY_BYTES: usize = 44;
-
-pub(crate) fn manifest_requires_pages(entry_count: u64) -> bool {
-    entry_count > ((INLINE_MANIFEST_BYTES - MANIFEST_HEADER_BYTES) / MANIFEST_ENTRY_BYTES) as u64
-}
-
-fn manifest_page_key(manifest_key: ObjectKey, index: usize) -> ObjectKey {
-    let mut name = [0; 48];
-    name[..8].copy_from_slice(PAGED_MANIFEST_MAGIC);
-    name[8..40].copy_from_slice(manifest_key.as_bytes());
-    name[40..].copy_from_slice(&(index as u64).to_le_bytes());
-    ObjectKey::from_name(name)
-}
-
-fn manifest_marker(len: usize) -> [u8; 16] {
-    let mut marker = [0; 16];
-    marker[..8].copy_from_slice(PAGED_MANIFEST_MAGIC);
-    marker[8..].copy_from_slice(&(len as u64).to_le_bytes());
-    marker
-}
+pub(crate) use manifest_pages::requires_pages as manifest_requires_pages;
 
 pub(crate) fn manifest_page_keys(
-    manifest_key: ObjectKey,
+    keyspace: FilesystemObjectKeyspace,
+    transaction_id: u64,
     marker: &[u8],
     expected_entries: Option<u64>,
 ) -> Result<Option<(usize, impl Iterator<Item = ObjectKey>)>> {
-    if !marker.starts_with(PAGED_MANIFEST_MAGIC) {
-        return Ok(None);
-    }
-    let invalid = FileSystemError::CorruptState {
-        reason: "invalid filesystem transaction manifest page marker",
-    };
-    let length: [u8; 8] = marker
-        .get(8..)
-        .and_then(|bytes| bytes.try_into().ok())
-        .ok_or(invalid)?;
-    let len =
-        usize::try_from(u64::from_le_bytes(length)).map_err(|_| FileSystemError::CorruptState {
-            reason: "filesystem transaction manifest length exceeds address space",
-        })?;
-    if len <= INLINE_MANIFEST_BYTES
-        || (len - MANIFEST_HEADER_BYTES) % MANIFEST_ENTRY_BYTES != 0
-        || expected_entries.is_some_and(|count| {
-            count != ((len - MANIFEST_HEADER_BYTES) / MANIFEST_ENTRY_BYTES) as u64
-        })
-    {
-        return Err(FileSystemError::CorruptState {
-            reason:
-                "filesystem transaction manifest page length does not match its encoding or root",
-        });
-    }
-    Ok(Some((
-        len,
-        (0..len.div_ceil(MANIFEST_PAGE_BYTES))
-            .map(move |index| manifest_page_key(manifest_key, index)),
-    )))
+    Ok(
+        manifest_pages::page_refs(marker, transaction_id, expected_entries)?
+            .map(|(len, pages)| (len, pages.into_iter().map(move |page| page.key(keyspace)))),
+    )
 }
 
-/// Reassemble logical bytes; authenticated consumers still validate their root
-/// digest. Never allocate from the marker alone and require exact page sizes.
 pub(crate) fn read_transaction_manifest_payload(
-    key: ObjectKey,
+    keyspace: FilesystemObjectKeyspace,
+    transaction_id: u64,
     stored: Vec<u8>,
     expected_entries: Option<u64>,
     mut read_page: impl FnMut(ObjectKey) -> Result<Option<Vec<u8>>>,
 ) -> Result<Vec<u8>> {
-    let Some((len, keys)) = manifest_page_keys(key, &stored, expected_entries)? else {
-        return Ok(stored);
-    };
-    let mut bytes = Vec::new();
-    for key in keys {
-        let page = read_page(key)?.ok_or(FileSystemError::CorruptState {
-            reason: "filesystem transaction manifest page is missing",
-        })?;
-        if page.len() != (len - bytes.len()).min(MANIFEST_PAGE_BYTES) {
-            return Err(FileSystemError::CorruptState {
-                reason: "filesystem transaction manifest page has wrong length",
-            });
-        }
-        bytes.extend_from_slice(&page);
-    }
-    Ok(bytes)
-}
-
-fn write_transaction_manifest_payload(
-    store: &mut impl TransactionMetadataStore,
-    key: ObjectKey,
-    bytes: &[u8],
-) -> Result<()> {
-    if bytes.len() <= INLINE_MANIFEST_BYTES {
-        return store.put_transaction_metadata(key, bytes);
-    }
-    for (index, page) in bytes.chunks(MANIFEST_PAGE_BYTES).enumerate() {
-        store.put_transaction_metadata(manifest_page_key(key, index), page)?;
-    }
-    store.put_transaction_metadata(key, &manifest_marker(bytes.len()))
+    manifest_pages::read(
+        stored,
+        transaction_id,
+        expected_entries,
+        |page| read_page(page.key(keyspace)),
+        |_, _| {},
+    )
 }
 
 #[cfg(any(test, feature = "replication-io"))]
 pub(crate) fn get_pool_transaction_manifest_payload(
     pool: &Pool,
-    key: ObjectKey,
+    keyspace: FilesystemObjectKeyspace,
     root: &RootCommitRecord,
 ) -> Result<Option<Vec<u8>>> {
-    get_pool_transaction_metadata(pool, key)?
+    get_pool_transaction_metadata(pool, keyspace.transaction_manifest(root.transaction_id))?
         .map(|stored| {
             read_transaction_manifest_payload(
-                key,
+                keyspace,
+                root.transaction_id,
                 stored,
                 Some(root.manifest_entry_count),
                 |page| get_pool_transaction_metadata(pool, page),
@@ -181,6 +108,7 @@ fn get_pool_transaction_metadata(pool: &Pool, key: ObjectKey) -> Result<Option<V
 struct PoolTransactionMetadataBatch<'a> {
     pool: &'a Pool,
     pending: BTreeMap<ObjectKey, Vec<u8>>,
+    prior_pages: Option<&'a VerifiedPages>,
 }
 
 impl<'a> PoolTransactionMetadataBatch<'a> {
@@ -188,6 +116,7 @@ impl<'a> PoolTransactionMetadataBatch<'a> {
         Self {
             pool,
             pending: BTreeMap::new(),
+            prior_pages: None,
         }
     }
 
@@ -330,11 +259,16 @@ impl<'a> TransactionManifestIndex<'a> {
     }
 }
 
+struct AuthenticatedPredecessor {
+    manifest: TransactionManifestRecord,
+    pages: VerifiedPages,
+}
+
 fn load_authenticated_runtime_manifest(
     runtime: &PoolRuntime,
     dataset_id: DatasetId,
     root_authentication_key: RootAuthenticationKey,
-) -> Result<(TransactionManifestRecord, Vec<ObjectKey>)> {
+) -> Result<(AuthenticatedPredecessor, Vec<ObjectKey>)> {
     let root_bytes = runtime.load_dataset_root(dataset_id, DatasetRootKind::Filesystem)?;
     let root = decode_root_commit(&root_bytes)?;
     let authentication = validate_root_authentication_record(&root, root_authentication_key)?;
@@ -352,11 +286,17 @@ fn load_authenticated_runtime_manifest(
         },
     )?;
     let mut objects = vec![keyspace.transaction_superblock(root.transaction_id), key];
-    let manifest_bytes =
-        read_transaction_manifest_payload(key, stored, Some(root.manifest_entry_count), |page| {
-            objects.push(page);
-            get_pool_transaction_metadata(runtime.pool(), page)
-        })?;
+    let mut pages = Vec::new();
+    let manifest_bytes = manifest_pages::read(
+        stored,
+        root.transaction_id,
+        Some(root.manifest_entry_count),
+        |page| get_pool_transaction_metadata(runtime.pool(), page.key(keyspace)),
+        |page, range| {
+            objects.push(page.key(keyspace));
+            pages.push((page, range));
+        },
+    )?;
     if checksum64(&manifest_bytes) != root.manifest_checksum
         || root_authentication_digest(ROOT_AUTHENTICATION_MANIFEST_DOMAIN, &manifest_bytes)
             != authentication.manifest_digest
@@ -374,7 +314,8 @@ fn load_authenticated_runtime_manifest(
             reason: "canonical filesystem transaction manifest does not match its root",
         });
     }
-    Ok((manifest, objects))
+    let pages = VerifiedPages::from_authenticated(manifest_bytes, pages);
+    Ok((AuthenticatedPredecessor { manifest, pages }, objects))
 }
 
 // Check exactly the bytes to be submitted, not arbitrary pre-existing objects.
@@ -422,11 +363,19 @@ fn validate_staged_runtime_successor(
             .ok_or(FileSystemError::CorruptState {
                 reason: "staged filesystem transaction manifest is missing",
             })?;
-    let manifest_bytes = read_transaction_manifest_payload(
-        manifest_key,
+    let manifest_bytes = manifest_pages::read(
         manifest_bytes,
+        root.transaction_id,
         Some(root.manifest_entry_count),
-        |key| Ok(batch.pending.get(&key).cloned()),
+        |page| {
+            Ok(batch.pending.get(&page.key(keyspace)).cloned().or_else(|| {
+                batch
+                    .prior_pages
+                    .and_then(|prior| prior.get(page))
+                    .map(<[u8]>::to_vec)
+            }))
+        },
+        |_, _| {},
     )?;
     if checksum64(&manifest_bytes) != root.manifest_checksum
         || root_authentication_digest(ROOT_AUTHENTICATION_MANIFEST_DOMAIN, &manifest_bytes)
@@ -596,7 +545,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     protect_snapshot_append: bool,
 ) -> Result<FilesystemStatePublication> {
     let source_dataset_id = state.dataset_id();
-    let (prior_manifest, mut obsolete) =
+    let (prior, mut obsolete) =
         load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)?;
     let (
         PreparedFilesystemTransaction {
@@ -604,6 +553,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
             manifest,
             writes,
             sealed_metadata,
+            page_keys,
         },
         entries,
     ) = stage_state_with_pool_at_transaction(
@@ -611,7 +561,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         state,
         identity,
         root_authentication_key,
-        Some(&prior_manifest),
+        Some(&prior),
         chunk_evidence,
         retain_reclaim_evidence,
     )?;
@@ -687,9 +637,12 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     ));
     let reclaim = if let Some(queue) = mounted_reclaim_queue {
         let keyspace = FilesystemObjectKeyspace::new(source_dataset_id);
+        // Pages still referenced by the successor are not obsolete. A
+        // retained snapshot can also protect a page dropped here.
+        obsolete.retain(|key| !page_keys.contains(key));
         let successor_index = TransactionManifestIndex::new(&successor_manifest)?;
         obsolete.extend(superseded_transaction_metadata(
-            &prior_manifest,
+            &prior.manifest,
             &successor_index,
         ));
         if crate::checkpoint_retirement_enabled(runtime.pool()) {
@@ -818,6 +771,7 @@ struct PreparedFilesystemTransaction {
     manifest: Option<TransactionManifestRecord>,
     writes: TransactionMetadataWrites,
     sealed_metadata: Vec<TransactionManifestEntry>,
+    page_keys: BTreeSet<ObjectKey>,
 }
 
 fn prepare_state_with_pool_at_transaction_inner(
@@ -825,12 +779,17 @@ fn prepare_state_with_pool_at_transaction_inner(
     state: &FileSystemState,
     identity: TransactionIdentity,
     root_authentication_key: RootAuthenticationKey,
-    prior_manifest: Option<&TransactionManifestRecord>,
+    prior: Option<&AuthenticatedPredecessor>,
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
     retain_reclaim_evidence: bool,
 ) -> Result<PreparedFilesystemTransaction> {
     let (prepared, entries) = stage_state_with_pool_at_transaction(
-        pool, state, identity, root_authentication_key, prior_manifest, chunk_evidence,
+        pool,
+        state,
+        identity,
+        root_authentication_key,
+        prior,
+        chunk_evidence,
         retain_reclaim_evidence,
     )?;
     persist_staged_transaction_metadata(pool, &entries)?;
@@ -854,7 +813,7 @@ fn stage_state_with_pool_at_transaction(
     state: &FileSystemState,
     identity: TransactionIdentity,
     root_authentication_key: RootAuthenticationKey,
-    prior_manifest: Option<&TransactionManifestRecord>,
+    prior: Option<&AuthenticatedPredecessor>,
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
     retain_reclaim_evidence: bool,
 ) -> Result<(PreparedFilesystemTransaction, Vec<(ObjectKey, Vec<u8>)>)> {
@@ -871,15 +830,17 @@ fn stage_state_with_pool_at_transaction(
         });
     }
     let keyspace = FilesystemObjectKeyspace::new(state.dataset_id());
-    let prior_index = prior_manifest
-        .map(TransactionManifestIndex::new)
+    let prior_index = prior
+        .map(|prior| TransactionManifestIndex::new(&prior.manifest))
         .transpose()?;
     let mut chunk_evidence = chunk_evidence;
     loop {
         let mut batch = PoolTransactionMetadataBatch::new(pool);
+        batch.prior_pages = prior.map(|prior| &prior.pages);
         // Each candidate transaction owns its own write set. A vacant-key
         // retry discards both the encoded batch and its notes.
         let mut writes = TransactionMetadataWrites::default();
+        let prior_pages = batch.prior_pages;
         let root = persist_transaction_objects_impl(
             &mut batch,
             state,
@@ -892,6 +853,7 @@ fn stage_state_with_pool_at_transaction(
             prior_index.as_ref(),
             false,
             prior_index.is_some().then_some(&mut writes),
+            prior_pages,
         )?;
         // Probe the exact staged batch, including any independently
         // durable manifest page of a previously interrupted attempt.
@@ -924,6 +886,18 @@ fn stage_state_with_pool_at_transaction(
                 )
             })
             .transpose()?;
+        let page_keys = if manifest.is_some() {
+            let marker = &batch.pending[&keyspace.transaction_manifest(transaction_id)];
+            manifest_page_keys(
+                keyspace,
+                transaction_id,
+                marker,
+                Some(signed.manifest_entry_count),
+            )?
+            .map_or_else(BTreeSet::new, |(_, keys)| keys.collect())
+        } else {
+            BTreeSet::new()
+        };
         let sealed_metadata = if retain_reclaim_evidence {
             // Do not seed an inherited edge from its manifest checksum. A
             // receipt for some bytes is not evidence that these exact bytes
@@ -939,6 +913,7 @@ fn stage_state_with_pool_at_transaction(
                 manifest,
                 writes,
                 sealed_metadata,
+                page_keys,
             },
             batch.into_entries(),
         ));
@@ -993,6 +968,7 @@ pub(crate) fn persist_state_with_pool_at_transaction_until_boundary(
         keyspace,
         None,
         false,
+        None,
         None,
     )?;
     if stop_after == Some(FilesystemCommitBoundary::TransactionObjectsWritten) {
@@ -1344,6 +1320,7 @@ pub(crate) fn persist_received_transaction_objects(
         None,
         true,
         None,
+        None,
     )?;
     let entries = batch.into_entries();
     persist_staged_transaction_metadata(pool, &entries)?;
@@ -1366,6 +1343,7 @@ fn persist_raw_transaction_objects(
         FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
         None,
         receive_extent_maps,
+        None,
         None,
     )
 }
@@ -1409,6 +1387,7 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
     prior_manifest: Option<&TransactionManifestIndex<'_>>,
     receive_extent_maps: bool,
     mut writes: Option<&mut TransactionMetadataWrites>,
+    prior_pages: Option<&VerifiedPages>,
 ) -> Result<RootCommitRecord> {
     use TransactionManifestObjectRole::TransactionInode;
 
@@ -1675,10 +1654,12 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
     let manifest_entry_count = manifest.entries.len() as u64;
     let manifest_bytes = encode_transaction_manifest(&manifest);
     let manifest_checksum = checksum64(&manifest_bytes);
-    write_transaction_manifest_payload(
-        store,
-        keyspace.transaction_manifest(transaction_id),
+    manifest_pages::write(
+        keyspace,
+        transaction_id,
         &manifest_bytes,
+        prior_pages,
+        |key, page| store.put_transaction_metadata(key, page),
     )?;
 
     let authentication =
@@ -1817,6 +1798,7 @@ mod prior_manifest_tests {
             None,
             false,
             None,
+            None,
         )
         .unwrap();
         let signed = sign_root_commit(&root, auth).unwrap();
@@ -1839,7 +1821,11 @@ mod prior_manifest_tests {
         let pending = batch.pending;
         pool.put_prepublication_metadata_batch(&[(key, exact.clone())])
             .unwrap();
-        let mut batch = PoolTransactionMetadataBatch { pool: &pool, pending };
+        let mut batch = PoolTransactionMetadataBatch {
+            pool: &pool,
+            pending,
+            prior_pages: None,
+        };
         assert_eq!(
             get_pool_transaction_metadata(batch.pool, key)
                 .unwrap()
@@ -1936,7 +1922,7 @@ mod prior_manifest_tests {
             candidate.last_inode_write_tx[&empty.inode_id],
             empty.inode_id,
         );
-        let original = TransactionManifestIndex::new(&prior).unwrap();
+        let original = TransactionManifestIndex::new(&prior.manifest).unwrap();
         let old_span = original.content_entries(&data, data_key, keyspace).unwrap();
         assert!(
             old_span.len() > 1,
@@ -2441,7 +2427,10 @@ mod prior_manifest_tests {
             &state,
             TransactionIdentity::VacantRingSuccessor(first),
             auth,
-            Some(&fake_prior),
+            Some(&AuthenticatedPredecessor {
+                manifest: fake_prior,
+                pages: VerifiedPages::default(),
+            }),
             None,
             false,
         )
@@ -2495,22 +2484,32 @@ mod prior_manifest_tests {
             Some(partial)
         );
 
-        let manifest = keyspace.transaction_manifest(first + 20);
-        let lone_page = manifest_page_key(manifest, 1);
-        let payload = vec![0x42; MANIFEST_PAGE_BYTES];
+        let page_tx = first + 20;
+        let manifest = keyspace.transaction_manifest(page_tx);
+        let logical = vec![0x81; 36 + 100_000 * 44];
+        let mut batch = PoolTransactionMetadataBatch::new(&pool);
+        manifest_pages::write(keyspace, page_tx, &logical, None, |key, page| {
+            batch.put_transaction_metadata(key, page)
+        })
+        .unwrap();
+        let pending = batch.pending;
+        let (_, mut pages) =
+            manifest_page_keys(keyspace, page_tx, &pending[&manifest], Some(100_000))
+                .unwrap()
+                .unwrap();
+        let lone_page = pages.nth(1).unwrap();
+        let payload = vec![0x42; pending[&lone_page].len()];
         pool.put_prepublication_metadata_batch(&[(lone_page, payload.clone())])
             .expect("leave one durable manifest page without its marker");
         assert_eq!(
             get_pool_transaction_metadata(&pool, manifest).unwrap(),
             None
         );
-        let mut batch = PoolTransactionMetadataBatch::new(&pool);
-        write_transaction_manifest_payload(
-            &mut batch,
-            manifest,
-            &vec![0x81; INLINE_MANIFEST_BYTES + 1],
-        )
-        .expect("stage actual page and marker keys without submitting the batch");
+        let batch = PoolTransactionMetadataBatch {
+            pool: &pool,
+            pending,
+            prior_pages: None,
+        };
         assert!(batch.pending.contains_key(&lone_page));
         assert!(!batch
             .pool
@@ -2554,29 +2553,38 @@ mod prior_manifest_tests {
         assert_eq!(bytes.len(), 4_366_200);
         assert!(bytes.len() as u64 > options.max_object_bytes());
         let digest = root_authentication_digest(ROOT_AUTHENTICATION_MANIFEST_DOMAIN, &bytes);
-        write_transaction_manifest_payload(&mut store, key, &bytes).unwrap();
-        let inline_key = ObjectKey::from_name("old representation manifest");
+        manifest_pages::write(keyspace, 7, &bytes, None, |key, page| {
+            store.put_transaction_metadata(key, page)
+        })
+        .unwrap();
+        let inline_key = keyspace.transaction_manifest(8);
         let inline = encode_transaction_manifest(&TransactionManifestRecord {
             transaction_id: 8,
             generation: 10,
             entries: Vec::new(),
         });
-        write_transaction_manifest_payload(&mut store, inline_key, &inline).unwrap();
+        manifest_pages::write(keyspace, 8, &inline, None, |key, page| {
+            store.put_transaction_metadata(key, page)
+        })
+        .unwrap();
         store.sync_all().unwrap();
         drop(store);
         let mut store = LocalObjectStore::open_with_options(dir.path(), options).unwrap();
         assert_eq!(store.get(inline_key).unwrap().unwrap(), inline);
         let marker = store.get(key).unwrap().unwrap();
-        let (_, pages) = manifest_page_keys(key, &marker, Some(count))
+        let (_, pages) = manifest_page_keys(keyspace, 7, &marker, Some(count))
             .unwrap()
             .unwrap();
         let pages: Vec<_> = pages.collect();
-        assert_eq!(pages.len(), 5);
+        assert!(pages.len() >= 5);
         let reread = |store: &LocalObjectStore| -> Result<_> {
-            let payload =
-                read_transaction_manifest_payload(key, marker.clone(), Some(count), |page| {
-                    Ok(store.get(page)?)
-                })?;
+            let payload = read_transaction_manifest_payload(
+                keyspace,
+                7,
+                marker.clone(),
+                Some(count),
+                |page| Ok(store.get(page)?),
+            )?;
             if root_authentication_digest(ROOT_AUTHENTICATION_MANIFEST_DOMAIN, &payload) != digest {
                 return Err(FileSystemError::CorruptState {
                     reason: "transaction manifest digest mismatch",
@@ -2631,7 +2639,153 @@ mod prior_manifest_tests {
                 reason: "filesystem transaction manifest page is missing"
             })
         ));
-        assert!(manifest_page_keys(key, &marker, Some(count + 1)).is_err());
+        assert!(manifest_page_keys(keyspace, 7, &marker, Some(count + 1)).is_err());
+    }
+
+    #[test]
+    fn paged_manifest_retains_exact_predecessor_bytes_after_an_early_insert() {
+        let keyspace = FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID);
+        let fixture = tempfile::tempdir().unwrap();
+        let mut store = LocalObjectStore::open(fixture.path()).unwrap();
+        let mut logical = TransactionManifestRecord {
+            transaction_id: 7,
+            generation: 7,
+            entries: (1u64..160_001)
+                .map(|n| {
+                    manifest_entry(
+                        TransactionManifestObjectRole::TransactionInode,
+                        ObjectKey::from_name(n.to_le_bytes()),
+                        b"record",
+                    )
+                })
+                .collect(),
+        };
+        let original = encode_transaction_manifest(&logical);
+        manifest_pages::write(keyspace, 7, &original, None, |key, page| {
+            store.put_transaction_metadata(key, page)
+        })
+        .unwrap();
+        let stored = store
+            .get(keyspace.transaction_manifest(7))
+            .unwrap()
+            .unwrap();
+        let (_, prior_keys) = manifest_page_keys(keyspace, 7, &stored, Some(160_000))
+            .unwrap()
+            .unwrap();
+        let prior_keys: BTreeSet<_> = prior_keys.collect();
+        let mut pages = Vec::new();
+        let restored = manifest_pages::read(
+            stored,
+            7,
+            Some(160_000),
+            |page| Ok(store.get(page.key(keyspace))?),
+            |page, range| pages.push((page, range)),
+        )
+        .unwrap();
+        assert_eq!(restored, original);
+        let exact = VerifiedPages::from_authenticated(restored, pages);
+        logical.transaction_id = 8;
+        logical.generation = 8;
+        logical.entries.insert(
+            1,
+            manifest_entry(
+                TransactionManifestObjectRole::TransactionInode,
+                ObjectKey::from_name(0u64.to_le_bytes()),
+                b"inserted",
+            ),
+        );
+        let successor = encode_transaction_manifest(&logical);
+        let mut appended = BTreeMap::<ObjectKey, Vec<u8>>::new();
+        manifest_pages::write(keyspace, 8, &successor, Some(&exact), |key, page| {
+            assert!(appended.insert(key, page.to_vec()).is_none());
+            Ok(())
+        })
+        .unwrap();
+        let marker_key = keyspace.transaction_manifest(8);
+        let marker = appended[&marker_key].clone();
+        let (_, successor_keys) = manifest_page_keys(keyspace, 8, &marker, Some(160_001))
+            .unwrap()
+            .unwrap();
+        let successor_keys: BTreeSet<_> = successor_keys.collect();
+        let shared = *prior_keys
+            .intersection(&successor_keys)
+            .next()
+            .expect("an early insert must not move all page boundaries");
+        assert!(!appended.contains_key(&shared));
+        assert!(appended.values().map(Vec::len).sum::<usize>() < successor.len() / 4);
+        let unknown =
+            read_transaction_manifest_payload(keyspace, 8, marker.clone(), Some(160_001), |key| {
+                Ok(appended.get(&key).cloned())
+            });
+        assert!(
+            unknown.is_err(),
+            "pending bytes alone do not authorize a predecessor page"
+        );
+        let staged = manifest_pages::read(
+            marker.clone(),
+            8,
+            Some(160_001),
+            |page| {
+                Ok(appended
+                    .get(&page.key(keyspace))
+                    .cloned()
+                    .or_else(|| exact.get(page).map(<[u8]>::to_vec)))
+            },
+            |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(staged, successor);
+        for (key, page) in &appended {
+            store.put_transaction_metadata(*key, page).unwrap();
+        }
+        store.sync_all().unwrap();
+        drop(store);
+        let mut store = LocalObjectStore::open(fixture.path()).unwrap();
+        let cold =
+            read_transaction_manifest_payload(keyspace, 8, marker.clone(), Some(160_001), |key| {
+                Ok(store.get(key)?)
+            })
+            .unwrap();
+        assert_eq!(cold, successor);
+        let auth = RootAuthenticationKey::demo_key();
+        let protect = |store: &mut LocalObjectStore, tx, bytes: &[u8], count| {
+            let root = sign_root_commit(
+                &RootCommitRecord {
+                    slot: root_slot_for_transaction(tx),
+                    transaction_id: tx,
+                    generation: tx,
+                    next_inode_id: 2,
+                    inode_count: 1,
+                    superblock_checksum: checksum64(b"superblock"),
+                    manifest_checksum: checksum64(bytes),
+                    manifest_entry_count: count,
+                    root_authentication: Some(root_authentication_record_for_bytes(
+                        b"superblock",
+                        Some(bytes),
+                    )),
+                },
+                auth,
+            )
+            .unwrap();
+            crate::recovery::object_keys_for_committed_root_summary_in_keyspace(
+                store,
+                &root.summary(),
+                auth,
+                keyspace,
+            )
+        };
+        let snapshot_keys = protect(&mut store, 7, &original, 160_000).unwrap();
+        let live_keys = protect(&mut store, 8, &successor, 160_001).unwrap();
+        assert!(snapshot_keys.contains(&shared) && live_keys.contains(&shared));
+        assert!(prior_keys
+            .difference(&successor_keys)
+            .all(|key| snapshot_keys.contains(key) && !live_keys.contains(key)));
+        store.delete(shared).unwrap();
+        assert!(protect(&mut store, 7, &original, 160_000).is_err());
+        assert!(protect(&mut store, 8, &successor, 160_001).is_err());
+        let mut invalid = marker;
+        invalid[16..24].copy_from_slice(&9u64.to_le_bytes());
+        assert!(manifest_page_keys(keyspace, 8, &invalid, Some(160_001)).is_err());
     }
 
     #[test]

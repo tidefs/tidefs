@@ -2115,12 +2115,17 @@ fn object_keys_for_validated_root_candidate<S: CommittedRootRecoverySource>(
                 reason:
                     "retention planner: primary cannot preserve the protected transaction manifest",
             })?;
-        let primary_pages =
-            manifest_page_keys(key, &stored, Some(candidate.root.manifest_entry_count))?
-                .map(|(_, keys)| keys.collect::<Vec<_>>())
-                .unwrap_or_default();
+        let primary_pages = manifest_page_keys(
+            FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
+            candidate.root.transaction_id,
+            &stored,
+            Some(candidate.root.manifest_entry_count),
+        )?
+        .map(|(_, keys)| keys.collect::<Vec<_>>())
+        .unwrap_or_default();
         let bytes = read_transaction_manifest_payload(
-            key,
+            FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
+            candidate.root.transaction_id,
             stored,
             Some(candidate.root.manifest_entry_count),
             |page| read_primary_retention_bytes(store, page),
@@ -2264,14 +2269,16 @@ pub(crate) fn object_keys_for_committed_root_summary_in_keyspace(
             },
         )?;
         if let Some((_, pages)) = manifest_page_keys(
-            manifest_key,
+            keyspace,
+            root.transaction_id,
             &manifest_bytes,
             Some(root.manifest_entry_count),
         )? {
             keys.extend(pages);
         }
         let manifest_bytes = read_transaction_manifest_payload(
-            manifest_key,
+            keyspace,
+            root.transaction_id,
             manifest_bytes,
             Some(root.manifest_entry_count),
             |key| read_primary_retention_bytes(store, key),
@@ -4304,13 +4311,15 @@ pub(crate) fn read_pool_authenticated_transaction_manifest(
         })?
         .0;
     let manifest_page_keys = manifest_page_keys(
-        manifest_key,
+        keyspace,
+        root.transaction_id,
         &stored_manifest,
         Some(root.manifest_entry_count),
     )?
     .map_or_else(Vec::new, |(_, keys)| keys.collect());
     let manifest_bytes = read_transaction_manifest_payload(
-        manifest_key,
+        keyspace,
+        root.transaction_id,
         stored_manifest,
         Some(root.manifest_entry_count),
         |key| {
@@ -4476,7 +4485,7 @@ fn read_candidate_transaction_manifest(
     key: ObjectKey,
     root: &RootCommitRecord,
     authentication: &RootAuthenticationRecord,
-) -> Result<TransactionManifestRecord> {
+) -> Result<(TransactionManifestRecord, Vec<ObjectKey>)> {
     if !manifest_requires_pages(root.manifest_entry_count) {
         let bytes = read_candidate_object_by_checksum(
             store,
@@ -4489,8 +4498,12 @@ fn read_candidate_transaction_manifest(
             )),
             "root candidate has no authenticated transaction manifest on its supporting stores",
         )?;
-        return validate_root_transaction_manifest_bytes(root, authentication, &bytes);
+        return Ok((
+            validate_root_transaction_manifest_bytes(root, authentication, &bytes)?,
+            Vec::new(),
+        ));
     }
+    let keyspace = FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID);
     let mut first_io = None;
     let locations = store.version_locations_across_stores(key);
     for &index in supporting_store_indices {
@@ -4506,13 +4519,19 @@ fn read_candidate_transaction_manifest(
             }
             Err(error) => return Err(FileSystemError::from(error)),
         };
-        let Ok(Some(_)) = manifest_page_keys(key, &marker, Some(root.manifest_entry_count)) else {
+        let Ok(Some((_, pages))) = manifest_page_keys(
+            keyspace,
+            root.transaction_id,
+            &marker,
+            Some(root.manifest_entry_count),
+        ) else {
             continue;
         };
         // A single supporting replica must supply the entire candidate.
         // Don't combine unverified pages across replicas.
         let result = read_transaction_manifest_payload(
-            key,
+            keyspace,
+            root.transaction_id,
             marker,
             Some(root.manifest_entry_count),
             |page| {
@@ -4526,7 +4545,7 @@ fn read_candidate_transaction_manifest(
         )
         .and_then(|bytes| validate_root_transaction_manifest_bytes(root, authentication, &bytes));
         match result {
-            Ok(manifest) => return Ok(manifest),
+            Ok(manifest) => return Ok((manifest, pages.collect())),
             Err(error) if is_skippable_recovery_error(&error) => {}
             Err(FileSystemError::Store(error)) if is_candidate_local_store_io(&error) => {
                 first_io.get_or_insert(FileSystemError::from(error));
@@ -4567,7 +4586,7 @@ fn read_transaction_candidate_objects(
         "root candidate has no authenticated transaction superblock on its supporting stores",
     )?;
     let manifest_key = transaction_manifest_object_key(root.transaction_id);
-    let manifest = read_candidate_transaction_manifest(
+    let (manifest, manifest_page_keys) = read_candidate_transaction_manifest(
         store,
         supporting_store_indices,
         manifest_key,
@@ -4614,7 +4633,7 @@ fn read_transaction_candidate_objects(
     Ok(TransactionCandidateObjects {
         superblock_bytes,
         manifest,
-        manifest_page_keys: Vec::new(),
+        manifest_page_keys,
         objects,
     })
 }
@@ -4850,10 +4869,13 @@ fn validate_root_transaction_manifest_in_keyspace(
     let stored = store.get(key)?.ok_or(FileSystemError::CorruptState {
         reason: "root commit references a missing transaction manifest",
     })?;
-    let manifest_bytes =
-        read_transaction_manifest_payload(key, stored, Some(root.manifest_entry_count), |page| {
-            Ok(store.get(page)?)
-        })?;
+    let manifest_bytes = read_transaction_manifest_payload(
+        keyspace,
+        root.transaction_id,
+        stored,
+        Some(root.manifest_entry_count),
+        |page| Ok(store.get(page)?),
+    )?;
     validate_root_transaction_manifest_bytes(root, root_authentication, &manifest_bytes)
 }
 
@@ -5362,7 +5384,8 @@ fn load_state_from_superblock_with_content_validation(
             let manifest_key = keyspace.transaction_manifest(cg_id);
             if let Some(manifest_bytes) = store.get(manifest_key)? {
                 let manifest_bytes = read_transaction_manifest_payload(
-                    manifest_key,
+                    keyspace,
+                    cg_id,
                     manifest_bytes,
                     None,
                     |page| Ok(store.get(page)?),
