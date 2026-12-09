@@ -8263,14 +8263,7 @@ next write before acceptance, passed live integrity, exported cleanly and
 reopened byte-exact in fresh guests. This retest does not cover snapshot
 publication, sustained refill after unlink, or a full-member crash.
 
-**Taken — session six, mounted filesystem snapshot at the append limit.**
-Use the existing mixed-carrier gate to check whether taking a snapshot of
-an ordinary mounted filesystem can spend credit already granted to the
-open sibling named ublk volume on a raw singleton. A known refusal must not
-select the name or consume member append space; the original ublk descriptor
-must still sync, and cold reopen must recover both carriers and retained
-snapshots. This is snapshot admission, not ordinary shared prepare (session
-eight), raw reclaim geometry, mounted stream restore, or per-dataset intent.
+**Mounted filesystem snapshot retention and raw-singleton admission.**
 
 The installed `c1804b3ff` control refused its seventh distinct filesystem
 snapshot on a healthy mount as corruption. `b4f2896ef` uses selected,
@@ -8290,13 +8283,27 @@ survivors and the missing name on a fresh read-only boot. Snapshot gate
 log SHA-256 `5e56272cec9b8bc7153bce37d658b3c4d7bb25f4a64cca391e7a11700818492f`.
 This covers retained roots and guest cuts, not physical power loss.
 
-Append-credit admission remains open. A separate raw-member test on
-`b4f2896ef` stages a 4 KiB named-volume write, then sets the existing
-watermark to leave exactly that write's claim. Mounted snapshot creation
-still succeeded and advanced the member frontier from 98 to 122, rather
-than returning clean `ENOSPC`. The longer installed pressure probe timed
-out after accepting the held volume write, before it reached the snapshot
-attempt. Neither result demonstrates lost acknowledged bytes.
+The `b4f2896ef` control on a 16 MiB raw member reported `ENOSPC`
+after writing 88 more member sectors with an accepted ublk write held open.
+The [admission model](../proofs/local-root/VolumeResizePublication.v) in
+`31c7f2f72` checks that an unfunded, quiescent snapshot leaves the prior
+name and append frontier unchanged. `9b45b9ae2` prices transaction metadata,
+paged reclaim changes, typed roots, and selector together through the Pool.
+Any dirty source still needs its separate durability barrier.
+
+The exact installed `153cb5c9f` (CLI SHA-256
+`b24bb3233dde5b9a25cf7fd94aa8d6aa39ed1ca27101e5b5584f0ed3eeb62683`)
+passed the mixed filesystem snapshot pressure gate on Linux
+`7.0.0-44-generic` in KVM. After 1,648 synced ublk overwrites and 68 synced
+FUSE overwrites, 21 further snapshots succeeded. The first refusal wrote no
+member sectors; the held ublk write synced on the original descriptor.
+Both carriers, retained snapshot bytes, and exact snapshot names matched
+on a fresh boot after clean export. Gate log SHA-256
+`65e7158ea9101614af3cfcf4f7051a614904b28529958d4488828eb5e2ae9cff`.
+The same package passed the eight-snapshot VM cut, the named ublk
+preselection cut, and busy-export refusal followed by exact cold reopen.
+This does not qualify mirror admission, sustained reuse, or physical
+power-loss behavior.
 
 **Taken — session six, mirrored mounted snapshot admission.** Extend the
 existing mixed FUSE and named ublk pressure run to two healthy raw mirror
