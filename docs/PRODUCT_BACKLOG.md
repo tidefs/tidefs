@@ -8034,14 +8034,31 @@ Both are below the 8 MiB ordinary-write reserve, so accepting the smaller
 window would not grant the write either. No checkpoint was selected or
 recovery check reached. Keep this retry off `master`.
 
-For the range handoff, the mounted side must describe the ordered framed
-content and its required publication records before enrolling the request.
-The allocator must find complete placements and preserve the next checkpoint
-workspace. A clean no-fit leaves the selected frontier and prior accepted
-work unchanged; an uncertain selection fences mutation. After a verified
-handoff, admit against the successor, not the predecessor's quote. The
-third-copy failures in the split-layout companion below show why neither
-an aggregate byte count nor the first successful refill is sufficient.
+A private demand-aware handoff found an 11,632,640-byte range by relocating
+retained records without lowering the reserve. Both 256 MiB loop-backed FUSE
+profiles wrote the first 128 KiB after truncate without remounting and
+verified the bytes, metadata, and guard file after killing the mount owner.
+A follow-up settled the file's accepted prefix only after a typed raw-space
+refusal, then priced an aligned append against the selected prefix. It
+reduced short files on copy two from 28 to 7 in strict mode and from 25 to
+14 in writeback mode. Neither profile completed copy two. Keep both
+prototypes off `master`.
+
+At the first mid-file refusal, the 3 MiB prefix committed, but the next
+128 KiB write and its publication required 8,783,450 bytes of append range.
+The captured projection at record 4689 had at most 8,694,041 bytes left
+after subtracting retained records and checkpoint metadata, even before
+alignment and the stop header. No contiguous placement can fund that
+request with those retained records. A wider search over the same layout
+will not help. This bound does not rule out an earlier release of verified
+obsolete records or a layout that funds control and body extents separately.
+
+The mounted side must describe the ordered framed content and required
+publication before enrolling the request. The allocator must find disjoint
+placements for the complete sequence and preserve the next checkpoint
+workspace. Clean no-fit preserves the selected frontier and prior accepted
+work; uncertain selection fences mutation. A verified handoff still needs
+admission against the successor, not the predecessor's quote.
 
 With the `9ea34b7` truncate fix, both FUSE profiles exported the 256 MiB
 scratch Pool after the pinned row. Writeback still returned `EIO` during both
