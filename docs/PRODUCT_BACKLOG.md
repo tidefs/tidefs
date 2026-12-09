@@ -433,6 +433,11 @@ reported current topology, physical capacity, and FUSE counters on retry.
 The nonzero-offset child read still completed during the held writer.
 Neither status change alters stop or export completion.
 
+**Taken — bounded live FUSE catalog listing admission (snajpagent):**
+make `dataset list` return a retryable busy refusal when the mounted engine
+or Pool owner is held. Do not list cached rows or fall back to offline
+media. Verify live rows on retry; leave catalog mutations unchanged.
+
 **Independent ready new-file closes:** one preparation credit is reserved
 for the primary mount and one for attached mounts. An excess eligible close
 waits without the Pool owner and rechecks its image after admission. In the
