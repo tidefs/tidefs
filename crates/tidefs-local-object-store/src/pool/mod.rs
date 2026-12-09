@@ -28864,7 +28864,16 @@ mod tests {
         use std::os::unix::fs::FileExt;
 
         let dir = tempfile::tempdir().unwrap();
-        let config = regular_file_pool_config(dir.path(), "geometry", 64 << 20);
+        let mut config = regular_file_pool_config(dir.path(), "geometry", 64 << 20);
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_CHECKPOINT_RECEIPT_MEMBER") {
+            use std::os::unix::fs::FileTypeExt;
+            let path = PathBuf::from(path);
+            assert!(path.metadata().unwrap().file_type().is_block_device());
+            config.devices[0].path = path.clone();
+            config.devices[0].kind = DeviceKind::Block { path };
+            config.devices[0].backing = DeviceBacking::BlockDevice;
+        }
         let properties = PoolProperties::default();
         let options = StoreOptions::default();
         let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
