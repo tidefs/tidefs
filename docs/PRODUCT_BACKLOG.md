@@ -9110,12 +9110,15 @@ member geometry after a release, not just logical free-space accounting.
 Session five retains the mounted admission path; named-volume owners retain
 their reachability and queue policy.
 
-**Taken — session three, raw publication accounting manifest:** reserve the
-full rewritten store space-accounting manifest when new dataset IDs join
-an existing listing. Quote and writer must agree before root preflight can
-spend the same append tail. Scope: store space-accounting flush, its Pool
-publication quote and Linux raw-member regression; not mounted ingress,
-named-volume reachability or canonical body allocation.
+`837685ddf` charges the full rewritten raw store accounting manifest when new
+dataset IDs join, and no manifest write when membership is unchanged.
+The Pool's quote and the flush use the same listing builder. On a 64 MiB
+Linux loop member, `d83e29955` refused the oversized publication before the
+append frontier moved; a smaller retry reopened read-only with the selected
+root, exact data, and all 513 accounting records. Restoring only the old
+quote failed the refusal check. Rocq checked the modeled charge, not the
+Rust path or member I/O. This does not change mounted ingress or solve
+sustained full-member reuse.
 
 `b524af395` drops older receipt-generation markers from a singleton raw
 checkpoint only when the Pool verifies its converged current marker and
