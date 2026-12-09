@@ -62,7 +62,8 @@ impl FilesystemEnrollment {
         let (stamp, selected) = reader
             .inspect_filesystem_binding(binding)
             .map_err(io::Error::other)?;
-        if store.filesystem_prefix(&domain, selected.count())? != selected {
+        let prefix = store.project_filesystem_prefix(&domain, selected.count())?;
+        if prefix.filesystem_cursor() != selected {
             return Err(io::Error::other(
                 tidefs_local_member::Error::FilesystemBindingMismatch,
             ));

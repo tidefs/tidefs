@@ -196,20 +196,20 @@ impl LogStore {
         let identity = boundary.filesystem_journal;
         Ok((Self::opened(dir, owner, entries, boundary, log), identity))
     }
-    /// Reconstruct the expected selected cursor without allocating or trusting
-    /// any member-supplied prefix beyond a successfully applied cursor count.
-    pub(super) fn filesystem_prefix(
+    /// Reconstruct the exact selected prefix, without attaching a member.
+    /// A caller must match its cursor before using this state for recovery.
+    pub(super) fn project_filesystem_prefix(
         &self,
         domain: &Domain,
         count: u64,
-    ) -> io::Result<tidefs_local_member::FilesystemApplyCursor> {
+    ) -> io::Result<Machine> {
         let mut d = self.0.lock().map_err(|_| invalid())?;
         if d.fenced || &d.boundary.domain != domain || !domain.filesystem {
             return Err(invalid());
         }
         let machine = Machine::new(domain.clone(), None);
         if count == 0 {
-            return Ok(machine.filesystem_cursor());
+            return Ok(machine);
         }
         let end = d.boundary.committed.map_or(0, |id| id.index + 1);
         for index in 0..end {
@@ -227,7 +227,7 @@ impl LogStore {
             machine.project([entry]).map_err(io::Error::other)?;
             let cursor = machine.filesystem_cursor();
             if cursor.count() == count {
-                return Ok(cursor);
+                return Ok(machine);
             }
         }
         Err(io::Error::other(

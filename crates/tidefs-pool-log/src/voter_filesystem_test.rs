@@ -148,7 +148,10 @@ async fn committed_filesystem_rename_replays_once_and_ignores_durable_suffix() {
     drop(m);
     drop(store);
     let (mut store, mut m) = recover_filesystem(&dir, &d, 1, &path, id, false).unwrap();
+    assert_eq!(m.applied_state().await.unwrap().0, Some(log_id(3)));
+    assert_eq!(m.filesystem_cursor().root(), successor);
     replay_canonical(&mut store, &mut m).await.unwrap();
+    assert_eq!(m.applied_state().await.unwrap().0, Some(log_id(5)));
     assert_eq!(m.filesystem_cursor().count(), 1);
     assert_eq!(m.filesystem_cursor().root(), successor);
     assert_eq!(fs::read(&path).unwrap(), applied);
@@ -156,4 +159,15 @@ async fn committed_filesystem_rename_replays_once_and_ignores_durable_suffix() {
     drop(store);
     FilesystemEnrollment::verify(&path, id, &dir, dataset, root, 1).unwrap();
     assert_eq!(fs::read(&path).unwrap(), applied);
+
+    let (mut store, mut m) = recover_filesystem(&dir, &d, 1, &path, id, false).unwrap();
+    store.save_committed(Some(log_id(6))).await.unwrap();
+    assert_eq!(m.applied_state().await.unwrap().0, Some(log_id(3)));
+    replay_canonical(&mut store, &mut m).await.unwrap();
+    assert_eq!(m.applied_state().await.unwrap().0, Some(log_id(6)));
+    assert_eq!(m.filesystem_cursor().count(), 2);
+    assert_eq!(m.filesystem_cursor().root(), root);
+    drop(m);
+    drop(store);
+    FilesystemEnrollment::verify(&path, id, &dir, dataset, root, 1).unwrap();
 }

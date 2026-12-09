@@ -49,3 +49,25 @@ Proof.
   - simpl. rewrite skipn_app, skipn_all, Nat.sub_diag. reflexivity.
 Qed.
 End Cursor.
+
+(* The cold voter computes the same logical step for an already selected
+   journal entry without repeating member I/O. The full state includes the
+   exact prior request results and reservation transitions, not only a root. *)
+Section Projection.
+Context {State Entry : Type}.
+Variable step : State -> Entry -> option State.
+Fixpoint project (s : State) (entries : list Entry) : option State :=
+  match entries with
+  | [] => Some s
+  | e :: tail => match step s e with Some s' => project s' tail | None => None end
+  end.
+
+Theorem resume_verified_prefix_preserves_outcomes genesis prefix at_prefix suffix :
+  project genesis prefix = Some at_prefix ->
+  project genesis (prefix ++ suffix) = project at_prefix suffix.
+Proof.
+  revert genesis. induction prefix as [|e tail IH]; intros genesis H; simpl in *.
+  - now injection H as ->.
+  - destruct (step genesis e) as [s'|] eqn:E; [now apply IH|discriminate].
+Qed.
+End Projection.

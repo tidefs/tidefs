@@ -488,34 +488,43 @@ fn recover_filesystem(
             "filesystem bootstrap requires a pristine enrolled slot 1",
         ));
     }
+    let mut verified_prefix = None;
     let reader =
         tidefs_local_member::FilesystemVoterMember::open(member_path, member, binding, |count| {
-            store
-                .filesystem_prefix(domain, count)
-                .map_err(tidefs_local_member::Error::from)
+            let projected = store.project_filesystem_prefix(domain, count)?;
+            let cursor = projected.filesystem_cursor();
+            verified_prefix = Some(projected);
+            Ok(cursor)
         })
         .map_err(io::Error::other)?;
-    let applied = Machine::new(domain.clone(), None);
+    let applied = verified_prefix.ok_or(io::ErrorKind::InvalidData)?;
     applied.bind_filesystem(reader);
     Ok((store, applied))
 }
 
 async fn replay_canonical(store: &mut LogStore, applied: &mut Machine) -> io::Result<()> {
-    if let Some(committed) = store.read_committed().await.map_err(io::Error::other)? {
-        let mut start = 0;
-        let end = committed.index + 1;
-        while start < end {
-            let stop = end.min(start + crate::MAX_BATCH as u64);
-            let entries = store
-                .try_get_log_entries(start..stop)
-                .await
-                .map_err(io::Error::other)?;
-            if entries.len() as u64 != stop - start {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            applied.apply(entries).await.map_err(io::Error::other)?;
-            start = stop;
+    let (last, _) = applied.applied_state().await.map_err(io::Error::other)?;
+    let committed = store.read_committed().await.map_err(io::Error::other)?;
+    if last.is_some_and(|last| {
+        committed.is_none_or(|end| {
+            last.index > end.index || (last.index == end.index && last != end)
+        })
+    }) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let end = committed.map_or(0, |id| id.index + 1);
+    let mut start = last.map_or(0, |id| id.index + 1);
+    while start < end {
+        let stop = end.min(start + crate::MAX_BATCH as u64);
+        let entries = store
+            .try_get_log_entries(start..stop)
+            .await
+            .map_err(io::Error::other)?;
+        if entries.len() as u64 != stop - start {
+            return Err(io::ErrorKind::InvalidData.into());
         }
+        applied.apply(entries).await.map_err(io::Error::other)?;
+        start = stop;
     }
     applied.after_replay()
 }
