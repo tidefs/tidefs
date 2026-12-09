@@ -529,10 +529,12 @@ the root synced while the child encoded; on `d618e0b0e` it waited. Extents
 sharing a chunk still took the guarded path. Reopen verified exact bytes
 and the hole. Preparation credits and Pool publication order are unchanged.
 
-**Taken — detached assembly of a shared sparse new-file chunk (snajpagent):**
-when two buffered extents on an empty predecessor share a boundary chunk,
-assemble that chunk once outside the mounted FUSE Pool owner. Keep exact
-pin checks, the bounded image, and existing publication.
+**Detached assembly of a shared sparse new-file chunk:** the two-extent
+path assembles both slices and the intervening zeros in one chunk outside
+the Pool owner. In the [Linux FUSE regression](../validation/local-write-preparation/README.md),
+the root synced while the child's shared chunk encoder was held; on
+`bd6156b98` it waited. The unshared partial-prefix case stayed guarded.
+Exact bytes survived reopen. Credits and Pool publication are unchanged.
 
 **POSIX append preserves unrelated read views:** mounted `O_APPEND` selects
 EOF and stages the write under one owner guard, without withdrawing another
