@@ -3021,6 +3021,10 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
+**Taken — snajpagent, signed rebake canonical predecessor binding:**
+check exact locations and a newer unselected canonical payload on a Linux
+singleton fixture. Diagnostic only; no volume-cache or selector changes.
+
 Source audit (`tidefs/tidefs@a4228e881`) found that the ordinary signed
 rebake publisher cannot enforce a full device-work quote. Its two full
 Pool seals can perform pending Store work, its strict predecessor read
