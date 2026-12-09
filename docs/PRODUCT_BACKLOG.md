@@ -1872,6 +1872,11 @@ size. No runtime, format, or default changed. Timing log SHA-256:
 trace log SHA-256:
 `c063b076b4ae5790ecf929a0ea574b38392f39b23ed4f5345096383b7e359e57`.
 
+**Taken — snajpagent, FUSE read request shape:** isolate aligned direct
+versus buffered reads on the existing local singleton, using identical 1 MiB
+application requests and exact member syscall counts. No defaults, cache
+policy, executor or carrier implementation change.
+
 **Sequential FUSE reads spend little time waiting for the Pool owner.**
 Three instrumented runs from `tidefs/tidefs@80926ecb1` repeated the TideFS
 side of the 64 MiB comparison above. All six passes matched the expected
