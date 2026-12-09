@@ -3486,9 +3486,13 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
-**Taken — snajpagent, mixed frontier body custody:** return the original
-staged body and wait handle on busy receipt admission in the private
-candidate; verify retry without a second body write. No FUSE barrier work.
+The private mixed-append follow-up returned the original sealed body and
+wait handle on busy receipt admission. Two Linux runs kept the body across
+repeated retries, installed its receipt after canonical seal without
+restaging, and found one tagged body copy on disk. A wake after abandoned
+collection still required reopen. No FUSE barrier or runtime change on
+`master`. Result log SHA-256:
+`7a858ddd3c90dbd0e50f0b3da2874edbdceb92363ea7b78bc2ab1231d6ecbb4b`.
 
 Two Linux runs of the private mixed-append fixture (`tidefs/tidefs@f44fbb2f2`)
 used one Store append ticket for either an ordinary receipt or a canonical

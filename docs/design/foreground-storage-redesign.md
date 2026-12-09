@@ -1325,8 +1325,16 @@ Both successful orders reopened the exact root, guard, and receipted body.
 After the fixture collected and discarded an abandoned canonical write,
 new appends still refused and strict canonical reopen recovered the exact
 predecessor. Generic Pool `get` returned no root in that case; it is not the
-canonical recovery path. The fixture retried contenders itself, restaged the
-body after a consumed refusal, and used a synthetic Pool root. It did not
+canonical recovery path. The first fixture restaged the body after a busy
+refusal. The follow-up receipt admission returned the unchanged sealed body
+with the current wait handle instead. The caller retried the same body after
+the canonical seal without issuing another body write. If the frontier
+required reopen, the retry refused even though the wait handle had woken.
+This keeps body range and credit with the continuation without taking a
+second append slot. Recheck the filesystem predecessor on wake as well as
+the Pool's current admission state.
+
+These fixtures used a synthetic Pool root and manual retries. They did not
 exercise mounted parking, provider loss before collection, or live signed
 filesystem publication on the shared lane. Keep ordinary Store sync and
 selector repair unchanged.
