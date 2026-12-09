@@ -969,7 +969,7 @@ pub struct LocalObjectStore {
     // Selected before open can repair or append. After reopen, the whole
     // arena remains quarantined until the canonical allocation map is loaded.
     raw_body_arena: Option<Range<u64>>,
-    raw_body_admitted: bool,
+    raw_body_next: Option<u64>,
     raw_read_generation: Arc<AtomicU64>,
 }
 pub trait ObjectStore {
@@ -2957,7 +2957,7 @@ impl LocalObjectStore {
             raw_checkpoint_attempt: None,
             raw_body_holds: Vec::new(),
             raw_body_arena,
-            raw_body_admitted: false,
+            raw_body_next: None,
             raw_read_generation: Arc::new(AtomicU64::new(0)),
         };
 
@@ -3324,7 +3324,7 @@ impl LocalObjectStore {
             raw_checkpoint_attempt: None,
             raw_body_holds: Vec::new(),
             raw_body_arena: None,
-            raw_body_admitted: false,
+            raw_body_next: None,
             raw_read_generation: Arc::new(AtomicU64::new(0)),
         };
         if let Some(payload) = store.get(physical_lifetime_sequence_high_water_key())? {
@@ -9397,10 +9397,6 @@ impl LocalObjectStore {
         self.install_raw_checkpoint(plan, &mut Vec::new())
     }
 
-    fn raw_body_holds(&self) -> impl Iterator<Item = Arc<Range<u64>>> + '_ {
-        self.raw_body_holds.iter().filter_map(Weak::upgrade)
-    }
-
     /// Select a region once, before issuing any detached writes. The raw
     /// inventory owns only the geometry, not which file births are live.
     fn establish_raw_body_arena(&mut self, length: u64) -> Result<bool> {
@@ -9427,7 +9423,7 @@ impl LocalObjectStore {
             return Ok(false);
         }
         // Newly established geometry is empty. A recovered arena is not.
-        self.raw_body_admitted = true;
+        self.raw_body_next = self.raw_body_arena.as_ref().map(|arena| arena.start);
         Ok(true)
     }
 
@@ -9437,7 +9433,7 @@ impl LocalObjectStore {
     pub(crate) fn reserve_raw_body(&mut self, payload_len: u64) -> Result<Option<RawBodyReservation>> {
         self.ensure_writable("reserve raw body")?;
         self.ensure_pool_raw_mutation_allowed()?;
-        let Some(arena) = self.raw_body_arena.as_ref().filter(|_| self.raw_body_admitted) else {
+        let (Some(arena), Some(start)) = (&self.raw_body_arena, self.raw_body_next) else {
             return Ok(None);
         };
         if payload_len > self.options.max_object_bytes() {
@@ -9450,13 +9446,15 @@ impl LocalObjectStore {
             return Ok(None);
         }
         let bytes = Self::checked_record_total_len_u64(payload_len);
-        let start = self.raw_body_holds().next().map_or(arena.start, |range| range.end);
         let Some(end) = start.checked_add(bytes).filter(|&end| end <= arena.end) else {
             return Ok(None);
         };
         let range = Arc::new(start..end);
         let file = self.current_file.try_clone()
             .map_err(|source| io_error("retain raw body member", &self.root, source))?;
+        // Until allocation ownership and retirement are in the Pool root,
+        // never reuse a range merely because its install token was dropped.
+        self.raw_body_next = Some(end);
         self.raw_body_holds.push(Arc::downgrade(&range));
         Ok(Some(RawBodyReservation {
             file, range, path: self.root.clone(), limit: self.capacity_bytes(), payload_len,
@@ -14772,9 +14770,17 @@ mod block_device_open_tests {
         assert!(started);
         pool.sync_all().unwrap();
         assert_eq!(pool.raw_primary_store().raw_span.unwrap().epoch(), checkpoint_epoch);
-        // Simulate turnover while the selection owns the detached body.
-        drop(pool);
+        // Dropping a completed provider token is not retirement, even before
+        // reopen. A further write must not reuse the selected destination.
         drop(installed);
+        let next = pool.reserve_plain_raw_body(a, payload.len() as u64).unwrap().unwrap();
+        assert!(next.reservation.range.start >= frame.record_offset +
+            LocalObjectStore::checked_record_total_len_u64(frame.payload_len));
+        let c = next.install(b"independent fresh DATA").unwrap();
+        c.sync_and_verify().unwrap();
+        assert_eq!(read_body(frame).unwrap().payload, payload);
+        drop(c);
+        drop(pool);
         let mut pool = open();
         assert_eq!(pool.raw_primary_store().raw_body_arena.as_ref(), Some(&arena));
         // The raw Store cannot infer which bodies are free in the selected
@@ -14812,6 +14818,54 @@ mod block_device_open_tests {
         disk.write_all_at(b"!", frame.payload_offset).unwrap();
         disk.sync_data().unwrap();
         assert!(read_body(decoded).is_err());
+    }
+
+    #[test]
+    fn selected_raw_body_arena_overlapping_append_refuses_open_without_writes() {
+        let dir = tempdir().unwrap();
+        let image = dir.path().join("member.img");
+        File::create(&image).unwrap().set_len(16 << 20).unwrap();
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let options = block_options(raw_span::TARGET);
+        let mut store = LocalObjectStore::open_block_device_writable_existing(
+            &image, options.clone(), id,
+        ).unwrap();
+        store.put_pool_internal(ObjectKey::from_name(b"old control"), b"kept").unwrap();
+        store.sync_data().unwrap();
+        let active = store.raw_span.unwrap();
+        let limit = store.capacity_bytes();
+        let held = store.raw_checkpoint_locations(&store.history).unwrap();
+        let gap = raw_span::largest_gap(&active.checkpoint_staging_gaps(
+            store.current_offset, limit, held.clone(),
+        ).unwrap()).unwrap();
+        let arena = gap.start..gap.start + raw_span::ALIGN;
+        let payload = raw_inventory::encode(
+            &store.index.read().unwrap(), &store.history, &store.retired_raw_births,
+            store.next_sequence, Some(&arena),
+        ).unwrap().unwrap();
+        let descriptor = raw_span::Active::checkpoint_metadata_start(&gap, payload.len() as u64).unwrap();
+        // Deliberately omit the arena from the window calculation. All
+        // descriptor digests and both selectors are otherwise valid.
+        let transition = active.prepare_checkpoint(limit, payload, descriptor, held).unwrap().unwrap();
+        assert!(!transition.avoids(&arena));
+        transition.stage(&store.current_file, &image).unwrap();
+        store.current_file.sync_data().unwrap();
+        transition.publish(&store.current_file, &image).unwrap();
+        drop(store);
+        let before = std::fs::read(&image).unwrap();
+        let cases = [
+            LocalObjectStore::open_block_device_read_only_existing(
+                &image, options.clone(), id.pool_guid, id.device_guid,
+            ),
+            LocalObjectStore::open_block_device_writable_existing(&image, options, id),
+        ];
+        for opened in cases {
+            assert!(matches!(opened, Err(StoreError::InvalidOptions {
+                reason: "invalid selected raw body arena",
+            })));
+        }
+        assert_eq!(std::fs::read(&image).unwrap(), before);
     }
 
     #[test]
