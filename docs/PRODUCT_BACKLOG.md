@@ -4864,6 +4864,17 @@ recheck the installed two-member slice with that work integrated.
 CLI SHA-256: `b7fb43a2924005b6731073796f4a2182bc23b53a819efb98cb69679b847c5a00`.
 Comparison log SHA-256: `24341f1dc41363ff147f792b38fe6c91362552e43045f496f892a78317041bc0`.
 
+The same installed comparison on `tidefs/tidefs@57a9b70b` verified all
+5,198 paths and 25,128,021 bytes twice after clean reopen in every run.
+Extraction and the explicit syncs took 36.692, 78.849, and 33.619 s on
+TideFS, versus 3.522, 1.705, and 1.826 s on OpenZFS. The medians were
+36.692 and 1.826 s (**20.10×**). TideFS spent 29.934–73.226 s in extraction
+and 3.686–5.623 s in the explicit syncs. Run-to-run variation does not
+establish a causal speedup. The slice still misses the OpenZFS target;
+recheck it after the buffered-close work rather than expanding the load.
+
+Comparison log SHA-256: `82672d3d2b122090cf6042f457dac8760cc1bfd58d45067eb56c146b5e45770b`.
+
 **The same installed package still misses the ext4 copy-chain limit.**
 On Linux `7.4.0-070400rc6-generic`, `tidefs/tidefs@6ad64bc1` and
 ext4 RAID1 each ran the pinned `generic/001` on fresh, fully allocated
