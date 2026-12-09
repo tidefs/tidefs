@@ -3016,10 +3016,19 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, detached FUSE body admission at saturation:**
-Bound and park eligible first-chunk writes on the private raw singleton
-when its existing two body slots are occupied. Test three mounted writers,
-read progress, and explicit release or loss. Leave selector work separate.
+**Detached FUSE body saturation, private candidate:** Linux FUSE on
+`583574108` held the first write's receipt while a second body reached a
+disjoint range. An eligible third writer waited without touching media.
+The preceding build (`b78afdbb3`) returned `EIO` in the same fixture.
+The Pool admitted two waiting inputs, returned `EAGAIN` to the next,
+and removed an interrupted waiter without publishing its body. The
+unrelated guard read remained exact. After release, three writers synced
+and reopened byte-for-byte, including across root and child mounts. On
+owner or provider loss the waiting writer did not acknowledge; reopen
+found the prior files. The release passed ten mounted rows and five
+focused integration tests, plus the paired earlier-build control. This
+is credit and custody evidence for aligned first chunks, not a result for
+buffered writes, fairness, node-wide limits, or synchronous root I/O.
 
 **FUSE file barriers at a busy receipt frontier, private candidate:**
 The Linux singleton runtime `6d3d4d5fd` held one delegated receipt write.

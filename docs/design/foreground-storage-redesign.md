@@ -751,6 +751,17 @@ completion, which requires reopen. This handoff does not select a new
 filesystem root. [DetachedReceiptFrontier.v](../../proofs/local-root/DetachedReceiptFrontier.v)
 models the retirement check, not the kernel, raw replay, or caller coverage.
 
+When both body ranges are held, defer a qualified first-chunk write
+before charging a new range or birth. The queued request holds one
+bounded input and its reply credit, not a range or a worker. Watch the
+current holders' release descriptors; on wake, recheck the predecessor,
+writer authority, and available placement. A body that reached stable
+storage can still occupy a slot until its receipt is applied or the
+attempt is discarded. Do not equate release with permission to recycle
+the physical address. Refuse overflow without falling into synchronous
+append. [MountedBodyAdmission.v](../../proofs/local-root/MountedBodyAdmission.v)
+models admission and refusal; fairness and the media lifetime are separate.
+
 At FUSE ingress, park a file barrier before taking any dirty range or
 changing its ownership. The parked reply holds the exact handle and the
 completion of the current dependency, not an engine lock or a host worker.
