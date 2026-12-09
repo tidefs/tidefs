@@ -312,8 +312,16 @@ impl Active {
         self.repair_copy.is_some() || !matches!(self.prepare_seal(cursor), Ok(None))
     }
 
-    pub(super) fn prepare_seal(self, cursor: u64) -> Result<Option<Transition>> {
+    pub(super) fn serial_seal_gap_bound(self) -> u64 {
         if self.checkpoint_metadata_end.is_some() {
+            0
+        } else {
+            MAX_SEAL_GAP
+        }
+    }
+
+    pub(super) fn prepare_seal(self, cursor: u64) -> Result<Option<Transition>> {
+        if self.serial_seal_gap_bound() == 0 {
             // The selected checkpoint already bounds replay to this window.
             return Ok(None);
         }

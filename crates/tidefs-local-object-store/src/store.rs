@@ -4017,12 +4017,10 @@ impl LocalObjectStore {
     /// A generation extension can use a record and move the append head at
     /// its own barrier before the actual immutable batch begins.
     pub(crate) fn receipt_generation_append_cost(&self, len: u64) -> u64 {
-        let record = Self::checked_record_total_len_u64(len);
-        if self.raw_span.is_some() {
-            record.saturating_add(raw_span::MAX_SEAL_GAP)
-        } else {
-            record
-        }
+        Self::checked_record_total_len_u64(len).saturating_add(
+            self.raw_span
+                .map_or(0, raw_span::Active::serial_seal_gap_bound),
+        )
     }
 
     /// Append records from pending raw state and the barriers that prepare
@@ -4057,14 +4055,14 @@ impl LocalObjectStore {
                 .and_then(|b| b.checked_add(manifest))
                 .ok_or(StoreError::NoSpace)?;
         }
-        if self.raw_span.is_some() {
-            // Prepare batch, flush dependencies, strict placement and final
-            // sync. The batch separately charges a possible marker extension.
-            bytes = bytes
-                .checked_add(4 * raw_span::MAX_SEAL_GAP)
-                .ok_or(StoreError::NoSpace)?;
-        }
-        Ok(bytes)
+        // Prepare batch, flush dependencies, strict placement and final sync.
+        // Once an inventory is selected, none can create a serial seal gap.
+        // Authority records above still cost bytes; the batch also prices
+        // any receipt-generation extension separately.
+        let gap = self
+            .raw_span
+            .map_or(0, raw_span::Active::serial_seal_gap_bound);
+        bytes.checked_add(4 * gap).ok_or(StoreError::NoSpace)
     }
 
     pub(crate) fn raw_member_next_record(&self) -> Option<u64> {
@@ -14941,6 +14939,65 @@ mod block_device_open_tests {
                 reason: "selected raw checkpoint digest differs"
             })
         ));
+    }
+
+    #[test]
+    fn raw_inventory_budget_does_not_charge_serial_seal_gaps() {
+        let dir = tempdir().unwrap();
+        let image = create_blank_block_image(&dir);
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let open = || {
+            LocalObjectStore::open_block_device_writable_existing(
+                &image,
+                block_options(raw_span::TARGET),
+                id,
+            )
+            .unwrap()
+        };
+        let mut store = open();
+        let key = ObjectKey::from_name(b"inventory budget guard");
+        store.put(key, b"predecessor").unwrap();
+        store.sync_all().unwrap();
+        assert_eq!(store.raw_span.unwrap().epoch(), 0);
+        let serial = store.root_publication_sync_cost().unwrap();
+        let marker_len = 8;
+        let framed_marker = LocalObjectStore::checked_record_total_len_u64(marker_len);
+        assert_eq!(
+            store.receipt_generation_append_cost(marker_len),
+            framed_marker + raw_span::MAX_SEAL_GAP
+        );
+        assert!(
+            store
+                .compact_retaining(&[], &[])
+                .unwrap()
+                .raw_checkpoint_bytes
+                > 0
+        );
+        drop(store);
+        let mut store = open();
+        let active = store.raw_span.unwrap();
+        assert!(active.epoch() > 0);
+        assert_eq!(
+            store.root_publication_sync_cost().unwrap(),
+            serial - 4 * raw_span::MAX_SEAL_GAP
+        );
+        assert_eq!(
+            store.receipt_generation_append_cost(marker_len),
+            framed_marker
+        );
+        store.put(key, b"successor").unwrap();
+        let tail = store.current_offset;
+        let next_birth = store.next_sequence;
+        store.sync_data().unwrap();
+        assert_eq!(store.current_offset, tail);
+        assert_eq!(store.next_sequence, next_birth);
+        assert_eq!(store.raw_span.unwrap().epoch(), active.epoch());
+        drop(store);
+        assert_eq!(
+            open().get(key).unwrap().as_deref(),
+            Some(b"successor".as_slice())
+        );
     }
 
     #[test]
