@@ -845,6 +845,11 @@ FUSE synced while that allocation's read was held; on `8c350192f` it waited.
 Interior edits and cross-leaf dirty reads still waited. Direct reads and
 reopen verified exact bytes.
 
+**Taken — mounted ublk read with one interior or trailing edit (snajpagent):**
+detach reads of one authenticated allocation mixed with a single pending
+overwrite or zero in the same leaf. Keep two overlapping edits and dirty
+cross-leaf reads guarded.
+
 **Mounted ublk reads across two adjacent allocations:** an unedited read of
 up to 64 KiB in one leaf verifies both allocations under one raw pin. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
