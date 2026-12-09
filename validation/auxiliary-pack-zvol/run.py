@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Exact warm QD1 reads on existing local block carriers."""
+import argparse
+from collections import Counter
 import contextlib
 import hashlib
 import json
@@ -11,7 +13,6 @@ import re
 import signal
 import statistics
 import subprocess as sp
-import sys
 import time
 
 BLOCK = 4096
@@ -41,10 +42,15 @@ def ublk_present():
 
 
 @contextlib.contextmanager
-def attach(args, log, packs=None):
+def attach(args, log, packs=None, trace=None):
     assert not ublk_present()
     if packs is not None:
         args = [*args, '--pack-copy-dir', packs, '--pack-bytes', '65536', '--pack-follow']
+    if trace is not None:
+        # Attaching to a live ublk process can interrupt its io_uring wait.
+        # Start tracing before launch; -D keeps the CLI our direct child.
+        args = ['strace', '-D', '-f', '-qq', '-ttt', '-yy', '-s', '0', '-e', 'trace=pread64',
+                '-e', 'signal=none', '-o', trace, '--', *args]
     with log.open('xb') as fd:
         child = sp.Popen(args, stdin=sp.DEVNULL, stdout=fd, stderr=sp.STDOUT)
     try:
@@ -111,21 +117,35 @@ def measure(disk, data, size, offsets):
                 'steal_pct': 100 * delta[7] / max(1, sum(delta)), 'exact': len(ns)}
 
 
-def compare(cli, work):
+def fixture(cli, work, replayable):
     member = work / 'member'
     packs = work / 'packs'
     packs.mkdir(mode=0o700)
     pool, volume = '07' * 16, '04' * 16
     target = f'{pool}/{volume}'
     common = ['--canonical-member', '08' * 16, '--devices', member]
-    command(cli, 'pool', 'create', pool, '--file-devices', '--member-bytes', '33554432', *common)
+    profile = ['--replayable'] if replayable else []
+    command(cli, 'pool', 'create', pool, '--file-devices', '--member-bytes', '33554432', *common, *profile)
     floor = json.loads(command(cli, 'volume', 'create', target, '--size', str(SIZE), '--json', *common))['generation']
     args = [cli, 'block', 'attach', target, '--minimum-generation', str(floor), '--queue-depth', '8', *common]
     data = random.Random(20261209).randbytes(SIZE)
-    rng = random.Random(301)
-    offsets = {size: [rng.randrange(0, SIZE, size) for _ in range(SAMPLES)] for size in READ_SIZES}
     with attach(args, work / 'seed.log') as disk:
         seed(disk, data)
+    return member, packs, args, data
+
+
+def wait_for_packs(packs, log):
+    wait_for(lambda: sum(p.stat().st_size // BLOCK - 1 for p in packs.glob('*.tpack'))
+             == (SIZE + CHUNK - 1) // CHUNK, log.read_text)
+    # Names precede verified readback. A later check of the carrier's hit
+    # count is required, not just this wait.
+    time.sleep(0.5)
+
+
+def compare(cli, work, replayable):
+    _, packs, args, data = fixture(cli, work, replayable)
+    rng = random.Random(301)
+    offsets = {size: [rng.randrange(0, SIZE, size) for _ in range(SAMPLES)] for size in READ_SIZES}
 
     image = work / 'vdev.img'
     with image.open('xb') as fd:
@@ -152,12 +172,7 @@ def compare(cli, work):
                 device = contextlib.nullcontext(zvol) if arm == 'zvol' else attach(args, log, dest)
                 with device as disk:
                     if dest is not None:
-                        # Each complete pack contributes its data frames, excluding its header.
-                        wait_for(lambda: sum(p.stat().st_size // BLOCK - 1 for p in packs.glob('*.tpack'))
-                                 == (SIZE + CHUNK - 1) // CHUNK, log.read_text)
-                        # The name precedes verified readback. The final hit
-                        # count below, not this wait, proves pack use.
-                        time.sleep(0.5)
+                        wait_for_packs(packs, log)
                     for size in READ_SIZES:
                         result = measure(disk, data, size, offsets[size])
                         print(json.dumps(dict(result, arm=arm, trial=trial, size=size)), flush=True)
@@ -183,18 +198,103 @@ def compare(cli, work):
         command('losetup', '--detach', loop)
 
 
+TRACE_EVENT = re.compile(r'^\s*\d+\s+(\d+)\.(\d+) (.+)$')
+PREAD = re.compile(r'^pread64\(\d+<([^>]+)>, .*?, (\d+), (\d+)\)\s+= (\d+)$')
+
+
+def backing_counts(member, packs, trace, intervals, replayable):
+    label_bytes = 1 << 20
+    backup = member.stat().st_size - label_bytes
+    # root_wire::slot_offset and redo_layout::slot_start, respectively.
+    slots = (3, 54, 105) if replayable else (1, 2)
+    roots = {slot * BLOCK + base for slot in slots for base in (0, backup)}
+    results = [Counter() for _ in intervals]
+    for line in trace.read_text().splitlines():
+        event = TRACE_EVENT.fullmatch(line)
+        assert event, line
+        seconds, fraction, syscall = event.groups()
+        stamp = int(seconds) * 10**9 + int(fraction.ljust(9, '0'))
+        for counts, (start, end) in zip(results, intervals):
+            if not start <= stamp <= end:
+                continue
+            match = PREAD.fullmatch(syscall)
+            assert match, f'unparsed in-flight read: {line}'
+            path, requested, offset, result = match.groups()
+            assert requested == result == str(BLOCK), line
+            at = int(offset)
+            file = Path(path)
+            if file == member:
+                if at in roots:
+                    counts['root'] += 1
+                else:
+                    assert label_bytes <= at < backup, line
+                    counts['arena'] += 1
+            elif file.parent == packs and file.suffix == '.tpack':
+                counts['pack_body' if at else 'pack_header'] += 1
+            else:
+                raise RuntimeError(f'unclassified backing read: {line}')
+            break
+    return results
+
+
+def profile(cli, work, replayable):
+    member, packs, args, data = fixture(cli, work, replayable)
+    expected = {}
+    for tag in ('member', 'pack'):
+        log, trace = work / f'{tag}.log', work / f'{tag}.trace'
+        dest = packs if tag == 'pack' else None
+        requests = [(size, at) for size in READ_SIZES for at in (0, size, size * 2)]
+        intervals = []
+        with attach(args, log, dest, trace) as disk:
+            if dest is not None:
+                wait_for_packs(packs, log)
+            with direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, max(READ_SIZES)) as page:
+                for size, at in requests:
+                    with memoryview(page)[:size] as buf:
+                        assert os.preadv(fd, [buf], at) == size and buf == data[at:at + size]
+                for size, at in requests:
+                    with memoryview(page)[:size] as buf:
+                        start = time.time_ns()
+                        assert os.preadv(fd, [buf], at) == size
+                        intervals.append((start, time.time_ns()))
+                        assert buf == data[at:at + size]
+        if dest:
+            hits = 2 * sum(frame_reads(size, [at]) for size, at in requests)
+            assert f'auxiliary pack reads={hits} fallbacks=0 ' in log.read_text(), log.read_text()
+        for (size, at), counts in zip(requests, backing_counts(member, packs, trace, intervals, replayable)):
+            frames = frame_reads(size, [at])
+            assert counts['root'] == (6 if replayable else 4) and counts['arena'] > 0, counts
+            if dest:
+                assert counts['pack_header'] > 0 and counts['pack_body'] == frames, counts
+                assert counts['arena'] + frames == expected[size, at], counts
+            else:
+                assert counts['pack_header'] == counts['pack_body'] == 0, counts
+                expected[size, at] = counts['arena']
+            print(json.dumps(dict(counts, arm=tag, offset=at, size=size)), flush=True)
+
+
 if __name__ == '__main__':
-    cli, sha, scratch = sys.argv[1:]
-    cli = Path(cli).resolve(strict=True)
-    work = Path(scratch).resolve()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('cli', type=Path)
+    parser.add_argument('sha')
+    parser.add_argument('scratch', type=Path)
+    parser.add_argument('--trace-reads', action='store_true', help='count only member and pack preads; no timing')
+    parser.add_argument('--replayable', action='store_true', help='use a fresh replayable member instead of append-only')
+    opts = parser.parse_args()
+    cli = opts.cli.resolve(strict=True)
+    work = opts.scratch.resolve()
     assert os.environ.get('TIDEFS_TEST_ISOLATED_UBLK') == '1' and os.geteuid() == 0
     assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     assert not ublk_present()
     assert command('findmnt', '-rn', '-o', 'FSTYPE', '-T', work.parent) == 'ext4'
     store = os.statvfs(work.parent)
     assert store.f_bavail * store.f_frsize >= 512 << 20
-    assert command('sha256sum', cli).split()[0] == sha
+    assert command('sha256sum', cli).split()[0] == opts.sha
     work.mkdir(mode=0o700)
-    print(sha, command('uname', '-r'), command('zfs', 'version'), flush=True)
-    compare(cli, work)
+    print(opts.sha, command('uname', '-r'), 'replayable' if opts.replayable else 'append-only', flush=True)
+    if opts.trace_reads:
+        profile(cli, work, opts.replayable)
+    else:
+        print(command('zfs', 'version'), flush=True)
+        compare(cli, work, opts.replayable)
     assert not ublk_present()
