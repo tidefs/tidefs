@@ -23,6 +23,7 @@ HERE = Path(__file__).resolve().parent
 VOTERS = (1, 2, 3)
 BLOCK = 4096
 LABEL_AREA = 1 << 20
+REUSE_WARM = 7
 ABANDONED = b'abandoned bytes; no root or journal names this slot'.ljust(BLOCK, b'\0')
 
 
@@ -77,9 +78,11 @@ def stage(opts):
     helpers['certificates'](cert)
     roots = set()
     for i in VOTERS:
-        capacity = 2 * LABEL_AREA + 64 * BLOCK if opts.repair_full_window else opts.member_mib << 20
+        compact = opts.repair_full_window or opts.reuse_cut
+        capacity = 2 * LABEL_AREA + 64 * BLOCK if compact else opts.member_mib << 20
+        fmt = ('--reclaimable',) if opts.reuse_cut else ()
         seed.run('pool', 'create', POOL, *seed.member(i)[1], '--file-devices',
-                 '--member-bytes', str(capacity))
+                 '--member-bytes', str(capacity), *fmt)
         seed.run('filesystem', 'create', f'{POOL}/{FS}', *seed.member(i)[1])
         with seed.mounted(i) as mount:
             durable(mount / 'source', DATA)
@@ -267,7 +270,8 @@ class Machines:
                     '-initrd', str(out / f'boot-{slot}.gz'), '-append',
                     f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 net.ifnames=0 tfs_mode={mode} '
                     f'tfs_operation={self.opts.operation} tfs_raw={int(self.opts.raw_members)} '
-                    f'tfs_measure={int(self.opts.measure_raw_frontier)} tfs_root_cut={root_cut}',
+                    f'tfs_measure={int(self.opts.measure_raw_frontier)} tfs_root_cut={root_cut} '
+                    f'tfs_reuse={int(self.opts.reuse_cut)}',
                     '-netdev', f'socket,id=n,fd={guest.fileno()}',
                     '-device', f'virtio-net-pci,netdev=n,mac={self.mac[slot].hex(":")}']
             path = out / f'state-{slot}.raw'
@@ -410,7 +414,7 @@ class Machines:
             self.heard(slot, 'confirmed a fresh majority') for slot in votes)
 
 
-def committed_edit(journal):
+def committed_edits(journal, expected_count):
     image = (journal / 'image').read_bytes()
     require(image.startswith(b'TIDERA01'), 'unexpected journal boundary encoding')
     bound = json.loads(image[40:])
@@ -428,8 +432,9 @@ def committed_edit(journal):
             if payload.startswith((b'TFSRENA1', b'TFSWRIT1', b'TFSSIZE1')):
                 edits.append((index, payload))
         at += (36 + length + 4095) // 4096 * 4096
-    require(at == bound['end'] and len(edits) == 1, f'{journal}: did not commit exactly one edit')
-    return edits[0]
+    require(at == bound['end'] and len(edits) == expected_count,
+            f'{journal}: got {len(edits)} edits, expected {expected_count}')
+    return tuple(edits)
 
 
 def cold_journal(opts, slot, name):
@@ -445,6 +450,12 @@ def cold_journal(opts, slot, name):
     return scratch
 
 
+def verify_closed_member(seed, device, root, slot, journal):
+    seed.run('cluster', 'filesystem-enroll', f'{POOL}/{FS}',
+             '--canonical-member', f'{slot:02x}' * 16, '--devices', device,
+             '--root', root, '--slot', str(slot), '--state-dir', journal)
+
+
 def check_sealed_records(opts, root):
     # The ext4 journal may still require replay after SIGKILL. Work only on
     # copies; neither the original media nor the TideFS journal is repaired.
@@ -456,20 +467,19 @@ def check_sealed_records(opts, root):
                    stdout=sp.DEVNULL, stderr=sp.DEVNULL, check=True)
         verify = Seed(opts.cli, scratch)
 
-        def closed_member(device):
-            verify.run('cluster', 'filesystem-enroll', f'{POOL}/{FS}',
-                       '--canonical-member', f'{i:02x}' * 16, '--devices', device,
-                       '--root', root, '--slot', str(i), '--state-dir', scratch / 'journal')
-
         if opts.raw_members:
             raw = opts.output / f'member-{i}.raw'
             with block_view(raw, read_only=True) as device:
-                closed_member(device)
+                verify_closed_member(verify, device, root, i, scratch / 'journal')
         else:
-            closed_member(scratch / 'member')
+            verify_closed_member(verify, scratch / 'member', root, i, scratch / 'journal')
         # The installed verifier above checks the exact member apply cursor.
-        edit = committed_edit(scratch / 'journal')
-        payload = edit[1]
+        edits = committed_edits(scratch / 'journal', REUSE_WARM + 1 if opts.reuse_cut else 1)
+        if opts.reuse_cut:
+            require([payload[184:] for _, payload in edits[:-1]] ==
+                    [(7).to_bytes(8, 'little') + f'PREFI{i}'.encode() for i in range(1, REUSE_WARM + 1)],
+                    f'wrong committed warm overwrites on voter {i}')
+        payload = edits[-1][1]
         if opts.operation == 'resize':
             require(payload.startswith(b'TFSSIZE1') and payload[184:] == (len(DATA) + 33).to_bytes(8, 'little'),
                     f'wrong committed size on voter {i}')
@@ -479,10 +489,11 @@ def check_sealed_records(opts, root):
         else:
             require(payload.startswith(b'TFSRENA1') and payload.endswith(b'sourcedestination'),
                     f'wrong committed names on voter {i}')
-        checked.append(edit)
-    require(len(set(checked)) == 1, 'voters disagree on the committed edit record')
-    print(f'all three reopened members verified exactly one committed {opts.operation} at index {checked[0][0]}')
-    return checked[0]
+        checked.append(edits)
+    require(len(set(checked)) == 1, 'voters disagree on the committed edit records')
+    last = checked[0][-1]
+    print(f'all three reopened members verified {len(checked[0])} committed edits, last {opts.operation} at index {last[0]}')
+    return last
 
 
 def root_slots(path):
@@ -518,7 +529,19 @@ def plant_abandoned_frame(path):
     return limit
 
 
-def interrupted_replay(opts, m, slot, member, before):
+def allocator_frontier(image, root):
+    at = int.from_bytes(root[200:208], 'little')
+    require(LABEL_AREA <= at < len(image) - LABEL_AREA and at % BLOCK == 0,
+            'invalid allocator position')
+    frame = image[at:at + BLOCK]
+    require(frame[:8] == b'TIDEFRM\0' and frame[64:76] == b'TIDELEAF\x01\0\x02\0',
+            'wrong allocator frame')
+    rows = int.from_bytes(frame[80:82], 'little')
+    require(rows in (0, 1), 'invalid allocator row count')
+    return int.from_bytes(frame[88:96], 'little') if rows else len(image) - LABEL_AREA
+
+
+def interrupted_replay(opts, m, root, slot, member, before, image):
     m.wait('follower paused before its backup root write', lambda: m.heard(slot, 'FS-HOLD-ROOT backup '))
     m.stop(slot, cut=True)
     first_slots = root_slots(member)
@@ -527,8 +550,24 @@ def interrupted_replay(opts, m, slot, member, before):
     stable = max(first_slots, key=root_generation)
     require(stable[136:200] == seed_catalog, 'first cut already selected an edited catalog')
     m.wait('FUSE mutation and fsync from the surviving quorum', lambda: m.heard(4, 'FS-ACKED-EDIT'))
-    first = committed_edit(cold_journal(opts, slot, 'before-replay') / 'journal')
-    print(f'voter {slot} cut before backup root; exact committed edit at index {first[0]}', flush=True)
+    count = REUSE_WARM + 1 if opts.reuse_cut else 1
+    scratch = cold_journal(opts, slot, 'before-replay')
+    journal = scratch / 'journal'
+    first = committed_edits(journal, count)
+    if opts.reuse_cut:
+        frontier = allocator_frontier(image, stable)
+        current = member.read_bytes()
+        reused = [at for at in range(LABEL_AREA, frontier, BLOCK)
+                  if image[at:at + BLOCK] != current[at:at + BLOCK]]
+        require(len(reused) == 6 and root_slots(member) == before
+                and image[frontier:] == current[frontier:]
+                and image[:LABEL_AREA] == current[:LABEL_AREA],
+                f'first cut did not stage only six reused frames: {reused}')
+        with block_view(member, read_only=True) as device:
+            verify_closed_member(Seed(opts.cli, scratch), device, root, slot, journal)
+        require(member.read_bytes() == current, 'offline verification wrote the cut image')
+        print(f'six prefix slots staged below {frontier}; prior roots verified without repair', flush=True)
+    print(f'voter {slot} cut before backup root; exact committed edit at index {first[-1][0]}', flush=True)
 
     abandoned_limit = plant_abandoned_frame(member) if opts.abandoned_frame else None
     m.start(slot, 'replay-cut', root_cut='primary')
@@ -558,12 +597,16 @@ def interrupted_replay(opts, m, slot, member, before):
         require(seal == other and seal[:8] == b'TIDEWIN1' and int.from_bytes(seal[40:48], 'little') == end,
                 'replay did not naturally seal all remaining append credit')
         print(f'raw member append limit matches arena end at {end}', flush=True)
-    require(committed_edit(cold_journal(opts, slot, 'after-replay-cut') / 'journal') == first,
+    require(committed_edits(cold_journal(opts, slot, 'after-replay-cut') / 'journal', count) == first,
             'cold replay changed the exact committed edit')
     print(f'voter {slot} cut during cold replay; catalog edit in backup generation {root_generation(backup)} only',
           flush=True)
     (opts.output / 'replay-backup.sector').write_bytes(backup)
-    return first, parity, backup
+    if opts.reuse_cut:
+        at = int.from_bytes(backup[136:144], 'little')
+        require(LABEL_AREA <= at < frontier and allocator_frontier(member.read_bytes(), backup) >= frontier,
+                'cold replay did not select a reused catalog with monotonic frontier')
+    return first[-1], parity, backup
 
 
 def workload(opts):
@@ -589,14 +632,24 @@ def workload(opts):
         if opts.replay_cut:
             follower = next(i for i in VOTERS if i != leader)
             member = opts.output / f'member-{follower}.raw'
+            if opts.reuse_cut:
+                base = {i: max(map(root_generation, root_slots(opts.output / f'member-{i}.raw')))
+                        for i in VOTERS}
+                def warmed(i):
+                    roots = root_slots(opts.output / f'member-{i}.raw')
+                    return roots[:2] == roots[2:] and max(map(root_generation, roots)) == base[i] + REUSE_WARM + 1
+                m.send(4, 'WARM')
+                m.wait('synced warm overwrites at the consumer and all members',
+                       lambda: m.heard(4, 'FS-REUSE-WARM') and all(map(warmed, VOTERS)))
             before = root_slots(member)
+            before_image = member.read_bytes() if opts.reuse_cut else None
             m.send(follower, 'ARM-ROOT-CUT')
             m.wait('armed follower', lambda: m.heard(follower, 'FS-ROOT-CUT-ARMED'))
         m.drop_edit = opts.reply_cut
         m.send(4, 'MUTATE')
         if opts.replay_cut:
-            replay_witness = interrupted_replay(opts, m, follower, member, before)
-            if opts.repair_full_window:
+            replay_witness = interrupted_replay(opts, m, root, follower, member, before, before_image)
+            if opts.repair_full_window or opts.reuse_cut:
                 pre_cold_image = member.read_bytes()
                 repair_at = (1 + replay_witness[1]) * BLOCK
             leader = follower  # the only stopped voter, not the elected leader
@@ -636,11 +689,11 @@ def workload(opts):
         for slot in VOTERS:
             m.stop(slot, cut=True)
         require(len(m.boots) == 8 + opts.replay_cut, f'wrong independent boot count: {len(m.boots)}')
-    if opts.repair_full_window:
+    if opts.repair_full_window or opts.reuse_cut:
         after = member.read_bytes()
         require(after == pre_cold_image[: repair_at] + replay_witness[2] + pre_cold_image[repair_at + BLOCK:],
                 'full-window recovery changed bytes besides the missing committed root copy')
-        print('full-window cold recovery changed only the exact root sector', flush=True)
+        print('cold recovery changed only the exact root sector', flush=True)
     final = check_sealed_records(opts, root)
     if replay_witness is not None:
         edit, parity, descriptor = replay_witness
@@ -680,6 +733,8 @@ def main():
                    help='plant an unreferenced nonzero block in the prior reservation before cold replay')
     p.add_argument('--repair-full-window', action='store_true',
                    help='require in-place cold descriptor repair with all append credit consumed')
+    p.add_argument('--reuse-cut', action='store_true',
+                   help='warm seven writes and cut before root selection on a reclaimable member')
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='kvm')
     args = p.parse_args()
     if (args.measure_raw_frontier or args.abandoned_frame or args.expect_foreign_window_refusal
@@ -691,6 +746,9 @@ def main():
         p.error('counter sampling requires the acknowledgement before the leader cut')
     if args.replay_cut and (not args.raw_members or args.reply_cut or args.measure_raw_frontier):
         p.error('--replay-cut requires raw members and its own cut/counter scenario')
+    if args.reuse_cut and (not args.replay_cut or args.operation != 'overwrite' or args.repair_full_window
+                           or args.abandoned_frame or args.member_mib != 8):
+        p.error('--reuse-cut requires --raw-members --replay-cut --overwrite and its own compact size')
     if args.repair_full_window and (not args.replay_cut or args.member_mib != 8):
         p.error('--repair-full-window sets its own compact raw-member size and requires --replay-cut')
     if args.abandoned_frame and not args.replay_cut:

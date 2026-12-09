@@ -215,3 +215,14 @@ area, advances while it is stopped, and then checks catch-up with the same
 member and journal. The test stops the large leader and checks that the
 remaining pair can read the last fsynced bytes and continue writing. This
 case does not migrate an append-only member or admit an oversized live set.
+
+Add `--reuse-cut` to `machine.py --raw-members --replay-cut --overwrite`
+to test slot reuse on a compact reclaimable member. Seven fsynced writes
+leave too little append space for the eighth, which stages six frames below the
+previous frontier. The fixture kills the follower VM before the backup
+root write and verifies its prior graph from a read-only block device. It
+kills that VM again before the replayed primary write, then checks that
+cold recovery changes only the missing root sector. All eight committed
+records must match across voters. The original FUSE descriptor and the
+replacement holder verify the final synced bytes. These are VM cuts,
+not physical media power-loss tests.

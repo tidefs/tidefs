@@ -17,8 +17,9 @@ operation=rename
 raw=0
 measure=0
 root_cut=none
+reuse=0
 for arg in $(cat /proc/cmdline); do
-    case "$arg" in tfs_mode=*) mode=${arg#*=} ;; tfs_operation=*) operation=${arg#*=} ;; tfs_raw=*) raw=${arg#*=} ;; tfs_measure=*) measure=${arg#*=} ;; tfs_root_cut=*) root_cut=${arg#*=} ;; esac
+    case "$arg" in tfs_mode=*) mode=${arg#*=} ;; tfs_operation=*) operation=${arg#*=} ;; tfs_raw=*) raw=${arg#*=} ;; tfs_measure=*) measure=${arg#*=} ;; tfs_root_cut=*) root_cut=${arg#*=} ;; tfs_reuse=*) reuse=${arg#*=} ;; esac
 done
 ip link set lo up || fail loopback
 ip link set eth0 up || fail ethernet
@@ -88,7 +89,12 @@ until grep -Fq ' /mnt ' /proc/self/mountinfo; do
     if ! kill -0 "$owner" || [ "$n" -ge 400 ]; then cat /mount.log; fail 'mount did not start'; fi
     n=$((n + 1)); sleep .05
 done
-consumer "$mode" "$operation" || { cat /mount.log; fail 'mounted consumer'; }
+if [ "$reuse" = 1 ] && [ "$mode" != replacement ]; then
+    set -- reuse
+else
+    set --
+fi
+consumer "$mode" "$operation" "$@" || { cat /mount.log; fail 'mounted consumer'; }
 umount /mnt || fail unmount
 wait "$owner" || { cat /mount.log; fail 'holder did not return'; }
 echo 'FS-COMMITTED-RETURN'

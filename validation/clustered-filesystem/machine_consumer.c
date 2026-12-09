@@ -59,14 +59,15 @@ static void marker(const char *msg)
 
 int main(int argc, char **argv)
 {
-    if (argc < 2 || argc > 3)
+    if (argc < 2 || argc > 4 || (argc == 4 && strcmp(argv[3], "reuse")))
         return 2;
+    int reuse = argc == 4;
     enum edit operation = RENAME;
-    if (argc == 3 && !strcmp(argv[2], "overwrite"))
+    if (argc >= 3 && !strcmp(argv[2], "overwrite"))
         operation = OVERWRITE;
-    else if (argc == 3 && !strcmp(argv[2], "resize"))
+    else if (argc >= 3 && !strcmp(argv[2], "resize"))
         operation = RESIZE;
-    else if (argc == 3 && strcmp(argv[2], "rename"))
+    else if (argc >= 3 && strcmp(argv[2], "rename"))
         return 2;
     if (!strcmp(argv[1], "replacement")) {
         if (after_edit(-1, operation))
@@ -84,6 +85,16 @@ int main(int argc, char **argv)
     if (syncfd < 0)
         return 5;
     marker("FS-READY-WRITE");
+    if (reuse) {
+        if (operation != OVERWRITE || lost || require_command("WARM\n"))
+            return 11;
+        for (int i = 1; i <= 7; ++i) {
+            char data[6] = {'P', 'R', 'E', 'F', 'I', '0' + i};
+            if (pwrite(fd, data, sizeof(data), AT) != sizeof(data) || fsync(fd))
+                return 11;
+        }
+        marker("FS-REUSE-WARM");
+    }
     if (require_command("MUTATE\n"))
         return 6;
     ssize_t result;
