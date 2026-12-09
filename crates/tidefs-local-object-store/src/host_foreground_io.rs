@@ -19,6 +19,7 @@ use rustix::net::{
 
 const VERSION: [u8; 4] = *b"TFI4";
 const HEADER: usize = 8;
+const STABLE_WRITE: u32 = 1 << 31;
 const RANGE: usize = 16;
 const MAX_RANGES: usize = 16;
 pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -229,13 +230,24 @@ impl Client {
     }
 
     pub(crate) fn begin_write(&self, file: &File, offset: u64, bytes: &[u8]) -> io::Result<PendingWrite> {
+        self.begin_positioned_write(file, offset, bytes, false)
+    }
+
+    pub(crate) fn begin_stable_write(&self, file: &File, offset: u64, bytes: &[u8]) -> io::Result<PendingWrite> {
+        self.begin_positioned_write(file, offset, bytes, true)
+    }
+
+    fn begin_positioned_write(&self, file: &File, offset: u64, bytes: &[u8], stable: bool) -> io::Result<PendingWrite> {
         self.write_allowed()?;
         let ranges = [(offset, bytes.len())];
         range_batch_len(&ranges)?;
         // Preparation of the input is separate from the nonblocking post.
         let input = File::from(memfd_create("tidefs-write-input", MemfdFlags::CLOEXEC)?);
         input.write_all_at(bytes, 0)?;
-        let frame = RequestFrame::new(&ranges);
+        let mut frame = RequestFrame::new(&ranges);
+        if stable {
+            frame.bytes[4..8].copy_from_slice(&(1 | STABLE_WRITE).to_le_bytes());
+        }
         let handoff = match self.try_submit_write(file, &input, &frame)? {
             Some(stream) => WriteHandoff::Posted(stream),
             None => WriteHandoff::Parked { file: file.try_clone()?, input, frame, retry: RetryClock::new()? },
@@ -269,7 +281,16 @@ pub(crate) struct PendingWrite {
 }
 
 impl PendingWrite {
-    fn poll(&mut self) -> io::Result<bool> {
+    pub(crate) fn readiness(&self, out: &mut Vec<i32>) {
+        use std::os::fd::AsRawFd;
+        match &self.handoff {
+            WriteHandoff::Parked { retry, .. } => out.push(retry.0.as_raw_fd()),
+            WriteHandoff::Posted(stream) => out.push(stream.as_raw_fd()),
+            WriteHandoff::Complete => {}
+        }
+    }
+
+    pub(crate) fn poll(&mut self) -> io::Result<bool> {
         let stream = match &mut self.handoff {
             WriteHandoff::Parked { file, input, frame, retry } => {
                 if !retry.expired()? {
@@ -502,8 +523,12 @@ fn execute(stream: &mut UnixStream, lane: Lane, bytes: &mut Vec<u8>) -> io::Resu
         return Err(invalid("positioned I/O requires a file or block device"));
     }
     stream.read_exact(&mut header[rx.bytes..])?;
-    let count = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
-    if header[..4] != VERSION || !(1..=MAX_RANGES).contains(&count) {
+    let control = u32::from_le_bytes(header[4..8].try_into().unwrap());
+    let stable = control & STABLE_WRITE != 0;
+    let count = (control & !STABLE_WRITE) as usize;
+    if header[..4] != VERSION || !(1..=MAX_RANGES).contains(&count)
+        || (stable && !matches!(lane, Lane::Write))
+    {
         return Err(invalid("unsupported positioned I/O request"));
     }
     let mut geometry = [0_u8; RANGE * MAX_RANGES];
@@ -538,7 +563,23 @@ fn execute(stream: &mut UnixStream, lane: Lane, bytes: &mut Vec<u8>) -> io::Resu
         (Lane::Write, [file, _fence, input]) if count == 1 => {
             bytes.resize(total, 0);
             input.read_exact_at(bytes, 0)?;
-            file.write_all_at(bytes, ranges[0].0)?;
+            let offset = ranges[0].0;
+            file.write_all_at(bytes, offset)?;
+            if stable {
+                file.sync_data()?;
+                // Read bounded pieces of the exact frame after the barrier.
+                // The input stays independent of the member and provider result.
+                let mut observed = [0; 16 * 1024];
+                let mut at = offset;
+                for expected in bytes.chunks(observed.len()) {
+                    let observed = &mut observed[..expected.len()];
+                    file.read_exact_at(observed, at)?;
+                    if observed != expected {
+                        return Err(invalid("stable write readback differs"));
+                    }
+                    at += expected.len() as u64;
+                }
+            }
             Ok(0)
         }
         _ => Err(invalid("positioned I/O does not match its lane")),

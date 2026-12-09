@@ -50,7 +50,9 @@ use crate::device_layout::{
 use crate::device_manager::{DeviceManager, SparePolicy};
 use crate::io_scheduler::IoClass as SchedClass;
 use crate::log_device::{LogDeviceWriter, LOG_DEVICE_HEADER_SIZE};
-use crate::store::{data_append_credit, RawBodyRef, RawBodyWrite};
+use crate::store::{data_append_credit, RawBodyWrite, SealedRawBody};
+#[cfg(test)]
+use crate::store::RawBodyRef;
 use crate::{
     BlockStoreBootstrapInspection, BlockStoreIdentity, IntegrityDigest64, LocalObjectStore,
     ObjectKey, ObjectLocation, Result, ScrubStats, StoreError, StoreOptions,
@@ -6048,12 +6050,17 @@ impl Pool {
     /// Admit a detached plain body only on the ordinary raw singleton. The
     /// generation reservation burns unused births on reopen; the body's birth
     /// never consumes or leaves a hole in the contiguous control sequence.
-    pub(crate) fn reserve_plain_raw_body(
+    pub fn reserve_plain_raw_body(
         &mut self,
         key: ObjectKey,
         payload_len: u64,
     ) -> Result<Option<RawBodyWrite>> {
         self.ensure_writable("reserve plain raw body")?;
+        if key == Self::canonical_root_key() || crate::is_pool_placement_scan_internal_key(key)
+            || crate::store::is_pool_pending_deletion_key(key)
+        {
+            return Err(StoreError::InvalidOptions { reason: "detached body requires an ordinary data key" });
+        }
         if !self.has_single_raw_checkpoint_inventory()
             || self.devices[0].status().state != DeviceState::Online
         {
@@ -6066,8 +6073,69 @@ impl Pool {
         Ok(Some(range.bind(key, birth)))
     }
 
+    /// Reserve an empty arena before serving a disposable mounted writer.
+    /// A recovered arena stays excluded from allocation; this prototype
+    /// does not authorize recycling any of its ranges.
+    pub fn establish_plain_raw_body_arena(&mut self, length: u64) -> Result<bool> {
+        if !self.has_single_raw_checkpoint_inventory() {
+            return Ok(false);
+        }
+        self.devices[0].store_mut().establish_raw_body_arena(length)
+    }
+
+    /// Install the locator and normal placement receipt for a verified
+    /// immutable object. The existing filesystem root still selects the file.
+    pub fn seal_plain_raw_body(&mut self, body: &SealedRawBody) -> Result<PlacementReceipt> {
+        self.ensure_writable("seal detached body reference")?;
+        let location = body.location();
+        let key = location.key;
+        let invalid = || StoreError::InvalidOptions { reason: "detached body no longer has a fresh raw placement" };
+        if !self.has_single_raw_checkpoint_inventory()
+            || self.devices[0].status().state != DeviceState::Online
+            || location.sequence > self.reserved_placement_receipt_generation_through
+            || self.pending_deletion_for_subject(IoClass::Data, key).is_some()
+        {
+            return Err(invalid());
+        }
+        if self.devices[0].store().location_of(key).is_some()
+            || self.load_current_placement_receipt_strict(&[0], key)?.is_some()
+        {
+            return Err(StoreError::ImmutableKeyOccupied { key });
+        }
+        let len = usize::try_from(location.payload_len).map_err(|_| StoreError::NoSpace)?;
+        let mut receipt = self.plan_pool_wide_placement(IoClass::Data, key, len, &[0])?;
+        receipt.generation = location.sequence;
+        receipt.payload_digest = body.logical_digest;
+        receipt.targets[0].stored_digest = body.logical_digest;
+        let durability = ReceiptPublicationDurability::PreflightedAbsentBatch;
+        self.validate_placement_receipt_publication(&receipt, durability)?;
+        let credit = self.batch_member_credit(IoClass::Data, &[0], 1, false)?;
+        if credit.get(&0).is_none_or(|&bytes| bytes < self.devices[0].payload_append_cost(crate::store::RawBodyRef::LEN as u64)) {
+            return Err(StoreError::NoSpace);
+        }
+        self.persist_active_labels_if_needed()?;
+        self.devices[0].begin_prepublication_append_batch();
+        let result = (|| {
+            self.devices[0].store_mut().append_raw_body_reference(body)?;
+            self.write_placement_receipt_with_durability(&[0], &receipt, durability, &mut || {})?;
+            self.devices[0].finish_prepublication_append_batch()?;
+            self.sync_prepublication_batch(&[0])?;
+            if self.load_current_placement_receipt_strict(&[0], key)?.as_ref() != Some(&receipt) {
+                return Err(invalid());
+            }
+            // Verify the exact locator, not a second read of the stable body.
+            self.devices[0].store().verify_appended_body_reference(body)?;
+            Ok(receipt)
+        })();
+        if result.is_err() {
+            self.set_receipt_generation_authority_state(ReceiptGenerationAuthorityState::RecoveryRequired);
+        }
+        result
+    }
+
     /// Private pilot: the current canonical receipt selects a leaf containing
     /// the complete live and retained census for this single member.
+    #[cfg(test)]
     pub(crate) fn restore_plain_raw_body_allocations(&mut self) -> Result<()> {
         self.ensure_writable("restore plain raw body allocations")?;
         self.validate_receipt_generation_high_water()?;

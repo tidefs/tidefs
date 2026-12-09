@@ -1044,6 +1044,7 @@ pub struct LocalObjectStore {
     raw_body_holds: Vec<Weak<Range<u64>>>,
     raw_body_arena: Option<Range<u64>>,
     raw_body_next: Option<u64>,
+    #[cfg(test)]
     raw_body_retained: Vec<Range<u64>>,
     raw_read_generation: Arc<AtomicU64>,
 }
@@ -3033,6 +3034,7 @@ impl LocalObjectStore {
             raw_body_holds: Vec::new(),
             raw_body_arena,
             raw_body_next: None,
+            #[cfg(test)]
             raw_body_retained: Vec::new(),
             raw_read_generation: Arc::new(AtomicU64::new(0)),
         };
@@ -3401,6 +3403,7 @@ impl LocalObjectStore {
             raw_body_holds: Vec::new(),
             raw_body_arena: None,
             raw_body_next: None,
+            #[cfg(test)]
             raw_body_retained: Vec::new(),
             raw_read_generation: Arc::new(AtomicU64::new(0)),
         };
@@ -7878,11 +7881,6 @@ impl LocalObjectStore {
         match self.index_location(&key) {
             Some(location) => {
                 // Empty range or offset beyond EOF: no bytes to verify or return.
-                if len == 0 || offset >= location.payload_len {
-                    return Ok(Some(Vec::new()));
-                }
-                let read_len = len.min(location.payload_len.saturating_sub(offset));
-
                 // Read the full object so the stored checksum (which covers the
                 // entire payload) can be verified before slicing out the
                 // requested range.
@@ -7892,6 +7890,11 @@ impl LocalObjectStore {
                     crate::read_verify::verify_read_payload(key, &full_payload, &self.checksums)?;
                 }
 
+                let payload_len = full_payload.len() as u64;
+                if len == 0 || offset >= payload_len {
+                    return Ok(Some(Vec::new()));
+                }
+                let read_len = len.min(payload_len - offset);
                 let start = usize::try_from(offset).map_err(|_| StoreError::PayloadTooLarge {
                     len: offset,
                     max: usize::MAX as u64,
@@ -9569,7 +9572,7 @@ impl LocalObjectStore {
 
     /// Select a region once, before issuing any detached writes. The raw
     /// inventory owns only the geometry, not which file births are live.
-    fn establish_raw_body_arena(&mut self, length: u64) -> Result<bool> {
+    pub(crate) fn establish_raw_body_arena(&mut self, length: u64) -> Result<bool> {
         self.ensure_writable("establish raw body arena")?;
         if length == 0 || length % raw_span::ALIGN != 0 || self.raw_body_arena.is_some() {
             return Ok(false);
@@ -9599,6 +9602,7 @@ impl LocalObjectStore {
 
     /// Reopen body admission from the one authenticated selected census.
     /// Never scan lane bytes to infer whether a write was published.
+    #[cfg(test)]
     pub(crate) fn restore_raw_body_allocations(
         &mut self, selected: &[RawBodyRef], through: u64,
     ) -> Result<()> {
@@ -9644,12 +9648,71 @@ impl LocalObjectStore {
         Ok(())
     }
 
+    pub(crate) fn read_raw_body_reference(&self, key: ObjectKey, wire: &[u8]) -> Result<Vec<u8>> {
+        let invalid = || StoreError::InvalidOptions { reason: "invalid detached body reference" };
+        let reference = RawBodyRef::decode(wire).filter(|r| r.location.key == key).ok_or_else(invalid)?;
+        let end = self.raw_body_reference_end(reference).ok_or_else(invalid)?;
+        let frame = Self::read_raw_record_with_header_via(
+            &self.host_io(), &self.current_file, &self.root, end, reference.location,
+        )?;
+        if !reference.matches_frame(&frame, end) {
+            return Err(invalid());
+        }
+        Ok(frame.payload)
+    }
+
+    fn raw_body_reference_end(&self, reference: RawBodyRef) -> Option<u64> {
+        let arena = self.raw_body_arena.as_ref()?;
+        let span = self.raw_span?;
+        let location = reference.location;
+        if !self.supports_raw_retirement()
+            || reference.member != span.identity().device_guid
+            || location.record_offset < arena.start
+            || location.payload_len > self.options.max_object_bytes()
+            || location.sequence == 0
+        {
+            return None;
+        }
+        location.record_offset.checked_add(Self::checked_record_total_len_u64(location.payload_len))
+            .filter(|&end| end <= arena.end)
+    }
+
+    pub(crate) fn append_raw_body_reference(&mut self, sealed: &SealedRawBody) -> Result<StoredObject> {
+        self.ensure_pool_raw_mutation_allowed()?;
+        let reference = sealed.reference;
+        let key = reference.location.key;
+        Self::ensure_public_pool_key_mutation_allowed(key)?;
+        if self.raw_body_reference_end(reference).is_none()
+            || self.index_location(&key).is_some()
+            || !self.prepublication_tail_verification_deferred
+        {
+            return Err(StoreError::InvalidOptions { reason: "detached body has no fresh reference slot" });
+        }
+        let wire = reference.encode();
+        let object = self.put_inner(key, &wire, RAW_BODY_REFERENCE_ENCODING, false, PutReplication::None, None)?;
+        self.checksums.insert(key, sealed.read_checksum);
+        self.prepublication_checksums_dirty = true;
+        Ok(StoredObject { len: reference.location.payload_len, checksum: reference.location.payload_checksum, ..object })
+    }
+
+    pub(crate) fn verify_appended_body_reference(&self, body: &SealedRawBody) -> Result<()> {
+        let reference = body.reference;
+        let location = self.index_location(&reference.location.key).ok_or(StoreError::InvalidOptions {
+            reason: "detached body locator was not indexed",
+        })?;
+        let (bytes, encoding) = self.read_location_stored_payload(location)?;
+        if encoding != RAW_BODY_REFERENCE_ENCODING || bytes != reference.encode() {
+            return Err(StoreError::InvalidOptions { reason: "detached body locator changed after sync" });
+        }
+        Ok(())
+    }
+
     /// Admit at most two synchronous positioned writes. Retain all ranges
     /// verified at recovery; a new write is not recycled in its incarnation.
     pub(crate) fn reserve_raw_body(&mut self, payload_len: u64) -> Result<Option<RawBodyReservation>> {
         self.ensure_writable("reserve raw body")?;
         self.ensure_pool_raw_mutation_allowed()?;
-        let (Some(arena), Some(mut start)) = (&self.raw_body_arena, self.raw_body_next) else {
+        let (Some(arena), Some(start)) = (&self.raw_body_arena, self.raw_body_next) else {
             return Ok(None);
         };
         if payload_len > self.options.max_object_bytes() {
@@ -9662,12 +9725,17 @@ impl LocalObjectStore {
             return Ok(None);
         }
         let bytes = Self::checked_record_total_len_u64(payload_len);
-        for occupied in &self.raw_body_retained {
-            if start.checked_add(bytes).is_some_and(|end| end <= occupied.start) {
-                break;
+        #[cfg(test)]
+        let start = {
+            let mut start = start;
+            for occupied in &self.raw_body_retained {
+                if start.checked_add(bytes).is_some_and(|end| end <= occupied.start) {
+                    break;
+                }
+                start = start.max(occupied.end);
             }
-            start = start.max(occupied.end);
-        }
+            start
+        };
         let Some(end) = start.checked_add(bytes).filter(|&end| end <= arena.end) else {
             return Ok(None);
         };
@@ -9679,7 +9747,9 @@ impl LocalObjectStore {
         self.raw_body_next = Some(end);
         self.raw_body_holds.push(Arc::downgrade(&range));
         Ok(Some(RawBodyReservation {
-            file, range, path: self.root.clone(), limit: self.capacity_bytes(), payload_len,
+            file, range, path: self.root.clone(), payload_len,
+            #[cfg(test)]
+            limit: self.capacity_bytes(),
             member: self.raw_span.expect("body arena has a selected span").identity().device_guid,
             #[cfg(target_os = "linux")]
             host: self.options.host_foreground_io.clone(),
@@ -11665,6 +11735,9 @@ impl LocalObjectStore {
 
     fn read_location(&self, location: ObjectLocation) -> Result<Vec<u8>> {
         let (payload, compression_algorithm) = self.read_location_stored_payload(location)?;
+        if compression_algorithm == RAW_BODY_REFERENCE_ENCODING {
+            return self.read_raw_body_reference(location.key, &payload);
+        }
         Self::decode_location_payload(location, payload, compression_algorithm)
     }
 
@@ -12518,6 +12591,11 @@ struct CheckedRecordRange {
     end_offset: u64,
 }
 
+// A plain, Pool-bound object may append a reference instead of appending the
+// object body again. It is not a compression algorithm and is only decoded
+// with the member's selected arena available.
+const RAW_BODY_REFERENCE_ENCODING: u8 = 0x80;
+
 /// A held destination for synchronous work. The provider cannot select the
 /// frame or extend its address. An asynchronously posted operation would
 /// need to keep this token until its original completion, not just cancel.
@@ -12528,6 +12606,7 @@ pub(crate) struct RawBodyReservation {
     file: File,
     range: Arc<Range<u64>>,
     path: PathBuf,
+    #[cfg(test)]
     limit: u64,
     payload_len: u64,
 }
@@ -12539,7 +12618,8 @@ impl RawBodyReservation {
 }
 
 /// The Pool has spent the durable birth before this job can reach media.
-pub(crate) struct RawBodyWrite {
+/// Holding the job confers no authority to publish a filesystem root.
+pub struct RawBodyWrite {
     reservation: RawBodyReservation,
     key: ObjectKey,
     birth: u64,
@@ -12573,39 +12653,59 @@ impl RawBodyWrite {
         LocalObjectStore::encode_inventory_only_put(destination, record, payload)
     }
 
+    /// Submit the exact reserved frame to the shared write lane. This job
+    /// owns no Pool lock. Its completion includes barrier and readback.
+    #[cfg(target_os = "linux")]
+    pub fn submit(self, payload: &[u8]) -> Result<PendingRawBody> {
+        let (bytes, witness) = self.encode(payload)?;
+        let host = self.reservation.host.as_ref().ok_or(StoreError::InvalidOptions {
+            reason: "detached body installation requires host write workers",
+        })?;
+        let path = self.reservation.path.clone();
+        let pending = host.begin_stable_write(&self.reservation.file, self.reservation.range.start, &bytes)
+            .map_err(|source| io_error("submit reserved raw body", &path, source))?;
+        let sealed = SealedRawBody {
+            reference: RawBodyRef {
+                member: self.reservation.member, location: witness.destination, digest: witness.digest,
+            },
+            read_checksum: ObjectDigest::compute(payload, &DomainTag::ReadVerify.derive_key()),
+            logical_digest: *blake3::hash(payload).as_bytes(),
+        };
+        Ok(PendingRawBody { pending, sealed: Some(sealed), reservation: self.reservation })
+    }
+
+    #[cfg(test)]
     fn install(self, payload: &[u8]) -> Result<InstalledRawBody> {
         let (bytes, witness) = self.encode(payload)?;
         let reservation = self.reservation;
-        #[cfg(target_os = "linux")]
-        if let Some(host) = &reservation.host {
-            return PendingRawBody {
-                pending: host.begin_write(&reservation.file, reservation.range.start, &bytes)
-                    .map_err(|source| io_error("submit reserved raw body", &reservation.path, source))?,
-                installed: InstalledRawBody { reservation, witness },
-            }.join();
-        }
         reservation.file.write_all_at(&bytes, reservation.range.start)
             .map_err(|source| io_error("write reserved raw body", &reservation.path, source))?;
         Ok(InstalledRawBody { reservation, witness })
     }
 }
 
+/// One reserved body in the shared write lane. Dropping a possibly posted
+/// request does not stop the device or allow a later owner to acquire it.
 #[cfg(target_os = "linux")]
-struct PendingRawBody {
-    // Dropping before terminal success fences the whole host client. This
-    // allocation is never recycled in this incarnation; the received import
-    // lock also excludes a new owner until the syscall releases custody.
+pub struct PendingRawBody {
     pending: crate::host_foreground_io::PendingWrite,
-    installed: InstalledRawBody,
+    sealed: Option<SealedRawBody>,
+    reservation: RawBodyReservation,
 }
 
 #[cfg(target_os = "linux")]
 impl PendingRawBody {
-    fn join(self) -> Result<InstalledRawBody> {
-        self.pending.wait().map_err(|source| {
-            io_error("join reserved raw body", &self.installed.reservation.path, source)
-        })?;
-        Ok(self.installed)
+    /// Register the current notification descriptor for this continuation.
+    pub fn readiness(&self, out: &mut Vec<i32>) {
+        self.pending.readiness(out);
+    }
+
+    /// Consume an exact stable result once, or leave the request parked.
+    pub fn poll(&mut self) -> Result<Option<SealedRawBody>> {
+        if self.pending.poll().map_err(|source| io_error("poll reserved raw body", &self.reservation.path, source))? {
+            return Ok(self.sealed.take());
+        }
+        Ok(None)
     }
 }
 
@@ -12634,6 +12734,12 @@ impl RawBodyRef {
         bytes
     }
 
+    fn matches_frame(&self, frame: &DecodedStoredRecord, end: u64) -> bool {
+        frame.range.end_offset == end && frame.record_digest == Some(self.digest)
+            && frame.header.raw_window_epoch == 0 && frame.header.raw_receipt_parent.is_none()
+            && frame.header.compression_algorithm == 0 && !frame.header.raw_receipt_prepared
+    }
+
     pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
         let bytes: &[u8; Self::LEN] = bytes.try_into().ok()?;
         let word = |at| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
@@ -12650,11 +12756,26 @@ impl RawBodyRef {
     }
 }
 
+/// A complete body verified against its exact reserved range after a barrier.
+pub struct SealedRawBody {
+    reference: RawBodyRef,
+    read_checksum: ObjectDigest,
+    pub(crate) logical_digest: [u8; 32],
+}
+
+impl SealedRawBody {
+    pub(crate) fn location(&self) -> ObjectLocation {
+        self.reference.location
+    }
+}
+
+#[cfg(test)]
 struct InstalledRawBody {
     reservation: RawBodyReservation,
     witness: InventoryInstall,
 }
 
+#[cfg(test)]
 impl InstalledRawBody {
     fn selected_reference(&self) -> Result<RawBodyRef> {
         let location = self.sync_and_verify()?;
