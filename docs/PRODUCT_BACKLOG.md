@@ -3120,6 +3120,10 @@ only two. Each writer recovered its exact final synced bytes after owner
 kill. This measures whole-policy admission versus bypass, not a pure
 payload-cache effect, media reads, or OpenZFS/Ceph parity. No runtime change.
 
+**Taken — adaptive storage, paced FUSE retention:** verify the same
+retention-versus-bypass comparison with a writer that can keep up.
+Validation only; named ublk and runtime policy are unchanged.
+
 **Taken — Pool cache delivery:** measure backend I/O and latency for repeated
 4 KiB reads through an ordinary named ublk volume, including two readers
 that share a Pool, against a matched OpenZFS zvol. Separate immutable map
