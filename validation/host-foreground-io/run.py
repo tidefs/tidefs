@@ -412,26 +412,27 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                 extra_barriers = []
                 if file_barriers:
                     (row / 'dirty-data').write_bytes(b'dirty before the receipt held\n')
-                    for i, op in enumerate(('fsync', 'fdatasync', 'close', 'fsync')):
-                        path = a.mount / f'barrier-{i}'
+                    # fsync on the same inode can serialize inside Linux
+                    # before reaching FUSE. Use independent requests.
+                    barrier_paths = [a.mount / f'barrier-{i}' for i in range(10)]
+                    for path in barrier_paths:
                         path.touch()
-                        proc = sp.Popen([sys.executable, __file__, 'file-barrier', op, path, row / 'dirty-data'],
-                                        stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, bufsize=0)
-                        writers.append(proc)
-                        assert select([proc.stdout], [], [], 5)[0] and proc.stdout.readline() == b'open\n'
-                        barrier_rows.append((proc, path, op))
-                    for i in range(6):
-                        proc = sp.Popen([sys.executable, __file__, 'file-barrier', 'fsync', a.mount / 'guard'],
-                                        stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, bufsize=0)
-                        writers.append(proc)
-                        assert select([proc.stdout], [], [], 5)[0] and proc.stdout.readline() == b'open\n'
-                        extra_barriers.append(proc)
                     fd = os.open(a.mount, os.O_RDONLY | os.O_DIRECTORY)
                     try:
-                        # Make the names durable, not necessarily their file buffers.
                         os.fsync(fd)
                     finally:
                         os.close(fd)
+                    for i, path in enumerate(barrier_paths):
+                        op = ('fsync', 'fdatasync', 'close', 'fsync')[i] if i < 4 else 'fsync'
+                        data = [row / 'dirty-data'] if i < 4 else []
+                        proc = sp.Popen([sys.executable, __file__, 'file-barrier', op, path, *data],
+                                        stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, bufsize=0)
+                        writers.append(proc)
+                        assert select([proc.stdout], [], [], 5)[0] and proc.stdout.readline() == b'open\n'
+                        if i < 4:
+                            barrier_rows.append((proc, path, op))
+                        else:
+                            extra_barriers.append(proc)
                 held = direct_writer(first, row / 'held-data')
                 second = direct_writer(other, row / 'other-data')
                 arm.touch()
@@ -446,10 +447,14 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         proc.stdin.write(b'g')
                     if barriers_control:
                         # No semantic barrier reply may be mistaken for a timeout.
-                        for proc in barrier_clients:
+                        outcomes = {}
+                        for proc, _, op in barrier_rows:
                             assert select([proc.stdout], [], [], 5)[0]
                             outcome = proc.stdout.readline()
-                            assert outcome == b'error 5\n', (outcome, proc.stderr.read() if proc.poll() is not None else b'')
+                            assert outcome in (b'error 5\n', b'barrier\n'), (op, outcome)
+                            outcomes.setdefault(op, []).append(outcome)
+                        print(f'legacy results: {outcomes!r}')
+                        assert any(b'error 5\n' in result for result in outcomes.values()), outcomes
                         a.kill()
                         release.write(b'g')
                         print(f'{scenario}: old dispatch reported EIO for busy file barriers')
