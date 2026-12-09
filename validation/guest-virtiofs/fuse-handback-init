@@ -10,7 +10,7 @@ $bb mount -t proc proc /proc
 $bb mount -t sysfs sys /sys
 [ "$($bb cat /sys/block/vda/serial)" = tfs-vf-handback ]
 $bb mount -t ext4 -o ro,noload /dev/vda /work
-read -r diskhash expected gen old tip < /expected
+read -r diskhash expected gen old tip successor < /expected
 f=/work/member
 before=$($bb sha256sum "$f")
 [ "${before%% *}" = "$diskhash" ]
@@ -28,11 +28,19 @@ for n in $($bb seq 1 200); do
 done
 $bb cat /fuse
 $bb grep ' /mnt .* - fuse' /proc/self/mountinfo
-[ "$($bb ls -1 /mnt)" = fresh ]
+names=fresh
+if [ "$successor" != - ]; then names=$(printf 'fresh\nsuccessor'); fi
+[ "$($bb ls -1 /mnt)" = "$names" ]
 [ "$($bb stat -c %s /mnt/fresh)" = 811 ]
 result=$($bb sha256sum /mnt/fresh)
 echo "m4:fuse-sha256=${result%% *}"
 [ "${result%% *}" = "$expected" ]
+if [ "$successor" != - ]; then
+    [ "$($bb stat -c %s /mnt/successor)" = 733 ]
+    result=$($bb sha256sum /mnt/successor)
+    echo "m4:fuse-successor-sha256=${result%% *}"
+    [ "${result%% *}" = "$successor" ]
+fi
 $bb umount /mnt
 wait "$fs"
 [ "$($bb sha256sum "$f")" = "$before" ]

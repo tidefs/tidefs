@@ -249,3 +249,12 @@ no syscall result on the old guest console, and the exact updated contents
 through both fresh guest virtiofs and host FUSE. The second write is not
 replayed; its bytes are read from the recovered member. This mode exercises
 synchronous drain, not a callback injected after the worker has stopped.
+
+Add `--successor` with `--inflight` to check a new writable attachment.
+After both old queues stop and the old worker and QEMU exit, the runner
+zeros the same guest RAM and hands it to a new QEMU and worker. The new
+writable guest checks the exact recovered first file, creates a second
+file and syncs it and its parent. A fresh read-only guest and the pinned
+host FUSE mount check the exact two-file namespace and both payloads.
+This tests reuse after drain and process exit, not migration, concurrent
+access, or a late callback injected after stop.

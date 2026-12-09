@@ -3,6 +3,7 @@
 """Sync through virtiofs, reset the guest, and hand the canonical dataset back."""
 import argparse
 import array
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
@@ -27,6 +28,8 @@ SIZE = 811
 PAYLOAD = bytes((i * 29 + 17) % 256 for i in range(SIZE))
 EXPECTED = hashlib.sha256(PAYLOAD).hexdigest()
 HELD_EXPECTED = hashlib.sha256(bytes([0xcb]) * 64 + PAYLOAD[64:]).hexdigest()
+SUCCESSOR_SIZE = 733
+SUCCESSOR = hashlib.sha256(bytes((i * 41 + 103) % 256 for i in range(SUCCESSOR_SIZE))).hexdigest()
 HOLD = 'guest-block hold-member-write'
 RELEASE = 'guest-block release-member-write'
 
@@ -97,67 +100,84 @@ def reset_mounted(opts, dir, console, log, vm, wt, qmp, inflight):
             raise RuntimeError('held write did not drain before the old worker stopped')
 
 
-def boot_guest(opts, work, member, initrd, tip, edit):
-    name = 'reset' if edit else 'reopen'
-    path, qmp = (work / f'{name}.{tag}' for tag in ('sock', 'qmp'))
-    console, log = (opts.out / f'{name}.{tag}' for tag in ('console', 'worker'))
-    inflight = edit and opts.inflight
+@contextmanager
+def guest_ram():
     ram = os.memfd_create('tidefs-virtiofs-reset', os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
     try:
         os.ftruncate(ram, RAM)
         fcntl.fcntl(ram, fcntl.F_ADD_SEALS, fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK)
-        mode = 'edit' if edit else 'ro'
-        cfg = ['--allow-ops', 'create,write'] if edit else ['--expected-root-digest']
-        cmd = ['qemu-system-aarch64', '-machine', 'virt,accel=tcg,memory-backend=ram',
-               '-cpu', 'cortex-a57', '-m', '192M', '-smp', '1', '-nodefaults', '-nic', 'none',
-               '-nographic', '-monitor', 'none', '-serial', 'stdio',
-               '-object', f'memory-backend-file,id=ram,share=on,size={RAM},mem-path=/proc/{os.getpid()}/fd/{ram}',
-               '-kernel', opts.guest_kernel, '-initrd', initrd,
-               '-append', 'console=ttyAMA0 rdinit=/init panic=-1 loglevel=4',
-               '-qmp', f'unix:{qmp},server=on,wait=off', '-chardev', f'socket,id=fs,path={path}',
-               '-device', f'vhost-user-fs-pci,chardev=fs,queue-size=16,tag=tidefs-{mode}']
-        env = os.environ.copy()
-        if inflight:
-            cmd += ['-trace', 'enable=vhost_user_write', '-trace', 'enable=vhost_user_read']
-            env.update(LD_PRELOAD=str(work / 'hold-write.so'),
-                       TIDEFS_TEST_GUEST_MEMBER=str(member),
-                       TIDEFS_TEST_GUEST_WRITE_GATE=str(work / 'hold'))
-        with socket.socket(socket.AF_UNIX) as listen:
-            listen.bind(str(path))
-            listen.listen(1)
-            listen.settimeout(8)
-            with child(cmd, console, stdin=sp.PIPE) as vm:
-                tx, rx = socket.socketpair(type=socket.SOCK_SEQPACKET)
-                with tx, rx, listen.accept()[0] as peer:
-                    tx.sendmsg([b'TFS1'], [(socket.SOL_SOCKET, socket.SCM_RIGHTS,
-                                          array.array('i', [peer.fileno(), ram]))])
-                    worker = [opts.worker, member, POOL, MEMBER, DATASET, str(tip['generation']),
-                              str(vm.pid), '0', '0', str(0x40000000), str(RAM), '0', '8',
-                              *cfg, tip['root_digest']]
-                    with child(worker, log, stdin=rx, env=env) as wt:
-                        # Only QEMU and the worker keep the connected stream.
-                        peer.close()
-                        tx.close()
-                        rx.close()
-                        online = 'm4:linux-online'
-                        until(lambda: online in lines(console), vm, wt)
-                        action = 'inflight' if inflight else 'write' if edit else 'read'
-                        vm.stdin.write((action + '\n').encode())
-                        vm.stdin.flush()
-                        if edit:
-                            reset_mounted(opts, work, console, log, vm, wt, qmp, inflight)
-                        else:
-                            if vm.wait(timeout=25) != 0:
-                                raise RuntimeError(f'fresh guest failed: {console}')
-                            markers(console, [online, f'm4:guest-sha256={opts.expected}', 'm4:init-exit=0'])
-                        prefix = [HOLD, RELEASE] if inflight else []
-                        if wt.wait(timeout=8) != 0 or not re.fullmatch(
-                                r'TIDEFS-BASES [0-9]+ [0-9]+', '\n'.join(lines(log)[len(prefix):])):
-                            raise RuntimeError(f'worker did not return final cursors: {log}')
-                        if edit and vm.poll() is not None:
-                            raise RuntimeError('reset guest exited before fenced detach')
+        yield ram
     finally:
         os.close(ram)
+
+
+def scrub_ram(ram):
+    zero = bytes(1 << 20)
+    for offset in range(0, RAM, len(zero)):
+        if os.pwrite(ram, zero, offset) != len(zero):
+            raise RuntimeError('short scrub of stopped guest RAM')
+
+
+def boot_guest(opts, work, member, initrd, tip, action, ram):
+    reset = action in ('write', 'inflight')
+    edit = reset or action == 'successor'
+    name = 'reset' if reset else 'successor' if edit else 'reopen'
+    path, qmp = (work / f'{name}.{tag}' for tag in ('sock', 'qmp'))
+    console, log = (opts.out / f'{name}.{tag}' for tag in ('console', 'worker'))
+    inflight = action == 'inflight'
+    mode = 'edit' if edit else 'ro'
+    cfg = ['--allow-ops', 'create,write'] if edit else ['--expected-root-digest']
+    cmd = ['qemu-system-aarch64', '-machine', 'virt,accel=tcg,memory-backend=ram',
+           '-cpu', 'cortex-a57', '-m', '192M', '-smp', '1', '-nodefaults', '-nic', 'none',
+           '-nographic', '-monitor', 'none', '-serial', 'stdio',
+           '-object', f'memory-backend-file,id=ram,share=on,size={RAM},mem-path=/proc/{os.getpid()}/fd/{ram}',
+           '-kernel', opts.guest_kernel, '-initrd', initrd,
+           '-append', 'console=ttyAMA0 rdinit=/init panic=-1 loglevel=4',
+           '-qmp', f'unix:{qmp},server=on,wait=off', '-chardev', f'socket,id=fs,path={path}',
+           '-device', f'vhost-user-fs-pci,chardev=fs,queue-size=16,tag=tidefs-{mode}']
+    env = os.environ.copy()
+    if inflight:
+        cmd += ['-trace', 'enable=vhost_user_write', '-trace', 'enable=vhost_user_read']
+        env.update(LD_PRELOAD=str(work / 'hold-write.so'),
+                   TIDEFS_TEST_GUEST_MEMBER=str(member),
+                   TIDEFS_TEST_GUEST_WRITE_GATE=str(work / 'hold'))
+    with socket.socket(socket.AF_UNIX) as listen:
+        listen.bind(str(path))
+        listen.listen(1)
+        listen.settimeout(8)
+        with child(cmd, console, stdin=sp.PIPE) as vm:
+            tx, rx = socket.socketpair(type=socket.SOCK_SEQPACKET)
+            with tx, rx, listen.accept()[0] as peer:
+                tx.sendmsg([b'TFS1'], [(socket.SOL_SOCKET, socket.SCM_RIGHTS,
+                                      array.array('i', [peer.fileno(), ram]))])
+                worker = [opts.worker, member, POOL, MEMBER, DATASET, str(tip['generation']),
+                          str(vm.pid), '0', '0', str(0x40000000), str(RAM), '0', '8',
+                          *cfg, tip['root_digest']]
+                with child(worker, log, stdin=rx, env=env) as wt:
+                    # Only QEMU and the worker keep the connected stream.
+                    peer.close()
+                    tx.close()
+                    rx.close()
+                    online = 'm4:linux-online'
+                    until(lambda: online in lines(console), vm, wt)
+                    vm.stdin.write((action + '\n').encode())
+                    vm.stdin.flush()
+                    if reset:
+                        reset_mounted(opts, work, console, log, vm, wt, qmp, inflight)
+                    else:
+                        if vm.wait(timeout=25) != 0:
+                            raise RuntimeError(f'fresh guest failed: {console}')
+                        progress = (['m4:successor-file-and-directory-synced'] if edit
+                                    else [f'm4:guest-sha256={opts.expected}'])
+                        if action == 'read-successor':
+                            progress.append(f'm4:guest-successor-sha256={SUCCESSOR}')
+                        markers(console, [online, *progress, 'm4:init-exit=0'])
+                    prefix = [HOLD, RELEASE] if inflight else []
+                    if wt.wait(timeout=8) != 0 or not re.fullmatch(
+                            r'TIDEFS-BASES [0-9]+ [0-9]+', '\n'.join(lines(log)[len(prefix):])):
+                        raise RuntimeError(f'worker did not return final cursors: {log}')
+                    if reset and vm.poll() is not None:
+                        raise RuntimeError('reset guest exited before fenced detach')
 
 
 def handback(opts, work, member, initial, tip):
@@ -169,7 +189,8 @@ def handback(opts, work, member, initial, tip):
     for lib in runtime(opts.cli):
         install(tree, lib.relative_to('/'), lib)
     (tree / 'expected').write_text(' '.join((sha(member), opts.expected, str(tip['generation']),
-                                           initial['root_digest'], tip['root_digest'])) + '\n')
+                                           initial['root_digest'], tip['root_digest'],
+                                           SUCCESSOR if opts.successor else '-')) + '\n')
     files = work / 'member-fs'
     files.mkdir()
     shutil.copyfile(member, files / 'member')
@@ -188,8 +209,9 @@ def handback(opts, work, member, initial, tip):
     with child(cmd, console) as vm:
         if vm.wait(timeout=30) != 0:
             raise RuntimeError(f'FUSE VM failed: {console}')
+    progress = [f'm4:fuse-successor-sha256={SUCCESSOR}'] if opts.successor else []
     markers(console, ['m4:fuse-stale-refused', f'm4:fuse-sha256={opts.expected}',
-                      'm4:fuse-detached', 'm4:fuse-exit=0'])
+                      *progress, 'm4:fuse-detached', 'm4:fuse-exit=0'])
 
 
 def run(opts, work):
@@ -214,18 +236,30 @@ def run(opts, work):
         (opts.out / f'{name}.json').write_bytes(info)
         return json.loads(info)
 
+    def require_tip(tip, minimum, names, size):
+        # Session shutdown may publish metadata; don't pin an exact generation count.
+        observed = [(d['dataset_id'], d['filesystem_names'], d['filesystem_logical_bytes'])
+                    for d in tip['datasets']]
+        if (tip['generation'] < minimum or not tip['root_copies_match']
+                or observed != [(DATASET, names, size)]):
+            raise RuntimeError('unexpected recovered namespace or root history')
+
     initial = status('initial')
-    boot_guest(opts, work, member, initrd, initial, edit=True)
-    tip = status('recovered')
-    # File sync and session shutdown may publish metadata roots. The externally
-    # visible contract pins the recovered tip and checks names and bytes, not
-    # the number of internal publications after takeover, create, and write.
-    if (tip['generation'] < initial['generation'] + 3 or not tip['root_copies_match']
-            or [(d['dataset_id'], d['filesystem_names'], d['filesystem_logical_bytes'])
-                for d in tip['datasets']] != [(DATASET, 1, SIZE)]):
-        raise RuntimeError('unexpected recovered namespace or root history')
+    with guest_ram() as ram:
+        boot_guest(opts, work, member, initrd, initial, 'inflight' if opts.inflight else 'write', ram)
+        tip = status('recovered')
+        require_tip(tip, initial['generation'] + 3, 1, SIZE)
+        if opts.successor:
+            # Both old processes have exited before scrubbing and reassigning the same memfd.
+            scrub_ram(ram)
+            boot_guest(opts, work, member, initrd, tip, 'successor', ram)
+            after = status('successor')
+            require_tip(after, tip['generation'] + 3, 2, SIZE + SUCCESSOR_SIZE)
+            tip = after
+            print('replacement guest synced a new file using the same scrubbed RAM', flush=True)
     before = sha(member)
-    boot_guest(opts, work, member, initrd, tip, edit=False)
+    with guest_ram() as ram:
+        boot_guest(opts, work, member, initrd, tip, 'read-successor' if opts.successor else 'read', ram)
     handback(opts, work, member, initial, tip)
     if sha(member) != before or status('final') != tip:
         raise RuntimeError('read-only attachments changed the recovered member')
@@ -248,7 +282,11 @@ def main():
     p.add_argument('--guest-virtiofs', type=file, metavar='MODULE', help='matching uncompressed virtiofs module')
     p.add_argument('--scratch', type=file, default=Path('/dev/shm'), help='work directory parent (not backing media)')
     p.add_argument('--inflight', action='store_true', help='hold a second write while QEMU stops the queues')
+    p.add_argument('--successor', action='store_true',
+                   help='after --inflight, reuse scrubbed RAM for a new writable guest and sync a new file')
     opts = p.parse_args()
+    if opts.successor and not opts.inflight:
+        p.error('--successor requires --inflight')
     opts.expected = HELD_EXPECTED if opts.inflight else EXPECTED
     opts.out.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix='tfs-vf.', dir=opts.scratch) as work:

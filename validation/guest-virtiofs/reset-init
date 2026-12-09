@@ -24,11 +24,23 @@ write|inflight)
     # Keep the old mount alive until the supervisor resets the machine.
     read -r unused
     exit 1;;
-read)
+successor)
+    $bb mount -t virtiofs tidefs-edit /mnt
+    /bin/probe successor
+    echo 'm4:successor-file-and-directory-synced'
+    $bb umount /mnt;;
+read|read-successor)
     $bb mount -t virtiofs -o ro tidefs-ro /mnt
-    [ "$($bb ls -1 /mnt)" = fresh ]
+    names=fresh
+    if [ "$action" = read-successor ]; then names=$(printf 'fresh\nsuccessor'); fi
+    [ "$($bb ls -1 /mnt)" = "$names" ]
     digest=$($bb sha256sum /mnt/fresh)
     echo "m4:guest-sha256=${digest%% *}"
+    if [ "$action" = read-successor ]; then
+        [ "$($bb stat -c %s /mnt/successor)" = 733 ]
+        digest=$($bb sha256sum /mnt/successor)
+        echo "m4:guest-successor-sha256=${digest%% *}"
+    fi
     $bb umount /mnt;;
 *) exit 2;;
 esac

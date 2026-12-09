@@ -5777,13 +5777,32 @@ check. The baseline and two held runs passed with the focused worker build
 and earlier installed CLI; exact-package validation remains open. This
 checks synchronous drain before stop, not an injected post-stop callback.
 
-**Taken — release integration (b851), writable virtiofs reattachment
-after a held write and guest reset.** Extend the installed ARM64
-virtiofs gate so the successor reuses the same guest RAM only after old
-queue stop and worker exit. It must read the predecessor bytes, sync a
-new file, and hand both files to a fresh read-only guest and pinned host
-FUSE. Scope: the local guest reset fixture, not migration or cluster
-attachment.
+### M4: writable virtiofs reattachment after a held write
+
+The installed CLI and worker from `4c37c22ac8168f8228eafe6b91cc181d6275d349` passed
+[the successor reset check](../validation/guest-virtiofs/README.md#guest-reset-and-host-fuse-reopen)
+on QEMU 8.2.2 and ARM64 Linux 6.8.0-31. The old queues did not acknowledge
+stop while the write was held, and the old Linux guest never reported its
+result. Both queues stopped and the old worker exited before the runner
+stopped QEMU, scrubbed the same RAM file, and started a new writable guest.
+That guest verified the first file's exact 811 bytes, created and synced a
+733-byte second file, and synced the parent directory. A fresh read-only
+guest and pinned Linux 7.0.0 FUSE mount verified both files and the exact
+namespace. The read-only checks left the whole member unchanged.
+
+The ordinary and held-write controls also passed. Changing one byte of the
+second file in the test workload caused cold readback to fail despite a
+successful sync. The `virtiofs-successor.Pmwigl` artifacts include the media
+and console logs. This checks local reuse after drain and old process exit;
+it does not inject a post-stop callback or test migration, clustered backing,
+or physical DMA quiescence. No product binary changed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Run inputs | `cd7d80c876794040ac600958f1de7e71910da589220c44b182b6d13f7d91d875` |
+| All three runs | `bf427746ad7c5b32819fa0fc92ca8c44ca757f25ce2ae857614df0d915423591` |
+| Successor media and console hash list | `a70cba771379d1884de5bb2b2feeb3b675242aa1a68b15a4d96e2ae926602f94` |
+| Wrong-byte control log | `bcad29ac2e8656f5db9b7e4d9638dd3e15e9acafeab5de4ed461e7664f9998a5` |
 
 ### M4: virtiofs reset and host FUSE reopen
 
