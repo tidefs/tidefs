@@ -774,13 +774,33 @@ bypassing ext4 did not remove the close-path flushes. It is not a
 power-loss test. Trace summary SHA-256:
 `e876db52a62082771abe310d1822ffa35b59af665c9e98a7d1d7298226033683`.
 
-**Taken — session eight, inode-scoped page-cache retirement:** remove the
-whole-cache lifecycle rebuild from the two inode-scoped cache operations
-on ordinary mounted file sync. Use the existing dirty-page index, with
-unchanged authority for active and failed writeback and governor refusal.
-Keep writeback ownership, lower engine barriers, mount-wide reconciliation,
-and peer read admission unchanged. Validate exact readback on the default
-mounted carrier after acknowledged file/directory fsync and owner kill.
+**File `fsync` retires only the selected inode's page-cache mirrors.** Two
+inode-scoped operations now use the dirty-page index under the existing
+cache mutex. They leave active or failed writeback and governor refusal
+unchanged. Lower storage barriers and mount-wide reconciliation are unchanged.
+
+Separate traces of the exact parent and candidate, with no lost records,
+observed all 1,088 file-sync callbacks in both builds. Whole-cache
+rebuilds inside those calls fell from 2,176 to zero. On the parent,
+those rebuilds occupied 5.03 of 9.59 s inside the measured file-sync
+callbacks. Each trace observed one committed-root publication.
+
+Six untraced default FUSE runs (parent `9ebfe93b`, candidate `2bc4eadf`,
+order A/B B/A A/B) used the same Linux 6.8 guest and fresh 12 GiB
+file-backed raw members. Each extracted 1,088 unique 4 KiB files, then
+synced all files and both directories. Immediately after the last `fsync`,
+the harness killed the mount owner. Both fresh-mount passes and a later
+clean reopen matched all 1,090 paths, file modes and lengths, 4,456,448
+file bytes and one symlink target. Both real mounted member fault tests
+still surfaced `EIO` on the affected `close` and recovered prior
+acknowledgements.
+
+Parent file-sync times were 24.67, 96.39 and 98.76 s; candidate times were
+20.86, 26.97 and 27.89 s. Medians were 204.76 and 72.31 s from extraction
+through sync, but extraction alone varied from 45.33 to 121.72 s across
+the six runs and warm exact readback varied from 2.07 to 42.18 s. This
+does not isolate a wall-clock gain, explain the long stalls, or establish
+Linux source-tree or OpenZFS acceptance.
 
 **Keep both mounted close failure checks.** The
 [fixture](../validation/mounted-close-member-write-failure/README.md) runs

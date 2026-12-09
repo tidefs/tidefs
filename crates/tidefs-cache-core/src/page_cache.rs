@@ -235,6 +235,8 @@ pub struct WritebackToken {
 
 struct PageCacheInner {
     pages: HashMap<PageKey, Page>,
+    // Resident flags and this index change together under the same mutex.
+    // Pending and failed writeback retain DIRTY until successful completion.
     dirty_pages_by_inode: BTreeMap<u64, BTreeSet<u64>>,
     /// Front = LRU (oldest), back = MRU (newest).
     lru_order: VecDeque<PageKey>,
@@ -629,22 +631,8 @@ impl PageCacheInner {
     }
 
     /// Return true when `inode` has at least one dirty page.
-    fn has_dirty_pages_for_inode(&mut self, inode: u64) -> bool {
-        self.reconcile_lifecycle_indexes();
-        if self.dirty_page_count_for_inode(inode) == 0 {
-            return false;
-        }
-        self.dirty_pages_by_inode
-            .get(&inode)
-            .into_iter()
-            .flat_map(|offsets| offsets.iter())
-            .any(|offset| {
-                let key = PageKey {
-                    inode,
-                    offset: *offset,
-                };
-                self.pages.get(&key).is_some_and(Page::is_dirty)
-            })
+    fn has_dirty_pages_for_inode(&self, inode: u64) -> bool {
+        self.dirty_page_count_for_inode(inode) != 0
     }
 
     /// Collect keys of all dirty pages for a given inode whose byte range
@@ -1398,9 +1386,7 @@ impl PageCache {
     /// This is useful after a successful fsync to reset writeback
     /// state without evicting the pages.
     pub fn clear_dirty_for_inode(&self, inode: u64) -> usize {
-        let mut inner = self.inner.lock().unwrap();
-        inner.reconcile_lifecycle_indexes();
-        inner.clear_dirty_for_inode(inode)
+        self.inner.lock().unwrap().clear_dirty_for_inode(inode)
     }
 
     /// Retire the selected inode mirrors after a shared durability barrier.
@@ -2910,6 +2896,38 @@ mod tests {
         );
         assert!(cache.lookup(1, 0).is_some());
         assert!(cache.lookup(1, 4096).is_none());
+    }
+
+    #[test]
+    fn scoped_retirement_uses_only_the_selected_inode_index() {
+        let cache = new_cache(8);
+        for (inode, offset) in [(1, 0), (1, 4096), (1, 8192), (2, 0), (3, 0)] {
+            cache.insert(inode, offset).unwrap();
+            if inode != 3 {
+                assert!(cache.mark_dirty(inode, offset));
+            }
+        }
+        assert!(cache.start_writeback(1, 4096));
+        assert!(cache.start_writeback(1, 8192));
+        assert!(cache.complete_writeback(1, 8192, false));
+        // A sentinel that a whole-cache reconciliation would promote.
+        cache.inner.lock().unwrap().record_dirty_page(PageKey {
+            inode: 3,
+            offset: 0,
+        });
+
+        assert_eq!(cache.clear_dirty_for_inode(1), 1);
+        assert!(cache.has_dirty_pages_for_inode(1));
+        assert!(cache.has_dirty_pages_for_inode(2));
+        assert!(!cache.lookup(3, 0).unwrap().is_dirty());
+        assert!(cache.lookup(1, 4096).unwrap().is_writeback());
+        assert!(cache.lookup(1, 8192).unwrap().has_writeback_error());
+
+        assert!(cache.complete_writeback(1, 4096, true));
+        assert!(cache.start_writeback(1, 8192));
+        assert!(cache.complete_writeback(1, 8192, true));
+        assert!(!cache.has_dirty_pages_for_inode(1));
+        assert!(cache.has_dirty_pages_for_inode(2));
     }
 
     #[test]
