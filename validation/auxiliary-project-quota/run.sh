@@ -3,7 +3,7 @@
 set -eu
 umask 077
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-case ${1-}:${2-} in /*:/*) ;; *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch' >&2; exit 2;; esac
+case ${1-}:${2-}:${3-} in /*:/*:|/*:/*:race) ;; *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race]' >&2; exit 2;; esac
 test "${TIDEFS_TEST_ISOLATED_UBLK-}" = 1
 test "$(id -u)" = 0
 test "$(readlink /proc/self/ns/mnt)" != "$(readlink /proc/1/ns/mnt)"
@@ -27,7 +27,12 @@ cc -Wall -Wextra -Werror -o "$root/quota" "$here/quota.c"
 "$root/quota" "$dev" 21 16
 "$root/quota" "$dev" 22 40
 # Launch with CAP_SYS_RESOURCE. Only TideFS's pack writer should drop it.
-python3 -I "$here/run.py" "$1" "$root" "$dev"
+if [ "${3-}" = race ]; then
+    cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-edquot.so" "$here/hold-edquot.c"
+    python3 -I "$here/run.py" "$1" "$root" "$dev" race
+else
+    python3 -I "$here/run.py" "$1" "$root" "$dev"
+fi
 umount "$tier"
 test -z "$(losetup -j "$root/tier.img")"
 test -z "$(find /sys/class/block -maxdepth 1 -name 'ublkb*')"
