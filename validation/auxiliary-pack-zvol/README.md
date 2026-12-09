@@ -65,6 +65,23 @@ All calls in that baseline were 4 KiB. The pack removes member payload reads, bu
 not the per-request member authority reads. Both replayable builds, with
 and without the mirrored redo decode candidate, had the same counts.
 
+## Count frame-sized allocations
+
+On Linux with glibc, build the test-only allocation probe:
+
+```sh
+cc -Wall -Wextra -Werror -fPIC -shared -o /tmp/frame-alloc.so \
+  validation/auxiliary-pack-zvol/frame-alloc.c
+```
+
+Run the same trace with `--expect-spans --frame-alloc-probe /tmp/frame-alloc.so`.
+Run the control and candidate with distinct scratch directories. The runner
+reports calls to `malloc(4032)` during each exact direct read; it also checks
+that a damaged frame inside a pack span falls back to the member. Use a
+control that records the expected frame allocations before interpreting a
+zero count. This reports matching allocation sizes, not all allocations,
+memory traffic, or latency.
+
 ## First auxiliary frame
 
 Add `--expect-combined` to `--trace-reads` to require combined 8 KiB

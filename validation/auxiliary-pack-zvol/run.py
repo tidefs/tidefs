@@ -13,6 +13,7 @@ import random
 import re
 import signal
 import statistics
+import struct
 import subprocess as sp
 import time
 
@@ -341,7 +342,7 @@ def expect_io_error(fd, page):
         raise AssertionError('damaged or fenced binding still served bytes')
 
 def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_root, expect_spans, fail_span,
-            expect_binding, short_binding):
+            expect_binding, short_binding, frame_alloc_probe):
     member, packs, args, data = fixture(cli, work, replayable)
     expected = {}
     binding_offset = None
@@ -359,6 +360,9 @@ def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_roo
         elif dest and short_binding:
             inject = ('-E', f'LD_PRELOAD={short_binding.resolve(strict=True)}', '-E', f'TIDEFS_SHORT_ROOT={member}',
                       '-E', f'TIDEFS_SHORT_BINDING_AT={binding_offset}')
+        alloc_log = work / f'{tag}.allocs'
+        if frame_alloc_probe:
+            inject = ('-E', f'LD_PRELOAD={frame_alloc_probe}', '-E', f'TIDEFS_FRAME_ALLOC_LOG={alloc_log}')
         with attach(args, log, dest, trace, inject) as disk:
             if dest is not None:
                 wait_for_packs(packs, log)
@@ -396,7 +400,10 @@ def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_roo
                 print('damaged header: both frames fell back; damaged first body: only that frame fell back', flush=True)
             else:
                 assert f'auxiliary pack reads={hits} fallbacks=0 ' in log.read_text(), log.read_text()
-        for (size, at), counts in zip(requests, backing_counts(member, packs, trace, intervals, replayable)):
+        allocs = [stamp for (stamp,) in struct.iter_unpack('=Q', alloc_log.read_bytes())] if frame_alloc_probe else []
+        for (size, at), (start, end), counts in zip(
+            requests, intervals, backing_counts(member, packs, trace, intervals, replayable), strict=True,
+        ):
             frames = frame_reads(size, [at])
             assert counts['arena'] > 0, counts
             root_counts = counts['root'], counts['root_pair']
@@ -434,6 +441,8 @@ def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_roo
             else:
                 assert counts['pack_header'] == counts['pack_body'] == counts['pack_first'] == 0, counts
                 expected[size, at] = arena_calls
+            if frame_alloc_probe:
+                counts['frame_sized_mallocs'] = sum(start <= stamp <= end for stamp in allocs)
             print(json.dumps(dict(counts, arm=tag, offset=at, size=size)), flush=True)
         if damaged is not None:
             [counts] = backing_counts(member, packs, trace, [damaged], replayable)
@@ -460,6 +469,7 @@ if __name__ == '__main__':
     parser.add_argument('--short-root-read', type=Path, help='inject a short combined backup read with this shim')
     parser.add_argument('--expect-binding-pair', action='store_true', help='require one combined catalog and map root read')
     parser.add_argument('--short-binding-pair', type=Path, help='shorten only the packed arm binding read with this shim')
+    parser.add_argument('--frame-alloc-probe', type=Path, help='trace mallocs of one frame payload on glibc')
     parser.add_argument('--control', nargs=2, metavar=('CLI', 'SHA256'),
                         help='interleave a second pinned pack build with this build and the zvol')
     opts = parser.parse_args()
@@ -478,6 +488,9 @@ if __name__ == '__main__':
         parser.error('--short-binding-pair requires --expect-binding-pair')
     if opts.control and (opts.trace_reads or opts.replayable):
         parser.error('--control requires the append-only timing comparison')
+    if opts.frame_alloc_probe and (not opts.trace_reads or opts.short_root_read or
+                                   opts.fail_pack_span or opts.short_binding_pair):
+        parser.error('--frame-alloc-probe requires --trace-reads without another shim')
     cli = opts.cli.resolve(strict=True)
     work = opts.scratch.resolve()
     assert os.environ.get('TIDEFS_TEST_ISOLATED_UBLK') == '1' and os.geteuid() == 0
@@ -497,7 +510,8 @@ if __name__ == '__main__':
     if opts.trace_reads:
         profile(cli, work, opts.replayable, opts.expect_combined, opts.expect_root_pairs,
                 opts.short_root_read, opts.expect_spans, opts.fail_pack_span,
-                opts.expect_binding_pair, opts.short_binding_pair)
+                opts.expect_binding_pair, opts.short_binding_pair,
+                opts.frame_alloc_probe.resolve(strict=True) if opts.frame_alloc_probe else None)
     else:
         print(command('zfs', 'version'), flush=True)
         compare(cli, work, opts.replayable, control)
