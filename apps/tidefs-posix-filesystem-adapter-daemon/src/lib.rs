@@ -1883,7 +1883,7 @@ fn start_mount(
         };
         if !effective_mode.read_only {
             if let Some(owner) = import_owner {
-                owner.activate_mount_labels()
+                owner.activate_admitted_labels()
                     .map_err(|error| format!("activate mounted Pool labels: {error}"))?;
             }
         }

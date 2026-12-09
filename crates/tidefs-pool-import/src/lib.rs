@@ -345,7 +345,7 @@ pub struct PoolImportOwner {
 #[derive(Debug)]
 enum OwnedLabels {
     Unchanged,
-    PendingMount {
+    PendingActivation {
         devices: Vec<DeviceHandle>,
         recovery_commit_group: u64,
     },
@@ -359,17 +359,18 @@ impl PoolImportOwner {
         &self.imported
     }
 
-    /// Activate a mounted writer's labels after its read-only access probe.
-    /// A caller that resolves read-only does not invoke this operation.
-    pub fn activate_mount_labels(&mut self) -> Result<(), ImportError> {
-        if !matches!(self.labels, OwnedLabels::PendingMount { .. }) {
+    /// Activate writer labels while retaining the exact import claim.
+    /// Mounted callers do this after their access probe; standalone ublk
+    /// does it after Pool recovery admits the target volume.
+    pub fn activate_admitted_labels(&mut self) -> Result<(), ImportError> {
+        if !matches!(self.labels, OwnedLabels::PendingActivation { .. }) {
             return Ok(());
         }
         let _claim = self.retain_member_io()?;
-        let OwnedLabels::PendingMount { mut devices, recovery_commit_group } =
+        let OwnedLabels::PendingActivation { mut devices, recovery_commit_group } =
             std::mem::replace(&mut self.labels, OwnedLabels::Active)
         else {
-            unreachable!("pending mount label activation");
+            unreachable!("pending writer label activation");
         };
         // If a write fails after partially activating the roster, startup
         // unwind must still follow the active-label export path.
@@ -611,7 +612,9 @@ pub fn pool_import_owned_for_filesystem_mount(
 /// Claim the exact Pool for a carrier that can outlive its userspace owner.
 /// With no predecessor, require an unclaimed Pool. To recover, the caller
 /// must hold carrier admission and resolve its exact recovery record; only
-/// the same dead carrier owner's claim can then be replaced.
+/// the same dead carrier owner's claim can then be replaced. The caller
+/// must activate labels after admitting the recovered Pool and volume,
+/// before it serves the carrier.
 pub fn pool_import_owned_for_carrier(
     device_paths: &[PathBuf],
     lock_dir: &Path,
@@ -664,15 +667,17 @@ fn pool_import_owned_inner(
     }
     let mut admission =
         PoolImport::new(config, lock_dir, encryption_key, None).with_label_offsets(label_offsets);
-    let (stats, import_record) = admission.admit_owned(read_only, claim, filesystem_mount)?;
+    let defer_label_activation = filesystem_mount || !matches!(&claim, ImportClaim::Ordinary);
+    let (stats, import_record) =
+        admission.admit_owned(read_only, claim, filesystem_mount, defer_label_activation)?;
     let imported = ImportedPool {
         config: admission.config().clone(),
         stats,
     };
     let labels = if read_only {
         OwnedLabels::Unchanged
-    } else if filesystem_mount {
-        OwnedLabels::PendingMount {
+    } else if defer_label_activation {
+        OwnedLabels::PendingActivation {
             devices: admission.devices,
             recovery_commit_group: admission.recovery_commit_group,
         }
@@ -2369,30 +2374,33 @@ impl PoolImport {
         read_only: bool,
         claim: ImportClaim,
         filesystem_mount: bool,
+        defer_label_activation: bool,
     ) -> Result<(PoolImportStats, File), ImportError> {
         let start = Instant::now();
         self.read_only = read_only;
         self.stats.read_only = read_only;
 
         self.open_devices(read_only)?;
+        let release_on_refusal = defer_label_activation
+            && !matches!(&claim, ImportClaim::RecoverCarrier(_));
         let record = acquire_import_lock(&self.lock_path, self.pool_config.pool_uuid, claim)?;
         if let Err(error) = self.verify_superblock_for_mode(filesystem_mount) {
-            // No label writes have started. Only this ordinary mount claim
-            // can be released here; carrier recovery has different custody.
-            if filesystem_mount {
+            // No labels changed. A takeover claim still protects Linux
+            // carrier custody, even if the successor cannot open the Pool.
+            if release_on_refusal {
                 let directory = self
                     .lock_path
                     .parent()
                     .expect("import lock path has a parent");
                 if let Err(release) = release_import_lock(directory, &self.pool_config.pool_uuid) {
                     return Err(ImportError::Assembly {
-                        msg: format!("{error}; release refused mount claim: {release}"),
+                        msg: format!("{error}; release refused import claim: {release}"),
                     });
                 }
             }
             return Err(error);
         }
-        if !read_only && !filesystem_mount {
+        if !read_only && !defer_label_activation {
             self.activate_pool_labels()?;
         }
         self.detect_in_progress_removal();
@@ -3642,7 +3650,7 @@ mod tests {
         assert_eq!(fs::read(&member).unwrap(), before);
 
         let mut owner = pool_import_owned_for_filesystem_mount(devices, &lock_dir, false).unwrap();
-        owner.activate_mount_labels().unwrap();
+        owner.activate_admitted_labels().unwrap();
         let active = fs::read(&member).unwrap();
         assert_eq!(tidefs_types_pool_label_core::decode_label(&active).unwrap().pool_state, PoolState::Active);
         owner.export().unwrap();
@@ -3677,7 +3685,7 @@ mod tests {
             }
             let mut import = PoolImport::new(config, &lock_dir, None, None);
             let error = import
-                .admit_owned(false, ImportClaim::Ordinary, true)
+                .admit_owned(false, ImportClaim::Ordinary, true, true)
                 .unwrap_err();
             assert!(matches!(
                 error,

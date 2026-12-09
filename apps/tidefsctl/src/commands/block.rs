@@ -727,7 +727,7 @@ fn handle_attach(
         None
     };
     let recovery_requested = predecessor.is_some();
-    let import_owner = tidefs_pool_import::pool_import_owned_for_carrier(
+    let mut import_owner = tidefs_pool_import::pool_import_owned_for_carrier(
         devices,
         &lock_dir,
         config.pool_uuid,
@@ -768,6 +768,16 @@ fn handle_attach(
             ));
         }
     };
+
+    if let Err(error) = import_owner.activate_admitted_labels() {
+        drop(backend);
+        drop(runtime);
+        return Err(finish_import_setup_error(
+            format!("activate standalone Pool labels: {error}"),
+            import_owner,
+            recovery_requested,
+        ));
+    }
 
     if let Some(disk) = &recovery_disk {
         eprintln!(
