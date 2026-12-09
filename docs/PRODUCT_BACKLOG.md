@@ -5083,6 +5083,14 @@ These checks do not qualify physical power loss or the six-carrier release.
 | Mirror pressure log | `503fc8fe915e93282a55c8b5b783bbeba34f40d0f6f58c16a45b58ee16c06449` |
 | Rocq log | `8f30b9b1a2dba2264198ca3338a80b05ca66e83e7ae0e7b86c112cfeefaadbfa` |
 
+### M3–M4: handoff on the installed receipt-reclamation candidate
+
+**Taken — release integration (b851):** extend the already installed
+`4a4910e65` M2 run with native VFS and block recovery/handback, host owner
+loss, and the two guest reset histories. Use the same binaries and record
+only this integrated run or defects reproduced by it. This does not claim
+parallel adapter, Pool scheduling, or performance work.
+
 ### M3–M5: carry the installed snapshot-admission candidate through handoff and voter loss
 
 The installed `b9788312d5f1c6ee0d1203ece2cc0488050198d7` M2 candidate passed native VFS
