@@ -2003,6 +2003,34 @@ Bracket log SHA-256:
 Installed TideFS CLI SHA-256:
 `859d9914bf35370e11a746357b926375db33680129807f41323421c6155553c9`.
 
+**Pathname lookups account for much of the warm open time.** Two traced
+runs of the installed default `tidefs/tidefs@db212ef5` mount used the same
+16,384-file Linux 7.0 archive slice and a fresh single-member pool each time.
+After 16,384 file and 926 directory fsyncs, each run killed the owner
+immediately, observed exit 137, and mounted again. Each pass matched all
+17,314 paths, types, modes, sizes, 88,510,127 file bytes, and five symlink
+targets. This is owner-crash recovery, not a power-loss test.
+
+In the first run, the 21.50 s warm byte pass spent 0.35 s in backing-member
+reads and 0.58 s waiting on the measured read-side mutex. Those intervals
+can overlap other work. In the second run, the 17.30 s warm byte pass spent
+4.77 s in `openat`. Joining each kernel waiter, FUSE dispatch, and reply
+by request ID found 15,578 `LOOKUP` waits during 16,384 opens. These waits
+took 2.10 s; the 16,384 `OPEN` waits took 1.92 s, of which 0.53 s was between
+dispatch entry and the start of the reply. The remainder includes waiting
+before dispatch and after kernel completion. Neither trace lost events.
+
+The result does not isolate a case for weakening pathname revalidation,
+retaining kernel data across opens, or skipping close work. The two
+extractions took 168.22 and 336.72 s on the same build before read tracing;
+these diagnostics do not establish an extraction regression, OpenZFS
+parity, or a full-archive result.
+
+Read trace SHA-256:
+`ff8942cf8168459e2c98fb4d9c4aa3346dc9168419ee7918163f0f42e3077c1e`.
+Request trace SHA-256:
+`5bf1ea343f250e562e80a7d9ca9e0d68e235ae3e0582e160cb9f46070003cd18`.
+
 **Matched OpenZFS comparison on the 32,768-file slice.** The installed
 default TideFS package from master `237594bd` ran between two OpenZFS 2.2.2
 runs on the same guest. Each started with a new 12 GiB file-backed member,
