@@ -47,7 +47,7 @@ struct Fixture {
     options: StoreOptions,
 }
 
-fn fixture(tag: &str) -> Fixture {
+fn fixture(tag: &str, cut: Option<&str>) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let socket_dir = dir.path().join("host");
     fs::create_dir(&socket_dir).unwrap();
@@ -63,7 +63,8 @@ fn fixture(tag: &str) -> Fixture {
     let gate = dir.path().join("release");
     assert!(Command::new("mkfifo").arg(&gate).status().unwrap().success());
     let release = OpenOptions::new().read(true).write(true).open(&gate).unwrap();
-    let mut host = Host(Command::new(env!("CARGO_BIN_EXE_tidefs-host-io"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tidefs-host-io"));
+    command
         .arg(&socket_dir).args(["2", "2"])
         .env("LD_PRELOAD", &shim)
         .env("TIDEFS_TEST_STALL_ARM", &arm)
@@ -71,8 +72,11 @@ fn fixture(tag: &str) -> Fixture {
         .env("TIDEFS_TEST_STALL_RELEASE", &gate)
         .env("TIDEFS_TEST_STALL_MEMBER", &image)
         .env("TIDEFS_TEST_STALL_WORKER", "tidefs-write-")
-        .env("TIDEFS_TEST_STALL_WRITE_TAG", tag)
-        .spawn().unwrap());
+        .env("TIDEFS_TEST_STALL_WRITE_TAG", tag);
+    if let Some(cut) = cut {
+        command.env("TIDEFS_TEST_RECEIPT_CUT", cut);
+    }
+    let mut host = Host(command.spawn().unwrap());
     let fence = dir.path().join("fence");
     File::create(&fence).unwrap();
     let end = Instant::now() + Duration::from_secs(8);
@@ -121,7 +125,7 @@ fn wait_held(ready: &std::path::Path) -> (u64, usize) {
 #[ignore = "requires root for the real host I/O peer check; run on disposable Linux"]
 fn receipt_exposes_only_stable_body_and_reopens_without_reuse() {
     let tag = "qa-hold-first-detached-body";
-    let Fixture { _dir, _host, image, arm, ready, mut release, disk, config, options } = fixture(tag);
+    let Fixture { _dir, _host, image, arm, ready, mut release, disk, config, options } = fixture(tag, None);
     let props = PoolProperties::default();
     let mut pool = Pool::create(config.clone(), props.clone(), &options).unwrap();
     let root = Pool::canonical_root_key();
@@ -187,7 +191,7 @@ fn receipt_exposes_only_stable_body_and_reopens_without_reuse() {
 #[test]
 #[ignore = "requires root for the real host I/O peer check; run on disposable Linux"]
 fn held_receipt_does_not_stop_disjoint_bodies_or_predecessor_reads() {
-    let Fixture { _dir, _host, config, options, arm, ready, mut release, disk, .. } = fixture("TFSPRC3");
+    let Fixture { _dir, _host, config, options, arm, ready, mut release, disk, .. } = fixture("TFSPRC3", None);
     let props = PoolProperties::default();
     let mut pool = Pool::create(config.clone(), props.clone(), &options).unwrap();
     let root = Pool::canonical_root_key();
@@ -242,4 +246,64 @@ fn held_receipt_does_not_stop_disjoint_bodies_or_predecessor_reads() {
     assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(predecessor.as_slice()));
     assert_eq!(pool.get_with_current_receipt(IoClass::Data, key_a).unwrap().unwrap().0, bytes_a);
     assert!(pool.get_with_current_receipt(IoClass::Data, key_b).unwrap().is_none());
+}
+
+#[test]
+#[ignore = "requires root for the real host I/O peer check; run on disposable Linux"]
+fn durable_locator_without_receipt_does_not_authorize_pool_reads() {
+    let Fixture { _dir, mut _host, config, options, arm, ready, disk, .. } = fixture("TFSPRC3", Some("prefix"));
+    let props = PoolProperties::default();
+    let mut pool = Pool::create(config.clone(), props.clone(), &options).unwrap();
+    let root = Pool::canonical_root_key();
+    let predecessor = b"selected predecessor";
+    pool.put(IoClass::Data, root, predecessor).unwrap();
+    pool.sync_all().unwrap();
+    assert!(pool.establish_plain_raw_body_arena(4 << 20).unwrap());
+    let key = ObjectKey::from_name(b"torn receipt subject");
+    let bytes = vec![0xc6; 64 << 10];
+    let body = stable(pool.reserve_plain_raw_body(key, bytes.len() as u64)
+        .unwrap().unwrap().submit(&bytes).unwrap());
+    let ticket = pool.prepare_plain_body_receipt(body).unwrap();
+    File::create(arm).unwrap();
+    let mut pending = ticket.submit().unwrap();
+    let (offset, length) = wait_held(&ready);
+    assert!(pending.poll().unwrap().is_none());
+    _host.0.kill().unwrap();
+    _host.0.wait().unwrap();
+    assert!(pending.poll().is_err());
+    drop(pending);
+    drop(pool);
+
+    let mut prefix = vec![0; length];
+    disk.read_exact_at(&mut prefix, offset).unwrap();
+    assert_eq!(&prefix[..8], b"VLOSREC1");
+    let mut successor = [1; 8];
+    disk.read_exact_at(&mut successor, offset + length as u64).unwrap();
+    assert_eq!(successor, [0; 8]);
+    // Reopen without delegating reads to the deliberately killed provider.
+    let no_host = StoreOptions { verify_read_checksums: true, ..StoreOptions::durable() };
+    let pool = Pool::open_read_only_existing(config.clone(), props.clone(), &no_host).unwrap();
+    let store = pool.raw_primary_store();
+    let locator = store.location_of(key).expect("must replay the complete locator");
+    assert_eq!(locator.record_offset, offset);
+    assert_eq!(store.get_at_location(locator).unwrap(), bytes);
+    assert_eq!(pool.get(IoClass::Data, key).unwrap(), None);
+    assert_eq!(pool.get_requiring_placement_receipt(IoClass::Data, key).unwrap(), None);
+    assert!(matches!(pool.get_with_current_receipt(IoClass::Data, key), Err(StoreError::InvalidOptions {
+        reason: "strict read refuses a receiptless raw payload",
+    })));
+    assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(predecessor.as_slice()));
+    drop(pool);
+
+    // If a strict absence check accidentally follows the locator, it will
+    // see this failure instead of reporting the missing authority.
+    let body_offset = u64::from_le_bytes(prefix[144..152].try_into().unwrap());
+    disk.write_all_at(&[0x5a], body_offset + 96).unwrap();
+    disk.sync_data().unwrap();
+    let pool = Pool::open_read_only_existing(config, props, &no_host).unwrap();
+    assert_eq!(pool.get(IoClass::Data, key).unwrap(), None);
+    assert!(matches!(pool.get_with_current_receipt(IoClass::Data, key), Err(StoreError::InvalidOptions {
+        reason: "strict read refuses a receiptless raw payload",
+    })));
+    assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(predecessor.as_slice()));
 }

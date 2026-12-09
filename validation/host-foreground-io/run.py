@@ -95,8 +95,11 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'read-owner-loss', 'read-single-worker',
                     'detached-file', 'detached-file-control', 'detached-file-cut', 'detached-file-child',
                     'detached-file-open', 'detached-file-truncate', 'detached-file-chmod',
-                    'detached-file-receipt', 'detached-file-receipt-cut')
+                    'detached-file-receipt', 'detached-file-receipt-cut',
+                    'detached-file-receipt-prefix-cut', 'detached-file-receipt-pair-cut')
 detached_file = scenario.startswith('detached-file')
+receipt_media_cut = {'detached-file-receipt-prefix-cut': 'prefix',
+                     'detached-file-receipt-pair-cut': 'pair'}.get(scenario)
 receipt_hold = scenario.startswith('detached-file-receipt')
 manifest_test = scenario.startswith('manifest-')
 receipt_test = manifest_test or scenario.startswith('receipt-')
@@ -309,6 +312,8 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                                TIDEFS_TEST_OBSERVE_WRITE_TAG=observe_tag.decode(),
                                TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / 'a/member'),
                                TIDEFS_TEST_OBSERVE_WRITE_DONE=str(sibling))
+        if receipt_media_cut:
+            service_env['TIDEFS_TEST_RECEIPT_CUT'] = receipt_media_cut
         if mirror:
             service_env.update(TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / 'a/replica'),
                                TIDEFS_TEST_OBSERVE_WRITE_DONE=str(sibling))
@@ -393,8 +398,25 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         assert a.owner.wait(timeout=8) != 0 and not mounted(a.mount)
                         refusal = a.log.read_bytes()[log_start:].decode()
                         assert 'still has delegated member I/O in flight' in refusal, refusal
-                        release.write(b'g')
-                        time.sleep(.25)
+                        if receipt_media_cut:
+                            with a.member.open('rb') as member:
+                                member.seek(start)
+                                prefix = member.read(length)
+                                following = member.read(8)
+                            assert prefix.startswith(b'VLOSREC1')
+                            if receipt_media_cut == 'prefix':
+                                assert b'TFSPRC3\0' not in prefix and following == bytes(8)
+                            else:
+                                assert b'TFSPRC3\0' in prefix and prefix.endswith(bytes(96))
+                            worker.kill()
+                            assert worker.wait(timeout=10) == -signal.SIGKILL
+                            for endpoint in ('read', 'write'):
+                                (directory / endpoint).unlink()
+                            worker = sp.Popen([service, directory, '2', '2'], env=env)
+                            until(lambda: (directory / 'write').exists() and (directory / 'read').exists(), worker)
+                        else:
+                            release.write(b'g')
+                            time.sleep(.25)
                     else:
                         release.write(b'g')
                         for writer in (held, second):

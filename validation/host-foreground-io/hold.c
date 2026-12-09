@@ -83,7 +83,22 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
     ssize_t (*real)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
     if (!real) _exit(195);
     const char *tag = getenv("TIDEFS_TEST_STALL_WRITE_TAG");
-    if (tag ? memmem(buf, count, tag, strlen(tag)) != NULL : count >= 4096)
+    const char *cut = getenv("TIDEFS_TEST_RECEIPT_CUT");
+    const char *arm_file = getenv("TIDEFS_TEST_STALL_ARM");
+    const char *match = tag ? memmem(buf, count, tag, strlen(tag)) : NULL;
+    if (cut && match && arm_file && !access(arm_file, F_OK) &&
+        matches_member(fd, getenv("TIDEFS_TEST_STALL_MEMBER"))) {
+        /* The receipt payload starts after its 96-byte raw header. A
+         * persisted locator followed by the old stop must replay alone. */
+        size_t payload_at = (size_t)(match - (const char *)buf);
+        if (payload_at < 96 || payload_at >= count) _exit(183);
+        size_t boundary = !strcmp(cut, "prefix") ? payload_at - 96 : count;
+        if (boundary < 96 || real(fd, buf, boundary, offset) != (ssize_t)boundary || fdatasync(fd)) _exit(184);
+        stall_member(fd, offset, boundary);
+        /* The owner and provider are both stopped at this cut, never resume. */
+        _exit(185);
+    }
+    if (tag ? match != NULL : count >= 4096)
         stall_member(fd, offset, count);
     ssize_t n = real(fd, buf, count, offset);
     const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
