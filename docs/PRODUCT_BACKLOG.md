@@ -9700,10 +9700,15 @@ allowance. All four before/after rounds returned exact data, with 36,758
 pack frame hits and zero fallbacks per packed arm. Use a quieter QA
 environment for another wall-clock comparison. No runtime or policy change.
 
-**Taken — Pool cache delivery, canonical volume payload assembly:** remove
-the per-frame payload allocation on exact member and local pack reads.
-Check direct Linux ublk with verified pack hits and damaged-pack fallback.
-Keep the selected view, frame checks, and remote retry semantics intact.
+Canonical volume reads now copy verified payload slices directly into the
+private request buffer. In a [Linux ublk trace](../validation/auxiliary-pack-zvol/README.md#count-frame-sized-allocations),
+each 4 KiB request went from two frame-sized allocations to zero, and each
+128 KiB request went from 33–34 to zero, with or without a pack. All reads
+returned exact bytes with unchanged backing read counts. A damaged pack
+frame still fell back exactly once. Read-only and snapshot tests passed,
+as did four direct ublk cases for remote outage, rescue, and mirror readback.
+This removes allocation and copying work; it does not qualify latency or
+new cache policy.
 
 **Bounded auxiliary-pack spans on canonical ublk:** [real carrier traces](../validation/auxiliary-pack-zvol/README.md#bounded-auxiliary-pack-spans)
 showed 8–9 pack calls instead of 33–35 for 128 KiB reads, with no change
