@@ -4850,10 +4850,27 @@ establish full-member handback or physical loss.
 
 ### M3: bounded native VFS extending writes
 
-**Taken — release integration agent:** support ordinary and positioned native
-writes crossing EOF or beginning beyond it in the existing one-frame file
-profile. Verify zero-filled gaps, short writes at limits, and cold FUSE
-readback of exactly the acknowledged byte image. No FUSE fast-path changes.
+The installed `c424049795ff8cc6787c773b6f0f146ab015a7e5` candidate passed `--native-extend` on
+pinned Linux 7.0.0. Positioned writes preserved the seek cursor. Writes
+past or across EOF preserved untouched bytes and zero-filled gaps. The
+gate verified short counts at `RLIMIT_FSIZE` and the 4,032-byte format
+limit, refusal at each limit, and the same inode and exact byte image
+through both aliases after a VM cut and read-only FUSE reopen. The prior
+installed module refused the first positioned write past EOF.
+
+The Ubuntu run and packaged link/unlink, create, append, rename, truncate,
+overwrite, and both existing overwrite cut/handback gates passed. Native
+positioned write and append now share the verified byte-overlay path.
+This does not extend the media format beyond one payload frame per file.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `3ba94582deffc746c28861196420611a515abe60205dba89ecae4a4d36102bea` |
+| Pinned native VFS module | `42de7fa743de3c52a5571a5c0b38f9246982b5ece215597ca1fc66581e0a4941` |
+| Pinned extend and regression log | `24aaf93f970959c8afd30e0922966dbae8084acc8a4cddb5b396ae46874b70e1` |
+| Ubuntu extend and regression log | `3ebbea9467baa9ab3d7b22f8c7279d0a3aa0f0b847c68913b58a36fd36e98e7f` |
+| Prior installed negative-control log | `e686337eea67d2d2791d35e92346ab80f36730e0da8c16e50f62ba380576a379` |
+| Rocq, focused Rust and CLI check | `9ba192229fdaac045011c3091e0cc8802f4657a6fb1273a8afc15a7b10da2aad` |
 
 ### M3: bounded native VFS hard link and unlink
 

@@ -69,3 +69,8 @@ Use `--native-links` to check shared inode identity and writes across aliases,
 last unlink with open descriptors, and cold recovery of only the remaining
 namespace. The fixture also distinguishes linking a still-live inode by an
 open descriptor from trying to revive an inode that has no names left.
+
+Use `--native-extend` to test positioned writes across and beyond EOF,
+zero-filled gaps, and short writes at the task and one-frame size limits.
+After a VM cut, the fixture reads the complete acknowledged image through
+both aliases on read-only FUSE.
