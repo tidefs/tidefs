@@ -893,8 +893,7 @@ In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/REA
 FUSE synced during the held dirty scan of a 256 KiB cross-leaf write. The
 `02dfb6a40` baseline, all-fresh control, and 260 KiB control waited. No
 write replied early. Direct reads and reopen verified the exact range.
-Fresh authentication and combined admission remain guarded; discard and
-write-zeroes still plan at most 64 KiB before Pool entry.
+Fresh authentication and combined admission remain guarded.
 
 **Mounted ublk discard and write-zeroes planning:** requests of up to
 64 KiB scan the export's private map before taking the Pool lock when all
@@ -912,9 +911,13 @@ early block reply. On `b8ddd25fe` and with no dirty leaf it waited. The test
 confirmed the full cross-leaf callback and exact cleared and adjacent bytes.
 Fresh-map authentication and the combined reservation remain guarded.
 
-**Taken — mounted ublk discard and write-zeroes planning up to 256 KiB (snajpagent):**
-use the existing two-leaf planner for larger clear requests. Leave fresh
-authentication and combined capacity admission under the Pool lock.
+**Mounted ublk discard and write-zeroes planning up to 256 KiB:** the same
+two-leaf planner handles the larger ranges. In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+FUSE synced during the held dirty-leaf scan of a single 256 KiB request
+for each command. On `bb6748bde`, with an all-fresh range, and for a
+260 KiB discard it waited. Exact cleared ranges and adjacent bytes were
+verified before flush and after reopen. Fresh authentication and combined
+capacity admission remain guarded.
 
 **Mounted ublk reads disjoint from pending edits:** in the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
