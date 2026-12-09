@@ -2866,6 +2866,10 @@ live and uncommitted, and the retained snapshot still read the old receipt
 after reopen. The test drives the existing owner and read paths directly;
 it adds no mounted command, worker, or reclaim behavior.
 
+**Taken — snajpagent, signed rebake inherited content:** verify whether
+semantic reload re-reads unchanged file content that is outside the staged
+metadata batch. Raw singleton fixture only; no recovery or publication change.
+
 A Linux file-backed singleton diagnostic (`tidefs/tidefs@1dbd6f939`)
 staged five root and metadata objects totaling 2,802 bytes. Its signed
 successor inherited 43 metadata bodies. The authenticated manifest implied
