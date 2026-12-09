@@ -2058,10 +2058,15 @@ Investigate the payload stage first. Avoid repeating manifest work only
 under an exact live view; removing receipt checks or moving the owner lock
 alone does not address the largest measured cost. No runtime change.
 
-**Taken — snajpagent, selected partial-read completion:** exercise
-Pool root selection and a held raw generation together. A superseded root
-must not authorize current-view delivery even when its old unit verifies.
-Test fixture only; no mounted admission, verifier, or allocator change.
+**A held partial read cannot reply under a superseded Pool root.**
+The [raw-singleton regression](../crates/tidefs-local-object-store/src/store/selected_partial_reply_tests.rs)
+matched the selected root receipt to an exact raw location and held a
+shared pin. The old 128 KiB unit still verified after the real Pool
+publisher selected a successor, but the fixture refused to invoke the
+reply callback. A new read returned the exact successor unit before and
+after clean read-only reopen. The release test checks a conservative
+exact-root completion rule; it does not exercise mounted dirty overlays,
+snapshot reads, uncertain publication, or performance. No runtime change.
 
 **A held raw lease protects partial reads across a disjoint append.**
 The Linux [raw checkpoint regression](../crates/tidefs-local-object-store/src/store.rs)

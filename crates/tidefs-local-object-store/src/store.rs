@@ -199,6 +199,8 @@ const BLOCK_DATA_FORMAT_CHECKSUM_OFFSET: usize = 48;
 mod raw_inventory;
 mod raw_receipt_selection;
 mod raw_span;
+#[cfg(all(test, target_os = "linux"))]
+mod selected_partial_reply_tests;
 
 fn block_format_digest(bytes: &[u8]) -> blake3::Hash {
     // Reject superseded development media before interpreting descriptors.

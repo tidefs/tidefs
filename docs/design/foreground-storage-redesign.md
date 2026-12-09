@@ -296,10 +296,24 @@ selected root, view, and placement epoch. Do not look up the key again to
 finish that read. Before delivery, require that the original view still
 permits the reply or revalidate the exact mapping and dirty range. If a
 reader parks and releases custody, reuse its earlier physical reference only
-after reacquiring custody and checking those bindings again. Keep production
-whole-record checks until this admission and completion path exists. Charge
-envelope and mapping reads, whole-group writes and readback, and scrub when
-comparing costs.
+after reacquiring custody and checking those bindings again.
+
+The [Pool completion fixture](../../crates/tidefs-local-object-store/src/store/selected_partial_reply_tests.rs)
+reads the actual selected root receipt at admission and again before
+invoking the reply callback. The old unit still verifies after successor
+selection, but the receipt mismatch refuses current-view delivery. This is
+a test rule, not a plan to reread the Pool root for every callback. For
+mounted reads, keep an owner-issued view stamp scoped to the file range.
+Invalidate it before a change to that mapping, placement authority, or dirty
+range can become visible; on a mismatch, revalidate the exact reference or
+retry through the owner. An unrelated commit should not make a sequential
+reader fetch the same root again. [AuthenticatedMappingPage.v](../../proofs/local-root/AuthenticatedMappingPage.v)
+models revalidation of the clean range and exact mapping before completion.
+The fixture does not test the scoped stamp or dirty-overlay checks.
+
+Keep production whole-record checks until this admission and completion path
+exists. Charge envelope and mapping reads, whole-group writes and readback,
+and scrub when comparing costs.
 
 **Is this good enough?** Not if eight independent objects require eight
 placement decisions or eight durable publications per group. On a small
