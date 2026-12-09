@@ -2935,6 +2935,10 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
+**Taken — snajpagent, signed rebake canonical commit I/O:** count the
+existing Pool publisher's reads, writes, and barriers separately from the
+typed-root reread. Raw singleton fixture only; no sync or selector changes.
+
 In two Linux raw-singleton runs (`tidefs/tidefs@3b0c2c8dd`), one diagnostic
 ledger covered the existing signed loader and publisher's typed-root
 reread. The loader used eight metadata reads (1,422 body bytes) and three
