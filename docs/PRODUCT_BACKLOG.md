@@ -3509,6 +3509,11 @@ would leave the larger request phase. These nested-guest timings do not
 separate queueing, scheduling, and network delay within that phase.
 The tracing remains experimental; no transport or quorum behavior changed.
 
+**Taken — Pool cache delivery, bounded witness framing:** test whether
+writing the already-fixed witness header and body together reduces warm
+read latency. Keep the same bytes, authenticated close, and fresh voter
+check. This does not change witness semantics, retries, or source policy.
+
 The separate-kernel RBD reference (`experiment/separate-kernel-rbd`,
 `bbcb0a862`) completed 192 exact 4 KiB direct reads with Ceph 19.2.3 and
 Linux 7.0.0-44-generic. Three monitor/BlueStore guests and the client each
