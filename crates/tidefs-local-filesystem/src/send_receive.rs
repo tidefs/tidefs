@@ -3233,7 +3233,12 @@ mod tests {
         let read = || LocalFileSystem::open_with_root_authentication_key(
             &target_root, options.clone(), target_key,
         ).unwrap().read_file("/f").unwrap();
-        assert_eq!(read(), expected);
+        let selected = || LocalFileSystem::open_with_root_authentication_key(
+            &target_root, options.clone(), target_key,
+        ).unwrap().selected_current_root_summary().unwrap();
+        let old_root = selected();
+        let old = read();
+        assert_eq!(old, expected);
         let pos = 2*grain;
         expected[pos..pos+4096].fill(0x9b);
         source.write_file("/f", pos as u64, &expected[pos..pos+4096]).unwrap();
@@ -3242,6 +3247,19 @@ mod tests {
         let current = delta.roots.iter().find(|r| r.source_root.transaction_id == delta.current_root.transaction_id).unwrap();
         let carried = current.records.iter().filter(|r| r.role == ChangedRecordObjectRole::VersionedContentChunk).count();
         assert_eq!(carried, 1, "two unchanged chunks should come from the retained base");
+        // A missing changed child cannot borrow the previous contents at the
+        // same offset. Keep wire totals consistent to exercise chunk authority.
+        let mut incomplete = delta.clone();
+        let root = incomplete.roots.iter_mut().find(|r| r.source_root.transaction_id == delta.current_root.transaction_id).unwrap();
+        let index = root.records.iter().position(|r| r.role == ChangedRecordObjectRole::VersionedContentChunk).unwrap();
+        let missing = root.records.remove(index);
+        incomplete.total_records -= 1;
+        incomplete.payload_bytes -= missing.payload.len() as u64;
+        assert!(LocalFileSystem::receive_incremental_changed_records_with_root_authentication_key(
+            &target_root, options.clone(), &incomplete, target_key, [0;16], [0;16], None, None,
+        ).is_err());
+        assert_eq!(selected(), old_root);
+        assert_eq!(read(), old);
         LocalFileSystem::receive_incremental_changed_records_with_root_authentication_key(
             &target_root, options.clone(), &delta, target_key, [0;16], [0;16], None, None,
         ).unwrap();
