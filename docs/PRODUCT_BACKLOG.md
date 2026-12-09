@@ -8021,6 +8021,17 @@ file byte-for-byte. This checks reclaim nomination, not that any chunk was
 subsequently reused. On the shipped geometry both modes still wrote zero on
 copy two on a 256 MiB loop member. The exact append-range handoff remains open.
 
+`7c7d30e87` applies the same retirement ordering to full content
+replacement. The regression (`073c3ae53`) confirmed that the old build
+reopened the replacement bytes but lost all four old-chunk nominations.
+On a 64 MiB Linux loop member the new build reopened the exact replacement
+and all four nominations without an extra commit. An injected error before
+root selection kept the predecessor bytes and restored the private queue.
+Strict and writeback FUSE separately recovered an fsynced partial overwrite
+and an independent xattr after owner kill; that mounted check verifies bytes,
+not retirement debt. Neither test establishes physical reuse. The unchanged
+256 MiB full-copy check still wrote zero bytes on copy two in both profiles.
+
 `8c8b6fde7` bounds singleton file retirement planning to eight distinct
 requests at one raw append frontier. It no longer treats a no-fit batch as
 proof that the next batch from the reclaim cursor cannot fit. On a 64 MiB
@@ -8035,7 +8046,10 @@ in successor-free space (`d3095645`) still left eight strict and four
 writeback files short on copy three. Relocating up to three small records
 across adjacent fragments (`16feab99`) left two strict files short on copy
 three; writeback completed copy three but left 24 files short on copy four.
-Neither release candidate meets repeated full-copy acceptance. Prioritize
+Neither release candidate meets repeated full-copy acceptance. Using 64 KiB
+filesystem chunks and scoring their framed sizes (`a6ad2cfeb`, VM only) filled
+60 files on copy one and left two of those files empty on copy two in both
+profiles. Smaller frames alone did not fund a replacement. Prioritize
 the authenticated bounded mapping and exact staged allocation path over
 another adjustment to the checkpoint's gap ranking.
 
