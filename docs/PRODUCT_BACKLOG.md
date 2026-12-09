@@ -12461,11 +12461,24 @@ rerun log SHA-256
 This counts one payload, not every backing I/O, and does not establish a
 throughput gain or OpenZFS-class performance.
 
-**Taken — session 926a, named ublk receipt-witness recovery.** Check the
-standalone raw member's exact restart contract through Linux ublk with
-one or all fixed receipt witnesses removed after an acknowledged write.
-Keep this independent of span selectors, mirrored substrate work and
-other carriers. Use it to reject unsafe shorter publication paths.
+**Landed at `62d019311`: standalone ublk refuses without activating
+Pool labels when receipt recovery cannot authenticate either selector.**
+After an acknowledged direct write and abrupt whole-VM loss, the Linux
+`7.0.0-44-generic` standalone carrier recovered the exact live pages and
+snapshot on the intact image and on separate copies with either receipt
+selector erased. Erasing both made two attaches refuse without publishing
+a disk or changing any member byte. The preceding `898d35e30` control
+also refused twice, but rewrote 33 bytes in the leading label. The
+standalone startup now shares the existing deferred label activation
+with the mounted path. Takeover failures still retain disk custody.
+
+The tested release code (`28a7c4eda`, unchanged by the docs-only rebase)
+passed 132 Pool-import tests, the Coq label-activation check, the two
+startup owner-kill cuts, both PID-reuse checks, and 4,096 live synced
+ublk overwrites plus a new allocation and exact cold rollback. The
+witness test does not erase raw inventory selectors, qualify physical
+power loss, or change the write barriers. Output manifest SHA-256:
+`5854b6e7d5a9a508daef367982ef97c1d6f43784d1d71c88f7f359e8337f8df4`.
 
 **Taken — session 926a, per-dataset intent for ordinary named ublk.** The
 standalone singleton experiment measures the durable-write path; its one
