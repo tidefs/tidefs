@@ -1966,8 +1966,7 @@ impl PoolRuntime {
         next.catalog.destroy(path)?;
         next.dataset_roots.remove(&snapshot_id);
         next.generation = next_generation(next.generation)?;
-        let candidate_objects = self.stage_volume_reclaim(snapshot_reference, &mut next)?;
-        self.publish_root(next)?;
+        let candidate_objects = self.publish_volume_release(snapshot_reference, next)?;
         let reclaim = self.finish_volume_reclaim(candidate_objects);
         Ok(VolumeSnapshotDestroyResult {
             snapshot: summary,
@@ -2113,8 +2112,7 @@ impl PoolRuntime {
         next.catalog.destroy(path)?;
         next.dataset_roots.remove(&summary.clone_id);
         next.generation = next_generation(next.generation)?;
-        let candidate_objects = self.stage_volume_reclaim(released_reference, &mut next)?;
-        self.publish_root(next)?;
+        let candidate_objects = self.publish_volume_release(released_reference, next)?;
         let reclaim = self.finish_volume_reclaim(candidate_objects);
         Ok(VolumeCloneDestroyResult {
             clone: summary,
@@ -2151,8 +2149,7 @@ impl PoolRuntime {
         next.catalog.destroy(path)?;
         next.dataset_roots.remove(&dataset_id);
         next.generation = next_generation(next.generation)?;
-        let candidate_objects = self.stage_volume_reclaim(released_reference, &mut next)?;
-        self.publish_root(next)?;
+        let candidate_objects = self.publish_volume_release(released_reference, next)?;
         let reclaim = self.finish_volume_reclaim(candidate_objects);
         Ok(VolumeDestroyResult {
             dataset_id,
@@ -2439,17 +2436,17 @@ impl PoolRuntime {
         Ok(())
     }
 
-    fn stage_volume_reclaim(
+    fn publish_volume_release(
         &mut self,
         released_reference: DatasetRootRef,
-        next: &mut CanonicalPoolRoot,
+        mut next: CanonicalPoolRoot,
     ) -> Result<u64> {
         if next.volume_reclaim_cursors.len() >= MAX_PENDING_VOLUME_RECLAIM_PLANS {
             return Err(PoolRuntimeError::InvalidVolume(
                 "released-volume reclaim plan limit reached",
             ));
         }
-        let candidates = volume_reclaim_candidates(&self.pool, released_reference, next)?;
+        let candidates = volume_reclaim_candidates(&self.pool, released_reference, &next)?;
         if candidates.len() > MAX_VOLUME_RECLAIM_PLAN_KEYS {
             return Err(PoolRuntimeError::InvalidVolume(
                 "released-volume reclaim plan exceeds the bounded object limit",
@@ -2458,21 +2455,29 @@ impl PoolRuntime {
         let candidate_count = u64::try_from(candidates.len()).map_err(|_| {
             PoolRuntimeError::InvalidVolume("released-volume reclaim candidate count exceeds u64")
         })?;
-        if !candidates.is_empty() {
-            let bytes = encode_volume_reclaim_plan(&candidates);
-            let digest = *blake3::hash(&bytes).as_bytes();
-            let plan = ImmutableObjectRef {
-                object_key: volume_reclaim_plan_key(released_reference, next.generation, digest),
-                digest,
-            };
-            self.pool
-                .put(DeviceIoClass::Data, plan.object_key, &bytes)?;
-            self.pool.sync_all()?;
-            next.volume_reclaim_cursors.push(VolumeReclaimCursor {
-                plan,
-                candidate_count,
-                next_index: 0,
-            });
+        if candidates.is_empty() {
+            self.publish_administrative_root(next)?;
+            return Ok(0);
+        }
+        let bytes = encode_volume_reclaim_plan(&candidates);
+        let digest = *blake3::hash(&bytes).as_bytes();
+        let plan = ImmutableObjectRef {
+            object_key: volume_reclaim_plan_key(released_reference, next.generation, digest),
+            digest,
+        };
+        next.volume_reclaim_cursors.push(VolumeReclaimCursor {
+            plan,
+            candidate_count,
+            next_index: 0,
+        });
+        self.validate_root_publication(&next)?;
+        if let Some(protected) = self.protected_coupled_raw_root_bytes()? {
+            self.publish_root_with_required_dependencies(
+                next, &[(plan.object_key, &bytes)], Some(protected),
+            )?;
+        } else {
+            self.stage_immutable_dependencies(&[(plan.object_key, &bytes)])?;
+            self.publish_root(next)?;
         }
         Ok(candidate_count)
     }
@@ -2496,7 +2501,10 @@ impl PoolRuntime {
             outcome.handoff_error = Some(PoolRuntimeError::PublicationRequiresReopen.to_string());
             return outcome;
         }
-        if self.root.volume_reclaim_cursors.is_empty() {
+        // A selected cursor can wait for a later destroy or writable reopen.
+        // The separate deletion-and-cursor handoff is not priced against
+        // outstanding writes, so it cannot run while those claims are held.
+        if self.root.volume_reclaim_cursors.is_empty() || self.pending_payload.total() != 0 {
             return outcome;
         }
         let protected: BTreeSet<_> = match canonical_root_object_keys_for(&self.pool, &self.root) {
@@ -6593,11 +6601,10 @@ mod tests {
         let candidates = volume_reclaim_candidates(&owner.pool, released_reference, &next).unwrap();
         assert_eq!(
             owner
-                .stage_volume_reclaim(released_reference, &mut next)
+                .publish_volume_release(released_reference, next)
                 .unwrap(),
             candidates.len() as u64,
         );
-        owner.publish_root(next).unwrap();
         candidates
     }
 

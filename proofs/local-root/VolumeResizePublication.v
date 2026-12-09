@@ -196,3 +196,27 @@ Proof. unfold mirrored_snapshot. now destruct (mirror_admission _ _ _ _ _). Qed.
 Print Assumptions unfunded_mirror_member_leaves_both_tails_and_name.
 Print Assumptions mirrored_snapshot_leaves_both_held_copies.
 Print Assumptions prepared_mirrored_snapshot_does_not_select.
+
+(* The release uses the same canonical selector as resize. Its only optional
+   dependency is the immutable reclaim plan. Before selection a prepared plan
+   confers no authority to delete. Post-selection handoff is best effort; the
+   release keeps its selected cursor while transient payload claims are live.
+   The Pool must quote exact plan, root and receipt appends on each member. *)
+Definition release_reclaim_now (selected : phase) (pending_payload : nat) : bool :=
+  match selected with Selected => pending_payload =? 0 | _ => false end.
+
+Lemma unselected_release_starts_no_reclaim (p : phase) pending :
+  p <> Selected -> release_reclaim_now p pending = false.
+Proof. destruct p; cbn; congruence. Qed.
+
+Lemma selected_release_defers_reclaim_with_live_credit pending :
+  0 < pending -> release_reclaim_now Selected pending = false.
+Proof. destruct pending; cbn; lia. Qed.
+
+Lemma selected_release_allows_reclaim_without_live_credit :
+  release_reclaim_now Selected 0 = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions unselected_release_starts_no_reclaim.
+Print Assumptions selected_release_defers_reclaim_with_live_credit.
+Print Assumptions selected_release_allows_reclaim_without_live_credit.
