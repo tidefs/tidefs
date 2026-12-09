@@ -90,7 +90,7 @@ def scrub(selector, expected=0):
     return result
 
 
-def check_status(*, statfs_unavailable):
+def check_status():
     report = json.loads(ctl("pool", "status", pool, "--json"))
     assert report["pool_name"] == pool
     assert report["owner_kind"] == "fuse" and report["pid"] == owner.pid
@@ -99,7 +99,10 @@ def check_status(*, statfs_unavailable):
     assert report["members_missing"] == 0 and report["members"][0]["presence"] == "Present"
     assert report["physical_capacity"]["total_bytes"] > 0
     assert report.get("physical_capacity_error") is None
-    if statfs_unavailable:
+    try:
+        mounted_statfs = os.statvfs(mountpoint)
+    except OSError as error:
+        assert error.errno == 5, error
         assert report["carrier_statfs"] is None and "Errno(5)" in report["carrier_statfs_error"]
         text = ctl("pool", "status", pool)
         assert "carrier statfs: unavailable" in text and "physical bytes: total=" in text
@@ -109,8 +112,23 @@ def check_status(*, statfs_unavailable):
                    row["status"]["carrier_statfs_error"] == report["carrier_statfs_error"]
                    for row in inventory["pools"]), inventory
     else:
-        assert report["carrier_statfs"]["total_blocks"] > 0
-        assert report.get("carrier_statfs_error") is None
+        observed = report["carrier_statfs"]
+        assert report["carrier_statfs_error"] is None
+        assert observed["total_blocks"] == mounted_statfs.f_blocks > 0
+        assert observed["free_blocks"] == mounted_statfs.f_bfree
+        assert observed["avail_blocks"] == mounted_statfs.f_bavail
+        assert observed["files"] == mounted_statfs.f_files
+        assert observed["files_free"] == mounted_statfs.f_ffree
+        assert observed["block_size"] == mounted_statfs.f_bsize
+        assert observed["fragment_size"] == mounted_statfs.f_frsize
+        assert observed["name_max"] == mounted_statfs.f_namemax
+        text = ctl("pool", "status", pool)
+        assert f"carrier statfs blocks: total={mounted_statfs.f_blocks} " in text
+        assert "physical bytes: total=" in text
+        inventory = json.loads(ctl("pool", "status", "--json"))
+        assert any(row["pool_uuid"] == report["pool_uuid"] and
+                   row["status"]["carrier_statfs"] == observed
+                   for row in inventory["pools"]), inventory
     return report
 
 
@@ -139,7 +157,7 @@ try:
     export()
 
     mount("readonly", pool, "--read-only")
-    clean_status = check_status(statfs_unavailable=False)
+    clean_status = check_status()
     verified_root = scrub(f"{pool}@saved")
     assert verified_root["source_transaction_id"] > 0
     assert file.read_bytes() == new
@@ -171,7 +189,9 @@ try:
     before_verify = media_hash()
     report = scrub(f"{pool}@saved", expected=1)
     assert report["scan_error"] and "source_transaction_id" not in report
-    damaged_status = check_status(statfs_unavailable=True)
+    damaged_status = check_status()
+    if damaged_status["carrier_statfs"] is not None:
+        assert damaged_status["carrier_statfs"] == clean_status["carrier_statfs"]
     assert damaged_status["pool_uuid"] == clean_status["pool_uuid"]
     assert damaged_status["members"] == clean_status["members"]
     ctl("snapshot", "scrub", f"{pool}@saved", expected=1)
