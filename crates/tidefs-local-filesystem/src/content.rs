@@ -5046,6 +5046,44 @@ mod tests {
     }
 
     #[test]
+    fn manifest_range_clips_both_frames_and_preserves_explicit_and_implicit_holes() {
+        let inode = InodeId::new(1);
+        let row = |chunk_index| ContentChunkRef {
+            chunk_index,
+            data_version: 1,
+            len: 512,
+            checksum: IntegrityDigest64(1),
+            placement_receipt_generation: 1,
+        };
+        let manifest = ContentManifestObject {
+            inode_id: inode,
+            data_version: 1,
+            file_size: 6 * 512,
+            chunk_size: 512,
+            chunks: vec![row(0), row(1), ContentChunkRef::hole(2, 512), row(4), row(5)],
+        };
+        let mut visited = Vec::new();
+        let bytes = read_manifest_range(&manifest, 2 * 512 - 3, 3 + 1024 + 5, |id, frame| {
+            visited.push(frame.chunk_index);
+            let bytes = (0..512).map(|pos| (pos % 251) as u8).collect();
+            Ok(ContentChunkObject {
+                inode_id: id,
+                chunk_index: frame.chunk_index,
+                data_version: frame.data_version,
+                bytes,
+            })
+        }).unwrap();
+        assert_eq!(visited, [1, 4]);
+        assert_eq!(&bytes[..3], &[7, 8, 9]);
+        assert_eq!(&bytes[3..1027], &[0; 1024]);
+        assert_eq!(&bytes[1027..], &[0, 1, 2, 3, 4]);
+        let result = read_manifest_range(&manifest, 3 * 512, 513, |_, _| {
+            Err(FileSystemError::CorruptState { reason: "unreadable named frame" })
+        });
+        assert!(matches!(result, Err(FileSystemError::CorruptState { reason: "unreadable named frame" })));
+    }
+
+    #[test]
     fn sparse_range_read_from_hole_ref_only_materializes_requested_bytes() {
         let store = temp_store("hole-ref-range");
         let layout = ContentLayout::Chunked(ContentManifestObject {
