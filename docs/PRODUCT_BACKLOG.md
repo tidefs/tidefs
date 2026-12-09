@@ -13669,6 +13669,13 @@ assumption audit; the extracted holder test passed.
 | Retained descriptors and minority refusal | `ea92d1d9be9267f506b61a7c3681163291261b0f1fe19fc2fce34d84c07c2233` |
 | Rocq and extracted holder model | `a3309efd4890c892e9a4a90f62abd836dd6e22a94a798051e5af7b01367d0991` |
 
+**Taken — release integration (b851), connect the guest filesystem to quorum.**
+Use the existing clustered namespace queue behind virtiofs. Keep guest
+node and handle identity across the covered mutations; prove reset drains
+before releasing the grant. Validate on a real guest backed by the three
+canonical voters, including minority refusal and a fresh attach. Do not
+mount a local voter disk or copy its data into a second filesystem.
+
 The clustered filesystem queue already provides quorum-confirmed barrier,
 lookup, inode read and listing, and committed overwrite, resize and rename.
 The virtiofs worker instead opens `AttachedNamespace` on a local member;
