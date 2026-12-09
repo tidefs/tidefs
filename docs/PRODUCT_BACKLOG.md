@@ -7373,6 +7373,13 @@ The detach report counts the bypass even after recovery. This verifies
 recovery under an external ext4 limit, not a TideFS quota option, physical
 NVMe performance, or cluster-wide accounting.
 
+**Taken — Pool cache delivery, stale auxiliary packs at quota pressure:**
+after anonymous `EDQUOT`, release only the same follow worker's stale
+installed copy for exact retirement. Keep the refused root bypassed.
+Verify a later root can install on the same live ublk device at an unchanged
+one-pack ext4 limit, including an independently open retired inode. Do not
+adopt unknown packs, treat unlink as allocation credit, or extend quotas.
+
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
 provides identity, type and length; header and frame verification are
