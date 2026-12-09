@@ -591,10 +591,13 @@ up to 64 KiB in one leaf verifies both allocations under one raw pin. In the
 FUSE synced while the second member read was held. On `9916df4e3` it waited;
 a one-block hole still makes it wait. Both carriers reopened byte-for-byte.
 
-**Taken — cold FUSE reads during a clean mounted ublk flush (snajpagent):**
-keep unrelated read views at a singleton raw member barrier only when a
-clean volume flush has no selector repair, reclaim, or Store commit work.
-Keep the barrier and error propagation; test overlap and exact reopen.
+**Cold FUSE reads during a clean mounted ublk flush:** retain read views
+when the singleton raw member has no Store work beyond the barrier. In the
+[Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+the child read its exact nonzero-offset range while the barrier was held;
+on `0eed6c4b5` it waited. An injected member `EIO` reached the block caller,
+a fresh flush succeeded, and both carriers reopened with exact bytes.
+Pending authority work and ineligible dirty flushes still withdraw views.
 
 **Small mounted ublk writes detect zero blocks before Pool entry:** in the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
