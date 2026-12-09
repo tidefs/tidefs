@@ -592,11 +592,13 @@ it waited. Partial and zero-chunk overwrites stayed guarded. Reopen verified
 exact bytes and that an allocated zero chunk still reported as data.
 Placement, retirement, and durability order are unchanged.
 
-**Taken — detached aligned FUSE chunk overwrite encoding (snajpagent):**
-prepare a complete aligned chunk of an existing file outside the Pool owner.
-Retain exact untouched chunk references from the authenticated predecessor;
-keep unaligned and zero-chunk writes guarded. Placement and durability stay
-on the existing path.
+**Detached aligned FUSE chunk overwrite encoding:** a bounded overwrite
+of one complete aligned chunk can encode outside the Pool owner. In the
+[Linux FUSE regression](../validation/local-write-preparation/README.md),
+the root synced before the held child encoder was released; on `8cf2bba87`
+it waited. Unaligned and zero-chunk overwrites stayed guarded. The updated
+range, untouched prefix and suffix, and allocated zero chunk survived reopen.
+Placement, retirement, and durability order are unchanged.
 
 **POSIX append preserves unrelated read views:** mounted `O_APPEND` selects
 EOF and stages the write under one owner guard, without withdrawing another
