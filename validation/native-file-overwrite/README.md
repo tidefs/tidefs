@@ -26,3 +26,10 @@ counters. The latter exclude setup and may not include deferred OpenZFS
 checkpoint work. This small, single-thread comparison isolates the admitted
 native overwrite path. It does not cover larger files, sustained reclaim,
 xfstests, mismatched kernel builds, or physical-loss recovery.
+
+Use `--prewritten-control` to replace the OpenZFS arm with a second TideFS
+arm. After seeding through FUSE, that arm writes the entire member image
+to a new ext4 file, syncs it, and compares the SHA-256 of every member byte
+before handing it to native VFS. This isolates ext4's first-write cost for
+unwritten extents. It is not a native mount option, is not a procedure for
+live pools, and pays for a full member rewrite outside the timed interval.

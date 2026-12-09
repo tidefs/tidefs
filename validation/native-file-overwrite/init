@@ -25,13 +25,23 @@ open_fuse() {
     done
 }
 case " $($bb cat /proc/cmdline) " in
-    *' tidefs_nfw=tidefs-cut '*)
+    *' tidefs_nfw=tidefs-cut '*|*' tidefs_nfw=prewritten-cut '*)
         tidefsctl pool create "$p" --canonical-member "$m" --file-devices --member-bytes 67108864 --devices "$member"
         tidefsctl filesystem create "$p/$ds" --canonical-member "$m" --devices "$member"
         open_fuse
         workload seed /mnt
         $bb umount /mnt
         wait "$pid"
+        # Rewrite the exact image to already-written ext4 blocks. The member
+        # name and every logical byte are identical before native admission.
+        if $bb grep -qw tidefs_nfw=prewritten-cut /proc/cmdline; then
+            before=$($bb sha256sum "$member" | $bb cut -d ' ' -f1)
+            $bb dd if="$member" of="$member.new" bs=1048576 conv=fsync
+            $bb mv "$member.new" "$member"
+            $bb sync -f /work
+            [ "$($bb sha256sum "$member" | $bb cut -d ' ' -f1)" = "$before" ]
+            echo NFW:prewritten-member-byte-identical
+        fi
         root=$(tidefsctl pool status "$p" --canonical-member "$m" --devices "$member" | $bb sed -n 's/^Root digest: //p')
         [ "${#root}" = 64 ]
         $bb insmod /vfs.ko
@@ -54,7 +64,7 @@ case " $($bb cat /proc/cmdline) " in
         workload seed /mnt
         zpool sync nativebench
         ;;
-    *' tidefs_nfw=tidefs-recover '*)
+    *' tidefs_nfw=tidefs-recover '*|*' tidefs_nfw=prewritten-recover '*)
         open_fuse
         workload verify /mnt
         $bb umount /mnt

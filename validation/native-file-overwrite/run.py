@@ -88,6 +88,8 @@ def sample(opts, dst, arm, cut_at_ack):
     log = lines(cut)
     if any(line.startswith('NFW:exit=') for line in log):
         raise RuntimeError('guest exited instead of being cut')
+    if log.count('NFW:prewritten-member-byte-identical') != (arm == 'prewritten'):
+        raise RuntimeError(f'unexpected member preparation in {cut}')
     report = sole(log, 'NFW:elapsed-ns=')
     elapsed, p95, writes, total = map(int, re.fullmatch(r'(\d+) p95-ns=(\d+) writes=(\d+) bytes=(\d+)', report).groups())
     if (writes, total) != (96, 96 * 4032) or not 0 < p95 <= elapsed:
@@ -111,6 +113,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('cli', 'kernel', 'busybox', 'vfs', 'spl', 'zfs', 'zfs_userspace', 'artifacts'):
         parser.add_argument(arg, type=lambda s: Path(s).resolve())
+    parser.add_argument('--prewritten-control', action='store_true',
+                        help='compare normal versus prewritten ext4 slots; diagnostic only')
     opts = parser.parse_args()
     if ',' in str(opts.artifacts):
         parser.error('QEMU disk path cannot contain a comma')
@@ -118,7 +122,7 @@ def main():
     opts.artifacts.mkdir()
     helpers = runpy.run_path(str(HERE.parent / 'ublk-to-native' / 'run.py'))
     stage(opts, opts.artifacts, helpers['system_runtime'])
-    samples = {'tidefs': [], 'zfs': []}
+    samples = {'tidefs': [], 'prewritten' if opts.prewritten_control else 'zfs': []}
     for i in range(1, 4):
         for arm in samples:
             dst = opts.artifacts / f'{i}-{arm}'

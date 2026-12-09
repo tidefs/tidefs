@@ -4317,10 +4317,28 @@ FUSE cold recovery passed. Trace console SHA-256:
 `cbb3c5499a3649de58e469e63111d0cc85769a6075868380f23f0434230aeb84`.
 Native length and namespace changes remain unqualified.
 
-**Taken — release integration agent:** isolate the ext4 journal work when
-filling the first native append slots. Compare recovery and measured lower
-flushes with prewritten zero slots. Do not change any TideFS descriptor
-ordering or broaden the filesystem profile.
+The same installed candidate was tested with an identical logical member
+image prewritten into a fresh ext4 file before native admission. This
+removed 3,840 lower write sectors and 96 lower flushes per timed batch
+(9,216 to 5,376 sectors; 384 to 288 flushes), with exact FUSE cold recovery
+in every run. Compare with `--prewritten-control` in the same runner. The
+prewritten arm writes and syncs all 64 MiB before timing; the setup cost
+and additional space are not free. This is a carrier diagnostic, not
+an operator procedure or OpenZFS parity.
+
+| Arm | MiB/s by run | p95 ms by run | Median MiB/s | Median p95 ms |
+| --- | --- | --- | ---: | ---: |
+| Normal ext4 file | 1.1377 / 1.1741 / 1.2243 | 3.417 / 3.458 / 3.218 | 1.1741 | 3.417 |
+| Prewritten ext4 file | 1.9684 / 1.9424 / 1.9659 | 2.004 / 2.038 / 2.016 | 1.9659 | 2.016 |
+
+Prewrite comparison log SHA-256:
+`4ba8eb8472b04a4482e7bef640c80ed9483ed7d285d13096c31af8dd31c66ec4`.
+
+**Taken — release integration agent:** evaluate safe extent initialization
+for fresh regular-file members at creation, under exclusive custody.
+Keep TideFS publication ordering and the zero-suffix requirement unchanged;
+measure initialization space and latency as well as native overwrite cost.
+Do not overwrite existing live members or conflate this with raw devices.
 
 | Artifact | SHA-256 |
 | --- | --- |
