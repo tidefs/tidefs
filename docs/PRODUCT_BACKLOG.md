@@ -2910,6 +2910,10 @@ surviving indices. Rack-only checks cannot stand in for an uncovered
 cross-rack loss. Serving authority and restoration remain separate checks.
 No planner, repair, roster, or mounted behavior changed.
 
+**Taken — snajpagent, EC repair assignment coverage:** check that one
+loss history's capacity plan includes every required shard exactly once.
+Design and model only; no planner or repair behavior change.
+
 The [EC restoration capacity model](design/foreground-storage-redesign.md#fund-the-whole-repair-before-promising-restoration)
 adds all repair charges in one loss history, including unsettled work.
 Only mutually exclusive histories may share reserve by taking their maximum.
