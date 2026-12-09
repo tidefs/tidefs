@@ -41,6 +41,19 @@ the snapshot intact. The storage-node VFSSEND2 frame handler reopened its
 acknowledged payload. These checks do not qualify a network outage, loss of a
 member, hardware power loss, or migration of an older raw-slot receive.
 
+A three-chunk file can now receive a one-chunk edit. The receiver reads the two
+omitted chunks from the authenticated, retained destination snapshot. If the
+sender omits the changed chunk too, the receiver refuses the stream and keeps
+the old root and bytes, even if an unselected copy of that chunk already has a
+valid Pool receipt. Retrying with the complete delta succeeds after reopen.
+
+A received snapshot deletion distinguishes a corrupt manifest for the snapshot
+being removed from corruption in a surviving root. In the first case it can
+commit the removal and report deferred reclaim without nominating objects from
+the unreadable manifest. In the second it refuses the deletion. The local
+changed-record and snapshot-mutation checks do not qualify mounted stream
+restore, remote transport, or power-loss recovery.
+
 **Taken — session four, local snapshot stream restore:** verify whether the
 installed `snapshot receive` restores a real mounted filesystem. The
 changed-record reopen tests above do not call the live-owner CLI. Check
