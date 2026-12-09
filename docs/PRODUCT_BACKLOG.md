@@ -5411,8 +5411,9 @@ An installed clustered reader also refused a separately mounted whole
 `cache-ram` policy while a live local FUSE owner held the original slot.
 On six nested Linux 7.0 KVM guests, the reader reported bypass, returned
 exact bytes through direct ublk, and fetched every tested block over RXE.
-After both non-source voters stopped, the same ublk descriptor returned
-`EIO` without peer payload. The FUSE owner stayed reserved with exact data;
+After both non-source voters stopped, a direct read on the same live
+ublk device returned `EIO` without peer payload. The FUSE owner stayed
+reserved with exact data;
 the replacement slot stayed free, and the original slot became reusable
 after policy restoration and FUSE export. The reader was stopped in
 minority without claiming a committed grant return. This was software RXE
