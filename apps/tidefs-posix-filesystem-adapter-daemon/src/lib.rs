@@ -2105,6 +2105,7 @@ fn start_mount(
     #[cfg(target_os = "linux")]
     if host_foreground_io.is_some() {
         adapter.enable_host_foreground_reads();
+        adapter.enable_busy_file_barrier_deferral_for_test();
     }
     if effective_mode.read_only {
         adapter = adapter.with_read_only();

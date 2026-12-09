@@ -5746,6 +5746,10 @@ impl FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     pub(crate) fn enable_host_foreground_reads(&mut self) {
         self.host_foreground_reads = true;
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn enable_busy_file_barrier_deferral_for_test(&mut self) {
         self.defer_busy_file_barriers = std::env::var_os("TIDEFS_TEST_DEFER_FILE_BARRIERS").is_some();
     }
 

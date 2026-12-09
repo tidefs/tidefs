@@ -519,6 +519,9 @@ impl SecondaryFilesystemMount {
             if read_only {
                 adapter = adapter.with_read_only();
             }
+            if !read_only {
+                adapter.enable_busy_file_barrier_deferral_for_test();
+            }
             let options = [
                 if read_only {
                     fuser::MountOption::RO
