@@ -80,10 +80,15 @@ if sys.argv[1] == 'file-barrier':
             fd = -1
     except InterruptedBarrier:
         print('interrupted', flush=True)
-        os._exit(0)  # Do not let a later close hide cancellation latency.
+        assert sys.stdin.buffer.read(1) == b'c'
+        os.close(fd)
+        raise SystemExit(0)
     except OSError as err:
         print(f'error {err.errno}', flush=True)
-        os._exit(0)
+        assert sys.stdin.buffer.read(1) == b'c'
+        if op != 'close':
+            os.close(fd)
+        raise SystemExit(0)
     print('barrier', flush=True)
     if fd >= 0:
         assert sys.stdin.buffer.read(1) == b'c'
@@ -468,7 +473,6 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     interrupted = barrier_rows[-1][0]
                     interrupted.send_signal(signal.SIGUSR1)
                     assert select([interrupted.stdout], [], [], 3)[0] and interrupted.stdout.readline() == b'interrupted\n'
-                    assert interrupted.wait(timeout=3) == 0
                     replacement.stdin.write(b'g')
                     until(lambda: parked() == 9, held)
                     barrier_clients = [p for p in barrier_clients if p != interrupted] + [replacement]
@@ -494,11 +498,16 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         observed.extend(piece)
                     assert observed == guard
                     if file_barriers:
-                        assert not select([p.stdout for p in barrier_clients], [], [], .08)[0]
+                        early = select([p.stdout for p in barrier_clients], [], [], .08)[0]
+                        assert not early, [fd.readline() for fd in early]
                         assert (a.mount / 'guard').stat().st_size == len(guard)
                     if scenario.endswith('-cut'):
                         a.kill()
                         assert held.wait(timeout=10) != 0 and second.wait(timeout=10) != 0
+                        if file_barriers:
+                            for proc in barrier_clients:
+                                assert select([proc.stdout], [], [], 5)[0]
+                                assert proc.stdout.readline().startswith(b'error '), 'owner loss acknowledged a barrier'
                         log_start = a.log.stat().st_size
                         a.start('--read-only', wait=False)
                         assert a.owner.wait(timeout=8) != 0 and not mounted(a.mount)
@@ -526,8 +535,12 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     else:
                         release.write(b'g')
                         if file_barriers:
+                            for proc in (interrupted, overflow):
+                                proc.stdin.write(b'c')
                             for proc in barrier_clients:
-                                assert select([proc.stdout], [], [], 8)[0] and proc.stdout.readline() == b'barrier\n'
+                                assert select([proc.stdout], [], [], 8)[0]
+                                outcome = proc.stdout.readline()
+                                assert outcome == b'barrier\n', (proc.args, outcome)
                                 if proc != barrier_rows[2][0]:
                                     proc.stdin.write(b'c')
                                 out, err = proc.communicate(timeout=6)
@@ -548,6 +561,9 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     a.exact()
                     assert first.read_bytes() == (b'' if scenario.endswith('-cut') else held_payload)
                     assert other.read_bytes() == (b'' if scenario.endswith('-cut') else other_payload)
+                    if file_barriers and not scenario.endswith('-cut'):
+                        for _, path, op in barrier_rows[:2]:
+                            assert path.read_bytes() == (row / 'dirty-data').read_bytes(), op
                     a.export()
                     print(f'{scenario}: body progress and predecessor reads while the receipt held the frontier')
                     raise SystemExit(0)
