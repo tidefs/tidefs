@@ -7413,6 +7413,12 @@ impl PoolDatasetOwner {
     }
 
     pub fn has_idle_reclaim_work(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.store.pool().detached_receipt_append_in_flight() {
+            // Reclaim can revisit this debt on the next owner turn. It
+            // cannot append or checkpoint on another attempt's frontier.
+            return false;
+        }
         self.idle_reclaim
             && self.filesystem.idle_reclaim_error.is_none()
             && (self.reclaim_queue_depth() != 0
