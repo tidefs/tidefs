@@ -157,7 +157,12 @@ static void hold_during_sibling_pressure(int f, int v, int hold_volume,
     // Refusal must happen before the sibling's write is admitted. Sync the
     // original held write on the same descriptor, before close or export.
     if (stopped && strcmp(stopped, "write")) fail("sibling refused an accepted write");
-    if (catalog && system("/catalog-pressure rename") != 0) fail("catalog pressure");
+    if (catalog) {
+        const char *action = getenv("M2_CATALOG_ACTION");
+        if (!action) fail("missing catalog pressure action");
+        const char *command = !strcmp(action, "create") ? "/catalog-pressure create" : "/catalog-pressure rename";
+        if (system(command) != 0) fail("catalog pressure");
+    }
     barrier(held);
     printf("M2:mixed-held-write-synced %s %u %u %s\n",
            hold_volume ? "ublk" : "fuse", *volumes, *files,
