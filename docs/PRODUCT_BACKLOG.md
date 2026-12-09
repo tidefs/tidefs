@@ -5216,11 +5216,14 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
-**Taken — snajpagent, standalone named ublk read isolation:** check whether a
-held 4 KiB payload read on one standalone volume prevents a sibling volume
-from making progress under the same Pool owner. If it does, reuse the
-verified member pin for eligible reads without adding a second map lookup
-on the guarded fallback. Keep mounted and clustered paths unchanged.
+An eligible 4 KiB standalone named ublk read now releases the shared Pool
+owner after selecting and pinning the authenticated allocation. On Linux
+7.0.0-44, a sibling direct read returned exact bytes while the primary
+member read was still held. The control waited for release. Both volumes
+reopened with exact data. The existing two-pin limit, guarded dirty read,
+and single map selection for holes were checked separately. Mounted and
+clustered paths are unchanged. This is a progress check on a raw loop
+member, not a latency or throughput comparison.
 
 The split-allocation candidate retained one extra verified allocation of
 at most 64 KiB within a single leaf read. For one exact 64 KiB Linux ublk
