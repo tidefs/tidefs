@@ -3858,11 +3858,11 @@ other hardware, but it does not justify changing witness framing. Keep
 the experiment off master; the fresh quorum check and wire contract
 are unchanged.
 
-**Taken — Pool cache delivery, detached canonical witnesses:** under
-the existing applied-state lock, validate the exact grant/root/leaf and
-prepare an authenticated single-raw-member read. Execute that pinned
-immutable plan after releasing the lock; unsupported layouts keep the
-serialized path. Preserve the fresh quorum check and wire contract.
+Canonical block witnesses now select a pinned single-raw-member read
+under applied state, read and verify the selected payload outside that
+lock, and recheck the exact grant, root and certificate before replying.
+Unsupported or unavailable detached plans keep the serialized path. The
+fresh quorum check and witness wire contract are unchanged.
 
 The candidate (`experiment/detached-canonical-witness`, `465f16d0d`)
 and its parent (`3445c9f36`) both passed the same nested Linux ublk/RXE
@@ -3875,10 +3875,18 @@ The single overlap took 397 ms on the parent and 499 ms on the candidate,
 including harness and guest scheduling; this does not establish a speedup
 or a regression. The proof audit passed. The focused runtime test
 (`c1fc972b3`) observed two live pins, an exact fallback at the pin limit,
-and exact old and new bytes across publication. Keep the candidate off
-master. The next check must hold a selected payload read and observe an
-independent request progress through the same voter's applied state before
-releasing it; overlapping guest commands alone do not prove this.
+and exact old and new bytes across publication.
+
+In the matched socket-quorum regression (`d15215c1d`), a test-only gate
+held delivery of the exact selected member payload to its decoder. A
+second authenticated client completed the same witness through the same
+voter before release on the candidate and only after release on the
+parent. Both returned exact references. The rebased candidate
+(`a113f706d`) repeated that result, passed the proof audit and scoped
+Linux checks, and passed the real ublk/RXE two-reader test through cache
+slot reuse and later exact writer readback. This removes one source of
+lock contention; it does not qualify saturated executor progress,
+physical media, or representative latency against OpenZFS or Ceph.
 
 The separate-kernel RBD reference (`experiment/separate-kernel-rbd`,
 `bbcb0a862`) completed 192 exact 4 KiB direct reads with Ceph 19.2.3 and
