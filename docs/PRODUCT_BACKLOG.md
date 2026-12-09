@@ -9054,9 +9054,12 @@ inline fixture is not a fallback for the canonical volume.
 installed block carriers now use canonical Pool media. The old 32 KiB log
 projection, root selector, legacy write shape and voter payload-read route
 are removed. `cluster voter --control-only`, clustered filesystem voters,
-and ordinary local block attachments keep their own paths. The remaining
-inline cache fixture and its tests are a separate cleanup; no clustered
-block caller can reach that cache path.
+and ordinary local block attachments keep their own paths.
+
+**Taken — session nine:** remove the retired inline cache fixture, its
+frame-use helpers and any fixture-only proof. Retain the current block
+witness, cache pressure, exact frame, and recall assertions on the
+canonical cache. Preserve file-backed volume projections and their gates.
 
 The locked Linux package from `0dcc57d006d3a751c022dc26400a2c27826ddfdb`
 passed the [installed clustered-ublk runner](../validation/clustered-ublk-cut/README.md).
