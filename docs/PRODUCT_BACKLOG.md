@@ -10039,6 +10039,18 @@ The original successor-writer read failure still lacks a correlated trace.
 Both lost-issuance rows on this executable passed, including the injected
 first quorum check failure on the successor's direct read.
 
+**Taken — session nine (within #2719):** keep the same read admission
+and deadline but test a small number of paced fresh voter checks after
+an insufficient quorum. Two diagnostics-only installed runs reproduced
+an uncut pre-handoff EIO at block 2049, frame 4099. In the fully traced
+run, voter 1 failed both checks for block witness round 120; follower
+calls timed out at the 100 ms Raft interval, and neither the sink nor
+the source posted for that frame. Other logs show simultaneous heartbeat
+credit pressure. This locates the immediate refusal, not the underlying
+packet or scheduling delay. Diagnostic console log SHA-256
+`839b4c77156cf72c4a56774c4b0ebb3a441e54003e3263f8cbe3c3897a4f54bb`.
+Do not reuse quorum evidence, retry caller I/O or change the RDMA drain.
+
 The clustered ublk handoff and lost-issuance rows now verify the old
 range, write and flush only the new block, then verify the entire range
 and require a clean return. The switch requires exactly one successor
