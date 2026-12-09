@@ -3014,6 +3014,10 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
+**Taken — snajpagent, signed rebake serial commit quote:** audit the
+existing publisher for a bounded, clean singleton lane. Source and carrier
+trace evidence only; leave selector, sync, and inventory lanes unchanged.
+
 Two Linux singleton traces (`tidefs/tidefs@33384b0fa` plus a scratch patch)
 put a test gate ahead of the signed rebake publisher. A one-byte tail-write
 shortfall, a missing dependency-seal slot, and a stale append frontier
