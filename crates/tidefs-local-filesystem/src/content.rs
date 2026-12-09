@@ -1027,7 +1027,7 @@ impl DeferredFileRead {
                             |_, _| unreachable!("inline data has no chunks")).map(Some));
                     }
                     let Some((manifest, read)) = MemberReadPlan::select_layout(
-                        layout, reader.keyspace, inode, self.offset, self.len, 1,
+                        &layout, reader.keyspace, inode, self.offset, self.len, 1,
                         |keys| reader.pool.begin_deferred_member_reads(keys),
                     )? else { return Poll::Ready(Ok(None)); };
                     self.stage = Some((DeferredFileStage::Chunks(manifest), read));
@@ -1138,7 +1138,7 @@ impl MemberReadPlan {
     }
 
     fn select_layout<T>(
-        layout: ContentLayout,
+        layout: &ContentLayout,
         keyspace: FilesystemObjectKeyspace,
         inode_id: InodeId,
         offset: u64,
