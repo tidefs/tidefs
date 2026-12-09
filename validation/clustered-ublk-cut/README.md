@@ -158,6 +158,14 @@ file over the only slot in the reader guest. The reader must bypass
 retention, read exact bytes through direct ublk and RXE, and refuse in
 minority.
 
+Use `--reader-host-ram fuse-bound-policy` with the same options to keep a
+local FUSE owner and replace the entire policy with a bind mount. The
+clustered reader must bypass retention, read exact bytes through direct ublk
+and RXE, and return `EIO` through ublk in minority without peer payload. The
+original FUSE owner must keep its slot and release it on export; the reader
+must not acquire the replacement slot. The test stops the reader in minority
+without treating process exit as a committed grant return.
+
 Run with `--same-dataset-peer-ram --blocks 3 --rxe-root "$rxe"` instead
 to check the per-dataset host limit. Two read-only ublk devices for the
 same Pool and dataset use the same host policy and separate source

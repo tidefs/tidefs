@@ -206,7 +206,7 @@ write|write-leader-cut|write-minority|write-recall|write-successor|probe|probe-b
         tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json >/holder.log 2>&1 &
     else
         case "$host_ram" in
-            fuse-first|fuse-second)
+            fuse-first|fuse-second|fuse-bound-policy)
                 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=3737373737373737373737373737373737373737373737373737373737373737
                 mkdir /state/ramfuse
                 busybox truncate -s 256M /state/fuse.member || fail 'create scratch FUSE member'
@@ -229,9 +229,19 @@ write|write-leader-cut|write-minority|write-recall|write-successor|probe|probe-b
                 consumer hold-cache-slot || fail 'could not occupy host cache slot'
             fi
         fi
-        if [ "$host_ram" = fuse-first ]; then
-            mount_host_fuse
-            check_host_fuse reserved
+        case "$host_ram" in
+            fuse-first|fuse-bound-policy)
+                mount_host_fuse
+                check_host_fuse reserved;;
+        esac
+        if [ "$host_ram" = fuse-bound-policy ]; then
+            exec 4<>/run/tidefs/cache-ram/slot-0
+            consumer check-cache-slot-held || fail 'original FUSE slot not locked'
+            mkdir /run/tidefs/other-policy
+            printf '1\n' > /run/tidefs/other-policy/limit
+            : > /run/tidefs/other-policy/slot-0
+            busybox mount --bind /run/tidefs/other-policy /run/tidefs/cache-ram ||
+                fail 'install disposable bind-mounted policy'
         fi
         tidefsctl block attach-reader "$pool/$dataset" --quorum-config "/reader-$source.json" 4<&- >/holder.log 2>&1 &
     fi
@@ -497,7 +507,7 @@ write|write-leader-cut|write-minority|write-recall|write-successor|probe|probe-b
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
         if [ "$host_ram" != none ]; then
             outcome=reserved
-            case "$host_ram" in full|fuse-first|bind-slot) outcome=bypassed;; esac
+            case "$host_ram" in full|fuse-first|fuse-bound-policy|bind-slot) outcome=bypassed;; esac
             grep -Fxq "cluster block attach-reader: cache host admission $outcome" /holder.log || {
                 cat /holder.log
                 fail 'wrong cache host admission'
@@ -505,12 +515,12 @@ write|write-leader-cut|write-minority|write-recall|write-successor|probe|probe-b
             echo "CUT-HOST-RAM $outcome"
         fi
         case "$host_ram" in
-            fuse-first|fuse-second|bind-slot) read_sweep=direct-sweep; read_one=direct-one; read_path=/dev/ublkb0;;
+            fuse-*|bind-slot) read_sweep=direct-sweep; read_one=direct-one; read_path=/dev/ublkb0;;
             *) read_sweep=read-sweep; read_one=read-one; read_path=$socket;;
         esac
         consumer "$read_sweep" "$read_path" "$count" || { cat /holder.log; fail 'exact cold sweep'; }
         case "$host_ram" in
-            fuse-first) check_host_fuse reserved;;
+            fuse-first|fuse-bound-policy) check_host_fuse reserved;;
             fuse-second) mount_host_fuse; check_host_fuse bypassed;;
         esac
         echo 'CUT-CACHE-PRIMED'
@@ -588,7 +598,21 @@ write|write-leader-cut|write-minority|write-recall|write-successor|probe|probe-b
             IFS= read -r action </dev/ttyS0 || fail 'missing minority read command after recovery'
         fi
         [ "$action" = READ-IN-MINORITY ] || fail 'invalid minority read command'
-        consumer refuse "$socket" "$count" || { cat /holder.log; fail 'minority read did not refuse'; }
+        if [ "$host_ram" = fuse-bound-policy ]; then
+            busybox dmesg -n 3 || fail 'set console log level'
+            consumer direct-refuse-eio /dev/ublkb0 "$count" || { cat /holder.log; fail 'minority ublk read did not return EIO'; }
+            busybox dmesg -n 4 || fail 'restore console log level'
+            consumer check-cache-slot-held || fail 'substitution lost the original reservation'
+            (exec 4<>/run/tidefs/cache-ram/slot-0; consumer hold-cache-slot) || fail 'reader locked the replacement slot'
+            busybox umount /run/tidefs/cache-ram || fail 'restore original policy'
+            check_host_fuse reserved
+            export_host_fuse
+            consumer hold-cache-slot || fail 'original FUSE slot not released on export'
+            exec 4<&-
+            echo 'CUT-HOST-POLICY-RESTORED'
+        else
+            consumer refuse "$socket" "$count" || { cat /holder.log; fail 'minority read did not refuse'; }
+        fi
         cat /holder.log
         ! grep -q 'reader grant returned' /holder.log || fail 'reader returned without quorum'
         echo "CUT-MINORITY-REFUSED $count"

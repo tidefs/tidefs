@@ -1041,11 +1041,13 @@ def run(opts, tmp):
                 commands.write(b'VERIFY-LEADER-RECOVERY\n')
         if opts.warm_minority_read:
             lab.wait('exact cold sweep', lambda: lab.has(6, 'CUT-CACHE-PRIMED'), 90)
+            bypass = opts.reader_host_ram in ('full', 'fuse-first', 'fuse-bound-policy', 'bind-slot')
             if opts.reader_host_ram != 'none':
-                outcome = 'bypassed' if opts.reader_host_ram in ('full', 'fuse-first', 'bind-slot') else 'reserved'
+                outcome = 'bypassed' if bypass else 'reserved'
                 require(lab.has(6, f'CUT-HOST-RAM {outcome}'), 'missing exact host RAM disposition')
                 if opts.reader_host_ram.startswith('fuse-'):
-                    fuse = 'reserved' if opts.reader_host_ram == 'fuse-first' else 'bypassed'
+                    fuse = ('reserved' if opts.reader_host_ram in ('fuse-first', 'fuse-bound-policy')
+                            else 'bypassed')
                     require(lab.has(6, f'CUT-HOST-FUSE-EXACT {fuse}') and
                             lab.has(6, f'CUT-EXACT direct-sweep {opts.blocks}'),
                             'missing exact live FUSE or direct ublk read')
@@ -1059,8 +1061,7 @@ def run(opts, tmp):
                 require(lab.roce == before, 'warm sweep sent RoCEv2 packets')
             else:
                 for command, marker, hit in (
-                    (b'PROBE-CACHE\n', 'CUT-CACHE-LAST',
-                     opts.reader_cache_frames == 2 and opts.reader_host_ram not in ('full', 'fuse-first', 'bind-slot')),
+                    (b'PROBE-CACHE\n', 'CUT-CACHE-LAST', opts.reader_cache_frames == 2 and not bypass),
                     (b'READ-FIRST\n', 'CUT-CACHE-FIRST', False),
                     (b'READ-LAST\n', 'CUT-CACHE-REFILLED', False),
                 ):
@@ -1082,7 +1083,7 @@ def run(opts, tmp):
                 if 'CUT-EXACT read-sweep ' in line:
                     print(line, flush=True)
             print('Observed cold RoCEv2 datagrams:', dict(before), flush=True)
-            if opts.reader_host_ram.startswith('fuse-'):
+            if opts.reader_host_ram in ('fuse-first', 'fuse-second'):
                 if opts.reader_host_ram == 'fuse-first':
                     before, controls = lab.roce.copy(), lab.traffic.copy()
                     commands.write(b'RELEASE-FUSE\n')
@@ -1185,6 +1186,9 @@ def run(opts, tmp):
             commands.flush()
             lab.wait('exact block refused with one voter',
                      lambda: lab.has(6, f'CUT-MINORITY-REFUSED {opts.blocks}'), 30)
+            if opts.reader_host_ram == 'fuse-bound-policy':
+                require(lab.has(6, 'CUT-HOST-POLICY-RESTORED'),
+                        'missing original FUSE reservation and release checks')
             require(lab.roce == before and
                     lab.traffic[6, source] > controls[6, source] and
                     lab.traffic[source, 6] > controls[source, 6], 'no live minority refusal with an idle RDMA path')
@@ -1468,7 +1472,9 @@ def main():
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
     parser.add_argument('--reader-cache-frames', type=int, choices=[0, 2],
                         help='probe exact retained and evicted blocks with a zero-frame or one-block cache')
-    parser.add_argument('--reader-host-ram', choices=['none', 'free', 'full', 'fuse-first', 'fuse-second', 'bind-slot'], default='none',
+    parser.add_argument('--reader-host-ram',
+                        choices=['none', 'free', 'full', 'fuse-first', 'fuse-second', 'fuse-bound-policy', 'bind-slot'],
+                        default='none',
                         help='probe a host slot, optionally with a collocated ordinary FUSE owner')
     parser.add_argument('--write-cut', action='store_true', help='lose the second 4 KiB write reply and recover its exact receipt')
     parser.add_argument('--write-route-cut', action='store_true',
