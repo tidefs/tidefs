@@ -687,14 +687,34 @@ strict reader can attempt recovery in those cases; the optional bounded
 path must not fall through to it. Do not expose a bare length as a permit
 or add a second receipt lookup just to find it.
 
-Debit the count and bytes before submitting. Read and verify the exact
-body and take the normal fresh receipt observation before delivering it.
-A failed verification or changed receipt refuses the attempt but does not
-refund I/O already issued. A clean refusal before body I/O does not spend
-body credit; account for receipt and header work that still took place.
+Keep one remaining read count and byte budget for the whole attempt. Debit
+one read and its admitted logical length immediately before submitting each
+body, including repeated reads and zero-length bodies. Verify the exact
+payload and re-observe the current receipt before returning bytes. Charge
+receipt and header I/O separately, including that final observation. A
+refusal before body submission does not spend body credit. A short read,
+stale receipt, failed check, cancellation, or discarded result does not
+refund issued work. An optional retry requires a fresh maintenance grant
+after the previous attempt drains; do not borrow foreground or recovery
+credit.
+
+An issued-work debit is not a buffer lease. The provider holds its slot,
+buffer and exact member reference until terminal release and result
+collection, as in the [host executor custody rules](local-fuse-concurrency.md#host-executor-completion-custody).
+Returning those resources does not return the attempt's read allowance.
+The serial trial needs two remaining counters in the owner, not a per-read
+history or a new worker. If a wider candidate uses parallel preparation,
+divide the allowance into bounded non-overlapping shares at admission. Do
+not let workers each spend a copy of the remaining budget.
+
 For a real candidate, trace member offsets: zero body reads on refusal,
 no unbounded retry after a stale observation, and exact signed recovery
-for the control. The Linux raw-singleton control illustrates why: an ordinary strict read
+for the control. If a candidate submits asynchronously, hold and cancel
+the last admitted read. An attempted extra read must remain over budget,
+and the held buffer must stay unavailable until terminal release and
+collection. Returning the buffer must not make the extra read admissible.
+
+The Linux raw-singleton control illustrates why: an ordinary strict read
 fetched the newer unreceipted 256 KiB body before returning the selected
 4 KiB predecessor. The existing exact-record planner declined after receipt
 I/O and touched neither payload. Keep both behaviors in their respective
@@ -724,10 +744,10 @@ fall back to an owner-held full scan. Scrub and recovery still check
 retained state. Do not add a shared cross-Pool validation lock.
 
 [PreparedMetadata.v](../../proofs/local-root/PreparedMetadata.v) separates
-staging coverage from validation admission. It checks that an inherited
-body can exceed a staging budget and that a missed validation ceiling
-refuses admission. It assumes correct cost accounting and does not model
-I/O latency, semantic decoding, or selective validation on the carrier.
+staging coverage from validation admission and checks that every issued read
+fits the cumulative count and byte limits, even when its result is refused.
+The model assumes exact issue costs; it does not prove framing, provider
+release, I/O latency, or selective validation on the carrier.
 On the real carrier, test a candidate whose new writes fit but whose
 inherited bodies put validation over budget. Require refusal before reading
 past the budget or issuing a root append, and recover the exact predecessor.

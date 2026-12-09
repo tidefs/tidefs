@@ -102,3 +102,70 @@ Qed.
 
 Print Assumptions admitted_validation_fits_both_limits.
 Print Assumptions staging_fits_with_an_oversized_inherited_body.
+
+(* This ledger counts issued work, not live slots, buffers or pins. The
+   caller supplies the admitted length and records every body submission
+   exactly once. Receipt, frame and scratch limits are separate. *)
+Inductive validation_event :=
+| IssueBody (bytes : nat)
+| RefuseBeforeIssue
+| RejectResult
+| RequestCancel
+| CollectResult.
+
+Fixpoint issued_bodies (trace : list validation_event) : list nat :=
+  match trace with
+  | [] => []
+  | IssueBody n :: tail => n :: issued_bodies tail
+  | _ :: tail => issued_bodies tail
+  end.
+
+Definition debit_event reads bytes event : option (nat * nat) :=
+  match event with
+  | IssueBody n =>
+      if (0 <? reads) && (n <=? bytes)
+      then Some (reads - 1, bytes - n)
+      else None
+  | _ => Some (reads, bytes)
+  end.
+
+Fixpoint debit_trace reads bytes trace : option (nat * nat) :=
+  match trace with
+  | [] => Some (reads, bytes)
+  | event :: tail =>
+      match debit_event reads bytes event with
+      | Some (r, b) => debit_trace r b tail
+      | None => None
+      end
+  end.
+
+Theorem issued_work_and_remaining_equal_initial trace reads bytes left_reads left_bytes :
+  debit_trace reads bytes trace = Some (left_reads, left_bytes) ->
+  length (issued_bodies trace) + left_reads = reads /\
+  metadata_bytes (issued_bodies trace) + left_bytes = bytes.
+Proof.
+  revert reads bytes. induction trace as [|event tail IH]; intros reads bytes H.
+  - cbn in H. inversion H. auto.
+  - destruct event as [n| | | |]; try exact (IH reads bytes H).
+    change (match debit_event reads bytes (IssueBody n) with
+            | Some (r, b) => debit_trace r b tail
+            | None => None
+            end = Some (left_reads, left_bytes)) in H.
+    unfold debit_event in H.
+    destruct ((0 <? reads) && (n <=? bytes)) eqn:Room; [|discriminate].
+    apply andb_true_iff in Room as [Count Bytes].
+    apply Nat.ltb_lt in Count. apply Nat.leb_le in Bytes.
+    apply IH in H as [Counts BodyBytes]. unfold metadata_bytes in *. cbn. lia.
+Qed.
+
+Theorem canceled_and_collected_read_cannot_fund_another n :
+  debit_trace 1 n [IssueBody n; RequestCancel; RejectResult; CollectResult; IssueBody 0] = None.
+Proof. simpl. now rewrite Nat.leb_refl. Qed.
+
+Theorem exhausted_byte_credit_refuses_even_with_reads_left n :
+  debit_trace 2 n [IssueBody n; RejectResult; CollectResult; IssueBody 1] = None.
+Proof. simpl. now rewrite Nat.leb_refl, Nat.sub_diag. Qed.
+
+Print Assumptions issued_work_and_remaining_equal_initial.
+Print Assumptions canceled_and_collected_read_cannot_fund_another.
+Print Assumptions exhausted_byte_credit_refuses_even_with_reads_left.
