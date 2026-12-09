@@ -8503,13 +8503,8 @@ The detach report counts the bypass even after recovery. This verifies
 recovery under an external ext4 limit, not a TideFS quota option, physical
 NVMe performance, or cluster-wide accounting.
 
-**Taken — Pool cache delivery, concurrent commit during auxiliary quota refusal:**
-keep a newer canonical ublk root eligible for a pack when it commits before
-the previous plan returns `EDQUOT`. Release only this worker's stale copy;
-check an independent ext4 project on the same tier. No quota policy change.
-
 On anonymous `EDQUOT`, the follow worker withdraws its stale installed
-copy if the refused root is still current. The ordinary retirement checks
+copy. The ordinary retirement checks
 still apply; the worker does not infer that unlink freed space. In two
 live ublk runs at the same 16 KiB ext4 project limit, the old inode stayed
 charged after unlink while an independent descriptor held it open. The
@@ -8518,6 +8513,12 @@ on the same device without raising the limit. The previous worker left
 its old pack in place. The other project and independent member reopens
 returned exact bytes. This does not adopt unknown files or add native
 dataset quotas.
+
+The follow worker now handles a [commit racing quota refusal](../validation/auxiliary-project-quota/README.md#commit-during-quota-refusal).
+If the head advances before `EDQUOT` returns, it still withdraws its own
+stale copy and keeps only the attempted root bypassed. At the same 16 KiB
+limit, the control refused both roots; the fix installed the successor.
+The sibling kept its pack and both volumes reopened exact. No quota policy change.
 
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check

@@ -42,3 +42,20 @@ power cut or a filesystem remount.
 This verifies an external allocation boundary on one ext4 configuration.
 It does not configure or attest quotas inside TideFS, measure the effect
 of a saturated shared device, or qualify physical NVMe.
+
+## Commit during quota refusal
+
+Append `race` to the same `run.sh` command to select the focused test.
+The shim lets the kernel reject the first allocation against the 16 KiB
+project limit, then holds the actual `EDQUOT` before it returns to the pack
+worker. The test publishes a successor through the same ublk descriptor
+and releases the worker. The sibling, on the same ext4 filesystem, must
+keep reading from the same pack and must not report a quota bypass.
+
+On Linux `7.0.0-44-generic`, optimized CLI `81d98c15c` reported two quota
+bypasses and did not install the successor. With `3193ca83b`, the worker
+reported one bypass, retired its stale pack, and installed the successor
+without raising the limit or reattaching. Both arms committed the same
+two roots and reopened both authoritative members with exact bytes. This
+checks a specific ownership race under external kernel quotas, not shared
+device throughput or native TideFS accounting.
