@@ -25,8 +25,8 @@ use crate::constants::*;
 use crate::dedup::DedupIndex;
 use crate::encoding::{
     decode_content, decode_content_chunk, decode_content_manifest, decode_dedup_redirect,
-    encode_content, encode_content_chunk, encode_content_manifest, encode_content_manifest_sparse,
-    is_dedup_redirect, split_inline_checksum,
+    decode_manifest_header, decode_manifest_row, encode_content, encode_content_chunk,
+    encode_content_manifest, encode_content_manifest_sparse, is_dedup_redirect, split_inline_checksum,
 };
 use crate::error::FileSystemError;
 use crate::object_keys::{
@@ -997,14 +997,10 @@ impl MemberReadPlan {
         let Some(bytes) = reader.read_metadata(key)? else {
             return Ok(None);
         };
-        Self::prepare_layout(
-            decode_and_validate_content_layout(inode_id, record, &bytes)?,
-            keyspace,
-            inode_id,
-            offset,
-            len,
-            |keys| reader.prepare(keys),
-        )
+        let Some(manifest) = decode_detached_manifest_window(inode_id, record, &bytes, offset, len)? else {
+            return Ok(None);
+        };
+        Self::prepare_window(manifest, keyspace, inode_id, offset, len, |keys| reader.prepare(keys))
     }
 
     fn prepare_layout(
@@ -1026,11 +1022,22 @@ impl MemberReadPlan {
         }
         let range = manifest.chunks.partition_point(|c| c.chunk_index < first)
             ..manifest.chunks.partition_point(|c| c.chunk_index <= last);
-        let refs = &manifest.chunks[range.clone()];
-        if refs.iter().map(|chunk| u64::from(chunk.len)).sum::<u64>() > 2 * 1024 * 1024 {
+        manifest.chunks = manifest.chunks[range].to_vec();
+        Self::prepare_window(manifest, keyspace, inode_id, offset, len, prepare)
+    }
+
+    fn prepare_window(
+        manifest: ContentManifestObject,
+        keyspace: FilesystemObjectKeyspace,
+        inode_id: InodeId,
+        offset: u64,
+        len: usize,
+        prepare: impl FnOnce(&[(ObjectKey, u64, u64)]) -> tidefs_local_object_store::Result<Option<tidefs_local_object_store::pool::PreparedMemberReads>>,
+    ) -> Result<Option<Self>> {
+        if manifest.chunks.iter().map(|chunk| u64::from(chunk.len)).sum::<u64>() > 2 * 1024 * 1024 {
             return Ok(None);
         }
-        let keys: Vec<_> = refs
+        let keys: Vec<_> = manifest.chunks
             .iter()
             .filter(|chunk| !chunk.is_hole())
             .map(|chunk| {
@@ -1050,7 +1057,6 @@ impl MemberReadPlan {
         let Some(read) = prepare(&keys)? else {
             return Ok(None);
         };
-        manifest.chunks = manifest.chunks[range].to_vec();
         Ok(Some(Self { manifest, read, offset, len }))
     }
 
@@ -1225,6 +1231,21 @@ pub(crate) fn validate_content_manifest(
     record: &InodeRecord,
     manifest: &ContentManifestObject,
 ) -> Result<()> {
+    let expected = validate_manifest_header(inode_id, record, manifest, manifest.chunks.len())?;
+    let mut previous = None;
+    for chunk in &manifest.chunks {
+        validate_manifest_row(manifest, expected, previous, chunk)?;
+        previous = Some(chunk.chunk_index);
+    }
+    Ok(())
+}
+
+fn validate_manifest_header(
+    inode_id: InodeId,
+    record: &InodeRecord,
+    manifest: &ContentManifestObject,
+    count: usize,
+) -> Result<u64> {
     if manifest.inode_id != inode_id {
         return Err(FileSystemError::CorruptState {
             reason: "content manifest belongs to a different inode",
@@ -1251,69 +1272,106 @@ pub(crate) fn validate_content_manifest(
     } else {
         (record.size - 1) / manifest.chunk_size as u64 + 1
     };
-    if manifest.chunks.len() as u64 > expected_chunks {
+    if count as u64 > expected_chunks {
         return Err(FileSystemError::CorruptState {
             reason: "content manifest has more chunks than file size allows",
         });
     }
-    let mut prev_index: Option<u64> = None;
-    for chunk_ref in &manifest.chunks {
-        if let Some(pi) = prev_index {
-            if chunk_ref.chunk_index <= pi {
-                return Err(FileSystemError::CorruptState {
-                    reason: "content manifest chunk indices are not strictly increasing",
-                });
-            }
-        }
-        prev_index = Some(chunk_ref.chunk_index);
-        if chunk_ref.chunk_index >= expected_chunks {
-            return Err(FileSystemError::CorruptState {
-                reason: "content manifest chunk index beyond file size",
-            });
-        }
-        if chunk_ref.is_hole() {
-            // Hole (sparse) chunk: data_version is the sentinel.
-            // Validate structural fields; no object-store read needed.
-            let hole_chunk_start = chunk_ref
-                .chunk_index
-                .checked_mul(manifest.chunk_size as u64)
-                .ok_or(FileSystemError::SizeOverflow {
-                    requested: u64::MAX,
-                })?;
-            let hole_remaining = record.size.saturating_sub(hole_chunk_start);
-            let hole_expected_len = hole_remaining.min(manifest.chunk_size as u64) as u32;
-            if chunk_ref.len != hole_expected_len {
-                return Err(FileSystemError::CorruptState {
-                    reason: "content manifest hole chunk length does not match file size",
-                });
-            }
-            if chunk_ref.checksum != IntegrityDigest64(0) {
-                return Err(FileSystemError::CorruptState {
-                    reason: "content manifest hole chunk checksum is non-zero",
-                });
-            }
-            continue;
-        }
-        if chunk_ref.data_version > manifest.data_version {
-            return Err(FileSystemError::CorruptState {
-                reason: "content manifest chunk data version is invalid",
-            });
-        }
-        let chunk_start = chunk_ref
+    Ok(expected_chunks)
+}
+
+fn validate_manifest_row(
+    manifest: &ContentManifestObject,
+    expected_chunks: u64,
+    prev_index: Option<u64>,
+    chunk_ref: &ContentChunkRef,
+) -> Result<()> {
+    if prev_index.is_some_and(|pi| chunk_ref.chunk_index <= pi) {
+        return Err(FileSystemError::CorruptState {
+            reason: "content manifest chunk indices are not strictly increasing",
+        });
+    }
+    if chunk_ref.chunk_index >= expected_chunks {
+        return Err(FileSystemError::CorruptState {
+            reason: "content manifest chunk index beyond file size",
+        });
+    }
+    if chunk_ref.is_hole() {
+        // Hole (sparse) chunk: data_version is the sentinel.
+        // Validate structural fields; no object-store read needed.
+        let hole_chunk_start = chunk_ref
             .chunk_index
             .checked_mul(manifest.chunk_size as u64)
             .ok_or(FileSystemError::SizeOverflow {
                 requested: u64::MAX,
             })?;
-        let remaining = record.size.saturating_sub(chunk_start);
-        let expected_chunk_len = remaining.min(manifest.chunk_size as u64) as u32;
-        if chunk_ref.len != expected_chunk_len {
+        let hole_remaining = manifest.file_size.saturating_sub(hole_chunk_start);
+        let hole_expected_len = hole_remaining.min(manifest.chunk_size as u64) as u32;
+        if chunk_ref.len != hole_expected_len {
             return Err(FileSystemError::CorruptState {
-                reason: "content manifest chunk length does not match file size",
+                reason: "content manifest hole chunk length does not match file size",
             });
         }
+        if chunk_ref.checksum != IntegrityDigest64(0) {
+            return Err(FileSystemError::CorruptState {
+                reason: "content manifest hole chunk checksum is non-zero",
+            });
+        }
+        return Ok(());
+    }
+    if chunk_ref.data_version > manifest.data_version {
+        return Err(FileSystemError::CorruptState {
+            reason: "content manifest chunk data version is invalid",
+        });
+    }
+    let chunk_start = chunk_ref
+        .chunk_index
+        .checked_mul(manifest.chunk_size as u64)
+        .ok_or(FileSystemError::SizeOverflow {
+            requested: u64::MAX,
+        })?;
+    let remaining = manifest.file_size.saturating_sub(chunk_start);
+    let expected_chunk_len = remaining.min(manifest.chunk_size as u64) as u32;
+    if chunk_ref.len != expected_chunk_len {
+        return Err(FileSystemError::CorruptState {
+            reason: "content manifest chunk length does not match file size",
+        });
     }
     Ok(())
+}
+
+fn decode_detached_manifest_window(
+    inode: InodeId,
+    record: &InodeRecord,
+    bytes: &[u8],
+    offset: u64,
+    len: usize,
+) -> Result<Option<ContentManifestObject>> {
+    if !(bytes.starts_with(&CONTENT_MANIFEST_MAGIC) || bytes.starts_with(&CONTENT_MANIFEST_SPARSE_MAGIC)) {
+        decode_and_validate_content_layout(inode, record, bytes)?;
+        return Ok(None);
+    }
+    let (mut decoder, mut manifest, count) = decode_manifest_header(bytes)?;
+    let expected = validate_manifest_header(inode, record, &manifest, count)?;
+    let size = u64::from(manifest.chunk_size);
+    let first = offset / size;
+    let last = (offset + len as u64 - 1) / size;
+    let bounded = last - first < 8;
+    if bounded {
+        manifest.chunks.reserve_exact((last - first + 1) as usize);
+    }
+    // Even outside the requested window, each row and the wire ending must verify.
+    let mut previous = None;
+    for _ in 0..count {
+        let chunk = decode_manifest_row(&mut decoder)?;
+        validate_manifest_row(&manifest, expected, previous, &chunk)?;
+        previous = Some(chunk.chunk_index);
+        if bounded && (first..=last).contains(&chunk.chunk_index) {
+            manifest.chunks.push(chunk);
+        }
+    }
+    decoder.finish()?;
+    Ok(bounded.then_some(manifest))
 }
 
 /// Validate raw chunk bytes: resolve dedup redirect, verify checksum,
@@ -4047,6 +4105,46 @@ mod tests {
             subtree_rev: 0,
             rdev: 0,
         }
+    }
+
+    #[test]
+    fn detached_manifest_window_checks_all_rows_and_limits_retained_entries() {
+        let chunk_size = 128 * 1024;
+        let size = 1024 * u64::from(chunk_size) + 1;
+        let record = test_record(77, 3, size);
+        let mut manifest = ContentManifestObject {
+            inode_id: record.inode_id,
+            data_version: record.data_version,
+            file_size: size,
+            chunk_size,
+            chunks: (0..=1024)
+                .filter(|&i| i != 3)
+                .map(|i| ContentChunkRef {
+                    chunk_index: i,
+                    data_version: 2,
+                    len: if i == 1024 { 1 } else { chunk_size },
+                    checksum: IntegrityDigest64(i),
+                    placement_receipt_generation: i + 19,
+                })
+                .collect(),
+        };
+        let offset = 2 * u64::from(chunk_size);
+        let bytes = encode_content_manifest_sparse(&manifest);
+        let read = |bytes: &[u8], len| decode_detached_manifest_window(record.inode_id, &record, bytes, offset, len);
+        let projected = read(&bytes, 4 * chunk_size as usize).unwrap().unwrap();
+        let expected = decode_content_manifest(&bytes).unwrap();
+        validate_content_manifest(record.inode_id, &record, &expected).unwrap();
+        assert_eq!(projected.chunks, expected.chunks[2..5]);
+        assert_eq!(projected.chunks.capacity(), 4);
+        assert!(read(&bytes, 9 * chunk_size as usize).unwrap().is_none());
+
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert!(read(&trailing, 4 * chunk_size as usize).is_err());
+        manifest.chunks.last_mut().unwrap().len = 2;
+        let invalid = encode_content_manifest_sparse(&manifest);
+        assert!(read(&invalid, 4 * chunk_size as usize).is_err());
+        assert!(read(&invalid, 9 * chunk_size as usize).is_err());
     }
 
     #[test]

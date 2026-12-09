@@ -1389,7 +1389,9 @@ fn encode_content_manifest_impl(manifest: &ContentManifestObject, sparse: bool) 
     out
 }
 
-pub(crate) fn decode_content_manifest(bytes: &[u8]) -> Result<ContentManifestObject> {
+pub(crate) fn decode_manifest_header(
+    bytes: &[u8],
+) -> Result<(Decoder<'_>, ContentManifestObject, usize)> {
     let mut decoder = Decoder::new("local filesystem content manifest", bytes);
     let sparse = if bytes.len() >= 8 && bytes[0..8] == CONTENT_MANIFEST_SPARSE_MAGIC {
         decoder.expect_magic(CONTENT_MANIFEST_SPARSE_MAGIC)?;
@@ -1433,41 +1435,51 @@ pub(crate) fn decode_content_manifest(bytes: &[u8]) -> Result<ContentManifestObj
             reason: "chunk count exceeds file size",
         });
     }
-    let mut chunks = Vec::with_capacity(count);
-    for _ in 0..count {
-        let chunk_index = decoder.read_u64()?;
-        let chunk_data_version = decoder.read_u64()?;
-        let len = decoder.read_u32()?;
-        if decoder.read_u32()? != 0 {
-            return Err(FileSystemError::Decode {
-                object: "local filesystem content manifest",
-                reason: "reserved chunk entry field is non-zero",
-            });
-        }
-        let checksum = IntegrityDigest64(decoder.read_u64()?);
-        // placement_receipt_generation was introduced in format v6.
-        // Earlier manifests have 32-byte chunk entries without this field.
-        let placement_receipt_generation = if version >= 6 && decoder.remaining() >= 8 {
-            decoder.read_u64()?
-        } else {
-            0
-        };
-        chunks.push(ContentChunkRef {
-            chunk_index,
-            data_version: chunk_data_version,
-            len,
-            checksum,
-            placement_receipt_generation,
-        });
-    }
-    decoder.finish()?;
-    Ok(ContentManifestObject {
+    let manifest = ContentManifestObject {
         inode_id,
         data_version,
         file_size,
         chunk_size,
-        chunks,
+        chunks: Vec::new(),
+    };
+    Ok((decoder, manifest, count))
+}
+
+pub(crate) fn decode_manifest_row(decoder: &mut Decoder<'_>) -> Result<ContentChunkRef> {
+    let chunk_index = decoder.read_u64()?;
+    let chunk_data_version = decoder.read_u64()?;
+    let len = decoder.read_u32()?;
+    if decoder.read_u32()? != 0 {
+        return Err(FileSystemError::Decode {
+            object: "local filesystem content manifest",
+            reason: "reserved chunk entry field is non-zero",
+        });
+    }
+    let checksum = IntegrityDigest64(decoder.read_u64()?);
+    // placement_receipt_generation was introduced in format v6.
+    // Earlier manifests have 32-byte chunk entries without this field.
+    let placement_receipt_generation = if FILESYSTEM_FORMAT_VERSION >= 6 && decoder.remaining() >= 8 {
+        decoder.read_u64()?
+    } else {
+        0
+    };
+    Ok(ContentChunkRef {
+        chunk_index,
+        data_version: chunk_data_version,
+        len,
+        checksum,
+        placement_receipt_generation,
     })
+}
+
+pub(crate) fn decode_content_manifest(bytes: &[u8]) -> Result<ContentManifestObject> {
+    let (mut decoder, mut manifest, count) = decode_manifest_header(bytes)?;
+    manifest.chunks.reserve_exact(count);
+    for _ in 0..count {
+        manifest.chunks.push(decode_manifest_row(&mut decoder)?);
+    }
+    decoder.finish()?;
+    Ok(manifest)
 }
 
 /// Maximum encoded length: compression is only selected if smaller.

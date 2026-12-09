@@ -1792,9 +1792,14 @@ still requires the exact selected leaf, a clean range, and verification of the
 admitted extent. Retaining metadata does not pin payload extents. No changes
 to the existing FUSE cache, raw installer, or format.
 
-**Taken — adaptive storage, prepared read manifest window:** test validating
-all rows while retaining only the requested window on detached FUSE reads.
-No format, authority, raw installation, or read-view invalidation changes.
+Detached FUSE read preparation now retains at most eight decoded manifest
+rows. It still fetches and verifies the entire encoded manifest, validates
+every row, and refuses a malformed row outside the requested range. The
+Linux release fixture returned exact nonzero-offset reads while a parent
+member sync was held, and the parent synced while a child payload read was
+held. A rewritten inode took the existing guarded fallback and returned
+only the replacement bytes. This bounds decoded preparation memory, not
+manifest I/O or latency. No disk format or read authority changed.
 
 **Whole-file manifest work grows even for a fixed read window.** The
 instrumented `tidefs/tidefs@80926ecb1` build repeated the same 8 MiB read
