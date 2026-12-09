@@ -3113,6 +3113,10 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
+**Taken — snajpagent, signed rebake successor cuts:** exercise process
+loss before append, after prepare readback, and after the first selector
+copy on the signed singleton fixture. Diagnostic only; no selector change.
+
 `RebakePreparedSuccessor.v` checks the ordered handoff for an admitted
 optional singleton commit. A completion for another ticket or phase does
 not advance it. Failure after issue requires recovery, not preflight
