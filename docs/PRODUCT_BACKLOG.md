@@ -9745,12 +9745,18 @@ This census is not reachability evidence for objects outside the nominated
 set. Waiting or just repeating that retirement request did not create an
 append range.
 
-**Taken — session three, frame-sized gaps at the raw handoff.** Test
-relocating small unheld raw records between exact predecessor-free gaps,
-then recheck complete body frames and control publication under the same
-staged inventory. Limit relocation by bytes and records and preserve the
-predecessor until selection. This is placement only, not a new reclaim
-authority or change to the mounted retry.
+**Not shipped — small-record relocation for complete body slots.**
+The private `d1821136` trial fit up to three retained records in
+predecessor-free ranges and rechecked the resulting layout against the
+inventory and control costs. On 256 MiB Linux loop members it proposed
+one strict and 23 writeback handoffs with moves. Both restored all prior
+file lengths on copy two. Copy three left three strict and 30 writeback
+files short, versus 61 and two in the same-build controls. Neither mode
+reached the cold recovery phase. The checked model concerns disjoint
+staging and whole frames, not media writes. Do not iterate on bridge
+ranking: an occasional larger gap does not guarantee room for the rest
+of a replacement and its publication. Reserve body and publication
+credit together before accepting writes against the selected layout.
 
 **Not shipped — bounded inventory overlay.** The private `40ee1259`
 build reserved 72 KiB for one digest-bound patch and its selector metadata,
