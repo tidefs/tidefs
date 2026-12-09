@@ -235,7 +235,7 @@ pub enum PoolCommand {
         /// Exact verified tip digest from pool status after closing FUSE
         #[arg(long)]
         expected_root_digest: blake3::Hash,
-        /// Request durable overwrite, append, truncate and rename of existing files on a private ext4 member.
+        /// Request bounded durable file edits and private regular-file creation on a private ext4 member.
         #[arg(long)]
         overwrite_existing: bool,
     },

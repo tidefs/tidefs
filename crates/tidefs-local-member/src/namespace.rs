@@ -654,15 +654,16 @@ impl LocalPool {
         valid_name(name)?;
         let mut edit = self.begin_edit()?;
         let g = edit.generation;
+        let old = self.member.head.ok_or(Error::NoPublishedRoot)?.0.generation;
         let retained = edit.retained.take();
         let s = edit.filesystem(id)?;
-        if s.names.contains_key(name) {
+        let vacant = !s.names.contains_key(name);
+        if !vacant {
             return Err(Error::NameExists);
         }
-        if bytes.len() > MAX_PAYLOAD
-            || s.names.len() >= Tree::Names.limit()
-            || s.inodes.len() >= Tree::Inodes.limit()
-        {
+        if bytes.len() > MAX_PAYLOAD || !namespace_wire::birth_admitted(
+            vacant, s.names.len(), s.inodes.len(), old.get(), g.get(),
+        ) {
             return Err(Error::ProfileLimit);
         }
         self.reserve_marked(6, retained)?;

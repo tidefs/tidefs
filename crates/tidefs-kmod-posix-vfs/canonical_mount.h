@@ -35,6 +35,8 @@ struct tc_updated { u64 offset, version; u8 digest[32]; };
 extern int tc_writer_open(void *ctx, u64 capacity, const u8 *arg, size_t len, void **out);
 extern void tc_writer_drop(void *state);
 extern int tc_writer_edit(void *state, u64 ino, const u8 *bytes, size_t len, ssize_t append_eof, struct tc_updated *out);
+extern int tc_writer_create(void *state, const u8 *name, size_t len, u64 max_ino,
+			    struct tc_updated *out);
 extern int tc_writer_rename(void *state, const u8 *from, size_t from_len,
 			    const u8 *to, size_t to_len, u64 source, u64 target, int mode);
 extern int tc_writer_sync(void *state);
@@ -77,6 +79,7 @@ struct tc_job {
 	struct work_struct work;
 	struct tc_mount *m;
 	const char *argument;
+	const struct qstr *birth;
 	const struct tc_rename_request *rename;
 	struct tc_file *file;
 	const u8 *bytes; /* NULL for resize; otherwise full replacement bytes */
@@ -98,6 +101,9 @@ static void tc_work(struct work_struct *work)
 
 	if (job->argument)
 		job->err = tc_writer_open(m, m->capacity, job->argument, strlen(job->argument), &m->writer);
+	else if (job->birth)
+		job->err = tc_writer_create(m->writer, job->birth->name, job->birth->len,
+					     ULONG_MAX, &job->updated);
 	else if (job->rename) {
 		const struct tc_rename_request *r = job->rename;
 
@@ -378,6 +384,20 @@ static const struct file_operations tc_fops = {
 	.fsync = tc_fsync,
 	.llseek = generic_file_llseek,
 };
+static void tc_init_regular(struct inode *parent, struct inode *inode, struct tc_file *f)
+{
+	struct tc_mount *m = parent->i_sb->s_fs_info;
+
+	inode->i_mode = S_IFREG | (m->writable ? 0600 : 0400);
+	inode->i_uid = parent->i_uid;
+	inode->i_gid = parent->i_gid;
+	inode->i_private = f;
+	inode->i_op = &tc_file_iops;
+	inode->i_fop = &tc_fops;
+	i_size_write(inode, f->size);
+	set_nlink(inode, f->links);
+}
+
 static struct dentry *tc_lookup(struct inode *parent, struct dentry *dentry, unsigned int flags)
 {
 	struct tc_mount *m = parent->i_sb->s_fs_info;
@@ -391,20 +411,13 @@ static struct dentry *tc_lookup(struct inode *parent, struct dentry *dentry, uns
 		for (j = 0; j < m->files; j++) {
 			struct tc_file *f = &m->file[j];
 			struct inode *inode;
-			if (n->ino != f->ino)
+			if (n->ino != READ_ONCE(f->ino))
 				continue;
 			inode = iget_locked(parent->i_sb, f->ino);
 			if (!inode)
 				return ERR_PTR(-ENOMEM);
 			if (inode_state_read_once(inode) & I_NEW) {
-				inode->i_mode = S_IFREG | (m->writable ? 0600 : 0400);
-				inode->i_uid = parent->i_uid;
-				inode->i_gid = parent->i_gid;
-				inode->i_private = f;
-				inode->i_op = &tc_file_iops;
-				inode->i_fop = &tc_fops;
-				i_size_write(inode, f->size);
-				set_nlink(inode, f->links);
+				tc_init_regular(parent, inode, f);
 				unlock_new_inode(inode);
 			}
 			return d_splice_alias(inode, dentry);
@@ -434,6 +447,66 @@ static int tc_iterate(struct file *file, struct dir_context *ctx)
 static int tc_refuse_setattr(struct mnt_idmap *idmap, struct dentry *entry, struct iattr *attrs)
 {
 	return -EOPNOTSUPP;
+}
+
+/* The parent is locked exclusively by VFS. Preallocate the in-memory
+ * inode and reserve a projection slot before attempting stable publication.
+ * Nothing after the receipt can allocate or fail. */
+static int tc_create(struct mnt_idmap *idmap, struct inode *parent,
+		     struct dentry *entry, umode_t mode, bool excl)
+{
+	struct tc_mount *m = parent->i_sb->s_fs_info;
+	struct tc_job job = { .m = m, .birth = &entry->d_name };
+	struct inode *inode;
+	struct tc_file *f;
+	struct tc_name *n;
+	unsigned int slot;
+	int err;
+
+	if (!m->writable)
+		return -EROFS;
+	/* The admitted format projects mount-owned private regular files. */
+	if ((mode & ~S_IFMT) != 0600)
+		return -EOPNOTSUPP;
+	if (!entry->d_name.len || entry->d_name.len > sizeof(m->name[0].bytes))
+		return -ENAMETOOLONG;
+	inode = new_inode(parent->i_sb);
+	if (!inode)
+		return -ENOMEM;
+	mutex_lock(&m->io);
+	for (slot = 0; slot < m->files && m->file[slot].ino; slot++)
+		;
+	if (m->fenced)
+		err = -EIO;
+	else if (m->names == TC_NAMES || slot == TC_NAMES)
+		err = -ENOSPC;
+	else
+		err = tc_run(&job);
+	if (err) {
+		if (err != -EEXIST && err != -ENOSPC && err != -EOVERFLOW)
+			m->fenced = true;
+		mutex_unlock(&m->io);
+		iput(inode);
+		return err;
+	}
+	/* Birth's data version is also the inode number. The verifier checked
+	 * it follows the previous generation and fits the carrier's ino type. */
+	f = &m->file[slot];
+	*f = (struct tc_file) { .ino = job.updated.version, .offset = job.updated.offset,
+			       .version = job.updated.version, .links = 1 };
+	memcpy(f->digest, job.updated.digest, sizeof(f->digest));
+	if (slot == m->files)
+		m->files++;
+	n = &m->name[m->names++];
+	n->ino = f->ino;
+	n->len = entry->d_name.len;
+	memcpy(n->bytes, entry->d_name.name, n->len);
+	inode->i_ino = f->ino;
+	tc_init_regular(parent, inode, f);
+	insert_inode_hash(inode);
+	d_instantiate(entry, inode);
+	mutex_unlock(&m->io);
+	return 0;
 }
 
 /* VFS holds the common parent exclusively across rename, versus shared
@@ -515,6 +588,7 @@ out:
 
 static const struct inode_operations tc_dir_iops = {
 	.lookup = tc_lookup,
+	.create = tc_create,
 	.rename = tc_rename,
 	.setattr = tc_refuse_setattr,
 };
@@ -524,7 +598,25 @@ static const struct file_operations tc_dir_fops = {
 	.fsync = tc_fsync,
 	.llseek = generic_file_llseek,
 };
+static void tc_evict(struct inode *inode)
+{
+	struct tc_mount *m = inode->i_sb->s_fs_info;
+	struct tc_file *f = inode->i_private;
+
+	truncate_inode_pages_final(&inode->i_data);
+	clear_inode(inode);
+	if (f) {
+		mutex_lock(&m->io);
+		/* Linked inodes can be looked up again. A detached slot is not
+		 * reusable while any descriptor/dentry still holds this inode. */
+		if (!f->links)
+			WRITE_ONCE(f->ino, 0);
+		mutex_unlock(&m->io);
+	}
+}
+
 static const struct super_operations tidefs_canon_sops = {
+	.evict_inode = tc_evict,
 	.statfs = simple_statfs,
 };
 static int tidefs_canon_fill(struct super_block *sb, struct fs_context *fc)

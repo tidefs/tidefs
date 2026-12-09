@@ -174,6 +174,32 @@ unsafe extern "C" fn tc_writer_edit(
 }
 
 #[no_mangle]
+unsafe extern "C" fn tc_writer_create(
+    state: *mut c_void,
+    name: *const u8,
+    len: usize,
+    max_ino: u64,
+    out: *mut Updated,
+) -> c_int {
+    let state = unsafe { &mut *state.cast::<State>() };
+    let name = unsafe { core::slice::from_raw_parts(name, len) };
+    let (candidate, work) = state.mem.work();
+    match state.owner.create(name, max_ino, work, candidate, hash) {
+        Ok(data) => {
+            unsafe {
+                *out = Updated {
+                    offset: data.offset,
+                    version: data.frame.key.version,
+                    digest: data.frame.digest,
+                };
+            }
+            0
+        }
+        Err(e) => map(e).to_errno(),
+    }
+}
+
+#[no_mangle]
 unsafe extern "C" fn tc_writer_rename(
     state: *mut c_void,
     from: *const u8,

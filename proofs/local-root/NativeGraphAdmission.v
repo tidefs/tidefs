@@ -286,3 +286,34 @@ Definition native_append_count_code := append_count_with
   (fun limit eof => limit ++ " - " ++ eof)
   "limit" "eof" "copied".
 Redirect "native-append-count" Eval vm_compute in native_append_count_code.
+
+(* One birth per transaction: the name and empty inode are a single
+   projection of the stable selected generation, not separate events. *)
+Definition birth_with {B N} (and_ : B -> B -> B) (greater : N -> N -> B)
+    vacant room old candidate := and_ (and_ vacant room) (greater old candidate).
+Definition birth := @birth_with bool nat andb Nat.ltb.
+Definition visible_birth stable vacant room old candidate :=
+  if stable && birth vacant room old candidate then Some (candidate, @nil nat) else None.
+Theorem birth_refuses_occupied stable room old candidate :
+  visible_birth stable false room old candidate = None.
+Proof. unfold visible_birth, birth, birth_with; now rewrite andb_false_r. Qed.
+Theorem birth_requires_receipt vacant room old candidate :
+  visible_birth false vacant room old candidate = None.
+Proof. reflexivity. Qed.
+Theorem birth_exact vacant room old candidate stable observed :
+  visible_birth stable vacant room old candidate = Some observed <->
+  stable = true /\ vacant = true /\ room = true /\ (old < candidate)%nat /\ observed = (candidate, []).
+Proof.
+  unfold visible_birth, birth, birth_with.
+  destruct stable, vacant, room; simpl;
+    try (split; [discriminate | intros (?&?&?&?&?); congruence]).
+  destruct (Nat.ltb old candidate) eqn:H; simpl.
+  - apply Nat.ltb_lt in H.
+    split; [intros E; inversion E; auto | intros (_&_&_&_&->); reflexivity].
+  - apply Nat.ltb_ge in H.
+    split; [discriminate | intros (_&_&_&O&_); lia].
+Qed.
+Definition fs_birth_code := birth_with
+  (fun a b => a ++ " && " ++ b) (fun a b => b ++ " > " ++ a)
+  "vacant" "room" "old" "candidate".
+Redirect "fs-birth" Eval vm_compute in fs_birth_code.

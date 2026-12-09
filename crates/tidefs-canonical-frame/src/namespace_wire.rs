@@ -70,6 +70,13 @@ pub fn rename(
     include!("rename_edits.inc")
 }
 
+/// Birth occupies one name row and one inode row, with the selected
+/// generation supplying the new identity. No carrier recycles inode IDs.
+pub fn birth_admitted(vacant: bool, names: usize, inodes: usize, old: u64, candidate: u64) -> bool {
+    let room = names < Tree::Names.limit() && inodes < Tree::Inodes.limit();
+    include!("fs_birth.inc")
+}
+
 pub fn encode_name(name: &[u8], inode: NonZeroU64) -> Result<[u8; 272], NamespaceError> {
     valid_name(name)?;
     let mut row = [0; 272];

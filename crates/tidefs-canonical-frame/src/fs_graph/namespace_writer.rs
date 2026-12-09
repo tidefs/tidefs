@@ -110,6 +110,17 @@ fn map_edit(error: EditError) -> OpenError {
     }
 }
 
+struct Birth {
+    data: Edge,
+    before: Record,
+    g: NonZeroU64,
+    names: Edge,
+    inodes: Edge,
+    catalog: Edge,
+    alloc: Edge,
+    frontier: u64,
+}
+
 pub struct NamespaceWriter<P> {
     port: P,
     request: Request,
@@ -402,6 +413,156 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
             &hash,
         )?;
         Ok(updated)
+    }
+
+    /// Create an empty regular file and publish its name and inode together.
+    /// `max_ino` is the carrier's inclusive nameable inode limit.
+    #[inline(never)]
+    pub fn create(
+        &mut self,
+        name: &[u8],
+        max_ino: u64,
+        mut work: Scratch<'_>,
+        candidate: &mut Sector,
+        hash: impl Fn(&[u8]) -> [u8; 32],
+    ) -> Result<Edge, OpenError> {
+        let birth = self.stage_birth(name, max_ino, &mut work, &hash)?;
+        self.commit_namespace(
+            work,
+            candidate,
+            birth.before,
+            birth.g,
+            Namespace {
+                names: birth.names,
+                inodes: birth.inodes,
+            },
+            birth.catalog,
+            birth.alloc,
+            birth.frontier,
+            &hash,
+        )?;
+        Ok(birth.data)
+    }
+
+    // Keep staging temporaries off the live stack of the independent
+    // full graph walk during confirmation (including adjacent volumes).
+    #[inline(never)]
+    fn stage_birth(
+        &mut self,
+        name: &[u8],
+        max_ino: u64,
+        work: &mut Scratch<'_>,
+        hash: &impl Fn(&[u8]) -> [u8; 32],
+    ) -> Result<Birth, OpenError> {
+        if self.fenced || !self.port.held() {
+            return Err(OpenError::NotExclusive);
+        }
+        namespace_wire::valid_name(name).map_err(|_| OpenError::ShapeChange)?;
+        let end = self.bytes - LABEL_AREA_BYTES;
+        let old = inspect_namespace(
+            self.bytes,
+            self.request,
+            work,
+            |o, b| self.port.read(o, b),
+            hash,
+        )?;
+        let View::Filesystem(fs) = old.view else {
+            return Err(OpenError::Unverified);
+        };
+        if !old.mirrored || old.tip != self.tip || old.frontier != self.frontier {
+            self.fenced = true;
+            return Err(OpenError::Unverified);
+        }
+        let g = old
+            .tip
+            .descriptor
+            .generation
+            .checked_add(1)
+            .filter(|g| g.get() > 1 && g.get() <= max_ino)
+            .ok_or(OpenError::Clock)?;
+        let [image, readback, scratch] = &mut *work.graph.sectors;
+        let [leaf, ino_leaf, ..] = &mut *work.map;
+        let verified = read_payload(&fs.names, scratch, &mut |o, b| self.port.read(o, b), hash)?;
+        leaf[..verified.len()].copy_from_slice(verified);
+        let mut names = Names {
+            bytes: leaf,
+            count: row_err(Tree::Names.rows(verified))?.len(),
+            rev: fs.names.frame.key.version,
+        };
+        let vacant = names.lookup(name).map_err(map_edit)?.1.is_none();
+        if !vacant {
+            return Err(OpenError::NameExists);
+        }
+        let table = read_payload(&fs.inodes, scratch, &mut |o, b| self.port.read(o, b), hash)?;
+        let inodes = row_err(Tree::Inodes.rows(table))?.len();
+        if !namespace_wire::birth_admitted(
+            vacant,
+            names.count,
+            inodes,
+            old.tip.descriptor.generation.get(),
+            g.get(),
+        ) || end - self.frontier < 6 * BLOCK
+        {
+            return Err(OpenError::NoSpace);
+        }
+        let len = table.len();
+        ino_leaf[..len].copy_from_slice(table);
+        let h = row_err(Tree::Inodes.header(inodes + 1))?;
+        ino_leaf[..h.len()].copy_from_slice(&h);
+        names.bind(name, g).map_err(map_edit)?;
+        let id = self.request.identity;
+        let dataset = self.request.dataset;
+        self.fenced = true;
+        let mut batch = Batch {
+            port: &mut self.port,
+            next: self.frontier,
+            end,
+            image,
+            readback,
+            redo: None,
+        };
+        let data = batch.stage(namespace_wire::data_key(dataset, g, g), &[], hash)?;
+        // Every old inode is at most the verified old leaf's revision.
+        // The birth generation is newer, so append the new row in order.
+        ino_leaf[len..len + 8].copy_from_slice(&g.get().to_le_bytes());
+        ino_leaf[len + 8..len + 72].copy_from_slice(&leaf_wire::encode_ref(&data));
+        let inodes = batch.stage(
+            namespace_wire::meta_key(dataset, Tree::Inodes, g),
+            &ino_leaf[..len + 72],
+            hash,
+        )?;
+        let names = batch.stage(
+            namespace_wire::meta_key(dataset, Tree::Names, g),
+            names.payload()?,
+            hash,
+        )?;
+        let manifest = stage_namespace(&mut batch, leaf, dataset, g, names, inodes, hash)?;
+        let (catalog, alloc, frontier) = stage_roots(
+            &mut batch,
+            work.map,
+            scratch,
+            (
+                dataset,
+                super::super::root_edge(id, &old.tip, 0, super::super::ROLES[0]),
+            ),
+            manifest,
+            id,
+            g,
+            end,
+            false,
+            hash,
+        )?;
+        batch.port.sync()?;
+        Ok(Birth {
+            data,
+            before: old.tip,
+            g,
+            names,
+            inodes,
+            catalog,
+            alloc,
+            frontier,
+        })
     }
 
     /// Commit the shared flat-directory rename. A non-linking replacement
