@@ -3347,6 +3347,16 @@ killing the mount owner verified the exact prefix, zero tail and sibling.
 The mounted `synced_pages_can_spend_a_grant_after_a_sibling_is_already_durable`
 regression checks recovery before asserting that all granted pages fit.
 
+On `72f8123a`, changing only how often the 64 MiB sibling was synced
+changed the failure point. Syncing after each MiB left 12,591,104 bytes
+of the grant unwritable; a single final sync left 11,689,984. Both runs
+exported and reopened before granting space, and both recovered the exact
+sibling, written prefix, zero tail and remaining reservation after owner loss.
+In each stopped image the sibling occupied 512 current chunk frames. Holding
+only those frames fixed, even if everything else could move, the largest
+contiguous gap was 5,411,518 or 5,372,480 bytes respectively. Aggregate free
+space does not establish that the allocator can keep its promise.
+
 **Dataset usage listing.** Flushing one filesystem's usage record keeps
 previously listed siblings and does not append another manifest when its
 membership is unchanged. The root and child both remained discoverable
@@ -3376,7 +3386,9 @@ On `7402f4b6`, refusal had detached the child despite preserving its data.
 Mounted rollback now expires cached names rather than unhashing them. If
 the kernel cannot expire an observed name safely, rollback refuses before
 replacing the dataset. This fix does not address the separate small-write
-capacity shortfall above.
+capacity shortfall above. The refusal now reports the available bytes from the
+Pool admission check, after subtracting the child grant. Previously the
+filesystem replaced that figure with a fresh query that included the grant.
 
 **Competing file reservations.** `fallocate` checks the other filesystems'
 selected reservations, unpublished growth on attached siblings, and pending
