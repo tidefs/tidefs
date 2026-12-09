@@ -1405,11 +1405,20 @@ If the provider is unavailable or the clean-path quote cannot be satisfied,
 defer optional rebake before submission. Keep the existing serial path for
 callers that already choose it; do not silently send background rebake there.
 After a possible post, do not fall back to serial, even if the client lost
-the reply. Inject a Runtime final-seal failure in the first compatibility
-test. The live capture must not advance or acknowledge, even if cold reopen
-recovers the already selected successor. Compare at the same cuts as the
-serial control. Do not claim that a general Store sync or the selector steps
-are bounded just because the append prefix is bounded.
+the reply. A Linux fixture injected the same Runtime final-seal failure
+after selection on the serial and shared-provider paths. Both returned an
+uncertain outcome, kept the live root and inode on the predecessor, and
+refused a mounted retry. A fresh read-only open recovered the exact signed
+successor, file bytes, and retained snapshot. The test skipped the final
+seal; it did not simulate power loss or a partial barrier.
+
+On the shared path, the waiter remained blocked after selector verification
+and woke after Runtime recorded its reopen fence. The lower Pool fence
+remained clear on both paths. A wake must lead back through the same mounted
+owner's mutation check, not straight to the Pool append gate. Any future
+caller that can enter below Runtime must share that fence before it can
+wait on this reservation. A bounded append prefix does not bound ordinary
+Store sync or selector work.
 
 [PreparedSuccessorBoundary.v](../../proofs/local-root/PreparedSuccessorBoundary.v)
 checks that the exact request and backing are required at collection,
