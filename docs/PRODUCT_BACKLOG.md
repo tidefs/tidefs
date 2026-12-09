@@ -8656,13 +8656,37 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — release integration agent, uneven filesystem voter capacity:**
-install `c2645bdb822ee96c79e2728c15a52283dee2e123` acknowledged overwrite eight through FUSE with
-room on the leader and no space on voter 2 (2.25 MiB). Voter 2 exited on
-live apply; cold replay of the same journal returned `NoSpace`. Control
-log SHA-256: `3819e3cfe446ffb0446af243529e7fbc5aa46063e9fa149e7d28866e570824e1`. The leader-only refusal below
-does not cover this case. Track the loss of the next majority and verify
-capacity handling without requiring every voter to be online for writes.
+**Installed reclaimable clustered filesystem voter:** the append-only
+control `c2645bdb822ee96c79e2728c15a52283dee2e123` acknowledged and synced
+write eight with a large leader, but the 2.25 MiB follower could not apply
+it or cold-reopen the committed journal. After stopping the large leader,
+the other large voter could not form a majority and the held FUSE file
+returned `EIO`.
+
+The install from `dc5cfe33881b9aaaf7d8fb13fb5f4aab6b1461e3` used the existing
+reclaimable format on the small member. It ran 96 overwrites with `fsync`
+on a fixed-size file, including 70 edits while that voter was stopped.
+The small member and its original journal caught up. Stopping the large
+leader then left a majority that read the exact last synced bytes and
+kept writing. All three voters reopened and a different holder verified
+the final bytes and returned its grant. Reuse excludes both retained
+root graphs and uses fresh allocation generations; it does not rewind
+the sealed append window. Rocq, focused Rust tests, append-only ENOSPC
+and raw append-only full-window recovery also passed.
+
+This test does not convert an existing append-only member, cover a
+follower whose live set cannot fit, or qualify a cut during raw prefix
+reuse. An append-only follower can still be stranded by capacity skew.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed candidate CLI | `b61fce3b5a47932c3922bb57f6fecdd8917668c15bc7c6a7eabfb218592c3ff8` |
+| Append-only follower failure | `3819e3cfe446ffb0446af243529e7fbc5aa46063e9fa149e7d28866e570824e1` |
+| Loss of quorum after leader cut | `4e6cdcf855d08d3788cc29c18431d68af9ba29a8d63c8200a6746fdf35a9dac4` |
+| Reclaim, catch-up and failover | `f967f15bc93e5adceb60e2c2b2e01510a34df6cb82f3e8eb4094098d3615f3ed` |
+| Append-only ENOSPC and lost refusal reply | `591054f05b6b4f7d527bfd1357f66948eaab7d537d61e95700002544c4df7452` |
+| Raw append-only full-window recovery | `9bea7cc8b992f0f810ad6c7cec9103627faff642ac0b5d1c6c1efec935443371` |
+| Mounted rename | `e4dc48b4ab68eb45da629dd72e385878b4a8d8f179502402e7b696a51b305be9` |
 
 **Installed clustered filesystem ENOSPC:** the leader quotes the verified
 member's append budget before proposing an edit. A refusal is committed
