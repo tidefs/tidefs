@@ -8376,12 +8376,16 @@ remaining manifest, metadata, receipts and barriers as well as independently
 funded next-checkpoint workspace. Do not waive the data floor just because
 these two frames fit. The mounted check still fails on copy two.
 
-**Taken — session five, mounted transaction manifest space for `generic/077`:**
-check whether unchanged manifest entries can reuse immutable storage pages
-across checkpoints. Keep the signed logical manifest, snapshot retention,
-receipt validation and recovery semantics. This covers filesystem
-publication and its readers, not the raw allocator or selector layout,
-detached write encoding, or the rebake admission budget.
+A private mounted manifest experiment reused pages from the authenticated
+predecessor without changing the signed logical manifest. Both FUSE profiles
+passed the first write and owner-loss recovery, including metadata and the
+unrelated guard file. Strict mode still left eight files short on copy two.
+At the first mid-file refusal, reusing pages saved 85,113 bytes of append
+demand. The closest aligned window in the new layout still lacked 68,902
+bytes of relocation workspace, even assuming perfect packing across every
+eligible staging extent in the all-candidate projection. Keep the storage
+change private. A smaller manifest is not a substitute for funding the next
+checkpoint before admitting more data.
 
 The mounted side must describe the ordered framed content and required
 publication before enrolling the request. The allocator must find disjoint
