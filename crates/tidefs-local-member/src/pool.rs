@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Single-member, bounded leaf profile. Append-only members grow at the frontier; reclaimable members can reuse
 //! verified unreferenced slots. Immutable volume snapshots are lifecycle roots, not intents.
-use crate::leaf::{decode_ref, push_ref, u64_at, EncodeLeaf, Tree};
+use crate::leaf::{decode_ref, encode_ref, push_ref, u64_at, EncodeLeaf, Tree};
 use crate::receipt::JoinedMember;
 use crate::{
     Error, FramePlacement, FreshMember, MemberIdentity, MemberReader, PoolTree, RecoveredRoot,
@@ -180,19 +180,39 @@ fn range(capacity: u64, offset: u64, len: usize) -> Result<u64, Error> {
         .filter(|end| *end <= capacity)
         .ok_or(Error::InvalidVolume)
 }
+fn catalog_row(id: &[u8; 16], dataset: &Dataset) -> [u8; Tree::Catalog.stride()] {
+    let (tag, capacity, manifest) = match dataset {
+        Dataset::Volume(v) => (2u64, v.capacity, &v.manifest),
+        Dataset::Filesystem(fs) => (1u64, 0, &fs.manifest),
+    };
+    let mut row = [0; Tree::Catalog.stride()];
+    row[..8].copy_from_slice(&tag.to_le_bytes());
+    row[8..24].copy_from_slice(id);
+    row[24..32].copy_from_slice(&capacity.to_le_bytes());
+    row[32..].copy_from_slice(&encode_ref(manifest));
+    row
+}
+
 fn encode_catalog(catalog: &Catalog) -> Result<Vec<u8>, Error> {
-    let mut rows = Vec::new();
+    let header = Tree::Catalog.header(catalog.len())?;
+    let mut out = Vec::with_capacity(header.len() + catalog.len() * Tree::Catalog.stride());
+    out.extend_from_slice(&header);
     for (id, dataset) in catalog {
-        let (tag, capacity, manifest) = match dataset {
-            Dataset::Volume(v) => (2u64, v.capacity, &v.manifest),
-            Dataset::Filesystem(fs) => (1u64, 0, &fs.manifest),
-        };
-        rows.extend_from_slice(&tag.to_le_bytes());
-        rows.extend_from_slice(id);
-        rows.extend_from_slice(&capacity.to_le_bytes());
-        push_ref(&mut rows, manifest);
+        out.extend_from_slice(&catalog_row(id, dataset));
     }
-    Tree::Catalog.encode(&rows)
+    Ok(out)
+}
+
+fn catalog_matches(catalog: &Catalog, bytes: &[u8]) -> Result<bool, Error> {
+    let header = Tree::Catalog.header(catalog.len())?;
+    let Some(rows) = bytes.strip_prefix(header.as_slice()) else {
+        return Ok(false);
+    };
+    Ok(rows.len() == catalog.len() * Tree::Catalog.stride()
+        && rows
+            .chunks_exact(Tree::Catalog.stride())
+            .zip(catalog)
+            .all(|(row, (id, dataset))| row == catalog_row(id, dataset)))
 }
 fn encode_allocator(start: u64, layout: crate::Layout) -> Result<Vec<u8>, Error> {
     use tidefs_canonical_frame::leaf_wire::{append_suffix, APPEND_SUFFIX_BYTES};
@@ -354,21 +374,21 @@ fn read_published_range(
     let Some(Dataset::Volume(v)) = catalog.get(&id.0) else {
         return Err(Error::VolumeNotFound);
     };
-    read_bound_range(reader, root, &encode_catalog(catalog)?, v, offset, len)
+    read_bound_range(reader, root, |bytes| catalog_matches(catalog, bytes), v, offset, len)
 }
 // Check the full catalog, including rows outside this volume, then verify the
-// map before serving a hole or following a data placement. Writers supply
-// their live catalog encoding; shared readers pin the exact verified bytes.
+// map before serving a hole or following a data placement. Compare with
+// either the live ordered rows or the exact bytes pinned by a shared reader.
 fn read_bound_range(
     reader: &MemberReader,
     root: RecoveredRoot,
-    catalog_bytes: &[u8],
+    matches_catalog: impl FnOnce(&[u8]) -> Result<bool, Error>,
     v: &Volume,
     offset: u64,
     len: usize,
 ) -> Result<Vec<u8>, Error> {
     let end = range(v.capacity, offset, len)?;
-    verify_read_binding(reader, root, catalog_bytes, v, offset, end)?;
+    verify_read_binding(reader, root, matches_catalog, v, offset, end)?;
     read_data(v.capacity, offset, len, |q, piece, out| {
         append_member_piece(reader, v.chunks.get(&q), piece, out)
     })
@@ -376,7 +396,7 @@ fn read_bound_range(
 fn verify_read_binding(
     reader: &MemberReader,
     root: RecoveredRoot,
-    catalog_bytes: &[u8],
+    matches_catalog: impl FnOnce(&[u8]) -> Result<bool, Error>,
     v: &Volume,
     offset: u64,
     end: u64,
@@ -384,11 +404,8 @@ fn verify_read_binding(
     let mut buffer = [0; 2 * FRAME_BYTES];
     let (catalog_matches, manifest) =
         match reader.read_adjacent_append_frames(&root.roots.catalog, &v.manifest, &mut buffer) {
-            Some((catalog, manifest)) => (catalog == catalog_bytes, Some(manifest)),
-            None => (
-                reader.read_frame(&root.roots.catalog)? == catalog_bytes,
-                None,
-            ),
+            Some((catalog, manifest)) => (matches_catalog(catalog)?, Some(manifest)),
+            None => (reader.with_frame(&root.roots.catalog, matches_catalog)??, None),
         };
     if !include!("volume_read_binding.inc") {
         return Err(Error::InvalidVolume);
@@ -2001,7 +2018,7 @@ impl ReadOnlyVolume {
         read_bound_range(
             &self.reader,
             self.root,
-            &self.catalog_bytes,
+            |bytes| Ok(bytes == self.catalog_bytes),
             &self.volume,
             offset,
             len,
@@ -2218,7 +2235,7 @@ impl AttachedVolume {
             verify_read_binding(
                 reader,
                 held,
-                &encode_catalog(&self.owner.catalog)?,
+                |bytes| catalog_matches(&self.owner.catalog, bytes),
                 v,
                 offset,
                 end,
@@ -2333,6 +2350,59 @@ impl AttachedVolume {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_binding_matches_the_full_canonical_encoding() {
+        let t = tempfile::tempdir().unwrap();
+        let member = t.path().join("member");
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let fs = DatasetId([1; 16]);
+        let volume = DatasetId([2; 16]);
+        let mut owner =
+            LocalPool::create_new(&member, id, 2 * LABEL_AREA_BYTES + 48 * BLOCK).unwrap();
+        owner.create_volume(volume, BLOCK).unwrap();
+        owner.create_filesystem(fs).unwrap();
+        drop(owner);
+        let reader = MemberReader::open(&member, id).unwrap();
+        let view = reader.recover_pool(0).unwrap();
+        let catalog = &view.catalog;
+        let encoded = reader.read_frame(&view.root.roots.catalog).unwrap();
+        let Dataset::Filesystem(filesystem) = &catalog[&fs.0] else {
+            panic!("expected a filesystem row");
+        };
+        let Dataset::Volume(block) = &catalog[&volume.0] else {
+            panic!("expected a volume row");
+        };
+        let mut rows = Vec::new();
+        for (id, tag, capacity, manifest) in [
+            (fs, 1u64, 0, filesystem.manifest),
+            (volume, 2, BLOCK, block.manifest),
+        ] {
+            rows.extend_from_slice(&tag.to_le_bytes());
+            rows.extend_from_slice(&id.0);
+            rows.extend_from_slice(&capacity.to_le_bytes());
+            push_ref(&mut rows, &manifest);
+        }
+        assert_eq!(encoded, Tree::Catalog.encode(&rows).unwrap());
+        assert!(catalog_matches(catalog, &encoded).unwrap());
+        let mut changed = encoded.clone();
+        for i in 0..encoded.len() {
+            changed[i] ^= 1;
+            assert!(!catalog_matches(catalog, &changed).unwrap(), "byte {i}");
+            changed[i] ^= 1;
+            assert!(!catalog_matches(catalog, &encoded[..i]).unwrap(), "length {i}");
+        }
+        changed.push(0);
+        assert!(!catalog_matches(catalog, &changed).unwrap());
+        let start = encoded.len() - rows.len();
+        let stride = Tree::Catalog.stride();
+        changed.pop();
+        changed[start..].rotate_left(stride);
+        assert!(!catalog_matches(catalog, &changed).unwrap());
+    }
 
     #[test]
     fn allocator_encoding_only_emits_a_layout_suffix() {
