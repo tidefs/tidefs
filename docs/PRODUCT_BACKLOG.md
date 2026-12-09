@@ -20,7 +20,7 @@ not to a newer build or another carrier. No row qualifies a release yet.
 
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
-| Local mounted filesystem | Create and mount, exact sparse reopen and offline snapshot rollback across owner cuts, one-member corruption repair on a mirror, and acknowledged rename recovery after VM cuts. | Close the matched FUSE performance gaps: `generic/001` was 13.14× ext4 RAID1 (limit 1.25×), and the fixed source-tree slice was 29.02× OpenZFS by elapsed medians. Verify near-full progress and repeat recovery on the accepted build. |
+| Local mounted filesystem | Create and mount, exact sparse reopen and offline snapshot rollback across owner cuts, one-member corruption repair on a mirror, and acknowledged rename recovery after VM cuts. | Close the matched FUSE performance gaps: `generic/001` was 13.14× ext4 RAID1 (limit 1.25×), and the fixed source-tree slice was 29.02× OpenZFS by elapsed medians. The six-pass near-full FUSE test still fails on pass two in strict and writeback mode. Repeat reuse and recovery on the accepted build. |
 | Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the combined `e2726bf7e` build. | The [matched named ublk run](#local-block-volume-and-shared-transaction-owner) reopened exactly but reached 38.3% of OpenZFS throughput and 2.28× its p95 latency. Retest after reducing durable write cost. |
 | Clustered mounted filesystem | A real FUSE holder read exact committed data after leader loss; the small reclaimable voter caught up on its original media. Separate VM cuts checked rename, overwrite, and reopen. | Bound capacity refusal, replay, and fencing across the supported roster; repeat on the combined build. The mounted rename improvement is not matched OpenZFS acceptance. |
 | Clustered block volume | A real Linux ublk holder verified lost-reply recovery and minority refusal. An independent installed run on `0ddaf677` read back all 1,024 blocks before an all-voter VM cut and after recovery over software RoCE. | Repeat sustained I/O and leader/route-loss tests on the combined build. The passing run does not explain every earlier healthy `EIO`. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
@@ -10239,6 +10239,21 @@ On the unmodified `938387d6` Linux FUSE CLI, both profiles copied
 clone and `copy_file_range` returned `EXDEV`; the first 128 KiB write
 after each `O_TRUNC` returned `ENOSPC`. The same fixture on ext4 copied
 229,113,856 bytes on each pass, also reporting real exhaustion at the end.
+On the installed `6994295a` Nix package on Linux `7.0.0-44-generic`,
+the independent six-pass loop-member replay still stopped on pass two in
+both FUSE profiles. Each first pass copied 257,687,552 bytes and 61 complete
+files. Each second pass copied zero bytes and failed the replacement
+metadata check for `blob-055`, before the owner cut or cold recovery check.
+These runs establish the user-visible failure, not its first failing
+syscall. Session five owns mounted write admission; session three owns
+raw append workspace. Repeat both profiles through all six passes and
+cold recovery after the combined fix.
+
+The same package independently completed the separate 4,096-sync named
+ublk replay and recovered exact live and snapshot data after the VM cut.
+That pass does not qualify near-full FUSE. Pressure sequence SHA-256:
+`59fb3347efc0d3ff1a04da4751aba06f6b8783c879752e8df8a83dbe28abf38d`.
+
 A disposable foreground checkpoint let TideFS rewrite most bytes on pass
 two but still left previously complete files short. For the first such file,
 1,835,008 accepted bytes held all but 94,820 bytes of append credit. Committing
