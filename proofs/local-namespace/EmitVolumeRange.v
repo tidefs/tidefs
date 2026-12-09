@@ -3,7 +3,7 @@ From Stdlib Require Import Strings.String.
 Require Import VolumeRange.
 Local Open Scope string_scope.
 (* The Rust host checks range overflow and authenticates metadata before entry.
-   read_frame supplies either the verified payload or an error. *)
+   fetch appends the checked slice, reports a hole or returns an error. *)
 Definition limit := take_with (fun x y => x ++ " - " ++ y)
   (fun x y => "(" ++ x ++ ").min(" ++ y ++ ")") (fun x y => x ++ " % " ++ y)
   "CHUNK" "pos" "end - pos".
@@ -14,11 +14,8 @@ Definition render := "{
         let ord = pos / CHUNK;
         let within = (pos % CHUNK) as usize;
         let take = " ++ limit ++ " as usize;
-        match fetch(ord)? {
-            None => out.resize(out.len() + take, 0),
-            Some(bytes) => {
-                out.extend_from_slice(bytes.get(within..within + take).ok_or(Error::InvalidVolume)?);
-            }
+        if !fetch(ord, within..within + take, &mut out)? {
+            out.resize(out.len() + take, 0);
         }
         pos += take as u64;
     }

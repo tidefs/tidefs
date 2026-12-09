@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
                 'HardLink.admission_exact', 'HardLink.refused_unchanged', 'HardLink.alias_exact', 'HardLink.no_displaced_inode',
                 'live_pin_preserved', 'idle_detached_released', 'file_ref_exact', 'serial_exact', 'strictly_fresh',
                 'no_room_no_prepare', 'failed_prepare_no_issue', 'success_installs_once', 'preserves_session',
-                'VolumeRange.range_exact', 'VolumeRange.range_fault', 'VolumeRange.hole_bytes',
+                'VolumeRange.range_exact', 'VolumeRange.range_fault', 'VolumeRange.hole_bytes', 'VolumeRange.append_piece_exact',
                 'LiveDirectory.resolve_exact', 'LiveDirectory.resolve_local', 'LiveDirectory.capture_exact', 'LiveDirectory.capture_local', 'LiveDirectory.directory_exact',
                 'LiveLookup.missing_exact', 'LiveLookup.found_exact', 'LiveLookup.hit_fault',
                 'PinAdvance.refused_preserves_pins', 'PinAdvance.each_serial_exact',

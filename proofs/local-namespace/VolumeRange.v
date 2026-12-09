@@ -38,6 +38,19 @@ Proof. intros C;destruct b as [|[bs|]].
  - change (Some(repeat 0%N count)=Collected.collect(map (fun _:nat=>Some 0%N) (seq off count)));rewrite constant_cells,Collected.collect_zeros;reflexivity.
  - change ((if off+count<=?length bs then Some(firstn count (skipn off bs)) else None)=Collected.collect(map (nth_error bs) (seq off count)));rewrite indices0;destruct (_<=?_),count;try reflexivity;lia.
  - destruct count;[lia|reflexivity]. Qed.
+(* Copy the borrowed, checked slice into a private request prefix. A fault
+   cannot extend it, and holes contribute the same exact zero bytes. *)
+Definition append_piece (out : list N) b off count :=
+  option_map (app out) (expose b off count).
+
+Theorem append_piece_exact out b off count : 0 < count ->
+  append_piece out b off count =
+  Collected.join (Some out) (Collected.collect (map (at_byte b) (seq off count))).
+Proof.
+  intro Positive. unfold append_piece. rewrite piece_exact by exact Positive.
+  now destruct (Collected.collect (map (at_byte b) (seq off count))).
+Qed.
+
 Definition take_with {T} (sub meet rem:T->T->T) page pos count := meet count (sub page (rem pos page)).
 Definition take := take_with Nat.sub Nat.min Nat.modulo.
 Definition byte read page pos:=at_byte (read (pos/page)) (pos mod page).

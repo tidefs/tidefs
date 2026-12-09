@@ -152,11 +152,8 @@ impl PoolView<'_> {
         {
             return Err(Error::InvalidVolume);
         }
-        read_data(v.capacity, offset, len, |q| {
-            v.chunks
-                .get(&q)
-                .map(|p| self.reader.read_frame(p))
-                .transpose()
+        read_data(v.capacity, offset, len, |q, piece, out| {
+            append_member_piece(self.reader, v.chunks.get(&q), piece, out)
         })
     }
 }

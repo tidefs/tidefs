@@ -95,15 +95,12 @@ struct CheckedPack<'a> {
     count: u32,
 }
 impl<'a> PackRead<'a> {
-    pub(super) fn read(&mut self, p: &'a PackedFrame) -> Result<Vec<u8>, Error> {
-        self.read_ahead(p, || 1)
-    }
-
-    pub(super) fn read_ahead(
+    pub(super) fn with_frame<T>(
         &mut self,
         p: &'a PackedFrame,
         width: impl FnOnce() -> u32,
-    ) -> Result<Vec<u8>, Error> {
+        consume: impl FnOnce(&[u8]) -> T,
+    ) -> Result<T, Error> {
         if self
             .opened
             .as_ref()
@@ -124,8 +121,7 @@ impl<'a> PackRead<'a> {
                     count,
                 });
                 // A checked header does not authenticate even the adjacent frame.
-                verify(&p.frame, bytes)?;
-                return Ok(payload(&p.frame, bytes));
+                return Ok(consume(verify(&p.frame, bytes)?));
             }
             let (file, count) = self.dir.checked(p.id, &p.pin)?;
             self.opened = Some(CheckedPack {
@@ -142,8 +138,7 @@ impl<'a> PackRead<'a> {
         if let Some(at) = p.slot.checked_sub(self.span_start) {
             let at = at as usize * FRAME_BYTES;
             if let Some(bytes) = self.span.get(at..at + FRAME_BYTES) {
-                verify(&p.frame, bytes)?;
-                return Ok(payload(&p.frame, bytes));
+                return Ok(consume(verify(&p.frame, bytes)?));
             }
         }
         let width = if self.span_failed { 1 } else { width().min(PACK_READ_SPAN) };
@@ -154,8 +149,7 @@ impl<'a> PackRead<'a> {
             if matches!(opened.file.read_at(&mut self.span, at), Ok(n) if n == size) {
                 self.span_start = p.slot;
                 let bytes = &self.span[..FRAME_BYTES];
-                verify(&p.frame, bytes)?;
-                return Ok(payload(&p.frame, bytes));
+                return Ok(consume(verify(&p.frame, bytes)?));
             }
             // Treat a short or failed span only as an optimization miss.
             // Retry each requested sector independently; do not keep partial bytes.
@@ -163,12 +157,12 @@ impl<'a> PackRead<'a> {
             self.span_failed = true;
         }
         let bytes = PackDirectory::raw(&opened.file, opened.count, p)?;
-        Ok(payload(&p.frame, &bytes))
+        Ok(consume(payload(&p.frame, &bytes)))
     }
 }
 
-fn payload(frame: &FrameRef, bytes: &[u8]) -> Vec<u8> {
-    bytes[tidefs_canonical_frame::HEADER_BYTES..][..frame.payload_len as usize].to_vec()
+fn payload<'a>(frame: &FrameRef, bytes: &'a [u8]) -> &'a [u8] {
+    &bytes[tidefs_canonical_frame::HEADER_BYTES..][..frame.payload_len as usize]
 }
 
 impl PackDirectory {
@@ -387,6 +381,6 @@ impl PackDirectory {
     }
     pub fn read(&self, p: &PackedFrame) -> Result<Vec<u8>, Error> {
         let b = self.read_raw(p)?;
-        Ok(payload(&p.frame, &b))
+        Ok(payload(&p.frame, &b).to_vec())
     }
 }

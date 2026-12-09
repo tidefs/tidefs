@@ -624,11 +624,17 @@ impl MemberReader {
         Ok(())
     }
     pub fn read_frame(&self, reference: &FramePlacement) -> Result<Vec<u8>, Error> {
+        self.with_frame(reference, <[u8]>::to_vec)
+    }
+    fn with_frame<T>(
+        &self,
+        reference: &FramePlacement,
+        consume: impl FnOnce(&[u8]) -> T,
+    ) -> Result<T, Error> {
         let bytes = self.read_raw_frame(reference)?;
-        Ok(
-            bytes[tidefs_canonical_frame::HEADER_BYTES..][..reference.frame.payload_len as usize]
-                .to_vec(),
-        )
+        Ok(consume(
+            &bytes[tidefs_canonical_frame::HEADER_BYTES..][..reference.frame.payload_len as usize],
+        ))
     }
     // Both references must be readable by this member, and the two reads
     // must not need redo or any external authority. The caller retains the

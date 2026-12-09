@@ -91,16 +91,17 @@ impl PackedVolume {
     pub(super) fn reader(&self) -> crate::pack::PackRead<'_> {
         self.store.reader()
     }
-    pub(super) fn read_matching<'a>(
+    pub(super) fn with_matching_frame<'a, T>(
         &'a self,
         reader: &mut crate::pack::PackRead<'a>,
         ord: u64,
         expected: &FrameRef,
         chunks: &BTreeMap<u64, FramePlacement>,
         end: u64,
-    ) -> Option<Result<Vec<u8>, Error>> {
+        consume: impl FnOnce(&[u8]) -> T,
+    ) -> Option<Result<T, Error>> {
         let p = self.rows.get(&ord).filter(|p| &p.frame == expected)?;
-        Some(reader.read_ahead(p, || {
+        let width = || {
             // Match each future row to the authenticated live map. Gaps,
             // changed frames and pack boundaries end the span.
             let last = (end - 1) / CHUNK;
@@ -123,7 +124,8 @@ impl PackedVolume {
                 width += 1;
             }
             width
-        }))
+        };
+        Some(reader.with_frame(p, width, consume))
     }
     pub(crate) fn set_read_mirror(&mut self, mirror: Option<Arc<crate::S3Mirror>>) {
         self.remote = mirror;
@@ -139,8 +141,11 @@ impl PackedVolume {
     }
     pub fn read(&self, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
         let mut reader = self.reader();
-        read_data(self.capacity(), offset, len, |q| {
-            self.rows.get(&q).map(|p| reader.read(p)).transpose()
+        read_data(self.capacity(), offset, len, |q, piece, out| {
+            let Some(p) = self.rows.get(&q) else {
+                return Ok(false);
+            };
+            reader.with_frame(p, || 1, |bytes| append_piece(out, bytes, piece))?
         })
     }
 }

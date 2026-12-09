@@ -7,11 +7,8 @@
         let ord = pos / CHUNK;
         let within = (pos % CHUNK) as usize;
         let take = (end - pos).min(CHUNK - pos % CHUNK) as usize;
-        match fetch(ord)? {
-            None => out.resize(out.len() + take, 0),
-            Some(bytes) => {
-                out.extend_from_slice(bytes.get(within..within + take).ok_or(Error::InvalidVolume)?);
-            }
+        if !fetch(ord, within..within + take, &mut out)? {
+            out.resize(out.len() + take, 0);
         }
         pos += take as u64;
     }

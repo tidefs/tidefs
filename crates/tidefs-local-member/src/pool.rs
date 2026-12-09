@@ -10,6 +10,7 @@ use crate::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU64,
+    ops::Range,
     os::unix::fs::FileExt,
     path::Path,
     sync::Arc,
@@ -368,8 +369,8 @@ fn read_bound_range(
 ) -> Result<Vec<u8>, Error> {
     let end = range(v.capacity, offset, len)?;
     verify_read_binding(reader, root, catalog_bytes, v, offset, end)?;
-    read_data(v.capacity, offset, len, |q| {
-        v.chunks.get(&q).map(|p| reader.read_frame(p)).transpose()
+    read_data(v.capacity, offset, len, |q, piece, out| {
+        append_member_piece(reader, v.chunks.get(&q), piece, out)
     })
 }
 fn verify_read_binding(
@@ -398,10 +399,27 @@ fn read_data<E: From<Error>>(
     capacity: u64,
     offset: u64,
     len: usize,
-    mut fetch: impl FnMut(u64) -> Result<Option<Vec<u8>>, E>,
+    mut fetch: impl FnMut(u64, Range<usize>, &mut Vec<u8>) -> Result<bool, E>,
 ) -> Result<Vec<u8>, E> {
     let end = range(capacity, offset, len)?;
     include!("volume_range.inc")
+}
+
+fn append_piece(out: &mut Vec<u8>, bytes: &[u8], piece: Range<usize>) -> Result<bool, Error> {
+    out.extend_from_slice(bytes.get(piece).ok_or(Error::InvalidVolume)?);
+    Ok(true)
+}
+
+fn append_member_piece(
+    reader: &MemberReader,
+    place: Option<&FramePlacement>,
+    piece: Range<usize>,
+    out: &mut Vec<u8>,
+) -> Result<bool, Error> {
+    let Some(place) = place else {
+        return Ok(false);
+    };
+    reader.with_frame(place, |bytes| append_piece(out, bytes, piece))?
 }
 
 #[derive(Default)]
@@ -2206,23 +2224,30 @@ impl AttachedVolume {
                 end,
             )?;
             let mut packed = self.packed.as_ref().map(|copy| (copy, copy.reader()));
-            read_data(v.capacity, offset, len, |q| {
+            read_data(v.capacity, offset, len, |q, piece, out| {
                 let Some(p) = v.chunks.get(&q) else {
-                    return Ok(None);
+                    return Ok(false);
                 };
                 if let Some((copy, pack_reader)) = &mut packed {
-                    if let Some(result) = copy.read_matching(pack_reader, q, &p.frame, &v.chunks, end) {
-                        if let Ok(bytes) = result {
+                    if let Some(result) = copy.with_matching_frame(
+                        pack_reader,
+                        q,
+                        &p.frame,
+                        &v.chunks,
+                        end,
+                        |bytes| append_piece(out, bytes, piece.clone()),
+                    ) {
+                        if let Ok(appended) = result {
                             self.pack_reads.0 = self.pack_reads.0.saturating_add(1);
-                            return Ok(Some(bytes));
+                            return Ok(appended?);
                         }
                         // This member read is only a source candidate. A failure
                         // is final only if the optional remote probe cannot help.
                         let member_error = if prefer_member {
-                            match reader.read_frame(p) {
-                                Ok(bytes) => {
+                            match reader.with_frame(p, |bytes| append_piece(out, bytes, piece.clone())) {
+                                Ok(appended) => {
                                     self.pack_reads.1 = self.pack_reads.1.saturating_add(1);
-                                    return Ok(Some(bytes));
+                                    return Ok(appended?);
                                 }
                                 Err(error) => Some(error),
                             }
@@ -2232,7 +2257,7 @@ impl AttachedVolume {
                         if let Some(bytes) =
                             miss(copy, stamp, q, &p.frame).map_err(Stop::Pending)?
                         {
-                            return Ok(Some(bytes));
+                            return Ok(append_piece(out, &bytes, piece)?);
                         }
                         self.pack_reads.1 = self.pack_reads.1.saturating_add(1);
                         if let Some(error) = member_error {
@@ -2240,7 +2265,7 @@ impl AttachedVolume {
                         }
                     }
                 }
-                reader.read_frame(p).map(Some).map_err(Stop::Storage)
+                Ok(append_member_piece(reader, Some(p), piece, out)?)
             })
         })();
         match result {
