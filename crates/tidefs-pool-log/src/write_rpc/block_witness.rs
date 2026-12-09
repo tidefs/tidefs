@@ -140,7 +140,11 @@ impl Client {
             return Err(denied());
         }
         timeout(LIMIT, async {
-            let mut s = Self::connect(p, &self.read_tls, READ_ALPN).await?;
+            let mut timing = std::env::var_os("TIDEFS_TRACE_WARM_WITNESS")
+                .is_some()
+                .then_some((Duration::ZERO, Duration::ZERO));
+            let mut s = Self::connect_measured(p, &self.read_tls, READ_ALPN, timing.as_mut()).await?;
+            let connected = timing.map(|phases| (phases, std::time::Instant::now()));
             let mut b = offer.scope.dataset.to_vec();
             for num in [
                 id,
@@ -190,11 +194,18 @@ impl Client {
                     .try_into()
                     .unwrap(),
             });
-            pin.0
+            let published = pin.0
                 .as_ref()
                 .unwrap()
                 .publish_read(|| refs)
-                .map_err(|_| denied())
+                .map_err(|_| denied());
+            if let Some(((tcp, tls), request)) = connected.filter(|_| published.is_ok()) {
+                eprintln!(
+                    "WITNESS-RPC {block} {} {} {}",
+                    tcp.as_nanos(), tls.as_nanos(), request.elapsed().as_nanos(),
+                );
+            }
+            published
         })
         .await
         .map_err(|_| io::ErrorKind::TimedOut)?
