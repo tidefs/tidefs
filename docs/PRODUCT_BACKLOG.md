@@ -4974,11 +4974,30 @@ The current `master` may be newer than the tested source.
 
 ### M4: check the queue proofs for the installed guest handoffs
 
-**Taken — release integration agent:** use the exact `25412ec7b` package
-source to check queue lifetime, completion, emitted guards and reused
-binding against the existing proofs and focused Rust tests. This is
-software evidence alongside the guest and host readback, not a physical
-DMA or clustered-carrier run.
+On the source of the installed `25412ec7b` guest handoffs, Rocq 9.3.0
+closed all 29 audited queue assumptions and checked completion, block
+transport, read-only decisions, and stable writes against the compiled
+Rust rules. Verus `0.2026.11.29.f823b28` verified all five ticket and
+register items and rejected all nine negative controls, including old
+tickets on reused heads and a stop acknowledged before drain.
+
+The Rust tests exercised the canonical ring, socket stop and rebind,
+same-head retirement, terminal notifier refusal, and guest data integrity.
+Both lifetime compile-fail tests passed. The clocked block admission test
+passed with a short UNIX socket path on the same ext4 scratch filesystem;
+the original path exceeded the socket limit before the test reached TideFS.
+The ignored Rust test requiring a new ublk capture was not run; the matched
+package's separate Linux guest-to-ublk handback is recorded above.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Proofs, socket unit checks and lifetime compile-fail tests | `e99aca090812b9a78e039f47f8027dbc832cecc62132b4367c7afa2e365d2d3b` |
+| Canonical ring, queue ownership and guest volume tests | `7199697b2ab2c185635a628f5bd311f422776bbd587cff8e89d38235f8bab33e` |
+| Clocked block admission | `7e6ed49067886b88345f26bc9fa9cbb845a5d3ce079901ece9bc2e4c6f0967ad` |
+
+The live guest run observed drain before stop. The checked queue rules
+and shared-memory tests are software evidence, not an injected post-stop
+callback through a Linux guest or a test of physical DMA.
 
 ### M4: drain an in-flight virtiofs write on guest reset
 
