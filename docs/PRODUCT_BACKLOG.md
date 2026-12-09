@@ -600,6 +600,12 @@ it waited. Unaligned and zero-chunk overwrites stayed guarded. The updated
 range, untouched prefix and suffix, and allocated zero chunk survived reopen.
 Placement, retirement, and durability order are unchanged.
 
+**Taken — range-bounded FUSE overwrite preparation (snajpagent):**
+detach encoding for one complete aligned chunk even when the file exceeds
+the small-image limit. Limit the dirty payload, not the file size. Keep
+large full-file writes guarded and leave predecessor authentication,
+placement and retirement under the Pool owner.
+
 **POSIX append preserves unrelated read views:** mounted `O_APPEND` selects
 EOF and stages the write under one owner guard, without withdrawing another
 dataset's view. In the [Linux FUSE regression](../validation/local-read-progress/README.md),
