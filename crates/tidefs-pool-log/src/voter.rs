@@ -33,6 +33,7 @@ impl ReadChecks {
     }
 }
 const READ_CHECK_LIMIT: Duration = Duration::from_secs(2);
+const READ_RECHECK_PAUSE: Duration = Duration::from_millis(50);
 const WITNESS_IO_SLOTS: u32 = 2;
 
 // Cancellation can only happen during the consensus barrier. No buffers or
@@ -218,30 +219,35 @@ impl Voter {
             .map_err(|_| io::ErrorKind::WouldBlock)?;
         let deadline = Instant::now() + READ_CHECK_LIMIT;
         timeout_at(deadline, async {
-            // Every admitted request issues its own check after it reaches
-            // the front. Neither a preceding result nor a live connection
-            // can stand in for a current majority and applied read floor.
-            let _flight = self.read_checks.in_flight.lock().await;
-            let mut result = self.core.ensure_linearizable().await;
-            if matches!(
-                result,
-                Err(RaftError::APIError(CheckIsLeaderError::QuorumNotEnough(_)))
-            ) && Instant::now() < deadline
-            {
-                // The failed round collected no usable quorum. Ask Raft for
-                // a new round and wait for its own applied floor. No holder
-                // response, log proposal or peer post has happened here.
-                result = self.core.ensure_linearizable().await;
-            }
-            if Instant::now() >= deadline {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
-            result.map(|_| ()).map_err(|e| match &e {
-                RaftError::APIError(CheckIsLeaderError::QuorumNotEnough(_)) => {
-                    io::Error::new(io::ErrorKind::WouldBlock, e)
+            let canonical = self.domain.canonical_volume();
+            let mut flight = self.read_checks.in_flight.lock().await;
+            let mut rechecked = false;
+            loop {
+                if Instant::now() >= deadline {
+                    return Err(io::ErrorKind::TimedOut.into());
                 }
-                _ => io::Error::other(e),
-            })
+                let result = self.core.ensure_linearizable().await;
+                if Instant::now() >= deadline {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                match result {
+                    Ok(_) => return Ok(()),
+                    Err(RaftError::APIError(CheckIsLeaderError::QuorumNotEnough(e))) => {
+                        if rechecked && !canonical {
+                            return Err(io::Error::new(io::ErrorKind::WouldBlock, e));
+                        }
+                        rechecked = true;
+                        if canonical {
+                            // No usable quorum. Keep admission but leave
+                            // space for other checks, including recall.
+                            drop(flight);
+                            tokio::time::sleep(READ_RECHECK_PAUSE).await;
+                            flight = self.read_checks.in_flight.lock().await;
+                        }
+                    }
+                    Err(e) => return Err(io::Error::other(e)),
+                }
+            }
         })
         .await
         .map_err(|_| io::ErrorKind::TimedOut)?
