@@ -15,6 +15,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{flock, FlockOperation};
+use rustix::io::Errno;
 use tidefs_commit_group::{
     seal_commit_hash, CommitGroupId, CommitGroupWriter, CommittedRootBlock, RootPointer,
 };
@@ -146,6 +147,13 @@ pub enum CreateError {
         /// OS-level error description.
         msg: String,
     },
+    /// Nonblocking acquisition found a member lock; the holder is unknown.
+    DeviceLockBusy { device_path: PathBuf },
+    /// Lock acquisition failed for a reason other than contention.
+    DeviceLockFailed {
+        device_path: PathBuf,
+        source: std::io::Error,
+    },
     /// Device is too small to hold a pool (needs room for two labels and
     /// the commit-record region).
     DeviceTooSmall {
@@ -205,6 +213,12 @@ impl std::fmt::Display for CreateError {
         match self {
             Self::DeviceOpen { device_path, msg } => {
                 write!(f, "failed to open device {}: {msg}", device_path.display())
+            }
+            Self::DeviceLockBusy { device_path } => {
+                write!(f, "device {} is locked by another holder", device_path.display())
+            }
+            Self::DeviceLockFailed { device_path, source } => {
+                write!(f, "failed to lock device {}: {source}", device_path.display())
             }
             Self::DeviceTooSmall {
                 device_path,
@@ -278,7 +292,14 @@ impl From<tidefs_auth::local_only::LocalOnlyError> for CreateError {
         }
     }
 }
-impl std::error::Error for CreateError {}
+impl std::error::Error for CreateError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::DeviceLockFailed { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
 
 impl From<LabelError> for CreateError {
     fn from(e: LabelError) -> Self {
@@ -370,11 +391,14 @@ impl CreationDevice {
                 msg: format!("{e}"),
             })?;
 
-        flock(&file, FlockOperation::NonBlockingLockExclusive).map_err(|e| {
-            CreateError::DeviceOpen {
+        flock(&file, FlockOperation::NonBlockingLockExclusive).map_err(|error| match error {
+            Errno::WOULDBLOCK => CreateError::DeviceLockBusy {
                 device_path: path.to_path_buf(),
-                msg: format!("device is already owned by another pool operation: {e}"),
-            }
+            },
+            _ => CreateError::DeviceLockFailed {
+                device_path: path.to_path_buf(),
+                source: error.into(),
+            },
         })?;
         let capacity_bytes = file
             .seek(SeekFrom::End(0))
@@ -1583,9 +1607,7 @@ mod tests {
         };
 
         match PoolCreator::create_pool(std::slice::from_ref(&dev), &config) {
-            Err(CreateError::DeviceOpen { msg, .. }) => {
-                assert!(msg.contains("already owned by another pool operation"));
-            }
+            Err(CreateError::DeviceLockBusy { device_path }) => assert_eq!(device_path, dev),
             other => panic!("expected competing creator refusal, got {other:?}"),
         }
         assert_eq!(
