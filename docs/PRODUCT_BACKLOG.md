@@ -3167,6 +3167,13 @@ fix does not reconstruct records omitted by older writers until those
 datasets flush again. The listing is not the selected reservation ledger
 and the change does not guarantee writes into a preallocated file.
 
+**Taken — session two, snapshot rollback of a preallocated file.** On
+`4187630d` a live rollback after truncation restored the exact 1 MiB file
+but reported zero allocated blocks and zero reserved bytes, both immediately
+and after mount-owner loss. The snapshot had 4 KiB of data and 1,044,480
+unwritten bytes. Restore the selected extent map and its Pool charge together;
+refuse before selection if the restored grant cannot be backed.
+
 **Competing file reservations.** `fallocate` checks the other filesystems'
 selected reservations, unpublished growth on attached siblings, and pending
 Pool payload claims before adding unwritten bytes. On a 96 MiB member, a
