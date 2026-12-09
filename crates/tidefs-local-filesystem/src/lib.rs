@@ -21130,6 +21130,114 @@ mod orphan_index_integration_tests {
     }
 
     #[test]
+    fn truncate_selects_old_chunk_reclaim_debt_with_new_eof() {
+        let root = tempfile::tempdir().unwrap();
+        let member = root.path().join("member.img");
+        std::fs::File::create(&member)
+            .unwrap()
+            .set_len(64 << 20)
+            .unwrap();
+        let open = |policy| {
+            let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                root.path(),
+                std::slice::from_ref(&member),
+                "tidefs",
+                PoolRedundancyPolicy::default(),
+                StoreOptions::default(),
+                RootAuthenticationKey::demo_key(),
+                policy,
+            )
+            .unwrap();
+            fs.stop_background_scheduler();
+            fs
+        };
+        let mut fs = open(RecoveryPolicy::default());
+        assert!(super::checkpoint_retirement_enabled(fs.store.pool()));
+        fs.enable_idle_reclaim();
+        fs.create_file("/keep", 0o640).unwrap();
+        fs.write_file("/keep", 0, &[0x35; 4096]).unwrap();
+        fs.create_file("/cut", 0o640).unwrap();
+        let old_bytes = vec![0x67; 4 * super::content_chunk_size() as usize];
+        fs.write_file("/cut", 0, &old_bytes).unwrap();
+        fs.sync_all().unwrap();
+        let record = fs.stat("/cut").unwrap();
+        let keyspace = fs.object_keyspace();
+        let super::ContentLayout::Chunked(manifest) = fs
+            .mounted_content_reader()
+            .read_layout(record.inode_id, &record)
+            .unwrap()
+        else {
+            panic!("expected chunked predecessor")
+        };
+        let chunk_keys: BTreeSet<_> = manifest
+            .chunks
+            .iter()
+            .filter(|chunk| !chunk.is_hole())
+            .map(|chunk| {
+                ReclaimObjectKey(
+                    *keyspace
+                        .content_chunk(record.inode_id, chunk.data_version, chunk.chunk_index)
+                        .as_bytes(),
+                )
+            })
+            .collect();
+        assert_eq!(chunk_keys.len(), 4);
+        let predecessor = fs.selected_current_root_summary().unwrap();
+        super::persistence::inject_next_sync_failure_after_boundary(
+            super::FilesystemCommitBoundary::TransactionObjectsWritten,
+        );
+        let error = fs.truncate_file("/cut", 0).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                FileSystemError::Store(tidefs_local_object_store::StoreError::Io {
+                    operation: "sync_all",
+                    ..
+                })
+            ),
+            "expected failure before root selection, got {error:?}"
+        );
+        assert_eq!(fs.selected_current_root_summary().unwrap(), predecessor);
+        assert_eq!(fs.read_file("/cut").unwrap(), old_bytes);
+        let queued = fs.reclaim_queue.lock().unwrap().entries();
+        assert!(
+            queued.iter().all(|(key, _)| !chunk_keys.contains(key)),
+            "failed truncate must restore its private retirement debt"
+        );
+        fs.truncate_file("/cut", 0).unwrap();
+        assert_eq!(fs.stat("/cut").unwrap().size, 0);
+        let in_memory: BTreeSet<_> = fs
+            .reclaim_queue
+            .lock()
+            .unwrap()
+            .entries()
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect();
+        assert!(
+            chunk_keys.is_subset(&in_memory),
+            "old chunks must be nominated"
+        );
+        // Drop without an extra commit or clean export to read only what this
+        // truncate selected. A future operation must not have to save its debt.
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
+        drop(fs);
+        let fs = open(RecoveryPolicy::ReadOnly);
+        assert_eq!(fs.stat("/cut").unwrap().size, 0);
+        assert_eq!(fs.read_file("/keep").unwrap(), [0x35; 4096]);
+        let selected: BTreeSet<_> = reclaim_persistence::load(&fs.store, keyspace)
+            .unwrap()
+            .entries()
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect();
+        assert!(
+            chunk_keys.is_subset(&selected),
+            "selected EOF lost old chunk retirement debt"
+        );
+    }
+
+    #[test]
     fn mounted_idle_inline_cleanup_refusal_retains_the_exact_replay_queue() {
         let root = tempfile::tempdir().unwrap();
         let member = root.path().join("member.img");
