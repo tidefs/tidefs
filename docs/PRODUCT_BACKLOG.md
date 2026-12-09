@@ -980,17 +980,39 @@ took 55.6 s versus 59.0 s (OpenZFS: 3.8 s). TideFS reopened after the FUSE
 owner was killed and verified every acknowledged name and byte. These are
 single-run comparisons, not a performance acceptance result.
 
-The disk directory is still one object, and the short rank seek still runs
-under the mount's engine lock. Next, bind immutable, bounded directory page
-references and subtree counts to the selected root, without adding a
-selector or weakening snapshot retention, scrub, replay, or transfer. Then
-capture a small immutable read view without holding the mount-wide lock
-while walking it; unrelated directory edits must use separate admission,
-and a cross-directory rename must lock each affected durable inode in one
-order and revalidate the move. Prove real overlap with a held stage and an
-unrelated operation, not just better timing. Recheck the full width,
-acknowledged recovery, and matched throughput and p95 before claiming scale
-or an OpenZFS performance result.
+The disk representation now follows the counted namespace tree. Small
+rows stay inline; large directories publish a root and immutable pages of
+at most 4 KiB. An edited path stages new pages and keeps exact references
+already present in the authenticated predecessor. The existing manifest
+protects all selected pages, including pages still held by snapshots. The
+ordinary foreground drain no longer scans that graph when its candidate
+batch is empty; it still persists the queue and checks protection before
+any deletion. There is no format-version bump or reader for the replaced
+development encoding.
+
+On Linux FUSE, 200,000 wide names, 8,192 unrelated names and all 2 GiB
+matched on a fresh read-only mount after immediate writer `SIGKILL`.
+Without the empty-drain short circuit, the paged build took 683 s for
+namespace create plus explicit sync: a CPU profile placed the repeated
+reading and hashing of retained file bodies under synchronous reclaim.
+With the short circuit, namespace create plus sync took 122 s, exact wide
+listing 227 ms, unrelated lookup p95 during that run 156 µs, and exact
+2 GiB readback 14.3 s. Same-guest OpenZFS 2.4.1 took 6.1 s, 183 ms,
+71 µs, and 4.7 s respectively. OpenZFS used a clean export/import, not a
+matched durability cut. The single runs are not a performance pass.
+Snapshot transfer/rollback exercises a changed paged directory and refuses
+a stream missing a selected page. Rocq checks the abstract page selection,
+ranks, predecessor preservation, and empty drain; it does not verify Rust
+or Pool I/O.
+
+The manifest is still rebuilt as a whole at commit. A short rank seek
+still runs under the mount's engine lock. Next, capture a small immutable
+read view without holding the mount-wide lock while walking it. Unrelated
+directory edits must use separate admission, and cross-directory rename
+must lock each affected durable inode in one order and revalidate the move.
+Prove real overlap with a held stage and an unrelated operation, not just
+better timing. The full source-tree and equivalent-durability throughput
+and latency gates remain open.
 
 The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
 and the exact fsynced sentinel on a two-member, 2 GiB-per-member loop mirror.
