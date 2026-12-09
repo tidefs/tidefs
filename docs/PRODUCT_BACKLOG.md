@@ -3651,6 +3651,11 @@ FUSE. A slot holds either one FUSE Pool or up to 320 independently locked
 take at most one peer allowance on that host. Denial skips retention, not
 authoritative reads. Voter, holder, frame and publication checks are unchanged.
 
+**Taken — Pool cache delivery, shared RAM policy roster:** refuse a
+limit file or slot mounted separately inside a configured host cache
+policy. Check both local FUSE and peer admission via the shared roster;
+do not change budget sizes or attachment authority.
+
 On Linux 7.0.0-44 with managed ublk and nested RXE, the exact last-block
 probe with a free slot sent no payload datagrams; the first-block and
 refill probes sent 32 forward and two reverse each. With the slot held
