@@ -1045,6 +1045,15 @@ are syscalls, not physical flushes. Both traced runs verified the exact
 slice twice after owner kill and fresh mount. Trace summary SHA-256:
 `3027b22fa2f9d2381259a80563980201010962e557cd45c2957b1c1ae5802a09`.
 
+**Taken — session eight, trailing raw commit sync with no accounting work:**
+Check whether the successful synchronous append of the exact local
+commit-group anchor already covers the trailing member sync. Scope this to
+one bound, append-only raw Store member with no replicas or sidecars, and
+keep the trailing sync when accounting writes or an error may intervene.
+The 128-file owner-cut trace saw 263 trailing calls; 135 had no accounting
+append. Do not change anchor retention, selector order, reclaim, or
+accounting. Verify errors and mounted recovery before deciding to ship.
+
 **Do not use the bounded shared prepare for this mounted path yet.** An
 unshipped draft called the existing raw-singleton shared prepare on all
 135 filesystem root publications in the same 128-file diagnostic. Every
