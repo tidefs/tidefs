@@ -1006,12 +1006,26 @@ and the symlink target after the owner kill. Avoiding that lookup alone
 would not materially close the measured gap. Trace summary SHA-256:
 `a1e8ea6cc74b8c929ecfbee503078f85bd3a078109db7315562878db4ae6e13b`.
 
-**Taken — session eight, Linux directory attribute prefetch.** Test
-nonadaptive `READDIRPLUS` on the default local mount, without extending
-attribute lifetimes or changing the error, cookie, or invalidation paths.
-Compare exact list/stat and warm reads on the same extracted source
-window, and bound the cost of a pure name scan. Do not change directory
-lease or namespace authority, or claim the separate mirrored source row.
+**Keep adaptive Linux directory listing.** In an unshipped draft that
+always uses `READDIRPLUS`, the warm stat pass went from 2,251 standalone
+lookups to none. Each names pass used 579 plus requests instead of 227
+plus and 280 plain requests. The six untraced arms on the 4,096-file
+archive prefix recovered all 4,322 paths, 18,318,872 file bytes and the
+symlink target twice after an immediate owner kill. Median first names
+plus stat was 2.155 s on installed `a2944d57` versus 1.335 s in the draft;
+the warm pass was 3.603 s versus 1.409 s. The first names-only scan of a
+580-entry directory took a median 5.038 ms versus 23.183 ms. Host noise
+was large and the draft did not improve extraction and sync. Do not
+change the default or treat this as OpenZFS parity. Six-arm log SHA-256:
+`926883a2a14966a1ffd65b0d0bb38d81eb4f6a4502ba725adbe8acd8fb95e5c8`.
+
+**Taken — session eight, Linux directory-plus lookup lifetime.** On the
+installed control, a listed directory opened with `O_PATH` returned
+`ESTALE` on descriptor `statx` after `rmdir` and attribute-cache expiry.
+Project the kernel lookup references from successfully delivered
+`READDIRPLUS` rows, and retire stale attributes at `rmdir`. Do not change
+adaptive negotiation, data or directory durability, persistent inode
+lifetime, rename dispatch, or the mirrored source-tree comparison.
 
 **Keep both mounted close failure checks.** The
 [fixture](../validation/mounted-close-member-write-failure/README.md) runs
