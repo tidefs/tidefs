@@ -630,6 +630,34 @@ impl MemberReader {
                 .to_vec(),
         )
     }
+    // Both references must be readable by this member, and the two reads
+    // must not need redo or any external authority. The caller retains the
+    // ordinary path for every failed pair, including a failed verification.
+    fn read_adjacent_append_frames<'a>(
+        &self,
+        first: &FramePlacement,
+        second: &FramePlacement,
+        buffer: &'a mut [u8; 2 * FRAME_BYTES],
+    ) -> Option<(&'a [u8], &'a [u8])> {
+        if self.layout.format != MemberFormat::AppendOnly
+            || self.layout.external(first)
+            || self.layout.external(second)
+            || self.check_placement(first).is_err()
+            || self.check_placement(second).is_err()
+        {
+            return None;
+        }
+        let start = first.offset.min(second.offset);
+        if first.offset.abs_diff(second.offset) != BLOCK
+            || !matches!(self.file.read_at(buffer, start), Ok(n) if n == buffer.len())
+        {
+            return None;
+        }
+        let (low, high) = buffer.split_at(FRAME_BYTES);
+        let (a, b) = if first.offset == start { (low, high) } else { (high, low) };
+        Some((verify(&first.frame, a).ok()?, verify(&second.frame, b).ok()?))
+    }
+
     // Authenticate in the read buffer: graph walks do not need owned bytes.
     fn verify_frame(&self, reference: &FramePlacement) -> Result<(), Error> {
         if self.layout.external(reference) {
