@@ -30,3 +30,25 @@ Definition classify (pinned room_for_generation : bool) :=
 Theorem installed_requires_advance_and_no_readers pinned room :
   can_write (classify pinned room) = true -> pinned = false /\ room = true.
 Proof. destruct pinned, room; simpl; intros H; try discriminate; auto. Qed.
+
+(* Pending append or reclaim authority can settle without an append birth
+   or checkpoint epoch change. Do not spend the attempt before this gate. *)
+Definition begin_attempt ready recorded pinned := ready && due recorded pinned.
+Definition record_attempt ready recorded pinned :=
+  recorded || begin_attempt ready recorded pinned.
+
+Theorem unsettled_work_keeps_attempt_state recorded pinned :
+  record_attempt false recorded pinned = recorded.
+Proof. destruct recorded; reflexivity. Qed.
+
+Theorem settled_work_retries_at_the_same_frontier :
+  begin_attempt true (record_attempt false false false) false = true.
+Proof. reflexivity. Qed.
+
+Theorem eligible_attempt_still_bounds_repeated_no_fit :
+  begin_attempt true (record_attempt true false false) false = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions unsettled_work_keeps_attempt_state.
+Print Assumptions settled_work_retries_at_the_same_frontier.
+Print Assumptions eligible_attempt_still_bounds_repeated_no_fit.

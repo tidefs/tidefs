@@ -9428,12 +9428,23 @@ impl LocalObjectStore {
         }) && self.raw_online_checkpoint_has_pressure()
     }
 
+    /// These states can settle without advancing the raw replay frontier.
+    /// Check them before recording an attempt as well as before planning.
+    fn raw_checkpoint_authority_settled(&self) -> bool {
+        self.prepublication_append_start.is_none()
+            && !self.prepublication_tail_verification_deferred
+            && !self.dead_object_reclaim_queue_dirty
+            && !self.reclaim_receipts_dirty
+            && !self.snapshot_extent_pin_set_dirty
+    }
+
     fn raw_online_checkpoint_has_pressure(&self) -> bool {
         let Some(active) = self.raw_span else {
             return false;
         };
         !self.read_only
             && !self.raw_span_transition_uncertain
+            && self.raw_checkpoint_authority_settled()
             && self.raw_read_generation.load(Ordering::Acquire) & RawReadLease::PIN_MASK == 0
             && self.supports_raw_retirement()
             && self
@@ -9500,12 +9511,7 @@ impl LocalObjectStore {
         let Some(active) = self.raw_span.filter(|_| self.pool_bound_block_member) else {
             return Ok(None);
         };
-        if self.prepublication_append_start.is_some()
-            || self.prepublication_tail_verification_deferred
-            || self.dead_object_reclaim_queue_dirty
-            || self.reclaim_receipts_dirty
-            || self.snapshot_extent_pin_set_dirty
-        {
+        if !self.raw_checkpoint_authority_settled() {
             return Ok(None);
         }
         let empty = active.has_empty_checkpoint(self.current_offset);
