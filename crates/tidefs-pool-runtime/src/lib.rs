@@ -3248,7 +3248,7 @@ impl VolumeReadPlan {
     }
 }
 
-/// Bounded, unpublished work for up to two dirty leaves. The exclusive volume borrow
+/// Bounded, unpublished work for up to four dirty leaves. The exclusive volume borrow
 /// prevents edits, resize and re-prepare until the flush consumes or drops it.
 #[must_use]
 pub struct PreparedLocalVolumeFlush<'a> {
@@ -3732,13 +3732,13 @@ impl PoolVolume {
     /// Whether this handle can prepare its current image without the Pool.
     #[must_use]
     pub fn can_prepare_local_flush(&self) -> bool {
-        (1..=2).contains(&self.dirty_ranges.len())
+        (1..=4).contains(&self.dirty_ranges.len())
             && self.root.generation < u64::MAX
             && self.dirty_ranges.values().map(|dirty| dirty.edits.len()).sum::<usize>()
                 <= volume_ranges::PAYLOAD_BLOCKS
     }
 
-    /// Pack up to 64 KiB across at most two local leaves without touching the
+    /// Pack up to 64 KiB across at most four local leaves without touching the
     /// Pool. No append space, receipts, or root are selected here.
     pub fn prepare_local_flush(&mut self) -> Option<PreparedLocalVolumeFlush<'_>> {
         if !self.can_prepare_local_flush() {

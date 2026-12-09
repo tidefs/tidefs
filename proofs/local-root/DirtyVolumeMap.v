@@ -51,19 +51,21 @@ Theorem prepared_leaf_refused_without_authority image current credit :
 Proof. unfold select_leaf. intros [-> | ->]; [reflexivity | now destruct current]. Qed.
 
 (* Moving a bounded list of leaves before owner entry preserves the ordered
-   patches. One aggregate edit budget bounds both leaves together. *)
+   patches. Bound the number of leaves separately from the aggregate edit
+   budget: preparing one leaf can also copy its existing span metadata. *)
 Definition pack_bounded (edits : Image -> nat) budget (images : list Image) :=
-  if (length images <=? 2) &&
+  if (1 <=? length images) && (length images <=? 4) &&
      (fold_right (fun image total => edits image + total) 0 images <=? budget)
   then Some (map pack images) else None.
 
 Theorem bounded_preparation_keeps_order_and_budget edits budget images leaves :
   pack_bounded edits budget images = Some leaves ->
-  leaves = map pack images /\ length images <= 2 /\
+  leaves = map pack images /\ 1 <= length images <= 4 /\
   fold_right (fun image total => edits image + total) 0 images <= budget.
 Proof.
   unfold pack_bounded. destruct (_ && _) eqn:Bound; [|discriminate].
-  intro H. inversion H. apply andb_true_iff in Bound as [Count Edits].
+  intro H. inversion H. apply andb_true_iff in Bound as [Bounds Edits].
+  apply andb_true_iff in Bounds as [Nonempty Count].
   repeat split; now apply Nat.leb_le.
 Qed.
 End PreparedLeaf.

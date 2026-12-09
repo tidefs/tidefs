@@ -85,6 +85,12 @@ boundary; FUSE must sync while block preparation is held on the candidate.
 `cross-guarded` adds one 4 KiB block to the same two leaves and must still
 wait. All rows check the exact volume data and surrounding holes on reopen.
 
+Use `leaves-serial` on the hash-gated baseline and `leaves-overlap` on the
+candidate. Both stage 64 KiB across four leaves. FUSE must sync while the
+hash is held only on the candidate. `leaves-guarded` stages the same 64 KiB
+across five leaves and must still wait. `leaves-plain` checks the four-leaf
+case on an uninstrumented build. Reopen checks each edit and its neighbors.
+
 Run `instrument.py SOURCE copy` in a disposable source copy before building
 for `copy-serial` (baseline) or `copy-overlap` (candidate). The gate pauses an
 ordinary block write just after admission, before it copies into the private

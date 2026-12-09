@@ -35,6 +35,12 @@ COLD_PREFIX = hashlib.shake_256(b'not the requested range').digest(1 << 20)
 COLD_DATA = hashlib.shake_256(b'cold attached filesystem').digest(1 << 20)
 
 
+def leaf_writes(count):
+    blocks = (4, 4, 4, 4) if count == 4 else (4, 4, 4, 3, 1)
+    for leaf, length in enumerate(blocks):
+        yield leaf * BOUNDARY + 2 * BLOCK, bytes([0x61 + leaf]) * (length * BLOCK)
+
+
 def block_io(fd, offset, data, write=False):
     with mmap.mmap(-1, len(data)) as buf:
         if write:
@@ -90,7 +96,10 @@ def actor(kind, path):
         return
     fd = os.open(path, os.O_RDWR | (os.O_DIRECT if kind != 'file' else 0))
     try:
-        if kind in ('cross', 'cross-large'):
+        if kind in ('four-leaves', 'five-leaves'):
+            for offset, data in leaf_writes(4 if kind == 'four-leaves' else 5):
+                block_io(fd, offset, data, write=True)
+        elif kind in ('cross', 'cross-large'):
             data = CROSS_PAYLOAD + DIRTY_BLOCK if kind == 'cross-large' else CROSS_PAYLOAD
             block_io(fd, CROSS_START, data, write=True)
         elif kind not in ('file', 'copy', 'scan', 'scan-large', 'clean', 'clean-error'):
@@ -140,6 +149,8 @@ def scenario(cli, work, mode):
     pair_read = mode.startswith('block-read-pair-')
     gap = bytes(BLOCK) if mode == 'block-read-pair-gap' else b''
     cross = mode.startswith('cross-')
+    leaves = (5 if mode == 'leaves-guarded' else 4) if mode.startswith('leaves-') else 0
+    gated = mode not in ('plain', 'leaves-plain')
     copy = mode.startswith('copy-')
     scan = mode.startswith('scan-')
     large_scan = mode == 'scan-guarded'
@@ -285,7 +296,7 @@ def scenario(cli, work, mode):
                     assert f.write(COLD_PREFIX + COLD_DATA) == len(COLD_PREFIX) + len(COLD_DATA)
                     os.fsync(f.fileno())
                 export()
-            mount('live', instrument=mode != 'plain')
+            mount('live', instrument=gated)
             if not cold or mixed_read:
                 with writer_path.open('xb', buffering=0) as f:
                     assert f.write(b'old') == 3
@@ -321,6 +332,8 @@ def scenario(cli, work, mode):
                 block = start(kind, disks['volume'])
             elif cross:
                 block = start('cross-large' if mode == 'cross-guarded' else 'cross', disks['volume'])
+            elif leaves:
+                block = start('four-leaves' if leaves == 4 else 'five-leaves', disks['volume'])
             elif copy:
                 block = start('copy', disks['volume'])
             elif scan:
@@ -334,7 +347,7 @@ def scenario(cli, work, mode):
             fuse = start('cold' if cold else 'file', file)
             if mixed_read:
                 writer = start('file', writer_path)
-            if mode != 'plain':
+            if gated:
                 (row / 'arm').touch(exist_ok=False)
                 go(block)
                 wait_until((row / 'held').exists, [block, owner])
@@ -409,6 +422,10 @@ def scenario(cli, work, mode):
                         data = CROSS_PAYLOAD + DIRTY_BLOCK if mode == 'cross-guarded' else CROSS_PAYLOAD
                         block_io(fd, 0, PREFIX + bytes(BLOCK))
                         block_io(fd, CROSS_START - BLOCK, bytes(BLOCK) + data + bytes(BLOCK))
+                    elif leaves:
+                        block_io(fd, 0, PREFIX + bytes(BLOCK))
+                        for offset, data in leaf_writes(leaves):
+                            block_io(fd, offset - BLOCK, bytes(BLOCK) + data + bytes(BLOCK))
                     else:
                         block_io(fd, 0, PREFIX + bytes(BLOCK) + payload + bytes(BLOCK))
                 finally:
@@ -418,7 +435,7 @@ def scenario(cli, work, mode):
                 assert writer_path.read_bytes() == FILE
             export()
             print('exact FUSE and ublk bytes after reopen', flush=True)
-            if mode != 'plain':
+            if gated:
                 assert overlap == mode.endswith('overlap')
         except Exception:
             for path in sorted(row.glob('*.log')):
@@ -457,6 +474,7 @@ if __name__ == '__main__':
                                              'block-read-pair-gap',
                                              'mixed-read-serial', 'mixed-read-overlap',
                                              'cross-serial', 'cross-overlap', 'cross-guarded',
+                                             'leaves-serial', 'leaves-overlap', 'leaves-guarded', 'leaves-plain',
                                              'copy-serial', 'copy-overlap',
                                              'scan-serial', 'scan-overlap', 'scan-guarded'))
         args = parser.parse_args()
