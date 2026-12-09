@@ -83,6 +83,38 @@ fn range_batch_len(ranges: &[(u64, usize)]) -> io::Result<usize> {
     Ok(total)
 }
 
+struct RequestFrame {
+    bytes: [u8; HEADER + RANGE * MAX_RANGES],
+    len: usize,
+}
+
+impl RequestFrame {
+    fn new(ranges: &[(u64, usize)]) -> Self {
+        let mut bytes = [0; HEADER + RANGE * MAX_RANGES];
+        bytes[..4].copy_from_slice(&VERSION);
+        bytes[4..8].copy_from_slice(&(ranges.len() as u32).to_le_bytes());
+        for (row, &(offset, len)) in bytes[HEADER..].chunks_exact_mut(RANGE).zip(ranges) {
+            row[..8].copy_from_slice(&offset.to_le_bytes());
+            row[8..].copy_from_slice(&(len as u64).to_le_bytes());
+        }
+        Self { bytes, len: HEADER + RANGE * ranges.len() }
+    }
+
+    fn send(&self, stream: &UnixStream, fds: &[std::os::fd::BorrowedFd<'_>]) -> io::Result<usize> {
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
+        let mut ancillary = SendAncillaryBuffer::new(&mut space);
+        if !ancillary.push(SendAncillaryMessage::ScmRights(fds)) {
+            return Err(invalid("could not carry the positioned I/O descriptors"));
+        }
+        let sent = sendmsg(stream, &[IoSlice::new(&self.bytes[..self.len])], &mut ancillary,
+            SendFlags::NOSIGNAL)?;
+        if sent == 0 {
+            return Err(io::Error::from(io::ErrorKind::WriteZero));
+        }
+        Ok(sent)
+    }
+}
+
 /// The mount owns sockets, not workers. All clients for one node use the
 /// same service. Once admitted, a request does not retry I/O on disconnect.
 #[derive(Clone, Debug)]
@@ -117,37 +149,28 @@ impl Client {
         &self, lane: Lane, descriptors: &[std::os::fd::BorrowedFd<'_>], ranges: &[(u64, usize)],
     ) -> io::Result<UnixStream> {
         range_batch_len(ranges)?;
-        let mut frame = [0; HEADER + RANGE * MAX_RANGES];
-        frame[..4].copy_from_slice(&VERSION);
-        frame[4..8].copy_from_slice(&(ranges.len() as u32).to_le_bytes());
-        for (row, &(offset, len)) in frame[HEADER..].chunks_exact_mut(RANGE).zip(ranges) {
-            row[..8].copy_from_slice(&offset.to_le_bytes());
-            row[8..].copy_from_slice(&(len as u64).to_le_bytes());
-        }
-        let frame = &frame[..HEADER + RANGE * ranges.len()];
-        // Blocking submission provides backpressure, not a local fallback or
-        // EIO at a full accept queue. A deferred worker never waits for a drain.
+        let frame = RequestFrame::new(ranges);
         let mut stream = connect_lane(&self.directory, lane, false)?;
         require_root(&stream)?;
-        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
-        let mut ancillary = SendAncillaryBuffer::new(&mut space);
-        if !ancillary.push(SendAncillaryMessage::ScmRights(descriptors)) {
-            return Err(invalid("could not carry the positioned I/O descriptors"));
-        }
-        let sent = sendmsg(&stream, &[IoSlice::new(frame)], &mut ancillary, SendFlags::NOSIGNAL)?;
-        if sent == 0 {
-            return Err(io::Error::from(io::ErrorKind::WriteZero));
-        }
-        stream.write_all(&frame[sent..])?;
+        let sent = frame.send(&stream, descriptors)?;
+        stream.write_all(&frame.bytes[sent..frame.len])?;
         Ok(stream)
     }
 
     pub(crate) fn begin_read(&self, file: &File, ranges: &[(u64, usize)]) -> io::Result<PendingRead> {
         let len = range_batch_len(ranges)?;
         let output = read_output()?;
-        let stream = self.start(Lane::Read, &[file.as_fd(), output.as_fd()], ranges)?;
-        stream.set_nonblocking(true)?;
-        Ok(PendingRead { stream, output, len, status: [0; 4], header_read: 0 })
+        let frame = RequestFrame::new(ranges);
+        let handoff = match try_submit_read(&self.directory, file, &output, &frame)? {
+            Some(stream) => ReadHandoff::Submitted(stream),
+            None => ReadHandoff::Parked {
+                directory: self.directory.clone(),
+                file: file.try_clone()?,
+                frame,
+                retry: RetryClock::new()?,
+            },
+        };
+        Ok(PendingRead { handoff, output, len, completion: StatusRead::default() })
     }
 
     pub fn read_exact_at(&self, file: &File, out: &mut [u8], offset: u64) -> io::Result<()> {
@@ -187,62 +210,117 @@ impl Client {
         self.fence.lock().unwrap().take();
     }
 
-    fn start_write(
-        &self, file: &File, input: Option<&File>, offset: u64, len: usize,
-    ) -> io::Result<PendingWrite> {
+    fn import_fence(&self) -> io::Result<File> {
+        self.fence.lock().unwrap().as_ref()
+            .ok_or_else(|| io::Error::other("host write admission is closed"))?.try_clone()
+    }
+
+    fn fence_uncertain(&self) {
+        self.write_uncertain.store(true, Ordering::Release);
+    }
+
+    fn try_submit_write(&self, file: &File, input: &File, frame: &RequestFrame)
+        -> io::Result<Option<UnixStream>>
+    {
         self.write_allowed()?;
-        let fence = self.fence.lock().unwrap().as_ref()
-            .ok_or_else(|| io::Error::other("host write admission is closed"))?.try_clone()?;
-        let descriptors = [file.as_fd(), fence.as_fd(), input.unwrap_or(file).as_fd()];
-        // A transport failure may happen after a worker received all of the
-        // frame or while its syscall is still running. Fence the entire Pool,
-        // not just this descriptor. Only reopen plus the OFD fence can retry.
-        let stream = self.start(Lane::Write, &descriptors[..2 + usize::from(input.is_some())],
-            &[(offset, len)]).inspect_err(|_| self.write_uncertain.store(true, Ordering::Release))?;
-        Ok(PendingWrite { stream, write_uncertain: Arc::clone(&self.write_uncertain), joined: false })
+        let fence = self.import_fence()?;
+        try_submit(&self.directory, Lane::Write, &[file.as_fd(), fence.as_fd(), input.as_fd()],
+            frame, || self.fence_uncertain())
     }
 
     pub(crate) fn begin_write(&self, file: &File, offset: u64, bytes: &[u8]) -> io::Result<PendingWrite> {
         self.write_allowed()?;
+        let ranges = [(offset, bytes.len())];
+        range_batch_len(&ranges)?;
+        // Preparation of the input is separate from the nonblocking post.
         let input = File::from(memfd_create("tidefs-write-input", MemfdFlags::CLOEXEC)?);
         input.write_all_at(bytes, 0)?;
-        self.start_write(file, Some(&input), offset, bytes.len())
+        let frame = RequestFrame::new(&ranges);
+        let handoff = match self.try_submit_write(file, &input, &frame)? {
+            Some(stream) => WriteHandoff::Posted(stream),
+            None => WriteHandoff::Parked { file: file.try_clone()?, input, frame, retry: RetryClock::new()? },
+        };
+        Ok(PendingWrite { client: self.clone(), handoff, completion: StatusRead::default() })
     }
 
-    /// `fence` is an open description with a Pool import lock held, not a
-    /// pathname. SCM_RIGHTS retains the lock beyond the submitting PID.
+    /// The synchronous carrier also holds the exact import description until
+    /// terminal I/O. It does not retry failed or uncertain writes.
     pub(crate) fn write_all_at(&self, file: &File, bytes: &[u8], offset: u64) -> io::Result<()> {
         for (index, chunk) in bytes.chunks(MAX_BYTES).enumerate() {
             let start = offset.checked_add((index * MAX_BYTES) as u64)
                 .ok_or_else(|| invalid("positioned write offset overflow"))?;
-            let mut pending = self.start_write(file, None, start, chunk.len())?;
-            pending.stream.write_all(chunk)?;
-            pending.wait()?;
+            self.begin_write(file, start, chunk)?.wait()?;
         }
         Ok(())
     }
 }
 
-#[must_use = "a submitted member write must be joined before retiring its batch"]
+enum WriteHandoff {
+    Parked { file: File, input: File, frame: RequestFrame, retry: RetryClock },
+    Posted(UnixStream),
+    Complete,
+}
+
+#[must_use = "a posted member write must finish before publication"]
 pub(crate) struct PendingWrite {
-    stream: UnixStream,
-    write_uncertain: Arc<AtomicBool>,
-    joined: bool,
+    client: Client,
+    handoff: WriteHandoff,
+    completion: StatusRead,
 }
 
 impl PendingWrite {
+    fn poll(&mut self) -> io::Result<bool> {
+        let stream = match &mut self.handoff {
+            WriteHandoff::Parked { file, input, frame, retry } => {
+                if !retry.expired()? {
+                    return Ok(false);
+                }
+                match self.client.try_submit_write(file, input, frame)? {
+                    Some(stream) => {
+                        self.handoff = WriteHandoff::Posted(stream);
+                        return self.poll();
+                    }
+                    None => {
+                        retry.arm()?;
+                        return Ok(false);
+                    }
+                }
+            }
+            WriteHandoff::Posted(stream) => stream,
+            WriteHandoff::Complete => return Ok(true),
+        };
+        if !self.completion.poll(stream)? {
+            return Ok(false);
+        }
+        self.handoff = WriteHandoff::Complete;
+        Ok(true)
+    }
+
+    // Only the existing synchronous caller waits here. A detached caller
+    // polls the same state and returns to dispatch on Pending.
     pub(crate) fn wait(mut self) -> io::Result<()> {
-        status(&mut self.stream)?;
-        self.joined = true;
+        use rustix::event::{poll, PollFd, PollFlags};
+        while !self.poll()? {
+            let fd = match &self.handoff {
+                WriteHandoff::Parked { retry, .. } => retry.0.as_fd(),
+                WriteHandoff::Posted(stream) => stream.as_fd(),
+                WriteHandoff::Complete => unreachable!(),
+            };
+            match poll(&mut [PollFd::from_borrowed_fd(fd, PollFlags::IN)], None) {
+                Ok(_) | Err(rustix::io::Errno::INTR) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
         Ok(())
     }
 }
 
 impl Drop for PendingWrite {
     fn drop(&mut self) {
-        if !self.joined {
-            // Even a reported write error may have installed a partial prefix.
-            self.write_uncertain.store(true, Ordering::Release);
+        if matches!(&self.handoff, WriteHandoff::Posted(_)) {
+            // Errors may leave a partial write on media. Parked attempts
+            // have not sent a frame and do not by themselves fence mutation.
+            self.client.fence_uncertain();
         }
     }
 }
@@ -253,33 +331,136 @@ fn read_output() -> io::Result<File> {
     Ok(memfd_create("tidefs-read-output", MemfdFlags::CLOEXEC)?.into())
 }
 
+// A full AF_UNIX accept queue returns EAGAIN without a connected socket.
+// A timer is needed only for a parked submission, not for successful posts.
+// Do not treat lack of an accept slot as a media error or retry a partial post.
+fn try_submit_read(directory: &Path, file: &File, output: &File, frame: &RequestFrame)
+    -> io::Result<Option<UnixStream>>
+{
+    try_submit(directory, Lane::Read, &[file.as_fd(), output.as_fd()], frame, || {})
+}
+
+fn try_submit(directory: &Path, lane: Lane, fds: &[std::os::fd::BorrowedFd<'_>],
+    frame: &RequestFrame, partial: impl FnOnce()) -> io::Result<Option<UnixStream>>
+{
+    let stream = match connect_lane(directory, lane, true) {
+        Ok(stream) => stream,
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    require_root(&stream)?;
+    match frame.send(&stream, fds) {
+        Ok(n) if n == frame.len => Ok(Some(stream)),
+        Ok(_) => {
+            partial();
+            Err(invalid("partial host I/O submission"))
+        }
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+struct RetryClock(File);
+
+impl RetryClock {
+    fn new() -> io::Result<Self> {
+        use rustix::time::{timerfd_create, TimerfdClockId, TimerfdFlags};
+        let clock = Self(timerfd_create(TimerfdClockId::Monotonic,
+            TimerfdFlags::CLOEXEC | TimerfdFlags::NONBLOCK)?.into());
+        clock.arm()?;
+        Ok(clock)
+    }
+
+    fn arm(&self) -> io::Result<()> {
+        use rustix::time::{timerfd_settime, Itimerspec, TimerfdTimerFlags, Timespec};
+        timerfd_settime(&self.0, TimerfdTimerFlags::empty(), &Itimerspec {
+            it_interval: Timespec { tv_sec: 0, tv_nsec: 0 },
+            it_value: Timespec { tv_sec: 0, tv_nsec: 5_000_000 },
+        })?;
+        Ok(())
+    }
+
+    fn expired(&mut self) -> io::Result<bool> {
+        loop {
+            match self.0.read(&mut [0; 8]) {
+                Ok(8) => return Ok(true),
+                Ok(_) => return Err(invalid("short host-lane retry notification")),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+enum ReadHandoff {
+    Parked { directory: PathBuf, file: File, frame: RequestFrame, retry: RetryClock },
+    Submitted(UnixStream),
+}
+
 pub(crate) struct PendingRead {
-    stream: UnixStream,
+    handoff: ReadHandoff,
     output: File,
     len: usize,
-    status: [u8; 4],
-    header_read: usize,
+    completion: StatusRead,
 }
 
 impl PendingRead {
     pub(crate) fn fd(&self) -> std::os::fd::RawFd {
-        std::os::fd::AsRawFd::as_raw_fd(&self.stream)
+        use std::os::fd::AsRawFd;
+        match &self.handoff {
+            ReadHandoff::Parked { retry, .. } => retry.0.as_raw_fd(),
+            ReadHandoff::Submitted(stream) => stream.as_raw_fd(),
+        }
     }
 
     pub(crate) fn poll(&mut self) -> io::Result<Option<Vec<u8>>> {
-        while self.header_read < self.status.len() {
-            match self.stream.read(&mut self.status[self.header_read..]) {
+        let stream = match &mut self.handoff {
+            ReadHandoff::Parked { directory, file, frame, retry } => {
+                if !retry.expired()? {
+                    return Ok(None);
+                }
+                match try_submit_read(directory, file, &self.output, frame)? {
+                    Some(stream) => {
+                        self.handoff = ReadHandoff::Submitted(stream);
+                        return self.poll();
+                    }
+                    None => {
+                        retry.arm()?;
+                        return Ok(None);
+                    }
+                }
+            }
+            ReadHandoff::Submitted(stream) => stream,
+        };
+        if !self.completion.poll(stream)? {
+            return Ok(None);
+        }
+        let mut bytes = vec![0; self.len];
+        self.output.read_exact_at(&mut bytes, 0)?;
+        Ok(Some(bytes))
+    }
+}
+
+#[derive(Default)]
+struct StatusRead {
+    status: [u8; 4],
+    read: usize,
+}
+
+impl StatusRead {
+    fn poll(&mut self, stream: &mut UnixStream) -> io::Result<bool> {
+        while self.read < self.status.len() {
+            match stream.read(&mut self.status[self.read..]) {
                 Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof)),
-                Ok(n) => self.header_read += n,
+                Ok(n) => self.read += n,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
                 Err(error) => return Err(error),
             }
         }
         decode_status(self.status)?;
-        let mut bytes = vec![0; self.len];
-        self.output.read_exact_at(&mut bytes, 0)?;
-        Ok(Some(bytes))
+        Ok(true)
     }
 }
 
@@ -353,16 +534,10 @@ fn execute(stream: &mut UnixStream, lane: Lane, bytes: &mut Vec<u8>) -> io::Resu
             file.read_exact_at(bytes, ranges[0].0)?;
             Ok(total)
         }
+        // The import description stays held until this syscall is terminal.
         (Lane::Write, [file, _fence, input]) if count == 1 => {
             bytes.resize(total, 0);
             input.read_exact_at(bytes, 0)?;
-            file.write_all_at(bytes, ranges[0].0)?;
-            Ok(0)
-        }
-        // This open description is held until the data syscall returns.
-        (Lane::Write, [file, _fence]) if count == 1 => {
-            bytes.resize(total, 0);
-            stream.read_exact(bytes)?;
             file.write_all_at(bytes, ranges[0].0)?;
             Ok(0)
         }
