@@ -3282,6 +3282,12 @@ pub struct PreparedLocalVolumeRead<'a> {
     read: VolumeReadPlan,
 }
 
+/// A checked standalone block result, either finished or pinned for I/O.
+pub enum LocalExportBlockRead<'a> {
+    Detached(PreparedLocalVolumeRead<'a>),
+    Complete(Vec<u8>),
+}
+
 enum StagedReadEdit<'a> {
     Prefix(StagedReadBlock<'a>),
     Replace {
@@ -3471,6 +3477,46 @@ impl PoolVolume {
             copied += take;
         }
         Ok(output)
+    }
+
+    /// Select one standalone export block under the owner. If a member pin
+    /// cannot carry the read outside the owner, use the same checked spans.
+    pub fn prepare_local_export_block_read(
+        &self,
+        runtime: &PoolRuntime,
+        block: u64,
+    ) -> Result<LocalExportBlockRead<'_>> {
+        use volume_ranges::BLOCK;
+        self.claim.check_owner(runtime, self.dataset_id)?;
+        let (offset, len) = self.read_bounds(block, 1)?;
+        let chunk = (offset / VOLUME_CHUNK_SIZE) as u64;
+        if self.export_pin.is_none() || len != BLOCK || self.dirty_ranges.contains_key(&chunk) {
+            return self
+                .read_blocks(runtime, block, 1)
+                .map(LocalExportBlockRead::Complete);
+        }
+        let pool = runtime.pool();
+        let within = offset % VOLUME_CHUNK_SIZE;
+        let Some(leaf) = lookup_volume_map(
+            pool,
+            self.root.map_root,
+            self.root.geometry.map_level(),
+            chunk,
+        )?
+        else {
+            return Ok(LocalExportBlockRead::Complete(vec![0; BLOCK]));
+        };
+        let spans = volume_leaf_spans(pool, leaf)?;
+        if let Some(read) = Self::prepare_read_spans(pool, &spans, within, BLOCK, false)? {
+            return Ok(LocalExportBlockRead::Detached(PreparedLocalVolumeRead {
+                _volume: self,
+                edit: None,
+                read,
+            }));
+        }
+        let mut bytes = vec![0; BLOCK];
+        read_volume_spans(pool, &spans, within, &mut bytes)?;
+        Ok(LocalExportBlockRead::Complete(bytes))
     }
 
     /// Select up to two committed payloads in an unedited range. A read may
