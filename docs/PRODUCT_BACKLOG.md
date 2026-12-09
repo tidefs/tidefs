@@ -514,10 +514,12 @@ it waited. Both files reopened with exact bytes, and `SEEK_HOLE` and
 `SEEK_DATA` confirmed the leading hole. The two credits, placement and
 ordered publication are unchanged.
 
-**Taken — detached preparation for two sparse new-file extents (snajpagent):**
-prepare a bounded two-extent image outside the mounted FUSE Pool owner when
-the extents occupy distinct chunks and the predecessor is empty. Keep exact
-buffer and policy revalidation, existing credits, and publication order.
+**Detached preparation for two sparse new-file extents:** the bounded FUSE
+path accepts a whole-chunk prefix and a separate extent ending at EOF on
+an empty predecessor. In the [Linux FUSE regression](../validation/local-write-preparation/README.md),
+the root synced while the child encoded; on `d618e0b0e` it waited. Extents
+sharing a chunk still took the guarded path. Reopen verified exact bytes
+and the hole. Preparation credits and Pool publication order are unchanged.
 
 **POSIX append preserves unrelated read views:** mounted `O_APPEND` selects
 EOF and stages the write under one owner guard, without withdrawing another
