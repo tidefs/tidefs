@@ -338,8 +338,18 @@ pub struct PoolImportOwner {
     imported: ImportedPool,
     device_paths: Vec<PathBuf>,
     lock_dir: PathBuf,
-    read_only: bool,
+    labels: OwnedLabels,
     import_record: File,
+}
+
+#[derive(Debug)]
+enum OwnedLabels {
+    Unchanged,
+    PendingMount {
+        devices: Vec<DeviceHandle>,
+        recovery_commit_group: u64,
+    },
+    Active,
 }
 
 impl PoolImportOwner {
@@ -347,6 +357,27 @@ impl PoolImportOwner {
     #[must_use]
     pub fn imported(&self) -> &ImportedPool {
         &self.imported
+    }
+
+    /// Activate a mounted writer's labels after its read-only access probe.
+    /// A caller that resolves read-only does not invoke this operation.
+    pub fn activate_mount_labels(&mut self) -> Result<(), ImportError> {
+        if !matches!(self.labels, OwnedLabels::PendingMount { .. }) {
+            return Ok(());
+        }
+        let _claim = self.retain_member_io()?;
+        let OwnedLabels::PendingMount { mut devices, recovery_commit_group } =
+            std::mem::replace(&mut self.labels, OwnedLabels::Active)
+        else {
+            unreachable!("pending mount label activation");
+        };
+        // If a write fails after partially activating the roster, startup
+        // unwind must still follow the active-label export path.
+        PoolImport::activate_admitted_labels(
+            &self.imported.config,
+            recovery_commit_group,
+            &mut devices,
+        )
     }
 
     /// Keep the exact local import record locked until a delegated member
@@ -395,8 +426,8 @@ impl PoolImportOwner {
     ) -> Result<(), ImportError> {
         self.lock_for_export()?;
         let pool_uuid = self.imported.config.pool_uuid;
-        if self.read_only {
-            // Read-only export has no label write path to check the roster.
+        if !matches!(self.labels, OwnedLabels::Active) {
+            // Without activation, export has no label write path to check the roster.
             let entries = tidefs_pool_scan::scan_labels(current_device_paths).map_err(|error| {
                 ImportError::Assembly {
                     msg: error.to_string(),
@@ -419,7 +450,7 @@ impl PoolImportOwner {
     pub fn export(self) -> Result<(), ImportError> {
         self.lock_for_export()?;
         let pool_uuid = self.imported.config.pool_uuid;
-        if !self.read_only {
+        if matches!(self.labels, OwnedLabels::Active) {
             export_pool_labels(&self.device_paths, pool_uuid, false)?;
         }
         release_import_lock(&self.lock_dir, &pool_uuid)
@@ -559,7 +590,8 @@ pub fn pool_import_owned(
 
 /// Admit an ordinary filesystem mount only when the selected members are
 /// supported by the mounted raw-only recovery path. Refuse encrypted media
-/// before taking import custody, not after opening the mounted filesystem.
+/// before taking import custody. Take the claim without changing labels;
+/// the mounted owner activates them only after its access probe succeeds.
 pub fn pool_import_owned_for_filesystem_mount(
     device_paths: &[PathBuf],
     lock_dir: &Path,
@@ -637,11 +669,21 @@ fn pool_import_owned_inner(
         config: admission.config().clone(),
         stats,
     };
+    let labels = if read_only {
+        OwnedLabels::Unchanged
+    } else if filesystem_mount {
+        OwnedLabels::PendingMount {
+            devices: admission.devices,
+            recovery_commit_group: admission.recovery_commit_group,
+        }
+    } else {
+        OwnedLabels::Active
+    };
     Ok(PoolImportOwner {
         imported,
         device_paths: device_paths.to_vec(),
         lock_dir: lock_dir.to_path_buf(),
-        read_only,
+        labels,
         import_record,
     })
 }
@@ -1273,6 +1315,7 @@ fn verify_disjoint_member_ranges(devices: &mut [DeviceHandle]) -> Result<(), Imp
 }
 
 /// An open handle to a leaf device (raw block device or file).
+#[derive(Debug)]
 struct DeviceHandle {
     /// Absolute path to the device node.
     device_path: PathBuf,
@@ -2349,7 +2392,7 @@ impl PoolImport {
             }
             return Err(error);
         }
-        if !read_only {
+        if !read_only && !filesystem_mount {
             self.activate_pool_labels()?;
         }
         self.detect_in_progress_removal();
@@ -2695,13 +2738,19 @@ impl PoolImport {
             return Ok(());
         }
 
-        let recovery_cg = self.recovery_commit_group;
-        let pool_name = self.pool_config.pool_name.clone();
-        let topology_gen = self.pool_config.topology_generation;
-        let device_count = self.pool_config.device_count;
-        let redundancy_policy = self.pool_config.redundancy_policy;
+        Self::activate_admitted_labels(
+            &self.pool_config,
+            self.recovery_commit_group,
+            &mut self.devices,
+        )
+    }
 
-        for device in &mut self.devices {
+    fn activate_admitted_labels(
+        config: &PoolConfig,
+        recovery_cg: u64,
+        devices: &mut [DeviceHandle],
+    ) -> Result<(), ImportError> {
+        for device in devices {
             // Read and decode the existing label.
             let old_buf = device.read_label_bytes()?;
             let old_label = tidefs_types_pool_label_core::decode_label(&old_buf).map_err(|e| {
@@ -2715,13 +2764,13 @@ impl PoolImport {
             let mut new_label = tidefs_types_pool_label_core::PoolLabelV1::new(
                 old_label.pool_guid,
                 old_label.device_guid,
-                &pool_name,
+                &config.pool_name,
             );
             new_label.pool_state = tidefs_types_pool_label_core::PoolState::Active;
             new_label.commit_group = recovery_cg;
             new_label.label_commit_group = recovery_cg;
-            new_label.topology_generation = topology_gen;
-            new_label.device_count = device_count;
+            new_label.topology_generation = config.topology_generation;
+            new_label.device_count = config.device_count;
             new_label.device_index = old_label.device_index;
             new_label.device_class = old_label.device_class;
             new_label.device_capacity_bytes = old_label.device_capacity_bytes;
@@ -2734,7 +2783,7 @@ impl PoolImport {
             new_label.device_read_errors = old_label.device_read_errors;
             new_label.device_write_errors = old_label.device_write_errors;
             new_label.device_checksum_errors = old_label.device_checksum_errors;
-            new_label.redundancy_policy = redundancy_policy;
+            new_label.redundancy_policy = config.redundancy_policy;
 
             // Seal (compute checksum), encode, and write.
             let out_buf = encode_label_update_preserving_device_layout(
@@ -3567,6 +3616,39 @@ mod tests {
 
         import.verify_superblock().unwrap();
         assert!(import.stats.superblock_verified);
+    }
+
+    #[test]
+    fn ordinary_mount_keeps_exact_claim_without_label_writes_until_activation() {
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member");
+        let lock_dir = dir.path().join("locks");
+        let guid = [0xAA; 16];
+        write_test_label_for_device(
+            &mut File::create(&member).unwrap(), guid, [1; 16],
+            "mount_probe", 0, 1, PoolState::Exported,
+        );
+        let devices = std::slice::from_ref(&member);
+        let lock = lock_dir.join(hex_uuid(&guid));
+        let before = fs::read(&member).unwrap();
+        let owner = pool_import_owned_for_filesystem_mount(devices, &lock_dir, false).unwrap();
+        assert_eq!(fs::read(&member).unwrap(), before);
+        assert!(matches!(
+            pool_import_owned_for_filesystem_mount(devices, &lock_dir, false),
+            Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == guid
+        ));
+        owner.export().unwrap();
+        assert!(!lock.exists());
+        assert_eq!(fs::read(&member).unwrap(), before);
+
+        let mut owner = pool_import_owned_for_filesystem_mount(devices, &lock_dir, false).unwrap();
+        owner.activate_mount_labels().unwrap();
+        let active = fs::read(&member).unwrap();
+        assert_eq!(tidefs_types_pool_label_core::decode_label(&active).unwrap().pool_state, PoolState::Active);
+        owner.export().unwrap();
+        assert!(!lock.exists());
+        let exported = fs::read(&member).unwrap();
+        assert_eq!(tidefs_types_pool_label_core::decode_label(&exported).unwrap().pool_state, PoolState::Exported);
     }
 
     #[test]

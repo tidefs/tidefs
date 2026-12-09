@@ -1666,7 +1666,10 @@ struct StartedMount {
     cluster_vfs_rpc_owner: Option<cluster_vfs_rpc_owner::ClusterVfsRpcOwnerHandle>,
 }
 
-fn start_mount(config: &MountConfig) -> Result<StartedMount, String> {
+fn start_mount(
+    config: &MountConfig,
+    import_owner: Option<&mut tidefs_pool_import::PoolImportOwner>,
+) -> Result<StartedMount, String> {
     use std::fs;
 
     use tidefs_dataset_lifecycle::DatasetId;
@@ -1878,6 +1881,12 @@ fn start_mount(config: &MountConfig) -> Result<StartedMount, String> {
         } else {
             recovery_policy
         };
+        if !effective_mode.read_only {
+            if let Some(owner) = import_owner {
+                owner.activate_mount_labels()
+                    .map_err(|error| format!("activate mounted Pool labels: {error}"))?;
+            }
+        }
         let mut lfs = open_owner(effective_mode, open_recovery_policy)?;
         lfs.configure_write_workers(config.runtime.node_write_workers);
         lfs.configure_parity_workers(config.runtime.node_parity_workers);
@@ -2430,7 +2439,7 @@ pub fn run_mount(config: impl Into<MountRequest>) -> Result<(), String> {
 /// Returns a human-readable string on store-open, adapter-init, FUSE mount,
 /// startup-unwind, or clean-export failure.
 fn run_existing_mount(mut config: MountConfig) -> Result<(), String> {
-    let import_owner = config.import_owner.take();
+    let mut import_owner = config.import_owner.take();
     let _pid_guard = match PidFileGuard::from_environment() {
         Ok(guard) => guard,
         Err(primary_error) => {
@@ -2463,7 +2472,7 @@ fn run_existing_mount(mut config: MountConfig) -> Result<(), String> {
         shared_pool_owner,
         #[cfg(feature = "cluster")]
         mut cluster_vfs_rpc_owner,
-    } = match start_mount(&config) {
+    } = match start_mount(&config, import_owner.as_mut()) {
         Ok(started) => started,
         Err(primary_error) => {
             let mut errors = vec![primary_error];
