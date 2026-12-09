@@ -55,7 +55,7 @@ def stage(opts, dst):
             if not (opts.mixed_mirror or opts.mixed_pressure_mirror):
                 (out / 'mixed-single-prefix').touch()
             files.append((here / 'mixed-mirror', 'mixed-mirror'))
-            if opts.mixed_hold_pressure in ('catalog', 'create', 'snapshot', 'volume', 'clone', 'resize', 'filesystem-snapshot'):
+            if opts.mixed_hold_pressure in ('catalog', 'property', 'create', 'snapshot', 'volume', 'clone', 'resize', 'filesystem-snapshot'):
                 files.append((here / 'catalog-pressure', 'catalog-pressure'))
             (out / 'test-key').write_text(os.urandom(32).hex())
             if opts.mixed_receipt:
@@ -460,7 +460,7 @@ def main():
                        help='retain a detached secondary close error across a busy primary and export retry')
     modes.add_argument('--volume-fragment-reads', choices=('single', 'repeated'),
                        help='count exact backing payload reads of a fragmented named-volume range')
-    modes.add_argument('--mixed-hold-pressure', choices=('fuse', 'ublk', 'catalog', 'create', 'snapshot', 'volume', 'clone', 'resize', 'filesystem-snapshot'),
+    modes.add_argument('--mixed-hold-pressure', choices=('fuse', 'ublk', 'catalog', 'property', 'create', 'snapshot', 'volume', 'clone', 'resize', 'filesystem-snapshot'),
                        help='sync an already accepted write after pressure from the sibling carrier')
     modes.add_argument('--mixed-resize-pressure', action='store_true',
                        help='verify low-space shrink refuses without writing and reopens exact')
@@ -506,8 +506,8 @@ def main():
         p.error('--standalone-export requires --ordinary-ublk-fence')
     if not opts.mixed_mirror and (opts.mixed_receipt or opts.mixed_erasure):
         p.error('mixed receipt and erasure options require --mixed-mirror')
-    if opts.mixed_pressure_mirror and opts.mixed_hold_pressure not in ('catalog', 'create', 'filesystem-snapshot', 'snapshot', 'volume', 'clone', 'resize'):
-        p.error('--mixed-pressure-mirror requires --mixed-hold-pressure catalog, create, filesystem-snapshot, snapshot, volume, clone, or resize')
+    if opts.mixed_pressure_mirror and opts.mixed_hold_pressure not in ('catalog', 'property', 'create', 'filesystem-snapshot', 'snapshot', 'volume', 'clone', 'resize'):
+        p.error('--mixed-pressure-mirror requires --mixed-hold-pressure catalog, property, create, filesystem-snapshot, snapshot, volume, clone, or resize')
     if opts.mixed_hold_pressure == 'resize' and not opts.mixed_pressure_mirror:
         p.error('--mixed-hold-pressure resize requires --mixed-pressure-mirror')
     opts.mixed_loss |= opts.mixed_retire
@@ -648,6 +648,8 @@ def main():
             markers = ('M2:mixed-held-write-accepted', f'M2:mixed-held-write-synced {carrier} ')
             if held == 'catalog':
                 markers += ('M2:mixed-catalog-refused-without-writes ',)
+            elif held == 'property':
+                markers += ('M2:mixed-property-refused-without-writes ',)
             elif held == 'create':
                 markers += ('M2:mixed-create-refused-without-writes ',)
             elif held in ('snapshot', 'filesystem-snapshot'):
@@ -679,7 +681,7 @@ def main():
                 enough = (synced[2:4] == [volumes, files]
                           and (v, f) == ((128, 16) if members else (1648, 68))
                           and synced[4:] == ['snapshot-refused'])
-            if members and held == 'catalog':
+            if members and held in ('catalog', 'property'):
                 enough = (synced[2:4] == [volumes, files] and int(files) == 16
                           and 128 < int(volumes) < 4096 and synced[4:] == ['write-refused'])
             if members and held in ('create', 'snapshot', 'volume', 'clone', 'resize'):
@@ -705,6 +707,12 @@ def main():
                 raise RuntimeError(f'invalid catalog pressure boundary: {name}, {synced}')
             cmdline += f' tidefs_catalog={name}'
             markers += (f'M2:mixed-catalog-cold-exact {name}',)
+        elif held == 'property':
+            _, selected, attempts = next(line.split() for line in seen if line.startswith('M2:mixed-property-refused-without-writes '))
+            if selected not in ('2', '3') or not (0 <= int(attempts) < 1024) or synced[4:] != ['write-refused']:
+                raise RuntimeError(f'invalid Pool property pressure boundary: {selected}, {attempts}, {synced}')
+            cmdline += f' tidefs_catalog=property-{selected}'
+            markers += (f'M2:mixed-catalog-cold-exact property-{selected}',)
         elif held == 'create':
             count = int(next(line.split()[1] for line in seen if line.startswith('M2:mixed-create-refused-without-writes ')))
             expected_stop = 'catalog-refused' if members else 'write-refused'

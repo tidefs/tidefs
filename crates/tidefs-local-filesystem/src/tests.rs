@@ -15015,17 +15015,24 @@ fn pool_property_persistence_refuses_compression_without_build_feature() {
 
     let root = temp_root("property-gate-disabled-data-policy");
     let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open");
-    fs.pool_properties_mut()
-        .expect("access pool properties")
-        .set_local(
-            PropertyKey::new("compression.algorithm"),
-            PropertyValue::String("zstd".into()),
-        );
+    let key = PropertyKey::new("compression.algorithm");
+    let mut props = fs.pool_properties().clone();
+    props.set_local(
+        key.clone(),
+        PropertyValue::String("zstd".into()),
+    );
     assert!(matches!(
-        fs.persist_pool_properties(),
+        fs.replace_pool_properties(props),
         Err(FileSystemError::Unsupported { .. })
     ));
-    fs.recovery_policy = RecoveryPolicy::ReadOnly;
+    assert!(fs.pool_properties().get(&key).is_none());
+    let file = fs.create_file("/survivor", 0o644).expect("create after refusal");
+    fs.write_file("/survivor", 0, b"accepted").expect("write after refusal");
+    fs.flush_write_buffer(file.inode_id).expect("sync after refusal");
+    drop(fs);
+    let fs = LocalFileSystem::open_with_options(&root, options()).expect("reopen");
+    assert!(fs.pool_properties().get(&key).is_none());
+    assert_eq!(fs.read_file("/survivor").expect("reopen file"), b"accepted");
     drop(fs);
     cleanup(&root);
 }
@@ -15038,13 +15045,12 @@ fn mount_refuses_persisted_non_string_compression_algorithm() {
     let root = temp_root("property-gate-non-string-compression");
     {
         let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("first open");
-        fs.pool_properties_mut()
-            .expect("access pool properties")
-            .set_local(
-                PropertyKey::new("compression.algorithm"),
-                PropertyValue::Bool(true),
-            );
-        fs.persist_pool_properties()
+        let mut props = fs.pool_properties().clone();
+        props.set_local(
+            PropertyKey::new("compression.algorithm"),
+            PropertyValue::Bool(true),
+        );
+        fs.replace_pool_properties(props)
             .expect("persist non-string compression property fixture");
     }
 

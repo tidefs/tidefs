@@ -357,6 +357,12 @@ succeed. At the low-space boundary, a refusal must write no member sectors
 and preserve the last selected name. The pending FUSE write must still sync,
 and the name, data and geometry must survive export and a fresh guest boot.
 
+Run `--mixed-hold-pressure property` to first select a Pool worker limit,
+then change it repeatedly while holding a FUSE write and after write-time
+ublk `ENOSPC`. The property refusal must write no member sectors. Live
+`pool get` and a fresh guest must see the previous limit; the held write must
+still sync. Add `--mixed-pressure-mirror` to check both members.
+
 Run `--mixed-hold-pressure snapshot` to create a named volume snapshot before
 pressure, then attempt more snapshots with the FUSE write held. The first
 refusal must return `ENOSPC` without writing any member sectors. The held

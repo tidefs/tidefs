@@ -10,6 +10,14 @@ member_sectors() {
         $bb awk '{print $7}' "/sys/block/$member/stat" || return
     done
 }
+verify_worker_property() {
+    tidefsctl pool get "$pool" perf.write-workers --json >/property.log 2>&1 || {
+        $bb cat /property.log; return 1;
+    }
+    $bb grep -Eq "^[[:space:]]*\"value\"[[:space:]]*:[[:space:]]*$1," /property.log || {
+        $bb cat /property.log; return 1;
+    }
+}
 other() { case "$1" in spare) echo spare2;; spare2) echo spare;; *) exit 2;; esac; }
 list_catalog() {
     attempts=0
@@ -224,8 +232,36 @@ rename)
     done
     echo 'M2:mixed-catalog-no-refusal'; exit 1
     ;;
+property)
+    selected=2
+    verify_worker_property "$selected"
+    i=0
+    while [ "$i" -lt 1024 ]; do
+        proposed=$((5 - selected))
+        for member in $member_disks; do $bb sync "/dev/$member"; done
+        before=$(member_sectors)
+        rc=0
+        tidefsctl pool set "$pool" "perf.write-workers=$proposed" >/property-set.log 2>&1 || rc=$?
+        if [ "$rc" = 0 ]; then
+            selected=$proposed
+            i=$((i + 1))
+            continue
+        fi
+        after=$(member_sectors)
+        $bb cat /property-set.log
+        printf 'M2:mixed-property-observed %s %s %s status=%s before=[%s] after=[%s]\n' \
+            "$selected" "$proposed" "$i" "$rc" "$before" "$after"
+        verify_worker_property "$selected"
+        [ "$rc" = 1 ]; $bb grep -Fiq 'no space left on device' /property-set.log
+        [ "$before" = "$after" ]; ! $bb grep -Fiq 'uncertain' /property-set.log
+        echo "M2:mixed-property-refused-without-writes $selected $i"
+        exit 0
+    done
+    echo 'M2:mixed-property-no-refusal'; exit 1
+    ;;
 verify)
     case "$2" in
+    property-2|property-3) verify_worker_property "${2#property-}";;
     snap-*) verify_snapshots "${2#snap-}";;
     fs-snap-*)
         verify_snapshots "${2#fs-snap-}" filesystem
