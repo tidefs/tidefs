@@ -2265,6 +2265,10 @@ snapshot scrub. Separate 5 MiB runs verified inline fallback at a zero
 worker limit and writable recovery with a limit of two after an owner kill
 following a survivor receipt flush. The prototype remains unmerged.
 
+**Taken — snajpagent, serial rebake root fence:** reject a superseded
+predecessor receipt in the existing raw singleton root publisher before any
+root append. No independent installation, allocation, or mounted worker.
+
 The [serial rebake fixture](../crates/tidefs-local-object-store/tests/serial_rebake_selection.rs)
 used a file-backed Linux raw singleton with unchanged placement policy.
 The fixture refused a stale attempt after an unrelated root update. A
