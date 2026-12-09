@@ -318,11 +318,27 @@ write. CLI SHA-256:
 These are local guest and host-kernel results, not physical-drive power loss,
 cluster qualification, or performance acceptance.
 
-**Taken — session six, ordinary volume resize admission:** fund the exact
-changed map, semantic root, and selecting Pool publication before staging a
-resize on a raw singleton. Verify a refused shrink does not spend the append
-prefix, retains old geometry and data, and leaves export usable. Keep physical
-space reuse, mounted write classification, and distributed resize separate.
+**Ordinary singleton resize under pressure.** The installed baseline
+`570505e77` returned `ENOSPC` on a shrink but wrote 48 sectors to the one
+16 MiB raw member first. `2f4088469` builds only the final boundary map in
+memory and uses the existing Pool append plan to admit it with both roots
+before writing. The plan leaves the ordinary commit reserve and sibling
+claims untouched. No on-media format changed.
+
+The exact default package at `b0b2b2640e917178f8562e6a540ac9e18efb8173`
+(CLI SHA-256 `3a93716f2d17aabed660a7f0d45ff648d66d460965bd25767f56ead2467c95ab`)
+passed `--mixed-resize-pressure` on Linux `7.0.0-44-generic`. After 640
+synced ublk and 80 synced FUSE overwrites, the volume detached while the
+FUSE owner stayed mounted. The same shrink returned `ENOSPC` without writing
+any member sectors. Export was clean, and a fresh guest read the original
+8 MiB disk geometry, all acknowledged bytes and holes, and the FUSE file
+exactly. The same package passed `--ordinary-ublk-map` (including a guest cut
+after radix growth, then shrink, regrowth and snapshot rollback) and
+`--mixed-export`. Resize gate log SHA-256:
+`0765c17e8b0eab69a97b0a013460e541211c5276b46848a700e759e731832651`.
+[VolumeResizePublication](../proofs/local-root/VolumeResizePublication.v)
+checks the abstract refusal, dependency selection, and boundary reads. This
+does not cover online resize, clustered resize, or sustained allocation reuse.
 
 The [ordinary named-volume geometry check](../validation/named-ublk-geometry/README.md)
 passed on installed `0c780270` with Linux `7.0.0-44-generic`. With the block
