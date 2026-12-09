@@ -8479,12 +8479,33 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — release integration agent, full raw filesystem voter recovery:**
-a raw follower cut after the backup root is durable reports `NoSpace` on
-cold start when its sealed append limit already reaches the arena end.
-Complete the exact committed root pair with no append and verify the whole
-member changes only at the destination root sector. Do not admit new work
-past the sealed limit or waive journal verification.
+A cold filesystem voter can finish the exact committed root pair with
+no append credit. It rechecks the enrollment, replayed cursor, retained
+roots and unchanged append limit before serving. It keeps exclusive
+custody; a later mutation still needs ordinary takeover and space.
+
+The installed control `139655182b74cba41923c6902e750e137fa25393` on Linux `7.0.0-44-generic`
+reported `NoSpace` when starting the raw follower after the second cut.
+The Nix install from `7f741c8c5a8f61f31045fc54cc4c0c841a333e0d` passed the same cut with
+2.25 MiB raw members, for both extending truncate and overwrite. Each
+replay had durably selected its backup before the second cut and the
+sealed limit reached the arena end. A whole-member comparison confirmed
+that only the missing 4 KiB root sector changed. The abandoned overwrite
+frame survived. Exact mounted readback and committed handback passed,
+along with ordinary rename replay, raw lost reply, file-backed acknowledged
+cut and the 512 MiB bounded-read row. Rocq and focused root/voter tests
+passed. This does not reclaim space or qualify physical power loss.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed candidate CLI | `4e8d0e396c84bef3b51e988d62dca856d11c0b12c719ff25e986e7d83f36fd3c` |
+| Installed low-space control | `a7907ed54db09e40517a63e067e5a36c458cf97f29203a2249a55c81914c0d8f` |
+| Full-window truncate | `36a0efdbe1b3cf0916219bda068a1730bce01dcd7eaf933b01d4d9ad2de1af70` |
+| Full-window overwrite | `afe27dd8961fd10ff03fae8d801d1cb1d59583de630169e4264a1cc01b2e708b` |
+| Rename replay | `e09dc03cab13407b36994ccc883d1833ba619337162649c15eaeca49afd972c1` |
+| Raw lost reply | `db5386ff3886dfcf8387b5242214b16d3de9b1cc6bd5ddd0bcb3ee7ce5b05d93` |
+| File-backed acknowledged cut | `f133dc01d84ee659162ea43f619ff262ceca3f4a3fc0fae5af4985b683a0e1e1` |
+| 512 MiB raw bounded read | `8f6b274a751f60a1942d7d1ae6b0ccfbc76bfe6419d3ce8f64400ccd16ae3f6a` |
 
 Filesystem voter startup now keeps the same projection used to verify the
 on-member cursor. The projection preserves the original operation receipts,
