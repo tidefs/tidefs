@@ -65,10 +65,21 @@ how to supply the roster and distinct voter credentials. Writers and readers
 use `POOL_ID/DATASET_ID` and the same original `root` (named `genesis` in
 holder JSON) and `volume_bytes`.
 
-On restart use the original journal and local media, with the original
-report and without `--create`. This command does not enroll replicas, bind a
-Pool to a quorum, or recover an existing cluster. Do not copy media from a
-running or previously bound voter to start a new cluster.
+`cluster volume-seed` only inspects the exported seed. `cluster voter
+--create` durably publishes a journal for its slot, then binds that exact
+journal to its local copy. Slot 1 initializes Raft; the other two join that
+fixed genesis. If setup is interrupted before the journal has any Raft
+state, re-run the same `--create` invocation with the same media and state
+path. If it reports that the journal already contains Raft state, restart
+without `--create` using the original journal, media, and seed report.
+
+A bound copy with a missing or different journal cannot serve or create a
+replacement journal. Stop and recover the original pair; do not restore an
+earlier journal or copy the bound media from another slot. A stage directory
+named `.volume-journal-*` is not a voter journal and must never be renamed
+into service. The earlier development format for bound block voters is not
+accepted; this workflow starts from a verified **unbound** seed, not from an
+old bound copy. Ordinary unbound Pool roots keep their existing format.
 
 ## Attach the initial writer
 

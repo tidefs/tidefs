@@ -5883,7 +5883,7 @@ mod tests {
         let id = create_volume(&mut owner, "vol", 79);
         let seed = owner.dataset_root(id).unwrap().digest;
         owner
-            .bind_replicated_volume("vol", *id.as_bytes(), seed)
+            .bind_replicated_volume("vol", *id.as_bytes(), seed, [42; 32])
             .unwrap();
         let mut volume = owner.open_volume("vol").unwrap();
         let data = vec![0x71; (PAYLOAD_BLOCKS + 1) * BLOCK];

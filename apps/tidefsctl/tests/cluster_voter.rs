@@ -263,6 +263,63 @@ fn voter_checks_existing_pool_volume_before_opening_journal() {
     assert!(!bad_key.status.success());
     assert!(!dir.path().join("state-1").exists());
 
+    // Isolate slot 2 so there is no bootstrap and no Raft state can arrive.
+    // Save the real seed, start the voter, then restore just the seed to
+    // reproduce the durable cut after journal publication, before binding.
+    let seed = dir.path().join("seed.img");
+    let replica = dir.path().join("replica.img");
+    fs::copy(&member, &seed).unwrap();
+    fs::copy(&member, &replica).unwrap();
+    let slot2 = |device: &Path, create| {
+        let mut cmd = config.command_with_root(2, create, &pool, &digest);
+        cmd.args(["--volume", "test", "--devices"]).arg(device);
+        cmd
+    };
+    let start_replica = |device: &Path| {
+        let log = dir.path().join("replica.log");
+        let mut process = VoterProcess {
+            child: slot2(device, true).stderr(File::create(&log).unwrap()).spawn().unwrap(),
+            log,
+        };
+        let timeout = Instant::now() + Duration::from_secs(8);
+        loop {
+            let log = fs::read_to_string(&process.log).unwrap();
+            assert!(process.child.try_wait().unwrap().is_none() && Instant::now() < timeout, "{log}");
+            if log.contains("listening on") { break; }
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let state2 = dir.path().join("state-2");
+    let retained = dir.path().join("retained-state-2");
+    start_replica(&replica);
+    let image2 = fs::read(state2.join("image")).unwrap();
+    fs::copy(&seed, &replica).unwrap();
+    let unbound = slot2(&replica, false).output().unwrap();
+    assert!(!unbound.status.success());
+    assert!(String::from_utf8_lossy(&unbound.stderr).contains("not enrolled"));
+    start_replica(&replica);
+    assert_eq!(fs::read(state2.join("image")).unwrap(), image2);
+    start_replica(&replica); // cut after binding, before consensus
+    assert_eq!(fs::read(state2.join("image")).unwrap(), image2);
+
+    fs::rename(&state2, &retained).unwrap();
+    let missing = slot2(&replica, true).output().unwrap();
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("original voter journal"));
+    assert!(!state2.exists());
+    start_replica(&seed); // genuinely different journal with the same seed and slot
+    let other = fs::read(state2.join("image")).unwrap();
+    assert_ne!(other, image2);
+    for create in [false, true] {
+        let swapped = slot2(&replica, create).output().unwrap();
+        let refusal = String::from_utf8_lossy(&swapped.stderr);
+        assert!(!swapped.status.success() && !refusal.contains("listening on"), "{refusal}");
+        assert!(refusal.contains("different voter journal"), "{refusal}");
+    }
+    assert_eq!(fs::read(state2.join("image")).unwrap(), other);
+    assert_eq!(fs::read(retained.join("image")).unwrap(), image2);
+    eprintln!("exact journal resumes both enrollment cuts; missing or swapped journal refused");
+
     let log = dir.path().join("seed.log");
     let child = with_holder_service(true, 4)
         .stderr(File::create(&log).unwrap())

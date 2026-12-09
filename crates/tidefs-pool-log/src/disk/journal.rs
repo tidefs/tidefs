@@ -27,6 +27,9 @@ pub(super) struct Boundary {
     /// A filesystem voter must match this exact member enrollment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filesystem_journal: Option<[u8; 32]>,
+    /// Identity sealed into this voter slot's canonical volume binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_journal: Option<[u8; 32]>,
     pub vote: Option<Vote<u64>>,
     pub committed: Option<Id>,
     pub end: u64,
@@ -67,6 +70,9 @@ impl Boundary {
         h.update(&self.domain.wire_root());
         h.update(&self.node.to_le_bytes());
         if let Some(identity) = self.filesystem_journal {
+            h.update(&identity);
+        }
+        if let Some(identity) = self.volume_journal {
             h.update(&identity);
         }
         h

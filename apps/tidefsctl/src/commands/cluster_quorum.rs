@@ -214,7 +214,7 @@ pub struct Args {
     /// Absolute voter journal directory under a private operator-owned directory
     #[arg(long)]
     state_dir: PathBuf,
-    /// Create a new journal; slot 1 performs genesis. By default, only reopen.
+    /// Create or finish pristine volume enrollment; slot 1 performs genesis. By default, only reopen.
     #[arg(long)]
     create: bool,
     /// Root CA certificate (DER)
@@ -374,12 +374,13 @@ pub(super) fn run(args: Args) -> io::Result<()> {
         let owner = import(&args.devices, true)?;
         let verified = (|| {
             let pool = open_pool(metadata_dir, &args.devices, domain.pool, &owner, true)?;
-            if args.create {
+            let binding = pool.replicated_volume_journal(volume, domain.dataset, domain.root)
+                .map_err(io::Error::other)?;
+            if args.create && binding.is_none() {
                 pool.verify_volume_commit(volume, domain.dataset, domain.root)
                     .map_err(io::Error::other)?;
-            } else {
-                pool.verify_replicated_volume(volume, domain.dataset, domain.root)
-                    .map_err(io::Error::other)?;
+            } else if binding.is_none() {
+                return Err(bad("canonical volume not enrolled; use --create with the verified seed"));
             }
             Ok::<_, io::Error>(
                 pool.open_volume(volume)

@@ -38,10 +38,7 @@ fn output(path: &Path, id: usize) -> fs::File {
     f
 }
 fn provision_voters(path: &Path) -> (Domain, [Cred; 11], CertificateDer<'static>) {
-    let (d, seed) = canonical::seed(path, [42; 16]);
-    canonical::owner(path, &seed)
-        .bind_replicated_volume("vol", d.dataset, d.root)
-        .unwrap();
+    let (d, _) = canonical::seed(path, [42; 16]);
     let (_, c, ca) = credentials();
     for id in 1..=3 {
         let i = id - 1;

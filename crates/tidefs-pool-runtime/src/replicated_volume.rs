@@ -8,10 +8,11 @@ use super::*;
 pub(super) struct Binding {
     pub dataset: DatasetId,
     pub genesis: [u8; 32],
+    pub journal: [u8; 32],
     pub head: [u8; 32], // zero denotes no successful write since genesis
 }
 
-pub(super) const BINDING_BYTES: usize = 16 + 32 + 32;
+pub(super) const BINDING_BYTES: usize = 16 + 32 * 3;
 const MAGIC: &[u8; 8] = b"TFSPAPP1";
 const RECORD_BYTES: usize = 8 + 8 + 8 + 32 * 4;
 const EMPTY: [u8; 32] = [0; 32];
@@ -35,19 +36,22 @@ impl Binding {
     pub(super) fn encode(self, bytes: &mut Vec<u8>) {
         bytes.extend_from_slice(self.dataset.as_bytes());
         bytes.extend_from_slice(&self.genesis);
+        bytes.extend_from_slice(&self.journal);
         bytes.extend_from_slice(&self.head);
     }
 
     pub(super) fn decode(bytes: &[u8], offset: &mut usize) -> Result<Self> {
         let dataset = DatasetId::from_bytes(take_array(bytes, offset)?);
         let genesis = take_array(bytes, offset)?;
+        let journal = take_array(bytes, offset)?;
         let head = take_array(bytes, offset)?;
-        if genesis == EMPTY {
+        if genesis == EMPTY || journal == EMPTY {
             return Err(bad());
         }
         Ok(Self {
             dataset,
             genesis,
+            journal,
             head,
         })
     }
@@ -189,43 +193,38 @@ impl PoolRuntime {
         path: &str,
         dataset: [u8; 16],
         genesis: [u8; 32],
+        journal: [u8; 32],
     ) -> Result<()> {
         self.ensure_external_mutation_authority("bind replicated volume")?;
-        if self.pending_metadata.is_some() || genesis == EMPTY {
+        if self.pending_metadata.is_some() || journal == EMPTY || self.root.replicated_volume.is_some() {
             return Err(bad());
         }
         let dataset = DatasetId::from_bytes(dataset);
         self.ensure_volume_not_exported(dataset, "binding replicated volume")?;
-        let volume = self.open_volume(path)?;
-        if volume.dataset_id != dataset {
-            return Err(bad());
-        }
-        if let Some(existing) = self.root.replicated_volume {
-            if existing.dataset != dataset || existing.genesis != genesis {
-                return Err(bad());
-            }
-            visit_volume_root_object_keys(&self.pool, &volume.root, &mut |_| ())?;
-            return Ok(());
-        }
         self.verify_volume_commit(path, *dataset.as_bytes(), genesis)?;
         let mut next = self.root.clone();
         next.generation = next_generation(next.generation)?;
         next.replicated_volume = Some(Binding {
             dataset,
             genesis,
+            journal,
             head: EMPTY,
         });
         self.publish_root(next)
     }
 
-    /// Reopen only an already-bound canonical volume, and verify its selected closure.
-    pub fn verify_replicated_volume(
+    /// Read the journal identity from the selected binding, if enrolled. A
+    /// different binding is not an unbound seed. The caller must match the
+    /// returned identity and the committed history before serving anything.
+    pub fn replicated_volume_journal(
         &self,
         path: &str,
         dataset: [u8; 16],
         genesis: [u8; 32],
-    ) -> Result<()> {
-        let binding = self.root.replicated_volume.ok_or_else(bad)?;
+    ) -> Result<Option<[u8; 32]>> {
+        let Some(binding) = self.root.replicated_volume else {
+            return Ok(None);
+        };
         let volume = self.open_volume(path)?;
         if binding.dataset.as_bytes() != &dataset
             || binding.genesis != genesis
@@ -233,7 +232,8 @@ impl PoolRuntime {
         {
             return Err(bad());
         }
-        visit_volume_root_object_keys(&self.pool, &volume.root, &mut |_| ())
+        visit_volume_root_object_keys(&self.pool, &volume.root, &mut |_| ())?;
+        Ok(Some(binding.journal))
     }
 
     /// Successful write stamps in increasing Raft order. No old data roots
@@ -331,7 +331,7 @@ mod tests {
         let mut stale = owner.open_volume("vol").unwrap();
         stale.write_blocks(&owner, 2, &[8; 4096]).unwrap();
         owner
-            .bind_replicated_volume("vol", *id.as_bytes(), seed)
+            .bind_replicated_volume("vol", *id.as_bytes(), seed, [42; 32])
             .unwrap();
         assert!(stale.flush(&mut owner).is_err());
         assert!(owner.open_volume_export("vol").is_err());
@@ -369,7 +369,7 @@ mod tests {
 
         let mut owner = runtime(dir.path());
         owner
-            .bind_replicated_volume("vol", *id.as_bytes(), seed)
+            .bind_replicated_volume("vol", *id.as_bytes(), seed, [42; 32])
             .unwrap();
         assert_eq!(
             owner.replicated_volume_history().unwrap(),
@@ -408,7 +408,7 @@ mod tests {
         let id = create_volume(&mut owner, "vol", 62);
         let seed = owner.dataset_root(id).unwrap().digest;
         owner
-            .bind_replicated_volume("vol", *id.as_bytes(), seed)
+            .bind_replicated_volume("vol", *id.as_bytes(), seed, [42; 32])
             .unwrap();
         let write = CommittedVolumeWrite {
             index: 4,

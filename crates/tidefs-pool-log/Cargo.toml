@@ -29,11 +29,11 @@ rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 tidefs-delegation-rpc = { path = "../tidefs-delegation-rpc" }
+tempfile.workspace = true
 
 [dev-dependencies]
 tidefs-dataset-catalog = { workspace = true }
 tidefs-local-object-store = { workspace = true }
 rustix = { version = "1", features = ["process"] }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }
-tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

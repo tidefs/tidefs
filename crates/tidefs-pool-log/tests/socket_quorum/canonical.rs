@@ -57,10 +57,6 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
     let dir = tmp.path();
     let (d, seed) = seed(dir, [32; 16]);
     let id = DatasetId::from_bytes(d.dataset);
-    let mut pool = owner(dir, &seed);
-    pool.bind_replicated_volume("vol", d.dataset, d.root)
-        .unwrap();
-    drop(pool);
     let members: [PathBuf; 3] = std::array::from_fn(|i| {
         let p = dir.join(format!("member-{i}"));
         copy_member(&seed, &p);
@@ -187,6 +183,13 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
         }
     };
     let (nodes, tasks, client, service_peers) = open(true, false).await;
+    // Keep each voter's own bound pre-apply image, not one shared seed
+    // binding copied between slots with different journals.
+    let pre_apply = [1, 2].map(|i| {
+        let target = dir.join(format!("pre-apply-{i}"));
+        copy_member(&members[i], &target);
+        target
+    });
     nodes[&1].bootstrap().await.unwrap();
     let old = leader(&nodes).await;
     let wrong = Client::new(
@@ -249,8 +252,8 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
     // Slot 1 already applied. Slot 2 has the same committed journal but the
     // Pool at the pre-apply cut. Slot 3 has a plausible index and identical
     // data, but its selected physical entry stamp is from a different write.
-    copy_member(&seed, &members[1]);
-    copy_member(&seed, &members[2]);
+    copy_member(&pre_apply[0], &members[1]);
+    copy_member(&pre_apply[1], &members[2]);
     let mut wrong = owner(dir, &members[2]);
     assert_eq!(
         wrong

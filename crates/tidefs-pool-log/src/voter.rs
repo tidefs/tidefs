@@ -114,23 +114,9 @@ impl Voter {
         if domain.filesystem || !(1..=3).contains(&node) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let existing = if create {
-            match std::fs::symlink_metadata(dir) {
-                Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                Err(e) => return Err(e),
-            }
-        } else {
-            Some(LogStore::reopen_node(dir, &domain, node)?)
-        };
-        let canonical = canonical::Canonical::open(owner, path, &domain, create)?;
+        let (canonical, mut store) = canonical::Canonical::open(owner, path, &domain, dir, node, create)?;
         let mut applied = Machine::new(domain.clone(), Some(volume::Volume::canonical(canonical)));
-        let store = if let Some(mut store) = existing {
-            replay_canonical(&mut store, &mut applied).await?;
-            store
-        } else {
-            LogStore::create_node(dir, domain.clone(), node)?
-        };
+        replay_canonical(&mut store, &mut applied).await?;
         Self::start(domain, node, network, store, applied, create).await
     }
     /// Reopen an enrolled filesystem voter and replay before starting Raft.

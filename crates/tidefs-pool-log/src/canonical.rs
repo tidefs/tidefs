@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use crate::Domain;
-use std::{collections::VecDeque, io};
+use crate::{Domain, LogStore};
+use std::{collections::VecDeque, fs, io, path::Path};
 use tidefs_pool_runtime::{CommittedVolumeWrite, PoolRuntime, PublishedVolumeWrite};
 
 // The current logical root is rebuilt by the committed log, even when the
@@ -25,8 +25,10 @@ impl Canonical {
         mut owner: PoolRuntime,
         path: String,
         d: &Domain,
+        dir: &Path,
+        node: u64,
         create: bool,
-    ) -> io::Result<Self> {
+    ) -> io::Result<(Self, LogStore)> {
         if !d.canonical_volume() || !d.valid_mode() || owner.pool().pool_guid() != d.pool {
             return Err(bad());
         }
@@ -38,17 +40,40 @@ impl Canonical {
         {
             return Err(bad());
         }
-        if create {
-            owner
-                .verify_volume_commit(&path, d.dataset, d.root)
-                .map_err(io::Error::other)?;
-            owner
-                .bind_replicated_volume(&path, d.dataset, d.root)
+        drop(v);
+        let binding = owner.replicated_volume_journal(&path, d.dataset, d.root)
+            .map_err(io::Error::other)?;
+        let (store, identity) = match fs::symlink_metadata(dir) {
+            Ok(metadata) if metadata.is_dir() => LogStore::reopen_volume(dir, d, node)?,
+            Ok(_) => return Err(io::Error::new(io::ErrorKind::InvalidInput, "voter journal must be a directory, not a symlink")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound && create && binding.is_none() => {
+                owner.verify_volume_commit(&path, d.dataset, d.root).map_err(io::Error::other)?;
+                LogStore::create_volume(dir, d.clone(), node)?
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound && binding.is_some() => {
+                return Err(io::Error::new(io::ErrorKind::NotFound,
+                    "bound volume requires its original voter journal; restore the exact pair"));
+            }
+            Err(e) => return Err(e),
+        };
+        if binding.is_some_and(|id| id != identity) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "canonical volume belongs to a different voter journal"));
+        }
+        if create && !store.pristine()? {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists,
+                "voter journal already contains Raft state; reopen without --create"));
+        }
+        if binding.is_none() {
+            if !create {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput,
+                    "canonical volume not enrolled; use --create with the verified seed and original journal path"));
+            }
+            // A previous process may have published the complete journal but
+            // stopped before its parent was synced. Seal that name first.
+            fs::File::open(dir.parent().ok_or_else(bad)?)?.sync_all()?;
+            owner.bind_replicated_volume(&path, d.dataset, d.root, identity)
                 .map_err(io::Error::other)?;
         }
-        owner
-            .verify_replicated_volume(&path, d.dataset, d.root)
-            .map_err(io::Error::other)?;
         let published: VecDeque<_> = owner
             .replicated_volume_history()
             .map_err(io::Error::other)?
@@ -56,13 +81,13 @@ impl Canonical {
         if create && !published.is_empty() {
             return Err(bad());
         }
-        Ok(Self {
+        Ok((Self {
             owner,
             path,
             root: d.root,
             bytes,
             published,
-        })
+        }, store))
     }
     pub(super) fn root(&self) -> [u8; 32] {
         self.root
@@ -152,5 +177,98 @@ impl Canonical {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openraft::{storage::RaftLogStorageExt, EntryPayload, LogId, Membership};
+    use std::{collections::BTreeSet, path::PathBuf};
+    use tidefs_dataset_catalog::{DatasetFlags, DatasetId, SyncGuarantee};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+
+    struct Seed {
+        dir: tempfile::TempDir,
+        member: PathBuf,
+        domain: Domain,
+    }
+
+    impl Seed {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let member = dir.path().join("member");
+            fs::File::create(&member).unwrap().set_len(96 << 20).unwrap();
+            let mut owner = Self::owner_at(dir.path(), &member);
+            let dataset = DatasetId::from_bytes([42; 16]);
+            owner.create_volume("vol", dataset, 64 << 20, vec![], DatasetFlags::NONE,
+                SyncGuarantee::Local).unwrap();
+            let (root, geometry) = owner.verified_cluster_seed("vol").unwrap();
+            let domain = Domain { pool: owner.pool().pool_guid(), dataset: *dataset.as_bytes(),
+                root: root.digest, filesystem: false, volume_bytes: geometry.capacity_bytes };
+            Self { dir, member, domain }
+        }
+
+        fn owner_at(dir: &Path, member: &Path) -> PoolRuntime {
+            PoolRuntime::open_block_devices(dir, &[member.to_owned()], "tank",
+                PoolRedundancyPolicy::default(), &StoreOptions::default()).unwrap()
+        }
+
+        fn owner(&self) -> PoolRuntime {
+            Self::owner_at(self.dir.path(), &self.member)
+        }
+
+        fn open(&self, dir: &Path, create: bool) -> io::Result<(Canonical, LogStore)> {
+            Canonical::open(self.owner(), "vol".to_owned(), &self.domain, dir, 1, create)
+        }
+    }
+
+    #[test]
+    fn interrupted_volume_enrollment_resumes_only_with_its_original_journal() {
+        let seed = Seed::new();
+        let dir = seed.dir.path().join("voter");
+        let (store, identity) = LogStore::create_volume(&dir, seed.domain.clone(), 1).unwrap();
+        drop(store);
+        let image = fs::read(dir.join("image")).unwrap();
+        assert!(seed.open(&dir, false).is_err());
+
+        // Cut after journal publication, then after member selection.
+        drop(seed.open(&dir, true).unwrap());
+        drop(seed.open(&dir, true).unwrap());
+        drop(seed.open(&dir, false).unwrap());
+        assert_eq!(fs::read(dir.join("image")).unwrap(), image);
+        assert_eq!(seed.owner().replicated_volume_journal("vol", seed.domain.dataset,
+            seed.domain.root).unwrap(), Some(identity));
+
+        let missing = seed.dir.path().join("missing");
+        assert_eq!(seed.open(&missing, true).err().unwrap().kind(), io::ErrorKind::NotFound);
+        assert!(!missing.exists());
+        let (store, wrong) = LogStore::create_volume(&missing, seed.domain.clone(), 1).unwrap();
+        assert_ne!(identity, wrong);
+        drop(store);
+        let other = fs::read(missing.join("image")).unwrap();
+        for create in [false, true] {
+            assert!(seed.open(&missing, create).err().unwrap().to_string().contains("different voter journal"));
+        }
+        assert_eq!(fs::read(missing.join("image")).unwrap(), other);
+        assert_eq!(fs::read(dir.join("image")).unwrap(), image);
+    }
+
+    #[tokio::test]
+    async fn fresh_member_cannot_bind_to_a_journal_that_entered_raft() {
+        let seed = Seed::new();
+        let dir = seed.dir.path().join("voter");
+        let (mut store, _) = LogStore::create_volume(&dir, seed.domain.clone(), 1).unwrap();
+        store.blocking_append([crate::E {
+            log_id: LogId::default(),
+            payload: EntryPayload::Membership(Membership::new(vec![BTreeSet::from([1, 2, 3])], ())),
+        }]).await.unwrap();
+        drop(store);
+        let image = fs::read(dir.join("image")).unwrap();
+        assert!(seed.open(&dir, true).err().unwrap().to_string().contains("already contains Raft state"));
+        assert!(seed.open(&dir, false).is_err());
+        assert!(seed.owner().replicated_volume_journal("vol", seed.domain.dataset,
+            seed.domain.root).unwrap().is_none());
+        assert_eq!(fs::read(dir.join("image")).unwrap(), image);
     }
 }

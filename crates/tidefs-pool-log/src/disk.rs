@@ -8,7 +8,7 @@ use rustix::fs::{flock, FlockOperation};
 use std::{
     fmt::Debug,
     fs::{self, File, OpenOptions},
-    io::{self, BufReader, Seek, SeekFrom},
+    io::{self, BufReader, Read, Seek, SeekFrom},
     ops::{Bound, RangeBounds},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -98,7 +98,9 @@ impl LogStore {
     /// `dir` must not exist; its parent must be durable and privately owned.
     /// Never create in place of a forgotten or failed voter.
     pub fn create_node(dir: &Path, domain: Domain, node: u64) -> io::Result<Self> {
-        if domain.filesystem { return Err(invalid()); }
+        if domain.filesystem || domain.canonical_volume() {
+            return Err(invalid());
+        }
         Self::create(dir, domain, node, None)
     }
     pub(super) fn create_filesystem(
@@ -113,10 +115,43 @@ impl LogStore {
         Self::create(dir, domain, node, Some(identity))
     }
     fn create(dir: &Path, domain: Domain, node: u64, filesystem_journal: Option<[u8; 32]>) -> io::Result<Self> {
+        let boundary = Self::initial_boundary(domain, node, filesystem_journal, None)?;
+        fs::create_dir(dir)?;
+        let (owner, entries) = Self::initialize(dir, &boundary)?;
+        File::open(dir.parent().ok_or_else(invalid)?)?.sync_all()?;
+        Ok(Self::opened(dir, owner, entries, boundary, vec![]))
+    }
+    pub(super) fn create_volume(dir: &Path, domain: Domain, node: u64) -> io::Result<(Self, [u8; 32])> {
+        if !domain.canonical_volume() || !domain.valid_mode() {
+            return Err(invalid());
+        }
+        let parent = dir.parent().ok_or_else(invalid)?;
+        let parent_fd = File::open(parent)?;
+        let mut identity = [0; 32];
+        File::open("/dev/urandom")?.read_exact(&mut identity)?;
+        if identity == [0; 32] {
+            return Err(invalid());
+        }
+        let boundary = Self::initial_boundary(domain, node, None, Some(identity))?;
+        // The name used to reopen a voter never exposes half a journal.
+        // Keep the initialized owner descriptor locked across publication.
+        let stage = tempfile::Builder::new().prefix(".volume-journal-").tempdir_in(parent)?;
+        let (owner, entries) = Self::initialize(stage.path(), &boundary)?;
+        rustix::fs::renameat_with(
+            &parent_fd, stage.path().file_name().ok_or_else(invalid)?,
+            &parent_fd, dir.file_name().ok_or_else(invalid)?, rustix::fs::RenameFlags::NOREPLACE,
+        )?;
+        let _ = stage.keep();
+        parent_fd.sync_all()?;
+        Ok((Self::opened(dir, owner, entries, boundary, vec![]), identity))
+    }
+    fn initial_boundary(domain: Domain, node: u64, filesystem_journal: Option<[u8; 32]>, volume_journal: Option<[u8; 32]>) -> io::Result<Boundary> {
         if !(1..=3).contains(&node) {
             return Err(invalid());
         }
-        fs::create_dir(dir)?;
+        Ok(Boundary { domain, node, filesystem_journal, volume_journal, vote: None, committed: None, end: 0 })
+    }
+    fn initialize(dir: &Path, boundary: &Boundary) -> io::Result<(File, File)> {
         let owner = OpenOptions::new()
             .create_new(true)
             .write(true)
@@ -129,35 +164,36 @@ impl LogStore {
             .write(true)
             .open(dir.join("entries"))?;
         entries.sync_all()?;
-        let boundary = Boundary {
-            domain,
-            node,
-            filesystem_journal,
-            vote: None,
-            committed: None,
-            end: 0,
-        };
         boundary.publish(dir)?;
-        File::open(dir.parent().ok_or_else(invalid)?)?.sync_all()?;
-        Ok(Self::opened(dir, owner, entries, boundary, vec![]))
+        Ok((owner, entries))
     }
     pub fn reopen_node(dir: &Path, domain: &Domain, node: u64) -> io::Result<Self> {
-        Self::reopen(dir, domain, node, false).map(|(store, _)| store)
+        let (store, boundary) = Self::reopen(dir, domain, node)?;
+        if boundary.volume_journal.is_some() || domain.filesystem || domain.canonical_volume() {
+            return Err(invalid());
+        }
+        Ok(store)
     }
     pub(super) fn reopen_filesystem(dir: &Path, domain: &Domain, node: u64) -> io::Result<(Self, [u8; 32])> {
-        let (store, identity) = Self::reopen(dir, domain, node, true)?;
-        Ok((store, identity.ok_or_else(invalid)?))
+        let (store, boundary) = Self::reopen(dir, domain, node)?;
+        Ok((store, boundary.filesystem_journal.ok_or_else(invalid)?))
     }
-    fn reopen(dir: &Path, domain: &Domain, node: u64, filesystem: bool) -> io::Result<(Self, Option<[u8; 32]>)> {
+    pub(super) fn reopen_volume(dir: &Path, domain: &Domain, node: u64) -> io::Result<(Self, [u8; 32])> {
+        let (store, boundary) = Self::reopen(dir, domain, node)?;
+        Ok((store, boundary.volume_journal.ok_or_else(invalid)?))
+    }
+    fn reopen(dir: &Path, domain: &Domain, node: u64) -> io::Result<(Self, Boundary)> {
         let owner = OpenOptions::new().write(true).open(dir.join("owner"))?;
         flock(&owner, FlockOperation::NonBlockingLockExclusive)?;
         let boundary = Boundary::read(dir)?;
         if !(1..=3).contains(&node)
             || boundary.node != node
             || &boundary.domain != domain
-            || domain.filesystem != filesystem
-            || boundary.filesystem_journal.is_some() != filesystem
-            || (filesystem && (domain.volume_bytes != 0 || boundary.filesystem_journal == Some([0; 32])))
+            || boundary.filesystem_journal.is_some() != domain.filesystem
+            || (domain.filesystem && domain.volume_bytes != 0)
+            || boundary.volume_journal.is_some() != domain.canonical_volume()
+            || boundary.filesystem_journal == Some([0; 32])
+            || boundary.volume_journal == Some([0; 32])
         {
             return Err(invalid());
         }
@@ -193,8 +229,7 @@ impl LogStore {
         }) {
             return Err(invalid());
         }
-        let identity = boundary.filesystem_journal;
-        Ok((Self::opened(dir, owner, entries, boundary, log), identity))
+        Ok((Self::opened(dir, owner, entries, boundary.clone(), log), boundary))
     }
     /// Reconstruct the exact selected prefix, without attaching a member.
     /// A caller must match its cursor before using this state for recovery.
@@ -375,7 +410,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let dir = t.path().join("voter");
         let domain = crate::test_volume_domain();
-        let mut s = LogStore::create_node(&dir, domain.clone(), 1).unwrap();
+        let (mut s, identity) = LogStore::create_volume(&dir, domain.clone(), 1).unwrap();
         let id = |term, index| Id::new(CommittedLeaderId::new(term, 0), index);
         s.blocking_append([
             E {
@@ -407,7 +442,8 @@ mod tests {
         assert!(fs::metadata(dir.join("entries")).unwrap().len() > tail);
         fs::remove_dir(dir.join("image.next")).unwrap();
 
-        let mut s = LogStore::reopen_node(&dir, &domain, 1).unwrap();
+        let (mut s, reopened) = LogStore::reopen_volume(&dir, &domain, 1).unwrap();
+        assert_eq!(identity, reopened);
         assert_eq!(s.get_log_state().await.unwrap().last_log_id, Some(id(1, 1)));
         s.blocking_append([E {
             log_id: id(3, 2),
@@ -427,7 +463,7 @@ mod tests {
         log.seek(SeekFrom::Start(tail + 4)).unwrap();
         log.write_all(&[0; 32]).unwrap();
         log.sync_all().unwrap();
-        assert!(LogStore::reopen_node(&dir, &domain, 1).is_err());
+        assert!(LogStore::reopen_volume(&dir, &domain, 1).is_err());
     }
 
     #[tokio::test]

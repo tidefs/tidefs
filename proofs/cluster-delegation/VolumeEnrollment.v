@@ -1,0 +1,61 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Bool PeanoNat.
+
+(* One admitted volume seed and its local journal, held exclusively. [key]
+   names the domain, slot and freshly generated journal identity. Publication
+   of a complete journal and selection of the bound Pool root are separate
+   durable cuts. Partial staging is not a named journal. *)
+Record journal := Journal { key : nat; pristine : bool }.
+
+Definition may_create_journal (binding : option nat) (log : option journal) :=
+  match binding, log with None, None => true | _, _ => false end.
+
+Definition may_bind (exact_seed : bool) (binding : option nat) (log : option journal) :=
+  match binding, log with
+  | None, Some j => exact_seed && pristine j
+  | _, _ => false
+  end.
+
+Definition ready_pair (binding : option nat) (log : option journal) :=
+  match binding, log with
+  | Some sealed, Some j => sealed =? key j
+  | _, _ => false
+  end.
+
+Definition may_serve binding log (verified_prefix : bool) :=
+  ready_pair binding log && verified_prefix.
+
+Definition may_bootstrap (explicit : bool) (slot : nat) binding log :=
+  match log with
+  | Some j => explicit && (slot =? 1) && ready_pair binding log && pristine j
+  | None => false
+  end.
+
+Theorem bound_volume_cannot_replace_missing_journal sealed :
+  may_create_journal (Some sealed) None = false.
+Proof. reflexivity. Qed.
+
+Theorem unbound_volume_refuses_used_journal exact_seed j :
+  pristine j = false -> may_bind exact_seed None (Some j) = false.
+Proof. intros H. simpl. rewrite H. apply andb_false_r. Qed.
+
+Theorem enrolled_volume_serve_needs_exact_journal_and_prefix binding log prefix :
+  may_serve binding log prefix = true ->
+  exists j, binding = Some (key j) /\ log = Some j /\ prefix = true.
+Proof.
+  destruct binding as [sealed|], log as [j|]; simpl; try discriminate.
+  intros H. apply andb_true_iff in H as [same ->].
+  apply Nat.eqb_eq in same. subst sealed. now exists j.
+Qed.
+
+Theorem cuts_resume_without_replacing_journal slot n :
+  let j := Journal n true in
+  may_create_journal None None = true /\
+  may_bind true None (Some j) = true /\
+  may_create_journal (Some n) (Some j) = false /\
+  may_bootstrap true slot (Some n) (Some j) = (slot =? 1).
+Proof. simpl. rewrite Nat.eqb_refl. now rewrite !andb_true_r. Qed.
+
+Theorem bootstrap_does_not_repeat slot binding j :
+  pristine j = false -> may_bootstrap true slot binding (Some j) = false.
+Proof. intros H. unfold may_bootstrap. rewrite H. apply andb_false_r. Qed.
