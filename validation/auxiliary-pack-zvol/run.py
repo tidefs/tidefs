@@ -142,10 +142,21 @@ def wait_for_packs(packs, log):
     time.sleep(0.5)
 
 
-def compare(cli, work, replayable):
+def compare(cli, work, replayable, control):
     _, packs, args, data = fixture(cli, work, replayable)
+    attach_args = {'member': args, 'pack': args}
+    orders = (('zvol', 'member', 'pack'), ('pack', 'zvol', 'member'), ('member', 'pack', 'zvol'))
+    samples = SAMPLES
+    if control is not None:
+        attach_args['pack-before'] = [control, *args[1:]]
+        # Each arm appears in each position and follows each other arm once.
+        orders = (('zvol', 'pack-before', 'pack', 'member'),
+                  ('pack-before', 'member', 'zvol', 'pack'),
+                  ('member', 'pack', 'pack-before', 'zvol'),
+                  ('pack', 'zvol', 'member', 'pack-before'))
+        samples = 4 * SAMPLES
     rng = random.Random(301)
-    offsets = {size: [rng.randrange(0, SIZE, size) for _ in range(SAMPLES)] for size in READ_SIZES}
+    offsets = {size: [rng.randrange(0, SIZE, size) for _ in range(samples)] for size in READ_SIZES}
 
     image = work / 'vdev.img'
     with image.open('xb') as fd:
@@ -164,12 +175,11 @@ def compare(cli, work, replayable):
         command('zpool', 'sync', name)
 
         results = {}
-        orders = (('zvol', 'member', 'pack'), ('pack', 'zvol', 'member'), ('member', 'pack', 'zvol'))
         for trial, order in enumerate(orders, 1):
             for arm in order:
                 log = work / f'{arm}-{trial}.log'
-                dest = packs if arm == 'pack' else None
-                device = contextlib.nullcontext(zvol) if arm == 'zvol' else attach(args, log, dest)
+                dest = packs if arm in ('pack', 'pack-before') else None
+                device = contextlib.nullcontext(zvol) if arm == 'zvol' else attach(attach_args[arm], log, dest)
                 with device as disk:
                     if dest is not None:
                         wait_for_packs(packs, log)
@@ -185,13 +195,14 @@ def compare(cli, work, replayable):
                     # The kernel can split a read inside a canonical chunk,
                     # causing an extra hit but not removing a required hit.
                     assert match and int(match[1]) >= hits and ' error=None' in report, report
-                    print(f'pack trial {trial}: {match[1]} hits (at least {hits} required), zero fallbacks', flush=True)
+                    print(f'{arm} trial {trial}: {match[1]} hits (at least {hits} required), zero fallbacks', flush=True)
                     assert not list(packs.iterdir()), report
-        for arm in ('zvol', 'member', 'pack'):
+        for arm in ('zvol', *attach_args):
             for size in READ_SIZES:
                 trials = results[arm, size]
-                print(arm, size, 'median', {k: statistics.median(t[k] for t in trials)
-                                             for k in ('iops', 'p95_ms', 'steal_pct')}, flush=True)
+                medians = {k: statistics.median(t[k] for t in trials) for k in ('iops', 'p95_ms', 'steal_pct')}
+                spread = {k: 100 * max(abs(t[k] / medians[k] - 1) for t in trials) for k in ('iops', 'p95_ms')}
+                print(arm, size, 'median', medians, 'max_deviation_pct', spread, flush=True)
     finally:
         if active:
             command('zpool', 'export', name)
@@ -328,11 +339,15 @@ if __name__ == '__main__':
                         help='require combined first-frame reads and exercise corrupt header/frame fallback')
     parser.add_argument('--expect-root-pairs', action='store_true', help='require two combined root reads')
     parser.add_argument('--short-root-read', type=Path, help='inject a short combined backup read with this shim')
+    parser.add_argument('--control', nargs=2, metavar=('CLI', 'SHA256'),
+                        help='interleave a second pinned pack build with this build and the zvol')
     opts = parser.parse_args()
     if opts.expect_combined and not opts.trace_reads:
         parser.error('--expect-combined requires --trace-reads')
     if (opts.expect_root_pairs or opts.short_root_read) and (not opts.trace_reads or opts.replayable):
         parser.error('root-pair options require an append-only --trace-reads run')
+    if opts.control and (opts.trace_reads or opts.replayable):
+        parser.error('--control requires the append-only timing comparison')
     cli = opts.cli.resolve(strict=True)
     work = opts.scratch.resolve()
     assert os.environ.get('TIDEFS_TEST_ISOLATED_UBLK') == '1' and os.geteuid() == 0
@@ -342,11 +357,16 @@ if __name__ == '__main__':
     store = os.statvfs(work.parent)
     assert store.f_bavail * store.f_frsize >= 512 << 20
     assert command('sha256sum', cli).split()[0] == opts.sha
+    control = None
+    if opts.control:
+        control = Path(opts.control[0]).resolve(strict=True)
+        assert opts.control[1] != opts.sha and command('sha256sum', control).split()[0] == opts.control[1]
+        print('pack-before', opts.control[1], flush=True)
     work.mkdir(mode=0o700)
     print(opts.sha, command('uname', '-r'), 'replayable' if opts.replayable else 'append-only', flush=True)
     if opts.trace_reads:
         profile(cli, work, opts.replayable, opts.expect_combined, opts.expect_root_pairs, opts.short_root_read)
     else:
         print(command('zfs', 'version'), flush=True)
-        compare(cli, work, opts.replayable)
+        compare(cli, work, opts.replayable, control)
     assert not ublk_present()
