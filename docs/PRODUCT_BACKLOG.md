@@ -667,10 +667,12 @@ the root synced while the encoder for the second extent was paused; on
 `ffbea035d` it waited. Partial interior chunks and short predecessor tails
 still waited. Both gaps stayed sparse after reopen. Publication is unchanged.
 
-**Taken — detached mixed FUSE overwrite and extension (snajpagent):**
-prepare one bounded batch containing complete replacement chunks and an
-extension from a chunk-aligned predecessor EOF. Leave partial predecessor
-chunks guarded; retain exact untouched references and publication order.
+**Detached mixed FUSE overwrite and extension:** a bounded batch can encode
+complete replacement chunks and a sparse extension outside the Pool owner
+when the predecessor EOF is aligned. In the [Linux FUSE regression](../validation/local-write-preparation/README.md),
+the root synced during the held extension encoder; on `eb85fc420` it
+waited. Partial replacement still waited. Reopen verified the exact old and
+new bytes and the hole. Publication is unchanged.
 
 **POSIX append preserves unrelated read views:** mounted `O_APPEND` selects
 EOF and stages the write under one owner guard, without withdrawing another
