@@ -172,7 +172,7 @@ def stage(opts, pool, dataset, genesis, tmp):
                                       f'writer1={WRITERS[0]}\nwriter2={WRITERS[1]}\nwriter3={WRITERS[2]}\ncount={opts.blocks}\n'
                                       f'writer4={WRITERS[3]}\nwriter5={WRITERS[4]}\nreader1={READERS[0]}\nreader2={READERS[1]}\nrxe={int(bool(opts.rxe_root))}\n'
                                       f'host_ram={opts.reader_host_ram if slot == 6 else "none"}\n'
-                                      f'cache_return_check={int(opts.cache_return_check or opts.reader_host_ram.startswith("fuse-"))}\n'
+                                      f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.reader_host_ram.startswith("fuse-"))}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n')
         overlay = tmp / f'role-{slot}.gz'
         archive(role, overlay)
@@ -526,7 +526,7 @@ class Lab:
                             self.traffic[slot, dest] += 1
                             if self.opts.minority_write or self.opts.writer_leader_cut:
                                 self.observe_write_call(slot, dest, tcp)
-                            if (self.opts.issue_cut or self.opts.handoff or self.opts.source_return or
+                            if (self.opts.issue_cut or self.opts.handoff or self.opts.source_return or self.opts.idle_reader_return or
                                     self.opts.minority_read or self.opts.source_reply_cut or self.opts.sink_ready_cut or
                                     self.opts.fragment_recall):
                                 self.observe_successor_write(slot, dest, tcp)
@@ -691,8 +691,20 @@ def run(opts, tmp):
         else:
             for s in votes:
                 if s != first:
-                    lab.spawn(s, 'source' if opts.rxe_root and s == source else 'reopen')
+                    lab.spawn(s, 'source' if opts.rxe_root and not opts.idle_reader_return and s == source else 'reopen')
         lab.wait('recovered quorum', lambda: leader() and all(lab.has(s, 'holder service on') for s in votes), 120)
+        if opts.idle_reader_return:
+            lab.spawn(6, 'read-idle-return', source)
+            lab.wait('unused reader RAM and committed return', lambda: 6 not in lab.vm, 90, holders=(6,))
+            require(lab.has(6, 'CUT-IDLE-READER-RETURNED') and lab.has(6, 'CUT-READER-CACHE-DRAINED') and
+                    any(lab.traffic[s, 6] for s in votes) and not any(lab.roce.values()),
+                    'no exact idle return with reachable voters and no frame delivery')
+            lab.spawn(7, 'after-idle-reader')
+            lab.wait('distinct writer after unused reader return', lambda: 7 not in lab.vm, 120, holders=(7,))
+            check_successor(lab, 7, 'after-idle-reader', opts.blocks)
+            require(len(lab.boot_ids) == opts.guests + 3, 'missing independent Linux boots')
+            print('PASS: no source grant, no reader device or RXE payload; host slot free and distinct writer exact', flush=True)
+            return
         if opts.rxe_root:
             lab.wait('source grant', lambda: lab.has(source, 'cluster frame source: grant '), 60)
         mode = 'read'
@@ -1293,9 +1305,18 @@ def main():
     parser.add_argument('--handoff', action='store_true', help='queue a writer after exact RXE readback')
     parser.add_argument('--cache-return-check', action='store_true',
                         help='check managed cache drain before a handoff, and no return on failed drain')
+    parser.add_argument('--idle-reader-return', action='store_true',
+                        help='start a reader without a paired source grant; check return and a distinct writer')
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
     opts = parser.parse_args()
+    if opts.idle_reader_return:
+        conflicting = {name for name, value in vars(opts).items()
+                       if type(value) is bool and value and name != 'idle_reader_return'}
+        require(opts.rxe_root and opts.blocks == 2 and not conflicting and
+                opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
+                '--idle-reader-return requires RXE and --blocks 2 without other scenario or cache options')
+        opts.reader_host_ram = 'free'
     require(not (opts.source_reply_cut and opts.sink_ready_cut), 'cut either the source reply or the sink READY')
     require(not (opts.source_reply_cut or opts.sink_ready_cut) or (opts.rxe_root and opts.blocks == 2 and not (
             opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or opts.handoff or
@@ -1358,7 +1379,7 @@ def main():
             '--fragment-control-cut requires RXE and no simultaneous fault or handoff')
     require(opts.reader_cache_frames is None or (opts.warm_minority_read and opts.blocks >= 2 and not opts.reader_control_cut),
             '--reader-cache-frames requires --warm-minority-read with at least two blocks and no control cut')
-    require(opts.reader_host_ram == 'none' or opts.reader_cache_frames == 2,
+    require(opts.idle_reader_return or opts.reader_host_ram == 'none' or opts.reader_cache_frames == 2,
             '--reader-host-ram requires --reader-cache-frames 2')
     require(not opts.reader_host_ram.startswith('fuse-') or not (
             opts.minority_write or opts.writer_leader_cut or opts.write_cut or opts.return_cut or
@@ -1377,7 +1398,7 @@ def main():
             opts.write_cut or opts.return_cut or opts.issue_cut or opts.handoff or opts.failed_drain or
             opts.fragment_control_cut)), '--writer-leader-cut requires --blocks 2 and no simultaneous fault or handoff')
     opts.guests = (5 if opts.minority_write else 8 if opts.issue_cut else
-                   7 if opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
+                   7 if opts.idle_reader_return or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
     # Account for guest state, three fully populated members, and staging.

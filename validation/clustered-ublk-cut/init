@@ -130,7 +130,7 @@ create|reopen|reopen-minority|source)
     (voter "$@") || fail 'voter exited before scheduled cut'
     fail 'unexpected clean voter exit'
     ;;
-write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     if [ "$mode" = probe ] || [ "$mode" = probe-busy ]; then
@@ -218,6 +218,20 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
         tidefsctl block attach-reader "$pool/$dataset" --quorum-config "/reader-$source.json" 4<&- >/holder.log 2>&1 &
     fi
     pid=$!
+    if [ "$mode" = read-idle-return ]; then
+        if wait "$pid"; then cat /holder.log; fail 'reader without a source attached'; fi
+        cat /holder.log
+        grep -Fxq 'cluster block attach-reader: cache host admission reserved' /holder.log || fail 'reader did not reserve host RAM'
+        grep -Fxq 'tidefsctl block attach-reader: permission denied' /holder.log || fail 'missing pre-device source refusal'
+        check_reader_return
+        ! grep -Eq 'managed block endpoint serving|ublk carrier: serving' /holder.log || fail 'idle reader served a device'
+        [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'idle reader left a disk or socket'
+        exec 4<>/run/tidefs/cache-ram/slot-0
+        consumer hold-cache-slot || fail 'idle reader left the only host slot locked'
+        exec 4>&-
+        echo 'CUT-IDLE-READER-RETURNED'
+        poweroff -f
+    fi
     if [ "$mode" = handoff-fragment ]; then
         i=0
         until grep -Fq 'queued writer ticket' /holder.log; do
@@ -517,7 +531,7 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
         echo 'CUT-SINK-DONE'
         poweroff -f
     fi
-    if [ "$mode" = handoff ] || [ "$mode" = handoff-fragment ] || [ "$mode" = after-issue-cut ]; then
+    if [ "$mode" = handoff ] || [ "$mode" = handoff-fragment ] || [ "$mode" = after-issue-cut ] || [ "$mode" = after-idle-reader ]; then
         if [ "$successor_probe" = 1 ]; then
             consumer successor-read-probe /dev/ublkb0 "$count" </dev/ttyS0 ||
                 { cat /holder.log; fail 'exact direct successor read after voter probe cut'; }
