@@ -29049,6 +29049,11 @@ mod tests {
         };
         let root_pair = [root, placement_receipt_object_key(root)];
         force_pressure(&mut pool, 0);
+        let limited = pool.begin_raw_named_retirement::<StoreError>(
+            2, digest32(b"current Pool"),
+            |_, _| panic!("a bounded scan cannot consume partial canonical history"),
+        ).unwrap();
+        assert!(limited.is_none());
         pool.devices[0].store_mut().pin_snapshot_extent(
             "live-reader",
             ReclaimObjectKey(*named.as_bytes()),
