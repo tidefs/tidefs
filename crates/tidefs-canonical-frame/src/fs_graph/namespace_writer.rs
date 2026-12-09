@@ -12,6 +12,10 @@ const EDIT_FRAMES: u64 = 5;
 
 enum Edit<'a> {
     Overwrite(&'a [u8]),
+    Append {
+        expected_eof: usize,
+        suffix: &'a [u8],
+    },
     Resize(usize),
 }
 
@@ -222,6 +226,29 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
         self.edit(inode, Edit::Overwrite(data), work, candidate, hash)
     }
 
+    /// Append to the verified old inode at the adapter's serialized EOF.
+    /// A mismatch is not converted into a positioned or rebased write.
+    pub fn append(
+        &mut self,
+        inode: NonZeroU64,
+        expected_eof: usize,
+        suffix: &[u8],
+        work: Scratch<'_>,
+        candidate: &mut Sector,
+        hash: impl Fn(&[u8]) -> [u8; 32],
+    ) -> Result<leaf_wire::Edge, OpenError> {
+        self.edit(
+            inode,
+            Edit::Append {
+                expected_eof,
+                suffix,
+            },
+            work,
+            candidate,
+            hash,
+        )
+    }
+
     /// Change the same linked inode's size. Extension must not resurrect
     /// bytes from an earlier, longer incarnation of the file.
     pub fn resize(
@@ -282,6 +309,15 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
         match edit {
             Edit::Overwrite(data) if old_len != data.len() => return Err(OpenError::ShapeChange),
             Edit::Resize(size) if size == old_len => return Ok(edge),
+            Edit::Append {
+                expected_eof,
+                suffix,
+            } if expected_eof != old_len
+                || suffix.is_empty()
+                || suffix.len() > wire::MAX_PAYLOAD - old_len =>
+            {
+                return Err(OpenError::Unverified)
+            }
             _ => (),
         }
         if end - self.frontier < EDIT_FRAMES * BLOCK {
@@ -301,6 +337,13 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
         leaf[..len].copy_from_slice(table);
         let data = match edit {
             Edit::Overwrite(data) => data,
+            Edit::Append { suffix, .. } => {
+                let old = read_payload(&edge, scratch, &mut |o, b| self.port.read(o, b), &hash)?;
+                let end = old_len + suffix.len();
+                resize[..old_len].copy_from_slice(old);
+                resize[old_len..end].copy_from_slice(suffix);
+                &resize[..end]
+            }
             Edit::Resize(size) => {
                 let old = read_payload(&edge, scratch, &mut |o, b| self.port.read(o, b), &hash)?;
                 let prefix = include!("native_resize_prefix.inc");

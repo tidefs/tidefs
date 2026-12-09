@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith.PeanoNat Bool.Bool Lists.List Strings.String.
+From Stdlib Require Import Arith.PeanoNat Bool.Bool Lists.List Strings.String Lia.
 Import ListNotations.
 
 (* Media walks refine the listed checks within each retained root. This rule
@@ -247,3 +247,42 @@ Proof. intros H. apply Nat.ltb_ge in H. now unfold resize_byte; rewrite H. Qed.
 Definition native_resize_prefix_code := resize_prefix_with
   (fun old size => old ++ ".min(" ++ size ++ ")") "old.len()" "size".
 Redirect "native-resize-prefix" Eval vm_compute in native_resize_prefix_code.
+
+(* EOF is taken from the verified current inode under publication exclusion.
+   The write returns a copied prefix bounded by the limit at that EOF, not
+   by the length or seek position observed before acquiring the lock. *)
+Definition append_count_with {N} (minimum subtract : N -> N -> N) limit eof copied :=
+  minimum copied (subtract limit eof).
+Definition append_count := @append_count_with nat Nat.min Nat.sub.
+Definition append_bytes {A} limit (old copied : list A) :=
+  (old ++ firstn (append_count limit (List.length old) (List.length copied)) copied)%list.
+Theorem append_fits limit {A} (old copied : list A) :
+  List.length old <= limit -> List.length (append_bytes limit old copied) <= limit.
+Proof.
+  intro H. unfold append_bytes. rewrite app_length, firstn_length.
+  unfold append_count, append_count_with.
+  rewrite Nat.min_l by apply Nat.le_min_l.
+  eapply Nat.le_trans; [apply Nat.add_le_mono_l, Nat.le_min_r | now rewrite Nat.add_comm, Nat.sub_add].
+Qed.
+Theorem append_keeps_old limit {A} (old copied : list A) :
+  firstn (List.length old) (append_bytes limit old copied) = old.
+Proof. unfold append_bytes. now rewrite firstn_app, firstn_all, Nat.sub_diag, app_nil_r. Qed.
+Theorem append_full_is_unchanged {A} (old copied : list A) :
+  append_bytes (List.length old) old copied = old.
+Proof. unfold append_bytes, append_count, append_count_with. now rewrite Nat.sub_diag, Nat.min_0_r, app_nil_r. Qed.
+Theorem two_whole_appends limit {A} (old a b : list A) :
+  List.length old + List.length a + List.length b <= limit ->
+  append_bytes limit (append_bytes limit old a) b = ((old ++ a) ++ b)%list.
+Proof.
+  intro H. unfold append_bytes, append_count, append_count_with.
+  rewrite Nat.min_l with (n := List.length a) by lia.
+  rewrite firstn_all, app_length.
+  rewrite Nat.min_l by lia.
+  now rewrite firstn_all.
+Qed.
+
+Definition native_append_count_code := append_count_with
+  (fun copied space => "min(" ++ copied ++ ", " ++ space ++ ")")
+  (fun limit eof => limit ++ " - " ++ eof)
+  "limit" "eof" "copied".
+Redirect "native-append-count" Eval vm_compute in native_append_count_code.

@@ -109,6 +109,16 @@ if $bb grep -qw tidefs_native=handback /proc/cmdline; then
     while :; do $bb sleep 1; done
 fi
 if $bb grep -qw tidefs_native=recover /proc/cmdline; then
+    if $bb grep -qw tidefs_native_append=1 /proc/cmdline; then
+        open_fuse "$ds" --read-only
+        /bin/append-probe verify /mnt "$($bb sed -n 's/.* tidefs_append_order=\([AB]\).*/\1/p' /proc/cmdline)"
+        [ "$($bb stat -c %i /mnt/live)" = "$($bb cat /work/expected-ino)" ]
+        $bb umount /mnt
+        wait "$pid"
+        echo M3:fuse-recovered-native-append
+        $bb umount /work
+        exit 0
+    fi
     if $bb grep -qw tidefs_native_rename=1 /proc/cmdline; then
         open_fuse "$ds" --read-only
         /bin/rename-probe verify /mnt
@@ -246,7 +256,10 @@ if $bb grep -qw tidefs_native=overwrite /proc/cmdline; then
         IFS= read -r go
         [ "$go" = go ]
     fi
-    if $bb grep -qw tidefs_native_rename=1 /proc/cmdline; then
+    if $bb grep -qw tidefs_native_append=1 /proc/cmdline; then
+        /bin/append-probe append /native
+        echo M3:native-append-fsynced
+    elif $bb grep -qw tidefs_native_rename=1 /proc/cmdline; then
         /bin/rename-probe rename /native
         echo M3:native-rename-fsynced
     elif $bb grep -qw tidefs_native_resize=1 /proc/cmdline; then

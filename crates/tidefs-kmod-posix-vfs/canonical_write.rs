@@ -138,6 +138,7 @@ unsafe extern "C" fn tc_writer_edit(
     ino: u64,
     bytes: *const u8,
     len: usize,
+    append_eof: isize,
     out: *mut Updated,
 ) -> c_int {
     let state = unsafe { &mut *state.cast::<State>() };
@@ -149,7 +150,13 @@ unsafe extern "C" fn tc_writer_edit(
         state.owner.resize(ino, len, work, candidate, hash)
     } else {
         let data = unsafe { core::slice::from_raw_parts(bytes, len) };
-        state.owner.overwrite(ino, data, work, candidate, hash)
+        if append_eof < 0 {
+            state.owner.overwrite(ino, data, work, candidate, hash)
+        } else {
+            state
+                .owner
+                .append(ino, append_eof as usize, data, work, candidate, hash)
+        }
     };
     match result {
         Ok(edge) => {

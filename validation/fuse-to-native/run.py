@@ -33,6 +33,9 @@ def stage(opts, dst):
         if opts.native_truncate:
             sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
                     HERE / 'truncate.c', '-o', out / 'bin' / 'resize-probe'], check=True)
+        if opts.native_append:
+            sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static', '-pthread',
+                    HERE / 'append.c', '-o', out / 'bin' / 'append-probe'], check=True)
         if opts.native_rename:
             sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
                     HERE / 'rename.c', '-o', out / 'bin' / 'rename-probe'], check=True)
@@ -62,6 +65,8 @@ def main():
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='tcg')
     p.add_argument('--neighbor-ublk', type=lambda s: s if s == 'builtin' else Path(s).resolve(),
                    help="exercise a populated indexed neighbor using the given ublk module or 'builtin'")
+    p.add_argument('--native-append', action='store_true',
+                   help='race two native appends, check short writes and cold-reopen the exact bytes')
     p.add_argument('--native-rename', action='store_true',
                    help='rename, replace and exchange inodes, then cold-reopen the exact namespace')
     p.add_argument('--native-truncate', action='store_true',
@@ -75,9 +80,9 @@ def main():
     opts = p.parse_args()
     if opts.handback and not opts.descriptor_cut:
         p.error('--handback requires --descriptor-cut')
-    if sum(map(bool, (opts.native_rename, opts.native_truncate, opts.native_overwrite, opts.descriptor_cut))) > 1:
+    if sum(map(bool, (opts.native_append, opts.native_rename, opts.native_truncate, opts.native_overwrite, opts.descriptor_cut))) > 1:
         p.error('select one native write cut profile')
-    if opts.descriptor_cut or opts.native_truncate or opts.native_rename:
+    if opts.descriptor_cut or opts.native_truncate or opts.native_rename or opts.native_append:
         opts.native_overwrite = True
     if opts.native_overwrite and opts.neighbor_ublk is None:
         p.error('--native-overwrite also requires --neighbor-ublk')
@@ -107,6 +112,8 @@ def main():
             argv[command_line] += ' tidefs_native_resize=1'
         if opts.native_rename:
             argv[command_line] += ' tidefs_native_rename=1'
+        if opts.native_append:
+            argv[command_line] += ' tidefs_native_append=1'
         expected = ['M3:native-writer-excludes-hard-link-open']
         if opts.descriptor_cut:
             from cut_disk import cut, inspect
@@ -122,6 +129,8 @@ def main():
             ack = 'M3:native-truncate-fsynced' if opts.native_truncate else 'M3:native-overwrite-fsynced'
             if opts.native_rename:
                 ack = 'M3:native-rename-fsynced'
+            if opts.native_append:
+                ack = 'M3:native-append-fsynced'
             cut_at_ack(argv, dst / 'write-cut.console', ack.encode(),
                        event_label=b'M3-host: SIGKILL QEMU after native file fsync')
             expected.append(ack)
@@ -133,6 +142,11 @@ def main():
         if any(bad in cut_log for bad in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall', 'M3:exit=')):
             raise SystemExit('kernel failure or clean exit instead of an abrupt cut')
         argv[command_line] = argv[command_line].replace('=overwrite', '=recover')
+        if opts.native_append:
+            order = [line[-1] for line in cut_log.splitlines() if line in ('M3:append-order=A', 'M3:append-order=B')]
+            if len(order) != 1:
+                raise SystemExit('missing append order in pre-cut console')
+            argv[command_line] += f' tidefs_append_order={order[0]}'
     with console.open('xb') as log:
         sp.run(argv, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, timeout=100, check=True)
     lines = console.read_text(errors='replace').splitlines()
@@ -148,6 +162,8 @@ def main():
         markers = ('M3:fuse-recovered-native-truncate', 'M3:exit=0')
     if opts.native_rename:
         markers = ('M3:fuse-recovered-native-rename', 'M3:exit=0')
+    if opts.native_append:
+        markers = ('M3:fuse-recovered-native-append', 'M3:exit=0')
     if opts.descriptor_cut:
         markers = ('M3:exact-root-reopened-read-only', 'M3:fuse-recovered-selected-bytes-and-hard-link', 'M3:exit=0')
     if (any(lines.count(m) != 1 for m in markers) or
