@@ -1816,9 +1816,17 @@ singleton write path do not qualify it to land. The design separates physical
 placement, read verification and ordered durability; it does not claim their
 implementation or take over adjacent allocator/reclaim work.
 
-**Taken — adaptive storage, raw integrity prefix:** test sharing the
-identical BLAKE3 prefix of the two V2 record transcripts without removing
-any check or changing bytes on disk. No raw installer or allocator changes.
+Keep the shared V2 integrity prefix experiment unmerged. It forks the
+BLAKE3 state after the common fields and still hashes the entire payload
+in both transcripts. The Linux release test matched both original digests
+for PUT, DELETE, and RETIRE inputs, including payloads near a chunk
+boundary. In seven alternating CPU-only rounds, median time per pair of
+digests fell from 1.87 to 1.64 µs at 128 B and from 16.14 to 15.67 µs
+at 4 KiB. It rose from 185.35 to 186.50 µs at 64 KiB and from 2.77 to
+2.80 ms at 1 MiB. The candidate was slower in six of seven 1 MiB rounds.
+This does not qualify the verified read path or justify a size threshold.
+No runtime or format change. Log SHA-256:
+`25400fbce59aa03691457623cd6bbaf36a329369e35a81fa109ad1cc1add8f28`.
 
 **Taken — snajpagent, independent raw install and selection:** on a
 fresh file-backed raw member, the existing relocation encoder installed B
