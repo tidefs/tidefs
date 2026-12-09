@@ -869,6 +869,11 @@ FUSE synced while the read was held; on `2533e7ba3` it waited. Two overlapping
 edits and dirty cross-leaf reads still waited. Exact pending and committed
 bytes were verified before flush and after reopen.
 
+**Taken — mounted ublk read with two staged blocks (snajpagent):**
+apply two pending overwrites or zeroes after reading one authenticated
+allocation outside the Pool owner. Keep three edits and dirty cross-leaf
+reads guarded, without changing the 64 KiB budget or shared pin.
+
 **Mounted ublk reads across two adjacent allocations:** an unedited read of
 up to 64 KiB in one leaf verifies both allocations under one raw pin. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
