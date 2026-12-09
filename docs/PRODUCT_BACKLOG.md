@@ -3001,9 +3001,13 @@ exact costs; it does not find an assignment, restore data, or establish
 a deadline. Check topology separately on the same assignment. No planner
 or repair behavior changed.
 
-**Taken — snajpagent, exact EC repair retirement:** model the old physical
-records that can be retired after partial repair, protecting the selected
-stripe and retained views. Rocq and design only; no runtime change.
+The [EC repair retirement model](../proofs/local-root/EcRepairRetirement.v)
+checks which old physical records can enter the reclaim queue after
+verified selection. It excludes both selected and retained births. The
+whole batch must fit, and a change of protection revision invalidates a
+stale decision even if the receipt is unchanged. The model assumes exact
+identities and complete protection evidence for the old stripe. No
+runtime repair, compaction, or reuse behavior changed.
 
 In two Linux raw `2+1` runs (`tidefs/tidefs@ffbea035d`), a diagnostic
 deliberately queued all three old shard records, then rewrote one and

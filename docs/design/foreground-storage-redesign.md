@@ -907,10 +907,33 @@ This guard consults the member's current record index and snapshot pins;
 it does not revalidate the Pool's selected target list. Drain only made
 the acknowledged birth eligible for later omission, not physical reuse.
 Keep the guard, but do not spend queue capacity on retained records.
-Test interrupted installation,
+
+[EcRepairRetirement.v](../../proofs/local-root/EcRepairRetirement.v)
+checks the retirement decision after verified selection: subtract the
+successor's exact births and every retained view's exact births from the
+old stripe. Admit the entire difference or none of it. Before selecting a
+repair, reserve space for its durable retirement obligation. Missing
+protection evidence or insufficient queue credit leaves that obligation
+pending; it does not undo a successful repair. Fence this decision with a
+protection revision that also changes when a relevant hold changes, even
+if the selected receipt has not changed. Before applying the decision or
+omitting data, the owner must exclude intervening protection changes or
+check again. Releasing a retained view needs a fresh retirement decision.
+The model assumes exact identities and complete protection evidence for
+the candidates; it does not derive that evidence or prove physical reuse.
+
+Bound the work by querying the owner's protection index for only the old
+stripe's exact births. Do not scan all retained roots per stripe or add a
+Pool-wide scan to foreground I/O. If the index cannot answer exactly within
+budget, leave retirement pending and bound further repair admission by the
+remaining reserve. Cheap systems benefit only if the saved survivor writes
+exceed the lookup and durable metadata costs. Large rebuilds also need to
+prepare independent stripes in parallel without holding the publication
+owner across those reads; measure contention at the final fence. Compare
+with the full rewrite through repair and queue drain at equal guarantees
+before drawing any OpenZFS or Ceph conclusion. Test interrupted installation,
 strict reopen, and reclaim with both survivor births still selected before
-claiming any write saving or restored protection. Measure against the full
-rewrite through repair and drain at the same guarantees.
+claiming a write saving or restored protection.
 
 Keep scratch, provider slots, and publication credit separate from these
 payload charges. A space budget cannot establish a repair deadline.
