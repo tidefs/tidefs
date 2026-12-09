@@ -864,6 +864,11 @@ verified before block flush and after reopen. Live fences and capacity
 admission remain under the lock; a refused write preserves earlier edits
 and sibling grants.
 
+**Taken — mounted ublk write planning across two dirty leaves (snajpagent):**
+plan bounded cross-leaf writes before Pool entry only when both private leaf
+maps already exist. Keep live fences, combined capacity admission, and the
+fresh-leaf fallback under the owner.
+
 **Mounted ublk reads disjoint from pending edits:** in the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
 FUSE synced during a held member read that stopped immediately before a
