@@ -52,6 +52,45 @@ if sys.argv[1] == 'direct-writer':
     raise SystemExit(0)
 
 
+if sys.argv[1] == 'file-barrier':
+    op = sys.argv[2]
+    path = Path(sys.argv[3])
+    class InterruptedBarrier(Exception):
+        pass
+
+    def cancel(_signum, _frame):
+        raise InterruptedBarrier()
+
+    signal.signal(signal.SIGUSR1, cancel)
+    signal.siginterrupt(signal.SIGUSR1, True)
+    fd = os.open(path, os.O_WRONLY)
+    if len(sys.argv) > 4:
+        data = Path(sys.argv[4]).read_bytes()
+        assert os.pwrite(fd, data, 0) == len(data)
+    print('open', flush=True)
+    assert sys.stdin.buffer.read(1) == b'g'
+    try:
+        if op == 'fsync':
+            os.fsync(fd)
+        elif op == 'fdatasync':
+            os.fdatasync(fd)
+        else:
+            assert op == 'close'
+            os.close(fd)
+            fd = -1
+    except InterruptedBarrier:
+        print('interrupted', flush=True)
+        os._exit(0)  # Do not let a later close hide cancellation latency.
+    except OSError as err:
+        print(f'error {err.errno}', flush=True)
+        os._exit(0)
+    print('barrier', flush=True)
+    if fd >= 0:
+        assert sys.stdin.buffer.read(1) == b'c'
+        os.close(fd)
+    raise SystemExit(0)
+
+
 if sys.argv[1] == 'read-before-close':
     fd = os.open(sys.argv[2], os.O_RDONLY | os.O_DIRECT)
     with mmap.mmap(-1, int(sys.argv[3])) as buffer:
@@ -96,11 +135,15 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file', 'detached-file-control', 'detached-file-cut', 'detached-file-child',
                     'detached-file-open', 'detached-file-truncate', 'detached-file-chmod',
                     'detached-file-receipt', 'detached-file-receipt-cut',
-                    'detached-file-receipt-prefix-cut', 'detached-file-receipt-pair-cut')
+                    'detached-file-receipt-prefix-cut', 'detached-file-receipt-pair-cut',
+                    'detached-file-receipt-barriers', 'detached-file-receipt-barriers-control',
+                    'detached-file-receipt-barriers-cut')
 detached_file = scenario.startswith('detached-file')
 receipt_media_cut = {'detached-file-receipt-prefix-cut': 'prefix',
                      'detached-file-receipt-pair-cut': 'pair'}.get(scenario)
 receipt_hold = scenario.startswith('detached-file-receipt')
+file_barriers = scenario.startswith('detached-file-receipt-barriers')
+barriers_control = scenario == 'detached-file-receipt-barriers-control'
 manifest_test = scenario.startswith('manifest-')
 receipt_test = manifest_test or scenario.startswith('receipt-')
 mirror = scenario.startswith('mirror')
@@ -186,9 +229,11 @@ class Pool:
 
     def start(self, *flags, wait=True):
         mount_env = env.copy()
-        if detached_file and not scenario.endswith('-control') and '--read-only' not in flags:
+        if detached_file and scenario != 'detached-file-control' and '--read-only' not in flags:
             mount_env['TIDEFS_TEST_DETACHED_FILE_WRITES'] = '1'
             mount_env['TIDEFS_FUSE_OP_DIAGNOSTICS'] = '1'
+            if file_barriers and not barriers_control:
+                mount_env['TIDEFS_TEST_DEFER_FILE_BARRIERS'] = '1'
         if detached_file:
             mount_env['TIDEFS_CONTENT_CHUNK_SIZE'] = '65536'
         with self.log.open('ab') as log:
@@ -363,12 +408,65 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     writers.append(preopened)
                     assert select([preopened.stdout], [], [], 5)[0]
                     assert preopened.stdout.readline() == b'open\n'
+                barrier_rows = []
+                extra_barriers = []
+                if file_barriers:
+                    (row / 'dirty-data').write_bytes(b'dirty before the receipt held\n')
+                    for i, op in enumerate(('fsync', 'fdatasync', 'close', 'fsync')):
+                        path = a.mount / f'barrier-{i}'
+                        path.touch()
+                        proc = sp.Popen([sys.executable, __file__, 'file-barrier', op, path, row / 'dirty-data'],
+                                        stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, bufsize=0)
+                        writers.append(proc)
+                        assert select([proc.stdout], [], [], 5)[0] and proc.stdout.readline() == b'open\n'
+                        barrier_rows.append((proc, path, op))
+                    for i in range(6):
+                        proc = sp.Popen([sys.executable, __file__, 'file-barrier', 'fsync', a.mount / 'guard'],
+                                        stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, bufsize=0)
+                        writers.append(proc)
+                        assert select([proc.stdout], [], [], 5)[0] and proc.stdout.readline() == b'open\n'
+                        extra_barriers.append(proc)
+                    fd = os.open(a.mount, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        # Make the names durable, not necessarily their file buffers.
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
                 held = direct_writer(first, row / 'held-data')
                 second = direct_writer(other, row / 'other-data')
                 arm.touch()
                 held.stdin.write(b'g')
                 held.stdin.flush()
                 until(lambda: ready.exists() and ready.stat().st_size != 0, held)
+                if file_barriers:
+                    barrier_clients = [proc for proc, _, _ in barrier_rows]
+                    if not barriers_control:
+                        barrier_clients += extra_barriers[:4]
+                    for proc in barrier_clients:
+                        proc.stdin.write(b'g')
+                    if barriers_control:
+                        # No semantic barrier reply may be mistaken for a timeout.
+                        for proc in barrier_clients:
+                            assert select([proc.stdout], [], [], 5)[0]
+                            outcome = proc.stdout.readline()
+                            assert outcome == b'error 5\n', (outcome, proc.stderr.read() if proc.poll() is not None else b'')
+                        a.kill()
+                        release.write(b'g')
+                        print(f'{scenario}: old dispatch reported EIO for busy file barriers')
+                        raise SystemExit(0)
+                    parked = lambda: a.log.read_bytes().count(b'fuse file barrier parked')
+                    until(lambda: parked() == 8, held)
+                    assert not select([p.stdout for p in barrier_clients], [], [], .08)[0]
+                    overflow, replacement = extra_barriers[4:]
+                    overflow.stdin.write(b'g')
+                    assert select([overflow.stdout], [], [], 3)[0] and overflow.stdout.readline() == b'error 11\n'
+                    interrupted = barrier_rows[-1][0]
+                    interrupted.send_signal(signal.SIGUSR1)
+                    assert select([interrupted.stdout], [], [], 3)[0] and interrupted.stdout.readline() == b'interrupted\n'
+                    assert interrupted.wait(timeout=3) == 0
+                    replacement.stdin.write(b'g')
+                    until(lambda: parked() == 9, held)
+                    barrier_clients = [p for p in barrier_clients if p != interrupted] + [replacement]
                 second.stdin.write(b'g')
                 second.stdin.flush()
                 if receipt_hold:
@@ -390,6 +488,9 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         assert piece, 'guard read ended before returning the predecessor'
                         observed.extend(piece)
                     assert observed == guard
+                    if file_barriers:
+                        assert not select([p.stdout for p in barrier_clients], [], [], .08)[0]
+                        assert (a.mount / 'guard').stat().st_size == len(guard)
                     if scenario.endswith('-cut'):
                         a.kill()
                         assert held.wait(timeout=10) != 0 and second.wait(timeout=10) != 0
@@ -419,6 +520,13 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                             time.sleep(.25)
                     else:
                         release.write(b'g')
+                        if file_barriers:
+                            for proc in barrier_clients:
+                                assert select([proc.stdout], [], [], 8)[0] and proc.stdout.readline() == b'barrier\n'
+                                if proc != barrier_rows[2][0]:
+                                    proc.stdin.write(b'c')
+                                out, err = proc.communicate(timeout=6)
+                                assert proc.returncode == 0 and not out, (out, err)
                         for writer in (held, second):
                             assert select([writer.stdout], [], [], 8)[0] and writer.stdout.readline() == b'write\n'
                         for writer in (held, second):
