@@ -10254,11 +10254,14 @@ exact retained bytes and omitted the retired record. Rocq checked the
 [retry model](../proofs/local-root/RawCheckpointRetry.v); it does not verify
 the Rust atomics or disk I/O. This fix does not establish full-copy reuse.
 
-**Taken — session three, retry after pending raw checkpoint work:** keep a
-prepublication tail or unpersisted reclaim authority from consuming an online
-checkpoint attempt at the same frontier. Verify retirement and cold reads on
-one Linux raw member. Scope is the Store's attempt eligibility, not mounted
-admission, queue nominations, or placement geometry.
+`d2eb0de0d` keeps pending append and reclaim work from consuming a raw
+checkpoint attempt. On a 64 MiB Linux loop member, `cb830b13e` closed an
+empty append batch without advancing the frontier. The retry selected a
+larger append window; read-only reopen recovered the guard exactly and
+confirmed the released 40 MiB record was absent from the inventory. Removing
+only the eligibility gate reproduced the same-frontier stall. All 29 focused
+tests passed. Rocq checked the retry state, not the device writes. This does
+not change placement geometry or establish sustained full-member reuse.
 
 `2a2964149` lets the raw member repack a small retained inventory after it
 has selected an untouched append window. It stages the copies and inventory
