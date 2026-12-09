@@ -80,3 +80,20 @@ Theorem volume_span_requires_unedited_exact_lease unedited single pinned digest 
   admit_volume_span unedited single pinned digest length = true ->
   unedited = true /\ single = true /\ pinned = true /\ digest = true /\ length = true.
 Proof. unfold admit_volume_span; now repeat rewrite Bool.andb_true_iff. Qed.
+
+(* A read across two adjacent spans exposes no partial bytes when either
+   exact allocation fails verification under the shared generation pin. *)
+Definition read_volume_pair {Byte : Type} (adjacent : bool)
+    (first second : option (list Byte)) : option (list Byte) :=
+  match adjacent, first, second with
+  | true, Some a, Some b => Some (a ++ b)
+  | _, _, _ => None
+  end.
+
+Theorem volume_pair_returns_both_in_order {Byte : Type} adjacent first second (bytes : list Byte) :
+  read_volume_pair adjacent first second = Some bytes ->
+  exists a b, adjacent = true /\ first = Some a /\ second = Some b /\ bytes = a ++ b.
+Proof.
+  destruct adjacent, first, second; try discriminate.
+  intro H. injection H as <-. do 2 eexists. repeat split.
+Qed.

@@ -58,6 +58,14 @@ FUSE must still wait, and the block read must return the pending data or
 zero alongside the committed bytes. All rows check the final volume after
 reopen.
 
+Run `block-read-pair-serial` on the baseline and `block-read-pair-overlap`
+on the candidate. A nonzero-offset read spans two adjacent committed
+allocations; the gate holds the second payload, which is larger than the
+first. FUSE `fsync` must finish before release on the candidate. In
+`block-read-pair-gap`, a one-block hole between the allocations keeps the
+read guarded. Check exact bytes from both allocations and the zero gap
+after reopen.
+
 Run `mixed-read-serial` on the baseline and `mixed-read-overlap` on the
 candidate. Hold the ublk payload read, then hold a primary writer at its
 member sync. A cold read on the child must return the exact 1 MiB range at

@@ -9802,17 +9802,14 @@ impl Pool {
         )
     }
 
-    /// Select an immutable record whose parent authenticates its digest and
-    /// whole plaintext length rather than its placement generation. Take one
-    /// of the same two shared pins used by detached filesystem reads.
-    pub fn prepare_member_read_by_digest(
+    /// Select immutable records whose parent authenticates their digests and
+    /// whole plaintext lengths. They share one pin and retain request order.
+    pub fn prepare_member_reads_by_digest(
         &self,
-        key: ObjectKey,
-        digest: [u8; 32],
-        len: u64,
+        keys: &[(ObjectKey, [u8; 32], u64)],
     ) -> Result<Option<PreparedMemberReads>> {
         self.prepare_bound_member_reads(
-            std::iter::once((key, MemberReadBinding::Digest(digest), len)),
+            keys.iter().map(|&(key, digest, len)| (key, MemberReadBinding::Digest(digest), len)),
             MemberReadPin::Shared,
         )
     }
@@ -28523,7 +28520,7 @@ mod tests {
     }
 
     #[test]
-    fn prepared_member_read_by_digest_checks_exact_length_and_binding() {
+    fn prepared_member_reads_by_digest_check_exact_length_and_binding() {
         let dir = tempfile::tempdir().unwrap();
         let config = single_regular_file_pool_config(dir.path());
         let mut pool = Pool::create(config, PoolProperties::default(), &StoreOptions::default()).unwrap();
@@ -28531,24 +28528,29 @@ mod tests {
         let bytes = vec![0x4a; 4096];
         let digest = digest32(&bytes);
         pool.put(IoClass::Data, key, &bytes).unwrap();
+        let second = ObjectKey::from_name(b"adjacent volume allocation");
+        let adjacent = vec![0x4b; 8192];
+        pool.put(IoClass::Data, second, &adjacent).unwrap();
         pool.sync_all().unwrap();
+        let first = (key, digest, 4096);
+        let next = (second, digest32(&adjacent), 8192);
 
-        assert!(pool.prepare_member_read_by_digest(key, [0; 32], 4096).unwrap().is_none());
-        assert!(pool.prepare_member_read_by_digest(key, digest, 4095).unwrap().is_none());
-        let plan = pool.prepare_member_read_by_digest(key, digest, 4096).unwrap().unwrap();
+        assert!(pool.prepare_member_reads_by_digest(&[first, (second, [0; 32], 8192)]).unwrap().is_none());
+        assert!(pool.prepare_member_reads_by_digest(&[first, (second, next.1, 8191)]).unwrap().is_none());
+        let plan = pool.prepare_member_reads_by_digest(&[first, next]).unwrap().unwrap();
         let source = Arc::new(pool.detached_member_source().unwrap().unwrap());
         let reader = source.pin().unwrap();
-        assert!(pool.prepare_member_read_by_digest(key, digest, 4096).unwrap().is_none());
+        assert!(pool.prepare_member_reads_by_digest(&[first]).unwrap().is_none());
         pool.put(IoClass::Data, ObjectKey::from_name(b"disjoint append"), b"new").unwrap();
-        let mut rows = plan.read(None).unwrap();
-        assert_eq!(rows.pop().unwrap().unwrap(), bytes);
+        let rows = plan.read(None).unwrap().into_iter().collect::<Result<Vec<_>>>().unwrap();
+        assert_eq!(rows, [bytes.clone(), adjacent]);
         assert!(pool.raw_primary_store().lease_raw_read().unwrap().is_none());
         assert_eq!(reader.read_metadata(key).unwrap().unwrap(), bytes);
         drop(reader);
         let exclusive = pool.raw_primary_store().lease_raw_read().unwrap().unwrap();
-        assert!(pool.prepare_member_read_by_digest(key, digest, 4096).unwrap().is_none());
+        assert!(pool.prepare_member_reads_by_digest(&[first]).unwrap().is_none());
         drop(exclusive);
-        assert!(pool.prepare_member_read_by_digest(key, digest, 4096).unwrap().is_some());
+        assert!(pool.prepare_member_reads_by_digest(&[first]).unwrap().is_some());
     }
 
     #[test]

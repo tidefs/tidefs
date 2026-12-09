@@ -2820,30 +2820,37 @@ fn volume_block_has_data(bytes: &[u8]) -> bool {
     bytes.iter().any(|&v| v != 0)
 }
 
-/// One verified volume allocation chosen under the Pool owner. The borrow
+/// Up to two verified volume allocations chosen under the Pool owner. The borrow
 /// retains the export and its logical root, and the plan pins its raw bytes.
 #[must_use]
 pub struct PreparedLocalVolumeRead<'a> {
     _volume: &'a PoolVolume,
     plan: PreparedMemberReads,
-    offset: usize,
-    len: usize,
+    first: std::ops::Range<usize>,
+    second: Option<std::ops::Range<usize>>,
 }
 
 impl PreparedLocalVolumeRead<'_> {
     pub fn read(self) -> Result<Option<Vec<u8>>> {
-        let Some(mut rows) = self.plan.read(None) else {
+        let Some(rows) = self.plan.read(None) else {
             return Ok(None);
         };
-        let mut payload = rows.pop().expect("one prepared volume allocation")?;
-        let end = self.offset + self.len;
-        if end > payload.len() {
+        let mut rows = rows.into_iter();
+        let mut payload = rows.next().expect("first prepared volume allocation")?;
+        if self.first.end > payload.len() {
             return Err(PoolRuntimeError::InvalidVolume(
                 "prepared volume read exceeds its authenticated allocation",
             ));
         }
-        payload.truncate(end);
-        payload.drain(..self.offset);
+        payload.truncate(self.first.end);
+        payload.drain(..self.first.start);
+        if let Some(range) = self.second {
+            let second = rows.next().expect("second prepared volume allocation")?;
+            let bytes = second.get(range).ok_or(PoolRuntimeError::InvalidVolume(
+                "prepared volume read exceeds its authenticated allocation",
+            ))?;
+            payload.extend_from_slice(bytes);
+        }
         Ok(Some(payload))
     }
 }
@@ -2921,7 +2928,7 @@ impl PoolVolume {
         Ok(output)
     }
 
-    /// Select one committed payload for an unedited range on a local export.
+    /// Select up to two adjacent committed payloads in one unedited leaf range.
     /// Mapping I/O still runs under the owner; other shapes use read_blocks.
     pub fn prepare_local_export_read(
         &self,
@@ -2959,23 +2966,51 @@ impl PoolVolume {
             committed = volume_leaf_spans(pool, leaf)?;
             committed.as_slice()
         };
-        let Some(span) = spans.iter().find(|span| {
-            usize::from(span.start) * BLOCK <= within
-                && within + len <= usize::from(span.end()) * BLOCK
-        }) else {
+        let end = within + len;
+        let index = spans.partition_point(|span| usize::from(span.end()) * BLOCK <= within);
+        let Some(span) = spans.get(index) else {
             return Ok(None);
         };
-        let allocation_len = usize::from(span.object_blocks) * BLOCK;
-        if allocation_len > PAYLOAD_BLOCKS * BLOCK {
+        let span_start = usize::from(span.start) * BLOCK;
+        let span_end = usize::from(span.end()) * BLOCK;
+        let binding = |span: &volume_ranges::Span| {
+            let len = usize::from(span.object_blocks) * BLOCK;
+            (len <= PAYLOAD_BLOCKS * BLOCK)
+                .then_some((span.reference.object_key, span.reference.digest, len as u64))
+        };
+        let Some(first_key) = binding(span) else {
+            return Ok(None);
+        };
+        if span_start > within {
             return Ok(None);
         }
-        let Some(plan) = pool.prepare_member_read_by_digest(
-            span.reference.object_key, span.reference.digest, allocation_len as u64,
-        )? else {
+        let offset = usize::from(span.offset) * BLOCK + within - span_start;
+        let first = offset..offset + end.min(span_end) - within;
+        let mut keys = [first_key; 2];
+        let second = if end > span_end {
+            let Some(span) = spans.get(index + 1) else {
+                return Ok(None);
+            };
+            if usize::from(span.start) * BLOCK != span_end
+                || end > usize::from(span.end()) * BLOCK
+                || span.reference.object_key == first_key.0
+            {
+                return Ok(None);
+            }
+            let Some(key) = binding(span) else {
+                return Ok(None);
+            };
+            keys[1] = key;
+            let offset = usize::from(span.offset) * BLOCK;
+            Some(offset..offset + end - span_end)
+        } else {
+            None
+        };
+        let count = 1 + usize::from(second.is_some());
+        let Some(plan) = pool.prepare_member_reads_by_digest(&keys[..count])? else {
             return Ok(None);
         };
-        let offset = usize::from(span.offset) * BLOCK + within - usize::from(span.start) * BLOCK;
-        Ok(Some(PreparedLocalVolumeRead { _volume: self, plan, offset, len }))
+        Ok(Some(PreparedLocalVolumeRead { _volume: self, plan, first, second }))
     }
 
     fn read_bounds(&self, start_block: u64, block_count: u64) -> Result<(usize, usize)> {
@@ -6890,6 +6925,28 @@ mod tests {
         assert_eq!(resumed.pending_objects, 0);
         assert_eq!(resumed.pending_plans, 0);
         assert!(resumed.handoff_error.is_none());
+    }
+
+    #[test]
+    fn prepared_volume_read_joins_adjacent_allocations_only() {
+        use volume_ranges::BLOCK;
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        let first = [[1; BLOCK], [2; BLOCK]].concat();
+        let second = [[3; BLOCK], [4; BLOCK]].concat();
+        volume.write_blocks(&pool, 0, &first).unwrap();
+        volume.flush(&mut pool).unwrap();
+        volume.write_blocks(&pool, 2, &second).unwrap();
+        volume.flush(&mut pool).unwrap();
+        volume.write_blocks(&pool, 4, &[5; BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+
+        let read = volume.prepare_local_export_read(&pool, 1, 2).unwrap().unwrap();
+        assert_eq!(read.read().unwrap().unwrap(), [[2; BLOCK], [3; BLOCK]].concat());
+        assert!(volume.prepare_local_export_read(&pool, 1, 4).unwrap().is_none());
+        assert!(volume.prepare_local_export_read(&pool, 3, 3).unwrap().is_none());
     }
 
     #[test]

@@ -27,6 +27,7 @@ CROSS_START = BOUNDARY - 8 * BLOCK
 CROSS_PAYLOAD = PAYLOAD + b'R' * len(PAYLOAD)
 SCAN_PAYLOAD = bytes(2 * BLOCK) + PAYLOAD + bytes(6 * BLOCK)
 SPAN = hashlib.shake_256(b'committed volume allocation').digest(8 * BLOCK)
+PAIR_PREFIX = hashlib.shake_256(b'first volume allocation').digest(4 * BLOCK)
 DIRTY_BLOCK = b'Z' * BLOCK
 FILE = b'F' * BLOCK
 COLD_PREFIX = hashlib.shake_256(b'not the requested range').digest(1 << 20)
@@ -44,6 +45,17 @@ def block_io(fd, offset, data, write=False):
 
 
 def actor(kind, path):
+    if kind in ('read-pair', 'read-gap'):
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
+        try:
+            print('ready', flush=True)
+            assert sys.stdin.buffer.read(1) == b'g'
+            gap = bytes(BLOCK) if kind == 'read-gap' else b''
+            block_io(fd, 4 * BLOCK, PAIR_PREFIX[2 * BLOCK:] + gap + SPAN[:2 * BLOCK])
+            print('done', flush=True)
+        finally:
+            os.close(fd)
+        return
     if kind in ('read-volume', 'read-dirty-volume', 'read-zero-volume', 'read-disjoint-volume'):
         dirty = kind != 'read-volume'
         fd = os.open(path, os.O_RDWR | os.O_DIRECT)
@@ -112,6 +124,8 @@ def scenario(cli, work, mode):
     dirty_read = mode == 'block-read-dirty'
     zero_read = mode == 'block-read-zero'
     disjoint_read = mode.startswith('block-read-disjoint-')
+    pair_read = mode.startswith('block-read-pair-')
+    gap = bytes(BLOCK) if mode == 'block-read-pair-gap' else b''
     cross = mode.startswith('cross-')
     copy = mode.startswith('copy-')
     scan = mode.startswith('scan-')
@@ -265,7 +279,11 @@ def scenario(cli, work, mode):
                 fd = os.open(disk, os.O_RDWR | os.O_DIRECT)
                 try:
                     block_io(fd, 0, PREFIX, write=True)
-                    if block_read:
+                    if pair_read:
+                        block_io(fd, 2 * BLOCK, PAIR_PREFIX, write=True)
+                        os.fsync(fd)
+                        block_io(fd, 6 * BLOCK + len(gap), SPAN, write=True)
+                    elif block_read:
                         block_io(fd, 2 * BLOCK, SPAN, write=True)
                     if scan:
                         # The scan turns this committed block and its adjacent hole into zeros.
@@ -277,7 +295,9 @@ def scenario(cli, work, mode):
                 third = start('third', disks['third'])
             if dual:
                 second = start('sibling', disks['sibling'])
-            if block_read:
+            if pair_read:
+                block = start('read-gap' if gap else 'read-pair', disks['volume'])
+            elif block_read:
                 kind = 'read-dirty-volume' if dirty_read else 'read-volume'
                 if zero_read:
                     kind = 'read-zero-volume'
@@ -352,7 +372,9 @@ def scenario(cli, work, mode):
             export()
             mount('reopen')
             for volume, disk in disks.items():
-                if block_read:
+                if pair_read:
+                    payload = PAIR_PREFIX + gap + SPAN
+                elif block_read:
                     payload = SPAN
                     if dirty_read or zero_read or disjoint_read:
                         index = 5 if disjoint_read else 1
@@ -410,6 +432,8 @@ if __name__ == '__main__':
                                              'block-read-serial', 'block-read-overlap', 'block-read-dirty',
                                              'block-read-zero', 'block-read-disjoint-serial',
                                              'block-read-disjoint-overlap',
+                                             'block-read-pair-serial', 'block-read-pair-overlap',
+                                             'block-read-pair-gap',
                                              'mixed-read-serial', 'mixed-read-overlap',
                                              'cross-serial', 'cross-overlap', 'cross-guarded',
                                              'copy-serial', 'copy-overlap',
