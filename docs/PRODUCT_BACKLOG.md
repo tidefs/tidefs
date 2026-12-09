@@ -859,13 +859,15 @@ and volume reopened byte-for-byte.
 can combine a leading pending write or zero with an unedited remainder
 from one verified allocation in the same leaf. In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
 FUSE synced while that allocation's read was held; on `8c350192f` it waited.
-Interior edits and cross-leaf dirty reads still waited. Direct reads and
-reopen verified exact bytes.
+Cross-leaf dirty reads still waited. Direct reads and reopen verified exact
+bytes.
 
-**Taken — mounted ublk read with one interior or trailing edit (snajpagent):**
-detach reads of one authenticated allocation mixed with a single pending
-overwrite or zero in the same leaf. Keep two overlapping edits and dirty
-cross-leaf reads guarded.
+**Mounted ublk read with one interior or trailing edit:** a read of up to
+64 KiB within one authenticated allocation can apply one staged overwrite
+or zero after payload I/O. In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+FUSE synced while the read was held; on `2533e7ba3` it waited. Two overlapping
+edits and dirty cross-leaf reads still waited. Exact pending and committed
+bytes were verified before flush and after reopen.
 
 **Mounted ublk reads across two adjacent allocations:** an unedited read of
 up to 64 KiB in one leaf verifies both allocations under one raw pin. In the
