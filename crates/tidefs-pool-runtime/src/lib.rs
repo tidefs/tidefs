@@ -6991,6 +6991,34 @@ mod tests {
     }
 
     #[test]
+    fn file_claim_cannot_spend_selected_or_dirty_peer_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let writer = DatasetId::from_bytes([31; 16]);
+        let peer = DatasetId::from_bytes([32; 16]);
+        let parked = DatasetId::from_bytes([33; 16]);
+        let page = 4096;
+        let credit = owner.physical_capacity().unwrap().available_bytes;
+        owner.root.file_reservations.set(writer, page).unwrap();
+        owner.root.file_reservations.set(peer, page).unwrap();
+        let mut claim = owner.payload_claim();
+        // A dirty release cannot cancel the selected peer, and the parked
+        // grant's unpublished growth must also be covered. Not the writer's
+        // own grant: it can be converted by this filesystem.
+        let dirty = [(peer, 0), (parked, 2 * page)];
+        let fits = credit - 3 * page;
+        let frontiers = owner.pool.raw_member_next_records();
+        claim.replace_filesystem(&owner, writer, dirty.into_iter(), fits).unwrap();
+        assert!(matches!(claim.replace_filesystem(&owner, writer, dirty.into_iter(), fits + 1),
+            Err(PoolRuntimeError::PhysicalNoSpace { .. })));
+        assert_eq!(claim.reserved_bytes(), fits);
+        assert_eq!(owner.pool.raw_member_next_records(), frontiers);
+        // Releasing a previously admitted claim requires no new free space.
+        claim.replace_filesystem(&owner, writer, [(parked, u64::MAX)].into_iter(), 0).unwrap();
+        assert_eq!(owner.physical_capacity().unwrap().available_bytes, credit);
+    }
+
+    #[test]
     fn serial_replacement_staging_preserves_foreground_credit() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());

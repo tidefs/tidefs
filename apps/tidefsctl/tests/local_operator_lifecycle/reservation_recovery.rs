@@ -129,16 +129,22 @@ fn recover_selected_file_reservations_before_counter_flush() {
 #[test]
 #[ignore = "requires isolated Linux FUSE and writable Pool runtime directories"]
 fn sibling_file_cannot_spend_a_synced_reservation() {
-    check_file_reservation_under_pressure(None);
+    check_file_reservation_under_pressure(None, BYTES);
 }
 
 #[test]
 #[ignore = "requires isolated Linux FUSE and writable Pool runtime directories"]
 fn child_filesystem_cannot_spend_a_synced_reservation() {
-    check_file_reservation_under_pressure(Some("child"));
+    check_file_reservation_under_pressure(Some("child"), BYTES);
 }
 
-fn check_file_reservation_under_pressure(sibling: Option<&str>) {
+#[test]
+#[ignore = "requires isolated Linux FUSE and writable Pool runtime directories"]
+fn small_file_grant_survives_child_payload_pressure() {
+    check_file_reservation_under_pressure(Some("child"), 4 << 20);
+}
+
+fn check_file_reservation_under_pressure(sibling: Option<&str>, grant: u64) {
     use std::os::unix::{fs::FileExt, process::ExitStatusExt};
     const MIB: usize = 1 << 20;
     fn pattern(file: u8, m: u64, buf: &mut [u8]) {
@@ -163,10 +169,10 @@ fn check_file_reservation_under_pressure(sibling: Option<&str>) {
     let a = pool.mount.join("reserved");
     let b = pool.mount.join("growth");
     let reserved = File::create(&a).unwrap();
-    rustix::fs::fallocate(&reserved, rustix::fs::FallocateFlags::empty(), 0, BYTES).unwrap();
+    rustix::fs::fallocate(&reserved, rustix::fs::FallocateFlags::empty(), 0, grant).unwrap();
     reserved.sync_all().unwrap();
     drop(reserved);
-    assert_eq!(fs::metadata(&a).unwrap().blocks() * 512, BYTES);
+    assert_eq!(fs::metadata(&a).unwrap().blocks() * 512, grant);
     if sibling.is_some() {
         File::open(&pool.mount).unwrap().sync_all().unwrap();
         pool.export();
@@ -202,8 +208,8 @@ fn check_file_reservation_under_pressure(sibling: Option<&str>) {
         pool.export();
         pool.mount_again(&[]);
     }
-    assert_eq!(fs::metadata(&a).unwrap().blocks() * 512, BYTES);
-    let converted = sync_until_full(&a, 1, BYTES);
+    assert_eq!(fs::metadata(&a).unwrap().blocks() * 512, grant);
+    let converted = sync_until_full(&a, 1, grant);
     let mut owner = pool.child.take().unwrap();
     owner.kill().unwrap();
     assert_eq!(owner.wait().unwrap().signal(), Some(libc::SIGKILL));
@@ -212,9 +218,9 @@ fn check_file_reservation_under_pressure(sibling: Option<&str>) {
     let remaining = json(ctl().args(["fs", "get", &pool.name, "space.reserved"]))["value"]
         .as_u64()
         .unwrap();
-    assert_eq!(remaining, BYTES - converted);
+    assert_eq!(remaining, grant - converted);
     let mut got = vec![0; MIB];
-    for (path, tag, len, written) in [(a, 1, BYTES, converted), (b, 0, growth, growth)] {
+    for (path, tag, len, written) in [(a, 1, grant, converted), (b, 0, growth, growth)] {
         if tag == 0 && sibling.is_some() {
             pool.export();
             pool.mount_dataset_again(sibling, &["--read-only"], &[]);
@@ -231,7 +237,7 @@ fn check_file_reservation_under_pressure(sibling: Option<&str>) {
     }
     pool.export();
     assert_eq!(
-        converted, BYTES,
+        converted, grant,
         "reserved write after {growth} bytes of sibling growth ({sibling:?})"
     );
 }
