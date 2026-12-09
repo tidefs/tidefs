@@ -2496,10 +2496,24 @@ This does not qualify the verified read path or justify a size threshold.
 No runtime or format change. Log SHA-256:
 `25400fbce59aa03691457623cd6bbaf36a329369e35a81fa109ad1cc1add8f28`.
 
-**Taken — snajpagent, exact raw batch readback:** compare the ordinary
-prepublication readback with the original encoded append before repeating its
-integrity digests. Preserve checksum and framing checks, physical error order,
-barriers and selectors. No change to close batching or allocation.
+**Do not ship full-span equality for ordinary raw batch readback.**
+The private `451d0956f` candidate retained the encoded append buffer and
+compared the post-barrier record prefix before skipping both production
+hashes. It still checked the ordinary checksum and framing, and refused a
+self-consistent replacement at the same indexed address. All 15
+prepublication and 20 raw checkpoint tests passed. The Linux FUSE candidate
+reopened byte-exact after acknowledged sync and owner kill; the mounted
+write- and barrier-failure tests reported `EIO` and recovered the expected
+acknowledged files.
+
+This did not justify adding a full-span comparison under the Pool owner.
+Six alternating `8e06beb7f` / `451d0956f` pairs used the same 12 MiB Zstd
+fixture and two checksum workers on Linux. Median file fsync was 862 vs.
+912 ms; median write plus file and directory sync was 1,119 vs. 1,290 ms.
+The median paired ratios were 1.10 and 1.33; timings varied widely. This
+was not an OpenZFS comparison or a measurement of the isolated comparison.
+Keep the change off `master`. Log SHA-256:
+`40c378055c18b1f818439daf119f70de64314399db664d7ab7a1a78178566264`.
 
 **Ordinary mounted physical placement still serializes.** The
 [placement probe](../validation/local-read-progress/README.md#independent-member-placement)
