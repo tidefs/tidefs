@@ -39,6 +39,13 @@ checks that the callback received the entire cross-leaf range. Run
 `plan-discard-mixed-plain` without instrumentation to check the same data
 and adjacent blocks after reopen.
 
+With the same gate, use `plan-discard-wide-serial` and
+`plan-zeroout-wide-serial` on the baseline, and their `-overlap`
+counterparts on the candidate. Each issues one 256 KiB cross-leaf request.
+`plan-discard-oversized` holds the Pool lock during a 260 KiB request;
+`plan-discard-wide-plain` checks the cleared range and adjacent blocks
+without instrumentation.
+
 Use a disposable Linux 7.0 or newer guest with FUSE, `ublk_drv`, and no
 other ublk devices. Build `tidefsctl` with `--features block-volume`.
 Run the fixture as root in a private mount namespace:

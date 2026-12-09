@@ -3803,11 +3803,7 @@ impl PoolVolume {
     pub fn plan_mounted_zero(
         &mut self, start_block: u64, block_count: u64,
     ) -> PlannedMountedVolumeWrite<'_, 'static> {
-        let planned = if block_count <= volume_ranges::PAYLOAD_BLOCKS as u64 {
-            self.plan_private_volume_changes(start_block, block_count, |_| None)
-        } else {
-            None
-        };
+        let planned = self.plan_private_volume_changes(start_block, block_count, |_| None);
         PlannedMountedVolumeWrite { volume: self, start_block, operation: MountedVolumeWrite::Zero(block_count), planned }
     }
 
@@ -6366,23 +6362,25 @@ mod tests {
         let mut pool = runtime(dir.path());
         create_volume(&mut pool, "vol", 5);
         let mut volume = pool.open_volume_export("vol").unwrap();
-        let start = u64::from(BLOCKS) - 2;
-        let old = [[1; BLOCK], [2; BLOCK], [3; BLOCK], [4; BLOCK]].concat();
+        let start = u64::from(BLOCKS) - 33;
+        let old = vec![1; 66 * BLOCK];
         volume.write_blocks(&pool, start, &old).unwrap();
         volume.flush(&mut pool).unwrap();
-        volume.write_blocks(&pool, start + 2, &[5; BLOCK]).unwrap();
+        volume.write_blocks(&pool, start + 33, &[5; BLOCK]).unwrap();
 
-        let plan = volume.plan_mounted_zero(start + 1, 2);
+        assert!(volume.plan_mounted_zero(start + 1, 65).planned.is_none());
+        let plan = volume.plan_mounted_zero(start + 1, 64);
         assert_eq!(plan.planned.as_ref().map(Vec::len), Some(1));
         assert_eq!(plan.planned.as_ref().unwrap()[0].0, 1);
         plan.write_releasing_owner(&pool, |guard| *guard).unwrap();
-        let expected = [[1; BLOCK], [0; BLOCK], [0; BLOCK], [4; BLOCK]].concat();
-        assert_eq!(volume.read_blocks(&pool, start, 4).unwrap(), expected);
+        let mut expected = old;
+        expected[BLOCK..65 * BLOCK].fill(0);
+        assert_eq!(volume.read_blocks(&pool, start, 66).unwrap(), expected);
         assert_eq!(volume.dirty_ranges.len(), 2);
         volume.flush(&mut pool).unwrap();
         drop(volume);
         let pool = reopen(pool);
-        assert_eq!(pool.open_volume("vol").unwrap().read_blocks(&pool, start, 4).unwrap(), expected);
+        assert_eq!(pool.open_volume("vol").unwrap().read_blocks(&pool, start, 66).unwrap(), expected);
     }
 
     #[test]
@@ -6402,7 +6400,6 @@ mod tests {
         let free = pool.pool().pool_stats().available_bytes;
         let start = boundary - 32;
         let bytes = [[4; 32 * BLOCK], [5; 32 * BLOCK]].concat();
-        assert!(volume.plan_mounted_zero(start, 64).planned.is_none());
         let planned = volume.plan_mounted_write(start, ClassifiedVolumeWrite::classify(&bytes));
         assert_eq!(planned.planned.as_ref().map(Vec::len), Some(2));
         // Make credit unavailable after planning, before taking the owner.

@@ -37,6 +37,9 @@ DIRTY_BLOCK = b'Z' * BLOCK
 SCAN_PAYLOAD = bytes(2 * BLOCK) + PAYLOAD + bytes(6 * BLOCK)
 SCAN_WIDE = SCAN_PAYLOAD + bytes(47 * BLOCK) + DIRTY_BLOCK
 PLAN_WIDE_START = BOUNDARY - 32 * BLOCK
+ZERO_CROSSING = {'mixed': (MIXED_ZERO_START, 2 * BLOCK),
+                 'wide': (PLAN_WIDE_START, 64 * BLOCK),
+                 'oversized': (PLAN_WIDE_START, 65 * BLOCK)}
 PLAN_WIDE_WRITES = {'plan-wide': SCAN_WIDE, 'plan-wide-fresh': SCAN_WIDE,
                     'plan-wide-oversized': SCAN_WIDE + b'Y' * BLOCK}
 SCAN_WRITES = {'scan': SCAN_PAYLOAD, 'scan-wide': SCAN_WIDE,
@@ -146,8 +149,9 @@ def actor(kind, path):
         elif kind in ('plan-discard', 'plan-zeroout'):
             # Replace a committed block and stage data over a hole.
             block_io(fd, 3 * BLOCK, PAYLOAD[:2 * BLOCK], write=True)
-        elif kind in ('plan-discard-mixed', 'plan-zeroout-mixed'):
-            block_io(fd, MIXED_ZERO_START, DIRTY_BLOCK, write=True)
+        elif kind.startswith(('plan-discard-', 'plan-zeroout-')) and kind.rsplit('-', 1)[-1] in ZERO_CROSSING:
+            start, _ = ZERO_CROSSING[kind.rsplit('-', 1)[-1]]
+            block_io(fd, start, DIRTY_BLOCK, write=True)
         elif kind in ('four-leaves', 'five-leaves'):
             for offset, data in leaf_writes(4 if kind == 'four-leaves' else 5):
                 block_io(fd, offset, data, write=True)
@@ -176,11 +180,11 @@ def actor(kind, path):
             block_io(fd, PLAN_WIDE_START - BLOCK, bytes(BLOCK) + data + bytes(BLOCK))
         elif kind.startswith(('plan-discard', 'plan-zeroout')):
             command = BLKZEROOUT if kind.startswith('plan-zeroout') else BLKDISCARD
-            mixed = kind.endswith('-mixed')
-            start, size = (MIXED_ZERO_START, 2 * BLOCK) if mixed else (2 * BLOCK, 3 * BLOCK)
+            crossing = ZERO_CROSSING.get(kind.rsplit('-', 1)[-1])
+            start, size = crossing or (2 * BLOCK, 3 * BLOCK)
             fcntl.ioctl(fd, command, struct.pack('=QQ', start, size))
             print('written', flush=True)
-            if mixed:
+            if crossing:
                 block_io(fd, start - BLOCK, PAIR_PREFIX[:BLOCK] + bytes(size) + PAIR_PREFIX[-BLOCK:])
             else:
                 block_io(fd, BLOCK, bytes(5 * BLOCK) + DIRTY_BLOCK + bytes(BLOCK))
@@ -239,7 +243,8 @@ def scenario(cli, work, mode):
     plan_wide = mode.startswith('plan-wide-')
     wide_kind = mode if mode in PLAN_WIDE_WRITES else 'plan-wide'
     plan_zero = mode.startswith(('plan-discard-', 'plan-zeroout-'))
-    plan_zero_mixed = plan_zero and '-mixed-' in mode
+    zero_kind = mode.rsplit('-', 1)[0] if mode.endswith(('-serial', '-overlap', '-plain')) else mode
+    zero_crossing = ZERO_CROSSING.get(zero_kind.rsplit('-', 1)[-1]) if plan_zero else None
     scan_kind = ('scan-oversized' if mode == 'scan-oversized' else
                  'scan-wide' if mode.startswith('scan-wide-') else 'scan')
     read_kind = ('read-dirty-volume' if dirty_read else 'read-zero-volume' if zero_read
@@ -402,8 +407,10 @@ def scenario(cli, work, mode):
                     if plan_wide:
                         block_io(fd, PLAN_WIDE_START, DIRTY_BLOCK, write=True)
                         block_io(fd, BOUNDARY, DIRTY_BLOCK, write=True)
-                    elif plan_zero_mixed:
-                        block_io(fd, MIXED_ZERO_START - BLOCK, PAIR_PREFIX, write=True)
+                    elif zero_crossing:
+                        offset, size = zero_crossing
+                        block_io(fd, offset - BLOCK, PAIR_PREFIX[:2 * BLOCK], write=True)
+                        block_io(fd, offset + size - BLOCK, PAIR_PREFIX[2 * BLOCK:], write=True)
                     elif plan_zero:
                         block_io(fd, 2 * BLOCK, PAIR_PREFIX[:2 * BLOCK], write=True)
                         block_io(fd, 6 * BLOCK, DIRTY_BLOCK, write=True)
@@ -446,8 +453,8 @@ def scenario(cli, work, mode):
                     zeroout = mode.startswith('plan-zeroout-')
                     attr = 'write_zeroes_max_bytes' if zeroout else 'discard_max_bytes'
                     queue = Path('/sys/block') / disks['volume'].name / 'queue'
-                    assert int((queue / attr).read_text()) >= (2 if plan_zero_mixed else 3) * BLOCK
-                    kind = mode.rsplit('-', 1)[0] if mode != 'plan-discard-fresh' else mode
+                    assert int((queue / attr).read_text()) >= (zero_crossing[1] if zero_crossing else 3 * BLOCK)
+                    kind = zero_kind
                 elif plan_wide:
                     maximum = Path('/sys/block') / disks['volume'].name / 'queue/max_sectors_kb'
                     assert int(maximum.read_text()) * 1024 >= len(PLAN_WIDE_WRITES[wide_kind])
@@ -485,8 +492,9 @@ def scenario(cli, work, mode):
                     assert (row / 'write-range').read_text() == f'2 {len(SCAN_WRITES[scan_kind])}'
                 if plan_zero:
                     marker = row / 'zero-callback'
-                    if plan_zero_mixed:
-                        assert marker.exists() and marker.read_text() == f'{MIXED_ZERO_START // BLOCK} 2', (
+                    if zero_crossing:
+                        offset, size = zero_crossing
+                        assert marker.exists() and marker.read_text() == f'{offset // BLOCK} {size // BLOCK}', (
                             'expected one cross-leaf zero/discard callback', marker.read_text() if marker.exists() else None,
                         )
                     else:
@@ -572,10 +580,11 @@ def scenario(cli, work, mode):
                         block_io(fd, 0, PREFIX + bytes(BLOCK))
                         block_io(fd, PLAN_WIDE_START - BLOCK,
                                  bytes(BLOCK) + PLAN_WIDE_WRITES[wide_kind] + bytes(BLOCK))
-                    elif plan_zero_mixed:
+                    elif zero_crossing:
+                        offset, size = zero_crossing
                         block_io(fd, 0, PREFIX + bytes(BLOCK))
-                        block_io(fd, MIXED_ZERO_START - 2 * BLOCK,
-                                 bytes(BLOCK) + PAIR_PREFIX[:BLOCK] + bytes(2 * BLOCK)
+                        block_io(fd, offset - 2 * BLOCK,
+                                 bytes(BLOCK) + PAIR_PREFIX[:BLOCK] + bytes(size)
                                  + PAIR_PREFIX[-BLOCK:] + bytes(BLOCK))
                     elif leaf_read:
                         block_io(fd, 0, PREFIX + bytes(BLOCK))
@@ -661,6 +670,9 @@ if __name__ == '__main__':
                                              'plan-discard-mixed-serial', 'plan-discard-mixed-overlap',
                                              'plan-discard-mixed-plain',
                                              'plan-zeroout-mixed-serial', 'plan-zeroout-mixed-overlap',
+                                             'plan-discard-wide-serial', 'plan-discard-wide-overlap',
+                                             'plan-zeroout-wide-serial', 'plan-zeroout-wide-overlap',
+                                             'plan-discard-wide-plain', 'plan-discard-oversized',
                                              'scan-serial', 'scan-overlap',
                                              'scan-wide-serial', 'scan-wide-overlap',
                                              'scan-oversized', 'scan-wide-plain'))
