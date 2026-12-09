@@ -1195,6 +1195,15 @@ named birth 165. Read-only open recovered the exact signed predecessor and
 file bytes. The uncut controls wrote the exact buffered bytes and reopened
 the signed successor selected by birth 172.
 
+A scratch encoder on the same Linux fixture produced all 1,532 bytes
+before the ordinary append began, without changing either canonical index
+entry, the Store cursor, or the next birth. It refused 1,531 bytes of
+credit and matched the serial write buffer byte for byte with 1,532 bytes.
+That credit covers the encoded append buffer only, not the prepare
+barrier, readback, selectors, or completion. Reuse the ordinary frame
+encoder in a runtime implementation. Do not retain both encoded buffers
+or hash the same frame twice just to prepare an optional handoff.
+
 Do not yield the Pool owner with that speculative cursor or index exposed.
 Keep the encoded prefix and its Store bookkeeping private to the pending
 attempt. Competing appends and root encoders must not consume the staged
