@@ -1941,6 +1941,7 @@ struct RootAppendPlan {
     len: usize,
     predecessor: Option<PlacementReceipt>,
     placement: Option<PlacementReceipt>,
+    protected_data: Option<u64>,
 }
 
 /// An immutable parent whose references use receipt generations from its leaf slice.
@@ -8792,9 +8793,12 @@ impl Pool {
                 .ok_or(StoreError::NoSpace)?;
             let mut credit =
                 self.batch_member_credit(class, &authority_indices, count, publishing_root)?;
-            if let Some(plan) = checkpoint {
+            let protected_data = if let Some(plan) = checkpoint {
                 self.reserve_root_append(plan, &authority_indices, &mut credit)?;
-            }
+                plan.protected_data
+            } else {
+                None
+            };
             let mut planned = Vec::with_capacity(absent.len());
             for (key, payload, checksum) in absent {
                 let mut placement = self.plan_pool_wide_placement_with_credit(
@@ -8822,6 +8826,21 @@ impl Pool {
                     }
                 }
                 planned.push((key, payload, checksum, placement));
+            }
+            if let Some(protected) = protected_data {
+                // The exact singleton plan has already charged receipts,
+                // any generation marker, payloads, and selecting-root work.
+                // Ordinary Data work must leave the reserve and other claims.
+                let (capacity, free) = self.devices[0].store().pool_member_append_capacity()
+                    .ok_or(StoreError::InvalidOptions {
+                        reason: "protected checkpoint lost its raw append authority",
+                    })?;
+                let spent = free - credit[&0];
+                let charged = spent.checked_add(protected).ok_or(StoreError::NoSpace)?;
+                if charged > data_append_credit(capacity, free) {
+                    return Err(StoreError::NoSpace);
+                }
+                self.check_write_admission(class, charged)?;
             }
             self.reserve_placement_receipt_generations(count)?;
             let first_birth = if let Some(shared) = shared.as_mut() {
@@ -9284,15 +9303,23 @@ impl Pool {
     /// one mutable Pool borrow. The owner encodes the final root with the
     /// prepared member record frontiers at the size used before preparation. Only this
     /// coupled operation may draw commit credit for Data class placement.
+    /// On a raw singleton, `protected_data` makes the whole plan use ordinary
+    /// Data credit, leaving at least the supplied bytes for other owners.
     /// `root_write_started` concerns the mutable root; immutable writes
     /// cannot select the successor on their own.
     pub fn put_canonical_root_with_dependencies(
         &mut self,
         entries: &[(ObjectKey, &[u8])],
         len: usize,
+        protected_data: Option<u64>,
         root_write_started: &mut bool,
         encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<()> {
+        if protected_data.is_some() && !self.has_single_raw_checkpoint_inventory() {
+            return Err(StoreError::InvalidOptions {
+                reason: "protected canonical root append requires a raw singleton",
+            });
+        }
         let root = Self::canonical_root_key();
         if entries.iter().any(|(key, _)| *key == root) {
             return Err(StoreError::InvalidOptions {
@@ -9314,6 +9341,7 @@ impl Pool {
             len,
             predecessor: None,
             placement: None,
+            protected_data,
         };
         let batch = self.put_prepublication_batch_and_dependent(
             IoClass::Data,
@@ -9396,7 +9424,7 @@ impl Pool {
         // absent-key plan under ordinary Data credit and checks the watermark.
         let (_, free) = store.pool_member_append_capacity().expect("direct raw append capacity");
         let mut credit = BTreeMap::from([(0, free - dependency_bound - receipt)]);
-        let mut root = RootAppendPlan { key, len, predecessor: None, placement: None };
+        let mut root = RootAppendPlan { key, len, predecessor: None, placement: None, protected_data: None };
         match self.reserve_root_append(&mut root, &[0], &mut credit) {
             Ok(()) => {}
             Err(StoreError::NoSpace) => return Ok(false),
@@ -27788,7 +27816,7 @@ mod tests {
         assert_eq!(pool.get_with_current_receipt(IoClass::Data, root).unwrap(), None);
         let mut started = false;
         let expected = b"real initial catalog";
-        pool.put_canonical_root_with_dependencies(&[], expected.len(), &mut started,
+        pool.put_canonical_root_with_dependencies(&[], expected.len(), None, &mut started,
             |_| expected.to_vec()).unwrap();
         assert!(started);
         pool.sync_all().unwrap();

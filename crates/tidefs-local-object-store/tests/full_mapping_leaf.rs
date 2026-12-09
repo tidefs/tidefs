@@ -107,6 +107,7 @@ fn full_mapping_leaf_reopens_only_under_its_exact_selected_root() {
         .put_canonical_root_with_dependencies(
             &[(key, &leaf)],
             selection.len(),
+            None,
             &mut started,
             |_| Vec::new(),
         )
@@ -137,6 +138,7 @@ fn full_mapping_leaf_reopens_only_under_its_exact_selected_root() {
     pool.put_canonical_root_with_dependencies(
         &[(key, &leaf)],
         selection.len(),
+        None,
         &mut started,
         |_| selection.clone(),
     )

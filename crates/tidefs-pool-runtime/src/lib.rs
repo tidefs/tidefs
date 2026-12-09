@@ -1216,7 +1216,7 @@ impl PoolRuntime {
         raw_publication: bool,
     ) -> Result<()> {
         if raw_publication && !self.pool.raw_member_next_records().is_empty() {
-            self.publish_root_with_required_dependencies(next, entries)
+            self.publish_root_with_required_dependencies(next, entries, None)
         } else {
             self.stage_immutable_dependencies(entries)?;
             self.publish_root(next)
@@ -1359,56 +1359,28 @@ impl PoolRuntime {
 
         let generation = next_generation(volume.root.generation)?;
         let resize_generation = next_generation(volume.root.resize_generation)?;
-        let mut map_root = resize_volume_map_depth(
-            &mut self.pool,
+        let mut objects = Vec::new();
+        let mut map_root = prepare_volume_map_depth(
+            &self.pool,
             volume.dataset_id,
             volume.root.map_root,
             volume.root.geometry.map_level(),
             geometry.map_level(),
+            &mut objects,
         )?;
         if geometry.capacity_bytes < volume.root.geometry.capacity_bytes {
-            let retained_chunk_count = geometry.chunk_count();
-            map_root = truncate_volume_map(
-                &mut self.pool,
+            let last_chunk = geometry.chunk_count() - 1;
+            let tail_blocks = (geometry.capacity_bytes % VOLUME_CHUNK_SIZE as u64)
+                / volume_ranges::BLOCK as u64;
+            map_root = prepare_volume_map_shrink(
+                &self.pool,
                 volume.dataset_id,
                 map_root,
                 geometry.map_level(),
-                0,
-                retained_chunk_count,
+                last_chunk,
+                (tail_blocks != 0).then_some(tail_blocks as u16),
+                &mut objects,
             )?;
-
-            let tail_bytes = usize::try_from(geometry.capacity_bytes % VOLUME_CHUNK_SIZE as u64)
-                .map_err(|_| PoolRuntimeError::Bounds)?;
-            if tail_bytes != 0 {
-                let final_chunk_index = retained_chunk_count
-                    .checked_sub(1)
-                    .ok_or(PoolRuntimeError::Bounds)?;
-                if let Some(leaf) = lookup_volume_map(
-                    &self.pool,
-                    map_root,
-                    geometry.map_level(),
-                    final_chunk_index,
-                )? {
-                    let mut spans = volume_leaf_spans(&self.pool, leaf)?;
-                    volume_ranges::replace(
-                        &mut spans,
-                        (tail_bytes / volume_ranges::BLOCK) as u16,
-                        volume_ranges::BLOCKS,
-                        None,
-                    );
-                    let mut objects = Vec::new();
-                    let replacement = prepare_volume_leaf(volume.dataset_id, &spans, &mut objects);
-                    map_root = prepare_volume_map(
-                        &self.pool,
-                        volume.dataset_id,
-                        map_root,
-                        geometry.map_level(),
-                        &[(final_chunk_index, replacement)],
-                        &mut objects,
-                    )?;
-                    append_volume_dependencies(&mut self.pool, &objects)?;
-                }
-            }
         }
 
         let next_root = VolumeRoot {
@@ -1418,12 +1390,33 @@ impl PoolRuntime {
             snapshot_generation: volume.root.snapshot_generation,
             map_root,
         };
-        self.publish_dataset_root(
+        let bytes = encode_volume_root(&next_root);
+        let reference = make_dataset_root_ref(
             volume.dataset_id,
             DatasetRootKind::Volume,
-            next_root.generation,
-            &encode_volume_root(&next_root),
-        )?;
+            generation,
+            &bytes,
+        );
+        let next = self.next_dataset_root(reference)?;
+        self.validate_root_publication(&next)?;
+        if self.external_mutation_deadline.is_none() && self.pool.has_single_raw_checkpoint_inventory()
+        {
+            // Resize allocates only changed map nodes and the two roots. Do
+            // not consume the checkpoint reserve or credit held by siblings.
+            let protected = self.pending_payload.total()
+                .checked_add(self.root.file_reservations.total)
+                .ok_or(StoreError::NoSpace)?;
+            let mut entries: Vec<_> = objects
+                .iter()
+                .map(|(key, bytes)| (*key, bytes.as_slice()))
+                .collect();
+            entries.push((reference.object_key, &bytes));
+            self.publish_root_with_required_dependencies(next, &entries, Some(protected))?;
+        } else {
+            append_volume_dependencies(&mut self.pool, &objects)?;
+            self.stage_immutable_dependencies(&[(reference.object_key, &bytes)])?;
+            self.publish_root(next)?;
+        }
         Ok(VolumeResizeResult {
             geometry,
             generation,
@@ -1626,7 +1619,7 @@ impl PoolRuntime {
             let mut next = self.root.clone();
             next.generation = next_generation(next.generation)?;
             next.dataset_roots.insert(current.dataset_id, reference);
-            self.publish_root_with_required_dependencies(next, &[(reference.object_key, &bytes)])?;
+            self.publish_root_with_required_dependencies(next, &[(reference.object_key, &bytes)], None)?;
         } else {
             self.publish_dataset_root(
                 current.dataset_id,
@@ -2356,6 +2349,7 @@ impl PoolRuntime {
         &mut self,
         mut next: CanonicalPoolRoot,
         entries: &[(ObjectKey, &[u8])],
+        protected_data: Option<u64>,
     ) -> Result<()> {
         // With fixed-width member rows, preparing dependencies changes
         // the frontiers, not the size of the canonical encoding.
@@ -2365,6 +2359,7 @@ impl PoolRuntime {
         let result = self.pool.put_canonical_root_with_dependencies(
             entries,
             len,
+            protected_data,
             &mut started,
             |frontiers| {
                 next.member_next_records = frontiers;
@@ -4082,12 +4077,13 @@ fn prepare_volume_map(
 /// Growth adds zero digits to old indices. Shrink drops high digits: only
 /// child zero can contain any retained index. The caller must still prune
 /// the retained subtree to the exact new capacity before publication.
-fn resize_volume_map_depth(
-    pool: &mut Pool,
+fn prepare_volume_map_depth(
+    pool: &Pool,
     id: DatasetId,
     root: Option<ImmutableObjectRef>,
     old_level: u8,
     next_level: u8,
+    objects: &mut Vec<(ObjectKey, Vec<u8>)>,
 ) -> Result<Option<ImmutableObjectRef>> {
     let Some(mut reference) = root else {
         return Ok(None);
@@ -4105,63 +4101,70 @@ fn resize_volume_map_depth(
             children: BTreeMap::from([(0, reference)]),
         };
         let (parent, bytes) = encode_volume_map_ref(id, &node);
-        pool.put(DeviceIoClass::Data, parent.object_key, &bytes)?;
+        objects.push((parent.object_key, bytes));
         reference = parent;
     }
     Ok(Some(reference))
 }
 
-fn truncate_volume_map(
-    pool: &mut Pool,
+/// Rewrite only the boundary path; complete subtrees to its left retain
+/// their exact references, and subtrees to its right are never read.
+fn prepare_volume_map_shrink(
+    pool: &Pool,
     id: DatasetId,
     current: Option<ImmutableObjectRef>,
     level: u8,
-    prefix: u64,
-    retained_chunk_count: u64,
+    last_chunk: u64,
+    tail_blocks: Option<u16>,
+    objects: &mut Vec<(ObjectKey, Vec<u8>)>,
 ) -> Result<Option<ImmutableObjectRef>> {
     let Some(reference) = current else {
         return Ok(None);
     };
     let mut node = load_volume_map_node(pool, reference, level)?;
     let shift = u32::from(level) * 8;
-    let mut retained = BTreeMap::new();
-    for (digit, child) in node.children {
-        let child_prefix = prefix | (u64::from(digit) << shift);
-        if level == 0 {
-            if child_prefix < retained_chunk_count {
-                retained.insert(digit, child);
+    let slot = ((last_chunk >> shift) & 0xff) as u8;
+    let before = node.children.len();
+    node.children.retain(|&digit, _| digit <= slot);
+    let mut changed = node.children.len() != before;
+    if let Some(&child) = node.children.get(&slot) {
+        let replacement = if level > 0 {
+            let boundary_subtree_is_full = last_chunk & ((1_u64 << shift) - 1) == (1_u64 << shift) - 1;
+            if boundary_subtree_is_full && tail_blocks.is_none() {
+                Some(child)
+            } else {
+                prepare_volume_map_shrink(
+                    pool, id, Some(child), level - 1, last_chunk, tail_blocks, objects,
+                )?
             }
-            continue;
-        }
-
-        let subtree_span = 1_u64 << shift;
-        if child_prefix >= retained_chunk_count {
-            continue;
-        }
-        let child_end = child_prefix
-            .checked_add(subtree_span)
-            .ok_or(PoolRuntimeError::Bounds)?;
-        if child_end <= retained_chunk_count {
-            retained.insert(digit, child);
-            continue;
-        }
-        if let Some(rewritten) = truncate_volume_map(
-            pool,
-            id,
-            Some(child),
-            level - 1,
-            child_prefix,
-            retained_chunk_count,
-        )? {
-            retained.insert(digit, rewritten);
+        } else if let Some(end) = tail_blocks {
+            let mut spans = volume_leaf_spans(pool, child)?;
+            if spans.last().is_some_and(|span| span.end() > end) {
+                volume_ranges::replace(&mut spans, end, volume_ranges::BLOCKS, None);
+                prepare_volume_leaf(id, &spans, objects)
+            } else {
+                Some(child)
+            }
+        } else {
+            Some(child)
+        };
+        if replacement != Some(child) {
+            changed = true;
+            if let Some(replacement) = replacement {
+                node.children.insert(slot, replacement);
+            } else {
+                node.children.remove(&slot);
+            }
         }
     }
-    node.children = retained;
+    if !changed {
+        return Ok(Some(reference));
+    }
     if node.children.is_empty() {
         return Ok(None);
     }
     let (reference, bytes) = encode_volume_map_ref(id, &node);
-    pool.put(DeviceIoClass::Data, reference.object_key, &bytes)?;
+    objects.push((reference.object_key, bytes));
     Ok(Some(reference))
 }
 
