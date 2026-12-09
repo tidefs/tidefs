@@ -115,12 +115,14 @@ impl PoolDatasetOwner {
         }
     }
 
-    fn change_buffered_claim(&mut self, id: InodeId, next: u64, grain: u32) -> Result<()> {
+    fn change_buffered_claim(&mut self, id: InodeId, next: u64, grain: u32, converting: u64) -> Result<()> {
         if next == 0 {
             self.filesystem.buffered_space.remove(&id);
             return Ok(());
         }
         let dataset = self.object_keyspace().dataset_id();
+        let live = self.filesystem.state.space_accounting.projected_counters_after_pending().reserved_bytes;
+        let protected = live.saturating_sub(converting);
         let siblings = Self::dirty_parked_file_reservations(&self.parked_filesystems);
         let claim = self
             .filesystem
@@ -130,7 +132,7 @@ impl PoolDatasetOwner {
         debug_assert_eq!(claim.grain, grain);
         let claim = &mut claim.claim;
         let old = claim.reserved_bytes();
-        let result = claim.replace_filesystem(&self.store, dataset, siblings, next);
+        let result = claim.replace_filesystem(&self.store, dataset, protected, siblings, next);
         if result.is_err() && old == 0 {
             self.filesystem.buffered_space.remove(&id);
         }
@@ -146,6 +148,7 @@ impl PoolDatasetOwner {
         end: u64,
         size: u64,
         base: &InodeRecord,
+        converted: u64,
     ) -> Result<()> {
         let held = self.filesystem.buffered_space.get(&id);
         let mut layout = None;
@@ -212,12 +215,23 @@ impl PoolDatasetOwner {
         for chunk in offset / grain..=(end - 1) / grain {
             add(chunk)?;
         }
-        self.change_buffered_claim(id, next, chunk_size)
+        // The entire write was UNWRITTEN, so the first allocated extent at
+        // offset is this inode's unwritten extent, not DATA or a later run.
+        // Its suffix can fund staging a full chunk before another small write.
+        // A mixed write gets only its exact UNWRITTEN overlap, never DATA.
+        let credit = if converted != 0 && converted == end - offset {
+            self.filesystem.extent_allocator.seek_data(id.0, offset)
+                .filter(|&(start, _)| start == offset)
+                .map_or(converted, |(_, remaining)| converted.max(remaining))
+        } else {
+            converted
+        };
+        self.change_buffered_claim(id, next, chunk_size, credit)
     }
 
     pub(super) fn restore_buffered_claim(&mut self, id: InodeId, previous: Option<(u64, u32)>) {
         let (bytes, grain) = previous.unwrap_or((0, 0));
-        if self.change_buffered_claim(id, bytes, grain).is_err() {
+        if self.change_buffered_claim(id, bytes, grain, 0).is_err() {
             self.filesystem.mutation_requires_reopen = true;
         }
     }
@@ -278,7 +292,7 @@ impl PoolDatasetOwner {
 
     pub(super) fn resize_buffered_epoch(&mut self, id: InodeId, size: u64) -> Result<()> {
         let (next, grain) = self.buffered_cost_at_size(id, size)?;
-        self.change_buffered_claim(id, next, grain)
+        self.change_buffered_claim(id, next, grain, 0)
     }
 
     pub(super) fn reconcile_buffered_claim(&mut self, id: InodeId) {

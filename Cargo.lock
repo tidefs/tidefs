@@ -3431,6 +3431,7 @@ dependencies = [
  "tidefs-dataset-properties",
  "tidefs-local-object-store",
  "tidefs-pool-scan",
+ "tidefs-space-accounting",
 ]
 
 [[package]]

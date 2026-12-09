@@ -914,7 +914,7 @@ impl PoolRuntime {
         let promised = dirty.fold(self.root.file_reservations.total, |sum, (id, live)| {
             sum.saturating_add(live.saturating_sub(self.filesystem_reserved_bytes(id)))
         });
-        self.capacity_after_claims(self.pending_payload.total().saturating_add(promised))
+        self.capacity_after_claims(self.pending_payload.total().saturating_add(self.file_append_floor(promised)?))
     }
 
     // A publisher may spend its own reservation. External observers and new
@@ -955,6 +955,22 @@ impl PoolRuntime {
         )
     }
 
+    // A grant's face value omits the Pool record and placement receipts. Price
+    // a fresh object per filesystem accounting block, including a short tail.
+    // The durable ledger stays logical; pricing follows the current layout.
+    fn file_append_floor(&self, bytes: u64) -> Result<u64> {
+        if bytes == 0 {
+            return Ok(0);
+        }
+        let block = tidefs_space_accounting::StatfsResult::DEFAULT_BLOCK_SIZE;
+        let tail = bytes % block;
+        let tail_cost = if tail == 0 { 0 } else { self.pool.data_object_append_cost(tail)? };
+        (bytes / block)
+            .checked_mul(self.pool.data_object_append_cost(block)?)
+            .and_then(|n| n.checked_add(tail_cost))
+            .ok_or(PoolRuntimeError::PhysicalNoSpace { requested_bytes: bytes, available_bytes: 0 })
+    }
+
     // A writer can only convert unwritten ranges in its own dataset. Other
     // datasets keep the greater of their selected and live grants until commit.
     fn other_file_reservations(
@@ -984,11 +1000,13 @@ impl PoolRuntime {
             requested_bytes: growth,
             available_bytes: 0,
         };
-        let protected = self.other_file_reservations(id, dirty_siblings)
+        let before = self.other_file_reservations(id, dirty_siblings)
             .and_then(|n| n.checked_add(live))
-            .and_then(|n| n.checked_add(self.pending_payload.total()))
             .ok_or_else(no_space)?;
-        self.check_payload_capacity(growth, protected, growth)
+        let before_cost = self.file_append_floor(before)?;
+        let after_cost = self.file_append_floor(before.checked_add(growth).ok_or_else(no_space)?)?;
+        let protected = self.pending_payload.total().checked_add(before_cost).ok_or_else(no_space)?;
+        self.check_payload_capacity(after_cost - before_cost, protected, growth)
     }
 
     fn check_payload_capacity(
@@ -1395,7 +1413,7 @@ impl PoolRuntime {
         let floor = next.file_reservations.total;
         if floor > self.root.file_reservations.total {
             // Do not install a new promise over a previously admitted writer.
-            self.ensure_physical_capacity(floor)?;
+            self.ensure_physical_capacity(self.file_append_floor(floor)?)?;
         }
         let has_reclaim = reclaim.is_some();
         if let Some(update) = reclaim {
@@ -2686,7 +2704,7 @@ impl PoolRuntime {
 
     fn held_administrative_payload_bytes(&self) -> Result<u64> {
         Ok(self.pending_payload.total()
-            .checked_add(self.root.file_reservations.total)
+            .checked_add(self.file_append_floor(self.root.file_reservations.total)?)
             .ok_or(StoreError::NoSpace)?)
     }
 
@@ -3600,7 +3618,7 @@ impl PoolVolume {
         let metadata = self.commit_bound(runtime, paths)?;
         self.claim.replace_protecting(
             runtime,
-            runtime.root.file_reservations.total,
+            runtime.file_append_floor(runtime.root.file_reservations.total)?,
             next_bytes
                 .checked_add(metadata)
                 .ok_or(PoolRuntimeError::Bounds)?,
@@ -7068,15 +7086,15 @@ mod tests {
         // grant's unpublished growth must also be covered. Not the writer's
         // own grant: it can be converted by this filesystem.
         let dirty = [(peer, 0), (parked, 2 * page)];
-        let fits = credit - 3 * page;
+        let fits = credit - owner.file_append_floor(3 * page).unwrap();
         let frontiers = owner.pool.raw_member_next_records();
-        claim.replace_filesystem(&owner, writer, dirty.into_iter(), fits).unwrap();
-        assert!(matches!(claim.replace_filesystem(&owner, writer, dirty.into_iter(), fits + 1),
+        claim.replace_filesystem(&owner, writer, 0, dirty.into_iter(), fits).unwrap();
+        assert!(matches!(claim.replace_filesystem(&owner, writer, 0, dirty.into_iter(), fits + 1),
             Err(PoolRuntimeError::PhysicalNoSpace { .. })));
         assert_eq!(claim.reserved_bytes(), fits);
         assert_eq!(owner.pool.raw_member_next_records(), frontiers);
         // Releasing a previously admitted claim requires no new free space.
-        claim.replace_filesystem(&owner, writer, [(parked, u64::MAX)].into_iter(), 0).unwrap();
+        claim.replace_filesystem(&owner, writer, 0, [(parked, u64::MAX)].into_iter(), 0).unwrap();
         assert_eq!(owner.physical_capacity().unwrap().available_bytes, credit);
     }
 

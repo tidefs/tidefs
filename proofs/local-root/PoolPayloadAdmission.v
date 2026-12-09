@@ -235,3 +235,40 @@ Theorem file_growth_excludes_peer_grants free pending own next detached entries 
 Proof. intros G H R. pose proof (parked_selection_covered entries chosen H).
   unfold replace in R. rewrite (proj2 (Nat.leb_gt _ _) G) in R. simpl in R.
   destruct (_ <=? free) eqn:F; try discriminate. apply Nat.leb_le in F. lia. Qed.
+
+(* The live filesystem subtotal is atomic with this writer's mutation.  A
+   fully unwritten request can stage using its containing unwritten extent;
+   a mixed request discounts only the bytes it actually converts.  Both
+   witnesses belong to the same inode.  Neither authorizes a sibling's bytes. *)
+Definition file_range_credit (converted suffix : nat) := Nat.max converted suffix.
+Lemma file_range_preserves_other_inodes foreign own converted suffix :
+  converted <= own -> suffix <= own ->
+  foreign <= foreign + own - file_range_credit converted suffix.
+Proof. unfold file_range_credit; lia. Qed.
+Lemma ordinary_growth_has_no_file_credit : file_range_credit 0 0 = 0.
+Proof. reflexivity. Qed.
+Theorem range_claim_preserves_file_grants free pending prior next peers foreign own converted suffix total :
+  prior < next -> converted <= own -> suffix <= own ->
+  replace free (pending + peers + (foreign + own - file_range_credit converted suffix)) prior next = Some total ->
+  next + pending + peers + foreign <= free.
+Proof. intros G C S R. pose proof (file_range_preserves_other_inodes foreign own converted suffix C S).
+  unfold replace in R. rewrite (proj2 (Nat.leb_gt _ _) G) in R. simpl in R.
+  destruct (_ <=? free) eqn:F; try discriminate. apply Nat.leb_le in F. lia. Qed.
+
+(* Price the ranges left after authenticating the writer's own extent. The
+   unit is one filesystem accounting block with its Pool frame and receipts;
+   a final short block uses its own frame. This does not model filesystem
+   commit metadata, checkpoint placement, or bounds for repeated fsync. *)
+Definition file_append_floor (blocks framed_block framed_tail : nat) :=
+  blocks * framed_block + framed_tail.
+Lemma file_append_floor_covers_grant blocks block tail framed_block framed_tail :
+  block <= framed_block -> tail <= framed_tail ->
+  blocks * block + tail <= file_append_floor blocks framed_block framed_tail.
+Proof. unfold file_append_floor; nia. Qed.
+Lemma framed_competitor_admission free pending prior next blocks full tail total :
+  prior < next ->
+  replace free (pending + file_append_floor blocks full tail) prior next = Some total ->
+  next + pending + blocks * full + tail <= free.
+Proof. intros G R. unfold replace, file_append_floor in R.
+  rewrite (proj2 (Nat.leb_gt _ _) G) in R. simpl in R.
+  destruct (_ <=? free) eqn:F; try discriminate. apply Nat.leb_le in F. lia. Qed.

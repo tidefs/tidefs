@@ -12314,7 +12314,9 @@ impl PoolDatasetOwner {
             .buffered_space
             .get(&inode_id)
             .map(|c| (c.claim.reserved_bytes(), c.grain));
-        let admitted = self.reserve_buffered_write(inode_id, offset, end, new_size, &committed_record);
+        let admitted = self.reserve_buffered_write(
+            inode_id, offset, end, new_size, &committed_record, write_space_delta.reserved_delta.unsigned_abs(),
+        );
         // Acquire a write-admission permit before dirty bytes enter
         // any tracked buffer.  The permit conserves dirty-byte and
         // dirty-op budget until the commit group SYNC releases it.

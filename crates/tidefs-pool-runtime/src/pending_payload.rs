@@ -46,11 +46,12 @@ impl PayloadClaim {
         self.replace_protecting(runtime, 0, next, request)
     }
 
-    /// Price file payload without borrowing another dataset's file grant.
+    /// Protect the active filesystem's unconverted floor along with all peer grants.
     pub fn replace_filesystem(
         &mut self,
         runtime: &PoolRuntime,
         dataset: DatasetId,
+        local_floor: u64,
         dirty_siblings: impl Iterator<Item = (DatasetId, u64)>,
         next: u64,
     ) -> Result<()> {
@@ -58,8 +59,10 @@ impl PayloadClaim {
         let protected = if growth == 0 {
             0
         } else {
-            runtime.other_file_reservations(dataset, dirty_siblings)
-                .ok_or(PoolRuntimeError::PhysicalNoSpace { requested_bytes: growth, available_bytes: 0 })?
+            let logical = runtime.other_file_reservations(dataset, dirty_siblings)
+                .and_then(|peers| peers.checked_add(local_floor))
+                .ok_or(PoolRuntimeError::PhysicalNoSpace { requested_bytes: growth, available_bytes: 0 })?;
+            runtime.file_append_floor(logical)?
         };
         self.replace_protecting(runtime, protected, next, growth)
     }
