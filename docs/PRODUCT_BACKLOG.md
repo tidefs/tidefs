@@ -864,10 +864,13 @@ verified before block flush and after reopen. Live fences and capacity
 admission remain under the lock; a refused write preserves earlier edits
 and sibling grants.
 
-**Taken — mounted ublk write planning across two dirty leaves (snajpagent):**
-plan bounded cross-leaf writes before Pool entry only when both private leaf
-maps already exist. Keep live fences, combined capacity admission, and the
-fresh-leaf fallback under the owner.
+**Mounted ublk write planning across two dirty leaves:** a write of up to
+64 KiB can plan both leaf edits before taking the Pool lock when both
+private maps already exist. In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+FUSE synced during the held scan; on `9d5eeb948` and with a fresh second
+leaf it waited. The write did not reply early. Exact bytes were verified
+before flush and after reopen. One live admission covers both leaves;
+capacity refusal preserves the old edits and sibling reservations.
 
 **Mounted ublk reads disjoint from pending edits:** in the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
