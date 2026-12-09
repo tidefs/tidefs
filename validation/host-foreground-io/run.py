@@ -161,12 +161,14 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-receipt-saturation-cut', 'detached-file-receipt-saturation-control',
                     'detached-file-receipt-saturation-provider-loss',
                     'detached-file-frame', 'detached-file-frame-single',
-                    'detached-file-frame-cross-pool', 'detached-file-frame-provider-loss')
+                    'detached-file-frame-cross-pool', 'detached-file-frame-provider-loss',
+                    'detached-file-frame-owner-loss')
 detached_file = scenario.startswith('detached-file')
 frame_compute = scenario.startswith('detached-file-frame')
 frame_cross_pool = scenario.endswith('-frame-cross-pool')
 frame_single = scenario.endswith('-frame-single')
 frame_provider_loss = scenario.endswith('-frame-provider-loss')
+frame_owner_loss = scenario.endswith('-frame-owner-loss')
 receipt_media_cut = {'detached-file-receipt-prefix-cut': 'prefix',
                      'detached-file-receipt-pair-cut': 'pair'}.get(scenario)
 receipt_hold = scenario.startswith('detached-file-receipt')
@@ -435,7 +437,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                 with first.open('rb') as previous:
                     assert previous.read() == b''
                 def direct_writer(path, payload, *flags):
-                    handoff = ['before-sync'] if receipt_hold else []
+                    handoff = ['before-sync'] if receipt_hold or frame_compute else []
                     proc = sp.Popen([sys.executable, __file__, 'direct-writer', path, payload, *handoff, *flags],
                                     stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE)
                     writers.append(proc)
@@ -530,13 +532,19 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     reader = sp.run([sys.executable, __file__, 'actor', a.mount / 'guard', 'direct'],
                                     input=b'g', capture_output=True, timeout=4)
                     assert reader.returncode == 0 and reader.stdout == b'open\n' + guard, (reader.returncode, reader.stderr)
+                    def finish_frame_writer(writer):
+                        assert select([writer.stdout], [], [], 6)[0] and writer.stdout.readline() == b'write\n'
+                        writer.stdin.write(b's')
+                        writer.stdin.flush()
+                        out, err = writer.communicate(timeout=6)
+                        assert writer.returncode == 0 and out == b'sync\n', (out, err)
+
                     if frame_single:
                         assert not select([held.stdout, second.stdout], [], [], .6)[0]
                         assert not sibling.exists(), 'a single frame worker did not hold independent preparation'
                     else:
                         until(lambda: sibling.exists() and sibling.stat().st_size != 0, second)
-                        out, err = second.communicate(timeout=6)
-                        assert second.returncode == 0 and out == b'write\nsync\n', (out, err)
+                        finish_frame_writer(second)
                     assert first.stat().st_size == 0 and not select([held.stdout], [], [], .08)[0]
                     with a.member.open('rb') as member, mmap.mmap(member.fileno(), 0, access=mmap.ACCESS_READ) as media:
                         assert media.find(held_payload[:64]) < 0, 'held frame reached media'
@@ -550,17 +558,29 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                             (directory / endpoint).unlink()
                         worker = sp.Popen([service, directory, '2', '2', '2'], env=env)
                         until(lambda: all((directory / lane).is_socket() for lane in ('read', 'write', 'frame')), worker)
+                    elif frame_owner_loss:
+                        a.kill()
+                        assert held.wait(timeout=6) != 0 and not held.stdout.read()
+                        # A frame worker has no import description: recover
+                        # while that exact job is still blocked before reading.
                     else:
                         release.write(b'g')
-                        for writer in ([held, second] if frame_single else [held]):
-                            out, err = writer.communicate(timeout=8)
-                            assert writer.returncode == 0 and out == b'write\nsync\n', (out, err)
+                        if frame_single:
+                            for writer in (held, second):
+                                assert select([writer.stdout], [], [], 6)[0] and writer.stdout.readline() == b'write\n'
+                            for writer in (held, second):
+                                writer.stdin.write(b's')
+                                writer.stdin.flush()
+                                out, err = writer.communicate(timeout=6)
+                                assert writer.returncode == 0 and out == b'sync\n', (out, err)
+                        else:
+                            finish_frame_writer(held)
                         for pool in pools:
                             pool.export()
                     for pool in pools:
                         pool.start('--read-only')
                         pool.exact()
-                    assert first.read_bytes() == (b'' if frame_provider_loss else held_payload)
+                    assert first.read_bytes() == (b'' if frame_provider_loss or frame_owner_loss else held_payload)
                     assert other.read_bytes() == other_payload
                     for pool in pools:
                         pool.export()
