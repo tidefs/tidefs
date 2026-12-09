@@ -2731,10 +2731,24 @@ live and uncommitted, and the retained snapshot still read the old receipt
 after reopen. The test drives the existing owner and read paths directly;
 it adds no mounted command, worker, or reclaim behavior.
 
-**Taken — snajpagent, signed rebake manifest boundary:** damage a required
-transaction manifest after staging, with the typed root intact. Check the
-signed filesystem and Pool selection boundaries on a disposable singleton.
-No native recovery, allocator, or mounted behavior change.
+The Pool selector does not validate a signed filesystem transaction. On a
+Linux file-backed raw singleton (`tidefs/tidefs@bf6d09aa9`), a diagnostic
+changed and synced one byte in the receipt-backed transaction manifest after
+the protected batch, while leaving the typed root intact. The manifest's
+placement receipt still matched. Filesystem validation refused the damaged
+transaction before selection. When the diagnostic deliberately skipped that
+validation, `PoolRuntime` selected the intact typed root; read-only Pool reopen
+found that root, but signed filesystem recovery refused its manifest.
+Restoring the byte made the ordinary signed rebake fixture pass.
+
+This is the intended abstraction boundary, not a safe rebake sequence:
+`PoolRuntime` is format-neutral and checks the exact typed root and receipt.
+The filesystem caller owns the signed transaction. Keep its bounded semantic
+reload and Pool selection in one owner-serialized publication step; do not
+publish directly from staged in-memory bytes or root receipt equality. The
+first serial batch is already limited to 32 objects and 2 MiB. No runtime,
+allocator, native recovery, or mounted behavior changed. Diagnostic log
+SHA-256: `f29213016a320066bb615f3dc8e73967de65f8b5c6ab8a900420e14f603685e0`.
 
 The Linux raw-singleton regression damages the staged typed root after a
 successful protected batch. Its placement receipt still matches, but the

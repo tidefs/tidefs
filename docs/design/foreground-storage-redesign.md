@@ -584,9 +584,13 @@ Retained roots may still reference the source and prevent its retirement.
    destination at its reserved range after the member barrier.
 2. Recheck owner epoch, policy, roster, source mapping, and outstanding
    dirty data under the publisher. Require the exact attempt and destination
-   evidence, not just an equal payload. For the first serial trial, refuse
-   any intervening root. Do not publish the staged root, a copied allocator
-   image, or retirement decisions made by the worker.
+   evidence, not just an equal payload. For a signed filesystem replacement,
+   reload and authenticate the typed root, superblock, manifest pages, and
+   every required transaction-metadata entry from current Pool receipts. Keep
+   that bounded semantic check and Pool selection in one owner-serialized
+   publication step. For the first serial trial, refuse any intervening root.
+   Do not publish staged in-memory bytes, a copied allocator image, or
+   retirement decisions made by the worker.
 3. Select the new mapping through the existing Pool root and receipt.
    Preserve retained roots and leave unrelated pending work with the
    foreground owner. If selection is uncertain, resolve it from recovery
@@ -612,6 +616,17 @@ its payload. Publication refuses before any append, and read-only reopen
 recovers the predecessor. Do not remove that reread based on receipt equality
 alone. This check does not reread or certify every staged dependency at
 publication.
+
+A second raw-singleton diagnostic kept that typed root intact and damaged
+its required signed transaction manifest. The format-neutral Pool publisher
+selected the root, and Pool reopen found it, but signed filesystem recovery
+refused the damaged manifest. The Pool API cannot replace filesystem semantic
+validation. In the first trial, reload the full signed metadata set because
+staging is bounded to 32 objects and 2 MiB. This is not a plan to hold one
+publisher over unbounded checkpoint metadata. A wider design must prepare and
+authenticate partitions in parallel, then consume exact attempt evidence in
+a short owner step without weakening the typed-root reread or accepting a
+changed receipt.
 
 On small hosts, keep one bounded move and do not add a worker to qualify
 it. Reserve the peak while both representations exist. For streaming or
