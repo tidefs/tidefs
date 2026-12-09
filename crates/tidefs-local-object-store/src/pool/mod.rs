@@ -8881,11 +8881,14 @@ impl Pool {
                     .ok_or(StoreError::NoSpace)?;
                 self.check_write_admission(class, charged)?;
             }
-            self.reserve_placement_receipt_generations(count)?;
+            if shared.is_none() {
+                self.reserve_placement_receipt_generations(count)?;
+            }
             let first_birth = if let Some(shared) = shared.as_mut() {
-                // The shared entry point already required reserved generations,
-                // a clean writer and a complete singleton roster. No operation
-                // in the following append is allowed to perform a separate sync.
+                // The shared entry point bounded all input receipts and the
+                // root within the existing ceiling. This call observed that
+                // ceiling before its read-only planning, with no intervening
+                // owner mutation. The final barrier still observes it again.
                 let start = self.devices[0].store().raw_member_next_record().ok_or(
                     StoreError::InvalidOptions { reason: "shared checkpoint lost its raw member frontier" },
                 )?;
