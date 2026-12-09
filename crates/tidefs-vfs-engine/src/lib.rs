@@ -80,6 +80,15 @@ pub use pool_core::{
 };
 pub use txg::{CommittedRoot, TxgHandle, TxgId, TxgPrepareResult};
 
+/// A single plain directory page from an already validated, immutable view.
+/// Walking it does not call the engine or create kernel lookup references.
+pub struct PreparedDirectoryPage {
+    /// `..` in the same view as the rows, if requested at capture.
+    pub parent: Option<InodeId>,
+    /// The bounded child rows and whether more rows remain.
+    pub read: alloc::boxed::Box<dyn FnOnce() -> Result<(Vec<DirEntry>, bool), Errno> + Send>,
+}
+
 /// File data byte range reported by the VFS engine for sparse-layout queries.
 ///
 /// The interval is half-open: `[start, end)`.
@@ -1091,6 +1100,24 @@ pub trait VfsEngine {
         offset: u64,
         ctx: &RequestCtx,
     ) -> Result<(Vec<DirEntry>, bool), Errno>;
+
+    /// Capture a plain `readdir` page without walking or copying its rows.
+    /// `None` means this engine cannot separate capture from enumeration.
+    /// An admitted page may finish after a concurrent namespace change.
+    fn prepare_readdir(
+        &self,
+        _dh: &EngineDirHandle,
+        _offset: u64,
+        _include_parent: bool,
+        _ctx: &RequestCtx,
+    ) -> Result<Option<PreparedDirectoryPage>, Errno> {
+        Ok(None)
+    }
+
+    /// Resolve the `..` directory entry for frontends adding synthetic rows.
+    fn readdir_parent(&self, inode: InodeId, ctx: &RequestCtx) -> Result<InodeId, Errno> {
+        self.lookup(inode, b"..", ctx).map(|attr| attr.inode_id)
+    }
 
     /// Synchronize directory metadata.
     ///

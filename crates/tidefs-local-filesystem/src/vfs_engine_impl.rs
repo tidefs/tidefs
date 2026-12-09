@@ -6886,6 +6886,63 @@ impl VfsLocalFileSystem {
     }
 }
 
+fn directory_parent_in_view(
+    fs: &PoolDatasetOwner,
+    inode: InodeId,
+    path: &str,
+    mount_root: &str,
+) -> Result<InodeId, Errno> {
+    if fs.lookup(path).map_err(|error| map_errno(&error))? != inode {
+        return Err(Errno::ESTALE);
+    }
+    if path == mount_root {
+        return Ok(ROOT_INODE_ID);
+    }
+    let (parent, _) = path.rsplit_once('/').ok_or(Errno::EIO)?;
+    if parent == mount_root || (parent.is_empty() && mount_root == "/") {
+        return Ok(ROOT_INODE_ID);
+    }
+    fs.lookup(parent).map_err(|error| map_errno(&error))
+}
+
+fn checked_directory_read_view(
+    fs: &PoolDatasetOwner,
+    inode: InodeId,
+) -> Result<crate::DirectoryTable, Errno> {
+    if !fs
+        .inode(inode)
+        .map_err(|error| map_errno(&error))?
+        .is_directory()
+    {
+        return Err(Errno::ENOTDIR);
+    }
+    fs.directory_read_view(inode)
+        .map_err(|error| map_errno(&error))
+}
+
+fn read_directory_page(
+    view: &crate::DirectoryTable,
+    offset: u64,
+) -> Result<(Vec<DirEntry>, bool), Errno> {
+    const BATCH: usize = 128;
+    let start = usize::try_from(offset).unwrap_or(usize::MAX);
+    let mut rows = view.values_from(start);
+    let mut entries = Vec::with_capacity(BATCH.min(view.len().saturating_sub(start)));
+    for (index, row) in rows.by_ref().take(BATCH).enumerate() {
+        let cookie = offset
+            .checked_add(index as u64 + 1)
+            .ok_or(Errno::EOVERFLOW)?;
+        entries.push(DirEntry::new(
+            row.name.clone(),
+            row.inode_id,
+            row.kind(),
+            row.generation,
+            cookie,
+        ));
+    }
+    Ok((entries, rows.next().is_some()))
+}
+
 // ── VfsEngine for VfsLocalFileSystem ──────────────────────────────────────
 
 impl VfsEngine for VfsLocalFileSystem {
@@ -8141,40 +8198,56 @@ impl VfsEngine for VfsLocalFileSystem {
         dh: &EngineDirHandle,
         offset: u64,
         _ctx: &RequestCtx,
-    ) -> std::result::Result<(Vec<DirEntry>, bool), Errno> {
+    ) -> Result<(Vec<DirEntry>, bool), Errno> {
         self.validate_dir_handle(dh)?;
-
-        // Validate the inode still exists and is a directory.
-        let inode_id = dh.inode_id;
-        let batch_limit = 128usize;
-        let (entries, has_more) = {
-            let fs = self.fs.borrow();
-            let record = fs.inode(inode_id).map_err(|e| map_errno(&e))?;
-            if !record.is_directory() {
-                return Err(Errno::ENOTDIR);
-            }
-            fs.list_dir_by_inode_window(inode_id, offset, batch_limit)
-                .map_err(|e| map_errno(&e))?
-        };
-
-        let mut dir_entries: Vec<DirEntry> = Vec::with_capacity(batch_limit);
-        for (index, entry) in entries.into_iter().enumerate() {
-            let cookie = offset
-                .checked_add(u64::try_from(index).map_err(|_| Errno::EOVERFLOW)?)
-                .and_then(|value| value.checked_add(1))
-                .ok_or(Errno::EOVERFLOW)?;
-            let kind = entry.kind();
-            dir_entries.push(DirEntry {
-                name: entry.name,
-                inode_id: entry.inode_id,
-                kind,
-                generation: entry.generation,
-                cookie,
-            });
-        }
-
-        Ok((dir_entries, has_more))
+        let view = checked_directory_read_view(&self.fs.borrow(), dh.inode_id)?;
+        read_directory_page(&view, offset)
     }
+
+    fn prepare_readdir(
+        &self,
+        dh: &EngineDirHandle,
+        offset: u64,
+        include_parent: bool,
+        ctx: &RequestCtx,
+    ) -> Result<Option<tidefs_vfs_engine::PreparedDirectoryPage>, Errno> {
+        self.validate_dir_handle(dh)?;
+        let parent = include_parent
+            .then(|| self.readdir_parent(dh.inode_id, ctx))
+            .transpose()?;
+        let view = checked_directory_read_view(&self.fs.borrow(), dh.inode_id)?;
+        Ok(Some(tidefs_vfs_engine::PreparedDirectoryPage {
+            parent,
+            read: Box::new(move || read_directory_page(&view, offset)),
+        }))
+    }
+
+    fn readdir_parent(&self, inode: InodeId, _ctx: &RequestCtx) -> Result<InodeId, Errno> {
+        if inode == ROOT_INODE_ID {
+            return Ok(inode);
+        }
+        let resolve = || {
+            let path = self.inode_path(inode)?;
+            directory_parent_in_view(&self.fs.borrow(), inode, &path, &self.root_path())
+        };
+        match resolve() {
+            // A retained but unlinked open directory has no live parent.
+            Err(Errno::ENOENT | Errno::ESTALE) => {
+                if self
+                    .fs
+                    .borrow()
+                    .get_inode_by_id(inode)
+                    .is_some_and(|row| row.nlink == 0)
+                {
+                    return Ok(inode);
+                }
+                self.path_cache.borrow_mut().remove(&inode);
+                resolve()
+            }
+            result => result,
+        }
+    }
+
     fn fdatasync_inode(
         &self,
         fh: &EngineFileHandle,
@@ -20019,6 +20092,60 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, b"child.txt");
         engine.releasedir(&dh).unwrap();
+    }
+
+    #[test]
+    fn prepared_readdir_keeps_rows_and_parent_after_move_and_close() {
+        let (engine, _td) = temp_fs();
+        let request = ctx();
+        let root = engine.get_root_inode(&request).unwrap();
+        let from = engine
+            .mkdir(root, b"from", 0o755, &request)
+            .unwrap()
+            .inode_id;
+        let to = engine.mkdir(root, b"to", 0o755, &request).unwrap().inode_id;
+        let dir = engine
+            .mkdir(from, b"dir", 0o755, &request)
+            .unwrap()
+            .inode_id;
+        engine.mkdir(dir, b"old-child", 0o755, &request).unwrap();
+        let dh = engine.opendir(dir, &request).unwrap();
+        // A path cache entry is not authority for the parent of an open inode.
+        engine
+            .path_cache
+            .borrow_mut()
+            .insert(dir, "/to".to_string());
+        let old = engine
+            .prepare_readdir(&dh, 0, true, &request)
+            .unwrap()
+            .unwrap();
+        engine
+            .rename(from, b"dir", to, b"dir", 0, &request)
+            .unwrap();
+        engine.mkdir(dir, b"new-child", 0o755, &request).unwrap();
+        let new = engine
+            .prepare_readdir(&dh, 0, true, &request)
+            .unwrap()
+            .unwrap();
+        engine.releasedir(&dh).unwrap();
+        assert!(matches!(
+            engine.prepare_readdir(&dh, 0, true, &request),
+            Err(Errno::EBADF)
+        ));
+        assert_eq!(old.parent, Some(from));
+        assert_eq!(new.parent, Some(to));
+        let rows = |view: tidefs_vfs_engine::PreparedDirectoryPage| {
+            let (page, more) = (view.read)().unwrap();
+            assert!(!more);
+            page.into_iter()
+                .map(|row| (row.name, row.cookie))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rows(old), vec![(b"old-child".to_vec(), 1)]);
+        assert_eq!(
+            rows(new),
+            vec![(b"new-child".to_vec(), 1), (b"old-child".to_vec(), 2)]
+        );
     }
 
     #[test]

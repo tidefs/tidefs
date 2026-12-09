@@ -1164,52 +1164,52 @@ impl NegativeLookupCache {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct AdapterDirHandle {
-    dh: EngineDirHandle,
-    cursor: u64,
-}
-
-impl AdapterDirHandle {
-    fn new(dh: EngineDirHandle) -> Self {
-        Self { dh, cursor: 0 }
-    }
-
-    fn requested_offset(&self, kernel_offset: u64) -> u64 {
-        if kernel_offset == self.cursor {
-            self.cursor
-        } else {
-            kernel_offset
-        }
-    }
-
-    fn finish_page(&mut self, requested_offset: u64, last_emitted_cookie: Option<u64>) {
-        self.cursor = last_emitted_cookie.unwrap_or(requested_offset);
-    }
-}
-
 #[derive(Debug, Default)]
 struct AdapterDirHandleTable {
-    handles: BTreeMap<u64, AdapterDirHandle>,
+    handles: BTreeMap<u64, EngineDirHandle>,
 }
 
 impl AdapterDirHandleTable {
     fn insert(&mut self, dh: EngineDirHandle) {
-        self.handles
-            .insert(dh.dh_id.get(), AdapterDirHandle::new(dh));
+        self.handles.insert(dh.dh_id.get(), dh);
     }
 
-    fn get(&self, fh: u64) -> Option<AdapterDirHandle> {
+    fn get(&self, fh: u64) -> Option<EngineDirHandle> {
         self.handles.get(&fh).copied()
     }
 
-    fn remove(&mut self, fh: u64) -> Option<AdapterDirHandle> {
+    fn remove(&mut self, fh: u64) -> Option<EngineDirHandle> {
         self.handles.remove(&fh)
     }
+}
 
-    fn finish_page(&mut self, fh: u64, requested_offset: u64, last_emitted_cookie: Option<u64>) {
-        if let Some(handle) = self.handles.get_mut(&fh) {
-            handle.finish_page(requested_offset, last_emitted_cookie);
+// At most one reply runs and one waits per mount. If both slots are full,
+// run the same page in the ingress thread instead of accumulating pinned
+// directory versions. Jobs own only a view and a plain kernel reply.
+type DirectoryReplyJob = Box<dyn FnOnce() + Send>;
+
+#[derive(Default)]
+struct DirectoryReplyLane {
+    queue: Option<std::sync::mpsc::SyncSender<DirectoryReplyJob>>,
+}
+
+impl DirectoryReplyLane {
+    fn submit(&mut self, job: DirectoryReplyJob) {
+        use std::sync::mpsc::{sync_channel, TrySendError};
+        let queue = self.queue.get_or_insert_with(|| {
+            let (send, receive) = sync_channel::<DirectoryReplyJob>(1);
+            let _ = std::thread::Builder::new()
+                .name("tidefs-readdir".into())
+                .spawn(move || {
+                    while let Ok(job) = receive.recv() {
+                        job();
+                    }
+                });
+            send
+        });
+        match queue.try_send(job) {
+            Ok(()) => {}
+            Err(TrySendError::Full(job) | TrySendError::Disconnected(job)) => job(),
         }
     }
 }
@@ -3059,11 +3059,101 @@ impl FusePruneNotifySink for UnsupportedFusePruneNotifySink {
     }
 }
 
+type DirectoryPage = (Vec<DirEntry>, bool);
+const DIRECTORY_DOT_COUNT: u64 = 2;
+
+enum PlainDirectoryPage {
+    Captured {
+        ino: u64,
+        offset: u64,
+        page: tidefs_vfs_engine::PreparedDirectoryPage,
+    },
+    Ready(DirectoryPage),
+}
+
+impl PlainDirectoryPage {
+    fn read(self) -> Result<DirectoryPage, Errno> {
+        match self {
+            Self::Captured { ino, offset, page } => merge_directory_page(
+                directory_dot_entries(ino, offset, page.parent),
+                (page.read)()?,
+            ),
+            Self::Ready(page) => Ok(page),
+        }
+    }
+}
+
+fn directory_dot_entries(ino: u64, offset: u64, parent: Option<InodeId>) -> Vec<DirEntry> {
+    let mut entries = Vec::new();
+    let inode = InodeId::new(ino);
+    if offset == 0 {
+        entries.push(DirEntry::new(
+            b".".to_vec(),
+            inode,
+            NodeKind::Dir,
+            Generation::new(0),
+            1,
+        ));
+    }
+    if offset <= 1 {
+        entries.push(DirEntry::new(
+            b"..".to_vec(),
+            parent.unwrap_or(inode),
+            NodeKind::Dir,
+            Generation::new(0),
+            2,
+        ));
+    }
+    entries
+}
+
+fn merge_directory_page(
+    mut prefix: Vec<DirEntry>,
+    children: DirectoryPage,
+) -> Result<DirectoryPage, Errno> {
+    let (mut entries, has_more) = children;
+    for entry in &mut entries {
+        entry.cookie = entry
+            .cookie
+            .checked_add(DIRECTORY_DOT_COUNT)
+            .ok_or(Errno::EOVERFLOW)?;
+    }
+    if prefix.is_empty() {
+        Ok((entries, has_more))
+    } else {
+        prefix.append(&mut entries);
+        Ok((prefix, has_more))
+    }
+}
+
+fn reply_plain_directory(page: PlainDirectoryPage, offset: u64, mut reply: ReplyDirectory) {
+    let entries = match page.read() {
+        Ok((entries, _)) => entries,
+        Err(errno) => return reply.reply_errno(errno),
+    };
+    for (i, entry) in entries.iter().enumerate() {
+        let cookie = match fuse_dir_offset(entry.cookie, offset, i) {
+            Ok(cookie) => cookie,
+            Err(errno) => return reply.reply_errno(errno),
+        };
+        if reply.add(
+            entry.inode_id.get(),
+            cookie,
+            file_type_for_node_kind(entry.kind),
+            OsStr::from_bytes(&entry.name),
+        ) {
+            break;
+        }
+    }
+    reply.ok();
+}
+
 /// FUSE filesystem adapter backed by a `VfsEngine`.
 pub struct FuseVfsAdapter {
     pub(crate) engine: Arc<Mutex<Box<dyn VfsEngineStatFs + Send>>>,
     file_handles: Arc<Mutex<AdapterFileHandleTable>>,
     dir_handles: Mutex<AdapterDirHandleTable>,
+    directory_replies: DirectoryReplyLane,
     dentry_policy: DentryPolicy,
     lock_dispatch: Arc<Mutex<DaemonLockDispatch>>,
     lock_wait_shutdown: Arc<AtomicBool>,
@@ -3195,6 +3285,7 @@ impl FuseVfsAdapter {
             engine: Arc::clone(&engine),
             file_handles: Arc::new(Mutex::new(AdapterFileHandleTable::default())),
             dir_handles: Mutex::new(AdapterDirHandleTable::default()),
+            directory_replies: DirectoryReplyLane::default(),
             dentry_policy: base_dentry_policy.for_timestamp_policy(timestamp_policy, false),
             base_dentry_policy,
             lock_dispatch: Arc::new(Mutex::new(DaemonLockDispatch::new())),
@@ -7388,11 +7479,10 @@ impl FuseVfsAdapter {
             let selected = tracker
                 .collect_dirty_ranges()
                 .into_iter()
-                .find_map(|(inode, ranges)| (inode == handle.dh.inode_id).then_some(ranges))
+                .find_map(|(inode, ranges)| (inode == handle.inode_id).then_some(ranges))
                 .unwrap_or_default();
             for range in &selected {
-                let _ =
-                    tracker.start_writeback_range(handle.dh.inode_id, range.offset, range.length);
+                let _ = tracker.start_writeback_range(handle.inode_id, range.offset, range.length);
             }
             selected
         } else {
@@ -7408,7 +7498,7 @@ impl FuseVfsAdapter {
 
         // Directory handles have their own final engine barrier. A fabricated
         // file handle is not durability authority for directory metadata.
-        let sync_result = e.fsyncdir(&handle.dh, datasync, ctx);
+        let sync_result = e.fsyncdir(&handle, datasync, ctx);
         drop(e);
 
         let mut tracker_completion_failed = false;
@@ -7419,7 +7509,7 @@ impl FuseVfsAdapter {
                     for range in &tracked_ranges {
                         if !Self::complete_shared_writeback_range_after_barrier(
                             &mut tracker,
-                            handle.dh.inode_id,
+                            handle.inode_id,
                             range.offset,
                             range.length,
                         ) {
@@ -7430,7 +7520,7 @@ impl FuseVfsAdapter {
                 Err(errno) => {
                     for range in &tracked_ranges {
                         tracker.record_writeback_error(
-                            handle.dh.inode_id,
+                            handle.inode_id,
                             range.offset,
                             range.length,
                             format!("adapter fsyncdir barrier failed: {errno:?}"),
@@ -7444,7 +7534,7 @@ impl FuseVfsAdapter {
             return Err(Errno::EIO);
         }
 
-        let directory_ino = handle.dh.inode_id.get();
+        let directory_ino = handle.inode_id.get();
         worker_dirty_tracker
             .lock()
             .unwrap()
@@ -8410,7 +8500,6 @@ impl FuseVfsAdapter {
         self.try_inval_inode_attrs(ino);
     }
 
-    #[tracing::instrument(skip(self, ctx), fields(ino = %ino, fh = %fh, op = "readdir"))]
     pub fn dispatch_readdir(
         &self,
         ctx: &RequestCtx,
@@ -8418,13 +8507,10 @@ impl FuseVfsAdapter {
         fh: u64,
         offset: u64,
     ) -> Result<(Vec<DirEntry>, bool), Errno> {
-        let _timer = crate::observability::LatencyTimer::new(&crate::observability::HIST_METADATA);
-        let page = {
-            let engine = self.engine.lock().unwrap();
-            self.enumerate_directory_page(&**engine, ctx, ino, fh, offset)?
-        };
-        self.observe_directory_page(ctx, ino, page.0.iter());
-        Ok(page)
+        let page = self.prepare_plain_directory_page(ctx, ino, fh, offset)?;
+        let result = page.read()?;
+        self.maybe_update_dir_read_atime(ctx, ino);
+        Ok(result)
     }
 
     fn observe_directory_page<'a>(
@@ -8440,7 +8526,26 @@ impl FuseVfsAdapter {
         self.maybe_update_dir_read_atime(ctx, ino);
     }
 
-    /// Enumerate the mounted engine directory and add adapter-owned entries.
+    fn prepare_plain_directory_page(
+        &self,
+        ctx: &RequestCtx,
+        ino: u64,
+        fh: u64,
+        offset: u64,
+    ) -> Result<PlainDirectoryPage, Errno> {
+        let engine = self.engine.lock().unwrap();
+        let handle = self.resolve_dir_handle(ino, fh, ctx, &**engine)?;
+        let child_offset = offset.saturating_sub(DIRECTORY_DOT_COUNT);
+        if let Some(page) = engine.prepare_readdir(&handle, child_offset, offset <= 1, ctx)? {
+            Ok(PlainDirectoryPage::Captured { ino, offset, page })
+        } else {
+            Ok(PlainDirectoryPage::Ready(Self::read_inline_directory_page(
+                &**engine, ctx, handle, ino, offset,
+            )?))
+        }
+    }
+
+    /// PLUS resolves attributes and publishes kernel references inline.
     fn enumerate_directory_page(
         &self,
         engine: &(dyn VfsEngineStatFs + Send),
@@ -8450,57 +8555,23 @@ impl FuseVfsAdapter {
         offset: u64,
     ) -> Result<(Vec<DirEntry>, bool), Errno> {
         let handle = self.resolve_dir_handle(ino, fh, ctx, engine)?;
-        let synthetic_cookie_count = 2;
+        Self::read_inline_directory_page(engine, ctx, handle, ino, offset)
+    }
 
-        let mut entries: Vec<DirEntry> = Vec::new();
-
-        // Emit `.` entry
-        if offset == 0 {
-            entries.push(DirEntry::new(
-                b".".to_vec(),
-                InodeId::new(ino),
-                NodeKind::Dir,
-                Generation::new(0),
-                1, // cookie
-            ));
-        }
-
-        // Emit `..` entry
-        if offset <= 1 {
-            let parent_ino = engine
-                .lookup(InodeId::new(ino), b"..", ctx)
-                .map(|attr| attr.inode_id.get())
-                .unwrap_or(ino);
-            entries.push(DirEntry::new(
-                b"..".to_vec(),
-                InodeId::new(parent_ino),
-                NodeKind::Dir,
-                Generation::new(0),
-                2, // cookie
-            ));
-        }
-
-        // Engine entries: offset adjusted past adapter-owned synthetic entries.
-        let engine_offset = if offset <= synthetic_cookie_count {
-            0
+    fn read_inline_directory_page(
+        engine: &(dyn VfsEngineStatFs + Send),
+        ctx: &RequestCtx,
+        handle: EngineDirHandle,
+        ino: u64,
+        offset: u64,
+    ) -> Result<DirectoryPage, Errno> {
+        let parent = if offset <= 1 {
+            engine.readdir_parent(InodeId::new(ino), ctx).ok()
         } else {
-            offset.saturating_sub(synthetic_cookie_count)
+            None
         };
-        let (engine_entries, has_more) = engine.readdir(&handle.dh, engine_offset, ctx)?;
-
-        // Shift opaque engine cookies after the adapter-owned synthetic entries.
-        for engine_entry in engine_entries {
-            let cookie = engine_entry
-                .cookie
-                .checked_add(synthetic_cookie_count)
-                .ok_or(Errno::EOVERFLOW)?;
-            entries.push(DirEntry {
-                cookie,
-                ..engine_entry
-            });
-        }
-
-        Ok((entries, has_more))
+        let children = engine.readdir(&handle, offset.saturating_sub(DIRECTORY_DOT_COUNT), ctx)?;
+        merge_directory_page(directory_dot_entries(ino, offset, parent), children)
     }
 
     /// Dispatch `readdirplus` through the mounted engine.
@@ -8563,9 +8634,8 @@ impl FuseVfsAdapter {
             .unwrap()
             .remove(fh)
             .ok_or(Errno::EBADF)?;
-        let dh = handle.dh;
         let e = self.engine.lock().unwrap();
-        e.releasedir(&dh)
+        e.releasedir(&handle)
     }
 
     /// Dispatch `setxattr` through the VFS engine.
@@ -9069,9 +9139,9 @@ impl FuseVfsAdapter {
         fh: u64,
         ctx: &RequestCtx,
         engine: &(dyn VfsEngineStatFs + Send),
-    ) -> Result<AdapterDirHandle, Errno> {
+    ) -> Result<EngineDirHandle, Errno> {
         if let Some(handle) = self.dir_handles.lock().unwrap().get(fh) {
-            if handle.dh.inode_id.get() == ino || handle.dh.inode_id.get() == 0 {
+            if handle.inode_id.get() == ino || handle.inode_id.get() == 0 {
                 return Ok(handle);
             }
             return Err(Errno::EBADF);
@@ -9087,14 +9157,12 @@ impl FuseVfsAdapter {
 
     fn reply_readdirplus(
         &self,
-        fh: u64,
         requested_offset: u64,
         pairs: &[(DirEntry, InodeAttr)],
         mut reply: ReplyDirectoryPlus,
     ) {
         let entry_ttl = self.dentry_policy.positive_entry_ttl;
         let attr_ttl = self.dentry_policy.positive_attr_ttl;
-        let mut last_emitted_cookie = None;
         let mut emitted = 0;
         for (i, (entry, attr)) in pairs.iter().enumerate() {
             let cookie = match fuse_dir_offset(entry.cookie, requested_offset, i) {
@@ -9115,14 +9183,12 @@ impl FuseVfsAdapter {
             ) {
                 break;
             }
-            last_emitted_cookie = Some(cookie as u64);
             emitted += 1;
         }
         if let Err(error) = reply.try_ok() {
             tracing::error!(%error, "Failed to send FUSE reply");
             return;
         }
-        self.finish_dir_page(fh, requested_offset, last_emitted_cookie);
         if emitted == 0 {
             return;
         }
@@ -9137,13 +9203,6 @@ impl FuseVfsAdapter {
                 *count = count.saturating_add(1);
             }
         }
-    }
-
-    fn finish_dir_page(&self, fh: u64, requested_offset: u64, last_emitted_cookie: Option<u64>) {
-        self.dir_handles
-            .lock()
-            .unwrap()
-            .finish_page(fh, requested_offset, last_emitted_cookie);
     }
 
     fn record_dentry_child_mutation(&self, parent: u64, name: &[u8]) {
@@ -10168,7 +10227,7 @@ impl Filesystem for FuseVfsAdapter {
         ino: u64,
         fh: u64,
         offset: i64,
-        mut reply: ReplyDirectory,
+        reply: ReplyDirectory,
     ) {
         if offset < 0 {
             reply.reply_errno(Errno::EINVAL);
@@ -10191,42 +10250,21 @@ impl Filesystem for FuseVfsAdapter {
             offset as u64,
             0, // size_hint not exposed by fuser::Request; P5-02 uses 0
         );
-        let requested_offset: u64 = {
-            let e = self.engine.lock().unwrap();
-            match self.resolve_dir_handle(ino, fh, &ctx, &**e) {
-                Ok(handle) => handle.requested_offset(offset as u64),
-                Err(engine_errno) => {
-                    reply.reply_errno(engine_errno);
-                    return;
-                }
-            }
+        let offset = offset as u64;
+        let page = match self.prepare_plain_directory_page(&ctx, ino, fh, offset) {
+            Ok(page) => page,
+            Err(errno) => return reply.reply_errno(errno),
         };
-        match self.dispatch_readdir(&ctx, ino, fh, requested_offset) {
-            Ok((entries, _more)) => {
-                let mut last_emitted_cookie = None;
-                for (i, entry) in entries.iter().enumerate() {
-                    let kind = file_type_for_node_kind(entry.kind);
-                    let cookie = match fuse_dir_offset(entry.cookie, requested_offset, i) {
-                        Ok(cookie) => cookie,
-                        Err(errno) => {
-                            reply.reply_errno(errno);
-                            return;
-                        }
-                    };
-                    if reply.add(
-                        entry.inode_id.get(),
-                        cookie,
-                        kind,
-                        OsStr::from_bytes(&entry.name),
-                    ) {
-                        break;
-                    }
-                    last_emitted_cookie = Some(cookie as u64);
-                }
-                self.finish_dir_page(fh, requested_offset, last_emitted_cookie);
-                reply.ok();
+        self.maybe_update_dir_read_atime(&ctx, ino);
+        // Plain READDIR installs no dentry/lookup references. Neither the
+        // worker nor the inline fallback needs the engine or handle again.
+        match page {
+            PlainDirectoryPage::Captured { .. } => {
+                self.directory_replies.submit(Box::new(move || {
+                    reply_plain_directory(page, offset, reply);
+                }))
             }
-            Err(errno) => reply.reply_errno(errno),
+            PlainDirectoryPage::Ready(_) => reply_plain_directory(page, offset, reply),
         }
     }
 
@@ -10259,18 +10297,9 @@ impl Filesystem for FuseVfsAdapter {
             offset as u64,
             0, // size_hint not exposed by fuser::Request; P5-02 uses 0
         );
-        let requested_offset: u64 = {
-            let e = self.engine.lock().unwrap();
-            match self.resolve_dir_handle(ino, fh, &ctx, &**e) {
-                Ok(handle) => handle.requested_offset(offset as u64),
-                Err(engine_errno) => {
-                    reply.reply_errno(engine_errno);
-                    return;
-                }
-            }
-        };
-        match self.dispatch_readdirplus(&ctx, ino, fh, requested_offset) {
-            Ok((pairs, _more)) => self.reply_readdirplus(fh, requested_offset, &pairs, reply),
+        let offset = offset as u64;
+        match self.dispatch_readdirplus(&ctx, ino, fh, offset) {
+            Ok((pairs, _more)) => self.reply_readdirplus(offset, &pairs, reply),
             Err(errno) => reply.reply_errno(errno),
         }
     }
@@ -21184,8 +21213,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .get(dh.dh_id.get())
-                .expect("adapter dir handle")
-                .dh,
+                .expect("adapter dir handle"),
             dh
         );
 
@@ -21534,33 +21562,13 @@ mod tests {
     }
 
     #[test]
-    fn dir_handle_table_tracks_insert_cursor_and_remove() {
+    fn dir_handle_table_tracks_insert_and_remove() {
         let mut table = AdapterDirHandleTable::default();
         let dh = test_dir_handle(77, 9);
-
         table.insert(dh);
-        assert_eq!(table.get(77), Some(AdapterDirHandle::new(dh)));
-
-        table.finish_page(77, 0, Some(4));
-        assert_eq!(table.get(77).expect("handle").cursor, 4);
-
-        assert_eq!(table.remove(77).expect("removed").dh, dh);
+        assert_eq!(table.get(77), Some(dh));
+        assert_eq!(table.remove(77), Some(dh));
         assert!(table.get(77).is_none());
-    }
-
-    #[test]
-    fn dir_handle_cursor_supports_kernel_seek_and_empty_page() {
-        let dh = test_dir_handle(78, 10);
-        let mut handle = AdapterDirHandle::new(dh);
-
-        assert_eq!(handle.requested_offset(0), 0);
-        handle.finish_page(0, Some(3));
-        assert_eq!(handle.cursor, 3);
-        assert_eq!(handle.requested_offset(3), 3);
-        assert_eq!(handle.requested_offset(1), 1);
-
-        handle.finish_page(1, None);
-        assert_eq!(handle.cursor, 1);
     }
 
     #[test]
@@ -31039,7 +31047,7 @@ mod tests {
                 error: error.clone(),
                 fail,
             };
-            adapter.reply_readdirplus(dh, 0, pairs, ReplyDirectoryPlus::new(1, sender, budget));
+            adapter.reply_readdirplus(0, pairs, ReplyDirectoryPlus::new(1, sender, budget));
             (len.load(Ordering::Relaxed), error.load(Ordering::Relaxed))
         };
         let mut invalid = pairs.clone();
@@ -31054,10 +31062,6 @@ mod tests {
         assert!(len > 16);
         assert_eq!(error, 0);
         assert!(adapter.forget_refcounts.lock().unwrap().is_empty());
-        assert_eq!(
-            adapter.dir_handles.lock().unwrap().get(dh).unwrap().cursor,
-            0
-        );
 
         let (len, error) = send(&pairs[..=first], 4096, false);
         assert_eq!(error, 0);

@@ -9951,29 +9951,15 @@ impl PoolDatasetOwner {
             })
     }
 
-    /// List a bounded window of entries in a directory by inode ID.
-    pub fn list_dir_by_inode_window(
-        &self,
-        parent_id: InodeId,
-        offset: u64,
-        limit: usize,
-    ) -> Result<(Vec<NamespaceEntry>, bool)> {
-        let directory =
-            self.filesystem
-                .state
-                .directories
-                .get(&parent_id)
-                .ok_or(FileSystemError::NotFound {
-                    path: format!("dir-inode:{}", parent_id.0),
-                })?;
-        let start = usize::try_from(offset).unwrap_or(usize::MAX);
-        let mut iter = directory.values_from(start);
-        let mut entries = Vec::with_capacity(limit.min(directory.len().saturating_sub(start)));
-        for entry in iter.by_ref().take(limit) {
-            entries.push(entry.clone());
-        }
-        let has_more = iter.next().is_some();
-        Ok((entries, has_more))
+    fn directory_read_view(&self, parent_id: InodeId) -> Result<DirectoryTable> {
+        self.filesystem
+            .state
+            .directories
+            .get(&parent_id)
+            .cloned()
+            .ok_or_else(|| FileSystemError::NotFound {
+                path: format!("dir-inode:{}", parent_id.0),
+            })
     }
 
     pub(crate) fn dir_entry_by_inode(
