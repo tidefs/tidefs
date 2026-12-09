@@ -10567,6 +10567,14 @@ recovered ext4 copies (no new durability claim), log SHA-256
 `525372ef1cb66c149c2a27aa586c0d1dfeadc3799ecd2e5b1698f8beba27461b`.
 Keep applied state and canonical witness concurrency out of this slice.
 
+**Taken — session nine (within #2719):** keep an admitted block-writer
+read alive through a short election after recovery of a lost write reply.
+The installed timing candidate recovered both writes and flushed; the first
+read then reached both survivors before either knew a leader and no bytes
+were returned. Limit the change to writer-read authority and its tests.
+Keep the exact grant/root and local pin, demand a fresh majority before
+reading, and preserve the caller deadline, receipt and RDMA paths.
+
 The clustered ublk handoff and lost-issuance rows now verify the old
 range, write and flush only the new block, then verify the entire range
 and require a clean return. The switch requires exactly one successor
