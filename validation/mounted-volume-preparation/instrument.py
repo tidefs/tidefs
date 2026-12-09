@@ -58,7 +58,8 @@ if mode == ['plan-zero']:
     hook = '''        if let Some(dir) = std::env::var_os("TIDEFS_QA_VOLUME_PREPARE") {
             let dir = std::path::PathBuf::from(dir);
             if dir.join("arm").exists() {
-                std::fs::File::create(dir.join("zero-callback")).expect("QA zero/discard marker");
+                std::fs::write(dir.join("zero-callback"), format!("{start_block} {block_count}"))
+                    .expect("QA zero/discard marker");
             }
         }
 '''

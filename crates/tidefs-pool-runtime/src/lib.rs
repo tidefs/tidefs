@@ -3780,7 +3780,7 @@ impl PoolVolume {
     ) -> PlannedMountedVolumeWrite<'volume, 'data> {
         let planned = if write.nonzero.is_some() {
             self.plan_private_volume_changes(
-                start_block, (write.payload.len() / volume_ranges::BLOCK) as u64, false,
+                start_block, (write.payload.len() / volume_ranges::BLOCK) as u64,
                 |at| write.block(at),
             )
         } else {
@@ -3793,12 +3793,12 @@ impl PoolVolume {
     pub fn plan_mounted_zero(
         &mut self, start_block: u64, block_count: u64,
     ) -> PlannedMountedVolumeWrite<'_, 'static> {
-        let planned = self.plan_private_volume_changes(start_block, block_count, true, |_| None);
+        let planned = self.plan_private_volume_changes(start_block, block_count, |_| None);
         PlannedMountedVolumeWrite { volume: self, start_block, operation: MountedVolumeWrite::Zero(block_count), planned }
     }
 
     fn plan_private_volume_changes<'data>(
-        &self, start_block: u64, block_count: u64, require_all_dirty: bool,
+        &self, start_block: u64, block_count: u64,
         mut data: impl FnMut(usize) -> Option<&'data [u8]>,
     ) -> Option<PrivateVolumeChanges<'data>> {
         use volume_ranges::{BLOCK, BLOCKS, PAYLOAD_BLOCKS};
@@ -3816,9 +3816,6 @@ impl PoolVolume {
         let second = count - first;
         let ranges = [(index, start, 0, first), (index + 1, 0, first, second)];
         let ranges = &ranges[..1 + usize::from(second != 0)];
-        if require_all_dirty && !ranges.iter().all(|&(index, ..)| self.dirty_ranges.contains_key(&index)) {
-            return None;
-        }
         let planned: Vec<_> = ranges.iter().filter_map(|&(index, start, consumed, count)| {
             let leaf = self.dirty_ranges.get(&index)?;
             let changes = plan_volume_leaf_changes(leaf, start, count, |i| {
@@ -6335,7 +6332,6 @@ mod tests {
         volume.write_blocks(&pool, boundary - 1, &[1; BLOCK]).unwrap();
         volume.flush(&mut pool).unwrap();
         volume.write_blocks(&pool, boundary, &[2; BLOCK]).unwrap();
-        assert!(volume.plan_mounted_zero(boundary - 1, 2).planned.is_none());
         let bytes = [[3; BLOCK], [4; BLOCK]].concat();
         let mixed = volume.plan_mounted_write(boundary - 1, ClassifiedVolumeWrite::classify(&bytes));
         let leaves = mixed.planned.as_ref().unwrap();
@@ -6347,6 +6343,32 @@ mod tests {
         drop(volume);
         let pool = reopen(pool);
         assert_eq!(pool.open_volume("vol").unwrap().read_blocks(&pool, boundary - 1, 2).unwrap(), bytes);
+    }
+
+    #[test]
+    fn planned_mounted_zero_authenticates_the_fresh_half_and_keeps_adjacent_data() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        let start = u64::from(BLOCKS) - 2;
+        let old = [[1; BLOCK], [2; BLOCK], [3; BLOCK], [4; BLOCK]].concat();
+        volume.write_blocks(&pool, start, &old).unwrap();
+        volume.flush(&mut pool).unwrap();
+        volume.write_blocks(&pool, start + 2, &[5; BLOCK]).unwrap();
+
+        let plan = volume.plan_mounted_zero(start + 1, 2);
+        assert_eq!(plan.planned.as_ref().map(Vec::len), Some(1));
+        assert_eq!(plan.planned.as_ref().unwrap()[0].0, 1);
+        plan.write_releasing_owner(&pool, |guard| *guard).unwrap();
+        let expected = [[1; BLOCK], [0; BLOCK], [0; BLOCK], [4; BLOCK]].concat();
+        assert_eq!(volume.read_blocks(&pool, start, 4).unwrap(), expected);
+        assert_eq!(volume.dirty_ranges.len(), 2);
+        volume.flush(&mut pool).unwrap();
+        drop(volume);
+        let pool = reopen(pool);
+        assert_eq!(pool.open_volume("vol").unwrap().read_blocks(&pool, start, 4).unwrap(), expected);
     }
 
     #[test]

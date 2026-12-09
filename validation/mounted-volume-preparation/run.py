@@ -30,6 +30,7 @@ BLOCK_PAYLOADS = {'volume': PAYLOAD, 'sibling': SECOND_PAYLOAD, 'third': THIRD_P
 LARGE_PAYLOAD = PAYLOAD * 3
 BOUNDARY = 1 << 20
 CROSS_START = BOUNDARY - 8 * BLOCK
+MIXED_ZERO_START = BOUNDARY - BLOCK
 CROSS_PAYLOAD = PAYLOAD + b'R' * len(PAYLOAD)
 PLAN_CROSS_PAYLOAD = bytes(BLOCK) + b'L' * (7 * BLOCK) + b'R' * (7 * BLOCK) + bytes(BLOCK)
 SCAN_PAYLOAD = bytes(2 * BLOCK) + PAYLOAD + bytes(6 * BLOCK)
@@ -137,6 +138,8 @@ def actor(kind, path):
         elif kind in ('plan-discard', 'plan-zeroout'):
             # Replace a committed block and stage data over a hole.
             block_io(fd, 3 * BLOCK, PAYLOAD[:2 * BLOCK], write=True)
+        elif kind in ('plan-discard-mixed', 'plan-zeroout-mixed'):
+            block_io(fd, MIXED_ZERO_START, DIRTY_BLOCK, write=True)
         elif kind in ('four-leaves', 'five-leaves'):
             for offset, data in leaf_writes(4 if kind == 'four-leaves' else 5):
                 block_io(fd, offset, data, write=True)
@@ -158,11 +161,16 @@ def actor(kind, path):
             block_io(fd, CROSS_START, PLAN_CROSS_PAYLOAD, write=True)
             print('written', flush=True)
             block_io(fd, CROSS_START - BLOCK, bytes(BLOCK) + PLAN_CROSS_PAYLOAD + bytes(BLOCK))
-        elif kind in ('plan-discard', 'plan-discard-fresh', 'plan-zeroout'):
-            command = BLKZEROOUT if kind == 'plan-zeroout' else BLKDISCARD
-            fcntl.ioctl(fd, command, struct.pack('=QQ', 2 * BLOCK, 3 * BLOCK))
+        elif kind.startswith(('plan-discard', 'plan-zeroout')):
+            command = BLKZEROOUT if kind.startswith('plan-zeroout') else BLKDISCARD
+            mixed = kind.endswith('-mixed')
+            start, size = (MIXED_ZERO_START, 2 * BLOCK) if mixed else (2 * BLOCK, 3 * BLOCK)
+            fcntl.ioctl(fd, command, struct.pack('=QQ', start, size))
             print('written', flush=True)
-            block_io(fd, BLOCK, bytes(5 * BLOCK) + DIRTY_BLOCK + bytes(BLOCK))
+            if mixed:
+                block_io(fd, start - BLOCK, PAIR_PREFIX[:BLOCK] + bytes(size) + PAIR_PREFIX[-BLOCK:])
+            else:
+                block_io(fd, BLOCK, bytes(5 * BLOCK) + DIRTY_BLOCK + bytes(BLOCK))
         elif kind in ('copy', 'scan', 'scan-large'):
             data = PAYLOAD if kind == 'copy' else SCAN_PAYLOAD
             if kind == 'scan-large':
@@ -218,6 +226,7 @@ def scenario(cli, work, mode):
     plan = mode.startswith('plan-')
     plan_cross = mode.startswith('plan-cross-')
     plan_zero = mode.startswith(('plan-discard-', 'plan-zeroout-'))
+    plan_zero_mixed = plan_zero and '-mixed-' in mode
     large_scan = mode == 'scan-guarded'
     read_kind = ('read-dirty-volume' if dirty_read else 'read-zero-volume' if zero_read
                  else 'read-disjoint-volume' if disjoint_read else 'read-interior-volume' if interior_read
@@ -376,7 +385,9 @@ def scenario(cli, work, mode):
                 fd = os.open(disk, os.O_RDWR | os.O_DIRECT)
                 try:
                     block_io(fd, 0, PREFIX, write=True)
-                    if plan_zero:
+                    if plan_zero_mixed:
+                        block_io(fd, MIXED_ZERO_START - BLOCK, PAIR_PREFIX, write=True)
+                    elif plan_zero:
                         block_io(fd, 2 * BLOCK, PAIR_PREFIX[:2 * BLOCK], write=True)
                         block_io(fd, 6 * BLOCK, DIRTY_BLOCK, write=True)
                     if pair_read:
@@ -418,7 +429,7 @@ def scenario(cli, work, mode):
                     zeroout = mode.startswith('plan-zeroout-')
                     attr = 'write_zeroes_max_bytes' if zeroout else 'discard_max_bytes'
                     queue = Path('/sys/block') / disks['volume'].name / 'queue'
-                    assert int((queue / attr).read_text()) >= 3 * BLOCK
+                    assert int((queue / attr).read_text()) >= (2 if plan_zero_mixed else 3) * BLOCK
                     kind = mode.rsplit('-', 1)[0] if mode != 'plan-discard-fresh' else mode
                 elif plan_cross:
                     if mode.startswith('plan-cross-fresh'):
@@ -446,7 +457,13 @@ def scenario(cli, work, mode):
                 go(block)
                 wait_until((row / 'held').exists, [block, owner])
                 if plan_zero:
-                    assert (row / 'zero-callback').exists(), 'request fell back to an ordinary write'
+                    marker = row / 'zero-callback'
+                    if plan_zero_mixed:
+                        assert marker.exists() and marker.read_text() == f'{MIXED_ZERO_START // BLOCK} 2', (
+                            'expected one cross-leaf zero/discard callback', marker.read_text() if marker.exists() else None,
+                        )
+                    else:
+                        assert marker.exists(), 'request fell back to an ordinary write'
                 if mixed_read:
                     (row / 'arm.sync').touch(exist_ok=False)
                     go(writer)
@@ -524,6 +541,11 @@ def scenario(cli, work, mode):
                     elif plan_cross:
                         block_io(fd, 0, PREFIX + bytes(BLOCK))
                         block_io(fd, CROSS_START - BLOCK, bytes(BLOCK) + PLAN_CROSS_PAYLOAD + bytes(BLOCK))
+                    elif plan_zero_mixed:
+                        block_io(fd, 0, PREFIX + bytes(BLOCK))
+                        block_io(fd, MIXED_ZERO_START - 2 * BLOCK,
+                                 bytes(BLOCK) + PAIR_PREFIX[:BLOCK] + bytes(2 * BLOCK)
+                                 + PAIR_PREFIX[-BLOCK:] + bytes(BLOCK))
                     elif leaf_read:
                         block_io(fd, 0, PREFIX + bytes(BLOCK))
                         right = DIRTY_BLOCK + SPAN[BLOCK:] if leaf_dirty else SPAN
@@ -603,6 +625,9 @@ if __name__ == '__main__':
                                              'plan-discard-serial', 'plan-discard-overlap',
                                              'plan-discard-fresh', 'plan-discard-plain',
                                              'plan-zeroout-serial', 'plan-zeroout-overlap',
+                                             'plan-discard-mixed-serial', 'plan-discard-mixed-overlap',
+                                             'plan-discard-mixed-plain',
+                                             'plan-zeroout-mixed-serial', 'plan-zeroout-mixed-overlap',
                                              'scan-serial', 'scan-overlap', 'scan-guarded'))
         args = parser.parse_args()
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode)

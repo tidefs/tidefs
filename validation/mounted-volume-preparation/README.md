@@ -26,6 +26,13 @@ the held leaf scan only on the candidate. `plan-discard-fresh` still waits;
 `plan-discard-plain` repeats the dirty case without instrumentation. Direct
 readback and reopen check the cleared range and adjacent data.
 
+The `plan-discard-mixed-*` and `plan-zeroout-mixed-*` cases send one request
+across a leaf boundary with only the first leaf dirty. Use `-serial` on the
+baseline and `-overlap` on the candidate, both with `plan-zero`. The gate
+checks that the callback received the entire cross-leaf range. Run
+`plan-discard-mixed-plain` without instrumentation to check the same data
+and adjacent blocks after reopen.
+
 Use a disposable Linux 7.0 or newer guest with FUSE, `ublk_drv`, and no
 other ublk devices. Build `tidefsctl` with `--features block-volume`.
 Run the fixture as root in a private mount namespace:
