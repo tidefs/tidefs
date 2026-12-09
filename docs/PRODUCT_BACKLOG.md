@@ -5110,11 +5110,27 @@ setup from the hot path, and does not qualify performance or physical loss.
 
 ### M2/M3: interrupt native recovery before the primary descriptor reaches media
 
-**Taken — release integration agent:** cut the native VFS takeover itself
-at the lower primary-descriptor write, after both initial append-only cut
-shapes. Check raw sectors, reopen the exact selected bytes through FUSE,
-retry native takeover and verify a newly acknowledged write after another
-VM cut. This is a software prerequisite, not a physical power test.
+The installed package from `25412ec7b5c12c2778336b1b771965c2821d3d42` passed
+both nested cuts on Ubuntu `7.0.0-44-generic` and the pinned Linux `7.0`
+with the fixture in `4f9c44ab1`. After an initial cut before the original
+backup, the recovery cut left only an allocator reservation frame and its
+durable backup. After an initial cut before the original primary, the
+recovery cut left the original backup and changed no member bytes. Neither
+recovery attempt reported success before the cut. In both cases FUSE
+reopened the exact generation 100 and matched both names and inode identity
+without changing the member. Retrying native takeover mirrored that exact
+descriptor. The next acknowledged write appended five fresh frames and
+survived another VM cut; cold FUSE verified generation 101 and exact bytes
+through both aliases. The prior writable FUSE handback gate still passed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Ubuntu two-cut fixture log | `9e1d5b228fcb8d492b0dec2f7bd25d5d5eacd0c12df78f83008670b33723f1e5` |
+| Pinned two-cut fixture log | `3ea551cafbae3fd008f57fdbacc63a6e357f4a0d9a68be05b5d8bed0d89c7ef4` |
+| Writable FUSE handback control | `05bfcb3717f4235b0919d59ccf27e78c490f5956498d7b72e7fcd98f430f178f` |
+
+These are VM cuts on disposable file-backed media. M2 still requires
+physical interruption after acknowledgement and during recovery.
 
 ### M3: native VFS recovery of interrupted append-only publication
 
