@@ -8665,6 +8665,14 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — release integration agent, raw clustered filesystem slot reuse:**
+cut a reclaimable raw follower between the staged reused dependency writes
+and the backup root, then again between backup and primary during replay.
+Verify that the retained state survives, the committed edit is selected
+exactly once, and the original FUSE descriptor and replacement holder
+read the same result. This concerns the clustered voter, not ordinary
+Pool reclaim scheduling or real powered media certification.
+
 **Installed reclaimable clustered filesystem voter:** the append-only
 control `c2645bdb822ee96c79e2728c15a52283dee2e123` acknowledged and synced
 write eight with a large leader, but the 2.25 MiB follower could not apply
