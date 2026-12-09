@@ -4898,11 +4898,34 @@ setup from the hot path, and does not qualify performance or physical loss.
 
 ### M3: native VFS recovery of interrupted append-only publication
 
-**Taken — release integration agent:** use the native VFS writer's locked
-member to recover the exact selected append-only graph after either descriptor
-cut, without a writable FUSE handback. Preserve abandoned bytes, refuse an
-incorrect expected digest, and cold-check a second acknowledged write.
-No replayable-file intents, block changes or physical loss claims.
+The installed `ded9c1c777565f1a62e5cca4e78e2212e17b856f` candidate passed native recovery after cuts before
+the backup and primary descriptors on pinned Linux 7.0.0 and Ubuntu.
+`pool mount-native --overwrite-existing --recover-interrupted` keeps the
+same member lock through verification, repair, and subsequent writes.
+Without the flag, both mounts still refused with `EUCLEAN`. The recovery
+mount refused a wrong digest and excluded a second writer through a hard
+link to the backing inode.
+
+The pre-backup cut selected generation 99. Native recovery preserved the
+five staged frames, published generation 100 with only the allocator
+changed, and published the next acknowledged write at generation 101.
+The pre-primary cut selected generation 100; native recovery filled its
+exact primary copy without adding a generation. The next write reached
+generation 101. A second VM cut and read-only FUSE reopen confirmed the
+exact acknowledged bytes and hard-link identity in both runs. The
+existing writable FUSE handback remains a separate passing control.
+
+This covers the private append-only native VFS profile, not replayable
+file intents, arbitrary descriptor damage, clustered fencing, or physical
+power loss.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `f2486ae8a5129cec1c0b2810f12bd2bf254b881404d6227fb71efbca4435c303` |
+| Pinned native VFS module | `f3d1c011d442aaed08669a9189df344ec45f503428a70f24ca7be29e017156b8` |
+| Pinned recovery and regression log | `48a4eefe61c1a9e64119fe454d3e7b5830d5351ecb53c1991f13f3ca9d26daa0` |
+| Ubuntu recovery and regression log | `351ccb0d0b7d9b06c6a4f6a7a90df13c97f7acbd544920548d08a356720cb1f1` |
+| Rocq, focused Rust and CLI check | `cba8812abcffd70c1f1a90d342644eb217129b72d3bbf2c328764b26cbe861ee` |
 
 ### M3: native VFS cuts during descriptor publication
 
@@ -5113,8 +5136,8 @@ count. The default read-only handoff, selected and neighboring corruption
 refusals, native block/ublk regressions, Rocq and focused Rust checks passed.
 
 That initial installation only overwrote existing bytes on a clean private
-append-only ext4 file member. The later native edits above still do not
-qualify native dirty-suffix recovery or physical power loss.
+append-only ext4 file member. The later native recovery gate above covers
+the two descriptor cuts on that profile, not physical power loss.
 
 | Artifact | SHA-256 |
 | --- | --- |

@@ -74,3 +74,10 @@ Use `--native-extend` to test positioned writes across and beyond EOF,
 zero-filled gaps, and short writes at the task and one-frame size limits.
 After a VM cut, the fixture reads the complete acknowledged image through
 both aliases on read-only FUSE.
+
+Use `--native-takeover` with `--descriptor-cut backup` or
+`--descriptor-cut primary` to recover without a writable FUSE mount.
+The native mount rejects the wrong digest and holds the member lock through
+recovery and the next write. The verifier checks the exact descriptor pairs,
+unchanged retained and staged frames, and the final bytes after a second VM
+cut. `--handback` still tests recovery through writable FUSE separately.
