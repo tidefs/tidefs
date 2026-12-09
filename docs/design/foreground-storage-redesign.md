@@ -641,6 +641,16 @@ writes the new manifest, including inherited rows, but those rows name
 bodies that need not be written again. A small staged batch is therefore
 not permission to reload the entire successor under the Pool owner.
 
+On the Linux raw singleton, five staged objects (2,802 bytes) produced a
+signed successor with 43 inherited metadata bodies and a lower bound of
+48 reads for a complete metadata reload. The diagnostic stopped before
+selection and reopened the predecessor. These counts come from the
+persisted, authenticated manifest, not from a production read limiter.
+Reuse required the attached owner's committed write indexes; the cold
+reload in this fixture did not reconstruct them. Refuse an optional move
+that depends on missing reuse evidence rather than rewriting the entire
+namespace or inferring the indexes from an unverified lookup.
+
 For the first serial trial, admit a *complete* semantic reload only if the
 candidate fits an independent metadata budget. Start with ceilings of 32
 metadata object reads and 2 MiB of metadata payload across the **whole**

@@ -2757,10 +2757,22 @@ live and uncommitted, and the retained snapshot still read the old receipt
 after reopen. The test drives the existing owner and read paths directly;
 it adds no mounted command, worker, or reclaim behavior.
 
-**Taken — snajpagent, inherited rebake metadata carrier:** compare clean
-inherited signed metadata against a separate read-count ceiling on the raw
-singleton fixture. Verify predecessor refusal and in-budget selection.
-No runtime or feature-gate change.
+A Linux file-backed singleton diagnostic (`tidefs/tidefs@1dbd6f939`)
+staged five root and metadata objects totaling 2,802 bytes. Its signed
+successor inherited 43 metadata bodies. The authenticated manifest implied
+at least 48 object reads for a complete metadata reload, above the proposed
+ceiling of 32. The fixture stopped before selection; read-only reopen
+recovered the exact predecessor and file contents. A smaller control staged
+seven objects totaling 1,250 bytes, had a lower bound of eight reads, and
+passed semantic reload, selection, and signed successor reopen.
+
+The larger fixture needed the attached owner's committed inode and directory
+write indexes to reuse those entries. The reloaded candidate without the
+indexes tried to rewrite the unchanged inodes and exceeded the staging cap.
+The diagnostic counts a lower bound, not actual member I/O or all data
+reads. Its refusal is test logic, not production admission. No runtime
+change. Log SHA-256:
+`dbcdfeec9716390af3afce63161c88c185e3d68854e4ff3b1c05eec4bb8bea43`.
 
 The Pool selector does not validate a signed filesystem transaction. On a
 Linux file-backed raw singleton (`tidefs/tidefs@bf6d09aa9`), a diagnostic
