@@ -6,6 +6,7 @@ use std::os::unix::fs::{FileExt, FileTypeExt, PermissionsExt};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
+use rand::{RngCore, SeedableRng};
 use tidefs_local_object_store::{
     host_foreground_io::Client, DeviceBacking, DeviceClass, DeviceConfig, DeviceIoClass as IoClass,
     DeviceKind, ObjectKey, PendingRawBody, Pool, PoolConfig, PoolProperties, SealedRawBody,
@@ -78,7 +79,8 @@ fn receipt_exposes_only_stable_body_and_reopens_without_reuse() {
     assert!(pool.establish_plain_raw_body_arena(4 << 20).unwrap());
 
     let key = ObjectKey::from_name(b"receipted stable body");
-    let bytes: Vec<_> = (0..256 * 1024).map(|i| (i / 23 ^ i / 1021) as u8).collect();
+    let mut bytes = vec![0; 256 * 1024];
+    rand::rngs::StdRng::seed_from_u64(91).fill_bytes(&mut bytes);
     let body = stable(pool.reserve_plain_raw_body(key, bytes.len() as u64).unwrap().unwrap().submit(&bytes).unwrap());
     assert!(pool.get_with_current_receipt(IoClass::Data, key).unwrap().is_none());
     let receipt = pool.seal_plain_raw_body(&body).unwrap();
