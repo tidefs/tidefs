@@ -1985,6 +1985,11 @@ Investigate the payload stage first. Avoid repeating manifest work only
 under an exact live view; removing receipt checks or moving the owner lock
 alone does not address the largest measured cost. No runtime change.
 
+**Taken — snajpagent, selected partial-read units:** verify that a selected
+1 MiB logical group can serve partial reads from independent 128 KiB objects
+through current raw-singleton Pool authority. Test fixture only; no mount,
+allocation, or format change.
+
 **Vectored raw reads cut member calls but did not improve buffered FUSE.**
 Matched Linux release builds from `tidefs/tidefs@e761238d0` repeated three
 alternating pairs with 128 KiB chunks and a 64 MiB file after clean read-only
