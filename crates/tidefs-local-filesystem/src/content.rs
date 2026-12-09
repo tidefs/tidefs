@@ -3901,7 +3901,6 @@ pub(crate) fn try_seal_mirrored_clone(
         return Ok(false);
     };
     if compression_policy.algorithm != ContentCompressionAlgorithm::None
-        || source.chunks.is_empty()
         || source.chunks.len() > COPY_LEAF_LIMIT
         || source.file_size > COPY_PAYLOAD_LIMIT
     {
@@ -3933,7 +3932,20 @@ pub(crate) fn try_seal_mirrored_clone(
                 key
             }),
     );
-    if !pool.raw_mirror_staging_keys_are_vacant(planned) || count == 0 {
+    let shape = || {
+        let mut bytes = crate::encoding::manifest_wire_len(source.chunks.len() as u64)
+            .expect("bounded manifest wire length");
+        let mut leaves = 0;
+        for row in source.chunks.iter().filter(|row| !row.is_hole()) {
+            leaves += 1;
+            bytes += crate::encoding::chunk_wire_len(u64::from(row.len));
+        }
+        if leaves == 0 {
+            return (0, 0);
+        }
+        (leaves + 1, bytes)
+    };
+    if !pool.can_stage_fresh_raw_mirror_data(shape, planned) {
         return Ok(false);
     }
     let parent = parent.expect("vacancy checked the dependent manifest");

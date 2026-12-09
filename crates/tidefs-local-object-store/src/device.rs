@@ -4055,6 +4055,10 @@ impl Device {
         self.single_raw_receipt_store().is_some()
     }
 
+    pub(crate) fn is_online_direct_member(&self) -> bool {
+        matches!(self, Self::Single(device) if device.status.state == DeviceState::Online)
+    }
+
     pub(crate) fn single_raw_receipt_store(&self) -> Option<&LocalObjectStore> {
         match self {
             Self::Single(device) if device.store.supports_raw_retirement() => Some(&device.store),

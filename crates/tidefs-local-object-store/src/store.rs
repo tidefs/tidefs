@@ -8148,12 +8148,28 @@ impl LocalObjectStore {
     /// Ordinary append staging can use a vacant index only in a settled
     /// direct member. An indexed slot stays occupied even when unreadable.
     pub(crate) fn ordinary_raw_slots_are_vacant(&self, key: ObjectKey, receipt: ObjectKey) -> bool {
-        self.raw_span.is_some()
+        self.location_of(key).is_none() && self.location_of(receipt).is_none()
+    }
+
+    pub(crate) fn can_stage_mirror_append(
+        &self,
+        objects: u64,
+        payload_bytes: u64,
+        receipt_bytes_per_object: u64,
+    ) -> bool {
+        let overhead = self.payload_append_cost(0).saturating_add(receipt_bytes_per_object);
+        let owed = payload_bytes.saturating_add(objects.saturating_mul(overhead));
+        !self.read_only
             && !self.raw_span_transition_uncertain
             && !self.prepublication_tail_verification_deferred
             && self.prepublication_append_start.is_none()
-            && self.location_of(key).is_none()
-            && self.location_of(receipt).is_none()
+            && self.raw_receipt_selection.is_some_and(|choice| !choice.needs_repair())
+            && self.pool_member_append_capacity().is_some_and(|(capacity, free)| {
+                owed <= data_append_credit(capacity, free)
+            })
+            && self.raw_span.is_some_and(|span| {
+                self.current_offset.checked_add(owed).is_some_and(|end| span.stays_in_append_span(end))
+            })
     }
 
     pub(crate) fn raw_evidence_locations(

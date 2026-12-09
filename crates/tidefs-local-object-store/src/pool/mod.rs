@@ -8511,30 +8511,59 @@ impl Pool {
         )
     }
 
-    /// Check exact ordinary Data slots without fetching old payloads. Only
-    /// a complete, settled direct mirror permits an index-only observation.
-    /// A caller must retain the exclusive Pool owner through staging; the
-    /// normal immutable batch still checks its inputs and strictly seals them.
-    pub fn raw_mirror_staging_keys_are_vacant(
+    /// Check a bounded, fresh Data batch without allocating or fetching old
+    /// payloads. `shape` reports the number of keys and maximum combined
+    /// encoded payload bytes (before Store framing), including any parent.
+    /// Both members must fund the full append above their Data reserves in
+    /// one settled window. Do not repair labels or extend receipt generation
+    /// authority here. The caller retains the exclusive Pool owner through
+    /// staging; the immutable writer still checks and seals its actual input.
+    pub fn can_stage_fresh_raw_mirror_data(
         &self,
+        shape: impl FnOnce() -> (usize, u64),
         keys: impl IntoIterator<Item = ObjectKey>,
     ) -> bool {
-        !self.read_only
-            && self.raw_store_mutation_allowed.load(Ordering::Acquire)
-            && self.has_complete_raw_protection_mirror()
-            && keys.into_iter().all(|key| {
-                key != Self::canonical_root_key()
-                    && !crate::is_pool_placement_scan_internal_key(key)
-                    && !crate::store::is_pool_pending_deletion_key(key)
-                    && {
-                        let receipt = placement_receipt_object_key(key);
-                        self.devices.iter().all(|member| {
-                            // The complete raw mirror check excludes wrappers
-                            // and nested Store replicas.
-                            member.store().ordinary_raw_slots_are_vacant(key, receipt)
-                        })
-                    }
+        if self.read_only
+            || !self.raw_store_mutation_allowed.load(Ordering::Acquire)
+            || self.properties.low_watermark_bytes != 0
+            || self.persisted_label_epoch != Some(self.placement_epoch)
+            || !self.has_complete_raw_protection_mirror()
+        {
+            return false;
+        }
+        let (count, payload_bytes) = shape();
+        let count = count as u64;
+        let Some(last) = count.checked_sub(1)
+            .and_then(|offset| self.next_placement_receipt_generation.checked_add(offset))
+        else {
+            return false;
+        };
+        if self.next_placement_receipt_generation == 0
+            || last == u64::MAX
+            || last > self.reserved_placement_receipt_generation_through
+        {
+            return false;
+        }
+        let Ok(receipt) = self.placement_receipt_record_bytes() else {
+            return false;
+        };
+        if !self.devices.iter().all(|member| {
+            member.store().can_stage_mirror_append(count, payload_bytes, receipt)
+        }) {
+            return false;
+        }
+        keys.into_iter().all(|key| {
+            if key == Self::canonical_root_key()
+                || crate::is_pool_placement_scan_internal_key(key)
+                || crate::store::is_pool_pending_deletion_key(key)
+            {
+                return false;
+            }
+            let receipt = placement_receipt_object_key(key);
+            self.devices.iter().all(|member| {
+                member.store().ordinary_raw_slots_are_vacant(key, receipt)
             })
+        })
     }
 
     /// Test whether an immutable staging batch can use entirely new keys.
@@ -14700,7 +14729,7 @@ impl Pool {
             && self.has_complete_raw_canonical_roster(
                 IoClass::Data, Self::canonical_root_key(), self.class_map.get(IoClass::Data),
             )
-            && self.devices.iter().all(|member| member.status().state == DeviceState::Online)
+            && self.devices.iter().all(Device::is_online_direct_member)
     }
 
     pub fn any_member_has_raw_history(&self, keys: impl IntoIterator<Item = ObjectKey>) -> bool {
@@ -22635,26 +22664,27 @@ mod tests {
             &StoreOptions::default(),
         )
         .unwrap();
+        pool.reserve_placement_receipt_generations(2).unwrap();
         let manifest = ObjectKey::from_name(b"clone manifest");
         let leaf = ObjectKey::from_name(b"clone leaf");
         let keys = [manifest, leaf];
-        assert!(pool.raw_mirror_staging_keys_are_vacant(keys));
-        assert!(!pool.raw_mirror_staging_keys_are_vacant([Pool::canonical_root_key()]));
+        assert!(pool.can_stage_fresh_raw_mirror_data(|| (2, 256), keys));
+        assert!(!pool.can_stage_fresh_raw_mirror_data(|| (2, 256), [Pool::canonical_root_key()]));
 
         for member in 0..2 {
             for key in [leaf, placement_receipt_object_key(manifest)] {
                 pool.devices[member]
                     .put_pool_internal(key, b"unfinished copy")
                     .unwrap();
-                assert!(!pool.raw_mirror_staging_keys_are_vacant(keys));
+                assert!(!pool.can_stage_fresh_raw_mirror_data(|| (2, 256), keys));
                 pool.devices[member].delete_pool_internal(key).unwrap();
-                assert!(pool.raw_mirror_staging_keys_are_vacant(keys));
+                assert!(pool.can_stage_fresh_raw_mirror_data(|| (2, 256), keys));
             }
         }
         pool.set_receipt_generation_authority_state(
             ReceiptGenerationAuthorityState::RecoveryRequired,
         );
-        assert!(!pool.raw_mirror_staging_keys_are_vacant(keys));
+        assert!(!pool.can_stage_fresh_raw_mirror_data(|| (2, 256), keys));
     }
 
     #[test]

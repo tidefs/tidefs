@@ -308,6 +308,15 @@ impl Active {
         self.checkpoint_metadata_end.is_some() && self.start == cursor
     }
 
+    /// Keep a coalesced append below the first offset at which an ordinary
+    /// earlier barrier might seal this span. At a selected checkpoint the
+    /// existing window already bounds replay, so there is no such crossing.
+    pub(super) fn stays_in_append_span(self, end: u64) -> bool {
+        self.repair_copy.is_none()
+            && (self.checkpoint_metadata_end.is_some()
+                || end.saturating_sub(self.start) < TARGET)
+    }
+
     pub(super) fn strict_barrier_has_work(self, cursor: u64) -> bool {
         self.repair_copy.is_some() || !matches!(self.prepare_seal(cursor), Ok(None))
     }
