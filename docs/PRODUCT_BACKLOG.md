@@ -653,10 +653,12 @@ it waited. An append sharing the old final chunk still waited. The exact
 prefix and appended bytes survived reopen. EOF selection and publication
 order are unchanged.
 
-**Taken — detached aligned sparse FUSE extension (snajpagent):**
-prepare a bounded aligned extent beyond a chunk-aligned predecessor EOF
-without encoding or reserving preparation bytes for the gap. Keep extensions
-that share the old final chunk guarded. No placement or publication change.
+**Detached aligned sparse FUSE extension:** a bounded aligned extent beyond
+a chunk-aligned EOF can encode outside the Pool owner without charging for
+the intervening hole. In the [Linux FUSE regression](../validation/local-write-preparation/README.md),
+the root synced while the encoder for a 64 KiB write at 2 MiB was paused;
+on `d87767953` it waited. The short-predecessor control still waited. Exact
+bytes and the hole survived reopen. Placement and publication are unchanged.
 
 **POSIX append preserves unrelated read views:** mounted `O_APPEND` selects
 EOF and stages the write under one owner guard, without withdrawing another
