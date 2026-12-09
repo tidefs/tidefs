@@ -4579,6 +4579,14 @@ establish full-member handback or physical loss.
 | Before-backup | `9c6fd7e62096e1f6123ba11d4fef0bc3b8a21c7b7d2c40e1dec24f90ea9b8165` |
 | Before-primary | `f2cb98410f04c133024ed4852f6b0160e8eff11ccd88df0fdd4b27458539cf4e` |
 
+### M3: bounded native VFS rename
+
+**Taken — release integration agent:** use the canonical namespace edit
+and native graph publisher to rename existing files in the flat native
+mount. Exercise replacement with both file descriptors held, exact cold
+FUSE readback after a VM cut, and supported rename flags. Do not change
+the media format or the separate mounted FUSE rename and reclaim work.
+
 ### M3: bounded native VFS truncate
 
 The installed `16007a4eaff57ba0542c2d0e28f43d0aff23ff38` candidate passed `--native-truncate`
