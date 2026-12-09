@@ -20,7 +20,7 @@ not to a newer build or another carrier. No row qualifies a release yet.
 
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
-| Local mounted filesystem | Create and mount, exact sparse reopen and offline snapshot rollback across owner cuts, one-member corruption repair on a mirror, and acknowledged rename recovery after VM cuts. | Close the matched FUSE performance gaps: `generic/001` was 13.14× ext4 RAID1 (limit 1.25×), and the fixed source-tree slice was 29.02× OpenZFS by elapsed medians. The six-pass near-full FUSE test still fails on pass two in strict and writeback mode. Repeat reuse and recovery on the accepted build. |
+| Local mounted filesystem | Create and mount, exact sparse reopen and offline snapshot rollback across owner cuts, one-member corruption repair on a mirror, and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) after VM cuts, with honest mounted rename errors. | Close the matched FUSE performance gaps: `generic/001` was 13.14× ext4 RAID1 (limit 1.25×), and the fixed source-tree slice was 29.02× OpenZFS by elapsed medians. The six-pass near-full FUSE test still fails on pass two in strict and writeback mode. Repeat reuse and recovery on the accepted build. |
 | Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the combined `e2726bf7e` build. | The [matched named ublk run](#local-block-volume-and-shared-transaction-owner) reopened exactly but reached 38.3% of OpenZFS throughput and 2.28× its p95 latency. Retest after reducing durable write cost. |
 | Clustered mounted filesystem | A real FUSE holder read exact committed data after leader loss; the small reclaimable voter caught up on its original media. Separate VM cuts checked rename, overwrite, and reopen. | Bound capacity refusal, replay, and fencing across the supported roster; repeat on the combined build. The mounted rename improvement is not matched OpenZFS acceptance. |
 | Clustered block volume | A real Linux ublk holder verified lost-reply recovery and minority refusal. An independent installed run on `0ddaf677` read back all 1,024 blocks before an all-voter VM cut and after recovery over software RoCE. | Repeat sustained I/O and leader/route-loss tests on the combined build. The passing run does not explain every earlier healthy `EIO`. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
@@ -4343,13 +4343,57 @@ reclaim fix once it lands. Session three owns reclaim ordering and root
 protection. Keep the existing acknowledged rename and recovery boundary;
 clustered rename, shared close, and OpenZFS are separate lanes.
 
-**Taken — session six, complete raw mirror checkpoint prepare:** reduce the
-member writes and waits in the Pool root publication used by local FUSE
-rename. Prepare the canonical payload and exact receipt together on each
-member, retain the all-member seal and both ordered selector writes, and
-check the same cut recovery and error contract. No foreground reclaim,
-copy, host worker, or singleton intent changes; the copy-chain comparison
-remains with session four.
+### Raw mirror checkpoint preparation
+
+`7da8e0706` stages the new canonical
+root and its unselected receipt in one bounded append per member. The Pool
+still seals both members and their reclaim rows, checks both payloads and
+receipt parents, and uses the existing ordered selectors and final FUSE
+barrier. It fences on failure after opening the batch; no rollback rewrite
+can obscure the predecessor. Rocq checked five ordering and recovery
+properties in [MirrorCheckpointPrepare](../proofs/local-root/MirrorCheckpointPrepare.v).
+This assumes the member barriers persist and the selector copies are
+isolated. The exact landed source passed all 73 focused raw Store tests
+(log SHA-256 `cda859c90f511023e698f2808682a6a5197b9eb4caea389f71ddfc0956d21b2e`).
+
+The default Nix install from `3f5f967d0ff6675714294923d1966c8e6616fc50`
+(CLI SHA-256 `f0301035da840f89fee350fa819c916bbbed568c996d5ce42a405d82ad60d3bf`)
+passed the mounted rename final-sync fault and healthy owner-loss controls
+on Linux `6.8.0-147-generic`. On Linux `7.0.0-44-generic` in KVM, whole-VM
+cuts before selection kept the predecessor; cuts after the first selector
+completed the exact successor. This held in both FUSE-first and ublk-first
+orders, with a second cold boot after export. A damaged lagging prepare
+made read-only import refuse without changing either member. The earlier
+payload-barrier cut also passed in both orders. The 64+64 and 64+96 MiB
+pressure arms synced 115 and 143 MiB respectively, refused the next write,
+exported cleanly and reopened byte-exact. These results do not qualify
+physical power loss or sustained FUSE refill.
+
+| Installed gate | Log SHA-256 |
+| --- | --- |
+| final-sync | `da094cc1825040495549ad53d8ea31bfa9e483257e9b048ac1be65570fb1bdf6` |
+| prepare | `23bbdde550741788491c069d8f670cc246ab6d16729c46c8d25317bda6ee9a37` |
+| select | `63f6fbcceb892455f1e7d1a11edfba49a4815f5bc716780c5f2e998a73369c8c` |
+| payload | `e6b70146c5de24227eb9c8e4bc8781e0a6d8e948b20d919092f74086cd1228db` |
+| pressure-64 | `389747019f8ce3b37a7985bcfb4fd3cac9d36b2bee6827fe3100eccb03d290b4` |
+| pressure-96 | `69661dc9f327683cb920fed98cf0a5240c57f35071a7c78fc0d2783c522424ca` |
+
+A same-host diagnostic compared the default packages from `4bbdd0893`
+and its child `70a3e9aec`, before the rebase. Each run used a fresh pair
+of preallocated 256 MiB loop members on Linux `6.8.0-147-generic`, eight
+warmup pairs, then 96 serial `rename` + directory `fsync` pairs. All 12
+runs verified the exact name, inode and contents before export and after
+read-only reopen. The early series varied too much to attribute a speedup;
+a repeat with no concurrent package build favored batching in all three
+pairs. This measures a narrow local workload against TideFS, not
+`generic/001` or the equal-durability OpenZFS gate.
+
+| Series | Serial median pairs/s | Batched median pairs/s | Serial median trial p95 (ms) | Batched median trial p95 (ms) | Ordered logs SHA-256 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Early | 13.97 | 2.38 | 110.61 | 808.62 | `661b8f5072c70c70d1af63c45fa1dbf220ebf1e6e4d13d5b85f96c0280d34b6d` |
+| No concurrent build | 22.41 | 38.94 | 59.88 | 32.55 | `cdf38a1ac9da1fd79c0c6c5400d1c1dfe4847ccd15d6e9a57f5a445403a52c0c` |
+
+### Mirrored copy chain
 
 The complete pinned `generic/001` row passed on installed FUSE candidate
 `8b6b7de2` and ext4 over Linux RAID1. Both independent copy witnesses matched.
