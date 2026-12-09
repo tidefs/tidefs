@@ -2326,6 +2326,10 @@ snapshot scrub. Separate 5 MiB runs verified inline fallback at a zero
 worker limit and writable recovery with a limit of two after an owner kill
 following a survivor receipt flush. The prototype remains unmerged.
 
+**Taken — snajpagent, bounded mounted rebake operation:** expose one manual
+owner operation for a verified private chunk on a small attached filesystem.
+No automatic worker, raw custody, retirement, or page-cache policy changes.
+
 A Linux raw-singleton test drove a signed rebake through an attached
 filesystem owner. It withdrew the old detached read view before selection,
 then completed a read that already held the old raw pin. New reads used
