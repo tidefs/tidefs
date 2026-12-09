@@ -1985,9 +1985,25 @@ Investigate the payload stage first. Avoid repeating manifest work only
 under an exact live view; removing receipt checks or moving the owner lock
 alone does not address the largest measured cost. No runtime change.
 
-**Taken — snajpagent, bounded raw vectored reads:** test combining the
-plain bound-member record header and tail read for ordinary chunk-sized
-objects. Keep the existing verifier, small-object reader and split fallback.
+**Vectored raw reads cut member calls but did not improve buffered FUSE.**
+Matched Linux release builds from `tidefs/tidefs@e761238d0` repeated three
+alternating pairs with 128 KiB chunks and a 64 MiB file after clean read-only
+reopen. The candidate read the raw header, payload, and trailer together,
+using the existing record verifier. Both builds returned exact length, EOF,
+and SHA-256 in all 12 untraced and four separate traced passes. The focused
+raw tests refused damage to the header, payload, footer, and both trailer
+digests.
+
+The trace dropped successful member calls from 4,096 to 3,072 per pass,
+with the same 75.23 MiB returned. In untraced runs, median first-pass
+throughput fell from 64.68 to 50.84 MiB/s and repeat throughput from 85.71
+to 73.82 MiB/s. Median p95 rose from 35.20 to 60.99 ms and from 13.82 to
+19.99 ms, respectively. The candidate had higher CPU steal in each pair,
+so the timings do not isolate the cost of the vectored call. Keep the
+candidate unmerged: fewer calls did not establish a mounted speedup and
+did not reduce bytes read or verified. No OpenZFS rerun or runtime change.
+Run log SHA-256:
+`ae6ce6a3b5dca49eb2e378a030b413aa8c496083262356082ecc819bab2a2dd0`.
 
 **Integrity checks dominate the measured raw chunk read.** Three runs
 instrumented release `tidefs/tidefs@eb7926ad7` and repeated the same
