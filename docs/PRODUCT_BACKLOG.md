@@ -847,10 +847,12 @@ by one hole block. In the [Linux FUSE/ublk regression](../validation/mounted-vol
 FUSE synced while the second member read was held; on `34f2c5f44` it waited.
 Wider gaps and dirty overlaps still waited. Both carriers reopened exactly.
 
-**Taken — mounted ublk read across adjacent leaves (snajpagent):**
-detach the payload reads for an unedited request of up to 64 KiB spanning
-one verified allocation on each side of a leaf boundary. Keep cross-leaf
-holes and dirty overlaps guarded, with no change to receipt or pin lifetime.
+**Mounted ublk read across adjacent leaves:** an unedited read of up to
+64 KiB can read one verified allocation on each side of a leaf boundary
+without holding the Pool owner during payload I/O. In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+FUSE synced while the second member read was held; on `ebeadc588` it waited.
+Cross-leaf holes and dirty overlaps still waited. Direct reads and reopen
+verified exact bytes. Receipt checks and pin lifetime are unchanged.
 
 **Cold FUSE reads during a clean mounted ublk flush:** retain read views
 when the singleton raw member has no Store work beyond the barrier. In the
