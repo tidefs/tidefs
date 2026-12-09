@@ -11037,10 +11037,38 @@ not Linux device durability. These were VM kills, not physical power cuts.
 This fix does not establish durable-write parity, pack relocation, S3,
 native kernel reclaim or node/cluster jobs.
 
-**Taken — session six, raw-mirror catalog rename and initial filesystem
-creation:** verify and protect the pending-write credit in the two published
-administrative paths still using singleton-only admission. No bootstrap,
-ordinary POSIX rename, leased owner, or space-reuse changes.
+**Raw-mirror catalog rename and initial filesystem creation preserve
+accepted writes.** On the installed `f07db91b9` control with two 10 MiB raw
+members, refused `filesystem create` appended 16 sectors to each member.
+With a held FUSE write and write-time ublk `ENOSPC`, 121 more renames
+succeeded before the next rename reported uncertain publication. The rename
+control stopped at that error; it did not test a subsequent FUSE `fsync`.
+Control log SHA-256 (create / rename):
+`6f36fb9799176fed0afea626d4c724520f9cec8ddd8768f0299c98f7eb148e95` /
+`5f59ceda9cf95c6b123ab0f23c7a87aa1fb10e19cab59aa44841f064c2f6c67c`.
+
+`66adcc24e` uses the existing coupled per-member append plan for published
+local two-member Data and Metadata mirrors. An initial filesystem includes
+its metadata, typed root, and catalog publication in that plan. The checked
+`VolumeResizePublication` model covers preserved credit, unchanged tails and
+name on refusal, and dependency ordering. Exact byte planning and device
+writeback are implementation and carrier evidence, not theorems. No format,
+bootstrap, ordinary POSIX rename, externally leased, or reclaim changes.
+
+On Linux `7.0.0-44-generic`, the exact installed integrated commit
+`24f322cd5f6ffd123ffcab8c46bbd7ae48ce7cf2` (CLI SHA-256
+`12173d7f72bce116ddfc3abef46d462f2165e2db17b7dc0e7e83022578f938c3`)
+passed five arms: mirror rename and create, both singleton regressions, and
+mixed export. The first pressured mirror rename and create number 205
+returned `ENOSPC` without writing any sectors on either member. The original
+accepted FUSE write still synced, export was clean, and a fresh guest verified
+both carriers byte for byte, the unchanged volume name, and the absence of the
+refused filesystem. The mixed export arm refused while carriers were live,
+then exported cleanly and reopened exact. Test log SHA-256 (mirror rename /
+mirror create):
+`59f91beb1d1a70bec13838b28044876adb4104563eceb0eaf5b55e1234976a8a` /
+`916dfb5bb4c49a59bb79c377c6545bc7ab93c9d21665c2b4b4c7abce59fc0f5e`.
+This does not establish parity or near-full allocation progress.
 
 **Taken — session six, ordinary live Pool property refusal:** verify whether
 `pool set` under raw capacity pressure leaks a failed property candidate to
