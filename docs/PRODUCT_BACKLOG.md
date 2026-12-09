@@ -919,6 +919,10 @@ for each command. On `bb6748bde`, with an all-fresh range, and for a
 verified before flush and after reopen. Fresh authentication and combined
 capacity admission remain guarded.
 
+**Taken — mounted ublk pinned reads with three pending edits (snajpagent):**
+keep one authenticated payload pin and the exact dirty overlay through the
+reply. Four edits and dirty cross-leaf reads stay on the guarded path.
+
 **Mounted ublk reads disjoint from pending edits:** in the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
 FUSE synced during a held member read that stopped immediately before a
