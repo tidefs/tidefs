@@ -5864,6 +5864,12 @@ and bytes unchanged. The sibling refreshed on its original device, and
 both members reopened with the latest exact data. This tests owner
 loss without adopting stale packs, not a filesystem or power cut.
 
+**Taken — Pool cache delivery, auxiliary quota bypass:** keep the Linux
+auxiliary worker from bypassing kernel allocation limits through
+`CAP_SYS_RESOURCE`. Leave the carrier and member credentials alone. Use
+the existing two-project ublk test with a privileged launcher and no new
+quota flags or backing-store attestation.
+
 Keep auxiliary pack range batching unmerged (`1847f7d6f`). On Linux ublk,
 one exact 128 KiB dense read used 6 instead of 34 positioned pack reads
 and a sparse read used 5 instead of 19. Requested bytes stayed at 139,264
