@@ -455,40 +455,53 @@ async fn follower_stream_reuses_only_complete_correlated_append_replies() {
     .unwrap();
     assert!(matches!(timed, Err(openraft::error::RPCError::Timeout(e))
         if e.action == openraft::RPCTypes::AppendEntries && e.id == 1 && e.target == 2 && e.timeout == delay));
+    type Stream = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
+    async fn request(tls: &mut Stream) -> (u64, Vec<u8>) {
+        // Independent framing, including an explicit end marker.
+        let mut req = [0; 84 + 48 + 17 + 1 + 1 + 1 + 4];
+        tls.read_exact(&mut req).await.unwrap();
+        assert_eq!(&req[..4], b"TDRP");
+        assert_eq!(&req[8..10], &0x0203u16.to_le_bytes());
+        assert_eq!(&req[req.len() - 4..], b"TEND");
+        let round = u64::from_le_bytes(req[60..68].try_into().unwrap());
+        let mut reply = req[..132].to_vec();
+        reply[8] = 4;
+        reply[16..20].copy_from_slice(&49u32.to_le_bytes());
+        reply[36] = 2;
+        reply.push(0);
+        (round, reply)
+    }
+    async fn respond(tls: &mut Stream, mut reply: Vec<u8>, fault: u8) {
+        if fault == 2 {
+            reply[60] ^= 1;
+        }
+        if fault == 3 {
+            reply.push(0);
+        }
+        if fault != 1 {
+            reply.extend(b"TEND");
+        }
+        tls.write_all(&reply).await.unwrap();
+        tls.flush().await.unwrap();
+    }
     let scripted = async {
         let mut previous = 0;
         for (connections, fault) in [(1, 1), (1, 2), (1, 3), (2, 0)] {
             let (s, _) = l.accept().await.unwrap();
             let mut tls = accept.accept(s).await.unwrap();
             for _ in 0..connections {
-                // Independent framing, including an explicit end marker.
-                let mut req = [0; 84 + 48 + 17 + 1 + 1 + 1 + 4];
-                tls.read_exact(&mut req).await.unwrap();
-                assert_eq!(&req[..4], b"TDRP");
-                assert_eq!(&req[8..10], &0x0203u16.to_le_bytes());
-                assert_eq!(&req[req.len() - 4..], b"TEND");
-                let round = u64::from_le_bytes(req[60..68].try_into().unwrap());
+                let (round, reply) = request(&mut tls).await;
                 assert!(round > previous);
                 previous = round;
-                let mut reply = req[..132].to_vec();
-                reply[8] = 4;
-                reply[16..20].copy_from_slice(&49u32.to_le_bytes());
-                reply[36] = 2;
-                if fault == 2 {
-                    reply[60] ^= 1;
-                }
-                reply.push(0);
-                if fault == 3 {
-                    reply.push(0);
-                }
-                if fault != 1 {
-                    reply.extend(b"TEND");
-                }
-                tls.write_all(&reply).await.unwrap();
-                tls.flush().await.unwrap();
+                respond(&mut tls, reply, fault).await;
+            }
+            // Keep the clean stream open for the concurrent rounds below.
+            if fault == 0 {
+                return (tls, previous);
             }
             let _ = tls.shutdown().await;
         }
+        unreachable!()
     };
     let calls = async {
         for ok in [false, false, false, true, true] {
@@ -509,11 +522,60 @@ async fn follower_stream_reuses_only_complete_correlated_append_replies() {
             assert_eq!(ack.is_ok(), ok);
         }
     };
-    timeout(Duration::from_secs(10), async {
+    let ((mut first, previous), ()) = timeout(Duration::from_secs(10), async {
         tokio::join!(scripted, calls)
     })
     .await
     .unwrap();
+    let mut a = n.new_client(2, &BasicNode::default()).await;
+    let mut b = n.new_client(2, &BasicNode::default()).await;
+    let request_msg = || AppendEntriesRequest {
+        vote: Vote::new_committed(1, 1),
+        prev_log_id: None,
+        entries: vec![],
+        leader_commit: None,
+    };
+    let opt = || RPCOption::new(Duration::from_secs(2));
+    let warm = async {
+        let (s, _) = l.accept().await.unwrap();
+        let mut second = accept.accept(s).await.unwrap();
+        let ((ra, pa), (rb, pb)) = tokio::join!(request(&mut first), request(&mut second));
+        assert!(ra > previous && rb > previous && ra != rb);
+        tokio::join!(respond(&mut first, pa, 0), respond(&mut second, pb, 0));
+        (second, ra.max(rb))
+    };
+    let ((mut second, previous), x, y) = timeout(Duration::from_secs(4), async {
+        tokio::join!(
+            warm,
+            a.append_entries(request_msg(), opt()),
+            b.append_entries(request_msg(), opt()),
+        )
+    })
+    .await
+    .unwrap();
+    assert!(x.is_ok() && y.is_ok(), "both warmed streams must complete");
+
+    let serve_warm = async {
+        let ((ra, pa), (rb, pb)) = tokio::join!(request(&mut first), request(&mut second));
+        assert!(ra > previous && rb > previous && ra != rb);
+        tokio::join!(respond(&mut first, pa, 0), respond(&mut second, pb, 0));
+    };
+    let server = async {
+        tokio::select! {
+            _ = l.accept() => panic!("a warmed heartbeat lane opened a replacement connection"),
+            () = serve_warm => (),
+        }
+    };
+    let ((), x, y) = timeout(Duration::from_secs(4), async {
+        tokio::join!(
+            server,
+            a.append_entries(request_msg(), opt()),
+            b.append_entries(request_msg(), opt()),
+        )
+    })
+    .await
+    .unwrap();
+    assert!(x.is_ok() && y.is_ok(), "both calls need fresh correlated replies");
 }
 
 // Independent client encoder. Close the request normally, then abandon the

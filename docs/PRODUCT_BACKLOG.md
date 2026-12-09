@@ -12285,12 +12285,32 @@ establish that a journal operation caused that read refusal. Live-cut trace
 and consoles SHA-256
 `dec862e9e5d34fc4b17c650b7008fa8c058e78087884bd3a71298f9f6841e306`.
 
-**Taken — session nine (within #2735):** check whether a successfully
-warmed voter transport retains a stream for each of its two admitted
-same-peer empty AppendEntries calls. Exercise one read check alongside a
-regular heartbeat without requiring a replacement handshake. Keep the
-existing peer and lane limits, RPC deadlines, and fresh authenticated reply
-requirement. This does not cover journal storage or authority changes.
+The voter transport now retains both streams after two concurrent empty
+AppendEntries calls to the same peer complete. The socket regression fails
+on the old implementation because a warmed lane opens a replacement
+connection. It passes with the fix, still requiring a fresh authenticated
+reply for each call and discarding incomplete replies. Peer and lane
+admission limits and RPC deadlines are unchanged.
+
+The installed build from `58da19e1f` plus this change passed ten of eleven
+Linux rows. These include the 1,024-block writer readback and cold RXE
+readback after restarting all three voter kernels, the live writer leader
+cut, and the minority and retained-opener refusals. The successor row
+failed its cold reader warmup at sector 16424 before the planned lost-grant
+and fresh-check cuts. The old writer had written and read back all eight
+blocks. The source reported an EOF before SEND; the existing message does
+not distinguish pair lookup from the following block witness call. This
+increment does not close that refusal or establish that stream reuse
+explains all prior healthy writer EIOs. Carrier log SHA-256
+`51cf05dd091c6bcc4180724dc053701aad1e36f67aac353f57f2c76799c337fd`;
+failed row trace SHA-256
+`0b5a31b08683f6d8423af620cec05829b889f7c5582a8ae0b885b7d5f8145fab`.
+
+**Taken — session nine (within #2719):** distinguish a frame source's
+pre-SEND pair lookup from its canonical block witness refusal and correlate
+the failed call at the voter. Diagnose the healthy cold-read interruption
+without changing witness member execution, cache fallback, RDMA SEND,
+deadlines, or grant authority.
 
 The lone-voter check no longer requires the final route to time out. It
 requires the switch to forward an acquisition handshake and the client's
