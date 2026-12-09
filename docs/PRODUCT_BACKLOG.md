@@ -6139,11 +6139,24 @@ carriers backed by a quorum.
 | Guest block reset | `9fe03d1814a16d6a6bb3bd6fdd56e083a48215b0f94923607100431c4a7948fe` |
 | Guest virtiofs reset | `f75b667857e8aa911a00d25355ba10b548e3ffb40fc7587a6e3478787dc6b54a` |
 
-**Taken — release integration (b851), M2 proof inputs on `598684abd`.**
-Compare the rotation, frame and receipt verification inputs, including the
-replay crates' workspace dependencies, with the verified `4c37c22ac` build.
-Rerun the affected check if the inputs differ. This is separate from changes
-to the frame provider or from on-board acceptance.
+### M2: rerun frame and receipt correspondence on `598684abd`
+
+The proof files matched `4c37c22ac`, but the Cargo replay dependency tree
+included changed guest-ring and local object-store code. A full rerun on
+the archived `598684abd0773b4a650c16e15181009df7646042` source passed.
+Coq 8.20.1 checked rotation and the nine producer/receipt theorems. Pinned
+Verus verified the production rotation guard and rejected both mutants.
+The Kôika/Rust replay checked file-backed receipts; the RTL simulations
+checked 186 frame cases, 24 complete hashes and 2,189 clock edges.
+The generated vector file matched the earlier run byte for byte. This
+checks correspondence, not electrical loss or execution on an FPGA.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Replay input comparison | `c9feef776baa1d7d9dfb8d689aa5208ac38a081214920c262269e43e38e57ed0` |
+| Verifier inputs | `0cc563a35a48efd5fb5d95b1eb383ac493c6ee340f4e4c880ba7149c7f789b3b` |
+| Verifier run log | `42386b5e942806e8f77919d7c25ee97395970c5daf15274921c7b279cf8c6ede` |
+| Generated frame vectors | `b61ba84234731af7103bc5d60d5ae572f69ede2f713574e3373c02aa50290afa` |
 
 ### M2: mirror replacement after VM loss on the installed guest-carrier package
 
