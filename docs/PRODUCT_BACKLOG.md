@@ -5264,6 +5264,12 @@ slot after its owner exported and the policy was restored. The check is
 shared with managed clustered readers, but this run did not exercise that
 carrier or coordinate separate policies across mount namespaces.
 
+**Taken — snajpagent, clustered ublk host RAM policy directory:** verify
+that a managed reader bypasses a separately mounted `cache-ram` directory
+while a live local FUSE owner holds the original slot. Use the existing
+Linux ublk/RXE minority fixture to check exact fallback and quorum refusal.
+No change to the reader transport, grant protocol, or cache policy.
+
 Two Linux ublk readers for the same Pool and dataset shared one host
 policy. Only the first retained data; the second fetched exact bytes
 over RXE on every probe. After the first drained and returned its grant,
