@@ -8185,12 +8185,42 @@ retained snapshot and a new mirrored write. The same package passed the
 ordinary FUSE and explicit-member FUSE/ublk VM suites and the clean named
 ublk ext4 reopen. The rebuild checks cut only the owner, not the whole guest.
 
-**Taken — release integration (b851), device rebuild across Linux VM loss.**
-Cut the whole guest while the mounted recovery-only owner rebuilds a missing
-mirror member. Reopen without the missing member; verify the prior namespace
-before retry, refuse the wrong candidate without writes, then retry with the
-persisted candidate and verify live and retained data after a separate boot.
-Scope: the local raw-member operator path, not physical fencing or removal.
+**M3 — missing-mirror rebuild across Linux VM loss.** The previous
+installed build (`34f2c5f44`) resumed the correct rebuild and recovered its
+files, but a fresh read-only mount reported `replacement: null`. The status
+fix projects stable, completed label evidence only when the exact successor
+roster is attached. It does not restore replacement replay state or enable
+writes. Rocq checked `ReadOnlyReplacementStatus.v`; the focused Pool tests
+also passed with the read-only devices supplied in reverse order.
+
+The locked Nix package from `4c37c22ac8168f8228eafe6b91cc181d6275d349` passed both
+[whole-guest rebuild cuts](../validation/power-cut/README.md#missing-mirror-member-cut-during-rebuild).
+QEMU stopped before the first candidate write and, separately, after the
+16th successful candidate `fsync`. Neither rebuild replied before the cut.
+In both rows, the next boot reported degraded read-only status and returned
+the live bytes before retry. The wrong target was refused without changing
+any disk bytes. The retry kept the recorded replacement GUID and verified
+all 49 receipts. After a writable sync, scrub and export, a separate
+read-only boot reported the same completed GUID, refused a create with
+`EROFS`, and recovered both live files and the retained snapshot without
+changing the member images.
+
+The same package passed the two native VFS descriptor cuts, writable native
+takeover and cold FUSE handback. Native block read the flat and indexed ublk
+volumes, refused stale authority and reachable corruption, and returned
+both flushed writes to ublk after VM loss. Pending FUSE sync and ublk write
+failed after owner loss; the preceding acknowledged data reopened exactly.
+The local guest block and virtiofs reset cases drained before handback, and
+fresh guest or host attachments read the expected bytes. This is local
+carrier evidence, not the full clustered matrix, physical power loss or
+FPGA acceptance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `df8ae254afb6ba9cb725c6b712c74b96633625a4ee0207d404188cfe813ae9f0` |
+| Missing-mirror cut log | `a5e2971bcfc27dbfe9f6a5ff997681ee97b6f2631bdef68fe475014ad0c1d614` |
+| Native and guest carrier log | `71d37231231540e1d7b22c56d36b4a9cd15abd068ac1eb380dd0f03519af8d6d` |
+| Native and guest inputs | `74311c0ed95ee18325af873b957d779b0f2f8ded4e06a8f1f5730650a0506aed` |
 
 The default Nix install from `tidefs/tidefs@81d8159e` passed both rebuild
 owner cuts again with the new raw checkpoint selector. Both retries used
