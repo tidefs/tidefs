@@ -3569,10 +3569,16 @@ would leave the larger request phase. These nested-guest timings do not
 separate queueing, scheduling, and network delay within that phase.
 The tracing remains experimental; no transport or quorum behavior changed.
 
-**Taken — Pool cache delivery, bounded witness framing:** test whether
-writing the already-fixed witness header and body together reduces warm
-read latency. Keep the same bytes, authenticated close, and fresh voter
-check. This does not change witness semantics, retries, or source policy.
+Combining the fixed witness header and body into one write did not
+improve warm reads (`919ace591`). Three alternating pairs each completed
+32 exact 4 KiB direct ublk reads per arm, without RXE payload and with
+both grants returned. Median batch TCP packet count fell from 660 to
+634, but the median of the batch read medians rose from 31.4 to 37.6 ms.
+Every paired median was worse, and median batch p95 rose from 64.0 to
+69.4 ms. This nested-guest comparison does not establish a regression on
+other hardware, but it does not justify changing witness framing. Keep
+the experiment off master; the fresh quorum check and wire contract
+are unchanged.
 
 The separate-kernel RBD reference (`experiment/separate-kernel-rbd`,
 `bbcb0a862`) completed 192 exact 4 KiB direct reads with Ceph 19.2.3 and
