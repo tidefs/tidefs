@@ -211,6 +211,64 @@ static void map_page(int fd, off_t offset, unsigned char byte, int write)
     }
 }
 
+/* Keep the same direct descriptor open from the first overwrite through the
+ * host crash marker. Use distinct nonzero pages so reuse can't pass on holes. */
+static void volume_reuse(const char *phase, const char *path)
+{
+    enum { PAGES = 32, RUN = 4096, NEW_AT = 3072 };
+    const off_t base = 1 << 20, fresh = 2 << 20, guard = 4 << 20;
+    int seed = !strcmp(phase, "volume-reuse-seed");
+    int churn = !strcmp(phase, "volume-reuse-churn");
+    int snapshot = !strcmp(phase, "volume-reuse-snapshot");
+    CHECK(seed || churn || snapshot || !strcmp(phase, "volume-reuse-verify"));
+    int fd = open(path, (seed || churn ? O_RDWR : O_RDONLY) | O_DIRECT | O_NOFOLLOW);
+    CHECK(fd >= 0);
+    if (seed) {
+        map_page(fd, guard, 119, 1);
+        CHECK(fdatasync(fd) == 0);
+        CHECK(close(fd) == 0);
+        return;
+    }
+    _Alignas(FRAME) unsigned char page[FRAME];
+    for (unsigned write = 1; churn && write <= RUN; ++write) {
+        uint64_t state = UINT64_C(0xbde3b9dd83575141) + write;
+        for (size_t i = 0; i < FRAME; ++i) {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            page[i] = (unsigned char)state;
+        }
+        if (pwrite(fd, page, FRAME, base + ((write - 1) % PAGES) * FRAME) != FRAME || fdatasync(fd)) {
+            fprintf(stderr, "overwrite %u: %s\n", write, strerror(errno));
+            exit(1);
+        }
+        if (write == NEW_AT) {
+            map_page(fd, fresh, 0, 0);
+            map_page(fd, fresh, 193, 1);
+            CHECK(fdatasync(fd) == 0);
+            puts("M2:standalone-reuse-new-block");
+        }
+    }
+    for (unsigned n = 0; n < PAGES; ++n) {
+        CHECK(pread(fd, page, FRAME, base + n * FRAME) == FRAME);
+        uint64_t state = UINT64_C(0xbde3b9dd83575141) + RUN - PAGES + 1 + n;
+        for (size_t i = 0; i < FRAME; ++i) {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            CHECK(page[i] == (snapshot ? 0 : (unsigned char)state));
+        }
+    }
+    map_page(fd, guard, 119, 0);
+    map_page(fd, fresh, snapshot ? 0 : 193, 0);
+    if (churn) {
+        puts("M2:standalone-reuse-4096-exact");
+        CHECK(fflush(stdout) == 0);
+        for (;;) pause();
+    }
+    CHECK(close(fd) == 0);
+}
+
 static void volume_map(const char *phase, const char *path)
 {
     const off_t boundary = 256L * 1024 * 1024;
@@ -401,6 +459,8 @@ int main(int argc, char **argv)
         volume_sibling(argv[1], argv[2], argv[3]);
     else if (strcmp(argv[1], "volume-fence-held-verify") == 0 && argc == 3)
         fence_pages(9, 0x57);
+    else if (strncmp(argv[1], "volume-reuse-", 13) == 0 && argc == 3)
+        volume_reuse(argv[1], argv[2]);
     else if (strncmp(argv[1], "volume-map-", 11) == 0 && argc == 3)
         volume_map(argv[1], argv[2]);
     else if (strncmp(argv[1], "volume-fence-", 13) == 0 && argc == 3)

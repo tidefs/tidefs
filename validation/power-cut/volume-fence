@@ -29,6 +29,30 @@ close_disk() {
     [ ! -e /dev/ublkb0 ]
 }
 case "$phase" in
+reuse-churn)
+    [ "$("$bb" cat /sys/block/vda/size)" = 32768 ] && [ ! -e /dev/vdb ]
+    tidefsctl pool create "$pool" --no-mount --devices /dev/vda
+    tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
+    attach
+    m2-consumer volume-reuse-seed /dev/ublkb0
+    close_disk
+    tidefsctl snapshot create "$volume@before" --devices /dev/vda
+    attach
+    m2-consumer volume-reuse-churn /dev/ublkb0
+    exit 1
+    ;;
+reuse-cold)
+    attach
+    m2-consumer volume-reuse-verify /dev/ublkb0
+    echo M2:standalone-reuse-live-cold-exact
+    close_disk
+    tidefsctl snapshot rollback "$volume@before" --devices /dev/vda
+    attach
+    m2-consumer volume-reuse-snapshot /dev/ublkb0
+    echo M2:standalone-reuse-snapshot-cold-exact
+    close_disk
+    exit 0
+    ;;
 pid-reuse-*)
     arm=${phase#pid-reuse-}
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda

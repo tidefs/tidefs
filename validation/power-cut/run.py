@@ -9,6 +9,7 @@ from pathlib import Path
 import selectors
 import shutil
 import signal
+import struct
 import subprocess as sp
 import tempfile
 import time
@@ -62,6 +63,9 @@ def stage(opts, dst):
             if opts.mixed_erasure:
                 (out / 'mixed-erasure').write_text(opts.mixed_erasure)
             injector = 'checkpoint-cut'
+        elif opts.ordinary_ublk_reuse:
+            files.append((here / 'volume-fence', 'volume-fence'))
+            injector = None
         elif opts.ordinary_ublk_fence or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse:
             files.append((here / 'volume-fence', 'volume-fence'))
             injector = 'checkpoint-cut'
@@ -112,7 +116,7 @@ def stage(opts, dst):
 
 def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_cmdline=""):
     dst = opts.artifacts
-    kvm = bool(members) or opts.ordinary_fuse_snapshots or opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
+    kvm = opts.ordinary_ublk_reuse or bool(members) or opts.ordinary_fuse_snapshots or opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
     machine, cpu = ('q35,accel=kvm', 'host') if kvm else ('q35,accel=tcg', 'max')
     argv = ['qemu-system-x86_64', '-machine', machine, '-cpu', cpu,
             '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
@@ -131,7 +135,7 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_
         poll.register(vm.stdout, selectors.EVENT_READ)
         pressure = (opts.ordinary_fuse_pressure or opts.mixed_pressure or
                     opts.mixed_resize_pressure or opts.mixed_hold_pressure)
-        seconds = 420 if opts.mixed_pressure_mirror else 220 if pressure else 55
+        seconds = 420 if opts.mixed_pressure_mirror or opts.ordinary_ublk_reuse else 220 if pressure else 55
         deadline = time.monotonic() + seconds
         pending = b''
         try:
@@ -440,6 +444,8 @@ def main():
                        help='prove in-flight operations fail across host owner SIGKILL')
     modes.add_argument('--mixed-mirror', action='store_true',
                        help='cut a two-member ordinary Pool after file and named-volume sync')
+    modes.add_argument('--ordinary-ublk-reuse', action='store_true',
+                       help='churn one raw member on a standalone disk and check its cold snapshot')
     modes.add_argument('--ordinary-ublk-prefix', action='store_true',
                        help='cut named singleton ublk after its shared dependency prepare')
     modes.add_argument('--mixed-retire', action='store_true',
@@ -518,6 +524,26 @@ def main():
     os.umask(0o077)
     dst.mkdir(mode=0o700)
     stage(opts, dst)
+    if opts.ordinary_ublk_reuse:
+        disk = dst / 'singleton.raw'
+        with disk.open('xb') as image:
+            image.truncate(16 << 20)
+        boot(opts, 'volume-fence-reuse-churn', disk,
+             cut_when=('M2:standalone-reuse-new-block', 'M2:standalone-reuse-4096-exact'))
+        with disk.open('rb') as image:
+            selected = []
+            for offset in (274432, 278528):
+                image.seek(offset)
+                magic, epoch, tip = struct.unpack('<8sQQ', image.read(24))
+                if magic != b'TFRAWSEL' or epoch <= 2 or not tip:
+                    raise RuntimeError(f'missing online inventory selector at {offset}')
+                selected.append((epoch, tip))
+        if selected[0] != selected[1]:
+            raise RuntimeError(f'online inventory copies disagree: {selected}')
+        boot(opts, 'volume-fence-reuse-cold', disk,
+             expect=('M2:standalone-reuse-live-cold-exact',
+                     'M2:standalone-reuse-snapshot-cold-exact'))
+        return
     if opts.mirror_rebuild:
         mirror_rebuild(opts)
         return
