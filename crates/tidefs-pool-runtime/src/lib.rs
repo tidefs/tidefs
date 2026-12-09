@@ -1441,7 +1441,12 @@ impl PoolRuntime {
         next.dataset_roots.insert(id, reference);
         next.generation = next_generation(next.generation)?;
 
-        if let Some(protected) = self.protected_ordinary_root_bytes()?.filter(|_| !self.is_unpublished()) {
+        let protected = if !metadata.is_empty() && !self.is_unpublished() {
+            self.protected_ordinary_root_bytes()?
+        } else {
+            None
+        };
+        if let Some(protected) = protected {
             // In this qualified singleton Metadata and Data resolve to the
             // same member and receipt authority, so one exact plan can include
             // the initial metadata, semantic root, and selecting checkpoint.
