@@ -52,6 +52,17 @@ if sys.argv[1] == 'direct-writer':
     raise SystemExit(0)
 
 
+if sys.argv[1] == 'read-before-close':
+    fd = os.open(sys.argv[2], os.O_RDONLY | os.O_DIRECT)
+    with mmap.mmap(-1, int(sys.argv[3])) as buffer:
+        n = os.preadv(fd, [buffer], 0)
+        sys.stdout.buffer.write(buffer[:n])
+        sys.stdout.buffer.flush()
+    assert sys.stdin.buffer.read(1) == b'c'
+    os.close(fd)
+    raise SystemExit(0)
+
+
 if sys.argv[1] == 'probe-preopened':
     fd = os.open(sys.argv[2], os.O_RDONLY | os.O_DIRECT)
     print('open', flush=True)
@@ -363,7 +374,17 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     assert start + length <= other_start or other_start + other_length <= start
                     assert not select([held.stdout, second.stdout], [], [], .1)[0], 'receipt wait acknowledged a write'
                     assert other.stat().st_size == 0 and first.stat().st_size == 0
-                    a.exact()
+                    reader = sp.Popen([sys.executable, __file__, 'read-before-close', a.mount / 'guard', str(len(guard))],
+                                      stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, bufsize=0)
+                    writers.append(reader)
+                    observed = bytearray()
+                    deadline = time.monotonic() + 4
+                    while len(observed) != len(guard):
+                        assert select([reader.stdout], [], [], max(0, deadline - time.monotonic()))[0], 'guard read stalled'
+                        piece = os.read(reader.stdout.fileno(), len(guard) - len(observed))
+                        assert piece, 'guard read ended before returning the predecessor'
+                        observed.extend(piece)
+                    assert observed == guard
                     if scenario.endswith('-cut'):
                         a.kill()
                         assert held.wait(timeout=10) != 0 and second.wait(timeout=10) != 0
@@ -383,6 +404,10 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                             writer.stdin.flush()
                             out, err = writer.communicate(timeout=10)
                             assert writer.returncode == 0 and out == b'sync\n', (out, err)
+                        reader.stdin.write(b'c')
+                        reader.stdin.flush()
+                        out, err = reader.communicate(timeout=5)
+                        assert reader.returncode == 0, (out, err)
                         a.export()
                     a.start('--read-only')
                     a.exact()
@@ -472,6 +497,8 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                 if not scenario.endswith('-cut'):
                     a.export()
                 a.start('--read-only')
+                if child:
+                    until(lambda: mounted(other_dir), a.owner)
                 a.exact()
                 assert other.read_bytes() == other_payload
                 if scenario.endswith('-cut'):
