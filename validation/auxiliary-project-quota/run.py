@@ -11,7 +11,9 @@ import subprocess as sp
 import sys
 import time
 
-CLI, ROOT, DEVICE = sys.argv[1:]
+CLI, ROOT, DEVICE = sys.argv[1:4]
+RACE = sys.argv[4:] == ['race']
+assert not sys.argv[4:] or RACE
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -53,7 +55,7 @@ class Volume:
         return int((self.sysfs / 'diskseq').read_text())
 
     @contextlib.contextmanager
-    def attached(self, tag, follow=False, readonly=False, crash=False):
+    def attached(self, tag, follow=False, readonly=False, crash=False, gate=None):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -61,8 +63,13 @@ class Volume:
             args += ['--pack-copy-dir', self.directory, '--pack-bytes', '12288', '--pack-follow']
         if readonly:
             args += ['--read-only']
+        env = None
+        if gate is not None:
+            env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-edquot.so'),
+                       TIDEFS_TEST_EDQUOT_DIRECTORY=str(self.directory),
+                       TIDEFS_TEST_EDQUOT_GATE=str(gate))
         with log.open('xb') as fd:
-            child = sp.Popen(args, stdout=fd, stderr=sp.STDOUT, stdin=sp.DEVNULL)
+            child = sp.Popen(args, stdout=fd, stderr=sp.STDOUT, stdin=sp.DEVNULL, env=env)
         try:
             def serving():
                 assert child.poll() is None, log.read_text()
@@ -136,11 +143,62 @@ def installed(volume, disk, value, old=None):
     return p
 
 
+def quota_publication_race(left, right):
+    gate = ROOT / 'edquot'
+    gate.mkdir()
+    failure = None
+    with left.attached('race', follow=True, gate=gate) as (a, alog), \
+            right.attached('race', follow=True) as (b, blog):
+        old_a = installed(left, a, 0x21)
+        old_b = installed(right, b, 0x32)
+        inode_b = old_b.stat().st_ino
+        seq_a, seq_b = left.diskseq, right.diskseq
+        assert (quota(21), quota(22)) == (4 * BLOCK, 4 * BLOCK)
+        write(a, 0x45)
+        try:
+            until((gate / 'refused').exists, alog.read_text)
+            assert left.packs() == {old_a} and quota(21) == 4 * BLOCK
+            write(a, 0x78)
+            exact(a, 0x78)
+            exact(b, 0x32)
+            print('Committed successor while the real EDQUOT was held', flush=True)
+        finally:
+            (gate / 'release').touch()
+        try:
+            new_a = installed(left, a, 0x78, old_a)
+            assert left.packs() == {new_a} and quota(21) == 4 * BLOCK
+        except AssertionError as error:
+            # Collect detach reports even when the control cannot install.
+            failure = error
+        assert left.diskseq == seq_a and right.diskseq == seq_b
+        assert installed(right, b, 0x32) == old_b and old_b.stat().st_ino == inode_b
+        assert right.packs() == {old_b} and quota(22) == 4 * BLOCK
+        exact(a, 0x78)
+        exact(b, 0x32)
+    report, sibling = alog.read_text(), blog.read_text()
+    print(report, sibling, sep='', end='', flush=True)
+    assert not left.packs() and not right.packs()
+    assert (quota(21), quota(22)) == (BLOCK, BLOCK)
+    for v, value in ((left, 0x78), (right, 0x32)):
+        with v.attached('race-reopen', readonly=True) as (disk, _):
+            exact(disk, value)
+    if failure:
+        raise failure
+    assert ' retired=2 ' in report and ' quota_bypasses=1 error=None' in report, report
+    assert re.search(r'auxiliary pack reads=[1-9]\d* fallbacks=0 retired=1 ', sibling), sibling
+    assert ' quota_bypasses=0 error=None' in sibling, sibling
+    print('PASS: successor installed at unchanged quota; sibling stayed cached and both reopened exact', flush=True)
+
+
 left, right = Volume('a', '07', 21), Volume('b', '09', 22)
 for v, value in ((left, 0x21), (right, 0x32)):
     with v.attached('seed') as (disk, _):
         write(disk, value)
         exact(disk, value)
+
+if RACE:
+    quota_publication_race(left, right)
+    sys.exit(0)
 
 assert (quota(21), quota(22)) == (4096, 4096)
 with left.attached('follow', follow=True) as (a, alog), right.attached('follow', follow=True) as (b, blog):
