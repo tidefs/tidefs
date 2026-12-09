@@ -8455,6 +8455,23 @@ not on `master`. Two-copy recovery logs, strict then writeback, SHA-256:
 `edabc20b9ca02ae4c4e0d850d970c0a56cd96286d8abf7114daf3f64d1ebf149`,
 `ef2ed54cf5eb8b63c6dfaf6baf0dd1fa6430ce0b6caabccfaaf1ef5ff0c31bcb`.
 
+A follow-up private run priced a chunk and manifest, their receipts, the
+receipt ceiling, and recovery rows together when an already banked window
+could not fund the sequence. On 256 MiB Linux loop members it completed
+three copies, then left nine strict and 26 writeback files short on copy
+four. No request-specific successor passed the placement check. For
+example, at strict record 38,988 the projected inventory had 2,965,001
+free bytes, but two of its three largest gaps held the inventory banks.
+After withholding the ordinary control reserve, the other run could not
+fit a full data frame. Searching for an additional gap bridged by at most
+three small staged moves still selected no request-specific successor;
+that run left twelve strict and eight writeback files short on copy three.
+Keep both private: `session3/refill-dec9-banked-request` (`d8f2fbe94`)
+and `session3/refill-dec9-control-bridge` (`a12d07f25`). The demonstrated
+failure is joint placement, not insufficient scalar free space. A new
+attempt needs to fund control in independently staged extents, or remove
+the dependence on the full-member inventory at foreground publication.
+
 Descriptor placement alone is not sufficient. In the captured sequence
 4684 projection, even 143 nominated omissions left 259,852,783 bytes of
 framed records. Subtracting the inventory and the fixed prefix left at
