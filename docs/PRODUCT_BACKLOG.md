@@ -4556,11 +4556,26 @@ establish full-member handback or physical loss.
 
 ### M3: bounded native VFS truncate
 
-**Taken — release integration agent:** make an existing linked regular
-file shrink and zero-extend through native VFS on the admitted private
-append-only member. Check inode and hard links through open descriptors and
-cold FUSE after a VM cut. Use the existing shared graph publication and
-retain overwrite bounds, durability and fencing. No new on-disk format.
+The installed `16007a4eaff57ba0542c2d0e28f43d0aff23ff38` candidate passed `--native-truncate`
+on the pinned Linux 7.0.0 kernel with built-in ublk. The native mount
+shrunk an existing inode through `ftruncate`, extended it with zeros by
+path up to 4032 bytes, refused larger growth and `fchmod` without changing
+size or bytes, and then used `O_TRUNC`, extension from empty, and a
+positioned overwrite. Both open hard links saw the same inode and bytes.
+After `fsync` and a VM cut, read-only FUSE verified both names, inode, link
+count and exact bytes on the same member. The installed predecessor failed
+at the first shrink (`EOPNOTSUPP`). The pinned build also passed both
+existing descriptor-cut and writable handback gates. The same source
+module passed the truncate gate on Ubuntu `7.0.0-44-generic`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `b9f67ed75018a85890333ba1994cc7f47a692366359a83db6740fd5cc686e226` |
+| Pinned native VFS module | `429c284393c7d64da02bb13dae50803fe1281cda5e499a63c0dd64a2ccffcdd5` |
+| Pinned truncate, cuts and handback log | `205ecd7a34e89a5a7c6ffa23d8ed1f357cd9e921fab275ab287d316a38771ef4` |
+| Ubuntu truncate log | `3f8c11d8ab88215a064b7459ed6cc47fecbf83493d47ff5cacc8e1a73d9539d0` |
+| Prior installed negative control | `6c5a6087a60369728142b94aca8efce0566af02206ae1e948b70fc02a2831b06` |
+| Rocq, focused Rust and CLI check | `fdc9ce221cf54f488bb587a568379902d7c8f6039b06c5c3df9b3052af64f29c` |
 
 The existing replayable intent encodes volume dataset plus aligned block
 offset. The cold local importer validates the target as a volume; a file
@@ -4579,9 +4594,10 @@ same member on the next boot and recovered the exact bytes, inode and link
 count. The default read-only handoff, selected and neighboring corruption
 refusals, native block/ublk regressions, Rocq and focused Rust checks passed.
 
-This mode is limited to same-size overwrites on a clean private append-only
-ext4 file member. It does not publish rename, create, append or truncate,
-recover a dirty suffix natively, or qualify physical power loss.
+That initial installation only overwrote existing bytes on a clean private
+append-only ext4 file member. The later truncate gate above does not add
+rename, create, append, native dirty-suffix recovery, or physical-loss
+qualification.
 
 | Artifact | SHA-256 |
 | --- | --- |

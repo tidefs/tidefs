@@ -42,3 +42,9 @@ FUSE, and gets the new digest with `pool status`. It mounts native writable
 again, fsyncs a different overwrite, and cuts the VM again. Cold FUSE
 verifies the second write; raw comparisons check that takeover and the
 second write did not overwrite old or staged frames.
+
+Use `--native-truncate` instead of `--descriptor-cut` to check shrink,
+zero extension, `O_TRUNC`, and a later same-size overwrite through open
+hard links. The fixture also checks oversize and unsupported-attribute
+refusal. It cuts after the final `fsync` and verifies exact bytes, lengths,
+and inode identity through read-only FUSE.
