@@ -15863,8 +15863,28 @@ mod tests {
         assert_eq!(updated.posix.gid, 43);
     }
 
+    enum TruncateEntry {
+        Setattr,
+        Open,
+        CreateExisting,
+    }
+
     #[test]
     fn refused_mounted_zero_truncate_leaves_acknowledged_prefix_live() {
+        assert_refused_mounted_truncate_preserves_prefix(TruncateEntry::Setattr);
+    }
+
+    #[test]
+    fn refused_mounted_open_truncate_leaves_acknowledged_prefix_live() {
+        assert_refused_mounted_truncate_preserves_prefix(TruncateEntry::Open);
+    }
+
+    #[test]
+    fn refused_mounted_create_existing_truncate_leaves_acknowledged_prefix_live() {
+        assert_refused_mounted_truncate_preserves_prefix(TruncateEntry::CreateExisting);
+    }
+
+    fn assert_refused_mounted_truncate_preserves_prefix(entry: TruncateEntry) {
         let (engine, dir, devices) = temp_fs_with_block_devices(1);
         let root = engine.get_root_inode(&ctx()).unwrap();
         let (attr, fh) = engine.create(root, b"copy-target", 0o640, 0, &ctx()).unwrap();
@@ -15889,10 +15909,18 @@ mod tests {
         let mut shrink = SetAttr::new();
         shrink.valid = FATTR_SIZE;
         shrink.size = 0;
-        assert_eq!(
-            engine.setattr(attr.inode_id, &shrink, Some(&fh), &ctx()).unwrap_err(),
-            Errno::EIO
-        );
+        let truncate = || match entry {
+            TruncateEntry::Setattr => engine
+                .setattr(attr.inode_id, &shrink, Some(&fh), &ctx())
+                .map(|_| ()),
+            TruncateEntry::Open => engine
+                .open(attr.inode_id, O_RDWR | O_TRUNC, &ctx())
+                .and_then(|fh| engine.release(&fh)),
+            TruncateEntry::CreateExisting => engine
+                .create(root, b"copy-target", 0o600, O_RDWR | O_TRUNC, &ctx())
+                .and_then(|(_, fh)| engine.release(&fh)),
+        };
+        assert_eq!(truncate(), Err(Errno::EIO));
         {
             let mut fs = engine.fs.borrow_mut();
             assert_eq!(fs.selected_committed_root_summary().unwrap(), before);
@@ -15904,8 +15932,11 @@ mod tests {
             engine.read(&fh, 0, original.len() as u32, &ctx()).unwrap(),
             original
         );
-        let shrunk = engine.setattr(attr.inode_id, &shrink, Some(&fh), &ctx()).unwrap();
-        assert_eq!(shrunk.posix.size, 0);
+        truncate().unwrap();
+        let shrunk = engine.fs.borrow().stat("/copy-target").unwrap();
+        assert_eq!(shrunk.size, 0);
+        assert_eq!(shrunk.inode_id, attr.inode_id);
+        assert_eq!(shrunk.mode, attr.posix.mode);
         let replacement = b"same inode after a clean refusal";
         engine.write(&fh, 0, replacement, &ctx()).unwrap();
         engine.fs.borrow_mut().close_mounted().unwrap();

@@ -13003,22 +13003,6 @@ impl PoolDatasetOwner {
         inode_id: InodeId,
         size: u64,
     ) -> Result<InodeRecord> {
-        // A zero-size rewrite on a raw mounted Pool can fail before the
-        // selector even when its empty payload fits. It must not enroll in
-        // a delta that also undoes earlier acknowledged namespace work.
-        if size == 0
-            && !self.filesystem.in_transaction
-            && self.filesystem.mutation_delta.is_some()
-            && self.store.pool().has_single_raw_checkpoint_inventory()
-            && !self.filesystem.buffered_write_base_records.contains_key(&inode_id)
-            && self.inode(inode_id)
-                .is_ok_and(|record| record.kind() == NodeKind::File && record.size != 0)
-        {
-            // Nothing from this request has changed. A clean refusal leaves
-            // the prior acknowledged group live, not rolled back; an
-            // uncertain publication retains the existing reopen fence.
-            self.commit_with_cleanup()?;
-        }
         self.truncate_file_by_inode_with_target(
             inode_id,
             &format!("inode:{}", inode_id.get()),
@@ -13033,20 +13017,33 @@ impl PoolDatasetOwner {
         size: u64,
     ) -> Result<InodeRecord> {
         self.ensure_mutation_allowed("truncate file by inode")?;
-        let record = self.inode(inode_id)?.clone();
-        if record.kind() != NodeKind::File {
-            if record.kind() == NodeKind::Dir {
+        let kind = self.inode(inode_id)?.kind();
+        if kind != NodeKind::File {
+            if kind == NodeKind::Dir {
                 return Err(FileSystemError::IsDirectory {
                     path: target.to_string(),
                 });
             }
             return Err(FileSystemError::NotFile {
                 path: target.to_string(),
-                kind: record.kind(),
+                kind,
             });
         }
         let _new_len =
             usize::try_from(size).map_err(|_| FileSystemError::SizeOverflow { requested: size })?;
+        // The path and inode entrypoints must both isolate zero truncates:
+        // even an empty rewrite can fail before root selection. Drain only
+        // earlier acknowledged work, before this request can join its delta.
+        if size == 0
+            && !self.filesystem.in_transaction
+            && self.filesystem.mutation_delta.is_some()
+            && self.store.pool().has_single_raw_checkpoint_inventory()
+            && !self.filesystem.buffered_write_base_records.contains_key(&inode_id)
+            && self.inode(inode_id)?.size != 0
+        {
+            self.commit_with_cleanup()?;
+        }
+        let record = self.inode(inode_id)?.clone();
         let old_effective_size = self.effective_file_size(inode_id);
         self.materialize_shrink_before_growth(inode_id, old_effective_size, size)?;
         let has_pending_content = self
