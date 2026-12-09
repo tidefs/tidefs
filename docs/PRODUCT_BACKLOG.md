@@ -6147,12 +6147,31 @@ carriers backed by a quorum.
 | Guest block reset | `9fe03d1814a16d6a6bb3bd6fdd56e083a48215b0f94923607100431c4a7948fe` |
 | Guest virtiofs reset | `f75b667857e8aa911a00d25355ba10b548e3ffb40fc7587a6e3478787dc6b54a` |
 
-**Taken — release integration (b851), M2 receipt boundaries on `014b91962`.**
-Use the new installed native handoff candidate to exercise the newer mixed
-raw mirror prepare and selection cuts, and the standalone named ublk
-receipt witness. Keep both file-first and volume-first orders, the exact
-post-cut data, and the non-writing refusals. No change to active mirror or
-standalone write optimization work.
+### M2: mirror and standalone receipt recovery on `014b91962`
+
+The installed `014b91962e9cd7d2e921857c86505cc0de91d6dc` CLI passed the
+batched raw mirror receipt cuts on QEMU 8.2.2 with pinned Linux 7.0.0.
+In both file-first and volume-first histories the fixture observed a
+synced payload and receipt pair on each member before SIGKILL. A cut
+before either selector kept the predecessor; a cut after the first
+selector recovered the exact successor. The fixture also damaged the
+lagging member's prepare in the file-first selection arm. Read-only
+import refused and left both images unchanged. Restoring the damaged
+byte allowed recovery. Each arm advanced both carriers, exported, and
+verified the exact successor on a fresh boot.
+
+The standalone named ublk fixture killed the VM after a direct write and
+sync. The intact image and the images with either one of the two receipt
+selectors erased reopened exact live and snapshot bytes. With both erased,
+attachment refused twice, published no disk, and left the member
+unchanged. These are VM loss and explicit media-fault checks, not physical
+power loss or performance acceptance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Run log | `fb778b8b9a6ee94f3597f50ba303f40d1a4b18ebcf89a297de8457eaf227504b` |
+| Installed CLI, kernel and fixture inputs | `86dc024d0051691553e2e16a9b681cbc86157be65b5015744cd38dea909e2ee4` |
+| Console and member image hash list | `e2343ca2947bbd4a3731d7137a267e3bdde0f6f59b33e593542f7f7583233343` |
 
 ### M2: rerun frame and receipt correspondence on `598684abd`
 
@@ -7212,12 +7231,31 @@ This does not extend the media format beyond one payload frame per file.
 | Prior installed negative-control log | `e686337eea67d2d2791d35e92346ab80f36730e0da8c16e50f62ba380576a379` |
 | Rocq, focused Rust and CLI check | `9ba192229fdaac045011c3091e0cc8802f4657a6fb1273a8afc15a7b10da2aad` |
 
-**Taken — release integration (b851), installed native held-inode handoff.**
-Build the CLI and native VFS module from one archived `master` revision.
-Install the workspace package in a fresh profile and run the unlink and
-rename-over VM cuts, plus linked append and truncate controls, on the
-same package and kernel. This does not claim FUSE space-reuse or metadata
-performance work already in progress.
+### M3: installed native held-inode handoff on `014b91962`
+
+From the archived `014b91962e9cd7d2e921857c86505cc0de91d6dc` source, a
+sandboxed offline Nix build produced the workspace and both native modules.
+The workspace installed offline in a fresh profile. Both module derivations
+use the pinned Linux 7.0.0 kernel used by the fixtures. This run exercised
+the VFS module; building the block module does not qualify its runtime path.
+
+The same-revision CLI and VFS module passed `--native-links`,
+`--native-rename`, `--native-append`, and `--native-truncate`. Each history
+killed the whole QEMU VM after the native sync acknowledgment and reopened
+the same member through read-only FUSE. The checks verified held-inode
+identity, detached edits, and exact recovered linked data without relinking
+the detached inode. This does not qualify snapshots, cross-directory rename,
+physical power loss, or performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Source archive | `eac6e9d87cdf3879fab3ab1dc0f941e8b4fece614584a23d0f997b13df22d981` |
+| Nix build outputs | `fe347c9908ac4210000dc3b0db8f329ee0cc5f9c3c9fafed4c053c033d023f0b` |
+| Installed CLI | `63eed6953e54d559e5cefb980ef4759b0f2a9245bd1d4a78d4a69864af2fe5eb` |
+| Native VFS module | `d3e22a9cf0e9662ebab44b19f978824221a4f62dc75ed22bd1495321f95de2f5` |
+| Build and fixture run log | `fe39c4e292bb9780394b7dc5e6dbe25d686410d1d0e890f403c4021c4c1ec593` |
+| Fixture and package inputs | `bae6c7bf65f0987e59489f6674e7a5279f433515fdbf3f38f11f0de526a0b50f` |
+| Console and member image hash list | `be468034822664766dd06c6e7d7bcd00cf2d556b746be068164464f48dd9fe55` |
 
 ### M3: edit a held native inode after its last link is removed
 
