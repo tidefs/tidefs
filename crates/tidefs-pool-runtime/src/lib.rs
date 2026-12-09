@@ -7677,6 +7677,52 @@ mod tests {
     }
 
     #[test]
+    fn raw_volume_snapshot_refuses_without_spending_an_admitted_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = create_volume(&mut owner, "source", 11);
+        create_volume(&mut owner, "held", 12);
+        let mut source = owner.open_volume("source").unwrap();
+        source.write_blocks(&owner, 0, &[0x31; 4096]).unwrap();
+        source.flush(&mut owner).unwrap();
+        let kept = owner.create_volume_snapshot("source@kept").unwrap();
+        let selected = *owner.dataset_root(id).unwrap();
+        let mut held = owner.open_volume("held").unwrap();
+        held.write_blocks(&owner, 0, &[0x52; 4096]).unwrap();
+        let claim = held.claim.reserved_bytes();
+        let free = owner.pool().pool_stats().available_bytes;
+        let births = owner.pool().raw_member_next_records();
+        owner.pool_mut().set_low_watermark_bytes(free - claim);
+        let result = owner.create_volume_snapshot("source@refused");
+        assert!(
+            matches!(result, Err(PoolRuntimeError::Store(StoreError::NoSpace))),
+            "{result:?}"
+        );
+        assert_eq!(owner.pool().raw_member_next_records(), births);
+        assert_eq!(*owner.dataset_root(id).unwrap(), selected);
+        assert_eq!(owner.list_volume_snapshots().unwrap(), vec![kept.clone()]);
+        assert!(!owner.publication_requires_reopen());
+        assert_eq!(owner.pending_payload.total(), claim);
+        // The rejected admin operation cannot consume this reservation.
+        owner.pool_mut().set_low_watermark_bytes(0);
+        held.flush(&mut owner).unwrap();
+
+        let mut owner = reopen(owner);
+        assert_eq!(owner.list_volume_snapshots().unwrap(), vec![kept]);
+        assert_eq!(*owner.dataset_root(id).unwrap(), selected);
+        for (name, expected) in [("source", 0x31), ("held", 0x52)] {
+            assert_eq!(
+                owner.open_volume(name).unwrap().read_blocks(&owner, 0, 1).unwrap(),
+                [expected; 4096]
+            );
+        }
+        assert_eq!(
+            owner.create_volume_snapshot("source@next").unwrap().snapshot_generation,
+            2
+        );
+    }
+
+    #[test]
     fn full_raw_volume_resize_refuses_before_map_append() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
