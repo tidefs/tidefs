@@ -3917,6 +3917,14 @@ slot reuse and later exact writer readback. This removes one source of
 lock contention; it does not qualify saturated executor progress,
 physical media, or representative latency against OpenZFS or Ceph.
 
+**Taken — Pool cache delivery, canonical witness executor:** hold two
+selected block payload reads at one voter and check whether an independent
+authenticated recall poll completes before release with the CLI's two-worker
+budget. Compare to the same test with spare workers so serialized work is not
+mistaken for worker starvation. Scope to witness member I/O and the exact
+control reply; do not change transport, election timing, writer recovery, or
+host-wide foreground executors.
+
 The separate-kernel RBD reference (`experiment/separate-kernel-rbd`,
 `bbcb0a862`) completed 192 exact 4 KiB direct reads with Ceph 19.2.3 and
 Linux 7.0.0-44-generic. Three monitor/BlueStore guests and the client each
