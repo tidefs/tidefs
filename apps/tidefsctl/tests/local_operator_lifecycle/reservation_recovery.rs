@@ -407,3 +407,62 @@ fn competing_reservation_fails_at_fallocate_not_fsync() {
         pool.export();
     }
 }
+
+#[test]
+#[ignore = "requires isolated Linux FUSE and writable Pool runtime directories"]
+fn snapshot_rollback_restores_spendable_unwritten_extents() {
+    use std::os::unix::{fs::FileExt, process::ExitStatusExt};
+    const SIZE: usize = 1 << 20;
+    const PAGE: usize = 4096;
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "rollbackgrant");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let path = pool.mount.join("file");
+    let snap = format!("{}@before", pool.name);
+    let mut expected = vec![0; SIZE];
+    expected[..PAGE].fill(0x71);
+    let reserved = |name: &str| {
+        json(ctl().args(["fs", "get", name, "space.reserved"]))["value"]
+            .as_u64()
+            .unwrap()
+    };
+    let f = File::create(&path).unwrap();
+    rustix::fs::fallocate(&f, rustix::fs::FallocateFlags::empty(), 0, SIZE as u64).unwrap();
+    f.write_all_at(&expected[..PAGE], 0).unwrap();
+    f.sync_all().unwrap();
+    drop(f);
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    super::success(ctl().args(["snapshot", "create", &snap]).output().unwrap());
+    pool.export();
+    pool.mount_again(&[]);
+    assert_eq!(reserved(&pool.name), (SIZE - PAGE) as u64);
+    let f = File::create(&path).unwrap();
+    f.sync_all().unwrap();
+    drop(f);
+    assert_eq!(reserved(&pool.name), 0);
+    super::success(
+        ctl()
+            .args(["snapshot", "rollback", &snap])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(fs::read(&path).unwrap(), expected);
+    assert_eq!(fs::metadata(&path).unwrap().blocks() * 512, SIZE as u64);
+    assert_eq!(reserved(&pool.name), (SIZE - PAGE) as u64);
+    expected[SIZE - PAGE..].fill(0xd3);
+    let f = File::options().write(true).open(&path).unwrap();
+    f.write_all_at(&expected[SIZE - PAGE..], (SIZE - PAGE) as u64)
+        .unwrap();
+    f.sync_all().unwrap();
+    drop(f);
+    let mut owner = pool.child.take().unwrap();
+    owner.kill().unwrap();
+    assert_eq!(owner.wait().unwrap().signal(), Some(libc::SIGKILL));
+    super::success(Command::new("umount").arg(&pool.mount).output().unwrap());
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(reserved(&pool.name), (SIZE - 2 * PAGE) as u64);
+    assert_eq!(fs::metadata(&path).unwrap().blocks() * 512, SIZE as u64);
+    assert_eq!(fs::read(&path).unwrap(), expected);
+    pool.export();
+}
