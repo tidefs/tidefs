@@ -1802,6 +1802,11 @@ labels; automatic mount children carry the full label in `argv[0]`. Mounted
 QA checked both paths. The executable, PID, UUID, socket, and admission
 rules are unchanged.
 
+**Taken — snajpagent, ordinary mounted read geometry:** isolate the
+128 KiB versus 1 MiB TideFS chunk choice with fixed application requests,
+matched singleton FUSE reads, and the existing OpenZFS control. No format,
+cache, worker, or default change.
+
 **Ordinary mounted sequential reads miss the OpenZFS target.** On the same
 Linux `7.0.0-44-generic` guest, release `tidefs/tidefs@15c8eeae5` and OpenZFS
 (module `2.4.1-1ubuntu5.1`, tools `2.2.2-0ubuntu9.5`) used fresh 512 MiB
