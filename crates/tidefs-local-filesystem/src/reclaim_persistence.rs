@@ -201,6 +201,91 @@ mod tests {
     };
 
     #[test]
+    fn raw_checkpoint_retires_only_superseded_reclaim_indexes_and_pages() {
+        let root = tempfile::tempdir().unwrap();
+        let member = root.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let open = |policy| {
+            let mut filesystem = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                root.path(),
+                std::slice::from_ref(&member),
+                "tidefs",
+                tidefs_local_object_store::pool::PoolRedundancyPolicy::default(),
+                StoreOptions::default(),
+                RootAuthenticationKey::demo_key(),
+                policy,
+            ).unwrap();
+            filesystem.stop_background_scheduler();
+            filesystem
+        };
+        let mut fs = open(RecoveryPolicy::default());
+        let keyspace = fs.object_keyspace();
+        let entry = |prefix| {
+            ReclaimQueueEntry::new(ReclaimObjectKey([prefix; 32]), -1, ReclaimQueueFamily::Extent)
+        };
+        let mut old = BPlusTreeReclaimQueue::new();
+        old.insert(entry(1));
+        old.insert(entry(2));
+        let initial = encode_paged(&fs.store, keyspace, &old, None).unwrap().unwrap();
+        initial.persist(&mut fs.store, keyspace).unwrap();
+        let selected_index = |runtime: &PoolRuntime| {
+            runtime.filesystem_reclaim_index(keyspace.dataset_id()).unwrap().unwrap()
+        };
+        let first = selected_index(&fs.store);
+        let pages = |index: &[u8]| {
+            index_rows(index).unwrap().map(|(_, digest)| page_key(keyspace.dataset_id(), digest))
+                .collect::<Vec<_>>()
+        };
+        let [obsolete, shared]: [ObjectKey; 2] = pages(&first).try_into().unwrap();
+        let first_keys = fs.store.canonical_root_object_keys().unwrap();
+        let mut next = BPlusTreeReclaimQueue::new();
+        next.insert(entry(2));
+        next.insert(entry(3));
+        let replacement = pending(&fs.store, keyspace, &next).unwrap().unwrap();
+        replacement.persist(&mut fs.store, keyspace).unwrap();
+        let index = selected_index(&fs.store);
+        let [retained, new]: [ObjectKey; 2] = pages(&index).try_into().unwrap();
+        assert_eq!(retained, shared);
+        let selected_keys = fs.store.canonical_root_object_keys().unwrap();
+        let old_index: Vec<_> = first_keys.into_iter().filter(|key| !selected_keys.contains(key)).collect();
+        assert_eq!(old_index.len(), 1);
+        let pool = fs.store.pool_mut();
+        let guard = ObjectKey::from_name(b"unrelated payload at the raw checkpoint");
+        pool.put(DeviceIoClass::Data, guard, b"unchanged").unwrap();
+        let scratch = vec![0x47; 3 << 20];
+        let pads = (0..14).map(|i| ObjectKey::from_name([0xe5, i])).collect::<Vec<_>>();
+        for &key in &pads {
+            pool.put(DeviceIoClass::Data, key, &scratch).unwrap();
+        }
+        for &key in &pads[..10] {
+            assert!(pool.delete_unreachable_data(key).unwrap());
+        }
+        pool.sync_all().unwrap();
+        assert!(pool.has_raw_online_checkpoint_work());
+        assert!(pool.get_with_current_receipt(DeviceIoClass::Data, obsolete).unwrap().is_some());
+        let (bytes, acknowledged) = fs.store.checkpoint_mounted_raw_retirement(None, &[], |_, _| false).unwrap();
+        assert!(bytes > 0);
+        assert!(acknowledged.is_empty());
+        // Bypass destructor flushes: the raw checkpoint itself must persist the result.
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
+        drop(fs);
+
+        let cold = open(RecoveryPolicy::ReadOnly);
+        assert_eq!(selected_index(&cold.store), index);
+        assert_eq!(load(&cold.store, keyspace).unwrap().entries(), next.entries());
+        let pool = cold.store.pool();
+        for key in [obsolete, old_index[0]] {
+            assert!(pool.get_with_current_receipt(DeviceIoClass::Data, key).unwrap().is_none(),
+                "superseded reclaim index or page still has a current receipt: {key:?}");
+            assert!(pool.raw_primary_store().version_locations_of(key).is_empty());
+        }
+        for key in [shared, new] {
+            assert!(pool.get_with_current_receipt(DeviceIoClass::Data, key).unwrap().is_some());
+        }
+        assert_eq!(pool.get(DeviceIoClass::Data, guard).unwrap().as_deref(), Some(&b"unchanged"[..]));
+    }
+
+    #[test]
     fn mounted_queue_staged_pages_do_not_select_debt_and_missing_selected_page_refuses() {
         let root = tempfile::tempdir().unwrap();
         let member = root.path().join("member.img");
