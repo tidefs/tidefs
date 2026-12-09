@@ -72,3 +72,35 @@ Proof.
   unfold uniform. intros Different Old New n [_ E]. rewrite Forall_forall in E.
   pose proof (E _ Old); pose proof (E _ New); congruence.
 Qed.
+
+(* One shared prepare owns the Pool from ceiling observation to append.
+   Planning reads neither replace the roster nor spend a generation. Every
+   input could need a receipt, and the selecting root needs one more. *)
+Theorem shared_prepare_fits_existing_ceiling ceiling first inputs absent :
+  0 < first -> absent <= inputs -> first + inputs <= ceiling ->
+  may_stage (Ready ceiling) first (S absent) = true.
+Proof.
+  intros First Absent Bound. cbn [may_stage].
+  apply andb_true_iff; split.
+  - apply andb_true_iff; split; apply Nat.ltb_lt; lia.
+  - apply Nat.leb_le; lia.
+Qed.
+
+(* A preflight observation is not reusable across a change of authority.
+   Nor does an append plan stand in for the publisher's final observation. *)
+Definition shared_prepare observed ceiling first inputs : bool :=
+  match observed with
+  | Some n => (n =? ceiling) && may_stage (Ready n) first (S inputs)
+  | None => false
+  end.
+
+Theorem shared_prepare_requires_observed_ceiling observed ceiling first inputs :
+  shared_prepare observed ceiling first inputs = true -> observed = Some ceiling.
+Proof.
+  destruct observed as [n|]; cbn [shared_prepare]; [|discriminate].
+  intro H. apply andb_true_iff in H as [Same _].
+  apply Nat.eqb_eq in Same. now subst n.
+Qed.
+
+Print Assumptions shared_prepare_fits_existing_ceiling.
+Print Assumptions shared_prepare_requires_observed_ceiling.
