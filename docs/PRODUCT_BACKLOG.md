@@ -2910,9 +2910,12 @@ surviving indices. Rack-only checks cannot stand in for an uncovered
 cross-rack loss. Serving authority and restoration remain separate checks.
 No planner, repair, roster, or mounted behavior changed.
 
-**Taken — snajpagent, EC repaired-stripe loss check:** form the projected
-stripe from exact survivors and replacements, then recheck its joint loss
-envelope. Design and model only; no planner or repair change.
+The EC projection model checks survivors and all replacements together. A
+`3+2` fixture can place either replacement in a rack with one surviving
+shard, provided the other goes elsewhere. It rejects placing both there:
+loss of that rack leaves only two shards. A compiled mask that omits a new
+member cannot stand in for the required rack loss. A passing projection
+qualifies an assignment, not a physical repair or a selected receipt.
 
 The [EC restoration capacity model](design/foreground-storage-redesign.md#fund-the-whole-repair-before-promising-restoration)
 adds all repair charges in one loss history, including unsettled work.
@@ -2920,8 +2923,9 @@ Only mutually exclusive histories may share reserve by taking their maximum.
 Two stripes that fit alone can exceed the same spare together. The model
 also checks that each required shard is assigned exactly once and derives
 charges only for eligible destinations. It assumes a complete inventory and
-exact costs; it does not find an assignment, qualify its joint topology,
-restore data, or establish a deadline. No planner or repair behavior changed.
+exact costs; it does not find an assignment, restore data, or establish
+a deadline. Check topology separately on the same assignment. No planner
+or repair behavior changed.
 
 The ordinary local erasure Pool defaults to two dedicated parity workers
 for eligible receipt stripes. Encoding and the reconstruction helper calculate

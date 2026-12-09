@@ -847,9 +847,21 @@ layout and give each required shard a unique work ID bound to its stripe
 incarnation and index. In canonical order, match each required ID to exactly
 one assignment. Reject an omission, duplicate, or extra row. Derive each
 charge from the work and eligible destination rather than trusting a byte
-count supplied by the worker. Check the completed stripe assignment against
-the required loss envelope; pairwise eligibility alone cannot establish
-that several individually eligible replacements work together.
+count supplied by the worker. For each stripe, keep the exact surviving
+rows and substitute only the missing indices. Check the resulting stripe
+against the required losses on its projected topology. Include the new
+members in the loss masks; masks compiled for the old stripe alone can
+miss a destination. In a `3+2` stripe, two moves to a rack that already
+holds one surviving shard can each pass in isolation but fail together:
+losing that rack would leave only two shards.
+
+[EcFailureEnvelope.v](../../proofs/local-root/EcFailureEnvelope.v) checks
+that the projection preserves surviving rows, fills exactly the missing
+indices, and survives every required loss. It assumes a selected stripe
+with one row per index and complete loss cases. Use the same assignment
+for capacity and loss checks. A passing projection qualifies the plan,
+not the repair: report restored protection only after exact destination
+readback and durable selection, and recheck if placement or policy changes.
 
 Count physical charges per eligible destination, including frame overhead,
 padding, and allocation granularity. Even a serial repair needs that joint

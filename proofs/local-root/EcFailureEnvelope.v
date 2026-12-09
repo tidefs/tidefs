@@ -140,3 +140,94 @@ Example one_checked_loss_can_cover_a_smaller_required_loss :
   qualifies 1 1 2 6 4 [by_members [0]; by_members [0;1]]
     [by_members [0;1]] four_plus_two = true.
 Proof. reflexivity. Qed.
+
+(* One selected, fixed-width stripe with a unique row per index. The caller
+   supplies its exact inventory and the incident under current authority.
+   Replacements are in missing-index order; this is a projection, not I/O. *)
+Definition missing_targets (incident : loss) (stripe : list target) :=
+  filter (fun t => incident (member t)) stripe.
+
+Definition project_repair (incident : loss) (stripe replacements : list target)
+    : option (list target) :=
+  if list_eq_dec Nat.eq_dec (map shard_index replacements)
+                           (map shard_index (missing_targets incident stripe)) then
+    if forallb (fun t => negb (incident (member t))) replacements
+    then Some (retained incident stripe ++ replacements)
+    else None
+  else None.
+
+Theorem projected_repair_keeps_survivors_and_replaces_exact_missing_indices
+    incident stripe replacements projected :
+  project_repair incident stripe replacements = Some projected ->
+  projected = retained incident stripe ++ replacements /\
+  map shard_index replacements = map shard_index (missing_targets incident stripe) /\
+  forall t, In t projected -> incident (member t) = false.
+Proof.
+  unfold project_repair.
+  destruct (list_eq_dec Nat.eq_dec (map shard_index replacements)
+    (map shard_index (missing_targets incident stripe))) as [Same|Different]; [|discriminate].
+  destruct (forallb (fun t => negb (incident (member t))) replacements) eqn:Outside;
+    [|discriminate].
+  intros H. inversion H; subst projected. split; [reflexivity|]. split; [exact Same|].
+  intros t Present. apply in_app_or in Present as [Survivor|Replacement].
+  - apply filter_In in Survivor as [_ Live]. now apply negb_true_iff in Live.
+  - apply forallb_forall with (x := t) in Outside; [now apply negb_true_iff in Outside|exact Replacement].
+Qed.
+
+(* Bound the inputs as well as the projected stripe. Required/compiled
+   masks are computed for the projected topology, including destinations. *)
+Definition qualifies_projected_repair expected observed max_cases max_rows k
+    required compiled incident stripe replacements :=
+  (length stripe <=? max_rows) && (length replacements <=? max_rows) &&
+  match project_repair incident stripe replacements with
+  | Some projected => qualifies expected observed max_cases max_rows k required compiled projected
+  | None => false
+  end.
+
+Theorem qualified_repair_survives_every_required_loss_on_the_projection
+    expected observed max_cases max_rows k required compiled incident stripe replacements :
+  qualifies_projected_repair expected observed max_cases max_rows k
+    required compiled incident stripe replacements = true ->
+  exists projected,
+    project_repair incident stripe replacements = Some projected /\
+    expected = observed /\
+    forallb (fun lost => recoverable k lost projected) required = true.
+Proof.
+  unfold qualifies_projected_repair. rewrite andb_true_iff. intros [_ Fits].
+  destruct (project_repair incident stripe replacements) as [projected|] eqn:Projection;
+    [|discriminate].
+  apply qualification_checks_revision_limits_and_every_required_loss in Fits
+    as [Revision [_ [_ [_ [_ [_ [_ Losses]]]]]]].
+  exists projected. auto.
+Qed.
+
+(* 3+2: after rack [0;1] is lost, rack [4;7;8] has one survivor.
+   Either change from the all-spare assignment is safe by itself. Together
+   they put three indices in that rack, leaving two after its loss. *)
+Example individually_safe_changes_can_fail_joint_rack_loss :
+  let stripe := [Target 0 0; Target 1 1; Target 2 2; Target 3 3; Target 4 4] in
+  let incident := by_members [0;1] in
+  let racks := map by_members [[2;3]; [4;7;8]; [5;6]] in
+  let check := qualifies_projected_repair 1 1 3 5 3 racks racks incident stripe in
+  check [Target 0 5; Target 1 6] = true /\
+  check [Target 0 7; Target 1 6] = true /\
+  check [Target 0 5; Target 1 8] = true /\
+  check [Target 0 7; Target 1 8] = false.
+Proof. repeat split; reflexivity. Qed.
+
+Example repair_projection_refuses_duplicate_indices_and_failed_destinations :
+  project_repair (by_members [0;1]) four_plus_two [Target 0 6; Target 0 7] = None /\
+  project_repair (by_members [0;1]) four_plus_two [Target 0 6; Target 1 1] = None.
+Proof. split; reflexivity. Qed.
+
+Example a_mask_missing_a_replacement_member_cannot_cover_its_rack :
+  let required := map by_members [[2;3]; [4;7;8]; [5;6]] in
+  let old_masks := map by_members [[2;3]; [4]; [5;6]] in
+  let stripe := [Target 0 0; Target 1 1; Target 2 2; Target 3 3; Target 4 4] in
+  let check := qualifies_projected_repair 1 1 3 5 3 required in
+  check old_masks (by_members [0;1]) stripe [Target 0 7; Target 1 6] = false /\
+  check required (by_members [0;1]) stripe [Target 0 7; Target 1 6] = true.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions projected_repair_keeps_survivors_and_replaces_exact_missing_indices.
+Print Assumptions qualified_repair_survives_every_required_loss_on_the_projection.
