@@ -5935,10 +5935,37 @@ carriers backed by a quorum.
 | Guest block reset | `9fe03d1814a16d6a6bb3bd6fdd56e083a48215b0f94923607100431c4a7948fe` |
 | Guest virtiofs reset | `f75b667857e8aa911a00d25355ba10b548e3ffb40fc7587a6e3478787dc6b54a` |
 
-**Taken — release integration (b851), host handoff on the guest-carrier package.**
-Resolve the native module and kernel derivations from the installed
-`598684abd` source. On those exact outputs, rerun native VFS rename and
-FUSE readback, native block and ublk handoff, and the host owner loss gate.
+### M3: host-carrier handoff on the installed guest-carrier package
+
+The archived `598684abd0773b4a650c16e15181009df7646042` source resolved to
+both previously built native module derivations and outputs. An offline
+Nix build resolved those outputs without recompiling. Both derivations
+use the pinned Linux 7.0.0 kernel that booted the fixtures. The tests used
+these modules and the same installed CLI as the preceding M2 recovery run.
+
+The native VFS fixture held the source and destination inodes open during
+an occupied rename. A cut before the backup descriptor preserved the
+predecessor; a cut before the primary recovered the successor from the
+backup. Each cut staged exactly five frames. Read-only FUSE verified the
+selected digest, complete namespace, bytes, inode identities and link
+counts without changing the member. The acknowledged rename control also
+passed. This covers the bounded native namespace, not directory-tree rename.
+
+Native block read the exact bytes and holes from flat and indexed ublk
+volumes, refused a stale digest and an active writer, and rejected indexed
+corruption. After acknowledged native writes and flush, fresh ublk boots
+recovered both layouts after VM cuts. Pending host operations returned
+`ECONNABORTED` on FUSE and `EIO` on ublk after owner loss; reopen recovered
+the prior durable bytes and the failed block write left a hole.
+
+| Artifact (`host-handoff-packaged.SqAkhP`) | SHA-256 |
+| --- | --- |
+| Installed `tidefsctl` | `2e2da143f8042a4f769956e56ecdba926670cffbdaf5ee33c89fc6c47e172c33` |
+| Native output derivations | `39316b4ecf1dee77e6fe607138562fbe817a21d78e951e313348cc7403e1b33f` |
+| Kernel and native module manifest | `05826d6ab61121006d9c9358da079def5ea04055582451791ce704b979671913` |
+| Gate log | `d8e14c91f3de643b7915c55df68d7a61a6cd90be118a463c289e99b7915b9388` |
+| Gate input list | `36e7f7a103a6c187bf3705736df4bba5f4ab793b9347e2ed8b8f55175844d7ae` |
+| Media and console manifest | `10720fe2589b75bf74cab73edd679d5bbfe12848b044b5e18838422a521fe794` |
 
 ### M5: clustered FUSE minority and cold recovery on the ARM64 virtiofs package
 
