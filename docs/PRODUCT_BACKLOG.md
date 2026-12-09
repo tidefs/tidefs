@@ -607,6 +607,12 @@ in a 768 KiB file was held; on `58d756e90` it waited. The full 768 KiB overwrite
 still waited. Reopen verified exact contents. Predecessor authentication,
 placement and retirement stay under the Pool owner.
 
+**Taken — detached sparse aligned FUSE overwrites (snajpagent):**
+prepare up to four disjoint aligned buffered extents in a same-size
+overwrite, charging only dirty bytes. Retain the selected predecessor's
+untouched chunk references. Keep partial and zero chunks guarded; no change
+to root preparation, placement, or durable publication.
+
 **POSIX append preserves unrelated read views:** mounted `O_APPEND` selects
 EOF and stages the write under one owner guard, without withdrawing another
 dataset's view. In the [Linux FUSE regression](../validation/local-read-progress/README.md),
