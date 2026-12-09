@@ -194,12 +194,10 @@ impl VolumeCache {
         let pool = offer.scope.pool;
         let mut frame = [0; tidefs_canonical_frame::FRAME_BYTES];
         for (frame_ref, dst) in refs.into_iter().zip(staged.bytes.chunks_mut(MAX_PAYLOAD)) {
-            let hit = self
-                .state
-                .lock()
-                .map_err(|_| CacheReadError::Poisoned)?
-                .payload(pool, &frame_ref)
-                .cloned();
+            let (hit, retain) = {
+                let state = self.state.lock().map_err(|_| CacheReadError::Poisoned)?;
+                (state.payload(pool, &frame_ref).cloned(), state.limit != 0)
+            };
             if let Some(bytes) = hit {
                 dst.copy_from_slice(&bytes);
             } else {
@@ -209,11 +207,15 @@ impl VolumeCache {
                 {
                     return Err(CacheReadError::InvalidFrame.into());
                 }
-                staged.fills.push(Entry {
-                    pool,
-                    frame: frame_ref,
-                    data: Arc::from(&*dst),
-                });
+                // Verification serves the private result even when retention
+                // is off. Don't allocate a cache copy that cannot be kept.
+                if retain {
+                    staged.fills.push(Entry {
+                        pool,
+                        frame: frame_ref,
+                        data: Arc::from(&*dst),
+                    });
+                }
             }
         }
         Ok(staged)
