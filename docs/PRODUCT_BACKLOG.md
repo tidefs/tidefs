@@ -3097,9 +3097,15 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
-**Taken — snajpagent, signed rebake canonical read envelope:** test
-one bounded exact predecessor read and dirty-seal refusal. Diagnostic
-only; no changes to publication, accounting, or authority repair.
+In two Linux singleton traces (`tidefs/tidefs@b57dbe5a8` plus a scratch
+patch), one 1,436-byte positioned read covered both adjacent canonical
+predecessor frames; the test verified the selected receipt and payload
+from memory. A one-byte credit shortfall, a deferred tail seal, and a
+displaced payload each refused before any member read. A deliberately
+shortened 17-byte request stopped without retry. The ordinary publisher
+still selected and reopened the signed successor. This tested only the
+read envelope; no production or durability change. Trace summary SHA-256:
+`95cd462757a089d0fc2fade717d2201d8a08e9ea1f97f855f4b90248b030f32f`.
 
 In two Linux singleton traces (`tidefs/tidefs@1ede178aa` plus a scratch
 patch), exact-location verification of the clean canonical predecessor

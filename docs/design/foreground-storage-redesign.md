@@ -1024,6 +1024,16 @@ diagnostic deferred without member I/O. The ordinary reader still returned
 the selected predecessor after reading the newer payload. Do not treat
 adjacency alone as authority or assume every valid selected pair is adjacent.
 
+A follow-up Linux diagnostic read the two adjacent frames in one
+1,436-byte request and verified both from memory. It refused before a
+member read when the byte grant was one short, when the Store had a
+deferred tail seal, or when the live payload no longer preceded the
+selected receipt. A deliberately shortened 17-byte request stopped after
+one submission. This was a read-only check under the serial owner, not a
+test of buffer custody or of the write and selector budget. Keep the span
+limit and the refusal policy even when coalescing saves only a few calls:
+a checkpoint burst must not turn a small control read into a history scan.
+
 From exact locations and the encoded successor size, quote the authority
 reads, tail and record ranges, both selector copies and their readbacks,
 and every required barrier. Count submissions as well as requested bytes.
