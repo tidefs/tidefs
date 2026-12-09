@@ -754,6 +754,14 @@ bypassing ext4 did not remove the close-path flushes. It is not a
 power-loss test. Trace summary SHA-256:
 `e876db52a62082771abe310d1822ffa35b59af665c9e98a7d1d7298226033683`.
 
+**Taken — session eight, inode-scoped page-cache retirement:** remove the
+whole-cache lifecycle rebuild from the two inode-scoped cache operations
+on ordinary mounted file sync. Use the existing dirty-page index, with
+unchanged authority for active and failed writeback and governor refusal.
+Keep writeback ownership, lower engine barriers, mount-wide reconciliation,
+and peer read admission unchanged. Validate exact readback on the default
+mounted carrier after acknowledged file/directory fsync and owner kill.
+
 **Keep both mounted close failure checks.** The
 [fixture](../validation/mounted-close-member-write-failure/README.md) runs
 on fresh file-backed raw members using the installed default FUSE mount.
