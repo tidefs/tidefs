@@ -1252,11 +1252,23 @@ the abandoned result was discarded. The live record frontier did not move.
 The exact prefix reached the member, but the selector did not change and a
 fresh read-only open recovered the signed predecessor and file bytes.
 
-This fault fixture uses the existing broad write fence and keeps the owner
-borrow. Do not copy that fence into ordinary pending admission: a live
-ticket should park conflicting appends outside the owner, while an abandoned
-write must retain its frontier fence after terminal collection. Test that
-distinction with a bounded lane and a resumed live publication. Keep
+That fault fixture used the existing broad write fence and kept the owner
+borrow. A follow-up fixture released the mounted owner while the prefix
+worker was held. An exact file read and a sibling lookup completed through
+the same owner. Pool and Store appends were refused without making the
+Pool require reopen. The original owner then matched the completed prefix,
+resumed the existing selector and final seal without rewriting the prefix,
+and reopened the exact signed successor. Using the receipt-authority gate
+for the pending write instead had incorrectly required reopen.
+
+A live pending prefix needs its own admission state: park conflicting
+appends outside the owner, but fence an abandoned write after terminal
+collection until recovery resolves its frontier. Reuse the receipt append
+handoff's range and completion rules rather than start another provider.
+The scratch run rebuilt Store bookkeeping and compared a second encoded
+buffer on resume; it did not test a bounded shared lane or a mounted
+frontend. Before integrating, replace that duplicate work with one staged
+delta and exercise wait, drain, and resume through the real frontend. Keep
 ordinary Store sync and selector repair unchanged.
 
 Measure owner hold, foreground sync p95, validated bytes and refusals on

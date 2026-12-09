@@ -3399,9 +3399,15 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
-**Taken — snajpagent, canonical rebake owner release:** exercise read
-progress across a held prefix write and exact resumed publication in the
-signed singleton fixture. No allocator, executor, or selector changes.
+Two Linux singleton runs (`tidefs/tidefs@d24d992d2` plus a scratch patch)
+released the mounted owner while a canonical prefix worker was held. An
+exact file read and a sibling lookup completed. A separate pending gate
+refused conflicting Pool and Store appends without requiring reopen. The
+owner matched the returned prefix, used the existing selector and final
+seal without rewriting the prefix, and reopened the signed successor.
+The fixture retained duplicate encoding and did not exercise an installed
+frontend or bounded shared lane. No runtime change. Result log SHA-256:
+`f3a57328c47d010b5119aa326603da647e50d201203796c7609b360a6f63bdeb`.
 
 Two Linux singleton sweeps (`tidefs/tidefs@5d7f8fe7c` plus a scratch patch)
 handed the exact canonical prefix to a worker under a broad mutation fence.
