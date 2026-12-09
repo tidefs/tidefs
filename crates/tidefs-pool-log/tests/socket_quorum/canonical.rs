@@ -396,6 +396,7 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
     #[cfg(target_os = "linux")]
     if voters.is_some() {
         let gate = PathBuf::from(std::env::var_os("TIDEFS_TEST_WITNESS_GATE").unwrap());
+        let expire = std::env::var_os("TIDEFS_TEST_WITNESS_EXPIRE").is_some();
         let expect_progress = match std::env::var("TIDEFS_TEST_WITNESS_PROGRESS").as_deref() {
             Ok("progress") => true,
             Ok("starved") => false,
@@ -423,7 +424,9 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
             } else {
                 None
             };
-            fs::write(gate.join("release"), []).unwrap();
+            if !expire || held.is_err() {
+                fs::write(gate.join("release"), []).unwrap();
+            }
             if held.is_err() {
                 return None;
             }
@@ -459,7 +462,30 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
             control.is_some(),
             "both reads must reach the gate: {one:?}, {two:?}"
         );
-        assert_eq!(one.unwrap(), two.unwrap());
+        if expire {
+            // Both caller deadlines passed while member I/O was held. Reuse
+            // an arm to catch admission that wrongly refunded a live slot.
+            let failed = one.is_err() && two.is_err();
+            fs::remove_file(gate.join("held")).unwrap();
+            fs::hard_link(&members[new as usize - 1], gate.join("armed")).unwrap();
+            let mut third =
+                std::pin::pin!(a.canonical_block_witness(new, &readers[0], ra, block));
+            let early = timeout(Duration::from_millis(250), &mut third).await;
+            let entered_early = gate.join("held").exists();
+            fs::write(gate.join("release"), []).unwrap();
+            assert!(failed, "a held witness replied after its deadline");
+            assert!(
+                early.is_err() && !entered_early,
+                "expired RPC returned a live I/O slot"
+            );
+            assert_eq!(
+                third.await.unwrap(),
+                b.canonical_block_witness(new, &readers[1], rb, block).await.unwrap()
+            );
+            println!("expired witness RPCs kept both credits until release");
+        } else {
+            assert_eq!(one.unwrap(), two.unwrap());
+        }
         assert_eq!(nodes[&new].metrics().current_term, term);
     } else if let Some(gate) = std::env::var_os("TIDEFS_TEST_WITNESS_GATE") {
         // The preloaded gate arms only this voter's exact member inode.
