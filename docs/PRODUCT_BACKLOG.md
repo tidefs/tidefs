@@ -3063,10 +3063,19 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, detached body frame preparation:** move the
-private mounted first-chunk route's raw framing and checksum work off FUSE
-ingress into a shared host compute lane. Keep positioned write and root
-selection separate; test held preparation and cold reopen on Linux.
+**Detached FUSE body framing, private candidate:** the Linux runtime
+`40ed2d455` handed raw framing and body digests to an optional host-wide
+compute lane, before the separate member write. With one compute job held,
+a second writer reached the member and synced on the same mount and on a
+separate Pool process. With one frame worker instead of two, that writer
+waited while the read lane still answered. The held body's bytes were
+absent from its member. Owner loss allowed a read-only reopen while the
+compute job was still held; provider loss failed the held write. In both
+cuts reopen retained the exact predecessor and the other writer's synced
+bytes. The attached saturation and both torn-receipt rows also passed.
+Fixture `2528a45d2`. This is a fixed-width, socket-based trial, not evidence
+for demand scaling, end-to-end compute admission, buffered writes, or
+performance against OpenZFS. The runtime remains off `master`.
 
 **Detached FUSE body saturation, private candidate:** Linux FUSE on
 `583574108` held the first write's receipt while a second body reached a

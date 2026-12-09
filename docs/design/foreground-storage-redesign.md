@@ -1834,6 +1834,19 @@ executor or blocking another Pool's control/completion reserve. Compare
 registered shared buffers and any kernel-direct data plumbing on real
 members before choosing the transport. Cancellation is not terminal release.
 
+Keep frame preparation distinct from writing. The mounted first-chunk
+trial sends a sealed input and an empty result buffer to the shared frame
+lane, with no member descriptor or import lock. The Pool continuation
+checks the sealed result's geometry, identity and framing metadata before
+passing that same result to the write lane. Only the write lane receives
+the exact member and import descriptions; it still performs the write,
+data barrier and readback. The Pool owns receipt acceptance and root
+selection. [DetachedFrameHandoff.v](../../proofs/local-root/DetachedFrameHandoff.v)
+models the identity and custody ordering, not correctness of the digest
+implementation or the kernel transport. The trial still assembles the
+filesystem chunk in ingress, uses per-job copies before the sealed handoff,
+and does not implement the registered-slot or demand-scaling design.
+
 On the local Linux import path, pass the provider a shared lock on the
 exact admitted import record. Takeover and clean export require the
 conflicting exclusive lock. The provider must retain that open file
