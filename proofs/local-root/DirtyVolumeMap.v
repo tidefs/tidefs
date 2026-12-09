@@ -171,3 +171,19 @@ Theorem private_write_refusal_preserves_image_and_grant live image prior p :
   admit_private_write live image prior p = (image, prior, false).
 Proof. unfold admit_private_write. intros [-> | H]; [reflexivity | now destruct live; rewrite ?H]. Qed.
 End PreparedWrite.
+
+(* The export fixes both private leaves. Admission quotes the combined
+   successor before either new leaf becomes visible. *)
+Definition admit_private_pair (live : bool) (reserve : nat -> bool)
+    (left_bound right_bound : nat) (old next : nat * nat) :=
+  if live && reserve (left_bound + right_bound) then (next, true) else (old, false).
+
+Theorem private_pair_requires_combined_credit live reserve left right old next :
+  (reserve (left + right) = false ->
+    admit_private_pair live reserve left right old next = (old, false)) /\
+  (admit_private_pair live reserve left right old next = (next, true) ->
+    live = true /\ reserve (left + right) = true).
+Proof.
+  unfold admit_private_pair. destruct live, (reserve (left + right)); cbn;
+    split; intros H; try discriminate; auto.
+Qed.

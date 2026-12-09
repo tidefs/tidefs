@@ -3172,7 +3172,7 @@ pub struct PlannedMountedVolumeWrite<'volume, 'data> {
     volume: &'volume mut PoolVolume,
     start_block: u64,
     write: ClassifiedVolumeWrite<'data>,
-    planned: Option<(u64, VolumeLeafChanges<'data>)>,
+    planned: Option<Vec<(u64, VolumeLeafChanges<'data>)>>,
 }
 
 fn plan_volume_leaf_changes<'a>(
@@ -3705,26 +3705,39 @@ impl PoolVolume {
         Ok(())
     }
 
-    /// Plan against an already authenticated private map. Fresh leaves and
-    /// requests outside one bounded leaf still plan under the owner.
+    /// Plan against already authenticated private maps. Every touched leaf
+    /// must already be dirty; otherwise plan the entire write under the owner.
     pub fn plan_mounted_write<'volume, 'data>(
         &'volume mut self,
         start_block: u64,
         write: ClassifiedVolumeWrite<'data>,
     ) -> PlannedMountedVolumeWrite<'volume, 'data> {
-        use volume_ranges::{BLOCK, BLOCKS};
+        use volume_ranges::{BLOCK, BLOCKS, PAYLOAD_BLOCKS};
         let count = write.payload.len() / BLOCK;
         let index = start_block / u64::from(BLOCKS);
         let start = (start_block % u64::from(BLOCKS)) as u16;
         let planned = if self.export_pin.is_some()
             && self.root.geometry.block_size_bytes as usize == BLOCK
-            && write.nonzero.is_some() && count != 0
-            && count <= usize::from(BLOCKS - start)
+            && write.nonzero.is_some() && (1..=PAYLOAD_BLOCKS).contains(&count)
             && self.check_range(start_block, count as u64).is_ok()
         {
-            self.dirty_ranges.get(&index).map(|leaf| {
-                (index, plan_volume_leaf_changes(leaf, start, count, |i| write.block(i * BLOCK)))
-            })
+            let first = count.min(usize::from(BLOCKS - start));
+            let second = count - first;
+            let ranges = [(index, start, 0, first), (index + 1, 0, first, second)];
+            let ranges = &ranges[..1 + usize::from(second != 0)];
+            // Do not scan a dirty prefix on the speculative route if there
+            // is a fresh leaf that needs the guarded planner anyway.
+            if ranges.iter().all(|&(index, ..)| self.dirty_ranges.contains_key(&index)) {
+                Some(ranges.iter().map(|&(index, start, consumed, count)| {
+                    let leaf = &self.dirty_ranges[&index];
+                    let changes = plan_volume_leaf_changes(leaf, start, count, |i| {
+                        write.block((consumed + i) * BLOCK)
+                    });
+                    (index, changes)
+                }).collect())
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -3736,7 +3749,7 @@ impl PoolVolume {
         runtime: &PoolRuntime,
         start_block: u64,
         write: ClassifiedVolumeWrite<'a>,
-        planned: Option<(u64, VolumeLeafChanges<'a>)>,
+        planned: Option<Vec<(u64, VolumeLeafChanges<'a>)>>,
     ) -> Result<AdmittedVolumeEdit<'a>> {
         runtime.ensure_writable_owner("volume write")?;
         let payload = write.payload;
@@ -3754,17 +3767,20 @@ impl PoolVolume {
             .checked_mul(block_size as u64)
             .ok_or(PoolRuntimeError::Bounds)?;
         self.claim.check_owner(runtime, self.dataset_id)?;
-        if let Some((index, changes)) = planned {
-            let bytes = self.volume_leaf_append_bound(runtime, self.range_append_bytes, &changes)?;
-            let edited = changes.after.0 != 0;
-            let paths = self.dirty_ranges.len() as u64 - u64::from(!edited);
-            self.reserve_volume_edit(runtime, bytes, paths, payload.len())?;
-            return Ok(AdmittedVolumeEdit {
-                leaves: vec![VolumeLeafEdit {
+        if let Some(planned) = planned {
+            let mut bytes = self.range_append_bytes;
+            let mut paths = self.dirty_ranges.len() as u64;
+            let mut leaves = Vec::with_capacity(planned.len());
+            for (index, changes) in planned {
+                bytes = self.volume_leaf_append_bound(runtime, bytes, &changes)?;
+                let edited = changes.after.0 != 0;
+                paths -= u64::from(!edited);
+                leaves.push(VolumeLeafEdit {
                     index, fresh: volume_ranges::DirtyLeaf::default(), changes: changes.blocks, edited,
-                }],
-                append_bytes: bytes,
-            });
+                });
+            }
+            self.reserve_volume_edit(runtime, bytes, paths, payload.len())?;
+            return Ok(AdmittedVolumeEdit { leaves, append_bytes: bytes });
         }
         self.admit_edit(runtime, offset, payload.len(), Some(write))
     }
@@ -6219,6 +6235,44 @@ mod tests {
         let b = pool.open_volume("beta").unwrap();
         assert_eq!(b.read_blocks(&pool, 0, 1).unwrap(), vec![0; 4096]);
         assert_eq!(b.read_blocks(&pool, blocks - 1, 2).unwrap(), vec![4; 8192]);
+    }
+
+    #[test]
+    fn planned_mounted_pair_keeps_both_edits_and_sibling_credit_on_refusal() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "alpha", 31);
+        create_volume(&mut pool, "beta", 32);
+        let mut sibling = pool.open_volume_export("alpha").unwrap();
+        let mut volume = pool.open_volume_export("beta").unwrap();
+        let boundary = u64::from(BLOCKS);
+        sibling.write_blocks(&pool, 0, &[1; BLOCK]).unwrap();
+        volume.write_blocks(&pool, boundary - 1, &[[2; BLOCK], [3; BLOCK]].concat()).unwrap();
+        let prior = pool.pending_payload.total();
+        let own = volume.claim.reserved_bytes();
+        let free = pool.pool().pool_stats().available_bytes;
+        let bytes = [[4; BLOCK], [5; BLOCK], [6; BLOCK], [7; BLOCK]].concat();
+        let planned = volume.plan_mounted_write(boundary - 2, ClassifiedVolumeWrite::classify(&bytes));
+        assert_eq!(planned.planned.as_ref().map(Vec::len), Some(2));
+        // Make credit unavailable after planning, before taking the owner.
+        pool.pool_mut().set_low_watermark_bytes(free - prior);
+        assert!(matches!(planned.write_releasing_owner(&pool, |guard| *guard),
+            Err(PoolRuntimeError::PhysicalNoSpace { .. })));
+        assert_eq!(pool.pending_payload.total(), prior);
+        assert_eq!(volume.claim.reserved_bytes(), own);
+        assert_eq!(volume.read_blocks(&pool, boundary - 2, 4).unwrap(),
+            [[0; BLOCK], [2; BLOCK], [3; BLOCK], [0; BLOCK]].concat());
+
+        pool.pool_mut().set_low_watermark_bytes(0);
+        volume.plan_mounted_write(boundary - 2, ClassifiedVolumeWrite::classify(&bytes))
+            .write_releasing_owner(&pool, |guard| *guard).unwrap();
+        assert_eq!(volume.read_blocks(&pool, boundary - 2, 4).unwrap(), bytes);
+        volume.flush(&mut pool).unwrap();
+        assert_eq!(pool.pending_payload.total(), sibling.claim.reserved_bytes());
+        drop((sibling, volume));
+        let pool = reopen(pool);
+        assert_eq!(pool.open_volume("beta").unwrap().read_blocks(&pool, boundary - 2, 4).unwrap(), bytes);
     }
 
     #[test]

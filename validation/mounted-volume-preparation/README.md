@@ -7,6 +7,12 @@ baseline and completes on the candidate. A fresh-leaf write still waits.
 `plan-plain` repeats the overwrite without instrumentation. The fixture
 checks the overwrite and zeroes before block flush and after reopen.
 
+With the same gate, use `plan-cross-serial` on the baseline and
+`plan-cross-overlap` on the candidate. A 64 KiB overwrite crosses a leaf
+boundary with pending writes on both sides. `plan-cross-fresh` leaves the
+second leaf clean, so FUSE must still wait. `plan-cross-plain` checks the
+two-dirty-leaf case without instrumentation.
+
 Use a disposable Linux 7.0 or newer guest with FUSE, `ublk_drv`, and no
 other ublk devices. Build `tidefsctl` with `--features block-volume`.
 Run the fixture as root in a private mount namespace:
