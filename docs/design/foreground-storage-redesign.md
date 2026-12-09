@@ -265,9 +265,19 @@ infer that a neighboring unit is verified because it shares a placement.
 [AuthenticatedMappingGeometry.v](../../proofs/local-root/AuthenticatedMappingGeometry.v)
 proves which fixed spans a range touches. The
 [raw-singleton fixture](../../crates/tidefs-local-object-store/tests/selected_partial_units.rs)
-checks the boundary with ordinary current receipts after reopen. It does not
-exercise detached physical custody, a production subrange format, or damaged
-media recovery.
+checks the boundary with ordinary current receipts after reopen. The
+[shared-placement fixture](../../crates/tidefs-local-object-store/tests/shared_plain_unit_placement.rs)
+then selects a single durable Pool object and reads only its touched plain
+units from a quiescent member. The exact selected offset and raw sequence
+reject a same-key replacement even when it contains identical bytes. That
+sequence is a fixture identity, not an allocation birth or a live source pin.
+
+Before a mounted trial, bind the group to one exact live allocation under the
+Pool owner. Charge whole-group write, readback and scrub as well as range
+reads. Keep production whole-record checks until the selected mapping binds
+the frame interpretation and each unit independently; the fixture's direct
+read does not validate the enclosing raw header, footer or trailer. Never
+promote a partial verification into a whole-group scrub or repair result.
 
 **Is this good enough?** Not if eight independent objects require eight
 placement decisions or eight durable publications per group. On a small
