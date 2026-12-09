@@ -1015,15 +1015,24 @@ an empty dependency batch and can still take a broad final sync.
 
 Bind the predecessor's selected receipt and payload to exact physical
 locations and lengths. If the bounded path cannot establish this binding,
-defer; do not read payload history to discover it. From those locations and
-the encoded successor size, quote the authority reads, tail and record
-ranges, both selector copies and their readbacks, and every required
-barrier. Count submissions as well as requested bytes. A short transfer or
-interruption may continue only against reserved credit. Once writes can
-have reached the member, stop on exhaustion and keep the existing outcome
-fence; do not retry as a fresh optional attempt. Test on a clean control,
-then against a dirty seal, a newer unselected payload, and partial I/O at
-the selector. Keep ordinary recovery free to walk history when needed.
+defer; do not read payload history to discover it. A Linux singleton
+diagnostic used the live slots to find a consecutive payload and receipt
+at adjacent offsets. It checked the receipt against the selector and the
+payload digest against the receipt. The clean pair took three reads
+(1,436 bytes). With a newer 256 KiB payload in the live payload slot, the
+diagnostic deferred without member I/O. The ordinary reader still returned
+the selected predecessor after reading the newer payload. Do not treat
+adjacency alone as authority or assume every valid selected pair is adjacent.
+
+From exact locations and the encoded successor size, quote the authority
+reads, tail and record ranges, both selector copies and their readbacks,
+and every required barrier. Count submissions as well as requested bytes.
+A short transfer or interruption may continue only against reserved
+credit. Once writes can have reached the member, stop on exhaustion and
+keep the existing outcome fence; do not retry as a fresh optional attempt.
+Test the complete executor against a clean control, dirty seal work, a
+displaced payload, and partial I/O at the selector. Keep ordinary recovery
+free to walk history when needed.
 
 Measure owner hold, foreground sync p95, validated bytes and refusals on
 the mounted carrier at equal durability and protection before comparing

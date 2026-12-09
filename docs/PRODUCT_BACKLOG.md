@@ -3054,9 +3054,16 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
-**Taken — snajpagent, signed rebake canonical predecessor binding:**
-check exact locations and a newer unselected canonical payload on a Linux
-singleton fixture. Diagnostic only; no volume-cache or selector changes.
+In two Linux singleton traces (`tidefs/tidefs@1ede178aa` plus a scratch
+patch), exact-location verification of the clean canonical predecessor
+took three reads (1,436 bytes). A newer unselected 256 KiB canonical
+payload made the diagnostic defer without member I/O. The ordinary reader
+read the entire newer payload, then recovered the selected bytes. The
+signed filesystem fixture reopened the predecessor and later selected and
+reopened the successor using the ordinary publisher. This tests a
+conservative binding rule, not a bounded executor or all valid layouts.
+Trace summary SHA-256:
+`8265bef01a87953c5cb7ca5c076c517480d14162edbb7415047c94634da7a343`.
 
 Source audit (`tidefs/tidefs@a4228e881`) found that the ordinary signed
 rebake publisher cannot enforce a full device-work quote. Its two full
