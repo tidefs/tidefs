@@ -173,19 +173,21 @@ create)
     while [ "$i" -lt 256 ]; do
         # Flush prior raw-member page-cache writeback, not either product
         # carrier. Preflight reads can otherwise trigger those old writes.
-        $bb sync /dev/vda
-        before=$($bb awk '{print $7}' /sys/block/vda/stat)
+        for member in $member_disks; do $bb sync "/dev/$member"; done
+        before=$(member_sectors)
         rc=0
         tidefsctl filesystem create "$pool/new$i" --no-mount >/create.log 2>&1 || rc=$?
         if [ "$rc" = 0 ]; then
             i=$((i + 1))
             continue
         fi
-        after=$($bb awk '{print $7}' /sys/block/vda/stat)
+        after=$(member_sectors)
         $bb cat /create.log
         [ "$rc" = 1 ]; $bb grep -Fiq 'no space left on device' /create.log
         if $bb grep -Fiq 'uncertain' /create.log || [ "$before" != "$after" ]; then
-            echo "M2:mixed-create-refused-with-writes $i $before $after"; exit 1
+            printf 'M2:mixed-create-refused-with-writes %s before=[%s] after=[%s]\n' \
+                "$i" "$before" "$after"
+            exit 1
         fi
         verify_filesystems "$i"
         echo "M2:mixed-create-refused-without-writes $i"
@@ -198,7 +200,8 @@ rename)
     i=0
     while [ "$i" -lt 1024 ]; do
         to=$(other "$from")
-        before=$($bb awk '{print $7}' /sys/block/vda/stat)
+        for member in $member_disks; do $bb sync "/dev/$member"; done
+        before=$(member_sectors)
         rc=0
         tidefsctl volume rename "$pool/$from" "$pool/$to" >/rename.log 2>&1 || rc=$?
         if [ "$rc" = 0 ]; then
@@ -206,11 +209,15 @@ rename)
             i=$((i + 1))
             continue
         fi
-        after=$($bb awk '{print $7}' /sys/block/vda/stat)
+        after=$(member_sectors)
         $bb cat /rename.log
         # A known admission refusal must not advance the member or fence its owner.
         [ "$rc" = 1 ]; $bb grep -Fiq 'no space left on device' /rename.log
-        if $bb grep -Fiq 'uncertain' /rename.log || [ "$before" != "$after" ]; then exit 1; fi
+        if $bb grep -Fiq 'uncertain' /rename.log || [ "$before" != "$after" ]; then
+            printf 'M2:mixed-catalog-refused-with-writes %s %s before=[%s] after=[%s]\n' \
+                "$from" "$i" "$before" "$after"
+            exit 1
+        fi
         verify "$from"
         echo "M2:mixed-catalog-refused-without-writes $from $i"
         exit 0

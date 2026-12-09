@@ -500,8 +500,8 @@ def main():
         p.error('--standalone-export requires --ordinary-ublk-fence')
     if not opts.mixed_mirror and (opts.mixed_receipt or opts.mixed_erasure):
         p.error('mixed receipt and erasure options require --mixed-mirror')
-    if opts.mixed_pressure_mirror and opts.mixed_hold_pressure not in ('filesystem-snapshot', 'snapshot', 'volume', 'clone', 'resize'):
-        p.error('--mixed-pressure-mirror requires --mixed-hold-pressure filesystem-snapshot, snapshot, volume, clone, or resize')
+    if opts.mixed_pressure_mirror and opts.mixed_hold_pressure not in ('catalog', 'create', 'filesystem-snapshot', 'snapshot', 'volume', 'clone', 'resize'):
+        p.error('--mixed-pressure-mirror requires --mixed-hold-pressure catalog, create, filesystem-snapshot, snapshot, volume, clone, or resize')
     if opts.mixed_hold_pressure == 'resize' and not opts.mixed_pressure_mirror:
         p.error('--mixed-hold-pressure resize requires --mixed-pressure-mirror')
     opts.mixed_loss |= opts.mixed_retire
@@ -653,7 +653,7 @@ def main():
                 enough = (synced[2:4] == [volumes, files]
                           and (v, f) == ((128, 16) if members else (1648, 68))
                           and synced[4:] == ['snapshot-refused'])
-            if members and held in ('snapshot', 'volume', 'clone', 'resize'):
+            if members and held in ('catalog', 'create', 'snapshot', 'volume', 'clone', 'resize'):
                 enough = (synced[2:4] == [volumes, files]
                           and (v, f) == (128, 16) and synced[4:] == ['catalog-refused'])
             boundary = synced
@@ -672,13 +672,15 @@ def main():
         markers = (roster, 'M2:mixed-pressure-exact ', 'M2:mixed-clean-export')
         if held == 'catalog':
             name = next(line.split()[1] for line in seen if line.startswith('M2:mixed-catalog-refused-without-writes '))
-            if name not in ('spare', 'spare2') or synced[4:] != ['write-refused']:
+            expected_stop = 'catalog-refused' if members else 'write-refused'
+            if name not in ('spare', 'spare2') or synced[4:] != [expected_stop]:
                 raise RuntimeError(f'invalid catalog pressure boundary: {name}, {synced}')
             cmdline += f' tidefs_catalog={name}'
             markers += (f'M2:mixed-catalog-cold-exact {name}',)
         elif held == 'create':
             count = int(next(line.split()[1] for line in seen if line.startswith('M2:mixed-create-refused-without-writes ')))
-            if not (0 <= count < 256) or synced[4:] != ['write-refused']:
+            expected_stop = 'catalog-refused' if members else 'write-refused'
+            if not (0 <= count < 256) or synced[4:] != [expected_stop]:
                 raise RuntimeError(f'invalid create pressure boundary: {count}, {synced}')
             cmdline += f' tidefs_catalog=fs-{count}'
             markers += (f'M2:mixed-catalog-cold-exact fs-{count}',)
