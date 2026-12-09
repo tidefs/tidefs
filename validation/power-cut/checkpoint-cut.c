@@ -21,6 +21,9 @@ static _Thread_local off_t receipt_offset;
 static _Thread_local uint64_t receipt_generation;
 static _Thread_local int shared_prepare;
 static _Thread_local int shared_dependencies;
+static _Thread_local int mirror_prepare_fd[2] = {-1, -1};
+static _Thread_local uint64_t mirror_prepare_generation[2];
+static _Thread_local int mirror_prepare_synced[2];
 
 static int is_pool_root(const unsigned char *header, size_t len)
 {
@@ -117,7 +120,7 @@ ssize_t write(int fd, const void *buf, size_t count)
     return n;
 }
 
-// The singleton may stage two complete frames and the zero stop header in
+// Direct raw members may stage two complete frames and the zero stop header in
 // one positioned write. Check the record framing and exact logical key;
 // do not identify a root or a receipt by magic found inside user data.
 static uint64_t le64_at(const unsigned char *p)
@@ -177,6 +180,17 @@ static void observe_checkpoint_batch(int fd, const unsigned char *buf, size_t co
     struct stat target, opened;
     const char *member = access("/cut-on-b", F_OK) == 0 ? "/dev/vdb" : "/dev/vda";
     if (stat(member, &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode)) _exit(37);
+    if (access("/require-mirror-batch", F_OK) == 0) {
+        struct stat left, right;
+        if (stat("/dev/vda", &left) || stat("/dev/vdb", &right)) _exit(73);
+        int member = opened.st_rdev == left.st_rdev ? 0 : opened.st_rdev == right.st_rdev ? 1 : -1;
+        if (member >= 0) {
+            mirror_prepare_fd[member] = fd;
+            mirror_prepare_generation[member] = le64_at(row + HEADER + 48);
+            mirror_prepare_synced[member] = 0;
+        }
+        return;
+    }
     if (opened.st_rdev != target.st_rdev) return;
     if (root_fd != -1) _exit(38);
     root_fd = fd;
@@ -236,7 +250,20 @@ int fsync(int fd)
         errno = EIO;
         return -1;
     }
-    return real(fd);
+    int rc = real(fd);
+    if (rc == 0) {
+        for (int i = 0; i < 2; ++i)
+            if (fd == mirror_prepare_fd[i]) mirror_prepare_synced[i] = 1;
+        if (fd == root_fd && shared_prepare && access("/observe-receipt", F_OK) != 0) {
+            unsigned char header[18];
+            if (pread(fd, header, sizeof(header), root_offset) != sizeof(header) ||
+                !is_pool_root(header, sizeof(header)) || le64_at(header + 10) != root_generation)
+                _exit(75);
+            mark("fuse-root-payload-durable", root_offset, root_generation);
+            for (;;) pause();
+        }
+    }
+    return rc;
 }
 
 ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
@@ -272,6 +299,12 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
             memcpy(&birth, (const char *)buf + 8, sizeof(birth));
             selector_generation = le64toh(selector_generation);
             if (!selector_generation || !le64toh(birth)) _exit(35);
+            if (access("/require-mirror-batch", F_OK) == 0 && selector_fd < 0) {
+                if (!mirror_prepare_synced[0] || !mirror_prepare_synced[1] ||
+                    !mirror_prepare_generation[0] || mirror_prepare_generation[0] != mirror_prepare_generation[1])
+                    _exit(74);
+                mark("mixed-mirror-both-pairs-synced", offset, mirror_prepare_generation[0]);
+            }
             if (access("/cut-before-selection", F_OK) == 0) {
                 mark("mixed-all-prepared-before-selector", offset, selector_generation);
                 for (;;) pause();

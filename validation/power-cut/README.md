@@ -501,6 +501,12 @@ prepared receipt and checks that read-only import refuses without modifying
 any member. It then restores the byte and verifies recovery. Both phases
 advance both carriers and verify exact data after export and a new kernel.
 
+For the direct two-member mirror, add `--require-mirror-batch` to either
+receipt phase. Before permitting the cut, the hook must see a single write
+containing the complete root frame, its prepared receipt and the zero tail
+on each member, followed by a successful member sync on both. This checks
+that these cuts exercise the batched path rather than its serial fallback.
+
 Add `--mixed-erasure` to run the same boundaries on a three-member `2+1`
 Pool, or use `--mixed-erasure-3plus1` for four members with `3+1`.
 Before recovery the guest checks the layout on every member label. Without

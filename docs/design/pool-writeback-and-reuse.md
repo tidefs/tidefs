@@ -197,6 +197,15 @@ only at the exact length and digest in that receipt. Erasure reconstruction
 cannot replace missing strict evidence. Neither a newer sequence nor an
 unselected receipt can choose a checkpoint.
 
+A healthy two-member direct mirror with an existing checkpoint can stage the
+new root and its unselected receipt as one bounded append per member. The
+existing strict all-member barrier closes each prefix and still persists any
+predecessor reclaim rows. Before the first selector write, the Pool verifies
+both root copies and both prepared receipt births and parents. Once staging
+starts, errors fence the owner rather than replaying the append or rewriting
+the old payload. The predecessor stays in the append history. This does not
+combine selector writes or remove the mounted acknowledgement barrier.
+
 A split selector state can finish only the uniquely verified direct successor.
 Every selected member must name the same bytes and previous selected receipt;
 each lagging member must hold that prepare linked to its exact current choice.

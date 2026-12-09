@@ -60,6 +60,8 @@ def stage(opts, dst):
             (out / 'test-key').write_text(os.urandom(32).hex())
             if opts.mixed_receipt:
                 (out / 'mixed-receipt').write_text(opts.mixed_receipt)
+            if opts.require_mirror_batch:
+                (out / 'require-mirror-batch').touch()
             if opts.mixed_erasure:
                 (out / 'mixed-erasure').write_text(opts.mixed_erasure)
             injector = 'checkpoint-cut'
@@ -409,8 +411,9 @@ def mixed_mirror(opts):
             'prepare': 'M2:mixed-all-prepared-before-selector ',
             'select': 'M2:mixed-first-member-selected ',
         }[opts.mixed_receipt]
+        witness = ('M2:mixed-mirror-both-pairs-synced ',) if opts.require_mirror_batch else ()
         lines = boot(opts, 'mixed-interrupt:' + order, a, members=roster[1:],
-                     cut_when=('M2:mixed-sync-issued', marker),
+                     cut_when=('M2:mixed-sync-issued', *witness, marker),
                      forbid=('M2:mixed-unexpected-ack',))
         if opts.mixed_receipt == 'select' and order == 'file-first':
             # With one member selected, loss of a still-unselected exact
@@ -536,12 +539,16 @@ def main():
                    help='also check standalone export refusal or recovery after a label-write failure')
     p.add_argument('--mixed-receipt', choices=('prepare', 'select'),
                    help='cut before any selector or after the first selector becomes durable')
+    p.add_argument('--require-mirror-batch', action='store_true',
+                   help='require both canonical pairs to be appended in one write each and synced before selection')
     erasure = p.add_mutually_exclusive_group()
     erasure.add_argument('--mixed-erasure', action='store_const', const='2+1',
                          help='use a three-member 2+1 stripe in the mixed-carrier test')
     erasure.add_argument('--mixed-erasure-3plus1', dest='mixed_erasure', action='store_const', const='3+1',
                          help='use a four-member 3+1 stripe in the mixed-carrier test')
     opts = p.parse_args()
+    if opts.require_mirror_batch and not (opts.mixed_mirror and opts.mixed_receipt and not opts.mixed_erasure):
+        p.error('--require-mirror-batch requires a replicated --mixed-mirror with --mixed-receipt')
     if opts.standalone_export and not opts.ordinary_ublk_fence:
         p.error('--standalone-export requires --ordinary-ublk-fence')
     if not opts.mixed_mirror and (opts.mixed_receipt or opts.mixed_erasure):
