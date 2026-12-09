@@ -15,11 +15,22 @@ use crate::{
 
 /// A handle by which the application can send notifications to the server
 #[derive(Clone, Debug)]
-pub struct Notifier(ChannelSender);
+pub struct Notifier {
+    sender: ChannelSender,
+    #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+    readiness: std::sync::Arc<crate::session::SessionReadiness>,
+}
 
 impl Notifier {
-    pub(crate) fn new(cs: ChannelSender) -> Self {
-        Self(cs)
+    pub(crate) fn new(
+        sender: ChannelSender,
+        _readiness: std::sync::Arc<crate::session::SessionReadiness>,
+    ) -> Self {
+        Self {
+            sender,
+            #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+            readiness: _readiness,
+        }
     }
 
     /// Notify poll clients of I/O readiness
@@ -32,7 +43,34 @@ impl Notifier {
     /// Invalidate the kernel cache for a given directory entry
     #[cfg(feature = "abi-7-12")]
     pub fn inval_entry(&self, parent: u64, name: &OsStr) -> io::Result<()> {
-        let notif = Notification::new_inval_entry(parent, name).map_err(Self::too_big_err)?;
+        self.notify_entry(parent, name, 0)
+    }
+
+    /// Expire a cached name without unhashing the dentry or detaching mounts.
+    /// Older kernels ignore notification flags, so never fall back to invalidation.
+    #[cfg(feature = "abi-7-12")]
+    pub fn expire_entry(&self, parent: u64, name: &OsStr) -> io::Result<()> {
+        #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+        if self
+            .readiness
+            .expire_only
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            const FUSE_EXPIRE_ONLY: u32 = 1;
+            return self.notify_entry(parent, name, FUSE_EXPIRE_ONLY);
+        }
+        #[cfg(not(all(target_os = "linux", feature = "abi-7-31")))]
+        let _ = (parent, name);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "kernel does not offer expiry-only entry notification",
+        ))
+    }
+
+    #[cfg(feature = "abi-7-12")]
+    fn notify_entry(&self, parent: u64, name: &OsStr, flags: u32) -> io::Result<()> {
+        let notif =
+            Notification::new_inval_entry(parent, name, flags).map_err(Self::too_big_err)?;
         self.send_inval(notify_code::FUSE_NOTIFY_INVAL_ENTRY, &notif)
     }
 
@@ -74,7 +112,7 @@ impl Notifier {
 
     fn send(&self, code: notify_code, notification: &Notification<'_>) -> io::Result<()> {
         notification
-            .with_iovec(code, |iov| self.0.send(iov))
+            .with_iovec(code, |iov| self.sender.send(iov))
             .map_err(Self::too_big_err)?
     }
 

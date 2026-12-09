@@ -849,7 +849,7 @@ pub struct DatasetReplacementHandle {
 
 trait KernelCacheInvalidator: Send + Sync {
     fn invalidate_inode(&self, ino: u64) -> Result<(), String>;
-    fn invalidate_entry(&self, parent: u64, name: &[u8]) -> Result<(), String>;
+    fn expire_entry(&self, parent: u64, name: &[u8]) -> Result<(), String>;
 }
 
 impl KernelCacheInvalidator for fuser::Notifier {
@@ -858,11 +858,11 @@ impl KernelCacheInvalidator for fuser::Notifier {
             .map_err(|error| format!("invalidate kernel inode {ino}: {error}"))
     }
 
-    fn invalidate_entry(&self, parent: u64, name: &[u8]) -> Result<(), String> {
-        self.inval_entry(parent, OsStr::from_bytes(name))
+    fn expire_entry(&self, parent: u64, name: &[u8]) -> Result<(), String> {
+        fuser::Notifier::expire_entry(self, parent, OsStr::from_bytes(name))
             .map_err(|error| {
                 format!(
-                    "invalidate kernel entry {parent}/{}: {error}",
+                    "expire kernel entry {parent}/{}: {error}",
                     String::from_utf8_lossy(name)
                 )
             })
@@ -984,7 +984,9 @@ impl DatasetReplacementHandle {
             .map_err(|_| "FUSE dentry invalidation state lock poisoned".to_string())?
             .observed_entries();
         for entry in entries {
-            invalidator.invalidate_entry(entry.parent_inode, &entry.name)?;
+            // A name can be covered by an unrelated mount. Revalidate it on
+            // lookup; unhashing the dentry here can detach the mounted tree.
+            invalidator.expire_entry(entry.parent_inode, &entry.name)?;
         }
         for ino in inodes.keys().copied() {
             invalidator.invalidate_inode(ino)?;
@@ -11066,7 +11068,7 @@ mod tests {
             Ok(())
         }
 
-        fn invalidate_entry(&self, parent: u64, name: &[u8]) -> Result<(), String> {
+        fn expire_entry(&self, parent: u64, name: &[u8]) -> Result<(), String> {
             if let Some(error) = &self.error {
                 return Err(error.clone());
             }

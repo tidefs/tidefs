@@ -1,0 +1,18 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import List Bool.
+Import ListNotations.
+(* A cached name may have a separate mount covering it. The model assumes
+   expiry preserves mounts and makes the next uncovered lookup revalidate.
+   These are kernel properties, not theorems about FUSE or the Rust daemon. *)
+Record entry := { cover : option nat; cached : bool }.
+Definition expire (e : entry) := Build_entry (cover e) false.
+Definition fence (supported : bool) (entries : list entry) :=
+  if supported then map expire entries else entries.
+Theorem covers_preserved supported entries :
+  map cover (fence supported entries) = map cover entries.
+Proof. unfold fence; destruct supported; [induction entries; simpl; congruence | reflexivity]. Qed.
+Theorem names_revalidated entries :
+  Forall (fun e => cached e = false) (fence true entries).
+Proof. induction entries; simpl; constructor; auto. Qed.
+Theorem unsupported_refusal entries : fence false entries = entries.
+Proof. reflexivity. Qed.

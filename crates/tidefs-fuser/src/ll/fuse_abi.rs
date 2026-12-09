@@ -248,6 +248,8 @@ pub mod consts {
     #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
     pub(crate) const FUSE_INIT_EXT: u32 = 1 << 30;
     #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+    pub(crate) const FUSE_HAS_EXPIRE_ONLY_FLAGS2: u32 = 1 << (35 - 32);
+    #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
     pub(crate) const FUSE_HAS_SYNCFS_FLAGS2: u32 = 1 << (44 - 32);
 
     // Release flags
@@ -1029,7 +1031,7 @@ pub struct fuse_notify_inval_inode_out {
 pub struct fuse_notify_inval_entry_out {
     pub parent: u64,
     pub namelen: u32,
-    pub padding: u32,
+    pub flags: u32,
 }
 
 #[cfg(feature = "abi-7-18")]

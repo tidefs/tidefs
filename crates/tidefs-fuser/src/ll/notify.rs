@@ -58,11 +58,15 @@ impl<'a> Notification<'a> {
     }
 
     #[cfg(feature = "abi-7-12")]
-    pub(crate) fn new_inval_entry(parent: u64, name: &'a OsStr) -> Result<Self, TryFromIntError> {
+    pub(crate) fn new_inval_entry(
+        parent: u64,
+        name: &'a OsStr,
+        flags: u32,
+    ) -> Result<Self, TryFromIntError> {
         let r = abi::fuse_notify_inval_entry_out {
             parent,
             namelen: name.len().try_into()?,
-            padding: 0,
+            flags,
         };
         Ok(Self::from_struct_with_name(&r, name.as_bytes()))
     }
@@ -135,7 +139,7 @@ mod test {
     #[test]
     #[cfg(feature = "abi-7-12")]
     fn inval_entry() {
-        let n = Notification::new_inval_entry(0x42, OsStr::new("abc"))
+        let n = Notification::new_inval_entry(0x42, OsStr::new("abc"), 0)
             .unwrap()
             .with_iovec(
                 abi::fuse_notify_code::FUSE_NOTIFY_INVAL_ENTRY,

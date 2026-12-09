@@ -962,7 +962,7 @@ mod op {
         header: &'a fuse_in_header,
         arg: &'a fuse_init_in,
         #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
-        offers_syncfs: bool,
+        flags2: u32,
     }
     impl_request!(Init<'a>);
     impl<'a> Init<'a> {
@@ -972,7 +972,14 @@ mod op {
 
         #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
         pub fn offers_syncfs(&self) -> bool {
-            self.offers_syncfs
+            self.flags2 & FUSE_HAS_SYNCFS_FLAGS2 != 0
+        }
+
+        #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+        pub fn offers_expire_only(&self) -> bool {
+            // FUSE 7.38 added expiry; earlier kernels may advertise a backport.
+            self.arg.major == FUSE_KERNEL_VERSION
+                && (self.arg.minor >= 38 || self.flags2 & FUSE_HAS_EXPIRE_ONLY_FLAGS2 != 0)
         }
 
         pub fn max_readahead(&self) -> u32 {
@@ -1871,19 +1878,18 @@ mod op {
             fuse_opcode::FUSE_INIT => {
                 let arg: &fuse_init_in = data.fetch()?;
                 #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
-                let offers_syncfs =
-                    if arg.major == FUSE_KERNEL_VERSION && arg.flags & FUSE_INIT_EXT != 0 {
-                        // A short extension cannot offer high capability bits.
-                        let ext: &fuse_init_in_ext = data.fetch()?;
-                        ext.flags2 & FUSE_HAS_SYNCFS_FLAGS2 != 0
-                    } else {
-                        false
-                    };
+                let flags2 = if arg.major == FUSE_KERNEL_VERSION && arg.flags & FUSE_INIT_EXT != 0 {
+                    // A short extension cannot offer high capability bits.
+                    let ext: &fuse_init_in_ext = data.fetch()?;
+                    ext.flags2
+                } else {
+                    0
+                };
                 Operation::Init(Init {
                     header,
                     arg,
                     #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
-                    offers_syncfs,
+                    flags2,
                 })
             }
             fuse_opcode::FUSE_OPENDIR => Operation::OpenDir(OpenDir {

@@ -40,7 +40,9 @@ pub(crate) enum SessionACL {
 }
 
 #[derive(Debug, Default)]
-struct SessionReadiness {
+pub(crate) struct SessionReadiness {
+    #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+    pub(crate) expire_only: std::sync::atomic::AtomicBool,
     initialized: Mutex<bool>,
     changed: Condvar,
 }
@@ -93,7 +95,7 @@ pub struct Session<FS: Filesystem> {
     #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
     pub(crate) syncfs_requested: bool,
     /// Completion boundary for a background session's successful FUSE INIT.
-    readiness: Arc<SessionReadiness>,
+    pub(crate) readiness: Arc<SessionReadiness>,
     /// True if the filesystem was destroyed (destroy operation done)
     pub(crate) destroyed: bool,
     /// Whether the WritebackCache mount option was set
@@ -299,7 +301,7 @@ impl<FS: Filesystem> Session<FS> {
     /// Returns an object that can be used to send notifications to the kernel
     #[cfg(feature = "abi-7-11")]
     pub fn notifier(&self) -> Notifier {
-        Notifier::new(self.ch.sender())
+        Notifier::new(self.ch.sender(), Arc::clone(&self.readiness))
     }
 }
 
@@ -446,7 +448,7 @@ impl BackgroundSession {
     /// Returns an object that can be used to send notifications to the kernel
     #[cfg(feature = "abi-7-11")]
     pub fn notifier(&self) -> Notifier {
-        Notifier::new(self.sender.clone())
+        Notifier::new(self.sender.clone(), Arc::clone(&self.readiness))
     }
 }
 

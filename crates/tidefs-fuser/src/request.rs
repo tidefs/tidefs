@@ -516,6 +516,10 @@ impl<'a> Request<'a> {
                 #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
                 {
                     se.syncfs_requested = config.syncfs_requested;
+                    // EXPIRE_ONLY is a kernel offer, not a filesystem callback.
+                    se.readiness
+                        .expire_only
+                        .store(x.offers_expire_only(), std::sync::atomic::Ordering::Release);
                 }
                 se.initialized = true;
                 se.mark_initialized();
