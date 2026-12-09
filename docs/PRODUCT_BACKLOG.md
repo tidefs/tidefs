@@ -8494,6 +8494,13 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — release integration agent, mounted clustered filesystem ENOSPC:**
+the installed full-window package returns EIO on the eighth overwrite of a
+2.25 MiB member, after accepting seven writes. Have the leader select a
+request-bound refusal before appending an edit it cannot apply. An ambiguous
+request still needs the exact committed outcome; retain mounted read, sync,
+and handback. Follower-only space loss and reclaim are separate.
+
 A cold filesystem voter can finish the exact committed root pair with
 no append credit. It rechecks the enrollment, replayed cursor, retained
 roots and unchanged append limit before serving. It keeps exclusive
