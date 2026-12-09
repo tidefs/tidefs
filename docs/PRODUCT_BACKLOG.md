@@ -8777,11 +8777,27 @@ log SHA-256: `3eb463bd2dbb268115c5f50e96b6700b8c120a89a0a67ad2cd4aee7268de04e6`.
 the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
-Within this slice, session six is checking whether a bounded shared
-checkpoint needs both receipt-ceiling observations within the same exclusive
-publication call. Preserve a fresh check before append, every exact receipt
-and dependency readback, both selector barriers, and error fencing. This
-excludes replayable per-dataset intent, native selector work, and reuse.
+`fd3af0cd8` skips the duplicate receipt-generation ceiling read within a
+bounded shared checkpoint. The Pool validates the ceiling before planning;
+the exclusive owner does not change it during planning, and the bound
+covers every new dependency receipt plus the selecting root. The final
+barrier still validates authority independently. Serial paths and marker
+extensions are unchanged. The [model](../proofs/local-root/ReceiptCeiling.v)
+checks the generation bound. Five focused Store tests passed, including a
+damaged ceiling that fenced the owner before it wrote a dependency.
+
+The exact default Nix install from `8d2fe3b20` (CLI SHA-256
+`86e009928c2e54e41a96fa7044932326f8cdca62ac40e65a7490cc0cc7b2b287`)
+passed the named ublk/FUSE KVM cut before selection, exact recovery and
+successor reopen on Linux `7.0.0-44-generic`. It also refused a busy export
+with both carriers live, then exported cleanly and reopened byte-exact.
+After 1,778 acknowledged ublk writes, filesystem creation refused without
+writing member sectors, the pending FUSE descriptor synced, and fresh
+import recovered both carriers with the refused name absent. The first
+candidate run used software emulation and timed out before guest output;
+`8d2fe3b20` makes the named checkpoint gate use KVM. The tests do not
+measure a latency or throughput gain and do not establish parity or
+physical power-loss behavior.
 
 The canonical checkpoint on an ordinary single synchronous raw member no
 longer updates the private raw commit group. The shared Pool still persists
