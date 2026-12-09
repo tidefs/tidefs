@@ -855,10 +855,14 @@ it waited. The write did not reply early; its exact bytes were readable
 before block `fsync` and after reopen. A capacity refusal still leaves
 earlier dirty bytes and sibling claims intact. Flush and replay are unchanged.
 
-**Taken — mounted ublk write planning in an already-dirty leaf (snajpagent):**
-plan bounded writes against the private dirty map before taking the Pool
-owner. Keep live fences, capacity admission, and fresh-leaf mapping work
-guarded. Check before-write, refusal, and reopen semantics.
+**Mounted ublk write planning in an already-dirty leaf:** writes up to 64 KiB
+in one dirty leaf plan against the export's private map before taking the
+Pool lock. In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+FUSE synced during the held leaf scan; on `1c50726a9` it waited. The write
+did not reply early, and a fresh-leaf write still waited. Exact bytes were
+verified before block flush and after reopen. Live fences and capacity
+admission remain under the lock; a refused write preserves earlier edits
+and sibling grants.
 
 **Mounted ublk reads disjoint from pending edits:** in the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
