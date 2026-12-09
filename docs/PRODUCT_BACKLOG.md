@@ -514,6 +514,11 @@ it waited. Both files reopened with exact bytes, and `SEEK_HOLE` and
 `SEEK_DATA` confirmed the leading hole. The two credits, placement and
 ordered publication are unchanged.
 
+**Taken — detached preparation for two sparse new-file extents (snajpagent):**
+prepare a bounded two-extent image outside the mounted FUSE Pool owner when
+the extents occupy distinct chunks and the predecessor is empty. Keep exact
+buffer and policy revalidation, existing credits, and publication order.
+
 **POSIX append preserves unrelated read views:** mounted `O_APPEND` selects
 EOF and stages the write under one owner guard, without withdrawing another
 dataset's view. In the [Linux FUSE regression](../validation/local-read-progress/README.md),
