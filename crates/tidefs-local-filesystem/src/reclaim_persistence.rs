@@ -124,9 +124,28 @@ pub(crate) fn pending(
     keyspace: FilesystemObjectKeyspace,
     queue: &BPlusTreeReclaimQueue,
 ) -> Result<Option<PendingQueue>> {
+    pending_queue(runtime, keyspace, queue, false)
+}
+
+/// A reclaim update that can be included in the selecting checkpoint. Never
+/// prepare a replacement of the mutable legacy queue outside that checkpoint.
+pub(crate) fn pending_checkpoint(
+    runtime: &PoolRuntime,
+    keyspace: FilesystemObjectKeyspace,
+    queue: &BPlusTreeReclaimQueue,
+) -> Result<Option<PendingQueue>> {
+    pending_queue(runtime, keyspace, queue, true)
+}
+
+fn pending_queue(
+    runtime: &PoolRuntime,
+    keyspace: FilesystemObjectKeyspace,
+    queue: &BPlusTreeReclaimQueue,
+    checkpoint_only: bool,
+) -> Result<Option<PendingQueue>> {
     let current = runtime.filesystem_reclaim_index(keyspace.dataset_id())?;
     if current.is_none() {
-        if queue.encoded_len() <= INLINE_BYTES {
+        if !checkpoint_only && queue.encoded_len() <= INLINE_BYTES {
             return Ok(crate::pending_legacy_filesystem_reclaim_queue(
                 runtime.pool(),
                 keyspace,
