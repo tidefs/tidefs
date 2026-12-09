@@ -546,6 +546,11 @@ The baseline `5d5984314` waited. Dirty directory sync still withdraws
 views before its commit, and a same-file rewrite still returns only the
 replacement bytes. The namespace and file bytes matched after reopen.
 
+**Taken — clean attached FUSE file sync preserves read views (snajpagent):**
+keep the view through both the adapter's buffer flush and the final sync
+when neither can mutate file or Store state. Verify a later cold read
+during a disjoint member barrier. Keep dirty sync and reclaim unchanged.
+
 **Mounted ublk payload read without the Pool owner:** a clean read within
 one authenticated span selects its mapping under the owner, then reads the
 pinned singleton member without it. In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
