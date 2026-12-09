@@ -93,11 +93,15 @@ def main():
                    help='hold a descriptor write below the guest, kill QEMU and reopen read-only')
     p.add_argument('--native-takeover', action='store_true',
                    help='resume through native VFS after --descriptor-cut without writable FUSE')
+    p.add_argument('--cut-recovery', action='store_true',
+                   help='interrupt native takeover before its lower primary descriptor write')
     p.add_argument('--handback', action='store_true',
                    help='repair/take over after --descriptor-cut and cut a second acknowledged write')
     opts = p.parse_args()
     if (opts.handback or opts.native_takeover) and not opts.descriptor_cut:
         p.error('--handback and --native-takeover require --descriptor-cut')
+    if opts.cut_recovery and not opts.native_takeover:
+        p.error('--cut-recovery requires --native-takeover')
     if opts.handback and opts.native_takeover:
         p.error('select one recovery path')
     if sum(map(bool, (opts.native_extend, opts.native_links, opts.native_create, opts.native_append, opts.native_rename,
@@ -239,6 +243,47 @@ def main():
             from cut_disk import check_handback
 
             kernel_args = argv[command_line]
+            handback_before = (dst / 'after.member').read_bytes()
+            handback_descriptor = writes[0][1]
+            handback_target = target
+            if opts.cut_recovery:
+                from cut_disk import cut, inspect_recovery
+
+                recovery = dst / 'recovery-cut'
+                recovery.mkdir()
+                argv[command_line] = kernel_args.replace('=recover', '=takeover') + ' tidefs_hold_recovery=1'
+                before, recovery_writes = cut(argv, recovery, disk, 3 - target,
+                                               b'M3:native-ready-for-recovery-cut')
+                recovery_console = recovery / 'write-cut.console'
+                log = recovery_console.read_text(errors='replace').splitlines()
+                required = ('M3:incomplete-writer-admission-refused', 'M3:wrong-recovery-digest-refused',
+                            'M3:native-ready-for-recovery-cut', 'M3-host: cut before lower descriptor write')
+                if (any(log.count(marker) != 1 for marker in required) or
+                        any(bad in line for line in log for bad in
+                            ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall', 'M3:exit=',
+                             'M3:native-takeover-preserved-selected-bytes', 'M3:native-handback-fsynced'))):
+                    raise SystemExit('recovery cut did not interrupt the takeover before success')
+                handback_descriptor = inspect_recovery(recovery, disk, before, handback_before,
+                                                       handback_descriptor, recovery_writes, target)
+                handback_before = (recovery / 'after.member').read_bytes()
+                handback_target = 2
+                kernel_args = kernel_args.replace(digest, handback_descriptor[-32:].hex())
+                if target == 1:
+                    kernel_args = (kernel_args.replace('tidefs_native_cut=backup', 'tidefs_native_cut=primary')
+                                   + ' tidefs_recovered_reservation=1')
+                argv[command_line] = kernel_args
+                reopened = recovery / 'reopen.console'
+                with reopened.open('xb') as log:
+                    sp.run(argv, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, timeout=100, check=True)
+                seen = reopened.read_text(errors='replace').splitlines()
+                if (any(seen.count(m) != 1 for m in ('M3:exact-root-reopened-read-only',
+                                                    'M3:fuse-recovered-selected-bytes-and-hard-link', 'M3:exit=0')) or
+                        any(bad in line for line in seen for bad in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall')) or
+                        dump_member(disk, recovery / 'reopened.member') != handback_before):
+                    raise SystemExit('read-only reopen after recovery cut did not preserve the exact member and bytes')
+                print('M3:recovery-cut-reopened-exact-root-and-bytes')
+                inputs.extend([recovery_console, reopened, *(recovery / x for x in
+                              ('before.member', 'after.member', 'reopened.member'))])
             mode = 'takeover' if opts.native_takeover else 'handback'
             argv[command_line] = kernel_args.replace('=recover', f'={mode}')
             handback = dst / 'handback-cut.console'
@@ -261,9 +306,10 @@ def main():
             for marker in expected:
                 print(marker)
             post = dump_member(disk, dst / 'handback.member')
-            root_digest = check_handback((dst / 'after.member').read_bytes(), post, writes[0][1], target,
+            root_digest = check_handback(handback_before, post, handback_descriptor, handback_target,
                                         native=opts.native_takeover)
-            argv[command_line] = kernel_args.replace('=recover', '=handback-verify').replace(digest, root_digest)
+            argv[command_line] = (kernel_args.replace('=recover', '=handback-verify')
+                                  .replace(handback_descriptor[-32:].hex() if opts.cut_recovery else digest, root_digest))
             verify = dst / 'handback-verify.console'
             with verify.open('xb') as log:
                 sp.run(argv, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, timeout=100, check=True)

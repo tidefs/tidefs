@@ -81,3 +81,10 @@ The native mount rejects the wrong digest and holds the member lock through
 recovery and the next write. The verifier checks the exact descriptor pairs,
 unchanged retained and staged frames, and the final bytes after a second VM
 cut. `--handback` still tests recovery through writable FUSE separately.
+
+Add `--cut-recovery` to interrupt native takeover before its primary
+write reaches the backing disk. Starting from a cut before the original
+backup, this leaves a durable allocator reservation and its backup. Starting
+from a cut before the original primary, it leaves the exact original backup
+and no new frames. In both cases FUSE reopens the exact digest read-only
+before a native retry writes, syncs and survives another VM cut.

@@ -52,7 +52,9 @@ selected_cut() {
         tidefs_expected=*) expected="${arg#*=}" ;;
     esac; done
     contents='NATIVEhed through FUSE'
-    if [ "$mode" = backup ]; then contents='published through FUSE'; fi
+    if [ "$mode" = backup ] || $bb grep -qw tidefs_recovered_reservation=1 /proc/cmdline; then
+        contents='published through FUSE'
+    fi
 }
 if $bb grep -qw tidefs_native=handback-verify /proc/cmdline; then
     selected_cut
@@ -87,6 +89,12 @@ if $bb grep -qw tidefs_native=takeover /proc/cmdline; then
     $bb grep -Fq '(os error 116)' /mount-output
     [ "$(root_status)" = "$expected" ]
     echo M3:wrong-recovery-digest-refused
+    if $bb grep -qw tidefs_hold_recovery=1 /proc/cmdline; then
+        $bb sync -f /work
+        echo M3:native-ready-for-recovery-cut
+        IFS= read -r go
+        [ "$go" = go ]
+    fi
     native_write "$expected" --recover-interrupted
     selected_bytes /native
     if tidefsctl pool mount "$p" /mnt --canonical-member "$m" --filesystem "$ds" \

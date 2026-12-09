@@ -205,6 +205,42 @@ def inspect(dst, disk, before, writes, target):
     return selected[-32:].hex()
 
 
+def inspect_recovery(dst, disk, before, previous, interrupted, writes, initial_target):
+    """The second cut must leave exactly the interrupted recovery state."""
+    after = dump_member(disk, dst / 'after.member')
+    if before != previous or len(after) != len(before):
+        raise ValueError('recovery started from different member bytes')
+    end = len(before) - LABEL_AREA
+    g = int.from_bytes(interrupted[56:64], 'little')
+    primary = (1 + g % 2) * BLOCK
+    backup = end + primary
+    expected = bytearray(before)
+    if initial_target == 1:
+        if len(writes) != 2 or writes[0][0] == writes[1][0]:
+            raise ValueError('reservation did not issue distinct descriptor writes')
+        sector = writes[0][1]
+        prior_at = (1 + (g - 1) % 2) * BLOCK
+        prior = before[prior_at:prior_at + BLOCK]
+        allocation = int.from_bytes(interrupted[200:208], 'little') + BLOCK
+        if (not LABEL_AREA <= allocation < end or before[allocation:allocation + BLOCK] != bytes(BLOCK) or
+                after[allocation:allocation + 8] != b'TIDEFRM\0' or
+                int.from_bytes(sector[56:64], 'little') != g or sector[72:104] != prior[-32:] or
+                sector[136:200] != prior[136:200] or sector[264:328] != prior[264:328] or
+                int.from_bytes(sector[200:208], 'little') != allocation):
+            raise ValueError('recovery reservation changed more than the allocator')
+        expected[allocation:allocation + BLOCK] = after[allocation:allocation + BLOCK]
+        expected[backup:backup + BLOCK] = sector
+    else:
+        if len(writes) != 1 or before[backup:backup + BLOCK] != interrupted:
+            raise ValueError('repair did not start with the exact backed-up descriptor')
+        sector = interrupted
+    if any(image != sector or not barrier for _, image, barrier in writes) or after != expected:
+        raise ValueError('unexpected descriptor, missing flush, or changed retained or abandoned bytes')
+    kind = 'allocator reservation' if initial_target == 1 else 'exact primary repair'
+    print(f'cut during {kind}: selected generation {g}, primary did not reach media', flush=True)
+    return sector
+
+
 def check_handback(before, after, cut_descriptor, target, *, native=False):
     """The native write may append, never overwrite a staged or retained frame."""
     end = len(before) - LABEL_AREA
