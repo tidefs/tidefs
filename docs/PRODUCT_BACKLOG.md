@@ -8353,6 +8353,25 @@ space is reusable. For the existing reclamation work, check exact released
 records and the selected checkpoint to tell already-retired records from
 work that was never nominated. Do not waive the protection or reuse checks.
 
+On a canonical raw singleton, `b6c5a1c0e` puts a removed snapshot or
+clone's immutable objects into the mounted reclaim queue. The earlier
+receipt-bound queue held these candidates without replacement receipts, so
+it could not drain them. Deletion stages the nominations with the mutation;
+the checkpoint still authenticates the selected and retained roots before
+omitting anything. A surviving clone does not release its source. Existing
+legacy and mirrored paths are unchanged.
+
+The `d44ba7956` regression on a 64 MiB Linux loop member found the released
+chunks in the mounted queue after read-only reopen, then found neither their
+raw births nor their current receipts after the worker selected an inventory.
+The parent control failed because deleting the last clone did not nominate
+those chunks. Separate strict and writeback FUSE runs used `tidefsctl
+snapshot destroy`, issued 16 synced create/unlink cycles, killed the mount
+owner and reimported read-only. The deleted snapshot stayed absent; the live
+file and surviving snapshot matched byte for byte. Rocq checked the
+selected-root exclusion rule, not the Rust or device-ordering implementation.
+This does not establish sustained full-member reuse or performance parity.
+
 `aa2479db` makes the raw checkpoint select a write range outside the prior
 inventory, replay prefix, stop header and retained locations. Its two verified
 selector writes precede successor appends; each window has its own record
