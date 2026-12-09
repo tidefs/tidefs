@@ -11625,12 +11625,33 @@ leader check and exact-root verification on **each** operation.
 - Tested package source: `a14a20770b35d7330df3b747d1120a5fb60b35a7` (installed CLI SHA-256 `33042d05e8bd198cac6c96b84cbaa804586c18eae8fa451975044981f9da4e2c`).
 - Logs and kernel events (absolute 1–3, then relative 1–3), SHA-256: `b163dd83452018d007ad6049551f1d88299ae872493f9c7b14c33901c5eb6256`.
 
-**Taken — release integration agent, journal boundary data sync.**
-Compare the installed clustered FUSE workload with a diagnostic that
-changes only the temporary voter boundary file's full sync to data sync.
-Keep the atomic replacement and full directory barrier for both append
-and committed-index publication. This does not claim a new journal format
-or the pending clustered ublk journal/transport work.
+**Keep the voter boundary full sync.** The installed `b9788312d5f1c6ee0d1203ece2cc0488050198d7`
+package ran five interleaved pairs of the 96-write clustered FUSE workload
+on Linux `7.0.0-44-generic` and ext4. Both arms used the same interposer;
+only the data-sync arm substituted `fdatasync` for `fsync` on each live
+voter's temporary boundary file. All ten runs passed exact readback from a
+new holder after restarting every voter. The separate traces confirmed the
+substitution and the matching directory sync count on each voter. Entry
+sync, rename, and the append and commit sequence were unchanged.
+
+| Boundary file | Pairs/s, median (range) | p95 ms, median (range) |
+| --- | ---: | ---: |
+| Full sync | 108.810 (101.644–114.150) | 11.582 (10.979–11.900) |
+| Data sync | 112.601 (99.882–113.193) | 11.193 (10.545–12.414) |
+
+The 3.5% throughput and 3.4% p95 shifts were smaller than the spread of
+either arm. Do not ship the substitution on this evidence. The journal
+still pays two file-and-directory publications per edit; any format or
+ordering change needs its own recovery model and cut tests. The traced
+runs are controls, not part of the timing comparison. This was not an
+OpenZFS comparison or a physical cut.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Gate inputs | `df1805e4498f05fd5d092ac920b16f977d91a5a23216c54d877e1947cb31aa46` |
+| Alternating runs and controls | `ca623bb86cce5b5432cfe37b7bfc390ae83fb9972cdacad2df5ce7cbec9bdf2d` |
+| Full-sync control trace | `b9b8ef315abacc612422fc8b17abaec644df0f6faa86b3106ecbbb6895d76951` |
+| Data-sync trace | `ec91e59ee9135c8799f759344c0876f3fa2aeb3e1fbd8094cff1694768f944bb` |
 
 **Installed clustered filesystem overwrite cost.** The package from
 `b9788312d5f1c6ee0d1203ece2cc0488050198d7` ran three untraced `--mounted --measure-overwrite 96`
