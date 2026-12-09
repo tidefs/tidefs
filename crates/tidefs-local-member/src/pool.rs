@@ -1994,7 +1994,7 @@ impl ReadOnlyVolume {
 /// Exclusive fixed-size export. No reopen/replay of old kernel requests.
 pub struct AttachedVolume {
     remote_busy: std::sync::Weak<()>,
-    remote_timeout: Option<(std::sync::Weak<crate::S3Mirror>, std::time::Instant)>,
+    remote_unavailable: Option<(std::sync::Weak<crate::S3Mirror>, std::time::Instant)>,
     remote_reads: (u64, u64),
     owner: LocalPool,
     packed: Option<PackedVolume>,
@@ -2136,7 +2136,7 @@ impl AttachedVolume {
                 packed: None,
                 pack_reads: (0, 0),
                 remote_busy: Default::default(),
-                remote_timeout: None,
+                remote_unavailable: None,
                 remote_reads: (0, 0),
             },
             geometry,
