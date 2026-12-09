@@ -3587,6 +3587,11 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
+**Taken — snajpagent, positioned inventory frame output:** remove the
+redundant packed record copy in Linux inventory-only relocation using the
+shared encoder. Keep the replay stream, provider, allocator, and selector
+order unchanged; validate actual raw relocation and reopen.
+
 The private rebake candidate (`tidefs/tidefs@3bb1c7a67`) built the prepared
 append in one sealed backing using the shared frame encoder. The provider
 and selector verification used that same backing. The seal and bounded-view
