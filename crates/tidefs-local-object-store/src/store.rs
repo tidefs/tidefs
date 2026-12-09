@@ -1629,7 +1629,6 @@ impl LocalObjectStore {
         device_end: u64,
         checkpoint: Option<raw_span::Checkpoint>,
         pool_bound: bool,
-        pair_framing_reads: bool,
     ) -> Result<BlockIndexScan> {
         let (mut index, mut history, mut retired_raw_births, next_sequence) = checkpoint
             .map(raw_inventory::decode)
@@ -1692,7 +1691,7 @@ impl LocalObjectStore {
                         record,
                         cursor,
                         record_range,
-                        pair_framing_reads.then_some(range.end),
+                        Some(range.end),
                         &mut next_header,
                     ),
                     RecordKind::Put => Ok(()),
@@ -2870,7 +2869,6 @@ impl LocalObjectStore {
                 active,
                 device_end,
                 checkpoint,
-                expected_identity.is_some(),
                 expected_identity.is_some(),
             )?;
         Self::apply_raw_receipt_selection(
@@ -9762,7 +9760,6 @@ impl LocalObjectStore {
             self.current_offset,
             previous,
             true,
-            false,
         )?;
         Self::apply_raw_receipt_selection(
             &self.current_file, &self.root, self.capacity_bytes(),
