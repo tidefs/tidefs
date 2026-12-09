@@ -7623,6 +7623,10 @@ impl PoolDatasetOwner {
         }
         let mut entries_drained = 0;
 
+        // A mounted singleton can retry plain objects in the next exact
+        // retirement slice or raw checkpoint. Do not start a serial deletion
+        // that cannot reserve its cleanup before it changes the member.
+        let checkpoint_retirement = rotate && checkpoint_retirement_enabled(self.store.pool());
         let mut batched = BTreeSet::new();
         if rotate && canonical_reclaim_evidence_enabled(self.store.pool()) {
             let candidates: Vec<_> = batch
@@ -7681,6 +7685,9 @@ impl PoolDatasetOwner {
             };
 
             if !crate::encoding::is_dedup_redirect(&payload) {
+                if checkpoint_retirement {
+                    continue;
+                }
                 strict_preflight.insert(local_key, StrictReclaimPreflight::Plain);
                 continue;
             }
@@ -7790,7 +7797,7 @@ impl PoolDatasetOwner {
             // dequeue_batch is a read-only peek. Protected and uncertain
             // entries already retain their exact obligations; don't rewrite
             // them. Remove only the originals whose handoff completed.
-            if !completed_keys.is_empty() && !self.forget_completed_reclaim_entries(&completed_keys, idle_protection.is_some())? {
+            if !completed_keys.is_empty() && !self.forget_completed_reclaim_entries(&completed_keys, rotate)? {
                 // The old exact entries are still selected and replayable.
                 // No queue progress is reported for a refused forget.
                 entries_drained = 0;
@@ -7805,7 +7812,7 @@ impl PoolDatasetOwner {
     fn forget_completed_reclaim_entries(
         &mut self,
         completed: &BTreeSet<ReclaimObjectKey>,
-        mounted_idle: bool,
+        mounted: bool,
     ) -> Result<bool> {
         let invalid_queue = |_| FileSystemError::CorruptState {
             reason: "mounted filesystem reclaim queue failed to rebuild after handoff",
@@ -7813,7 +7820,7 @@ impl PoolDatasetOwner {
         let keyspace = self.object_keyspace();
         let queue = Arc::clone(&self.filesystem.reclaim_queue);
         let mut current = queue.lock().unwrap();
-        if mounted_idle && self.store.pool().has_single_raw_checkpoint_inventory()
+        if mounted && self.store.pool().has_single_raw_checkpoint_inventory()
             && current.encoded_len() <= reclaim_persistence::INLINE_BYTES
             && self.store.filesystem_reclaim_index(keyspace.dataset_id())?.is_none()
         {

@@ -10685,7 +10685,8 @@ impl Pool {
     /// singleton or complete raw mirror. The caller must protect every selectable root; it filters
     /// independent cleanup (such as dedup redirects) against the exact
     /// verified bytes used here to prepare the handoff. Only returned keys
-    /// are durable completions. All others may take the serial path.
+    /// are durable completions. A declined key stays pending; this path
+    /// reserves all of its records before appending the first one.
     /// Once the raw append starts, any error requires reopen, not fallback.
     pub fn try_delete_unreachable_raw_batch(
         &mut self,
@@ -10706,7 +10707,8 @@ impl Pool {
             return Ok(Vec::new());
         };
         let mirror = roster.len() == 2;
-        if !(2..=MAX_DELETIONS).contains(&keys.len()) {
+        let minimum = if mirror { 2 } else { 1 };
+        if !(minimum..=MAX_DELETIONS).contains(&keys.len()) {
             return Ok(Vec::new());
         }
         self.ensure_writable("batch raw deletions")?;
@@ -10789,17 +10791,13 @@ impl Pool {
             planned.push((handoff, pending, prepared, committed));
             admitted.push(key);
         }
-        if admitted.len() < 2 {
+        if admitted.len() < minimum {
             return Ok(Vec::new());
         }
 
         if roster.iter().any(|&idx| {
             let store = self.devices[idx].store();
-            let fits = if mirror {
-                store.can_append_raw_deletion_prefix(bound)
-            } else {
-                store.can_share_raw_checkpoint_prefix(bound)
-            };
+            let fits = store.can_append_raw_deletion_prefix(bound);
             !fits
                 || store
                     .raw_member_next_record()

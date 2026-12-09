@@ -41,3 +41,23 @@ Proof.
   destruct (completed e) eqn:E; cbn; rewrite ?E, IH; reflexivity.
 Qed.
 End Replay.
+
+(* On the exact raw path the plan reserves all five records per key before
+   writing. A plain refusal cannot mutate the queue, append an incomplete
+   serial deletion, or make another root unacknowledgeable. *)
+Definition planned_retirement (admitted verified : bool) :=
+  if admitted then (if verified then Verified else OutcomeUncertain)
+  else NoWriteNoSpace.
+
+Theorem unadmitted_retirement_keeps_every_obligation {entry : Type}
+    (completed : entry -> bool) queue verified :
+  cleanup completed queue (planned_retirement false verified) = (queue, false).
+Proof. reflexivity. Qed.
+
+Theorem admitted_unverified_retirement_requires_recovery {entry : Type}
+    (completed : entry -> bool) queue :
+  snd (cleanup completed queue (planned_retirement true false)) = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions unadmitted_retirement_keeps_every_obligation.
+Print Assumptions admitted_unverified_retirement_requires_recovery.
