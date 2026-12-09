@@ -9314,12 +9314,15 @@ left the record in place on the same fixture. All 25 focused checkpoint
 tests passed. Rocq checked the staging bounds, not record I/O. This fixes
 one missed fit; it does not establish sustained full-member reuse.
 
-**Taken — session three, raw relocation staging barrier:** stage relocated
-records and the new inventory behind one member barrier, then check the exact
-post-barrier bytes before either raw-span selector changes. Verify the saved
-flush and predecessor recovery on a Linux raw member. This leaves both selector
-barriers, predecessor replay, foreground Pool-root publication, and detached
-body and rebake write custody unchanged.
+`83c70828c` stages relocated records and inventory behind one member
+barrier. On a 32 MiB Linux loop member, the number of flush calls between
+copy and first selector fell from two to one; each selector kept its own
+flush. The relocated record and its 8 MiB replacement reopened exactly.
+`60ed1f256` also damaged the staged destination: neither selector was
+rewritten, and cold reopen retained the exact predecessor addresses and
+bytes. All 31 focused tests passed. Rocq checked the staging and selection
+predicates, not Linux flush behavior. The syscall reduction does not establish
+an end-to-end speedup or sustained full-member reuse.
 
 The subsequent `8b5438d33` Linux run of the unchanged six-copy FUSE gate
 on 256 MiB loop members still wrote 257,687,552 bytes and 61 full files
