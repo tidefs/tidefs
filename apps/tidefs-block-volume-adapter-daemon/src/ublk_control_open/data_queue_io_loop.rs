@@ -9,12 +9,11 @@ use std::time::{Duration, Instant};
 use tidefs_block_volume_adapter_ublk_control_runtime::{
     issue_try_stop_dev, UblkControlStopDevError, UblkControlStopDevOutcome,
 };
-use tidefs_ublk_abi::UblkFeatureFlags;
+use tidefs_ublk_abi::{UblkFeatureFlags, UblkSrvIoDesc};
 
 use crate::storage_backend::BlockVolumeStorageBackend;
 use crate::ublk_completion::{UblkCompletionOperationKind, UblkCompletionTrace};
 use crate::ublk_io_uring::UblkIoUringDispatcher;
-use crate::LINUX_SECTOR_SIZE_BYTES;
 use tidefs_block_volume_adapter_core::{
     BlockVolumeCompletionClass, BlockVolumeFileImage, BlockVolumeFileImageError,
     BlockVolumeGeometryRecord,
@@ -99,6 +98,67 @@ fn complete_read_data_queue_write(
     match data_queue_runtime.write_data_at(q_id, tag, payload) {
         Ok(written) if written == payload.len() => Ok(entry),
         Ok(_) | Err(_) => Err(DataQueueWorkerError::BackingStoreError(-libc::EIO)),
+    }
+}
+
+fn transfer_scratch<'a>(
+    scratch: &'a mut Vec<u8>,
+    worker: &DataQueueWorker,
+    desc: &UblkSrvIoDesc,
+    limit: u32,
+) -> Result<&'a mut [u8], DataQueueWorkerError> {
+    let len = worker.transfer_buffer_len(desc, limit)?;
+    if len > scratch.len() {
+        scratch
+            .try_reserve_exact(len - scratch.len())
+            .map_err(|_| DataQueueWorkerError::BackingStoreError(-libc::ENOMEM))?;
+        scratch.resize(len, 0);
+    }
+    Ok(&mut scratch[..len])
+}
+
+fn dispatch_queued_request(
+    runtime: &tidefs_block_volume_adapter_ublk_control_runtime::UblkDataQueueRuntime,
+    worker: &mut DataQueueWorker,
+    backend: &mut dyn BlockVolumeStorageBackend,
+    dispatcher: Option<&mut UblkIoUringDispatcher>,
+    (queue, tag, desc): (u16, u16, &UblkSrvIoDesc),
+    max_payload_bytes: u32,
+    scratch: &mut Vec<u8>,
+) -> Result<DataQueueWorkerResultEntry, DataQueueWorkerError> {
+    let op = desc.op();
+    let dispatch = |worker: &mut DataQueueWorker, read: Option<&mut [u8]>, write: Option<&[u8]>| {
+        if let Some(dispatcher) = dispatcher {
+            if matches!(
+                op,
+                UBLK_IO_OP_READ
+                    | UBLK_IO_OP_WRITE
+                    | UBLK_IO_OP_FLUSH
+                    | UBLK_IO_OP_DISCARD
+                    | UBLK_IO_OP_WRITE_ZEROES
+            ) {
+                return worker.process_one_io_uring(dispatcher, tag, desc, read, write);
+            }
+        }
+        worker.process_one_with_buffers(backend, tag, desc, read, write)
+    };
+    match op {
+        UBLK_IO_OP_READ => {
+            let buf = transfer_scratch(scratch, worker, desc, max_payload_bytes)?;
+            let entry = dispatch(worker, Some(buf), None)?;
+            if entry.completion_class == BlockVolumeCompletionClass::Completed {
+                complete_read_data_queue_write(runtime, queue, tag, buf, entry)
+            } else {
+                Ok(entry)
+            }
+        }
+        UBLK_IO_OP_WRITE => {
+            let buf = transfer_scratch(scratch, worker, desc, max_payload_bytes)?;
+            read_write_payload(runtime, queue, tag, buf)
+                .map_err(|_| DataQueueWorkerError::BackingStoreError(-libc::EIO))?;
+            dispatch(worker, None, Some(buf))
+        }
+        _ => dispatch(worker, None, None),
     }
 }
 
@@ -999,6 +1059,8 @@ fn run_ublk_data_queue_io_loop_impl(
                                                         )
                                                     })
                                                     .collect();
+                                                // Both backends complete buffer access before returning.
+                                                let mut scratch = Vec::new();
                                                 let mut io_uring_dispatcher: Option<
                                                     UblkIoUringDispatcher,
                                                 > = if io_uring_enabled {
@@ -1185,77 +1247,16 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                 let before_write_zeroes_ops =
                                                                     worker.write_zeroes_ops;
 
-                                                                let worker_result = if let Some(
-                                                                    ref mut dispatcher,
-                                                                ) =
-                                                                    io_uring_dispatcher
-                                                                {
-                                                                    io_uring_queue_processed = true;
-                                                                    match io_desc.op() {
-                                                                        UBLK_IO_OP_READ => worker.transfer_buffer_len(&io_desc, add_dev_input.max_io_buf_bytes).and_then(|byte_count| {
-                                                                            let mut read_buf = vec![0u8; byte_count];
-                                                                            let mut result = worker.process_one_io_uring(dispatcher, tag, &io_desc, Some(&mut read_buf), None);
-                                                                            result = match result {
-                                                                                Ok(entry) if entry.completion_class == BlockVolumeCompletionClass::Completed => complete_read_data_queue_write(&data_queue_runtime, q_id, tag, &read_buf, entry),
-                                                                                other => other,
-                                                                            };
-                                                                        result
-                                                                        }),
-                                                                        UBLK_IO_OP_WRITE => worker.transfer_buffer_len(&io_desc, add_dev_input.max_io_buf_bytes).and_then(|byte_count| {
-                                                                            let mut write_buf = vec![0u8; byte_count];
-                                                                            match read_write_payload(&data_queue_runtime,q_id,tag,&mut write_buf) {
-                                                                                Ok(_) => worker.process_one_io_uring(dispatcher, tag, &io_desc, None, Some(&write_buf)),
-                                                                                Err(_) => Err(DataQueueWorkerError::BackingStoreError(-libc::EIO)),
-                                                                            }
-                                                                        }),
-                                                                        UBLK_IO_OP_FLUSH => worker
-                                                                            .process_one_io_uring(
-                                                                                dispatcher, tag, &io_desc,
-                                                                                None, None,
-                                                                            ),
-                                                                        UBLK_IO_OP_DISCARD => worker
-                                                                            .process_one_io_uring(
-                                                                                dispatcher, tag, &io_desc,
-                                                                                None, None,
-                                                                            ),
-                                                                        UBLK_IO_OP_WRITE_ZEROES => worker
-                                                                            .process_one_io_uring(
-                                                                                dispatcher, tag, &io_desc,
-                                                                                None, None,
-                                                                            ),
-                                                                        // Unsupported io_uring ops fall back to sync
-                                                                        _ => worker.process_one_with_buffers(
-                                                                            backend, tag, &io_desc,
-                                                                            None, None,
-                                                                        ),
-                                                                    }
-                                                                } else {
-                                                                    match io_desc
-                                                                        .op()
-                                                                    {
-                                                                        UBLK_IO_OP_READ => worker.transfer_buffer_len(&io_desc, add_dev_input.max_io_buf_bytes).and_then(|byte_count| {
-                                                                            let mut read_buf = vec![0u8; byte_count];
-                                                                            let mut result = worker.process_one_with_buffers(backend, tag, &io_desc, Some(&mut read_buf), None);
-                                                                            result = match result {
-                                                                                Ok(entry) if entry.completion_class == BlockVolumeCompletionClass::Completed => complete_read_data_queue_write(&data_queue_runtime, q_id, tag, &read_buf, entry),
-                                                                                other => other,
-                                                                            };
-                                                                        result
-                                                                        }),
-                                                                        UBLK_IO_OP_WRITE => worker.transfer_buffer_len(&io_desc, add_dev_input.max_io_buf_bytes).and_then(|byte_count| {
-                                                                            let mut write_buf = vec![0u8; byte_count];
-                                                                            match read_write_payload(&data_queue_runtime,q_id,tag,&mut write_buf) {
-                                                                                Ok(_) => worker.process_one_with_buffers(backend, tag, &io_desc, None, Some(&write_buf)),
-                                                                                Err(_) => Err(DataQueueWorkerError::BackingStoreError(-libc::EIO)),
-                                                                            }
-                                                                        }),
-                                                                        _ => worker
-                                                                            .process_one_with_buffers(
-                                                                                backend, tag, &io_desc,
-                                                                                None, None,
-                                                                            ),
-                                                                    }
-                                                                };
+                                                                io_uring_queue_processed |= io_uring_dispatcher.is_some();
+                                                                let worker_result = dispatch_queued_request(
+                                                                    &data_queue_runtime,
+                                                                    worker,
+                                                                    backend,
+                                                                    io_uring_dispatcher.as_mut(),
+                                                                    (q_id, tag, &io_desc),
+                                                                    add_dev_input.max_io_buf_bytes,
+                                                                    &mut scratch,
+                                                                );
 
                                                                 result = match worker_result {
                                                                     Ok(entry) => {
@@ -1594,79 +1595,16 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                             UblkCompletionOperationKind::from_ublk_op(io_desc.op()),
                                                                             is_reissued_fetch,
                                                                         );
-                                                                    let worker_result =
-                                                                        if let Some(
-                                                                            ref mut dispatcher,
-                                                                        ) = io_uring_dispatcher
-                                                                        {
-                                                                            io_uring_queue_processed = true;
-                                                                            match io_desc.op() {
-                                                                            UBLK_IO_OP_READ => {
-                                                                                let geometry = backend.geometry();
-                                                                                let sectors_per_block = geometry.block_size_bytes / LINUX_SECTOR_SIZE_BYTES;
-                                                                                let sector_count = io_desc.count_or_zones as usize;
-                                                                                let block_count = sector_count.div_ceil(sectors_per_block);
-                                                                                let byte_count = block_count * geometry.block_size_bytes;
-                                                                                let mut read_buf = vec![0u8; byte_count];
-                                                                                let mut result = worker.process_one_io_uring(dispatcher, tag, &io_desc, Some(&mut read_buf), None);
-                                                                                result = match result {
-                                                                                    Ok(entry) if entry.completion_class == BlockVolumeCompletionClass::Completed => complete_read_data_queue_write(&data_queue_runtime, q_id, tag, &read_buf, entry),
-                                                                                    other => other,
-                                                                                };
-                                                                            result
-                                                                            }
-                                                                            UBLK_IO_OP_WRITE => {
-                                                                                let geometry = backend.geometry();
-                                                                                let sectors_per_block = geometry.block_size_bytes / LINUX_SECTOR_SIZE_BYTES;
-                                                                                let sector_count = io_desc.count_or_zones as usize;
-                                                                                let block_count = sector_count.div_ceil(sectors_per_block);
-                                                                                let byte_count = block_count * geometry.block_size_bytes;
-                                                                                let mut write_buf = vec![0u8; byte_count];
-                                                                                match read_write_payload(&data_queue_runtime,q_id,tag,&mut write_buf) {
-                                                                                    Ok(_) => worker.process_one_io_uring(dispatcher, tag, &io_desc, None, Some(&write_buf)),
-                                                                                    Err(_) => Err(DataQueueWorkerError::BackingStoreError(-libc::EIO)),
-                                                                                }
-                                                                            }
-                                                                            UBLK_IO_OP_FLUSH => worker.process_one_io_uring(dispatcher, tag, &io_desc, None, None),
-                                                                            UBLK_IO_OP_DISCARD => worker.process_one_io_uring(dispatcher, tag, &io_desc, None, None),
-                                                                            UBLK_IO_OP_WRITE_ZEROES => worker.process_one_io_uring(dispatcher, tag, &io_desc, None, None),
-                                                                            _ => worker.process_one_with_buffers(backend, tag, &io_desc, None, None),
-                                                                        }
-                                                                        } else {
-                                                                            // Non-io_uring path: use fd-backed read_data_at/write_data_at
-                                                                            // for ublk I/O buffer data transfer (Linux 7.0 mmap is PROT_READ only).
-                                                                            match io_desc.op() {
-                                                                                UBLK_IO_OP_READ => {
-                                                                                    let geometry = backend.geometry();
-                                                                                    let sectors_per_block = geometry.block_size_bytes / LINUX_SECTOR_SIZE_BYTES;
-                                                                                    let sector_count = io_desc.count_or_zones as usize;
-                                                                                    let block_count = sector_count.div_ceil(sectors_per_block);
-                                                                                    let byte_count = block_count * geometry.block_size_bytes;
-                                                                                    let mut read_buf = vec![0u8; byte_count];
-                                                                                    let result = worker.process_one_with_buffers(backend, tag, &io_desc, Some(&mut read_buf), None);
-                                                                                    match result {
-                                                                                        Ok(entry) if entry.completion_class == BlockVolumeCompletionClass::Completed => complete_read_data_queue_write(&data_queue_runtime, q_id, tag, &read_buf, entry),
-                                                                                        other => other,
-                                                                                    }
-                                                                                }
-                                                                                UBLK_IO_OP_WRITE => {
-                                                                                    let geometry = backend.geometry();
-                                                                                    let sectors_per_block = geometry.block_size_bytes / LINUX_SECTOR_SIZE_BYTES;
-                                                                                    let sector_count = io_desc.count_or_zones as usize;
-                                                                                    let block_count = sector_count.div_ceil(sectors_per_block);
-                                                                                    let byte_count = block_count * geometry.block_size_bytes;
-                                                                                    let mut write_buf = vec![0u8; byte_count];
-                                                                                    match read_write_payload(&data_queue_runtime,q_id,tag,&mut write_buf) {
-                                                                                        Ok(_) => worker.process_one_with_buffers(backend, tag, &io_desc, None, Some(&write_buf)),
-                                                                                        Err(_) => Err(DataQueueWorkerError::BackingStoreError(-libc::EIO)),
-                                                                                    }
-                                                                                }
-                                                                                UBLK_IO_OP_FLUSH => worker.process_one_with_buffers(backend, tag, &io_desc, None, None),
-                                                                                UBLK_IO_OP_DISCARD => worker.process_one_with_buffers(backend, tag, &io_desc, None, None),
-                                                                                UBLK_IO_OP_WRITE_ZEROES => worker.process_one_with_buffers(backend, tag, &io_desc, None, None),
-                                                                                _ => worker.process_one_with_buffers(backend, tag, &io_desc, None, None),
-                                                                            }
-                                                                        };
+                                                                    io_uring_queue_processed |= io_uring_dispatcher.is_some();
+                                                                    let worker_result = dispatch_queued_request(
+                                                                        &data_queue_runtime,
+                                                                        worker,
+                                                                        backend,
+                                                                        io_uring_dispatcher.as_mut(),
+                                                                        (q_id, tag, &io_desc),
+                                                                        add_dev_input.max_io_buf_bytes,
+                                                                        &mut scratch,
+                                                                    );
                                                                     result = match worker_result {
                                                                         Ok(entry) => {
                                                                             entry.io_cmd.result
