@@ -835,14 +835,15 @@ earlier dirty bytes and sibling claims intact. Flush and replay are unchanged.
 **Mounted ublk reads disjoint from pending edits:** in the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
 FUSE synced during a held member read that stopped immediately before a
-pending edit in the same allocation. On `3c5d08e11` it waited. Overlapping
-overwrites and zeroes still use the guarded reader and return the pending
-bytes. The file and volume reopened byte-for-byte.
+pending edit in the same allocation. On `3c5d08e11` it waited. The file
+and volume reopened byte-for-byte.
 
-**Taken — mounted ublk read with one staged leading block (snajpagent):**
-use the export's private edit for a leading dirty block, including a zero,
-and read the rest from one authenticated allocation in that leaf outside
-the Pool owner. Keep other dirty overlap shapes guarded.
+**Mounted ublk read with one staged leading block:** a read of up to 64 KiB
+can combine a leading pending write or zero with an unedited remainder
+from one verified allocation in the same leaf. In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+FUSE synced while that allocation's read was held; on `8c350192f` it waited.
+Interior edits and cross-leaf dirty reads still waited. Direct reads and
+reopen verified exact bytes.
 
 **Mounted ublk reads across two adjacent allocations:** an unedited read of
 up to 64 KiB in one leaf verifies both allocations under one raw pin. In the
