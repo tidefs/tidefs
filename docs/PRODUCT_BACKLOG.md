@@ -7015,6 +7015,13 @@ The detach report counts the bypass even after recovery. This verifies
 recovery under an external ext4 limit, not a TideFS quota option, physical
 NVMe performance, or cluster-wide accounting.
 
+**Taken — Pool cache delivery, auxiliary pack read identity:** require the
+reopened file to match the inode held by the live pack receipt before serving
+a hit. Keep the existing frame checks, exact authoritative fallback and
+retirement rules. Use the same metadata observation for identity, length and
+file type. Test identical bytes at a different inode on a live canonical ublk
+volume; do not extend the quota or pack format.
+
 Keep auxiliary pack range batching unmerged (`1847f7d6f`). On Linux ublk,
 one exact 128 KiB dense read used 6 instead of 34 positioned pack reads
 and a sparse read used 5 instead of 19. Requested bytes stayed at 139,264
