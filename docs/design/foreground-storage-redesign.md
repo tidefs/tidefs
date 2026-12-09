@@ -1468,6 +1468,15 @@ into a second file. Charge bounded encoding scratch and provider readback
 separately. Do not treat an input digest alone as either exact readback or
 an authorization to apply the two Store installs.
 
+A private Linux candidate encoded both frames and the zero tail directly
+into a sealed memory file. The provider consumed the same file that the
+owner used to compare the prepared root and receipt against member readback.
+It no longer retained a packed prefix buffer alongside the provider input or
+kept separate root and receipt byte buffers across the handoff. The worker
+still copied input into its I/O buffer, and the owner used bounded scratch
+to compare bytes. The fixture verifies the backing and publication boundaries,
+not zero-copy execution or a reduction in end-to-end latency.
+
 Collect the original result. Under the same owner, match the exact request
 and immutable input identity against the reservation and recheck the
 capture, placement epoch, selected parent, and Store frontier. A foreign

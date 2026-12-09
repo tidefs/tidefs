@@ -3581,9 +3581,14 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
-**Taken — snajpagent, one immutable rebake input:** build and retain the
-shared provider's prepared prefix in one backing. Rerun signed success and
-final-seal failure on the private branch; no provider changes on master.
+The private rebake candidate (`tidefs/tidefs@3bb1c7a67`) built the prepared
+append in one sealed backing using the shared frame encoder. The provider
+and selector verification used that same backing. The seal and bounded-view
+test, four Pool tests, and six signed Linux runs passed. Final-seal failures
+still withheld live acknowledgment and recovered the selected successor on
+fresh read-only open. The provider still uses an I/O buffer. No runtime
+change or throughput claim. Signed matrix log SHA-256:
+`8b76b8172559cbf14be00c8c231c3a397604183899ce138482bd4c8e0bf6b7e5`.
 
 The private signed rebake fixture (`tidefs/tidefs@0b0caf6ad`) injected the
 same Runtime final-seal failure after selection twice per path. Both serial
