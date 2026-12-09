@@ -217,3 +217,36 @@ for v, value in ((left, 0x78), (right, 0x67)):
 assert left.packs() == {stranded} and quota(21) == 4 * BLOCK
 assert stranded.stat().st_ino == stranded_ino and stranded.read_bytes() == stranded_bytes
 print('PASS: a new carrier bypassed a full stale project; sibling refreshed and both members reopened exact', flush=True)
+
+
+def set_limit(project, kib):
+    sp.run([ROOT / 'quota', DEVICE, str(project), str(kib)], check=True, timeout=10)
+
+
+set_limit(22, 16)
+with left.attached('recovery-guard', readonly=True) as (a, _), right.attached('quota-recovery', follow=True) as (b, log):
+    old = installed(right, b, 0x67)
+    seq = right.diskseq
+    write(b, 0x89)
+
+    def stays_bypassed():
+        for _ in range(24):
+            exact(a, 0x78)
+            exact(b, 0x89)
+            assert right.packs() == {old} and quota(22) == 4 * BLOCK
+            time.sleep(0.04)
+
+    stays_bypassed()
+    set_limit(22, 40)
+    stays_bypassed()  # Extra room alone never retries the same committed view.
+    write(b, 0x9a)
+    new = installed(right, b, 0x9a, old)
+    until(lambda: right.packs() == {new}, log.read_text)
+    assert right.diskseq == seq and quota(22) == 4 * BLOCK
+    exact(a, 0x78)
+    exact(b, 0x9a)
+assert ' quota_bypasses=1 error=None' in log.read_text(), log.read_text()
+assert not right.packs() and quota(22) == BLOCK
+with right.attached('quota-recovery-reopen', readonly=True) as (b, _):
+    exact(b, 0x9a)
+print('PASS: quota-bypassed view stayed uncached; a newer view recovered on the same live device', flush=True)
