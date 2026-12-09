@@ -837,6 +837,12 @@ OpenZFS comparison or a full-archive pass. Installed CLI SHA-256:
 Archive SHA-256: `ef6de4ac123f5bdad259e442fa367d063348fae1bd6fd04620cc82f3d44cad30`.
 Run log SHA-256: `ddba1814fe59891fe6ae3cb5d6f72085721933476712c84796b8aa2a2997d640`.
 
+**Taken — snajpagent, source-tree owner-cut checker:** keep the Linux archive
+checker’s exact sync-and-immediate-mount-owner-kill sequence reproducible
+from Git. Check the installed FUSE owner and disposable member before the
+cut. This is checker/fixture custody, not the selftests mirror comparison,
+a benchmark result, or a change to the mounted runtime.
+
 **Keep both mounted close failure checks.** The
 [fixture](../validation/mounted-close-member-write-failure/README.md) runs
 on fresh file-backed raw members using the installed default FUSE mount.
