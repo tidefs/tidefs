@@ -98,7 +98,7 @@ static void span_range(int fd, int seed) {
     printf("M2:volume-fragment-read-ops-per-sec %.1f\n", samples / t);
 }
 
-static void verify_pressure(int fd, int volume, unsigned done) {
+static void verify_pressure(int fd, int volume, unsigned done, int held) {
     const int pages = volume ? VOLUME_PAGES : FILE_PAGES;
     for (int p = 0; p < pages; ++p) {
         unsigned key = 0;
@@ -110,6 +110,7 @@ static void verify_pressure(int fd, int volume, unsigned done) {
             unsigned first = (unsigned)p - 16;
             if (done > first) key = 1000 + first + ((done - 1 - first) / 32) * 32;
         }
+        if (held && p == (volume ? 300 : 5)) key = 37251;
         fill(key);
         if (pread(fd, got, PAGE, (off_t)p * PAGE) != PAGE) fail("read pressure prefix");
         if (memcmp(expected, got, PAGE)) {
@@ -132,12 +133,48 @@ static const char *pressure_op(int fd, unsigned done) {
     return NULL;
 }
 
-static int mixed_pressure(int writing, const char *prefix) {
+/* Keep one accepted write out of the selected root while its sibling syncs. */
+static void hold_during_sibling_pressure(int f, int v, int hold_volume,
+                                        unsigned *volumes, unsigned *files) {
+    while (*volumes < 544) {
+        if (pressure_op(v, *volumes)) fail("pressure before held write");
+        if (++*volumes % 8 == 0) {
+            if (pressure_op(f, *files)) fail("pressure before held write");
+            ++*files;
+        }
+    }
+    int held = hold_volume ? v : f, sibling = hold_volume ? f : v;
+    unsigned *count = hold_volume ? files : volumes;
+    const unsigned limit = hold_volume ? 512 : 4096;
+    put(held, hold_volume ? 300 : 5, 37251);
+    puts("M2:mixed-held-write-accepted"); fflush(stdout);
+    const char *stopped = NULL;
+    while (*count < limit) {
+        stopped = pressure_op(sibling, *count);
+        if (stopped) break;
+        ++*count;
+    }
+    // Refusal must happen before the sibling's write is admitted. Sync the
+    // original held write on the same descriptor, before close or export.
+    if (stopped && strcmp(stopped, "write")) fail("sibling refused an accepted write");
+    barrier(held);
+    printf("M2:mixed-held-write-synced %s %u %u %s\n",
+           hold_volume ? "ublk" : "fuse", *volumes, *files,
+           stopped ? "write-refused" : "limit");
+}
+
+static int mixed_pressure(int writing, const char *prefix, int held) {
     const int mode = (writing ? O_RDWR : O_RDONLY) | O_DIRECT | O_NOFOLLOW;
     int f = open("/mnt/data", mode), v = open(getenv("M2_MIXED_DISK"), mode);
     if (f < 0 || v < 0) fail("open pressure carriers");
+    uint64_t len = 0;
+    struct stat st;
+    if (ioctl(v, BLKGETSIZE64, &len) || len != (uint64_t)VOLUME_PAGES*PAGE) fail("pressure volume geometry");
+    if (fstat(f, &st) || st.st_size != FILE_PAGES*PAGE) fail("pressure file geometry");
     unsigned volumes = 0, files = 0;
-    if (writing) {
+    if (writing && held >= 0) {
+        hold_during_sibling_pressure(f, v, held, &volumes, &files);
+    } else if (writing) {
         const char *stopped = NULL;
         int file = 0;
         // Bounded reuse workload: 32 pages on each open carrier. Every
@@ -159,11 +196,11 @@ static int mixed_pressure(int writing, const char *prefix) {
         fflush(stdout);
     } else {
         char tail;
-        if (sscanf(prefix, "%u:%u%c", &volumes, &files, &tail) != 2 || volumes > 4096 || files > volumes / 8)
+        if (sscanf(prefix, "%u:%u%c", &volumes, &files, &tail) != 2 || volumes > 4096 || files > (held >= 0 ? 512 : volumes / 8))
             return 2;
     }
-    verify_pressure(f, 0, files);
-    verify_pressure(v, 1, volumes);
+    verify_pressure(f, 0, files, held == 0);
+    verify_pressure(v, 1, volumes, held == 1);
     printf("M2:mixed-pressure-exact %u %u\n", volumes, files);
     if (close(v) || close(f)) fail("close pressure consumers");
     return 0;
@@ -171,8 +208,12 @@ static int mixed_pressure(int writing, const char *prefix) {
 
 int main(int argc, char **argv) {
     if (argc != 3) return 2;
-    if (!strcmp(argv[1], "pressure-fill")) return mixed_pressure(1, NULL);
-    if (!strcmp(argv[1], "pressure-reopen")) return mixed_pressure(0, argv[2]);
+    if (!strcmp(argv[1], "pressure-fill")) return mixed_pressure(1, NULL, -1);
+    if (!strcmp(argv[1], "pressure-reopen")) return mixed_pressure(0, argv[2], -1);
+    if (!strcmp(argv[1], "pressure-hold-fuse")) return mixed_pressure(1, NULL, 0);
+    if (!strcmp(argv[1], "pressure-hold-ublk")) return mixed_pressure(1, NULL, 1);
+    if (!strcmp(argv[1], "pressure-reopen-fuse")) return mixed_pressure(0, argv[2], 0);
+    if (!strcmp(argv[1], "pressure-reopen-ublk")) return mixed_pressure(0, argv[2], 1);
     const int span_seed = !strcmp(argv[1], "span-seed");
     if (span_seed || !strcmp(argv[1], "span-verify")) {
         const char *path = getenv("M2_MIXED_DISK");

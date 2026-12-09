@@ -289,6 +289,13 @@ space without increasing the member's written-sector counter. The fresh
 attachment must still export precisely 8 MiB, with the old bytes and holes.
 Use `--ordinary-ublk-map` for successful resize, regrowth and rollback.
 
+Run `--mixed-hold-pressure fuse` and `--mixed-hold-pressure ublk` to hold one
+successful direct write without syncing it. The other carrier issues bounded
+synced overwrites; any refusal must be at write admission, not `fsync`. The
+original descriptor must then sync successfully. Both carriers are read back
+live and after clean export and a fresh guest boot, including the held page,
+acknowledged overwrite prefixes, guards, holes and geometry.
+
 ## Local import after PID reuse
 
 Run `--import-pid-reuse fuse` and `--import-pid-reuse ublk` with the packaged

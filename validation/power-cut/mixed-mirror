@@ -9,7 +9,7 @@ fi
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]; [ -c /dev/fuse ]
 mode=${1%%:*}; order=${1#*:}
-case "$mode" in seed|interrupt|advance|selected|final|refuse|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen) :;; *) exit 2;; esac
+case "$mode" in seed|interrupt|advance|selected|final|refuse|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
 case "$order" in file-first|volume-first) :;; *) exit 2;; esac
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$($bb cat /test-key)"
 pool=mirrorcut
@@ -36,7 +36,8 @@ if [ "$mode" = refuse ]; then
     $bb grep -q 'raw canonical\|heterogeneous placement receipt\|checksum mismatch' /owner.log
     echo 'M2:mixed-damaged-prepare-refused'; exit 0
 fi
-if [ "$mode" = seed ] || [ "$mode" = busy-export ] || [ "$mode" = drain-fail ] || [ "$mode" = shutdown-fail ] || [ "$mode" = secondary-close-fail ] || [ "$mode" = span-seed ] || [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ] || [ "$mode" = pressure-fill ] || [ "$mode" = pressure-resize ]; then
+case "$mode" in pressure-fill|pressure-resize|pressure-hold-*) pressure_seed=yes;; *) pressure_seed=no;; esac
+if [ "$mode" = seed ] || [ "$mode" = busy-export ] || [ "$mode" = drain-fail ] || [ "$mode" = shutdown-fail ] || [ "$mode" = secondary-close-fail ] || [ "$mode" = span-seed ] || [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ] || [ "$pressure_seed" = yes ]; then
     tidefsctl pool create "$pool" --no-mount --redundancy "$redundancy" --devices "$@"
     tidefsctl volume create "$pool/v" --size 8388608 --devices "$@"
     if [ "$mode" = shutdown-fail ] || [ "$mode" = secondary-close-fail ]; then
@@ -53,7 +54,7 @@ for field in "pool_name=$pool" "device_count=$#" "redundancy_policy=$redundancy"
     [ "$($bb grep -Fxc "  $field" /layout.log)" = "$#" ]
 done
 echo "M2:mixed-layout $redundancy $#"
-if [ "$mode" = pressure-reopen ]; then
+if [ "${mode#pressure-reopen}" != "$mode" ]; then
     $bb grep -q 'pool_state=EXPORTED' /layout.log
 fi
 if [ "$mode" = interrupt ]; then
@@ -242,12 +243,15 @@ elif [ "$mode" = shutdown-fail ] || [ "$mode" = shutdown-recover ] || [ "$mode" 
     $bb cmp /expected-secondary /secondary/receipt
     echo 'M2:mixed-secondary-exact'
     m2-consumer verify-seed "$order"
-elif [ "$mode" = pressure-fill ] || [ "$mode" = pressure-resize ]; then
+elif [ "$pressure_seed" = yes ]; then
+    # Keep the expected kernel ENOSPC message in the ring buffer rather than
+    # letting it interleave with the consumer's serial result record.
+    $bb dmesg -n 3
     m2-consumer busy-seed "$order"
-    m2-consumer pressure-fill "$order"
-elif [ "$mode" = pressure-reopen ]; then
+    case "$mode" in pressure-resize) m2-consumer pressure-fill "$order";; *) m2-consumer "$mode" "$order";; esac
+elif [ "${mode#pressure-reopen}" != "$mode" ]; then
     for arg in $($bb cat /proc/cmdline); do case "$arg" in tidefs_pressure=*) prefix=${arg#*=};; esac; done
-    m2-consumer pressure-reopen "$prefix"
+    m2-consumer "$mode" "$prefix"
 elif [ "$mode" = span-seed ] || [ "$mode" = span-verify ]; then
     m2-consumer "$mode" "$order"
     if [ "$mode" = span-verify ]; then
@@ -313,7 +317,7 @@ $bb cat /export.log
 wait "$owner"
 [ ! -e "$disk" ]; if $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; then exit 1; fi
 echo 'M2:mixed-clean-export'
-if [ "$mode" = pressure-fill ] || [ "$mode" = pressure-resize ]; then
+if [ "$pressure_seed" = yes ]; then
     tidefsctl pool scan --devices "$@" | $bb grep -q 'pool_state=EXPORTED'
     echo M2:mixed-pressure-exported-label
 fi

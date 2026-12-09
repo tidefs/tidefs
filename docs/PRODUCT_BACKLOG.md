@@ -7483,14 +7483,18 @@ handles open and booting a fresh guest recovered the live volume, clone,
 original snapshot, and file exactly. Only the plain span rollover was
 selected; no compacted inventory or new allocation was observed.
 
-**Taken — session six, accepted cross-carrier write admission.** On the
-installed `b0b2b2640` package, an accepted direct ublk write retained enough
-Pool credit to sync after 512 sibling FUSE commits. In the converse probe, an
-accepted direct FUSE write synced after ublk reached a real write-time
-`ENOSPC` at 803 commits, and export was clean. Replace these ad hoc probes
-with one two-direction Linux gate and cold-reopen exact verification. Scope is
-the ordinary singleton mixed owner; this does not establish reuse, power-loss
-behavior or OpenZFS-class performance.
+**An accepted write can still sync under sibling pressure.** The installed
+`b0b2b2640` package passed both `--mixed-hold-pressure` arms on a fresh
+16 MiB singleton member with Linux `7.0.0-44-generic`. A held FUSE write
+synced after ublk reached write-time `ENOSPC` at 803 acknowledged overwrites.
+A held ublk write synced after the file reached the test limit of 512 synced
+overwrites; this arm did not exhaust the member. Each arm checked both live
+images, exported cleanly, and recovered the same acknowledged bytes, holes,
+guards and geometry in a fresh guest. This covers one outstanding direct
+write per arm, not writeback-cache insolvency, sustained reuse or throughput.
+FUSE and ublk log SHA-256, respectively:
+`d0e563b71e20ac3f8b200c1a5bfe63029084836dbddab2ac38d7142fef3b3678`,
+`4dc08c42596e7ac4bde6c86241392ab1d1af02138a783acc742f55ffd123d2f6`.
 
 The integrated [mixed low-space gate](../validation/power-cut/README.md#mixed-low-space-refusal-and-reopen)
 checked a different outcome: clean export after admission refuses. The
@@ -7502,7 +7506,7 @@ the next direct ublk write returned `ENOSPC` before its flush. Both still-open
 carriers read back all acknowledged pages, holes and guards exactly. The
 Pool drained, wrote `EXPORTED` to the member label, and reopened both
 carriers byte-exact in a fresh guest. This is safe refusal and clean close,
-not sustained reuse or a fix for refusal after an accepted write. The
+not sustained reuse. The held-write gate above checks a separate boundary. The
 summary log SHA-256 for both runs is
 `975f1aabd6095a0b3878d061d3ee82bfb5799f8fc5779d43250c5fc038c14dfe`.
 

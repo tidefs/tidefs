@@ -50,8 +50,8 @@ def stage(opts, dst):
             (out / name).mkdir()
         files = [(opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'),
                  (here / 'init', 'init')]
-        if opts.mixed_mirror or opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss:
-            if opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss:
+        if opts.mixed_mirror or opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss:
+            if opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss:
                 (out / 'mixed-single-prefix').touch()
             files.append((here / 'mixed-mirror', 'mixed-mirror'))
             (out / 'test-key').write_text(os.urandom(32).hex())
@@ -74,7 +74,7 @@ def stage(opts, dst):
             shutil.copyfile(candidate, out / name)
             (out / name).chmod(0o755)
         (out / 'bin/sh').symlink_to('busybox')
-        source = 'mixed-consumer.c' if (opts.mixed_mirror or opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss) else 'consumer.c'
+        source = 'mixed-consumer.c' if (opts.mixed_mirror or opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss) else 'consumer.c'
         run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-static', here / source,
             '-o', out / 'bin/m2-consumer')
         if injector:
@@ -98,7 +98,7 @@ def stage(opts, dst):
 
 def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_cmdline=""):
     dst = opts.artifacts
-    kvm = bool(members) or opts.mixed_export or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
+    kvm = bool(members) or opts.mixed_export or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
     machine, cpu = ('q35,accel=kvm', 'host') if kvm else ('q35,accel=tcg', 'max')
     argv = ['qemu-system-x86_64', '-machine', machine, '-cpu', cpu,
             '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
@@ -115,7 +115,7 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_
     with sp.Popen(argv, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT) as vm, \
             (dst / f'{mode}.console').open('xb') as log, selectors.DefaultSelector() as poll:
         poll.register(vm.stdout, selectors.EVENT_READ)
-        deadline = time.monotonic() + (220 if opts.ordinary_fuse_pressure or opts.mixed_pressure or opts.mixed_resize_pressure else 55)
+        deadline = time.monotonic() + (220 if opts.ordinary_fuse_pressure or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure else 55)
         pending = b''
         try:
             while (remaining := deadline - time.monotonic()) > 0:
@@ -389,6 +389,8 @@ def main():
                        help='retain a detached secondary close error across a busy primary and export retry')
     modes.add_argument('--volume-fragment-reads', choices=('single', 'repeated'),
                        help='count exact backing payload reads of a fragmented named-volume range')
+    modes.add_argument('--mixed-hold-pressure', choices=('fuse', 'ublk'),
+                       help='sync an already accepted write after pressure from the sibling carrier')
     modes.add_argument('--mixed-resize-pressure', action='store_true',
                        help='verify low-space shrink refuses without writing and reopens exact')
     modes.add_argument('--mixed-pressure', action='store_true',
@@ -524,29 +526,41 @@ def main():
              expect=('M2:volume-fragment-spans-exact', 'M2:volume-fragment-read-ops-per-sec ',
                      f'M2:volume-fragment-base-fetches {loads} matched', 'M2:mixed-clean-export'))
         return
-    if opts.mixed_pressure or opts.mixed_resize_pressure:
+    if opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure:
         disk = dst / 'singleton.raw'
-        resize = opts.mixed_resize_pressure
-        resize_markers = ('M2:mixed-resize-refused-without-writes',) if resize else ()
+        resize, held = opts.mixed_resize_pressure, opts.mixed_hold_pressure
+        markers = ('M2:mixed-resize-refused-without-writes',) if resize else ()
+        if held:
+            markers = ('M2:mixed-held-write-accepted', f'M2:mixed-held-write-synced {held} ')
         with disk.open('xb') as image:
             image.truncate(16 << 20)
-        mode = 'pressure-resize' if resize else 'pressure-fill'
+        mode = f'pressure-hold-{held}' if held else 'pressure-resize' if resize else 'pressure-fill'
         seen = boot(opts, f'mixed-{mode}:volume-first', disk,
                     expect=('M2:mixed-pressure-exact ', 'M2:mixed-clean-export',
-                            'M2:mixed-pressure-exported-label', *resize_markers))
+                            'M2:mixed-pressure-exported-label', *markers))
         exact = next(line for line in seen if line.startswith('M2:mixed-pressure-exact '))
         _, volumes, files = exact.split()
-        refused = [line.split()[1:] for line in seen if line.startswith('M2:mixed-pressure-refused ')]
-        file_boundary = int(volumes) // 8
-        if refused == [['ublk-write', volumes, files]]:
-            enough = int(volumes) >= 32 and int(files) == file_boundary
-        elif refused == [['fuse-write', volumes, files]]:
-            enough = int(volumes) >= 32 and int(files) == file_boundary - 1 and int(volumes) % 8 == 0
+        v, f = int(volumes), int(files)
+        if held:
+            synced = next(line.split() for line in seen if line.startswith(markers[1]))
+            sibling, warm, limit = (f, 68, 512) if held == 'ublk' else (v, 544, 4096)
+            enough = (synced[2:4] == [volumes, files]
+                      and (v == 544 if held == 'ublk' else f == 68)
+                      and ((warm < sibling < limit and synced[4:] == ['write-refused'])
+                           or (sibling == limit and synced[4:] == ['limit'])))
+            boundary = synced
         else:
-            enough = not refused and (int(volumes), int(files)) == (4096, 512)
+            boundary = [line.split()[1:] for line in seen if line.startswith('M2:mixed-pressure-refused ')]
+            if boundary == [['ublk-write', volumes, files]]:
+                enough = v >= 32 and f == v // 8
+            elif boundary == [['fuse-write', volumes, files]]:
+                enough = v >= 32 and f == v // 8 - 1 and v % 8 == 0
+            else:
+                enough = not boundary and (v, f) == (4096, 512)
         if not enough:
-            raise RuntimeError(f'unexpected pressure boundary: {refused}, prefix {volumes}/{files}')
-        reopened = boot(opts, 'mixed-pressure-reopen:volume-first', disk,
+            raise RuntimeError(f'unexpected pressure boundary: {boundary}, prefix {volumes}/{files}')
+        reopen = f'pressure-reopen-{held}' if held else 'pressure-reopen'
+        reopened = boot(opts, f'mixed-{reopen}:volume-first', disk,
                         expect=('M2:mixed-pressure-exact ', 'M2:mixed-clean-export'),
                         extra_cmdline=f'tidefs_pressure={volumes}:{files}')
         if exact not in reopened:
