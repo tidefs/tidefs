@@ -23,7 +23,7 @@ not to a newer build or another carrier. No row qualifies a release yet.
 | Local mounted filesystem | Create and mount, exact sparse reopen and offline snapshot rollback across owner cuts, one-member corruption repair on a mirror, and acknowledged rename recovery after VM cuts. | Close the matched FUSE performance gaps: `generic/001` was 13.14× ext4 RAID1 (limit 1.25×), and the fixed source-tree slice was 29.02× OpenZFS by elapsed medians. Verify near-full progress and repeat recovery on the accepted build. |
 | Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on `6aa7d8735`. | Repeat sustained reuse and recovery on the combined build. The [matched named ublk run](#local-block-volume-and-shared-transaction-owner) reopened exactly but reached 38.3% of OpenZFS throughput and 2.28× its p95 latency. Retest after reducing durable write cost. |
 | Clustered mounted filesystem | A real FUSE holder read exact committed data after leader loss; the small reclaimable voter caught up on its original media. Separate VM cuts checked rename, overwrite, and reopen. | Bound capacity refusal, replay, and fencing across the supported roster; repeat on the combined build. The mounted rename improvement is not matched OpenZFS acceptance. |
-| Clustered block volume | A real Linux ublk holder verified lost-reply recovery, minority refusal, and exact readback on fresh voters. Guest and host handoff has separate evidence. | Resolve the intermittent healthy ublk `EIO` and independently replay sustained I/O and leader/route loss on the combined build. The existing loopback/zvol comparison is not equivalent to physical failure domains and misses performance on both measures. |
+| Clustered block volume | A real Linux ublk holder verified lost-reply recovery and minority refusal. An independent installed run on `0ddaf677` read back all 1,024 blocks before an all-voter VM cut and after recovery over software RoCE. | Repeat sustained I/O and leader/route-loss tests on the combined build. The passing run does not explain every earlier healthy `EIO`. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
 
 Across all rows, record installation, administration, data and error behavior,
 recovery cuts, and the applicable [performance results](TEST_SIGNAL_POLICY.md#performance-acceptance)
@@ -14142,6 +14142,19 @@ and timed out when the leader was cut off. `QuorumCut.v` checks that the
 last round must supply its own majority and applied floor before expiry.
 The native comparison log SHA-256 is
 `ac7ce10a1df74ac4bf6aa758c4eb4d8007455dcd7e91caa51b5e31ded28c698c`.
+
+An independent replay with the installed default `tidefs/tidefs@0ddaf677`
+passed the 8-block setup check and the [1,024-block all-voter cut](../validation/clustered-ublk-cut/README.md#read-the-recovered-volume-through-rxe)
+on Linux `7.0.0-44-generic`. The original Linux ublk writer flushed and read
+back all 1,024 distinct 4 KiB blocks before returning its grant. After all
+three voter VMs were killed, a lone voter refused a fresh attachment without
+creating a block device. With the three original media reopened, a fresh
+ublk reader verified all blocks, the unwritten guard, and the volume bounds.
+The switch observed 32,896 forward and 2,056 reverse RoCEv2 packets; the
+reader and source completed grant return. This is not a hardware RNIC or
+physical power test, a matched performance result, or a root cause for every
+earlier intermittent EIO. Sustained run log SHA-256:
+`15a09f95dd79b0e7f22be52ff33fb31f0a710e89d082c35f492cf113a5862ed7`.
 
 The installed `c06d0443c` plus patch build (CLI SHA-256
 `5860c708151d6278cfcdd1bc48fe804d8ecc936f1d5360f75736f6eea30b2388`)
