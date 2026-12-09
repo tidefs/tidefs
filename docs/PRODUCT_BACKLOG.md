@@ -2929,6 +2929,10 @@ exact costs; it does not find an assignment, restore data, or establish
 a deadline. Check topology separately on the same assignment. No planner
 or repair behavior changed.
 
+**Taken — snajpagent, raw EC repair rewrite baseline:** on a file-backed
+2+1 Pool, compare one and two missing shard bodies, account for rewritten
+shard records, and verify cold receipt selection. No repair or topology change.
+
 The ordinary local erasure Pool defaults to two dedicated parity workers
 for eligible receipt stripes. Encoding and the reconstruction helper calculate
 disjoint byte windows without owning placement or publication. Healthy
