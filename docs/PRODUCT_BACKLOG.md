@@ -8436,13 +8436,31 @@ preselection cut, and busy-export refusal followed by exact cold reopen.
 This does not qualify mirror admission, sustained reuse, or physical
 power-loss behavior.
 
-**Taken — session six, mirrored mounted snapshot admission.** Extend the
-existing mixed FUSE and named ublk pressure run to two healthy raw mirror
-members. With a previously accepted ublk write held open, the first
-mounted snapshot `ENOSPC` must leave both members untouched; the original
-block descriptor must still sync, and cold reopen must verify both carriers
-and the selected names. This is the administrative snapshot's append plan,
-not general mirrored placement, sustained reclaim, or per-dataset intent.
+**Mounted filesystem snapshot admission on a healthy raw mirror.**
+The `153cb5c9f` control on two 12 MiB members accepted a held ublk write
+and then selected 103 filesystem snapshots. The next snapshot refused
+without writing, but the original ublk descriptor could no longer `fsync`
+(`ENOSPC`). No durability acknowledgement for that write was observed.
+
+`8326bfa98` charges the exact mounted snapshot append plan and preserves
+held logical data credit on each member before writing either one. The
+[model](../proofs/local-root/VolumeResizePublication.v) in `3a71f4ed5`
+checks refusal and held-credit preservation given exact member costs;
+it does not prove selector or device ordering. A raw-member regression
+also checks both frontiers and the held volume on unequal members.
+
+The exact installed `7d643db85` (CLI SHA-256
+`77da8fb723511db0700b5c4547ffdfd58e7597cc8ac1135b9c4413bcb83a8b68`)
+passed on Linux `7.0.0-44-generic` in KVM. After 128 synced ublk overwrites,
+16 synced FUSE overwrites, and 70 successful additional snapshots, `new70`
+returned `ENOSPC` without a sector write on either member. The original
+ublk descriptor then synced. Clean export and a fresh boot verified both
+carriers, the retained file, and the exact snapshot names. The replay used
+a host timeout of 420 seconds after the original 220-second run expired
+just after the held sync; no acceptance checks changed. Successful run
+log SHA-256 `c0570965e726b3e91a35ae41841f37ef717618da0f76a775d7154bd27f57b5e3`.
+Degraded placement, wider layouts, sustained reuse and physical power loss
+are not qualified by this check.
 
 `40ac65b5` checks the next raw reclaim-queue delta before staging it. A
 refused delta leaves the prior queue syncable; all 25 raw-member tests passed
