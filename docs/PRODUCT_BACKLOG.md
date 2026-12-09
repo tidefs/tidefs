@@ -8781,6 +8781,16 @@ checkpoint and receipt-generation tests passed. Rocq checked preservation
 of selected and held births under the filter, not recovery I/O. This is
 small metadata reclamation, not a full-member reuse fix.
 
+The installed integrated release `1354b5103`, also including `bd7bbc4c8`,
+reran the stock full-copy gate on separate 256 MiB Linux loop members.
+Strict and writeback each wrote 257,687,552 bytes and 61 complete files
+on pass one, then zero bytes on pass two before the `blob-055` metadata
+assertion stopped the run. In separate `--first-write` trials both modes
+returned `ENOSPC` on the first 128 KiB write to `blob-000` after a successful
+truncate. Neither workload reached its cold-recovery gate. The release
+CLI SHA-256 was
+`b254b743f75c7a9adcdc03866bf989be6e87f88b5236fc2e45181ab4446b8e90`.
+
 Session three is replacing the singleton raw allocator's one-window search
 with selected, disjoint append ranges and one ordered replay frontier.
 A range transition must be bound to the current epoch and exact next birth;
