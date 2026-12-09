@@ -7430,6 +7430,12 @@ fallbacks during the timing. Wide reads improved in each pair (median
 and guest CPU steal ranged from 31% to 38%. This does not qualify small
 reads, OpenZFS parity, or a cache tier.
 
+**Taken — Pool cache delivery, auxiliary-pack read comparison:** compare
+the existing canonical ublk auxiliary pack with an OpenZFS zvol on the
+same host and equivalent backing. Use the same exact direct-read workload
+and warm-up, with a member-only TideFS control and verified pack hits in
+the pack arm. No runtime policy, quota, or named-volume changes.
+
 Linux auxiliary pack preparation now writes and syncs an anonymous file
 before linking its final name without replacement. In the canonical ublk
 test, a second-frame write error left one named partial pack on the control
