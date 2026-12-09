@@ -9250,7 +9250,7 @@ impl PoolDatasetOwner {
     }
 
     pub fn statfs(&mut self) -> Result<FileSystemStatfs> {
-        let physical = self.store.physical_capacity()?;
+        let physical = self.store.unreserved_capacity(self.dirty_file_reservations())?;
         let live_pool_counters = PoolPhysicalCountersV1::mounted_authority_from_capacity(
             physical.total_bytes,
             physical.used_bytes,
@@ -12654,8 +12654,8 @@ impl PoolDatasetOwner {
         Ok(self.adjust_for_write_buffer(inode_id, result))
     }
 
-    fn check_unwritten_growth(&self, live: u64, new_unwritten: u64) -> Result<()> {
-        let siblings = self.parked_filesystems.iter().filter_map(|(id, engine)| {
+    fn dirty_parked_file_reservations(&self) -> impl Iterator<Item = (DatasetId, u64)> + '_ {
+        self.parked_filesystems.iter().filter_map(|(id, engine)| {
             let space = &engine.state.space_accounting;
             space.has_pending_delta().then(|| {
                 (
@@ -12663,9 +12663,21 @@ impl PoolDatasetOwner {
                     space.projected_counters_after_pending().reserved_bytes,
                 )
             })
-        });
+        })
+    }
+
+    fn dirty_file_reservations(&self) -> impl Iterator<Item = (DatasetId, u64)> + '_ {
+        let space = &self.filesystem.state.space_accounting;
+        let active = space.has_pending_delta().then(|| (
+            self.object_keyspace().dataset_id(),
+            space.projected_counters_after_pending().reserved_bytes,
+        ));
+        self.dirty_parked_file_reservations().chain(active)
+    }
+
+    fn check_unwritten_growth(&self, live: u64, new_unwritten: u64) -> Result<()> {
         self.store
-            .check_unwritten_growth(self.object_keyspace().dataset_id(), live, new_unwritten, siblings)
+            .check_unwritten_growth(self.object_keyspace().dataset_id(), live, new_unwritten, self.dirty_parked_file_reservations())
             .map_err(|error| self.map_physical_capacity_error(error))
     }
 

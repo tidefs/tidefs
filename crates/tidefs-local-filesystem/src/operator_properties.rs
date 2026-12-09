@@ -212,7 +212,7 @@ impl PoolDatasetOwner {
     }
 
     pub fn operator_pool_properties(&self, selector: &str, live: bool) -> PropertyRows {
-        pool_properties(self.pool_runtime(), selector, live)
+        pool_properties(self.pool_runtime(), selector, live, self.dirty_file_reservations())
     }
 }
 
@@ -244,12 +244,17 @@ pub fn volume_properties(runtime: &tidefs_pool_runtime::PoolRuntime, path: &str,
     dataset_metadata(runtime, path, selector, "live-owner").map(|(rows, _, _)| rows)
 }
 
-pub fn pool_properties(runtime: &tidefs_pool_runtime::PoolRuntime, selector: &str, live: bool) -> PropertyRows {
+pub fn pool_properties(
+    runtime: &tidefs_pool_runtime::PoolRuntime,
+    selector: &str,
+    live: bool,
+    dirty_filesystems: impl Iterator<Item = (crate::DatasetId, u64)>,
+) -> PropertyRows {
     let mut rows = PropertyRows::configured(selector, &tidefs_dataset_properties::build_pool_registry(), runtime.pool_properties());
     let source = if live { "live-owner" } else { "offline-root" };
     let names = POOL_CAPACITY;
     if names.iter().any(|name| PropertyRows::wants(selector, name)) {
-        let capacity = runtime.physical_capacity().ok();
+        let capacity = runtime.unreserved_capacity(dirty_filesystems).ok();
         rows.measured(selector, names[0], PropertyType::Size, capacity.map(|v| PropertyValue::Size(v.total_bytes)), source);
         rows.measured(selector, names[1], PropertyType::Size, capacity.map(|v| PropertyValue::Size(v.used_bytes)), source);
         rows.measured(selector, names[2], PropertyType::Size, capacity.map(|v| PropertyValue::Size(v.available_bytes)), source);

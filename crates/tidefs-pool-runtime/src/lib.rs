@@ -903,6 +903,20 @@ impl PoolRuntime {
         self.capacity_after_claims(self.pending_payload.total())
     }
 
+    /// Capacity for new allocations, not for conversion of an existing grant.
+    /// A dirty filesystem may still recover its selected grant. Only its growth
+    /// over that grant is an additional liability; detached grants remain held.
+    /// Supply at most one live projection per dirty filesystem.
+    pub fn unreserved_capacity(
+        &self,
+        dirty: impl Iterator<Item = (DatasetId, u64)>,
+    ) -> Result<PoolPhysicalCapacity> {
+        let promised = dirty.fold(self.root.file_reservations.total, |sum, (id, live)| {
+            sum.saturating_add(live.saturating_sub(self.filesystem_reserved_bytes(id)))
+        });
+        self.capacity_after_claims(self.pending_payload.total().saturating_add(promised))
+    }
+
     // A publisher may spend its own reservation. External observers and new
     // requests may not spend anyone's. Never acquire the claim lock here.
     fn capacity_after_claims(&self, claimed: u64) -> Result<PoolPhysicalCapacity> {

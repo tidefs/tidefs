@@ -2109,13 +2109,13 @@ fn standalone_block_admin_request(
                     Ok(family) => family,
                     Err(error) => return live_admin_typed_error(error),
                 };
-                return pool_properties(&runtime, "all", true).list("pool list-props", family, units);
+                return pool_properties(&runtime, "all", true, std::iter::empty()).list("pool list-props", family, units);
             }
             let property = match required_request_arg_str(&request.args, "property") {
                 Ok(property) => property,
                 Err(error) => return live_admin_typed_error(error),
             };
-            pool_properties(&runtime, property, true).render(&request.pool, &request.pool, "pool", property, wants_json, units)
+            pool_properties(&runtime, property, true, std::iter::empty()).render(&request.pool, &request.pool, "pool", property, wants_json, units)
         }
         LivePoolAdminCommand::DatasetGet | LivePoolAdminCommand::DatasetListProps => {
             let (path, kind) = match (

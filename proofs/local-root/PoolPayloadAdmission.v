@@ -211,3 +211,15 @@ Proof. intros H F. pose proof (parked_selection_covered _ _ H); lia. Qed.
 Lemma add_unselected_growth old live :
   old + (live - old) = Nat.max old live.
 Proof. lia. Qed.
+
+(* A capacity observer owns no file grant. Include the selected sum for
+   detached filesystems; any dirty filesystem could retain its old grant or
+   publish its new one. An unpublished release is not generally free space. *)
+Definition unreserved_bytes free pending detached entries :=
+  free - (pending + detached + parked_floor entries).
+Theorem observer_excludes_each_possible_grant free pending detached entries chosen :
+  Forall2 (fun p n => n = fst p \/ n = snd p) entries chosen ->
+  unreserved_bytes free pending detached entries <=
+    free - (pending + detached + fold_right Nat.add 0 chosen).
+Proof. intro H. unfold unreserved_bytes.
+  pose proof (parked_selection_covered entries chosen H). lia. Qed.
