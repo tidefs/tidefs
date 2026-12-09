@@ -8140,7 +8140,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());
         create_volume(&mut pool, "first", 5);
-        create_volume(&mut pool, "second", 5);
+        create_volume(&mut pool, "second", 6);
         let mut first = pool.open_volume_export("first").unwrap();
         let mut second = pool.open_volume_export("second").unwrap();
         for (volume, byte) in [(&mut first, 0x31), (&mut second, 0x52)] {
