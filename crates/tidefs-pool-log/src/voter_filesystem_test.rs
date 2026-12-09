@@ -110,7 +110,16 @@ async fn committed_filesystem_rename_replays_once_and_ignores_durable_suffix() {
     let first = normal(3, payload(1, root, successor, b'a', b'b'));
     let retry = normal(4, payload(1, root, successor, b'a', b'b'));
     let conflict = normal(5, payload(1, successor, root, b'b', b'a'));
-    let suffix = normal(6, payload(2, successor, root, b'b', b'a'));
+    let mut full = payload(2, successor, successor, b'b', b'a');
+    full[0] = b'N';
+    let mut invalid = full.clone();
+    invalid[144..176].copy_from_slice(&root);
+    assert!(!d.valid_entry(&normal(6, invalid)));
+    let refusal = normal(6, full.clone());
+    let chosen_differently = normal(7, payload(2, successor, root, b'b', b'a'));
+    full[181] = b'c';
+    let changed_request = normal(8, full);
+    let suffix = normal(9, payload(3, successor, root, b'b', b'a'));
     store
         .blocking_append([
             genesis,
@@ -119,6 +128,9 @@ async fn committed_filesystem_rename_replays_once_and_ignores_durable_suffix() {
             first,
             retry.clone(),
             conflict.clone(),
+            refusal.clone(),
+            chosen_differently.clone(),
+            changed_request.clone(),
             suffix,
         ])
         .await
@@ -161,10 +173,26 @@ async fn committed_filesystem_rename_replays_once_and_ignores_durable_suffix() {
     assert_eq!(fs::read(&path).unwrap(), applied);
 
     let (mut store, mut m) = recover_filesystem(&dir, &d, 1, &path, id, false).unwrap();
-    store.save_committed(Some(log_id(6))).await.unwrap();
+    replay_canonical(&mut store, &mut m).await.unwrap();
+    store.save_committed(Some(log_id(8))).await.unwrap();
+    let decisions = m.project([refusal, chosen_differently, changed_request]).unwrap();
+    let [Decision::Write(refused), Decision::Write(repeated), Decision::Write(changed)] = decisions[..] else {
+        panic!("expected capacity decisions");
+    };
+    assert_eq!((refused.index.get(), refused.count, refused.root, refused.status),
+        (6, 0, successor, WriteStatus::NoSpace));
+    assert_eq!(refused, repeated);
+    assert_eq!(changed.status, WriteStatus::Conflict);
+    assert_eq!(m.filesystem_cursor().count(), 1);
+    assert_eq!(fs::read(&path).unwrap(), applied);
+    drop(m);
+    drop(store);
+
+    let (mut store, mut m) = recover_filesystem(&dir, &d, 1, &path, id, false).unwrap();
+    store.save_committed(Some(log_id(9))).await.unwrap();
     assert_eq!(m.applied_state().await.unwrap().0, Some(log_id(3)));
     replay_canonical(&mut store, &mut m).await.unwrap();
-    assert_eq!(m.applied_state().await.unwrap().0, Some(log_id(6)));
+    assert_eq!(m.applied_state().await.unwrap().0, Some(log_id(9)));
     assert_eq!(m.filesystem_cursor().count(), 2);
     assert_eq!(m.filesystem_cursor().root(), root);
     drop(m);

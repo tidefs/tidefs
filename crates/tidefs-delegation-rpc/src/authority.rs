@@ -74,6 +74,8 @@ pub enum WriteStatus {
     Closed,
     WrongRoot,
     Conflict,
+    /// A committed filesystem decision that changed no member state.
+    NoSpace,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WriteOutcome {

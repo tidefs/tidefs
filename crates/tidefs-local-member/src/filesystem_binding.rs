@@ -467,7 +467,11 @@ impl FilesystemVoterMember {
         let next = self.selected.advance(stamp)?;
         let reader = self.reader()?;
         let view = self.selected.checked_view(reader)?;
-        if view.rename_root(self.selected.binding.dataset, from, to, mode)? != Some(stamp.after) {
+        if view
+            .rename_root(self.selected.binding.dataset, from, to, mode)?
+            .map(|(root, _)| root)
+            != Some(stamp.after)
+        {
             return Err(Error::FilesystemBindingMismatch);
         }
         self.publish_committed_edit(next, |owner, selected| {
@@ -507,11 +511,11 @@ impl FilesystemVoterMember {
         &self,
         inode: std::num::NonZeroU64,
         edit: FileEdit<'_>,
-    ) -> Result<[u8; 32], Error> {
+    ) -> Result<([u8; 32], u64), Error> {
         self.selected
             .checked_view(self.reader()?)?
             .plan_file_edit(self.selected.binding.dataset, inode, edit)
-            .map(|p| p.0)
+            .map(|(root, _)| (root, LocalPool::BOUND_BYTE_EDIT_FRAMES as u64))
     }
 
     pub fn apply_committed_file_edit(
@@ -549,19 +553,42 @@ impl FilesystemVoterMember {
         Ok(reader)
     }
 
-    /// Compute the logical successor without staging or publishing any frame.
+    /// Compute the logical successor and number of appended dependency
+    /// frames without staging or publishing any frame.
     pub fn plan_committed_rename(
         &self,
         from: &[u8],
         to: &[u8],
         mode: RenameMode,
-    ) -> Result<Option<[u8; 32]>, Error> {
+    ) -> Result<Option<([u8; 32], u64)>, Error> {
         self.selected.checked_view(self.reader()?)?.rename_root(
             self.selected.binding.dataset,
             from,
             to,
             mode,
         )
+    }
+
+    /// Admission quote under the exclusive member custody held by the voter.
+    /// A pending member also needs the allocator frame for abandoned credit.
+    pub fn check_edit_space(&self, frames: u64) -> Result<(), Error> {
+        match self.owner.as_ref().ok_or(Error::FilesystemBindingMismatch)? {
+            FilesystemOwner::Active(owner) => owner.reserve(frames),
+            FilesystemOwner::Pending(pending) => {
+                let window = pending.filesystem_window.as_ref().ok_or(Error::InvalidAllocation)?;
+                let space = takeover_budget(
+                    pending.first_free,
+                    window.cold_start(),
+                    pending.member.layout.backup(),
+                )
+                .ok_or(Error::InvalidAllocation)?;
+                if append_fits(space.post_takeover_append_bytes, frames) {
+                    Ok(())
+                } else {
+                    Err(Error::NoSpace)
+                }
+            }
+        }
     }
 
     pub fn verify_selected(&self) -> Result<(), Error> {

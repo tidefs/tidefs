@@ -179,3 +179,29 @@ Proof. unfold byte_edit_stage. rewrite !andb_true_iff, Nat.leb_le. tauto. Qed.
 Theorem byte_edit_ack_selects_complete_root_and_cursor p prior root cursor :
   batch_ack p = true -> p = BothStable /\ visible_batch p prior (root, cursor) = (root, cursor).
 Proof. apply rename_batch_selects_exact_root_and_cursor. Qed.
+
+(* The outcome chosen by the admitting leader is itself replicated. A
+   refusal consumes the request, not the physical credit or apply cursor. *)
+Inductive space_choice := PublishEdit | RefuseEdit.
+Definition choose_space demand available :=
+  if demand <=? available then PublishEdit else RefuseEdit.
+Definition apply_space_decision committed exact choice (current successor : nat * nat) :=
+  if committed && exact then
+    match choice with
+    | PublishEdit => (successor, Some true)
+    | RefuseEdit => (current, Some false)
+    end else (current, None).
+
+Theorem no_credit_commits_refusal_not_edit demand available current successor :
+  available < demand ->
+  apply_space_decision true true (choose_space demand available) current successor
+    = (current, Some false).
+Proof. intro H. unfold choose_space. apply Nat.leb_gt in H. now rewrite H. Qed.
+
+Theorem storage_full_requires_committed_exact_decision committed exact choice current successor root :
+  apply_space_decision committed exact choice current successor = (root, Some false) ->
+  committed = true /\ exact = true /\ choice = RefuseEdit /\ root = current.
+Proof.
+  unfold apply_space_decision. destruct (committed && exact) eqn:E; [|discriminate].
+  apply andb_true_iff in E. destruct choice; [discriminate|]. intros [= <-]. tauto.
+Qed.

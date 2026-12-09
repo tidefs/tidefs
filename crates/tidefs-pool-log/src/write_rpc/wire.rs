@@ -129,6 +129,8 @@ pub(super) async fn send_reply(
         WriteStatus::Closed => 2,
         WriteStatus::WrongRoot => 3,
         WriteStatus::Conflict => 4,
+        WriteStatus::NoSpace if d.filesystem && r.outcome.count == 0 => 5,
+        WriteStatus::NoSpace => return Err(bad()),
     });
     send(
         stream,
@@ -169,6 +171,7 @@ pub(super) async fn recv_outcome(
         (2, 0) => WriteStatus::Closed,
         (3, 0) => WriteStatus::WrongRoot,
         (4, 0) => WriteStatus::Conflict,
+        (5, 0) if d.filesystem => WriteStatus::NoSpace,
         _ => return Err(bad()),
     };
     Ok(WriteReply {

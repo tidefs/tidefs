@@ -178,7 +178,12 @@ impl FilesystemQueue<'_> {
     /// ambiguous earlier edit, but it does not allocate an operation ID.
     pub async fn sync(&mut self) -> io::Result<()> {
         if self.pending.is_some() {
-            self.resolve_pending().await?;
+            match self.resolve_pending().await {
+                Ok(()) => (),
+                // The original edit produced no bytes to sync.
+                Err(e) if e.kind() == io::ErrorKind::StorageFull => (),
+                Err(e) => return Err(e),
+            }
         }
         self.observe(FilesystemObservation::Barrier, |_| ()).await
     }
@@ -210,6 +215,13 @@ impl FilesystemQueue<'_> {
                     self.pending = None;
                     self.voter = id;
                     return self.open();
+                }
+                Ok(reply) if reply.status == WriteStatus::NoSpace && reply.root == p.before => {
+                    self.seq = p.seq.checked_add(1);
+                    self.pending = None;
+                    self.voter = id;
+                    self.open()?;
+                    return Err(io::ErrorKind::StorageFull.into());
                 }
                 // An authenticated negative reply is not a new local root.
                 Ok(_) => return Err(denied()),

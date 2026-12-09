@@ -91,19 +91,23 @@ impl Adapter<'_, '_> {
         }
         let (mut file, _) = self.read_file(node, 0, 0)?;
         let changed = u64::from(file.size) != size;
-        if self
-            .runtime
-            .block_on(self.queue.resize(file.inode, size))
-            .is_err()
-        {
+        if let Err(e) = self.runtime.block_on(self.queue.resize(file.inode, size)) {
             self.writes_need_remount |= changed && self.queue.pending();
-            return Err(libc::EIO);
+            return Err(mutation_errno(e));
         }
         file.size = size as u32;
         Ok((file, changed))
     }
     fn barrier(&mut self) -> Result<(), i32> {
         self.confirmed(Observe::Barrier).map(|_| ())
+    }
+}
+
+fn mutation_errno(e: std::io::Error) -> i32 {
+    if e.kind() == std::io::ErrorKind::StorageFull {
+        libc::ENOSPC
+    } else {
+        libc::EIO
     }
 }
 
@@ -286,9 +290,9 @@ impl Filesystem for Adapter<'_, '_> {
             Ok(()) => {
                 self.writes_need_remount |= reply.try_written(data.len() as u32).is_err() && grew
             }
-            Err(_) => {
+            Err(e) => {
                 self.writes_need_remount |= grew && self.queue.pending();
-                reply.error(libc::EIO);
+                reply.error(mutation_errno(e));
             }
         }
     }
@@ -359,7 +363,7 @@ impl Filesystem for Adapter<'_, '_> {
         }
         match self.runtime.block_on(self.queue.rename(from, to)) {
             Ok(()) => reply.ok(),
-            Err(_) => reply.error(libc::EIO),
+            Err(e) => reply.error(mutation_errno(e)),
         }
     }
     fn opendir(&mut self, _: &Request<'_>, node: u64, flags: i32, reply: ReplyOpen) {

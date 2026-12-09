@@ -200,3 +200,11 @@ startup completes the selected root copy in place, without appending a
 frame or allocating another generation. The fixture compares the complete
 image and allows only the exact root sector to change. This does not
 reclaim space for subsequent edits.
+
+Run `voter.py --mounted --exhaust-overwrite` for the low-capacity FUSE
+case. Linux overwrite and truncate must return `ENOSPC` without changing
+any member bytes. Existing file descriptors, sync, cold readback and grant
+return must still work. Add `--exhaust-reply-cut` to drop the protected
+reply for the first refused write and resolve the exact result through
+`fsync`. The admission check uses the leader's verified append budget;
+it does not yet verify follower capacity before an edit is committed.

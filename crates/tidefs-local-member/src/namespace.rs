@@ -64,6 +64,10 @@ fn plan_rename(
     let (source, _) = s.lookup(from)?;
     stage_rename(&mut s.names, from, to, source, mode)
 }
+fn bound_rename_frames(changes_inode_table: bool) -> usize {
+    5 + usize::from(changes_inode_table)
+}
+
 fn prune_last_link(names: &Names, inodes: &mut Inodes, candidate: Option<NonZeroU64>) -> bool {
     include!("last_link.inc")
 }
@@ -497,7 +501,7 @@ impl PoolView<'_> {
 
     pub(super) fn rename_root(
         &self, id: DatasetId, from: &[u8], to: &[u8], mode: RenameMode,
-    ) -> Result<Option<[u8; 32]>, Error> {
+    ) -> Result<Option<([u8; 32], u64)>, Error> {
         valid_name(from)?;
         valid_name(to)?;
         let s = fs(&self.catalog, id)?;
@@ -507,8 +511,9 @@ impl PoolView<'_> {
         let RenameEffect::Publish(displaced) = stage_rename(&mut names, from, to, source, mode)? else {
             return Ok(None);
         };
-        prune_last_link(&names, &mut inodes, displaced);
-        logical_root(self.reader, id, &names, &inodes).map(Some)
+        let changed = prune_last_link(&names, &mut inodes, displaced);
+        logical_root(self.reader, id, &names, &inodes)
+            .map(|root| Some((root, bound_rename_frames(changed) as u64)))
     }
 
     pub(super) fn plan_file_edit(
@@ -796,6 +801,8 @@ impl LocalPool {
         })
     }
 
+    pub(super) const BOUND_BYTE_EDIT_FRAMES: usize = 6;
+
     pub(super) fn publish_file_edit(
         &mut self, current: Enrollment, stamp: FilesystemRenameStamp,
         inode: NonZeroU64, bytes: &[u8],
@@ -810,7 +817,7 @@ impl LocalPool {
         // Data and inode table, plus the four shared dependency leaves.
         let leaf = current.advance(stamp)?.encode()?;
         self.publish_bound_filesystem_batch(
-            id, edit, &leaf, 6, |dataset, batch| {
+            id, edit, &leaf, Self::BOUND_BYTE_EDIT_FRAMES, |dataset, batch| {
                 let data = batch.stage(data_key(id, inode, generation), bytes)?;
                 dataset.inodes.insert(inode, data);
                 dataset.table = batch.stage(
@@ -846,7 +853,7 @@ impl LocalPool {
         let leaf = current.advance(stamp)?.encode()?;
         let g = edit.generation;
         self.publish_bound_filesystem_batch(
-            id, edit, &leaf, 5 + usize::from(changed), |s, batch| {
+            id, edit, &leaf, bound_rename_frames(changed), |s, batch| {
                 s.dir = batch.stage(meta_key(id, Tree::Names, g), &names)?;
                 if let Some(inodes) = inodes {
                     s.table = batch.stage(meta_key(id, Tree::Inodes, g), &inodes)?;

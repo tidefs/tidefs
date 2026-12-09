@@ -14,6 +14,11 @@ use tidefs_local_member::{
 const SIZE_MAGIC: &[u8; 8] = b"TFSSIZE1";
 const WRITE_MAGIC: &[u8; 8] = b"TFSWRIT1";
 const MAGIC: &[u8; 8] = b"TFSRENA1";
+// A refusal occupies a durable operation slot without a successful edit
+// cursor. Keep earlier records and receipts byte-for-byte compatible.
+const NO_SPACE_RENAME: &[u8; 8] = b"NFSRENA1";
+const NO_SPACE_WRITE: &[u8; 8] = b"NFSWRIT1";
+const NO_SPACE_SIZE: &[u8; 8] = b"NFSSIZE1";
 const HEADER: usize = 180;
 const WRITE_HEADER: usize = 192;
 
@@ -69,6 +74,7 @@ pub(super) struct RecordEdit<'a> {
     before: [u8; 32],
     after: [u8; 32],
     edit: Edit<'a>,
+    no_space: bool,
 }
 
 impl<'a> RecordEdit<'a> {
@@ -93,8 +99,13 @@ impl<'a> RecordEdit<'a> {
         if before == [0; 32] || after == [0; 32] || key.leaf == [0; 32] {
             return None;
         }
-        let edit = match bytes.get(..8)? {
-            magic if magic == MAGIC && before != after => {
+        let magic = bytes.get(..8)?;
+        let no_space = [NO_SPACE_RENAME.as_slice(), NO_SPACE_WRITE, NO_SPACE_SIZE].contains(&magic);
+        if no_space && after != before {
+            return None;
+        }
+        let edit = match magic {
+            _ if (magic == MAGIC && before != after) || magic == NO_SPACE_RENAME => {
                 let a = usize::from(u16::from_le_bytes(bytes[176..178].try_into().ok()?));
                 let b = usize::from(u16::from_le_bytes(bytes[178..180].try_into().ok()?));
                 if bytes.len() != HEADER + a + b {
@@ -103,11 +114,11 @@ impl<'a> RecordEdit<'a> {
                 let (from, to) = bytes[HEADER..].split_at(a);
                 Edit::Rename(from, to)
             }
-            magic if magic == SIZE_MAGIC && bytes.len() == WRITE_HEADER => Edit::Resize {
+            _ if (magic == SIZE_MAGIC || magic == NO_SPACE_SIZE) && bytes.len() == WRITE_HEADER => Edit::Resize {
                 inode: number(176)?,
                 size: u64::from_le_bytes(bytes[184..192].try_into().ok()?),
             },
-            magic if magic == WRITE_MAGIC && bytes.len() > WRITE_HEADER => Edit::Overwrite {
+            _ if (magic == WRITE_MAGIC || magic == NO_SPACE_WRITE) && bytes.len() > WRITE_HEADER => Edit::Overwrite {
                 inode: number(176)?,
                 offset: u64::from_le_bytes(bytes[184..192].try_into().ok()?),
                 bytes: &bytes[WRITE_HEADER..],
@@ -119,6 +130,7 @@ impl<'a> RecordEdit<'a> {
             before,
             after,
             edit,
+            no_space,
         })
     }
 }
@@ -187,7 +199,9 @@ impl EditRequest<'_> {
 fn request_digest(domain: &Domain, record: &[u8]) -> [u8; 32] {
     let mut h = blake3::Hasher::new_derive_key("TideFS filesystem edit request");
     h.update(&domain.root);
-    h.update(&record[..144]);
+    // Match the request, not the leader's choice to apply or refuse it.
+    h.update(b"T");
+    h.update(&record[1..144]);
     h.update(&record[176..]);
     *h.finalize().as_bytes()
 }
@@ -248,7 +262,7 @@ impl Projection {
         if req.before != self.cursor.root() || member.cursor() != self.cursor {
             return Err(WouldBlock.into());
         }
-        let after = match req.edit {
+        let (after, frames) = match req.edit {
             Edit::Rename(from, to) => member
                 .plan_committed_rename(from, to, RenameMode::Replace)
                 .map_err(|e| match e {
@@ -267,7 +281,15 @@ impl Projection {
                 .plan_committed_file_edit(inode, FileEdit::Resize { size })
                 .map_err(io::Error::other)?,
         };
-        let record = req.record(after);
+        let record = match member.check_edit_space(frames) {
+            Ok(()) => req.record(after),
+            Err(tidefs_local_member::Error::NoSpace) => {
+                let mut refusal = req.record(req.before);
+                refusal[0] = b'N';
+                refusal
+            }
+            Err(error) => return Err(io::Error::other(error)),
+        };
         if RecordEdit::decode(domain, &record).is_none() {
             return Err(InvalidInput.into());
         }
@@ -298,8 +320,12 @@ impl Projection {
             count: 0,
             status: WriteStatus::Closed,
         };
+        let request = request_digest(domain, raw);
         if let Some(old) = self.results.get(&r.key) {
-            if old.record == digest {
+            if old.record == digest
+                || (old.request == request
+                    && (r.no_space || old.outcome.status == WriteStatus::NoSpace))
+            {
                 return Ok(Decision::Write(old.outcome));
             }
             outcome.status = WriteStatus::Conflict;
@@ -317,6 +343,8 @@ impl Projection {
         {
             if r.before != self.cursor.root() {
                 outcome.status = WriteStatus::WrongRoot;
+            } else if r.no_space {
+                outcome.status = WriteStatus::NoSpace;
             } else {
                 let stamp = FilesystemRenameStamp {
                     index: pos.index.get(),
@@ -366,7 +394,7 @@ impl Projection {
             r.key,
             ResultRow {
                 record: digest,
-                request: request_digest(domain, raw),
+                request,
                 outcome,
             },
         );

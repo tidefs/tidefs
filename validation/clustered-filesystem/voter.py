@@ -43,7 +43,14 @@ def main():
     p.add_argument('--rename-preflight', action='store_true', help='check alias and occupied target before a rename')
     p.add_argument('--measure-overwrite', type=int, choices=(24, 96),
                    help='measure durable overwrites of one range, then verify cold handback')
+    p.add_argument('--exhaust-overwrite', action='store_true', help='fill the append carrier through Linux pwrite')
+    p.add_argument('--exhaust-reply-cut', action='store_true', help='also lose the first capacity refusal reply')
     args = p.parse_args()
+    if args.exhaust_reply_cut and not args.exhaust_overwrite:
+        p.error('--exhaust-reply-cut requires --exhaust-overwrite')
+    if args.exhaust_overwrite and (not args.mounted or args.overwrite or args.resize or args.rename_preflight
+                                   or args.reply_cut or args.observe_stream or args.measure_overwrite):
+        p.error('--exhaust-overwrite needs its own --mounted scenario')
     if args.measure_overwrite and (not args.mounted or args.overwrite or args.resize or args.rename_preflight
                                    or args.reply_cut or args.observe_stream):
         p.error('--measure-overwrite needs its own --mounted scenario')
@@ -72,7 +79,12 @@ def main():
         return certs / name
 
     def enroll(i, slot):
-        lab.init(i)
+        if args.exhaust_overwrite:
+            _, common = lab.member(i)
+            lab.run('pool', 'create', POOL, *common, '--file-devices', '--member-bytes', str((2 << 20) + (64 << 12)))
+            lab.run('filesystem', 'create', f'{POOL}/{FS}', *common)
+        else:
+            lab.init(i)
         with lab.mounted(i) as mount:
             durable(mount / 'source', DATA)
             if args.rename_preflight:
@@ -191,7 +203,7 @@ def main():
     cutting = Event()
     dropped = Queue()
     streams = ObservationStreams() if args.observe_stream else None
-    port = 17670 if args.reply_cut or streams is not None else 17660
+    port = 17670 if args.reply_cut or args.exhaust_reply_cut or streams is not None else 17660
     def fail_with(err, action, failure):
         try:
             action()
@@ -233,7 +245,7 @@ def main():
     stack = ExitStack()
     directory = ExitStack()
     try:
-        if args.reply_cut or streams is not None:
+        if args.reply_cut or args.exhaust_reply_cut or streams is not None:
             stack.enter_context(relays(SLOTS, helpers['offers_alpn'], cutting, dropped, streams))
         floor = max(boundary(i)['committed']['index'] for i in SLOTS)
         for i in SLOTS:
@@ -241,6 +253,68 @@ def main():
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no voter majority for mounted workload')
         mount, client, log = start_mount(1)
         mounted.append((mount, client, log))
+        if args.exhaust_overwrite:
+            with (mount / 'source').open('r+b', buffering=0) as opened:
+                before = os.fstat(opened.fileno())
+                require(opened.read() == DATA, 'wrong low-space seed')
+                expected = DATA
+                for i in range(16):
+                    patch = (i + 1).to_bytes(4, 'little') + b'QA'
+                    previous = max(boundary(slot)['committed']['index'] for slot in SLOTS)
+                    wait_for(lambda: all(boundary(slot)['committed']['index'] == previous for slot in SLOTS),
+                             'not all voters reached the last acknowledged edit')
+                    images = {slot: fingerprint(seeded[slot][1][0]) for slot in SLOTS}
+                    if args.exhaust_reply_cut and i == 7:
+                        cutting.set()
+                        fail_with(errno.EIO, lambda: os.pwrite(opened.fileno(), patch, 7),
+                                  'a cut refusal reached Linux')
+                        cutting.clear()
+                        wait_for(lambda: all(boundary(slot)['committed']['index'] == previous + 1 for slot in SLOTS),
+                                 'cut refusal did not commit exactly once')
+                        require(any(n > 68 for _, n in dropped.queue), 'no protected refusal reply discarded')
+                        fail_with(errno.EIO, lambda: os.pread(opened.fileno(), len(expected), 0),
+                                  'unknown refusal did not keep the holder pinned')
+                        os.fsync(opened.fileno())
+                        require(all(boundary(slot)['committed']['index'] == previous + 1 for slot in SLOTS),
+                                'resolving the lost refusal proposed another record')
+                        previous += 1
+                        print('lost reply stayed pending until fsync resolved the exact refusal', flush=True)
+                    try:
+                        written = os.pwrite(opened.fileno(), patch, 7)
+                    except OSError as exc:
+                        print(f'write {i + 1}: errno {exc.errno} ({exc.strerror})', flush=True)
+                        require(i > 0 and exc.errno == errno.ENOSPC, 'full cluster failed without a definite ENOSPC')
+                        break
+                    require(written == len(patch), 'short write before space exhaustion')
+                    os.fsync(opened.fileno())
+                    expected = DATA[:7] + patch + DATA[13:]
+                else:
+                    raise RuntimeError('did not exhaust append space')
+                wait_for(lambda: all(boundary(slot)['committed']['index'] == previous + 1 for slot in SLOTS),
+                         'refused write was not one committed result')
+                fail_with(errno.ENOSPC, lambda: os.ftruncate(opened.fileno(), len(expected) + 1),
+                          'full truncate did not use a new operation after the refusal')
+                wait_for(lambda: all(boundary(slot)['committed']['index'] == previous + 2 for slot in SLOTS),
+                         'refused truncate was not one committed result')
+                require(all(fingerprint(seeded[slot][1][0]) == images[slot] for slot in SLOTS),
+                        'a refused edit wrote the member')
+                require(os.pread(opened.fileno(), len(expected) + 1, 0) == expected,
+                        'refusal stranded reads or changed bytes')
+                require(os.fstat(opened.fileno()).st_ino == before.st_ino, 'inode changed at ENOSPC')
+                os.fsync(opened.fileno())
+            sp.run(['umount', mount], timeout=10, check=True)
+            require(client.wait(timeout=15) == 0, f'full holder did not return: {log.read_text()}')
+            stop()
+            for i in SLOTS:
+                start('full-cold', i)
+            wait_for(lambda: ready(0), 'no fresh majority after capacity refusal')
+            replacement, owner, log = start_mount(2)
+            mounted.append((replacement, owner, log))
+            require((replacement / 'source').read_bytes() == expected, 'full cluster lost acknowledged bytes')
+            sp.run(['umount', replacement], timeout=10, check=True)
+            require(owner.wait(timeout=15) == 0, f'full replacement did not return: {log.read_text()}')
+            print('cluster serving and returning the grant after confirmed ENOSPC', flush=True)
+            return
         if args.measure_overwrite:
             with (mount / 'source').open('r+b', buffering=0) as opened:
                 before = os.fstat(opened.fileno())

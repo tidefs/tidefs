@@ -54,6 +54,7 @@ pub struct Voter {
     core: Raft<Types>,
     applied: Machine,
     read_checks: Arc<ReadChecks>,
+    filesystem_edit: Arc<Mutex<()>>,
 }
 impl Voter {
     pub async fn create(
@@ -180,6 +181,7 @@ impl Voter {
             core,
             applied,
             read_checks: Arc::new(ReadChecks::new()),
+            filesystem_edit: Arc::new(Mutex::new(())),
         })
     }
     /// Genesis once, from node 1 under operator custody. This is not a recovery path.
@@ -308,6 +310,9 @@ impl Voter {
         request: filesystem_apply::EditRequest<'_>,
     ) -> io::Result<tidefs_delegation_rpc::authority::WriteOutcome> {
         use filesystem_apply::EditAdmission;
+        // Keep local admission and apply in order, even when two writes
+        // leave the same logical root or the caller drops the RPC.
+        let admission = Arc::clone(&self.filesystem_edit).lock_owned().await;
         // Applies to historical receipts too. A former leader must not
         // choose an outcome from its stale projection.
         self.data_barrier().await?;
@@ -315,14 +320,18 @@ impl Voter {
             EditAdmission::Prior(outcome) => return Ok(outcome),
             EditAdmission::Propose(payload) => payload,
         };
-        let reply = self
-            .core
-            .client_write(Record {
-                domain: self.domain.clone(),
-                payload,
-            })
-            .await
-            .map_err(io::Error::other)?;
+        let core = self.core.clone();
+        let record = Record {
+            domain: self.domain.clone(),
+            payload,
+        };
+        let reply = tokio::spawn(async move {
+            let _admission = admission;
+            core.client_write(record).await
+        })
+        .await
+        .map_err(io::Error::other)?
+        .map_err(io::Error::other)?;
         if let Decision::Write(outcome) = reply.data {
             Ok(outcome)
         } else {
