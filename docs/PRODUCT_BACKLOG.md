@@ -8831,6 +8831,28 @@ full inventory banks still withheld. The next design test should spend
 reservation space on bounded changed allocation/mapping pages rather
 than adjust the two-bank geometry again.
 
+A copy-on-write raw inventory comparison (`b0e35239a`) selected an
+exact page directory with the existing raw span selector. A 64 MiB Linux
+loop test changed one of 16 inventory pages. Before selection, reopen
+used the old directory; after selection, 15 pages stayed at their old
+addresses. Damage to the replaced page was ignored and damage to an
+unchanged selected page refused import. Rocq checked preservation of
+old references and agreement of the union of reused and verified new
+pages, not the Rust allocator or disk barriers.
+
+Paging alone on the ordinary allocator still wrote zero bytes on copy
+two in strict and writeback, with the same result in the flat controls.
+On the private split allocator (`135a4fd77`), each paged profile selected
+one layout with five body slots and all 64 pages newly written (about
+312 kB); neither reached a second paged transition. Strict left two
+zero-length files and writeback one on copy three. The corresponding
+flat-bank controls completed copy three and left 10 and 15 short on copy
+four. None reached six-copy cold recovery. Keep both prototypes private.
+This comparison changed raw inventory, not canonical mapping or durable
+allocation ownership. It does not show that the cost of installing the
+first complete inventory can be paid on common foreground writes, or
+that enough room remains to publish the next accepted mutation.
+
 Descriptor placement alone is not sufficient. In the captured sequence
 4684 projection, even 143 nominated omissions left 259,852,783 bytes of
 framed records. Subtracting the inventory and the fixed prefix left at
