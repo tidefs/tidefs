@@ -47,6 +47,10 @@ class Volume:
     def offline(self, *args):
         return json.loads(sp.check_output([CLI, *args, '--json', *self.common], timeout=30))
 
+    @property
+    def diskseq(self):
+        return int((self.sysfs / 'diskseq').read_text())
+
     @contextlib.contextmanager
     def attached(self, tag, follow=False, readonly=False, crash=False):
         log = ROOT / f'{self.directory.name}-{tag}.log'
@@ -65,8 +69,7 @@ class Volume:
             path = until(serving, log.read_text)[1]
             status = dict(line.split(':', 1) for line in Path(f'/proc/{child.pid}/status').read_text().splitlines())
             assert all(not int(status[key], 16) & (1 << 24) for key in ('CapEff', 'CapBnd'))
-            sysfs = Path('/sys/class/block', Path(path).name)
-            self.diskseq = int((sysfs / 'diskseq').read_text())
+            self.sysfs = Path('/sys/class/block', Path(path).name)
             flags = os.O_DIRECT | os.O_CLOEXEC | (os.O_RDONLY if readonly else os.O_RDWR)
             direct = until(lambda: os.open(path, flags) if Path(path).exists() else None, log.read_text)
             try:
@@ -80,7 +83,7 @@ class Volume:
             if not crash:
                 child.send_signal(signal.SIGTERM)
                 assert child.wait(timeout=20) == 0, log.read_text()
-            until(lambda: not sysfs.exists(), log.read_text)
+            until(lambda: not self.sysfs.exists(), log.read_text)
         finally:
             if child.poll() is None:
                 child.kill()
