@@ -4189,6 +4189,14 @@ reclaim fix once it lands. Session three owns reclaim ordering and root
 protection. Keep the existing acknowledged rename and recovery boundary;
 clustered rename, shared close, and OpenZFS are separate lanes.
 
+**Taken — session six, complete raw mirror checkpoint prepare:** reduce the
+member writes and waits in the Pool root publication used by local FUSE
+rename. Prepare the canonical payload and exact receipt together on each
+member, retain the all-member seal and both ordered selector writes, and
+check the same cut recovery and error contract. No foreground reclaim,
+copy, host worker, or singleton intent changes; the copy-chain comparison
+remains with session four.
+
 The complete pinned `generic/001` row passed on installed FUSE candidate
 `8b6b7de2` and ext4 over Linux RAID1. Both independent copy witnesses matched.
 Both used two thick 1 GiB loop members on Linux `7.0.0-44-generic`. Elapsed
