@@ -389,7 +389,10 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                                     capture_output=True, timeout=15)
                     assert result.returncode == 0, (result.stdout, result.stderr)
                     assert mounted(other_dir)
-                first, other = a.mount / 'held', other_dir / 'other'
+                # Keep the independent body on the already qualified detached write ingress.
+                # The child variant distributes the barrier requests, not the writer.
+                writer_dir = a.mount if file_barriers else other_dir
+                first, other = a.mount / 'held', writer_dir / 'other'
                 for path in (first, other):
                     path.touch(exist_ok=False)
                     fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
