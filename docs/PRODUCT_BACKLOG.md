@@ -5119,11 +5119,43 @@ not a physical power-loss test.
 
 ### M3/M7: measure remaining native filesystem overwrite cost
 
-**Taken — release integration agent:** repeat the matched sparse,
-zero-initialized, and OpenZFS overwrite workload on the installed digest
-reuse candidate. Compare the three native durability stages in separate
-traced sparse and zero-initialized runs. This covers the established native
-VFS overwrite path, not FUSE packing or native block checkpointing.
+The installed CLI and same-source Ubuntu-kernel module from `25412ec7b`
+ran the same nine cold-recovery overwrite trials described below. Each arm
+used Linux `7.0.0-44-generic`, QEMU 8.2.2, and one `fsync` after each of
+96 writes. All recovered exact file lengths and contents.
+
+| Arm | Median MiB/s | Median p95 ms | Timed sectors written | Timed flushes |
+| --- | ---: | ---: | ---: | ---: |
+| Sparse TideFS | 1.1902 | 3.2857 | 9,216 | 384 |
+| Zero-initialized TideFS | 2.2117 | 1.9334 | 5,376 | 288 |
+| OpenZFS | 1.8536 | 2.2103 | 6,144 | 192 |
+
+Sparse TideFS missed both targets. Run-to-run spread exceeded 5% on at
+least one metric for each arm, so this run does not qualify parity. Zero
+initialization also pays up front to write and allocate the full 64 MiB
+member: median create time was 71.064 ms versus 23.116 ms for sparse.
+
+Separate traced runs classified all 108 native edits (including warmup)
+in each arm. The first stage wrote five frames. Sparse ext4 also wrote
+40 journal sectors and issued two flushes in that stage; initialized ext4
+issued one flush and no journal writes. Each descriptor stage wrote eight
+sectors and issued one flush in both arms. Median time from data-write
+issue to final first-stage flush issue was 1.455 ms on sparse versus
+0.180 ms on zero-initialized ext4 in these traced runs. This measures issue
+intervals, not completion latency. Both traced arms cut after a complete
+acknowledgment and recovered exact bytes; the first zero-initialized trace
+was excluded after a kernel message split its serial acknowledgment.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Matched comparison | `30ca6c7c49d9f5b659cf38e892e5b0fbe3a0b9e2c338c5a9f9009fa1581285b3` |
+| Sparse lower-I/O trace | `24548689e7984fa8194ca84010f14c9075428723616a24bf4366c7a5c238495d` |
+| Zero-initialized lower-I/O trace | `4b3288a2c11cd93a114785c51053036fa1f270c1a2bcbce6924336c0016a2d66` |
+
+The next optimization should remove first-write backing work or reduce
+publication cost without relaxing the data, backup, or primary durability
+checks. The diagnostic does not qualify representative performance or
+open the timed xfstests gate.
 
 ### M3/M7: measure durable overwrites on the native filesystem
 
