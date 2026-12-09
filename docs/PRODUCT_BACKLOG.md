@@ -1786,6 +1786,34 @@ record reader accounted for 21% and 22% versus 3% and 4% for open dispatch.
 These inclusive samples overlap; do not sum them or treat them as elapsed
 wait. Do not retry the full archive on this evidence.
 
+**Same-owner reclaim waits after source-tree recovery.** Three traces of the
+installed default `3555b917` used the first 16,384 Linux 7.0 files on fresh
+single raw members backed by regular files. Each immediately killed the owner
+after file and directory `fsync`; both fresh-mount passes checked all 17,314
+paths, 88,510,127 file bytes and five symlink targets, then exported cleanly.
+
+The traces joined foreground futex waits to the same Pool owner mutex,
+from acquisition to release by the reclaim thread. In the slow sample,
+that wait occupied 8.39 of 35.37 s on the first listing. Protection planning
+accounted for 5.52 s of that wait, including 5.07 s in entry checks and none
+in manifest opens. The second listing waited 9.92 of 32.60 s on the same
+mutex, all outside protection planning.
+
+In two separate traces with handoff probes, the warm wait was in filesystem
+queue draining rather than a raw inventory checkpoint. One traced 29 complete
+drains during verification: each finished all 16 entries. Its warm listing
+waited 172 ms of 3.37 s on that mutex, and the warm byte pass waited 413 ms
+of 14.18 s. Reclaim ran 54 `fsync` and 92 `fdatasync` calls on the member
+in that byte pass; 51 ms and 84 ms, respectively, overlapped those waits.
+Do not treat these as empty ticks or move required barriers to a later call.
+These are traced observations on a variable host, not a timing comparison
+or a case for retrying the full archive.
+
+Scale trace summary SHA-256:
+`b1070d3eba996d688f97137e758c7fd90b9bc7a428d73434c4dbed5a2e517cbc`.
+Completed-drain trace summary SHA-256:
+`e54831bb8631b9c6c0cb702606a2ea5cab1d261087d9fa6cf7ae45f05c02f2ca`.
+
 **Installed mirrored remount diagnostic (session four).** On the same
 5,198-path selftests slice and two 1 GiB loop members, the installed default
 `tidefs/tidefs@21d0b772` reopened in 6.47 s without tracing and returned the
