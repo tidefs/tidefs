@@ -3498,10 +3498,16 @@ these are not additive. The measurement does not distinguish connection
 setup from scheduling and reply time. Keep the tracing off master. An
 optimization to the voter Pool read alone would not close this gap.
 
-**Taken — Pool cache delivery, warm witness transport timing:** split
-the successful sink witness round into TCP setup, TLS plus peer checks,
-and the authenticated request/reply. Diagnostics only; no changes to
-source error handling, retries, quorum, or connection lifetime.
+The follow-up warm witness diagnostic (`ad32b6106`) split the sink
+round across three batches of 32 exact 4 KiB direct ublk reads. Median
+TCP plus TLS setup (including peer checks) was 9.6–10.3 ms per batch;
+the authenticated request and reply after TLS took 19.8–25.0 ms. That
+phase exceeded setup on 73 of 96 reads and includes the voter barrier
+(4.6–5.3 ms median). No warm read fetched RXE payload, and both grants
+returned after each run. Setup is measurable, but eliminating it alone
+would leave the larger request phase. These nested-guest timings do not
+separate queueing, scheduling, and network delay within that phase.
+The tracing remains experimental; no transport or quorum behavior changed.
 
 The separate-kernel RBD reference (`experiment/separate-kernel-rbd`,
 `bbcb0a862`) completed 192 exact 4 KiB direct reads with Ceph 19.2.3 and
