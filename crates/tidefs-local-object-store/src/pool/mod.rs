@@ -5848,10 +5848,14 @@ impl Pool {
     pub fn mutation_requires_reopen(&self) -> bool {
         self.canonical_root_selection_uncertain
             || self.requires_receipt_authority_recovery()
-            || matches!(self.receipt_generation_authority_state, ReceiptGenerationAuthorityState::ReservationPending { .. })
+            || matches!(
+                self.receipt_generation_authority_state,
+                ReceiptGenerationAuthorityState::ReservationPending { .. }
+            )
             || (!self.read_only
                 && !self.locked
-                && self.receipt_generation_authority_state == ReceiptGenerationAuthorityState::Converged
+                && self.receipt_generation_authority_state
+                    == ReceiptGenerationAuthorityState::Converged
                 && !self.raw_store_mutation_allowed.load(Ordering::Acquire))
     }
 
@@ -22312,7 +22316,10 @@ mod tests {
         failure.write_failure_probability = 1.0;
         pool.devices[1].store_mut().enable_fault_injection(failure);
         assert!(pool.put_prepublication_data_batch(&batch).is_err());
-        assert!(matches!(pool.receipt_generation_authority_state, ReceiptGenerationAuthorityState::ReservationPending { .. }));
+        assert!(matches!(
+            pool.receipt_generation_authority_state,
+            ReceiptGenerationAuthorityState::ReservationPending { .. }
+        ));
         assert!(pool.mutation_requires_reopen());
         assert_eq!(pool.next_placement_receipt_generation, 1);
         for device in &pool.devices {
