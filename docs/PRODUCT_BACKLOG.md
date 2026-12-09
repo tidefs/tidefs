@@ -9437,13 +9437,21 @@ This census is not reachability evidence for objects outside the nominated
 set. Waiting or just repeating that retirement request did not create an
 append range.
 
-**Taken — session three, successor checkpoint staging.** On the private
-address-page allocator, require the selecting plan to leave separate
-space for the next directory and all currently sized inventory pages.
-Exclude that space from body and control credit on replay; do not lower
-publication reserve or change the mounted retry. Verify at the selector
-and with the unchanged 256 MiB copy gate. This is raw member workspace,
-not canonical mapping, independent body-install ownership, or VFS admission.
+**Not shipped — separate workspace for the next inventory rewrite.** The
+private `b374550b` build reserved a range for the next directory and all
+currently sized pages, excluded it from append credit, and reconstructed
+that exclusion on import. Both 256 MiB Linux loop profiles passed two
+copies, then recovered exact bytes and metadata after killing the owner,
+including writable reopen, a synced guard xattr update, and read-only
+reopen. In the six-copy runs, each profile selected the reserved layout
+only once and left `blob-000` and `blob-001` empty on copy three. The
+same binary with that reservation disabled left 40 strict and 60
+writeback files short on copy three. The short-copy counts varied from the
+earlier address-page trial; neither control established sustained reuse.
+Rocq checked the disjoint-interval property, not Rust recovery or forward
+progress. Do not reserve a full inventory image as the steady-state
+handoff. Fund the next bounded mapping update and retain exact old ranges
+until its selecting root no longer needs them.
 
 A copy-on-write raw inventory comparison (`b0e35239a`) selected an
 exact page directory with the existing raw span selector. A 64 MiB Linux
