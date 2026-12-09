@@ -4631,11 +4631,31 @@ establish full-member handback or physical loss.
 
 ### M3: bounded native VFS rename
 
-**Taken — release integration agent:** use the canonical namespace edit
-and native graph publisher to rename existing files in the flat native
-mount. Exercise replacement with both file descriptors held, exact cold
-FUSE readback after a VM cut, and supported rename flags. Do not change
-the media format or the separate mounted FUSE rename and reclaim work.
+The installed `74131ca6df5d442d023052ad1270ff39e628be06` candidate passed `--native-rename` on the
+pinned Linux 7.0.0 kernel with built-in ublk. The native mount moved into
+a vacant name, replaced an occupied name, and exchanged names using the
+same generated rename policy as the userspace canonical editor. The test
+checked both refused rename modes and a same-inode no-op. A held destination
+that lost its last link retained its original identity and bytes, and
+refused edits. A destination that kept another link remained writable
+through its held descriptor. After file and directory `fsync` and a VM
+cut, read-only FUSE recovered the exact bindings, inode identities, link
+counts, and bytes on the same member. The predecessor refused the first
+vacant-name move. The candidate also passed native truncate and both
+existing overwrite descriptor-cut and writable-handback gates. The Ubuntu
+kernel build passed the rename and truncate probes with the prior CLI.
+
+This is the flat private append-only profile. Writes and truncate through a
+last-link-displaced descriptor and directory-tree rename remain open.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `4a3bd1703d6a8ab3ada2401e37bc1d9fb2217f009267627f01b8552cecafebf1` |
+| Pinned native VFS module | `762630bb71e2ef7afda01baee594d1b273ca427bd16a576ee2f838cad61994a5` |
+| Pinned rename, truncate, cuts and handback log | `9533382248105a425f9eef9a32c2adf10fcaf0497ac9f8c68763bd720995fb11` |
+| Ubuntu rename and truncate log | `e5fcf148807b013f9f17304579aa26a61da495fea7549df72f526a7231c14f5e` |
+| Prior installed negative-control console | `be5db54290b8c11b940e9243afdf87a203c83b2ae8627c15d0ab4f8405546801` |
+| Rocq, focused Rust and CLI check | `c71bee29a1d99bea46e3234b9cac1efd48cd3b14096886d9dee60965da6ed7c3` |
 
 ### M3: bounded native VFS truncate
 
@@ -4678,8 +4698,8 @@ count. The default read-only handoff, selected and neighboring corruption
 refusals, native block/ublk regressions, Rocq and focused Rust checks passed.
 
 That initial installation only overwrote existing bytes on a clean private
-append-only ext4 file member. The later truncate gate above does not add
-rename, create, append, native dirty-suffix recovery, or physical-loss
+append-only ext4 file member. The later truncate and rename gates above do
+not add native create, append, dirty-suffix recovery, or physical-loss
 qualification.
 
 | Artifact | SHA-256 |

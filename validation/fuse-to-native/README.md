@@ -48,3 +48,9 @@ zero extension, `O_TRUNC`, and a later same-size overwrite through open
 hard links. The fixture also checks oversize and unsupported-attribute
 refusal. It cuts after the final `fsync` and verifies exact bytes, lengths,
 and inode identity through read-only FUSE.
+
+Use `--native-rename` to check vacant and occupied destinations, no-replace,
+exchange, and same-inode no-op. The fixture holds both inodes across
+replacement, checks a displaced inode both with and without a surviving
+link, and then cuts the VM after sync. Read-only FUSE checks the exact
+post-rename namespace and bytes on the same member.
