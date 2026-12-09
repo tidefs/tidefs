@@ -4076,9 +4076,9 @@ impl LocalObjectStore {
                 .payload_append_cost(DatasetSpaceUsage::ENCODED_SIZE as u64)
                 .checked_mul(dirty)
                 .ok_or(StoreError::NoSpace)?;
-            // Hex GUID plus a newline per dirty dataset bounds the manifest.
-            let manifest =
-                self.payload_append_cost(dirty.checked_mul(33).ok_or(StoreError::NoSpace)?);
+            // Adding IDs rewrites the complete listing, not just the suffix.
+            let manifest = self.updated_space_accounting_manifest()?
+                .map_or(0, |listing| self.payload_append_cost(listing.len() as u64));
             bytes = bytes
                 .checked_add(records)
                 .and_then(|b| b.checked_add(manifest))
@@ -11582,6 +11582,36 @@ impl LocalObjectStore {
         self.current_dataset_id
     }
 
+    /// Compute the exact replacement used by both admission and persistence.
+    /// A dirty ID already in the committed listing never makes it grow.
+    fn updated_space_accounting_manifest(&self) -> Result<Option<Vec<u8>>> {
+        // Raw members need not have loaded every dataset into SpaceBook.
+        let mut manifest = self.get_named(SPACE_ACCOUNTING_MANIFEST)?.unwrap_or_default();
+        let mut additions: BTreeSet<_> = self.space_book.dirty_dataset_ids()
+            .map(u128::from_be_bytes)
+            .collect();
+        let invalid = || StoreError::InvalidOptions {
+            reason: "invalid dataset ID in space accounting manifest",
+        };
+        let listing = std::str::from_utf8(&manifest).map_err(|_| invalid())?;
+        for id in listing.split_terminator('\n') {
+            if id.len() != 32 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                return Err(invalid());
+            }
+            additions.remove(&u128::from_str_radix(id, 16).map_err(|_| invalid())?);
+        }
+        if additions.is_empty() {
+            return Ok(None);
+        }
+        for id in additions {
+            if !manifest.is_empty() && !manifest.ends_with(b"\n") {
+                manifest.push(b'\n');
+            }
+            write!(&mut manifest, "{id:032x}").expect("writing to Vec cannot fail");
+        }
+        Ok(Some(manifest))
+    }
+
     /// Persist dirty per-dataset space accounting records as named store
     /// objects through the segment write pipeline.
     ///
@@ -11590,44 +11620,22 @@ impl LocalObjectStore {
     /// are cleared on successful write.
     pub fn persist_space_accounting(&mut self) -> Result<usize> {
         self.ensure_pool_raw_mutation_allowed()?;
-        let records = self.space_book.flush_dirty();
-        let count = records.len();
-        if count == 0 {
+        if !self.space_book.has_dirty() {
             return Ok(0);
         }
+        let manifest = self.updated_space_accounting_manifest()?;
+        let records = self.space_book.flush_dirty();
+        let count = records.len();
 
         #[cfg(test)]
         let saved_current_dataset_id = self.current_dataset_id.take();
 
         let result = (|| -> Result<()> {
-            // Raw members need not have loaded every dataset into SpaceBook.
-            // Extend the committed listing, not the set of locally dirty records.
-            let mut manifest = self.get_named(SPACE_ACCOUNTING_MANIFEST)?.unwrap_or_default();
-            // Track only the dirty IDs while scanning the existing listing.
-            let mut additions: BTreeSet<_> = records.iter()
-                .map(|rec| u128::from_be_bytes(rec.dataset_id))
-                .collect();
-            let invalid = || StoreError::InvalidOptions {
-                reason: "invalid dataset ID in space accounting manifest",
-            };
-            let listing = std::str::from_utf8(&manifest).map_err(|_| invalid())?;
-            for id in listing.split_terminator('\n') {
-                if id.len() != 32 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-                    return Err(invalid());
-                }
-                additions.remove(&u128::from_str_radix(id, 16).map_err(|_| invalid())?);
-            }
             for rec in &records {
                 let id = u128::from_be_bytes(rec.dataset_id);
                 self.put_named(format!("__space_acct_{id:032x}"), &rec.to_bytes())?;
             }
-            if !additions.is_empty() {
-                for id in additions {
-                    if !manifest.is_empty() && !manifest.ends_with(b"\n") {
-                        manifest.push(b'\n');
-                    }
-                    write!(&mut manifest, "{id:032x}").expect("writing to Vec cannot fail");
-                }
+            if let Some(manifest) = manifest {
                 self.put_named(SPACE_ACCOUNTING_MANIFEST, &manifest)?;
             }
             Ok(())

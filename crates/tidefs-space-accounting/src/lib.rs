@@ -773,6 +773,11 @@ impl SpaceBook {
         self.datasets.len()
     }
 
+    /// IDs whose records the next accounting flush must persist.
+    pub fn dirty_dataset_ids(&self) -> impl Iterator<Item = [u8; 16]> + '_ {
+        self.dirty.iter().copied()
+    }
+
     /// Number of dirty datasets awaiting persistence.
     #[must_use]
     pub fn dirty_count(&self) -> usize {
