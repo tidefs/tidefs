@@ -2221,7 +2221,7 @@ impl PoolRuntime {
         next.filesystem_reclaim_indexes.remove(&dataset_id);
         next.file_reservations.set(dataset_id, 0)?;
         next.generation = next_generation(next.generation)?;
-        self.publish_root(next)?;
+        self.publish_administrative_root(next)?;
         Ok(dataset_id)
     }
 
