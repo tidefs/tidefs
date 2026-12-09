@@ -1011,6 +1011,30 @@ its materialization and member-barrier errors on that close. The result
 is not permission to move those errors to a later `fsync`. Preserve the
 existing close and recovery checks while pursuing the performance target.
 
+**Current default-package source diagnostic (session eight).** On installed
+`57296bf2` and OpenZFS 2.2.2, three alternating pairs used the same warm
+4,096-file Linux 7.0 input, stock `tar`, a fresh sparse 12 GiB member per arm
+on the same ext4 backing filesystem, and explicit file and directory `fsync`.
+Every arm verified 4,322 paths, the 18,318,872 file bytes and one symlink
+target on both passes. TideFS killed the owner immediately after acknowledged
+syncs (exit 137) and mounted fresh. OpenZFS used clean export/import with
+`sync=standard`; the close and recovery boundaries are not equivalent.
+
+Times through explicit sync were 99.27/16.46/16.24 s on TideFS and
+0.990/0.764/0.685 s on OpenZFS. Median extraction was 13.56/0.466 s and
+median byte verification was 3.03/1.59 s first, 3.30/0.555 s warm. Host
+load varied; the first TideFS arm saw 25.8% guest CPU steal versus 2.6%
+and 3.3% in the others. This is not a full-tree pass or proof of a speedup.
+Log SHA-256: `8b7f80edba9eec170aad3fd3fce371b0c24c860c7962b93949f6ca9971d625ee`.
+
+A separate lossless trace on the same installed package observed the
+normal path after the Store's token check 25,191 times, but did not enter
+the 1 ms admission sleep. Owner `fdatasync` calls overlapped 6.12 s of the
+8.08 s spent in FUSE `FLUSH` inside `tar` closes. The traced run also
+recovered the slice exactly twice. Leave admission policy unchanged.
+Trace summary SHA-256:
+`7c5a46b40436d0515fa3d8f0b60f942286b164630297556fd35a601e336ccee2`.
+
 **A raw block member still flushes on serial closes.** Using the same
 installed `0eed6c4b` on the same guest and the same 8,192-file archive
 window, we alternated fresh ext4 file members with a dedicated virtual
@@ -1188,6 +1212,13 @@ and that append failure never qualifies; it assumes the member sync contract.
 Trace summary SHA-256 before/after:
 `ecedf98f4a233f99d440defda301b812103b5a0d2be5859e972ac67eefe1a4f9` /
 `b77cbee650afb968649e108d63122d367bc494cc89eaf662013a2bd9fc0c185e`.
+
+**Taken — session eight, final raw Store accounting barrier:** check whether a
+successful synchronous accounting append also covers the trailing member sync
+after the raw commit anchor. Keep the existing accounting writer, manifest and
+retry behavior. Scope is the final barrier in Store full sync on a bound raw
+member with no Store-level replicas or sidecars, not Pool selector or raw
+inventory staging, filesystem reclaim, or changes to accounting admission.
 
 **Do not use the bounded shared prepare for this mounted path yet.** An
 unshipped draft called the existing raw-singleton shared prepare on all
