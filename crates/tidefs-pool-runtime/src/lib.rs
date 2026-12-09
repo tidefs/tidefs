@@ -3247,9 +3247,11 @@ pub struct ClassifiedVolumeWrite<'a> {
 }
 
 impl<'a> ClassifiedVolumeWrite<'a> {
+    const MAX_BLOCKS: usize = u64::BITS as usize;
+
     pub fn classify(payload: &'a [u8]) -> Self {
         use volume_ranges::BLOCK;
-        let nonzero = (payload.len() <= u64::BITS as usize * BLOCK && payload.len() % BLOCK == 0)
+        let nonzero = (payload.len() <= Self::MAX_BLOCKS * BLOCK && payload.len() % BLOCK == 0)
             .then(|| {
                 payload.chunks_exact(BLOCK).enumerate().fold(0u64, |mask, (index, bytes)| {
                     mask | (u64::from(volume_block_has_data(bytes)) << index)
@@ -3793,7 +3795,11 @@ impl PoolVolume {
     pub fn plan_mounted_zero(
         &mut self, start_block: u64, block_count: u64,
     ) -> PlannedMountedVolumeWrite<'_, 'static> {
-        let planned = self.plan_private_volume_changes(start_block, block_count, |_| None);
+        let planned = if block_count <= volume_ranges::PAYLOAD_BLOCKS as u64 {
+            self.plan_private_volume_changes(start_block, block_count, |_| None)
+        } else {
+            None
+        };
         PlannedMountedVolumeWrite { volume: self, start_block, operation: MountedVolumeWrite::Zero(block_count), planned }
     }
 
@@ -3801,10 +3807,10 @@ impl PoolVolume {
         &self, start_block: u64, block_count: u64,
         mut data: impl FnMut(usize) -> Option<&'data [u8]>,
     ) -> Option<PrivateVolumeChanges<'data>> {
-        use volume_ranges::{BLOCK, BLOCKS, PAYLOAD_BLOCKS};
+        use volume_ranges::{BLOCK, BLOCKS};
         if self.export_pin.is_none()
             || self.root.geometry.block_size_bytes as usize != BLOCK
-            || !(1..=PAYLOAD_BLOCKS as u64).contains(&block_count)
+            || !(1..=ClassifiedVolumeWrite::MAX_BLOCKS.min(BLOCKS as usize) as u64).contains(&block_count)
             || self.check_range(start_block, block_count).is_err()
         {
             return None;
@@ -6386,8 +6392,10 @@ mod tests {
         let prior = pool.pending_payload.total();
         let own = volume.claim.reserved_bytes();
         let free = pool.pool().pool_stats().available_bytes;
-        let bytes = [[4; BLOCK], [5; BLOCK], [6; BLOCK], [7; BLOCK]].concat();
-        let planned = volume.plan_mounted_write(boundary - 2, ClassifiedVolumeWrite::classify(&bytes));
+        let start = boundary - 32;
+        let bytes = [[4; 32 * BLOCK], [5; 32 * BLOCK]].concat();
+        assert!(volume.plan_mounted_zero(start, 64).planned.is_none());
+        let planned = volume.plan_mounted_write(start, ClassifiedVolumeWrite::classify(&bytes));
         assert_eq!(planned.planned.as_ref().map(Vec::len), Some(2));
         // Make credit unavailable after planning, before taking the owner.
         pool.pool_mut().set_low_watermark_bytes(free - prior);
@@ -6399,14 +6407,14 @@ mod tests {
             [[0; BLOCK], [2; BLOCK], [3; BLOCK], [0; BLOCK]].concat());
 
         pool.pool_mut().set_low_watermark_bytes(0);
-        volume.plan_mounted_write(boundary - 2, ClassifiedVolumeWrite::classify(&bytes))
+        volume.plan_mounted_write(start, ClassifiedVolumeWrite::classify(&bytes))
             .write_releasing_owner(&pool, |guard| *guard).unwrap();
-        assert_eq!(volume.read_blocks(&pool, boundary - 2, 4).unwrap(), bytes);
+        assert_eq!(volume.read_blocks(&pool, start, 64).unwrap(), bytes);
         volume.flush(&mut pool).unwrap();
         assert_eq!(pool.pending_payload.total(), sibling.claim.reserved_bytes());
         drop((sibling, volume));
         let pool = reopen(pool);
-        assert_eq!(pool.open_volume("beta").unwrap().read_blocks(&pool, boundary - 2, 4).unwrap(), bytes);
+        assert_eq!(pool.open_volume("beta").unwrap().read_blocks(&pool, start, 64).unwrap(), bytes);
     }
 
     #[test]

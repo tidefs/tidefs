@@ -36,6 +36,9 @@ PLAN_CROSS_PAYLOAD = bytes(BLOCK) + b'L' * (7 * BLOCK) + b'R' * (7 * BLOCK) + by
 DIRTY_BLOCK = b'Z' * BLOCK
 SCAN_PAYLOAD = bytes(2 * BLOCK) + PAYLOAD + bytes(6 * BLOCK)
 SCAN_WIDE = SCAN_PAYLOAD + bytes(47 * BLOCK) + DIRTY_BLOCK
+PLAN_WIDE_START = BOUNDARY - 32 * BLOCK
+PLAN_WIDE_WRITES = {'plan-wide': SCAN_WIDE, 'plan-wide-fresh': SCAN_WIDE,
+                    'plan-wide-oversized': SCAN_WIDE + b'Y' * BLOCK}
 SCAN_WRITES = {'scan': SCAN_PAYLOAD, 'scan-wide': SCAN_WIDE,
                'scan-oversized': SCAN_WIDE + b'Y' * BLOCK}
 SPAN = hashlib.shake_256(b'committed volume allocation').digest(8 * BLOCK)
@@ -138,6 +141,8 @@ def actor(kind, path):
             block_io(fd, CROSS_START, SPAN, write=True)
             if kind == 'plan-cross':
                 block_io(fd, BOUNDARY, PAIR_PREFIX, write=True)
+        elif kind in PLAN_WIDE_WRITES and kind != 'plan-wide-fresh':
+            block_io(fd, PLAN_WIDE_START, SPAN, write=True)
         elif kind in ('plan-discard', 'plan-zeroout'):
             # Replace a committed block and stage data over a hole.
             block_io(fd, 3 * BLOCK, PAYLOAD[:2 * BLOCK], write=True)
@@ -150,7 +155,7 @@ def actor(kind, path):
             data = CROSS_PAYLOAD + DIRTY_BLOCK if kind == 'cross-large' else CROSS_PAYLOAD
             block_io(fd, CROSS_START, data, write=True)
         elif kind not in ('file', 'copy', *SCAN_WRITES, 'clean', 'clean-error',
-                          'plan-fresh', 'plan-discard-fresh', 'plan-cross-clean'):
+                          'plan-fresh', 'plan-discard-fresh', 'plan-cross-clean', 'plan-wide-fresh'):
             block_io(fd, 2 * BLOCK, LARGE_PAYLOAD if kind == 'large' else BLOCK_PAYLOADS[kind], write=True)
         print('ready', flush=True)
         assert sys.stdin.buffer.read(1) == b'g'
@@ -164,6 +169,11 @@ def actor(kind, path):
             block_io(fd, CROSS_START, PLAN_CROSS_PAYLOAD, write=True)
             print('written', flush=True)
             block_io(fd, CROSS_START - BLOCK, bytes(BLOCK) + PLAN_CROSS_PAYLOAD + bytes(BLOCK))
+        elif kind in PLAN_WIDE_WRITES:
+            data = PLAN_WIDE_WRITES[kind]
+            block_io(fd, PLAN_WIDE_START, data, write=True)
+            print('written', flush=True)
+            block_io(fd, PLAN_WIDE_START - BLOCK, bytes(BLOCK) + data + bytes(BLOCK))
         elif kind.startswith(('plan-discard', 'plan-zeroout')):
             command = BLKZEROOUT if kind.startswith('plan-zeroout') else BLKDISCARD
             mixed = kind.endswith('-mixed')
@@ -226,6 +236,8 @@ def scenario(cli, work, mode):
     scan = mode.startswith('scan-')
     plan = mode.startswith('plan-')
     plan_cross = mode.startswith('plan-cross-')
+    plan_wide = mode.startswith('plan-wide-')
+    wide_kind = mode if mode in PLAN_WIDE_WRITES else 'plan-wide'
     plan_zero = mode.startswith(('plan-discard-', 'plan-zeroout-'))
     plan_zero_mixed = plan_zero and '-mixed-' in mode
     scan_kind = ('scan-oversized' if mode == 'scan-oversized' else
@@ -387,7 +399,10 @@ def scenario(cli, work, mode):
                 fd = os.open(disk, os.O_RDWR | os.O_DIRECT)
                 try:
                     block_io(fd, 0, PREFIX, write=True)
-                    if plan_zero_mixed:
+                    if plan_wide:
+                        block_io(fd, PLAN_WIDE_START, DIRTY_BLOCK, write=True)
+                        block_io(fd, BOUNDARY, DIRTY_BLOCK, write=True)
+                    elif plan_zero_mixed:
                         block_io(fd, MIXED_ZERO_START - BLOCK, PAIR_PREFIX, write=True)
                     elif plan_zero:
                         block_io(fd, 2 * BLOCK, PAIR_PREFIX[:2 * BLOCK], write=True)
@@ -433,6 +448,10 @@ def scenario(cli, work, mode):
                     queue = Path('/sys/block') / disks['volume'].name / 'queue'
                     assert int((queue / attr).read_text()) >= (2 if plan_zero_mixed else 3) * BLOCK
                     kind = mode.rsplit('-', 1)[0] if mode != 'plan-discard-fresh' else mode
+                elif plan_wide:
+                    maximum = Path('/sys/block') / disks['volume'].name / 'queue/max_sectors_kb'
+                    assert int(maximum.read_text()) * 1024 >= len(PLAN_WIDE_WRITES[wide_kind])
+                    kind = wide_kind
                 elif plan_cross:
                     if mode.startswith('plan-cross-fresh'):
                         kind = 'plan-cross-fresh'
@@ -458,6 +477,10 @@ def scenario(cli, work, mode):
                 (row / 'arm').touch(exist_ok=False)
                 go(block)
                 wait_until((row / 'held').exists, [block, owner])
+                if plan_wide:
+                    assert (row / 'write-range').read_text() == (
+                        f'{PLAN_WIDE_START // BLOCK} {len(PLAN_WIDE_WRITES[wide_kind])}'
+                    )
                 if scan and scan_kind != 'scan':
                     assert (row / 'write-range').read_text() == f'2 {len(SCAN_WRITES[scan_kind])}'
                 if plan_zero:
@@ -545,6 +568,10 @@ def scenario(cli, work, mode):
                     elif plan_cross:
                         block_io(fd, 0, PREFIX + bytes(BLOCK))
                         block_io(fd, CROSS_START - BLOCK, bytes(BLOCK) + PLAN_CROSS_PAYLOAD + bytes(BLOCK))
+                    elif plan_wide:
+                        block_io(fd, 0, PREFIX + bytes(BLOCK))
+                        block_io(fd, PLAN_WIDE_START - BLOCK,
+                                 bytes(BLOCK) + PLAN_WIDE_WRITES[wide_kind] + bytes(BLOCK))
                     elif plan_zero_mixed:
                         block_io(fd, 0, PREFIX + bytes(BLOCK))
                         block_io(fd, MIXED_ZERO_START - 2 * BLOCK,
@@ -626,6 +653,8 @@ if __name__ == '__main__':
                                              'plan-cross-fresh', 'plan-cross-plain',
                                              'plan-cross-fresh-overlap', 'plan-cross-fresh-plain',
                                              'plan-cross-clean',
+                                             'plan-wide-serial', 'plan-wide-overlap', 'plan-wide-plain',
+                                             'plan-wide-fresh', 'plan-wide-oversized',
                                              'plan-discard-serial', 'plan-discard-overlap',
                                              'plan-discard-fresh', 'plan-discard-plain',
                                              'plan-zeroout-serial', 'plan-zeroout-overlap',

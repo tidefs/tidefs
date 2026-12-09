@@ -18,6 +18,12 @@ scan; the fresh leaf's authentication still runs under the Pool lock.
 `plan-cross-clean` keeps both maps fresh, so FUSE still waits.
 `plan-cross-fresh-plain` checks the mixed case without instrumentation.
 
+Use `plan-wide-serial` and `plan-wide-overlap` with `instrument.py SOURCE
+plan-wide` to hold private-map planning for one 256 KiB cross-leaf write.
+Only the first leaf is dirty. `plan-wide-fresh` and `plan-wide-oversized`
+(260 KiB) still hold the Pool lock during the scan. Use `plan-wide-plain`
+without instrumentation to check the full range after reopen.
+
 For `plan-discard-serial` and `plan-zeroout-serial` on the baseline, and their
 `-overlap` counterparts on the candidate, instrument with `plan-zero`. The
 fixture checks that Linux `BLKDISCARD` and `BLKZEROOUT` reach the zero/discard
