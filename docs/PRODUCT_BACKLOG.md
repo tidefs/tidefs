@@ -2265,6 +2265,10 @@ snapshot scrub. Separate 5 MiB runs verified inline fallback at a zero
 worker limit and writable recovery with a limit of two after an owner kill
 following a survivor receipt flush. The prototype remains unmerged.
 
+**Taken — snajpagent, serial rebake selection on the raw carrier:** verify
+one receipt-backed replacement, stale predecessor refusal, and selection
+after reopen. Fixture only; no raw installation, relocation worker, or reuse.
+
 The [rebake selection design](design/foreground-storage-redesign.md#select-a-rebake-replacement-through-the-current-pool-root)
 qualifies one bounded, receipt-backed move without changing protection.
 The model checks exact source, policy, roster, and post-barrier destination
