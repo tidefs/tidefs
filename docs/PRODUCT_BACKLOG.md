@@ -3942,6 +3942,19 @@ mistaken for worker starvation. Scope to witness member I/O and the exact
 control reply; do not change transport, election timing, writer recovery, or
 host-wide foreground executors.
 
+The socket experiment (`6af6858d8` on
+`experiment/canonical-witness-executor`) gave each voter its own runtime,
+separate from the clients. With both reads at the member gate, the exact
+authenticated recall poll had to await release in both two-worker runs. It
+completed before release in both four-worker runs. Both witnesses finished
+with the same exact references and the term did not change. One earlier
+trial did not reach both gates; a separate single-stall probe timed out.
+Neither is counted in the comparison. This distinguishes worker saturation
+from the already-fixed applied-state lock contention in the socket rig. It
+does not qualify the installed CLI, justify increasing its worker count, or
+establish a performance result. Next, preserve control progress with the
+two-worker budget and prove bounded I/O ownership through completion.
+
 The separate-kernel RBD reference (`experiment/separate-kernel-rbd`,
 `bbcb0a862`) completed 192 exact 4 KiB direct reads with Ceph 19.2.3 and
 Linux 7.0.0-44-generic. Three monitor/BlueStore guests and the client each
