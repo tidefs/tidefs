@@ -3619,7 +3619,7 @@ impl<'a> MountedOpenRecoveryAuthority<'a> {
     }
 
     fn committed_content_used_bytes(&self, state: &FileSystemState) -> Result<u64> {
-        if let Some(bytes) = committed_extent_data_bytes(state)? {
+        if let Some((bytes, _)) = committed_extent_usage(state)? {
             return Ok(bytes);
         }
         content_allocation_entries_for_state_pool(self.store, state)
@@ -3627,44 +3627,53 @@ impl<'a> MountedOpenRecoveryAuthority<'a> {
     }
 }
 
-/// Recover committed logical DATA usage from the durable extent authority.
-///
-/// Content-object allocation grains are a physical protection input and can
-/// be larger than the written range inside a sparse chunk. Once a transaction
-/// carries extent maps, those exact DATA/PENDING_DATA lengths are the logical
-/// counter floor used by mounted statfs. UNWRITTEN lengths remain represented
-/// by the separate committed reserved-bytes counter.
-fn committed_extent_data_bytes(state: &FileSystemState) -> Result<Option<u64>> {
-    let extent_maps = state
-        .extent_maps
-        .lock()
-        .map_err(|_| FileSystemError::CorruptState {
-            reason: "recovered extent-map authority lock is poisoned",
-        })?;
-    if extent_maps.is_empty() {
+/// Measure the exact logical data and unwritten intervals in a committed root.
+/// No maps is distinct from a mapped file containing no data.
+fn committed_extent_usage(state: &FileSystemState) -> Result<Option<(u64, u64)>> {
+    let maps = state.extent_maps.lock().map_err(|_| FileSystemError::CorruptState {
+        reason: "recovered extent-map authority lock is poisoned",
+    })?;
+    if maps.is_empty() {
         return Ok(None);
     }
-
-    let mut data_bytes = 0_u64;
-    for extent_map in extent_maps.values() {
-        let entries =
-            extent_map
-                .lookup_range(0, u64::MAX)
-                .map_err(|_| FileSystemError::CorruptState {
-                    reason: "recovered extent map could not provide capacity usage",
-                })?;
-        for entry in entries {
-            if entry.is_data() || entry.is_pending_data() {
-                data_bytes =
-                    data_bytes
-                        .checked_add(entry.length)
-                        .ok_or(FileSystemError::SizeOverflow {
-                            requested: u64::MAX,
-                        })?;
-            }
+    let (mut data, mut unwritten) = (0u64, 0u64);
+    for map in maps.values() {
+        for entry in map.lookup_range(0, u64::MAX).map_err(|_| FileSystemError::CorruptState {
+            reason: "recovered extent map could not provide capacity usage",
+        })? {
+            let subtotal = if entry.is_unwritten() {
+                &mut unwritten
+            } else if entry.is_data() || entry.is_pending_data() {
+                &mut data
+            } else {
+                continue;
+            };
+            *subtotal = subtotal.checked_add(entry.length).ok_or(FileSystemError::SizeOverflow {
+                requested: u64::MAX,
+            })?;
         }
     }
-    Ok(Some(data_bytes))
+    Ok(Some((data, unwritten)))
+}
+
+fn allocator_from_committed_extents(state: &FileSystemState) -> Result<ExtentAllocator> {
+    let extent_maps = state.extent_maps.lock().map_err(|_| FileSystemError::CorruptState {
+            reason: "recovered extent-map authority lock is poisoned",
+        })?;
+    let mut allocator = ExtentAllocator::new();
+    for (inode_id, extent_map) in extent_maps.iter() {
+        let entries = extent_map.lookup_range(0, u64::MAX).map_err(|_| {
+            FileSystemError::CorruptState {
+                reason: "recovered extent map could not be enumerated",
+            }
+        })?;
+        allocator
+            .restore_inode_extents(inode_id.get(), &entries)
+            .map_err(|_| FileSystemError::CorruptState {
+                reason: "recovered extent map could not hydrate the live allocator",
+            })?;
+    }
+    Ok(allocator)
 }
 
 /// Intent-log payload for a `copy_file_range` operation.
@@ -6343,23 +6352,7 @@ impl PoolDatasetOwner {
         #[cfg(feature = "data-policy")]
         let online_defrag_stats = Arc::new(Mutex::new(DefragStats::default()));
 
-        let extent_allocator = {
-            let extent_maps = state.extent_maps.lock().unwrap();
-            let mut allocator = ExtentAllocator::new();
-            for (inode_id, extent_map) in extent_maps.iter() {
-                let entries = extent_map.lookup_range(0, u64::MAX).map_err(|_| {
-                    FileSystemError::CorruptState {
-                        reason: "recovered extent map could not be enumerated",
-                    }
-                })?;
-                allocator
-                    .restore_inode_extents(inode_id.get(), &entries)
-                    .map_err(|_| FileSystemError::CorruptState {
-                        reason: "recovered extent map could not hydrate the live allocator",
-                    })?;
-            }
-            allocator
-        };
+        let extent_allocator = allocator_from_committed_extents(&state)?;
 
         let filesystem = FilesystemDatasetEngine {
             mounted_reclaim_cursor: None,
@@ -9525,26 +9518,21 @@ impl PoolDatasetOwner {
             });
         }
         self.ensure_snapshot_record_authority(&snapshot)?;
-        // State-replacement operation: clone the old state as fallback,
-        // then use the incremental loader to only reload changed inodes.
         let previous_state = self.filesystem.state.clone();
         let root = root_commit_from_summary(&snapshot.root);
-        let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
-        let mut restored = if dataset_id == tidefs_pool_runtime::ROOT_DATASET_ID {
-            load_state_from_transaction_incremental(
-                self.store.pool_mut().raw_primary_store_mut(),
-                &root,
-                self.filesystem.root_authentication_key,
-                &previous_state,
-            )?
-        } else {
-            load_state_from_transaction_pool_for_dataset(
-                self.store.pool_mut(),
-                dataset_id,
-                &root,
-                self.filesystem.root_authentication_key,
-            )?
-        };
+        let dataset_id = self.object_keyspace().dataset_id();
+        let mut restored = load_state_from_transaction_pool_for_dataset(
+            self.store.pool(), dataset_id, &root, self.filesystem.root_authentication_key,
+        )?;
+        let allocator = allocator_from_committed_extents(&restored)?;
+        let reserved = committed_extent_usage(&restored)?.unwrap_or_default().1;
+        let held = self.store.filesystem_reserved_bytes(dataset_id);
+        if reserved > held {
+            self.check_unwritten_growth(held, reserved - held)?;
+        }
+        let mut counters = *restored.space_accounting.counters();
+        counters.reserved_bytes = reserved;
+        restored.space_accounting = SpaceAccounting::new(counters, previous_state.space_accounting.domain_id());
         restored.snapshots = previous_state.snapshots.clone();
         restored.set_inode_authority_next_inode_id(
             restored
@@ -9573,10 +9561,12 @@ impl PoolDatasetOwner {
             .authenticated_content_allocation_cache
             .invalidate();
         self.filesystem.state = restored;
+        self.filesystem.extent_allocator = allocator;
         self.filesystem.dataset_capacity = restored_capacity;
         // Clear stale write buffers so queued overwrites do not corrupt the restored state.
         self.filesystem.write_buffers.clear();
         self.filesystem.buffered_space.clear();
+        self.filesystem.buffered_write_base_records.clear();
         self.mark_all_state_dirty();
         self.commit_state_replacement(previous_state, report)
     }
@@ -12633,6 +12623,21 @@ impl PoolDatasetOwner {
         Ok(self.adjust_for_write_buffer(inode_id, result))
     }
 
+    fn check_unwritten_growth(&self, live: u64, new_unwritten: u64) -> Result<()> {
+        let siblings = self.parked_filesystems.iter().filter_map(|(id, engine)| {
+            let space = &engine.state.space_accounting;
+            space.has_pending_delta().then(|| {
+                (
+                    DatasetId::from_bytes(*id),
+                    space.projected_counters_after_pending().reserved_bytes,
+                )
+            })
+        });
+        self.store
+            .check_unwritten_growth(self.object_keyspace().dataset_id(), live, new_unwritten, siblings)
+            .map_err(|error| self.map_physical_capacity_error(error, new_unwritten))
+    }
+
     /// Snapshot the group before charging new hole bytes. A refusal has
     /// changed no extents, so it must not roll back earlier operations.
     fn begin_range_mutation(
@@ -12642,21 +12647,9 @@ impl PoolDatasetOwner {
         new_unwritten: u64,
     ) -> Result<()> {
         if new_unwritten != 0 {
-            let id = self.object_keyspace().dataset_id();
             let live = self.filesystem.state.space_accounting
                 .projected_counters_after_pending().reserved_bytes;
-            let siblings = self.parked_filesystems.iter().filter_map(|(id, engine)| {
-                let space = &engine.state.space_accounting;
-                space.has_pending_delta().then(|| {
-                    (
-                        DatasetId::from_bytes(*id),
-                        space.projected_counters_after_pending().reserved_bytes,
-                    )
-                })
-            });
-            self.store
-                .check_unwritten_growth(id, live, new_unwritten, siblings)
-                .map_err(|error| self.map_physical_capacity_error(error, new_unwritten))?;
+            self.check_unwritten_growth(live, new_unwritten)?;
         }
         let opened_group = self.filesystem.mutation_delta.is_none();
         let was_recorded = self.filesystem.mutation_recorded_commit_group_write;
@@ -17678,8 +17671,8 @@ impl PoolDatasetOwner {
         total_bytes: u64,
         state: &mut FileSystemState,
     ) -> Result<DatasetCapacityProjection> {
-        let used_bytes = match committed_extent_data_bytes(state)? {
-            Some(bytes) => bytes,
+        let used_bytes = match committed_extent_usage(state)? {
+            Some((bytes, _)) => bytes,
             None => allocation_bytes(&content_allocation_entries_for_state_pool(
                 store.pool(),
                 state,

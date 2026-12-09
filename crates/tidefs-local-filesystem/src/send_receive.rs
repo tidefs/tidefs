@@ -1770,34 +1770,7 @@ fn publish_received_roots(
     let (signed, state) = selected.ok_or(FileSystemError::CorruptState {
         reason: "receive has no current filesystem root",
     })?;
-    let reserved = {
-        let mut bytes = 0u64;
-        for map in state
-            .extent_maps
-            .lock()
-            .map_err(|_| FileSystemError::CorruptState {
-                reason: "received extent-map lock poisoned",
-            })?
-            .values()
-        {
-            for extent in
-                map.lookup_range(0, u64::MAX)
-                    .map_err(|_| FileSystemError::CorruptState {
-                        reason: "received extent map cannot be enumerated",
-                    })?
-            {
-                if extent.is_unwritten() {
-                    bytes =
-                        bytes
-                            .checked_add(extent.length)
-                            .ok_or(FileSystemError::SizeOverflow {
-                                requested: u64::MAX,
-                            })?;
-                }
-            }
-        }
-        bytes
-    };
+    let reserved = crate::committed_extent_usage(&state)?.unwrap_or_default().1;
     let held = runtime.filesystem_reserved_bytes(ID);
     if reserved > held {
         runtime.check_unwritten_growth(ID, held, reserved - held, std::iter::empty())?;
