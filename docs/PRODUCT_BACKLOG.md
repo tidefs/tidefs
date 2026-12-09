@@ -12325,6 +12325,12 @@ rerun log SHA-256
 This counts one payload, not every backing I/O, and does not establish a
 throughput gain or OpenZFS-class performance.
 
+**Taken — session 926a, named ublk receipt-witness recovery.** Check the
+standalone raw member's exact restart contract through Linux ublk with
+one or all fixed receipt witnesses removed after an acknowledged write.
+Keep this independent of span selectors, mirrored substrate work and
+other carriers. Use it to reject unsafe shorter publication paths.
+
 **Taken — session 926a, per-dataset intent for ordinary named ublk.** The
 standalone singleton experiment measures the durable-write path; its one
 shared window is not the product layout. Bind a log and replay frontier to
