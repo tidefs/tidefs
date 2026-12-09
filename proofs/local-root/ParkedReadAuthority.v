@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith Bool Lia.
+From Stdlib Require Import Arith Bool Lia List.
 
 (* Acquisition and checkpoint compare/exchange the same state. A reader
    claims the idle generation it captured; checkpoint can only advance an
@@ -141,6 +141,33 @@ Proof. unfold scoped_read_after_change. now rewrite Nat.eqb_refl. Qed.
 Theorem unscoped_change_withdraws_view reader writer view :
   scoped_read_after_change reader writer false view = None.
 Proof. reflexivity. Qed.
+
+(* The per-dataset budget is smaller than the Pool budget. Reserving a
+   second distinct inode leaves room for a different dataset. A dataset
+   mutation withdraws every view with its dataset identity. *)
+Definition dataset_view_count dataset (views : list (nat * nat)) :=
+  length (filter (fun view => Nat.eqb (fst view) dataset) views).
+
+Definition can_admit_file dataset inode (views : list (nat * nat)) :=
+  (length views <? 3) && (dataset_view_count dataset views <? 2) &&
+    negb (existsb (fun view => Nat.eqb (fst view) dataset && Nat.eqb (snd view) inode) views).
+
+Theorem two_file_views_leave_sibling_credit dataset other inode first second :
+  dataset <> other -> can_admit_file other inode ((dataset, first) :: (dataset, second) :: nil) = true.
+Proof.
+  intro H. apply Nat.eqb_neq in H. unfold can_admit_file, dataset_view_count.
+  cbn. now rewrite H.
+Qed.
+
+Definition withdraw_dataset_views dataset (views : list (nat * nat)) :=
+  filter (fun view => negb (Nat.eqb (fst view) dataset)) views.
+
+Theorem mutation_withdraws_all_dataset_views dataset inode views :
+  ~ In (dataset, inode) (withdraw_dataset_views dataset views).
+Proof.
+  unfold withdraw_dataset_views. intro H. apply filter_In in H as [_ H].
+  cbn in H. now rewrite Nat.eqb_refl in H.
+Qed.
 
 (* A clean directory sync only accounts for an already durable state.
    A dirty sync must withdraw before it can enter the full commit path. *)

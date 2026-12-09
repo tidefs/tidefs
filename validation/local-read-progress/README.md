@@ -79,6 +79,13 @@ barrier. In that case the fixture asks for the reads sequentially. Add
 rewritten first child to wait and see its replacement, while the other child
 still overlaps.
 
+Add `--second-file overlap` to the two-child write-first case. Both files
+on the first child and the file on the second child must read their exact
+nonzero-offset ranges before the barrier is released. Use `--second-file
+serial` on the one-view baseline. Add `--replace-child-before-write` to the
+overlap case to check that both views on the rewritten dataset are withdrawn
+while the sibling still reads. All cases verify exact contents after reopen.
+
 Run `child --nonzero-offset --file-sync fsync --require-overlap` and repeat
 with `fdatasync`. The already-open child first syncs its clean file, then
 must return the exact range during the unrelated writer's member barrier.

@@ -2396,7 +2396,8 @@ struct OpenFileRead {
     source: Arc<tidefs_local_object_store::pool::DetachedMemberSource>,
 }
 
-const OPEN_READ_VIEWS: usize = 2;
+const OPEN_READ_VIEWS: usize = 3;
+const OPEN_READ_VIEWS_PER_DATASET: usize = 2;
 type OpenReadViews = [Option<Arc<OpenFileRead>>; OPEN_READ_VIEWS];
 
 /// One guard for the selected dataset. Mutable access withdraws open read
@@ -2638,8 +2639,8 @@ impl SharedPoolDatasetOwner {
         Ok(Some(record))
     }
 
-    // Remember at most one inode per admitted dataset, never a byte range,
-    // chunk location or payload. Select those after pinning the generation.
+    // Remember distinct inodes, never a byte range, chunk location or
+    // payload. Keep one slot beyond what a single dataset can consume.
     fn publish_open_read(&self, inode: InodeId, handle: u64, generation: u64) {
         if !self.attached {
             return;
@@ -2647,9 +2648,9 @@ impl SharedPoolDatasetOwner {
         let owner = self.borrow();
         {
             let views = self.open_file_reads.lock().unwrap();
-            if views.iter().all(Option::is_some)
-                || views.iter().flatten().any(|view| view.dataset == self.dataset)
-            {
+            let selected = views.iter().flatten().filter(|view| view.dataset == self.dataset);
+            if views.iter().all(Option::is_some) || selected.clone().any(|view| view.inode == inode)
+                || selected.count() >= OPEN_READ_VIEWS_PER_DATASET {
                 return;
             }
         }
@@ -2733,7 +2734,7 @@ impl SharedPoolDatasetOwner {
         let mut owner = SharedPoolOwnerGuard { owner, open_reads: &self.open_file_reads };
         if self.attached && !preserve_view {
             let mut views = self.open_file_reads.lock().unwrap();
-            if let Some(slot) = views.iter_mut().find(|view| {
+            for slot in views.iter_mut().filter(|view| {
                 view.as_ref().is_some_and(|view| view.dataset == self.dataset)
             }) {
                 *slot = None;
