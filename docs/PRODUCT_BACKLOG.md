@@ -837,11 +837,15 @@ OpenZFS comparison or a full-archive pass. Installed CLI SHA-256:
 Archive SHA-256: `ef6de4ac123f5bdad259e442fa367d063348fae1bd6fd04620cc82f3d44cad30`.
 Run log SHA-256: `ddba1814fe59891fe6ae3cb5d6f72085721933476712c84796b8aa2a2997d640`.
 
-**Taken — snajpagent, source-tree owner-cut checker:** keep the Linux archive
-checker’s exact sync-and-immediate-mount-owner-kill sequence reproducible
-from Git. Check the installed FUSE owner and disposable member before the
-cut. This is checker/fixture custody, not the selftests mirror comparison,
-a benchmark result, or a change to the mounted runtime.
+**Reproduce the exact source-tree owner cut from Git.** The checker’s
+`sync-cut` mode checks the live FUSE mount, executable and held member
+before syncing. A mismatched member or a failed sync leaves the owner
+running; a successful cut is reported only after file and directory
+syncs and the PIDFD signal. The mounted check on installed `d66b1e04`
+refused the wrong member and a missing directory, and verified all 1,090
+paths, 4,456,448 file bytes, and the symlink target twice after owner
+loss. This is checker validation, not a TideFS runtime change, a timed
+comparison, or power-loss evidence.
 
 **Keep both mounted close failure checks.** The
 [fixture](../validation/mounted-close-member-write-failure/README.md) runs
@@ -3168,12 +3172,15 @@ check=scripts/tidefs-source-tree-check.py
 python3 "$check" manifest "$archive" "$oracle"   # once, outside measured phases
 python3 "$check" extract "$archive" "$mountpoint"  # exits 124 after 10 minutes
 python3 "$check" sync "$oracle" "$mountpoint"     # files, then deepest directories, then root
-# For owner-loss recovery, use a separate harness to cut the verified TideFS
-# owner immediately after fsync, without export, and reopen writable here.
+# For owner-loss recovery, use sync-cut INSTEAD of sync; follow the
+# owner-cut recipe linked below, then reopen writable before verification.
 python3 "$check" verify "$oracle" "$mountpoint"   # two exact passes
 # After orderly export and fresh mount, check once more.
 python3 "$check" verify "$oracle" "$mountpoint" --passes 1
 ```
+
+The [owner-cut recipe](../validation/source-tree-slice/README.md#check-recovery-after-losing-the-tidefs-mount-owner)
+uses the PID of a foreground TideFS owner on a disposable regular member.
 
 Stop if extraction times out: record the failed budget and discard the
 partial scratch tree. Do not spend time syncing or verifying it. For the

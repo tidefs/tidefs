@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import signal
 import stat
 import subprocess
 import tarfile
@@ -114,6 +115,60 @@ def sync_paths(root, names, flags):
     return len(names)
 
 
+def open_cut_target(pid, executable, member, mountpoint):
+    owner_fd = os.pidfd_open(pid)
+    proc = Path(f"/proc/{pid}")
+    try:
+        if (os.readlink(proc / "ns/mnt") != os.readlink("/proc/self/ns/mnt")
+                or (proc / "exe").resolve(strict=True) != executable):
+            raise ValueError("owner has the wrong mount namespace or executable")
+        argv = (proc / "cmdline").read_bytes().split(b"\0")
+        if (argv[1:3] != [b"pool", b"mount"] or len(argv) < 6
+                or Path(os.fsdecode(argv[4])).resolve(strict=True) != mountpoint):
+            raise ValueError("owner is not the selected tidefsctl pool mount")
+        expected = member.stat()
+        for fd in (proc / "fd").iterdir():
+            try:
+                observed = fd.stat()
+            except FileNotFoundError:
+                continue  # The owner may close unrelated descriptors.
+            if os.path.samestat(expected, observed):
+                break
+        else:
+            raise ValueError("owner does not hold the selected member file")
+        # Mountinfo uses octal escapes even when the path is quoted in argv.
+        escaped = os.fsencode(mountpoint)
+        for char in (b"\\", b" ", b"\t", b"\n"):
+            escaped = escaped.replace(char, f"\\{char[0]:03o}".encode())
+        matches = []
+        for line in Path("/proc/self/mountinfo").read_bytes().split(b"\n"):
+            if line:
+                before, after = line.split(b" - ", 1)
+                if before.split()[4] == escaped:
+                    matches.append(after.split()[:2])
+        if matches != [[b"fuse", b"tidefs"]]:
+            raise ValueError("selected path must have exactly one TideFS FUSE mount")
+        return owner_fd
+    except BaseException:
+        os.close(owner_fd)
+        raise
+
+
+def sync_tree(root, objects, owner_fd=None):
+    files = [name for name, metadata in objects.items() if metadata[0] == "file"]
+    dirs = sorted((name for name, metadata in objects.items() if metadata[0] == "dir"),
+                  key=lambda name: (-name.count("/"), name))
+    phase("fsync-files", lambda: sync_paths(root, files, 0))
+    start = time.monotonic()
+    count = sync_paths(root, [*dirs, "."], os.O_DIRECTORY)
+    end = time.monotonic()
+    result = {"phase": "fsync-directories", "seconds": round(end - start, 6), "result": count}
+    if owner_fd is not None:
+        signal.pidfd_send_signal(owner_fd, signal.SIGKILL)
+        result["owner_cut"] = True
+    print(json.dumps(result), flush=True)
+
+
 UNPACK_BUDGET_SECONDS = 600
 
 
@@ -143,10 +198,14 @@ def main():
     extract = sub.add_parser("extract", help="unpack a trusted uncompressed tar with a ten-minute cutoff")
     extract.add_argument("archive", type=Path)
     extract.add_argument("mountpoint", type=Path)
-    for action in ("sync", "verify"):
+    for action in ("sync", "sync-cut", "verify"):
         cmd = sub.add_parser(action)
         cmd.add_argument("oracle", type=Path)
         cmd.add_argument("mountpoint", type=Path)
+        if action == "sync-cut":
+            cmd.add_argument("--owner-pid", type=int, required=True)
+            cmd.add_argument("--tidefsctl", type=Path, required=True)
+            cmd.add_argument("--member-file", type=Path, required=True)
         if action == "verify":
             cmd.add_argument("--passes", choices=(1, 2), type=int, default=2)
     args = parser.parse_args()
@@ -163,11 +222,17 @@ def main():
     validate_tree(objects)
     root = args.mountpoint
     if args.action == "sync":
-        files = [name for name, metadata in objects.items() if metadata[0] == "file"]
-        dirs = [name for name, metadata in objects.items() if metadata[0] == "dir"]
-        dirs.sort(key=lambda name: (-name.count("/"), name))
-        phase("fsync-files", lambda: sync_paths(root, files, 0))
-        phase("fsync-directories", lambda: sync_paths(root, [*dirs, "."], os.O_DIRECTORY))
+        sync_tree(root, objects)
+    elif args.action == "sync-cut":
+        executable = args.tidefsctl.resolve(strict=True)
+        member = args.member_file.resolve(strict=True)
+        if args.owner_pid <= 1 or not member.is_file() or member.is_relative_to(root.resolve()):
+            parser.error("sync-cut requires an owner PID and an external regular member file")
+        owner_fd = open_cut_target(args.owner_pid, executable, member, root.resolve(strict=True))
+        try:
+            sync_tree(root, objects, owner_fd)
+        finally:
+            os.close(owner_fd)
     else:
         for i in range(1, args.passes + 1):
             phase(f"names-{i}", lambda: verify_names(root, objects))
