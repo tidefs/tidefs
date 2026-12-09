@@ -109,6 +109,8 @@ impl<'a> FrameSink<'a> {
         let client = self.client;
         let holder = self.holder;
         let offer = self.lookup.own;
+        let trace = std::env::var_os("TIDEFS_TRACE_WARM_WITNESS").is_some();
+        let started = trace.then(Instant::now);
         let witness = rt.block_on(client.probe_read_roster(self.slot, |id| {
             client.canonical_block_witness(id, holder, offer, block)
         }));
@@ -118,8 +120,11 @@ impl<'a> FrameSink<'a> {
             Err(e) => return Err(e),
         };
         self.slot = slot;
-        match self.cache
+        let checked = started.map(|start| (start.elapsed(), Instant::now()));
+        let mut fills = 0;
+        let prepared = self.cache
             .prepare_witnessed_block(holder, offer, refs, |reference, dst| {
+                fills += usize::from(trace);
                 // Every earlier callback returned only after a verified
                 // receive completed. This lookup is before the next post.
                 let (slot, pair) = match rt
@@ -157,7 +162,14 @@ impl<'a> FrameSink<'a> {
                 } else {
                     Err(FillError::Unavailable)
                 }
-            }) {
+            });
+        if let Some((witness, cache)) = checked {
+            eprintln!(
+                "WITNESS-SINK {block} {} {} {fills} {}",
+                witness.as_nanos(), cache.elapsed().as_nanos(), prepared.is_ok(),
+            );
+        }
+        match prepared {
             Ok(block) => Ok(Some(block)),
             Err(FillError::Unavailable) => Ok(None),
             Err(FillError::Stop(e)) => Err(e),

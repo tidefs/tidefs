@@ -15,6 +15,7 @@ import selectors
 import shutil
 import signal
 import socket
+import statistics
 import subprocess as sp
 import tempfile
 import time
@@ -172,7 +173,8 @@ def stage(opts, pool, dataset, genesis, tmp):
                                       f'writer1={WRITERS[0]}\nwriter2={WRITERS[1]}\nwriter3={WRITERS[2]}\ncount={opts.blocks}\n'
                                       f'writer4={WRITERS[3]}\nwriter5={WRITERS[4]}\nreader1={READERS[0]}\nreader2={READERS[1]}\nrxe={int(bool(opts.rxe_root))}\n'
                                       f'host_ram={opts.reader_host_ram if slot == 6 else "none"}\n'
-                                      f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.reader_host_ram.startswith("fuse-"))}\n'
+                                      f'trace_witness={int(opts.warm_witness_timing)}\n'
+                                      f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.warm_witness_timing or opts.reader_host_ram.startswith("fuse-"))}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n')
         overlay = tmp / f'role-{slot}.gz'
         archive(role, overlay)
@@ -613,6 +615,48 @@ def check_successor(lab, slot, mode, blocks):
     raise RuntimeError(f'successor {slot} missing ordered milestone {next_marker!r}')
 
 
+def measure_witness(lab, votes, source, commands):
+    starts = {s: len(lab.lines[s]) for s in (*votes, 6)}
+    before, traffic = lab.roce.copy(), lab.traffic.copy()
+    commands.write(b'TIME-WITNESS\n')
+    commands.flush()
+    lab.wait('exact warm witness batch', lambda: lab.has(6, 'CUT-WITNESS-DONE'), 120, holders=(6,))
+
+    def rows(slots, prefix, pattern):
+        matches = [re.fullmatch(pattern, line) for s in slots for line in lab.lines[s][starts[s]:]
+                   if line.startswith(prefix)]
+        require(len(matches) == 32 and all(matches), f'expected 32 exact {prefix} records: {len(matches)}')
+        return [tuple(map(int, row.groups())) for row in matches]
+
+    # The voter consoles and the sink console are independent; consume late
+    # output before counting. Keep only the block actually timed.
+    lab.wait('all warm voter records', lambda: sum(
+        line.startswith('WITNESS-VOTER ') for s in votes for line in lab.lines[s][starts[s]:]) >= 32, 10)
+    direct = rows((6,), 'WITNESS-DIRECT ', r'WITNESS-DIRECT (\d+) (\d+)')
+    sink = rows((6,), 'WITNESS-SINK ', r'WITNESS-SINK (\d+) (\d+) (\d+) 0 true')
+    voter = rows(votes, 'WITNESS-VOTER ', r'WITNESS-VOTER (\d+) (\d+) (\d+) true')
+    block = direct[0][0]
+    require(all(b == block for b, _ in direct) and all(b == block for b, _, _ in sink) and
+            all(at == block * 4096 for at, _, _ in voter), 'warm timing crossed block identities')
+    require(lab.roce == before and any(lab.traffic[s, 6] > traffic[s, 6] for s in votes),
+            'expected live voter traffic and no RXE payload')
+    for tag, samples in [('direct', [x[1] for x in direct]), ('witness', [x[1] for x in sink]),
+                         ('cache', [x[2] for x in sink]), ('barrier', [x[1] for x in voter]),
+                         ('pool', [x[2] for x in voter])]:
+        print(f'WITNESS {tag}: median={statistics.median(samples)/1e6:.3f}ms '
+              f'p95={sorted(samples)[30]/1e6:.3f}ms', flush=True)
+    with commands:
+        commands.write(b'STOP-WITNESS\n')
+    lab.wait('warm witness reader return', lambda: 6 not in lab.vm, 90, holders=(6,))
+    require(lab.has(6, 'CUT-WITNESS-RETURNED'), 'missing reader cache drain and committed return')
+    with lab.vm[source].stdin as stop:
+        stop.write(b'STOP-SOURCE\n')
+    lab.wait('warm witness source return', lambda: source not in lab.vm, 90, holders=(source,))
+    require(lab.has(source, 'CUT-SOURCE-DONE') and
+            lab.has(source, 'cluster frame source: grant returned at committed index'), 'missing source return')
+    require(len(lab.boot_ids) == lab.opts.guests + 3, 'missing independent Linux boots')
+
+
 def run(opts, tmp):
     with ExitStack() as stack:
         lab = Lab(opts, tmp, stack)
@@ -864,6 +908,9 @@ def run(opts, tmp):
                             lab.has(6, f'CUT-EXACT direct-sweep {opts.blocks}'),
                             'missing exact live FUSE or direct ublk read')
             require(lab.roce[source, 6] and lab.roce[6, source], 'cold sweep did not fetch payload over RXE')
+            if opts.warm_witness_timing:
+                measure_witness(lab, votes, source, lab.vm[6].stdin)
+                return
             before, controls = lab.roce.copy(), lab.traffic.copy()
             commands = lab.vm[6].stdin
             if opts.reader_cache_frames is None:
@@ -1307,9 +1354,18 @@ def main():
                         help='check managed cache drain before a handoff, and no return on failed drain')
     parser.add_argument('--idle-reader-return', action='store_true',
                         help='start a reader without a paired source grant; check return and a distinct writer')
+    parser.add_argument('--warm-witness-timing', action='store_true',
+                        help='time one warm exact O_DIRECT block with witness tracing')
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
     opts = parser.parse_args()
+    if opts.warm_witness_timing:
+        require(opts.rxe_root and opts.blocks == 2 and opts.reader_cache_frames is None and
+                opts.reader_host_ram == 'none' and sum(v is True for v in vars(opts).values()) == 1,
+                '--warm-witness-timing requires RXE and --blocks 2 without other scenarios or cache options')
+        opts.warm_minority_read = True
+        opts.reader_cache_frames = 2
+        opts.reader_host_ram = 'free'
     if opts.idle_reader_return:
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name != 'idle_reader_return'}
