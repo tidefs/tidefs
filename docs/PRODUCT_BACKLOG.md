@@ -5093,11 +5093,37 @@ These checks do not qualify physical power loss or the six-carrier release.
 
 ### M3–M4: handoff on the installed receipt-reclamation candidate
 
-**Taken — release integration (b851):** extend the already installed
-`4a4910e65` M2 run with native VFS and block recovery/handback, host owner
-loss, and the two guest reset histories. Use the same binaries and record
-only this integrated run or defects reproduced by it. This does not claim
-parallel adapter, Pool scheduling, or performance work.
+The same `4a4910e65` install passed both native VFS root-copy cuts, writable
+native takeover, and exact cold FUSE handback, including the hard-linked
+inode. Native block covered flat and indexed ublk handoff, cold ublk
+recovery after native flush and VM kill on both layouts, and refusal of
+retained indexed corruption before selection. With an outstanding request,
+owner loss returned `ECONNABORTED` on FUSE and `EIO` on ublk. Reopen recovered
+the acknowledged bytes and the failed ublk write left a hole.
+
+Both guest resets held a second operation in flight after a durable first
+operation. The replacement vhost-user-blk queue wrote and flushed a new
+marker before ublk handback. The replacement virtiofs guest opened the
+root read-only, and a pinned FUSE reopen verified the exact bytes after
+worker drain. This covers the stated local histories, not guest or native
+carriers backed by a quorum.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Carrier input list | `b6bdf56ad7e469956e5c3a42fdc332870f462a7353c2815d07b47adfcf773696` |
+| Native VFS: backup copy cut | `eabf04923c95d739da9a530cb618a364c3e69e5b7432bee6672ca2d597a077d1` |
+| Native VFS: primary copy cut | `d316673c95bdb43ee7476ee0b0410c1d2cb225855684c44ea6efd0d9b14bf9cd` |
+| Native block | `f9aff0ba94efb4bff27830663ec42267a1a1cc8e72247bb5453eea5b8ce3f81d` |
+| Host owner loss | `0c0fa329d9761695e1bd426628dea54449fd1ec744787496100a2304940f7e40` |
+| Guest block reset | `9fe03d1814a16d6a6bb3bd6fdd56e083a48215b0f94923607100431c4a7948fe` |
+| Guest virtiofs reset | `f75b667857e8aa911a00d25355ba10b548e3ffb40fc7587a6e3478787dc6b54a` |
+
+### M5: voter-loss replay on the installed receipt-reclamation candidate
+
+**Taken — release integration (b851):** carry the same `4a4910e65` package
+through the existing raw clustered FUSE warm-stream lost-reply and guest
+block receipt-loss/ublk handback cases. This claims the combined installed
+run only, not healthy ublk recovery or the quorum apply work in progress.
 
 ### M3–M5: carry the installed snapshot-admission candidate through handoff and voter loss
 
