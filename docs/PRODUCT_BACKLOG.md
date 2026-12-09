@@ -4956,6 +4956,14 @@ milestone or release acceptance. It does not cover the full proof, POSIX,
 clustered-carrier or performance matrices, physical power cuts, or the FPGA.
 The current `master` may be newer than the tested source.
 
+### M4: check the queue proofs for the installed guest handoffs
+
+**Taken — release integration agent:** use the exact `25412ec7b` package
+source to check queue lifetime, completion, emitted guards and reused
+binding against the existing proofs and focused Rust tests. This is
+software evidence alongside the guest and host readback, not a physical
+DMA or clustered-carrier run.
+
 ### M4: drain an in-flight virtiofs write on guest reset
 
 `validation/guest-virtiofs/reset.py --inflight` held a second canonical
