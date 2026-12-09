@@ -3159,6 +3159,10 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
+**Taken — snajpagent, rebake held-write custody diagnostic:** exercise a
+posted member write with a scratch range reservation and terminal result
+slot. Do not change the host executor, allocator, or selector.
+
 `RebakeWriteCustody.v` checks separate release of write completion credit
 and append space. The serial append plan is not a reservation outside
 the Pool borrow, and the private provider's import lock does not exclude
