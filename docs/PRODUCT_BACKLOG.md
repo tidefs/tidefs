@@ -7927,7 +7927,7 @@ initialized filesystem root; the selector change does not remove that dependency
 
 | Origin | Carry-forward work |
 | --- | --- |
-| #2701 | Report pool-create lock contention without attributing it to TideFS |
+| #2701 | **Taken — session six, pool-create lock contention.** In the installed Linux CLI, distinguish an externally held member lock from other lock failures without identifying the lock holder. A refused `pool create`, including `--zero`, must leave every supplied member unchanged. Keep open/exclusivity policy and imported-owner takeover unchanged. |
 | #2734 | Diagnose mirrored directory-store preflight refusing the replica before marker comparison |
 | #2740 | Avoid separate per-root slot sets during canonical retained verification |
 | #2745 | Keep protected local reclaim entries in place during foreground commit |
