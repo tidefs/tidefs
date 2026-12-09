@@ -2016,6 +2016,10 @@ Investigate the payload stage first. Avoid repeating manifest work only
 under an exact live view; removing receipt checks or moving the owner lock
 alone does not address the largest measured cost. No runtime change.
 
+**Taken — snajpagent, partial read under a raw lease:** test touched-unit
+and envelope bytes under existing raw custody during same-key append and
+checkpoint. No production verifier, allocator, or mounted admission changes.
+
 **One durable placement can carry independently verified plain units.**
 The [shared-placement fixture](../crates/tidefs-local-object-store/tests/shared_plain_unit_placement.rs)
 wrote one 1 MiB Pool object on a Linux file-backed raw singleton. A reopen
