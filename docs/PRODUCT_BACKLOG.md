@@ -5061,6 +5061,14 @@ The reset QEMU cannot restart virtiofs on its stopped connection; the
 runner uses a fresh QEMU and worker. It does not inject a late completion,
 check clustered backing, or substitute for the single-package result above.
 
+### M4: verify a successor write after local guest block reset
+
+**Taken — release integration agent:** require the rebooted Linux guest
+on the replacement ring to write and flush a different block. Verify the
+exact prior and successor contents on a fresh consumer and host ublk.
+This covers only the existing local reset fixture, not clustered guest
+block, new ring semantics, or a simulated post-stop callback.
+
 ### M4: recover one canonical volume across guest reset
 
 The installed `5670024d0` CLI passed the real Linux vhost-user-blk flush
