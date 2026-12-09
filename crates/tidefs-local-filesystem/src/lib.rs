@@ -15711,8 +15711,7 @@ impl PoolDatasetOwner {
         // Build deferred extent trims for old content objects replaced by
         // this overlay write.  Each (old_key, new_key) pair defers reclaim
         // of the old object until the replacement receipt is durable.  The
-        // plan is applied only after commit_mutation succeeds so rollback
-        // paths do not leave stale reclaim work for still-live extents.
+        // plan is rollback-owned until the new inode selection is durable.
         // INTENT: rewrite-path extent trimming with receipt durability gating (issue #377)
         let (mut rewrite_trim_plan, receipted_allocation_entries) = match self
             .rewrite_side_state_after_content_write(inode_id, &old_layout, &record, &content_write)
@@ -15748,13 +15747,25 @@ impl PoolDatasetOwner {
             .invalidate(inode_id);
         self.mark_inode_content_dirty(inode_id);
         self.account_rewrite_replaced_data(rewrite_trim_plan.replaced_data_bytes);
+        // The singleton checkpoint consumer needs these obligations even if
+        // the owner is lost immediately after the new EOF is selected. Stage
+        // them in the mutation delta before publishing the root; nothing may
+        // drain this private queue while the predecessor is still selected.
+        let post_commit_trim = if checkpoint_retirement_enabled(self.store.pool()) {
+            self.apply_rewrite_trim_plan(rewrite_trim_plan);
+            None
+        } else {
+            Some(rewrite_trim_plan)
+        };
         let committed = self.commit_mutation(record)?;
         if let Some(entries) = receipted_allocation_entries {
             self.filesystem
                 .authenticated_content_allocation_cache
                 .record_live_entries(&committed, entries);
         }
-        self.apply_rewrite_trim_plan(rewrite_trim_plan);
+        if let Some(trim) = post_commit_trim {
+            self.apply_rewrite_trim_plan(trim);
+        }
         Ok(committed)
     }
 
