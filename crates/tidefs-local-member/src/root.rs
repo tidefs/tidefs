@@ -538,6 +538,18 @@ impl MemberReader {
         if self.layout.format == super::MemberFormat::Replayable {
             return redo::scan(self, minimum);
         }
+        // The two parity slots on each side are adjacent. Take the fast
+        // path only if both complete reads succeed. A short read or I/O
+        // error must still go through the original exact, pair-ordered path.
+        const SIDE_BYTES: usize = 2 * FRAME_BYTES;
+        const _: () = assert!(slot_offset(1) == slot_offset(0) + BLOCK);
+        let mut primary_side = [0; SIDE_BYTES];
+        let mut backup_side = [0; SIDE_BYTES];
+        let combined = matches!(self.file.read_at(&mut primary_side, slot_offset(0)), Ok(SIDE_BYTES))
+            && matches!(
+                self.file.read_at(&mut backup_side, self.layout.backup() + slot_offset(0)),
+                Ok(SIDE_BYTES)
+            );
         let mut records = Vec::with_capacity(4);
         let mut mirrors = [None; 2];
         let mut repair_plan = Ok(0);
@@ -548,13 +560,21 @@ impl MemberReader {
         for (index, pair) in pairs.iter_mut().enumerate() {
             let parity = index as u64;
             let rel = slot_offset(parity);
+            let decode_sector = |bytes: &Sector| decode(bytes, self.identity, self.layout, parity);
             let load = |offset| {
                 let mut s = [0; FRAME_BYTES];
                 self.file.read_exact_at(&mut s, offset)?;
-                decode(&s, self.identity, self.layout, parity)
+                decode_sector(&s)
             };
-            let primary = load(rel)?;
-            let backup = load(self.layout.backup() + rel)?;
+            let (primary, backup) = if combined {
+                let sector = index * FRAME_BYTES..(index + 1) * FRAME_BYTES;
+                (
+                    decode_sector(primary_side[sector.clone()].try_into().unwrap())?,
+                    decode_sector(backup_side[sector].try_into().unwrap())?,
+                )
+            } else {
+                (load(rel)?, load(self.layout.backup() + rel)?)
+            };
             *pair = RootPair {
                 primary: observation(primary),
                 backup: observation(backup),

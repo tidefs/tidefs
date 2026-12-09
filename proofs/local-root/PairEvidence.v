@@ -1,6 +1,22 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Arith.PeanoNat Bool.Bool Lia.
 Require Import RootPublication.
+
+(* Each successful side read returns the even and odd sectors on that
+   side. On any incomplete read use the original exact read path. *)
+Definition collect_sides {A : Type} (primary backup : option (A * A)) exact :=
+  match primary, backup with
+  | Some (pe, po), Some (be, bo) => ((pe, be), (po, bo))
+  | _, _ => exact
+  end.
+
+Theorem complete_side_reads_preserve_pair_order {A : Type} (pe po be bo : A) exact :
+  collect_sides (Some (pe, po)) (Some (be, bo)) exact = ((pe, be), (po, bo)).
+Proof. reflexivity. Qed.
+
+Theorem incomplete_side_read_uses_exact_path {A : Type} (primary backup : option (A * A)) exact :
+  primary = None \/ backup = None -> collect_sides primary backup exact = exact.
+Proof. destruct primary as [[pe po]|], backup as [[be bo]|]; simpl; intuition discriminate. Qed.
 (* Inputs are independent observations after sector decoding. Equality below
    compares complete validated records, not just their generation numbers. *)
 Inductive shape := Empty | Bad | Good.
