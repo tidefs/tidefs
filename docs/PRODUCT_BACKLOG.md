@@ -8021,6 +8021,13 @@ export. This remains an observed timeout, not a diagnosed regression. The
 admission change does not cover bootstrap, other layouts, external leases,
 mounted file/directory writes, or sustained physical reuse.
 
+**Taken — session six, mixed pressure completion after the held sync.**
+Pin down the intermittent timeout after the accepted FUSE descriptor synced
+in the singleton catalog-pressure test. The next steps are exact FUSE and
+ublk reads, close, and normal export. Identify the stalled operation before
+changing deadlines or the carrier. This does not claim ordinary admission,
+physical reuse, serial rebake, or native VFS.
+
 **An accepted write can still sync under sibling pressure.** The installed
 `b0b2b2640` package passed both `--mixed-hold-pressure` arms on a fresh
 16 MiB singleton member with Linux `7.0.0-44-generic`. A held FUSE write
