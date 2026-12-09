@@ -5112,6 +5112,30 @@ setup from the hot path, and does not qualify performance or physical loss.
 | Device mapper cold recovery | `8b0672ffb0a82edbe3a79328a0c23497bca344d3f4a2a840f01a9d53f54bb35a` |
 | Matched diagnostic rerun | `20ce4408a2b5602be478b35e4d2929ee8e163dfee2615f4a862b61e8b6f76379` |
 
+### M2: repeat mounted replacement and ublk recovery on the installed package
+
+The installed package from `25412ec7b5c12c2778336b1b771965c2821d3d42` passed the four-boot
+`validation/power-cut/run.py` fixture from `a24450d9c6a34410721eefcf47ab012cbec8a639` on the
+pinned Linux 7.0 kernel with built-in ublk. The fixture used separate
+canonical members for the FUSE filesystem and the ublk volume. The first
+VM cut followed the mounted rename and ublk flush acknowledgements. The
+second cut followed a persisted 88-byte tear of the next backup descriptor
+in each real writer takeover, before either recovery finished. On reboot,
+FUSE returned the exact replacement and ublk returned both acknowledged
+blocks and an unwritten range. An out-of-band data-frame change then
+returned `EIO` on an existing FUSE handle and `DigestMismatch` on a fresh
+mount.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `8e7edc7b4b7c807d86a19ea3dca9714c897c17e19c9ad4bf7b6372d40fd6bca3` |
+| Runner log | `cbf6dfd586042e2ec72b9b008f88b292bb25d4e9f9d2c395cf13bcc98dc37664` |
+| Media after acknowledgement cut | `ff089ba1dcc2f8773666ae9a9e5a70e65c0f5609b2825e13d91d314384988149` |
+| Media after interrupted recovery | `49cab7fbfa522cac09e39a957544a4811d47ef5f316b444adb94845c359b347d` |
+
+This rerun did not recheck circuit correspondence or remove physical
+power. Both remain distinct from the installed VM result.
+
 ### M2/M3: interrupt native recovery before the primary descriptor reaches media
 
 The installed package from `25412ec7b5c12c2778336b1b771965c2821d3d42` passed
