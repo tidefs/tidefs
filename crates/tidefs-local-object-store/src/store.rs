@@ -15767,6 +15767,92 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_checkpoint_rejects_a_torn_predecessor_footer_before_selection() {
+        let dir = tempdir().unwrap();
+        let mut image = dir.path().join("member.img");
+        File::create(&image).unwrap().set_len(64 << 20).unwrap();
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_CHECKPOINT_FRAMING_MEMBER") {
+            use std::os::unix::fs::FileTypeExt;
+            image = PathBuf::from(path);
+            assert!(image.metadata().unwrap().file_type().is_block_device());
+        }
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let options = block_options(raw_span::TARGET);
+        let mut owner =
+            LocalObjectStore::open_block_device_writable_existing(&image, options.clone(), id)
+                .unwrap();
+        let guard = ObjectKey::from_name(b"checkpoint guard");
+        owner.put(guard, b"retained").unwrap();
+        assert!(
+            owner
+                .compact_retaining(&[], &[])
+                .unwrap()
+                .raw_checkpoint_bytes
+                > 0
+        );
+        let original_epoch = owner.raw_span.unwrap().epoch();
+        let keys: Vec<_> = (0..4096_u32)
+            .map(|n| ObjectKey::from_name(n.to_le_bytes()))
+            .collect();
+        let bytes = [0x73; 321];
+        for &key in &keys {
+            owner.put_direct(key, &bytes).unwrap();
+        }
+        owner.sync_strict_pool_authority().unwrap();
+        let torn = owner.location_of(keys[2047]).unwrap();
+        let footer_at = torn.payload_offset + torn.payload_len;
+        let media = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&image)
+            .unwrap();
+        let mut footer = [0; RECORD_FOOTER_LEN];
+        media.read_exact_at(&mut footer, footer_at).unwrap();
+        media
+            .write_all_at(&[0; RECORD_FOOTER_LEN], footer_at)
+            .unwrap();
+        media.sync_data().unwrap();
+        assert!(matches!(
+            owner.compact_retaining(&[], &[]),
+            Err(StoreError::InvalidOptions {
+                reason: "durable raw prefix does not match checkpoint inventory",
+            })
+        ));
+        let read_selection = || {
+            raw_span::Active::recover(&media, &image, id, owner.capacity_bytes())
+                .unwrap()
+                .0
+                .epoch()
+        };
+        assert_eq!(read_selection(), original_epoch);
+
+        media.write_all_at(&footer, footer_at).unwrap();
+        media.sync_data().unwrap();
+        assert!(
+            owner
+                .compact_retaining(&[], &[])
+                .unwrap()
+                .raw_checkpoint_bytes
+                > 0
+        );
+        drop(owner);
+        let cold = LocalObjectStore::open_block_device_read_only_existing(
+            &image,
+            options,
+            id.pool_guid,
+            id.device_guid,
+        )
+        .unwrap();
+        assert_eq!(cold.raw_span.unwrap().epoch(), original_epoch + 1);
+        assert_eq!(cold.get(guard).unwrap().unwrap(), b"retained");
+        for key in keys {
+            assert_eq!(cold.get(key).unwrap().unwrap(), bytes);
+        }
+    }
+
+    #[test]
     fn raw_member_frontier_stops_at_stale_record_or_torn_put() {
         let dir = tempdir().unwrap();
         let image = create_block_image(&dir);
