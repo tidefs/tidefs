@@ -607,6 +607,57 @@ restored protection. Count time to full repair and foreground p95, and check
 that encode, device and network I/O, and commit capacity are all sustained
 through the drain. If only survival is funded, report that distinction.
 
+### Measure payback before changing the serving path
+
+Keep the authoritative read path as the default. Measure the work an option
+would remove: map and receipt lookups, origin reads, decode, verification,
+transfers, and queue wait. A warm payload hit can leave all the map and
+voter work in place. The fixed-slot peer RAM trial recorded at
+`tidefs/tidefs@ae6418a5c` isolated residency but did not establish latency
+isolation. Do not use a hit rate as a latency or durability result.
+
+| Optional action | When to propose it | Authority that still decides |
+| --- | --- | --- |
+| Retain a clean immutable copy | Demand reuse pays for fill, verification, and eviction. | An exact authorized view and reference decide whether a hit can serve. Losing the copy is a miss. |
+| Request a read delegation | The cheaper options cannot meet the objective, and repeated authority work is measured. Count grant, recall, and drain. Do not request one when an incompatible writer is waiting. | The ordered grant and return protocol decides. Retaining bytes after return does not extend the grant. |
+| Move durable data to another tier | Eligible nonmoving routes are insufficient, and the gain pays for copy, publication, retained overlap, and retirement. | The rebake publisher checks the exact source, policy, and verified destination. Only later retirement and allocation make space reusable. |
+
+Use a bounded sample table per Pool, keyed by comparable workload, size,
+load, and lifetime. Bind each proposal to its exact source, owner, policy,
+topology, and observation window. Compare against the best eligible cheaper
+route using the same offered request list, starting cache state, competing
+I/O, protection, and deadline. Include fallback in the original request's
+wait. Report refusals and unfinished requests. Stop the trial on any
+correctness failure; incomplete or unmatched windows cannot justify
+escalation. Do not count speculative fills as demand.
+
+Require a lower bound on caller wait saved to exceed an upper bound on
+induced wait plus a positive margin. Count setup, verification, fallback,
+and displaced foreground or repair work through the drain, once each.
+Check p95 and service floors separately; a lower mean cannot buy a tail
+regression. Reserve memory, allocation, worker, and directional network
+credit before dispatch. Unknown, stale, or contradictory bounds keep the
+ordinary route. A trial requires its own small budget, not permission to
+repeat the extra work on every read.
+
+[AdaptiveServingPlacement.v](../../proofs/local-root/AdaptiveServingPlacement.v)
+checks the measured proposal gate, including matched completed demand,
+positive margin, and an adequate cheaper alternative blocking a tier move.
+It assumes the measurements and forecast bounds; it does not estimate
+confidence or authorize a grant or locator. Stop new optional work under
+pressure. Keep charges until I/O, grants, or retirement actually finish.
+Reversing a selected move requires a new, independently authorized commit.
+The model does not check feedback timing or hysteresis. Required repair
+is not an optional move and does not need to pass a payback test.
+
+On small hosts, a zero optional budget keeps normal reads and recovery
+working without another service or accelerator. On many-host workloads,
+keep samples local and bounded, and measure other readers, writers, and
+repair on the shared directions before claiming better scaling. Compare
+with OpenZFS or Ceph at equal guarantees, including first fill and cleanup.
+Prefer removing repeated work from the authoritative path if the proposed
+copy or grant would leave the measured bottleneck in place.
+
 ### Host execution and ownership
 
 Use distinct host-wide foreground read and write pools across all mounted

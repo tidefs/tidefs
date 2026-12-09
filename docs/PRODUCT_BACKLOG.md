@@ -3066,9 +3066,11 @@ all three mounts. This checks residency isolation and read correctness, not
 tail-latency isolation: the rereads may have hit the Linux page cache. It
 does not qualify mounted performance or a node-wide or cluster-wide limit.
 
-**Taken — adaptive storage, serving payback:** reconcile the measured
-choice between ordinary reads, clean retention, read delegation, and
-optional tier moves. Design only; no cache, delegation, or planner changes.
+The [adaptive serving payback design](design/foreground-storage-redesign.md#measure-payback-before-changing-the-serving-path)
+uses matched, completed demand and a positive margin before proposing
+optional retention, a read grant, or a tier move. It keeps tail latency,
+resource limits, and authority separate from predicted savings. No cache,
+delegation, or planner behavior changed.
 
 **Taken — Pool cache delivery:** measure backend I/O and latency for repeated
 4 KiB reads through an ordinary named ublk volume, including two readers
