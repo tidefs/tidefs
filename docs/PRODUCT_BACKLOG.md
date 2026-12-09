@@ -8228,6 +8228,13 @@ remaining manifest, metadata, receipts and barriers as well as independently
 funded next-checkpoint workspace. Do not waive the data floor just because
 these two frames fit. The mounted check still fails on copy two.
 
+**Taken — session five, mounted transaction manifest space for `generic/077`:**
+check whether unchanged manifest entries can reuse immutable storage pages
+across checkpoints. Keep the signed logical manifest, snapshot retention,
+receipt validation and recovery semantics. This covers filesystem
+publication and its readers, not the raw allocator or selector layout,
+detached write encoding, or the rebake admission budget.
+
 The mounted side must describe the ordered framed content and required
 publication before enrolling the request. The allocator must find disjoint
 placements for the complete sequence and preserve the next checkpoint
