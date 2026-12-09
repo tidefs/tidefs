@@ -4228,6 +4228,14 @@ VM cut; a boot without either built-in ublk or the module correctly fails
 before exercising the volume. A positive run on the pinned kernel remains
 outstanding.
 
+### M3/M7: measure durable overwrites on the native filesystem
+
+**Taken — release integration agent:** compare the existing canonical native
+VFS overwrite against an OpenZFS filesystem on matched Linux KVM. Keep the
+file size, sync and recovery requirements equal. Measure the required write
+round trips before extending the native path to length changes. This does
+not cover native block, FUSE throughput, or broader POSIX workloads.
+
 ### M3: durable mutations through the canonical native VFS
 
 The Nix install from `9e8aeb8a83e76fdb04acae5296a5295530a11a03` on the pinned Linux 7.0.0
