@@ -15548,12 +15548,25 @@ mod block_device_open_tests {
 
     #[test]
     fn raw_checkpoint_moves_a_record_below_the_next_preset_budget() {
+        raw_checkpoint_relocation_case(false);
+    }
+
+    #[test]
+    fn raw_checkpoint_refuses_to_select_a_damaged_staged_copy() {
+        raw_checkpoint_relocation_case(true);
+    }
+
+    fn raw_checkpoint_relocation_case(damage_copy: bool) {
         const MIB: u64 = 1 << 20;
         let dir = tempdir().unwrap();
         let mut image = dir.path().join("member.img");
         File::create(&image).unwrap().set_len(32 * MIB).unwrap();
         #[cfg(target_os = "linux")]
-        if let Some(path) = std::env::var_os("TIDEFS_TEST_RELOCATION_CEILING_MEMBER") {
+        if let Some(path) = std::env::var_os(if damage_copy {
+            "TIDEFS_TEST_DAMAGED_CHECKPOINT_COPY_MEMBER"
+        } else {
+            "TIDEFS_TEST_RELOCATION_CEILING_MEMBER"
+        }) {
             use std::os::unix::fs::FileTypeExt;
             image = PathBuf::from(path);
             assert!(image.metadata().unwrap().file_type().is_block_device());
@@ -15594,6 +15607,57 @@ mod block_device_open_tests {
         assert_eq!(staging, vec![limit - (508 << 10)..limit]);
 
         let frontier = store.next_sequence;
+        if damage_copy {
+            let plan = store
+                .plan_raw_checkpoint(&[], true, &[], &[], None)
+                .unwrap()
+                .unwrap();
+            let [(from, to)] = plan.copies.as_slice() else {
+                panic!("expected one staged copy");
+            };
+            assert_eq!(*from, original);
+            let witness = store.copy_raw_checkpoint_put(*from, *to).unwrap();
+            // Corrupt the staged destination, never the predecessor record.
+            // The common publication path stages metadata, flushes both,
+            // and must reject before writing the first selector sector.
+            store
+                .current_file
+                .write_all_at(&[0xFF], to.payload_offset)
+                .unwrap();
+            assert!(store
+                .sync_with_raw_transition(
+                    &image,
+                    true,
+                    "sync raw member inventory",
+                    Some(plan.transition),
+                    vec![witness],
+                )
+                .is_err());
+            assert_eq!(store.raw_span.unwrap().epoch(), active.epoch());
+            assert_eq!(store.next_sequence, frontier);
+            assert!(store
+                .ensure_writable("test refused raw checkpoint")
+                .is_err());
+            drop(store);
+            let cold = LocalObjectStore::open_block_device_read_only_existing(
+                &image,
+                options,
+                id.pool_guid,
+                id.device_guid,
+            )
+            .unwrap();
+            assert_eq!(cold.raw_span.unwrap().epoch(), active.epoch());
+            assert_eq!(cold.next_sequence, frontier);
+            assert_eq!(cold.location_of(bridge), Some(original));
+            for (key, expected) in [
+                (left, left_bytes),
+                (right, right_bytes),
+                (bridge, bridge_bytes),
+            ] {
+                assert_eq!(cold.get(key).unwrap().unwrap(), expected);
+            }
+            return;
+        }
         assert!(store.checkpoint_raw_online().unwrap() > 0);
         let moved = store.location_of(bridge).unwrap();
         assert_eq!(moved.sequence, original.sequence);
