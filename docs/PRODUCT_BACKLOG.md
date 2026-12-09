@@ -8318,10 +8318,30 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — release integration agent, filesystem voter committed replay:**
-reuse the already verified startup projection when attaching its member;
-replay only the remaining committed entries and check live result deduplication.
-This does not change Raft retention, journal format, or clustered block apply.
+Filesystem voter startup now keeps the same projection used to verify the
+on-member cursor. The projection preserves the original operation receipts,
+reservation table, and membership; only the remaining committed entries
+are replayed after attaching the member. The journal's full integrity scan
+and retention are unchanged. This is not a checkpoint or a bound on total
+startup work.
+
+The Nix install from `a36389b9cc670705de829d1bc4c6ab0b4c43af06` on Linux `7.0.0-44-generic`
+passed raw rename and truncate cuts during cold replay, a lost reply on the
+raw carrier, and acknowledged cuts on raw and file-backed members. All
+cases verified exact FUSE contents after cold restarts and committed
+handback. Rocq checked that resuming from the projected prefix produces
+the same logical outcomes. The focused voter test kept a duplicate's
+original receipt, rejected a conflicting duplicate, ignored the uncommitted
+suffix, then applied the suffix exactly once after commitment.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `9bbbc9df036d0e7dee9002aa5dab0baa8da95dad7b92a4d5722397f1254a4773` |
+| Rename cut during replay | `f1827d4c1f121562107f1ca1a285d3016d853cc15b063893aad5f7723f51650a` |
+| Truncate cut during replay | `aaee0785364da3710d613c736ab33db88a6475f2a536eac39690d3fc4b07c52e` |
+| Raw lost reply | `d0e1ef0e66589d8be36e587299e55eabfdd1fba504db02c4981f23551b66f38e` |
+| File-backed acknowledged cut | `0124df114fb5cebdac9f45e67bea87d276859297163b63ff3c60d26e52e53847` |
+| Raw acknowledged cut | `8833f234cc6307adee8f9dfa56de2fd874acbd37fa376329593bbd5d5742878f` |
 
 An enrolled replacement mount now reports the old holder ID, incarnation,
 grant serial, mode and recall flag at a fresh applied index. The query accepts
