@@ -6230,22 +6230,12 @@ fn live_snapshot_send_from_root_arg(
     let tid = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
     let gen = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
     let csum = u64::from_le_bytes(bytes[16..24].try_into().unwrap());
-    let audit = fs
-        .recovery_audit()
-        .map_err(|err| format!("snapshot send: audit recovery for --from-root: {err}"))?;
-    audit
-        .valid_committed_roots
-        .iter()
-        .find(|root| {
-            root.transaction_id == tid
-                && root.generation == gen
-                && root.superblock_checksum == IntegrityDigest64(csum)
-        })
-        .cloned()
-        .ok_or_else(|| {
-            format!(
+    fs.resolve_incremental_send_base(tid, gen, IntegrityDigest64(csum))
+        .map_err(|err| match err {
+            FileSystemError::NotFound { .. } => format!(
                 "snapshot send: from_root not found in live owner committed roots: tid={tid} gen={gen} csum={csum:#016x}"
-            )
+            ),
+            _ => format!("snapshot send: resolve --from-root: {err}"),
         })
 }
 

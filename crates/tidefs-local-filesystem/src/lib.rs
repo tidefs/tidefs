@@ -9615,6 +9615,39 @@ impl PoolDatasetOwner {
         )
     }
 
+    /// Resolve a wire base identity against this Pool's selected filesystem
+    /// root and snapshots that still retain data. A recovery-slot candidate
+    /// is not send authority. Export revalidates the chosen root's objects.
+    #[cfg(feature = "replication-io")]
+    pub fn resolve_incremental_send_base(
+        &mut self,
+        transaction_id: u64,
+        generation: u64,
+        superblock_checksum: IntegrityDigest64,
+    ) -> Result<CommittedRootSummary> {
+        self.ensure_snapshot_authority_consistent()?;
+        let selected = self.selected_committed_root_summary()?;
+        let mut matches = roots_with_snapshot_roots(vec![selected], &self.filesystem.state)
+            .into_iter()
+            .filter(|root| {
+                root.transaction_id == transaction_id
+                    && root.generation == generation
+                    && root.superblock_checksum == superblock_checksum
+            });
+        let root = matches.next().ok_or_else(|| FileSystemError::NotFound {
+            path: format!(
+                "incremental send base: tid={transaction_id} gen={generation} csum={:#016x}",
+                superblock_checksum.get()
+            ),
+        })?;
+        if matches.next().is_some() {
+            return Err(FileSystemError::CorruptState {
+                reason: "incremental send base identifies conflicting committed roots",
+            });
+        }
+        Ok(root)
+    }
+
     /// Export only objects changed between two committed roots for efficient
     /// incremental replication.  The `from_root` identifies the baseline that
     /// the receiver must already possess; only new or modified objects are

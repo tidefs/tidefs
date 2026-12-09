@@ -813,7 +813,10 @@ pub fn handle_snapshot(cmd: SnapshotCommand) {
         SnapshotCommand::Extract(args) => handle_extract(args),
         SnapshotCommand::Get(args) => {
             super::live_owner::route_unique_reachable_owner_with_format_and_args(
-                "snapshot", "get", &args.target.pool, args.json,
+                "snapshot",
+                "get",
+                &args.target.pool,
+                args.json,
                 super::live_owner::live_admin_args([
                     ("target", LivePoolAdminArg::String(args.target.target)),
                     ("property", LivePoolAdminArg::String(args.property)),
@@ -1442,8 +1445,9 @@ fn hex_to_bytes(hex_str: &str) -> Result<Vec<u8>, String> {
     (0..hex.len())
         .step_by(2)
         .map(|i| {
-            u8::from_str_radix(&hex[i..i + 2], 16)
-                .map_err(|e| format!("invalid hex at position {i}: {e}"))
+            let pair = std::str::from_utf8(&hex.as_bytes()[i..i + 2])
+                .map_err(|e| format!("invalid hex at position {i}: {e}"))?;
+            u8::from_str_radix(pair, 16).map_err(|e| format!("invalid hex at position {i}: {e}"))
         })
         .collect()
 }
@@ -1463,44 +1467,9 @@ fn parse_hex_128(hex_str: &str) -> Result<[u8; 16], String> {
 }
 
 #[cfg(feature = "replication-io")]
-fn snapshot_backing_path(
-    backing_dir: Option<&PathBuf>,
-    pool: Option<&str>,
-    devices: Option<&[PathBuf]>,
-    operation: &str,
-    live_args: LivePoolAdminArgs,
-) -> PathBuf {
-    match (backing_dir, pool, devices.filter(|devs| !devs.is_empty())) {
-        (Some(p), _, _) => {
-            super::live_owner::route_if_owner_exists_for_backing_dir_with_args(
-                "snapshot", operation, p, live_args,
-            );
-            super::offline_pool::refuse_runtime_pool_path("snapshot", operation, p);
-            p.clone()
-        }
-        (None, pool_name, Some(devs)) => {
-            import_devices_metadata_dir(
-                devs,
-                pool_name.unwrap_or("<unnamed>"),
-                operation,
-                LivePoolAdminArgs::default(),
-            )
-            .0
-        }
-        (None, Some(pool_name), None) => {
-            super::live_owner::route_with_args("snapshot", operation, pool_name, live_args)
-        }
-        (None, None, None) => {
-            eprintln!("tidefsctl snapshot send: POOL required");
-            process::exit(1);
-        }
-    }
-}
-
-#[cfg(feature = "replication-io")]
 fn parse_incremental_from_root(
     hex_key: &Option<String>,
-    backing_path: &std::path::Path,
+    fs: &mut LocalFileSystem,
 ) -> Result<tidefs_local_filesystem::CommittedRootSummary, String> {
     let hex = hex_key
         .as_deref()
@@ -1516,15 +1485,8 @@ fn parse_incremental_from_root(
     let gen = u64::from_le_bytes(key_bytes[8..16].try_into().unwrap());
     let csum = u64::from_le_bytes(key_bytes[16..24].try_into().unwrap());
 
-    let audit = tidefs_local_filesystem::audit_recovery(backing_path, StoreOptions::default())
-        .map_err(|e| format!("audit recovery: {e}"))?;
-
-    audit
-        .valid_committed_roots
-        .iter()
-        .find(|r| r.transaction_id == tid && r.generation == gen && r.superblock_checksum.0 == csum)
-        .cloned()
-        .ok_or_else(|| format!("from_root not found: tid={tid} gen={gen} csum={csum:#016x}"))
+    fs.resolve_incremental_send_base(tid, gen, tidefs_local_object_store::IntegrityDigest64(csum))
+        .map_err(|err| format!("resolve --from-root: {err}"))
 }
 
 enum CanonicalSnapshotOp {
@@ -2680,14 +2642,7 @@ fn handle_send(args: SnapshotSendArgs) {
         .unwrap_or([0u8; 16]);
 
         if args.incremental {
-            let path = snapshot_backing_path(
-                args.backing_dir.as_ref(),
-                args.pool.as_deref(),
-                args.devices.as_deref(),
-                "send",
-                live_args.clone(),
-            );
-            let from_root = match parse_incremental_from_root(&args.from_root, &path) {
+            let from_root = match parse_incremental_from_root(&args.from_root, &mut fs) {
                 Ok(r) => r,
                 Err(e) => {
                     eprintln!("tidefsctl snapshot send: {e}");
@@ -2711,20 +2666,11 @@ fn handle_send(args: SnapshotSendArgs) {
             }
         }
     } else if args.incremental {
-        let from_root = {
-            let path = snapshot_backing_path(
-                args.backing_dir.as_ref(),
-                args.pool.as_deref(),
-                args.devices.as_deref(),
-                "send",
-                live_args.clone(),
-            );
-            match parse_incremental_from_root(&args.from_root, &path) {
-                Ok(r) => r,
-                Err(e) => {
-                    eprintln!("tidefsctl snapshot send: {e}");
-                    process::exit(1);
-                }
+        let from_root = match parse_incremental_from_root(&args.from_root, &mut fs) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("tidefsctl snapshot send: {e}");
+                process::exit(1);
             }
         };
         match fs.export_incremental_changed_records(&from_root) {

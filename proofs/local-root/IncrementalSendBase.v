@@ -1,0 +1,66 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import List Bool Arith.
+Import ListNotations.
+
+(* Each request runs under the filesystem owner. Its source list is supplied
+   by the authenticated Pool selector and the data-retaining snapshot table,
+   not a scan of unrelated slots. Verification of root objects before stream
+   export is a separate step, represented by [verified]. *)
+Definition identity := (nat * nat * nat)%type.
+Definition identity_eq (a b : identity) : bool :=
+  let '(tx, gen, sum) := a in let '(tx', gen', sum') := b in
+  (tx =? tx') && (gen =? gen') && (sum =? sum').
+
+Lemma identity_eq_exact a b : identity_eq a b = true <-> a = b.
+Proof.
+  destruct a as [[tx gen] sum], b as [[tx' gen'] sum']; simpl.
+  rewrite !andb_true_iff, !Nat.eqb_eq. split.
+  - intros [[-> ->] ->]; reflexivity.
+  - intros H; inversion H; auto.
+Qed.
+
+Section Admission.
+  Context {root : Type}.
+  Variable identify : root -> identity.
+  Variable verified : root -> bool.
+  Definition candidates selected retained key :=
+    filter (fun r => identity_eq (identify r) key) (selected :: retained).
+  Definition resolve selected retained key :=
+    match candidates selected retained key with
+    | [r] => Some r
+    | _ => None
+    end.
+  Definition send_base selected retained key :=
+    match resolve selected retained key with
+    | Some r => if verified r then Some r else None
+    | None => None
+    end.
+
+  Theorem stream_requires_exact_authorized_base selected retained key r :
+    send_base selected retained key = Some r ->
+    (r = selected \/ In r retained) /\ identify r = key /\ verified r = true.
+  Proof.
+    unfold send_base, resolve. destruct (candidates selected retained key)
+      as [|candidate [|other rest]] eqn:H; try discriminate.
+    destruct (verified candidate) eqn:V; try discriminate.
+    intros E. inversion E; subst candidate.
+    assert (Hin : In r (candidates selected retained key)) by (rewrite H; now left).
+    unfold candidates in Hin. apply filter_In in Hin as [Hin Heq].
+    apply identity_eq_exact in Heq. simpl in Hin. intuition congruence.
+  Qed.
+
+  Theorem missing_or_ambiguous_never_exports selected retained key :
+    candidates selected retained key = [] \/
+    (exists a b rest, candidates selected retained key = a :: b :: rest) ->
+    send_base selected retained key = None.
+  Proof. unfold send_base, resolve. intros [->|(a & b & rest & ->)]; reflexivity. Qed.
+
+  Theorem failed_verification_never_substitutes_a_root selected retained key r :
+    candidates selected retained key = [r] -> verified r = false ->
+    send_base selected retained key = None.
+  Proof. unfold send_base, resolve. intros -> ->; reflexivity. Qed.
+End Admission.
+
+Print Assumptions stream_requires_exact_authorized_base.
+Print Assumptions missing_or_ambiguous_never_exports.
+Print Assumptions failed_verification_never_substitutes_a_root.
