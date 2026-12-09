@@ -8751,13 +8751,16 @@ member geometry after a release, not just logical free-space accounting.
 Session five retains the mounted admission path; named-volume owners retain
 their reachability and queue policy.
 
-**Taken — session three, superseded singleton receipt ceilings.** Let the
-ordinary raw Pool checkpoint retire older reservation markers only when the
-current marker verifies against the converged Pool authority and no exact
-hold requires the old birth. Reopen must keep the same ceiling and durable
-root, never use an old marker as fallback, and continue forward allocation.
-This does not change receipt reservation, rollover refusal, barrier
-coalescing, replicas, or the new mapping allocator.
+`b524af395` drops older receipt-generation markers from a singleton raw
+checkpoint only when the Pool verifies its converged current marker and
+no exact location, snapshot pin, or reclaim obligation holds the old
+birth. The 64 MiB Linux loop regression `e22e3f77f` distinguished the old
+build that retained those markers. The new build kept the ceiling and
+canonical root on cold reopen, allocated a receipt above the old ceiling,
+and refused reopen after the newest marker was damaged. The 33 focused
+checkpoint and receipt-generation tests passed. Rocq checked preservation
+of selected and held births under the filter, not recovery I/O. This is
+small metadata reclamation, not a full-member reuse fix.
 
 Session three is replacing the singleton raw allocator's one-window search
 with selected, disjoint append ranges and one ordered replay frontier.
