@@ -21,9 +21,10 @@ import time
 
 HERE = Path(__file__).resolve().parent
 WRITERS = [str(n) * 32 for n in (1, 2, 3, 4, 5)]
-READERS = ['a4' * 16, 'b5' * 16, 'c6' * 16, 'd7' * 16]
+READERS = ['a4' * 16, 'b5' * 16, 'c6' * 16, 'd7' * 16, 'e8' * 16, 'f9' * 16]
 SOURCE_SLOT = 2
 SECOND_SOURCE = 3
+SUCCESSOR_SOURCE = 1
 SOURCE_TEST_IP = '192.0.2.22'
 
 
@@ -126,7 +127,7 @@ def stage(opts, pool, dataset, genesis, tmp):
             stage_runtime(prefix / 'etc/libibverbs.d/rxe.driver')
     base_gz = tmp / 'base.gz'
     archive(base, base_gz)
-    reader_count = 4 if opts.same_dataset_peer_ram else 2
+    reader_count = 6 if opts.same_dataset_peer_ram else 2
     certificates(certs, reader_count)
     for slot in range(1, opts.guests + 1):
         role = tmp / f'role-{slot}'
@@ -147,7 +148,8 @@ def stage(opts, pool, dataset, genesis, tmp):
                 return {'id': READERS[i-1], 'incarnation': 1, 'gid': gid(slot)}
             routes = [(SOURCE_SLOT, source_ip, 1, 2, '/state/private')]
             if opts.same_dataset_peer_ram:
-                routes.append((SECOND_SOURCE, f'192.0.2.{SECOND_SOURCE}', 3, 4, '/state/reader4'))
+                routes.extend(((SECOND_SOURCE, f'192.0.2.{SECOND_SOURCE}', 3, 4, '/state/reader4'),
+                               (SUCCESSOR_SOURCE, f'192.0.2.{SUCCESSOR_SOURCE}', 5, 6, '/state/reader6')))
             for src, addr, sender, sink, state in routes:
                 if slot == src:
                     shutil.copyfile(certs / f'r{sender}.key', role / f'cert/r{sender}.key')
@@ -181,6 +183,7 @@ def stage(opts, pool, dataset, genesis, tmp):
                                       f'writer4={WRITERS[3]}\nwriter5={WRITERS[4]}\n'
                                       f'reader_ids="{" ".join(READERS[:reader_count])}"\nrxe={int(bool(opts.rxe_root))}\n'
                                       f'second_source={SECOND_SOURCE if opts.same_dataset_peer_ram else 0}\n'
+                                      f'successor_source={SUCCESSOR_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'host_ram={opts.reader_host_ram if slot == 6 else "none"}\n'
                                       f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.same_dataset_peer_ram or opts.reader_host_ram.startswith("fuse-"))}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n')
@@ -645,6 +648,17 @@ def same_dataset_peer_ram(lab, source):
                 f'{action}: no voter response')
         print(f'{action}: {forward}/{reverse} RXE datagrams', flush=True)
 
+    def stop_source(src):
+        with lab.vm[src].stdin as commands:
+            commands.write(b'STOP-SOURCE\n')
+        lab.wait(f'source {src} return', lambda: src not in lab.vm, 90, holders=(src,))
+        require(lab.has(src, 'cluster frame source: grant returned at committed index') and
+                lab.has(src, 'CUT-SOURCE-DONE'), f'source {src} did not return')
+
+    def reopen_voter(src):
+        lab.spawn(src, 'reopen-minority')
+        lab.wait(f'voter {src} reopened without a source', lambda: lab.has(src, 'holder service on'), 90)
+
     await_reader('CUT-DATASET-RAM-OWNER')
     probe('READ-OWNER-COLD', source, False)
     command('START-CONTENDER')
@@ -655,24 +669,27 @@ def same_dataset_peer_ram(lab, source):
     command('RETURN-OWNER')
     await_reader('CUT-DATASET-RAM-OWNER-RETURNED')
     probe('READ-CONTENDER-AFTER-RETURN', SECOND_SOURCE, False)
-    command('RESTART-OWNER')
+    stop_source(source)
+    reopen_voter(source)
+    lab.take_down(SUCCESSOR_SOURCE, cut=True)
+    # Wait for the two survivors to elect before starting the new source.
+    lab.wait('two remaining voters elected after cutting independent voter',
+             lambda: any(lab.has(s, 'confirmed a fresh majority') for s in (source, SECOND_SOURCE)), 90)
+    lab.spawn(SUCCESSOR_SOURCE, 'source')
+    lab.wait('successor source grant',
+             lambda: lab.has(SUCCESSOR_SOURCE, 'cluster frame source: grant '), 60)
+    command('START-SUCCESSOR')
     await_reader('CUT-DATASET-RAM-REUSED')
-    probe('READ-RESTARTED-COLD', source, False)
-    probe('READ-RESTARTED-WARM', source, True)
+    probe('READ-SUCCESSOR-COLD', SUCCESSOR_SOURCE, False)
+    probe('READ-SUCCESSOR-WARM', SUCCESSOR_SOURCE, True)
+    probe('READ-CONTENDER-AFTER-SUCCESSOR', SECOND_SOURCE, False)
     command('RETURN-BOTH')
     lab.wait('both reader returns', lambda: 6 not in lab.vm, 90, holders=(6,))
     require(lab.has(6, 'CUT-DATASET-RAM-DONE'), 'both readers did not return')
 
-    for src in (source, SECOND_SOURCE):
-        with lab.vm[src].stdin as commands:
-            commands.write(b'STOP-SOURCE\n')
-        lab.wait(f'source {src} return', lambda: src not in lab.vm, 90, holders=(src,))
-        require(lab.has(src, 'cluster frame source: grant returned at committed index') and
-                lab.has(src, 'CUT-SOURCE-DONE'), f'source {src} did not return')
-        if src == source:
-            lab.spawn(src, 'reopen-minority')
-            lab.wait('majority restored before stopping the second source',
-                     lambda: lab.has(src, 'holder service on'), 90)
+    stop_source(SUCCESSOR_SOURCE)
+    reopen_voter(SUCCESSOR_SOURCE)
+    stop_source(SECOND_SOURCE)
     print('PASS: one host retained a same-dataset peer cache, denied a concurrent reader, and reused it after return',
           flush=True)
 
