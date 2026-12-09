@@ -12,7 +12,7 @@ use tidefs_canonical_frame::{FrameKey, Kind, FRAME_BYTES};
 
 #[path = "software_join.rs"]
 mod software;
-pub(super) use software::JoinedMember;
+pub(super) use software::{JoinedMember, SoftwareBatch};
 
 // Host-side publication credits, not DMA or board slots. Keep a credit until
 // the driver observes a terminal event, even after handing the bytes to it.

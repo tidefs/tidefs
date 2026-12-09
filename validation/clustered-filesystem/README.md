@@ -92,6 +92,12 @@ refuses further mutation because Linux still has the old inode size; a clean
 remount obtains the committed size. The flat file profile caps size at 4,032
 bytes. Append and file creation remain outside this mounted profile.
 
+Use `--mounted --measure-overwrite 96` for a diagnostic comparison of
+serial six-byte overwrites followed by `fsync`. It excludes eight warmup
+pairs, reports pairs per second and p95, and verifies guarded bytes and
+inode identity before restarting all voters. A different holder must see
+the exact result after recovery. This is not a matched OpenZFS gate.
+
 ## Dedicated Linux block members
 
 `cluster filesystem-seed`, `cluster filesystem-enroll`, and `cluster voter`

@@ -41,7 +41,12 @@ def main():
     edit.add_argument('--overwrite', action='store_true', help='overwrite an existing range instead of renaming')
     edit.add_argument('--resize', action='store_true', help='extend a file with ftruncate instead of renaming')
     p.add_argument('--rename-preflight', action='store_true', help='check alias and occupied target before a rename')
+    p.add_argument('--measure-overwrite', type=int, choices=(24, 96),
+                   help='measure durable overwrites of one range, then verify cold handback')
     args = p.parse_args()
+    if args.measure_overwrite and (not args.mounted or args.overwrite or args.resize or args.rename_preflight
+                                   or args.reply_cut or args.observe_stream):
+        p.error('--measure-overwrite needs its own --mounted scenario')
     if (args.overwrite or args.resize) and not args.mounted:
         p.error('--overwrite and --resize require --mounted')
     if args.rename_preflight and (not args.mounted or args.overwrite or args.resize):
@@ -236,6 +241,45 @@ def main():
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no voter majority for mounted workload')
         mount, client, log = start_mount(1)
         mounted.append((mount, client, log))
+        if args.measure_overwrite:
+            with (mount / 'source').open('r+b', buffering=0) as opened:
+                before = os.fstat(opened.fileno())
+                require(opened.read() == DATA, 'wrong benchmark seed')
+                samples = []
+                wall = time.monotonic_ns()
+                for i in range(8 + args.measure_overwrite):
+                    if i == 8:
+                        wall = time.monotonic_ns()
+                    patch = (i + 1).to_bytes(4, 'little') + b'QA'
+                    t0 = time.monotonic_ns()
+                    require(os.pwrite(opened.fileno(), patch, 7) == len(patch), 'short measured write')
+                    os.fsync(opened.fileno())
+                    if i >= 8:
+                        samples.append(time.monotonic_ns() - t0)
+                elapsed = time.monotonic_ns() - wall
+                expected = DATA[:7] + patch + DATA[13:]
+                require(os.pread(opened.fileno(), len(expected) + 1, 0) == expected,
+                        'incorrect payload or guard after measured writes')
+                require(os.fstat(opened.fileno()).st_ino == before.st_ino, 'write changed inode')
+            ordered = sorted(samples)
+            print(f'overwrite+fsync: {len(samples) * 1e9 / elapsed:.3f} pairs/s; '
+                  f'p95 {ordered[(95 * len(samples) + 99) // 100 - 1] / 1e6:.3f} ms', flush=True)
+            floor = max(boundary(i)['committed']['index'] for i in SLOTS)
+            wait_for(lambda: all(boundary(i)['committed']['index'] == floor for i in SLOTS),
+                     'replicas did not commit the measured writes')
+            sp.run(['umount', mount], timeout=10, check=True)
+            require(client.wait(timeout=15) == 0, f'timed holder did not return: {log.read_text()}')
+            stop()
+            for i in SLOTS:
+                start('measured-cold', i)
+            wait_for(lambda: ready(0), 'no fresh majority after measured writes')
+            replacement, owner, log = start_mount(2)
+            mounted.append((replacement, owner, log))
+            require((replacement / 'source').read_bytes() == expected, 'cold mounted guard or data changed')
+            sp.run(['umount', replacement], timeout=10, check=True)
+            require(owner.wait(timeout=15) == 0, f'replacement did not return: {log.read_text()}')
+            print('distinct holder verified cold bytes after all voters reopened', flush=True)
+            return
         guards = ['alias', 'occupied'] if args.rename_preflight else []
         initial = sorted([*guards, 'source'])
         renamed = sorted([*guards, 'destination'])

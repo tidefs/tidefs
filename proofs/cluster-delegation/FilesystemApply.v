@@ -165,3 +165,17 @@ Theorem rename_batch_reserves_frame_and_join_credits credits table_change commit
 Proof.
   unfold batch_stage. rewrite !andb_true_iff, Nat.leb_le. tauto.
 Qed.
+
+(* Unlike a simple rename, a byte edit always stages both data and an inode
+   table, in addition to the manifest, lifecycle cursor, catalog, allocator. *)
+Definition byte_edit_stage (credits : nat) committed exact :=
+  committed && exact && ((2 + 4) <=? credits).
+
+Theorem byte_edit_batch_requires_six_frames credits committed exact :
+  byte_edit_stage credits committed exact = true ->
+  committed = true /\ exact = true /\ 6 <= credits.
+Proof. unfold byte_edit_stage. rewrite !andb_true_iff, Nat.leb_le. tauto. Qed.
+
+Theorem byte_edit_ack_selects_complete_root_and_cursor p prior root cursor :
+  batch_ack p = true -> p = BothStable /\ visible_batch p prior (root, cursor) = (root, cursor).
+Proof. apply rename_batch_selects_exact_root_and_cursor. Qed.

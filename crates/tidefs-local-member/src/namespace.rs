@@ -611,19 +611,11 @@ impl LocalPool {
     ) -> Result<FramePlacement, Error> {
         self.member.persist_frame(meta_key(id, tree, g), payload)
     }
-    fn finish_fs(&mut self, id: DatasetId, edit: PoolEdit) -> Result<RootStamp, Error> {
-        self.finish_fs_with_lifecycle(id, edit, None)
-    }
-    fn finish_fs_with_lifecycle(
-        &mut self,
-        id: DatasetId,
-        mut edit: PoolEdit,
-        lifecycle: Option<FramePlacement>,
-    ) -> Result<RootStamp, Error> {
+    fn finish_fs(&mut self, id: DatasetId, mut edit: PoolEdit) -> Result<RootStamp, Error> {
         let g = edit.generation;
         let s = edit.filesystem(id)?;
         s.manifest = self.stage_fs(id, g, Tree::FsRoot, &encode_fsroot(s.dir, s.table)?)?;
-        self.commit_with_lifecycle(edit, lifecycle)
+        self.commit(edit)
     }
     pub fn create_filesystem(&mut self, id: DatasetId) -> Result<RootStamp, Error> {
         let mut edit = self.begin_edit()?;
@@ -815,16 +807,18 @@ impl LocalPool {
         if !dataset.inodes.contains_key(&inode) {
             return Err(Error::DetachedWrite);
         }
-        // data, inode table, manifest, lifecycle leaf, catalog and root
+        // Data and inode table, plus the four shared dependency leaves.
         let leaf = current.advance(stamp)?.encode()?;
-        self.reserve_marked(6, None)?;
-        let data = self.member.persist_frame(data_key(id, inode, generation), bytes)?;
-        dataset.inodes.insert(inode, data);
-        dataset.table = self.stage_fs(id, generation, Tree::Inodes, &encode_inodes(&dataset.inodes)?)?;
-        let lifecycle = self.member.persist_frame(
-            PoolTree::Lifecycle.key(self.member.member.identity.pool, generation), &leaf,
-        )?;
-        self.finish_fs_with_lifecycle(id, edit, Some(lifecycle))
+        self.publish_bound_filesystem_batch(
+            id, edit, &leaf, 6, |dataset, batch| {
+                let data = batch.stage(data_key(id, inode, generation), bytes)?;
+                dataset.inodes.insert(inode, data);
+                dataset.table = batch.stage(
+                    meta_key(id, Tree::Inodes, generation), &encode_inodes(&dataset.inodes)?,
+                )?;
+                Ok(())
+            },
+        )
     }
 
     pub(super) fn publish_committed_rename(
@@ -850,10 +844,28 @@ impl LocalPool {
         let names = encode_names(&s.names)?;
         let inodes = changed.then(|| encode_inodes(&s.inodes)).transpose()?;
         let leaf = current.advance(stamp)?.encode()?;
-        // Bound filesystem voters have a software-owned append-only member.
-        // Stage the exact dependencies and applied cursor before the existing
-        // backup/primary publication; never acknowledge a staged reference.
-        let frames = 5 + usize::from(changed);
+        let g = edit.generation;
+        self.publish_bound_filesystem_batch(
+            id, edit, &leaf, 5 + usize::from(changed), |s, batch| {
+                s.dir = batch.stage(meta_key(id, Tree::Names, g), &names)?;
+                if let Some(inodes) = inodes {
+                    s.table = batch.stage(meta_key(id, Tree::Inodes, g), &inodes)?;
+                }
+                Ok(())
+            },
+        )
+    }
+
+    // Both edit kinds stage their changed leaves plus a manifest, lifecycle
+    // cursor, catalog, and allocator. Only the completed batch publishes.
+    fn publish_bound_filesystem_batch(
+        &mut self,
+        id: DatasetId,
+        mut edit: PoolEdit,
+        leaf: &[u8],
+        frames: usize,
+        stage: impl FnOnce(&mut Filesystem, &mut crate::receipt::SoftwareBatch<'_>) -> Result<(), Error>,
+    ) -> Result<RootStamp, Error> {
         self.reserve(frames as u64)?;
         if !self.member.can_batch(frames) {
             return Err(Error::ReceiptSlotsFull);
@@ -863,11 +875,8 @@ impl LocalPool {
         let g = edit.generation;
         let mut batch = self.member.software_batch(frames);
         let s = edit.filesystem(id)?;
-        s.dir = batch.stage(meta_key(id, Tree::Names, g), &names)?;
-        if let Some(inodes) = inodes {
-            s.table = batch.stage(meta_key(id, Tree::Inodes, g), &inodes)?;
-        }
-        let lifecycle = batch.stage(PoolTree::Lifecycle.key(pool, g), &leaf)?;
+        stage(s, &mut batch)?;
+        let lifecycle = batch.stage(PoolTree::Lifecycle.key(pool, g), leaf)?;
         s.manifest = batch.stage(meta_key(id, Tree::FsRoot, g), &encode_fsroot(s.dir, s.table)?)?;
         let catalog = batch.stage(PoolTree::Catalog.key(pool, g), &encode_catalog(&edit.catalog)?)?;
         let free = encode_allocator(batch.allocator_frontier(), layout)?;
