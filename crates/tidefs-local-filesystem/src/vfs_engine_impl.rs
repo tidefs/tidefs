@@ -8435,6 +8435,19 @@ impl VfsEngineStatFs for VfsLocalFileSystem {
             .map_err(|error| map_errno(&error))
     }
 
+    #[cfg(target_os = "linux")]
+    fn begin_deferred_write(&self, handle: &EngineFileHandle, bytes: &[u8])
+        -> std::result::Result<Option<Box<dyn tidefs_vfs_engine::DeferredWrite>>, Errno>
+    {
+        self.ensure_writable()?;
+        let live = self.validate_file_handle(handle)?;
+        if !open_flags_allow_write(live.open_flags) || live.open_flags & O_APPEND != 0 {
+            return Ok(None);
+        }
+        self.fs.begin_detached_new_file_write(handle.inode_id, bytes, self.timestamp_policy)
+            .map_err(|error| map_errno(&error))
+    }
+
     fn live_pool_admin_request(
         &self,
         request: &LivePoolAdminRequest,

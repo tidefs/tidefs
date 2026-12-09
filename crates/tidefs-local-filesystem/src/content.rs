@@ -2598,6 +2598,19 @@ pub(crate) struct PreparedFileChunks {
 }
 
 impl PreparedFileChunks {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn new_file_chunk(record: &InodeRecord, bytes: &[u8], policy: &ContentCompressionPolicy)
+        -> Result<Self>
+    {
+        let (payload, descriptor) = prepare_encoded_chunk(record, 0, bytes, policy)?;
+        Ok(Self { batch: vec![payload], descriptors: vec![descriptor], zero_chunks: Vec::new() })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn first_encoded_chunk(&self) -> &[u8] {
+        &self.batch[0].1
+    }
+
     pub(crate) fn encode(
         record: &InodeRecord,
         extents: &PinnedWriteExtents,

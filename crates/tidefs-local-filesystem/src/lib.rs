@@ -2493,6 +2493,56 @@ impl DetachedFileImage {
     }
 }
 
+#[cfg(target_os = "linux")]
+struct DetachedNewFileWrite {
+    owner: SharedPoolDatasetOwner,
+    inode: InodeId,
+    predecessor: InodeRecord,
+    version: u64,
+    prepared: Option<PreparedFileChunks>,
+    pending: tidefs_local_object_store::PendingRawBody,
+    bytes: Vec<u8>,
+    timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
+}
+
+#[cfg(target_os = "linux")]
+impl tidefs_vfs_engine::DeferredWrite for DetachedNewFileWrite {
+    fn readiness(&self, out: &mut Vec<i32>) {
+        self.pending.readiness(out);
+    }
+
+    fn poll(&mut self) -> std::task::Poll<std::result::Result<Option<u32>, tidefs_vfs_engine::Errno>> {
+        use crate::vfs_engine_impl::map_errno;
+        let body = match self.pending.poll() {
+            Ok(Some(body)) => body,
+            Ok(None) => return std::task::Poll::Pending,
+            Err(error) => return std::task::Poll::Ready(Err(map_errno(&error.into()))),
+        };
+        let prepared = self.prepared.take().expect("stable body is delivered once");
+        let result = self.owner.scoped_file_change(false, |owner| {
+            use tidefs_inode_attributes::timestamp::TimestampUpdate;
+            if owner.inode(self.inode)? != &self.predecessor
+                || owner.has_buffered_file_state(self.inode)
+                || !owner.allows_detached_file_encoding()
+                || owner.filesystem.content_compression_policy.algorithm != ContentCompressionAlgorithm::None
+            {
+                return Ok(None);
+            }
+            owner.ensure_mutation_allowed("accept stable detached write")?;
+            match owner.store.pool_mut().seal_plain_raw_body(&body) {
+                Err(StoreError::ImmutableKeyOccupied { .. }) => return Ok(None),
+                result => { result?; }
+            }
+            let ancestors = owner.quota_ancestors_for_inode(self.inode);
+            owner.write_file_by_inode_with_ancestors(self.inode, &ancestors, "deferred file handle", 0,
+                &self.bytes, Some((self.version, prepared)))?;
+            let _ = owner.apply_deferred_timestamp_update(self.inode, TimestampUpdate::Write, self.timestamp);
+            Ok(Some(self.bytes.len() as u32))
+        });
+        std::task::Poll::Ready(result.map_err(|error| map_errno(&error)))
+    }
+}
+
 struct PreparationCredits {
     limit: usize,
     state: Mutex<PreparationState>,
@@ -2756,6 +2806,56 @@ impl SharedPoolDatasetOwner {
             owner.serve_raw_file_checkpoint();
         }
         result
+    }
+
+    #[cfg(target_os = "linux")]
+    fn begin_detached_new_file_write(
+        &self, inode: InodeId, bytes: &[u8],
+        timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
+    ) -> Result<Option<Box<dyn tidefs_vfs_engine::DeferredWrite>>> {
+        let grain = content_chunk_size() as usize;
+        // Bounded trial: a full first chunk, not a read-modify-write.
+        if bytes.len() != grain || !(4096..=256 * 1024).contains(&grain)
+            || bytes.iter().all(|&byte| byte == 0)
+        {
+            return Ok(None);
+        }
+        let (predecessor, target, policy, keyspace) = {
+            let mut owner = self.lock_selected();
+            if !owner.store.pool().admits_detached_bodies() || !owner.allows_detached_file_encoding()
+                || owner.has_buffered_file_state(inode)
+                || owner.filesystem.content_compression_policy.algorithm != ContentCompressionAlgorithm::None
+            {
+                return Ok(None);
+            }
+            let predecessor = owner.inode(inode)?.clone();
+            if predecessor.kind() != NodeKind::File || predecessor.size != 0 {
+                return Ok(None);
+            }
+            owner.ensure_mutation_allowed("stage detached write")?;
+            let mut target = predecessor.clone();
+            target.size = bytes.len() as u64;
+            // Spend a version, not a dirty inode or an intent dependency.
+            target.data_version = owner.bump_generation();
+            (predecessor, target, owner.filesystem.content_compression_policy.clone(), owner.object_keyspace())
+        };
+        let prepared = PreparedFileChunks::new_file_chunk(&target, bytes, &policy)?;
+        let key = keyspace.scope(content_chunk_object_key_for_version(inode, target.data_version, 0));
+        let length = prepared.first_encoded_chunk().len() as u64;
+        let reservation = {
+            let mut owner = self.lock_selected();
+            if owner.inode(inode)? != &predecessor {
+                return Ok(None);
+            }
+            owner.store.pool().check_write_admission(DeviceIoClass::Data, length)?;
+            owner.store.pool_mut().reserve_plain_raw_body(key, length)?
+        };
+        let Some(reservation) = reservation else { return Ok(None); };
+        let pending = reservation.submit(prepared.first_encoded_chunk())?;
+        Ok(Some(Box::new(DetachedNewFileWrite {
+            owner: self.clone(), inode, predecessor, version: target.data_version,
+            prepared: Some(prepared), pending, bytes: bytes.to_vec(), timestamp,
+        })))
     }
 
     fn write_open_handle(
@@ -12092,7 +12192,7 @@ impl PoolDatasetOwner {
         let parts = parse_absolute_path(path)?;
         let inode_id = self.resolve_parts(&parts, path)?;
         let inode_ancestors = self.quota_ancestor_chain_for_parts(&parts);
-        self.write_file_by_inode_with_ancestors(inode_id, &inode_ancestors, path, offset, bytes)
+        self.write_file_by_inode_with_ancestors(inode_id, &inode_ancestors, path, offset, bytes, None)
     }
 
     pub(crate) fn write_file_by_inode(
@@ -12108,6 +12208,7 @@ impl PoolDatasetOwner {
             &format!("inode:{}", inode_id.get()),
             offset,
             bytes,
+            None,
         )
     }
 
@@ -12118,6 +12219,7 @@ impl PoolDatasetOwner {
         target: &str,
         offset: u64,
         bytes: &[u8],
+        stable: Option<(u64, PreparedFileChunks)>,
     ) -> Result<InodeRecord> {
         self.ensure_mutation_allowed("write mounted file by inode")?;
         let initial_record = self.inode(inode_id)?.clone();
@@ -12272,7 +12374,7 @@ impl PoolDatasetOwner {
         // Buffered writes change the read overlay immediately, but the
         // committed layout remains valid until a later flush publishes it.
         // Buffer the write — flush on threshold or explicit fsync.
-        let may_flush_after_ingest = self
+        let may_flush_after_ingest = stable.is_some() || self
             .write_buffers
             .get(&inode_id)
             .map(|wb| {
@@ -12363,7 +12465,7 @@ impl PoolDatasetOwner {
         let tick = self.bump_generation();
         let mut pending_record = record.clone();
         pending_record.size = new_size;
-        pending_record.data_version = tick;
+        pending_record.data_version = stable.as_ref().map_or(tick, |(version, _)| *version);
         pending_record.metadata_version = tick;
         Self::advance_subtree_revision(&mut pending_record);
         let write_time = crate::types::current_posix_time_ns()
@@ -12411,8 +12513,8 @@ impl PoolDatasetOwner {
             .state
             .space_accounting
             .track_physical_write(physical_admit_bytes);
-        if should_flush {
-            if let Err(err) = self.flush_write_buffer(inode_id) {
+        if should_flush || stable.is_some() {
+            if let Err(err) = self.flush_write_buffer_with_prepared(inode_id, stable.map(|(_, prepared)| prepared)) {
                 if !err.keeps_live_state_on_error() {
                     self.rollback_mutation_delta();
                     if let Some((

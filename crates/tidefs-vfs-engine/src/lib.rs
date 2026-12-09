@@ -1888,6 +1888,14 @@ pub trait DeferredRead: Send {
     fn poll(&mut self) -> core::task::Poll<Result<Option<Vec<u8>>, Errno>>;
 }
 
+/// A submitted write owns its input, but has not changed the live inode.
+#[cfg(target_os = "linux")]
+pub trait DeferredWrite: Send {
+    fn readiness(&self, out: &mut Vec<i32>);
+    /// A changed predecessor asks ingress to revalidate and dispatch anew.
+    fn poll(&mut self) -> core::task::Poll<Result<Option<u32>, Errno>>;
+}
+
 /// Extension trait for filesystem statistics.
 ///
 /// `statfs` is not a core VFS Engine operation because it is typically
@@ -1904,6 +1912,13 @@ pub trait VfsEngineStatFs: VfsEngine {
     #[cfg(target_os = "linux")]
     fn begin_deferred_read(&self, _handle: &EngineFileHandle, _offset: u64, _len: u32)
         -> Result<Option<alloc::boxed::Box<dyn DeferredRead>>, Errno>
+    {
+        Ok(None)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn begin_deferred_write(&self, _handle: &EngineFileHandle, _bytes: &[u8])
+        -> Result<Option<alloc::boxed::Box<dyn DeferredWrite>>, Errno>
     {
         Ok(None)
     }

@@ -1917,6 +1917,19 @@ fn start_mount(
             );
         }
 
+        #[cfg(target_os = "linux")]
+        if !effective_mode.read_only && host_foreground_io.is_some()
+            && std::env::var_os("TIDEFS_TEST_DETACHED_FILE_WRITES").is_some()
+        {
+            let established = lfs.pool_runtime_mut("reserve experimental detached file arena")
+                .map_err(|error| error.to_string())?.pool_mut()
+                .establish_plain_raw_body_arena(4 * 1024 * 1024)
+                .map_err(|error| error.to_string())?;
+            if !established {
+                return Err("could not establish experimental detached file arena".into());
+            }
+        }
+
         if !effective_mode.read_only && config.runtime.enable_dedup {
             #[cfg(not(feature = "data-policy"))]
             return Err("dedup mount activation requires the data-policy feature".into());

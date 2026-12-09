@@ -6073,6 +6073,11 @@ impl Pool {
         Ok(Some(range.bind(key, birth)))
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn admits_detached_bodies(&self) -> bool {
+        self.has_single_raw_checkpoint_inventory() && self.devices[0].store().admits_detached_body()
+    }
+
     /// Reserve an empty arena before serving a disposable mounted writer.
     /// A recovered arena stays excluded from allocation; this prototype
     /// does not authorize recycling any of its ranges.

@@ -9707,6 +9707,12 @@ impl LocalObjectStore {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn admits_detached_body(&self) -> bool {
+        self.raw_body_next.is_some() && self.host_io().is_some()
+            && self.fault_injection_config.is_none()
+    }
+
     /// Admit at most two synchronous positioned writes. Retain all ranges
     /// verified at recovery; a new write is not recycled in its incarnation.
     pub(crate) fn reserve_raw_body(&mut self, payload_len: u64) -> Result<Option<RawBodyReservation>> {

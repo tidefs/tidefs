@@ -3077,10 +3077,24 @@ struct DeferredFuseRead {
     reply: ReplyData,
 }
 
+#[cfg(target_os = "linux")]
+struct DeferredFuseWrite {
+    pending: Box<dyn tidefs_vfs_engine::DeferredWrite>,
+    ino: u64,
+    fh: u64,
+    ctx: RequestCtx,
+    data: Vec<u8>,
+    flags: WriteDispatchFlags,
+    started: std::time::Instant,
+    reply: ReplyWrite,
+}
+
 /// FUSE filesystem adapter backed by a `VfsEngine`.
 pub struct FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     deferred_reads: Vec<DeferredFuseRead>,
+    #[cfg(target_os = "linux")]
+    deferred_writes: Vec<DeferredFuseWrite>,
     #[cfg(target_os = "linux")]
     host_foreground_reads: bool,
     pub(crate) engine: Arc<Mutex<Box<dyn VfsEngineStatFs + Send>>>,
@@ -3216,6 +3230,8 @@ impl FuseVfsAdapter {
         Ok(Self {
             #[cfg(target_os = "linux")]
             deferred_reads: Vec::new(),
+            #[cfg(target_os = "linux")]
+            deferred_writes: Vec::new(),
             #[cfg(target_os = "linux")]
             host_foreground_reads: false,
             engine: Arc::clone(&engine),
@@ -5682,6 +5698,34 @@ impl FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     pub(crate) fn enable_host_foreground_reads(&mut self) {
         self.host_foreground_reads = true;
+    }
+
+    #[cfg(target_os = "linux")]
+    fn begin_host_write(&self, ctx: &RequestCtx, ino: u64, fh: u64, offset: i64,
+        data: &[u8], flags: WriteDispatchFlags,
+    ) -> Result<Option<Box<dyn tidefs_vfs_engine::DeferredWrite>>, Errno> {
+        if !self.host_foreground_reads || self.read_only || offset != 0 || flags.write != 0
+            || data.is_empty() || self.deferred_writes.len() >= 2
+            || self.deferred_writes.iter().any(|entry| entry.ino == ino)
+            || self.block_volume.lock().unwrap().is_some()
+        {
+            return Ok(None);
+        }
+        let Ok(handle) = self.resolve_file_handle(ino, fh, 0) else { return Ok(None); };
+        let open = handle.open_flags | flags.request_open;
+        if !open_flags_allow_write(handle.open_flags).unwrap_or(false)
+            || open & libc::O_DIRECT as u32 == 0 || open & libc::O_APPEND as u32 != 0
+            || self.write_sync_datasync(open).is_some()
+            || data.len() as u64 % DIRECT_IO_ALIGNMENT != 0
+        {
+            return Ok(None);
+        }
+        let engine = self.engine.lock().unwrap();
+        let attr = engine.getattr(InodeId::new(ino), Some(&handle), ctx)?;
+        let raw_flags = attr.flags.to_raw_flags();
+        enforce_immutable_guard(raw_flags)?;
+        enforce_append_only_write_guard(raw_flags, attr.posix.size == 0)?;
+        engine.begin_deferred_write(&handle, data)
     }
 
     #[cfg(target_os = "linux")]
@@ -9599,6 +9643,46 @@ impl Filesystem for FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     fn poll_deferred_replies(&mut self, descriptors: &mut Vec<i32>) {
         let mut index = 0;
+        while index < self.deferred_writes.len() {
+            let entry = &mut self.deferred_writes[index];
+            let result = if self.file_handles.lock().unwrap().resolve(entry.ino, entry.fh, 0).is_err() {
+                std::task::Poll::Ready(Err(Errno::EBADF))
+            } else {
+                entry.pending.poll()
+            };
+            let std::task::Poll::Ready(result) = result else {
+                entry.pending.readiness(descriptors);
+                index += 1;
+                continue;
+            };
+            let DeferredFuseWrite { pending, ino, fh, ctx, data, flags, started, reply } =
+                self.deferred_writes.swap_remove(index);
+            drop(pending);
+            let result = match result {
+                Ok(Some(written)) => {
+                    self.remember_writeback_inode(ino);
+                    self.invalidate_caches_after_direct_write(ino, 0, u64::from(written));
+                    self.reconcile_dirty_mirrors_for_authoritative_range(ino, 0, u64::from(written),
+                        AuthoritativeRangePayload::Bytes(&data))
+                        .map(|()| {
+                            self.invalidate_inode_metadata_local(ino);
+                            self.mark_relatime_read_atime_pending_after_write(ino);
+                            written
+                        })
+                }
+                Ok(None) => self.dispatch_write_with_request_flags(&ctx, ino, fh, 0, &data, flags),
+                Err(error) => Err(error),
+            };
+            crate::observability::HIST_WRITE.record(started.elapsed());
+            match result {
+                Ok(written) => reply.written(written),
+                Err(error) => {
+                    crate::observability::FuseErrorCode::from_errno(error, "write", ino).emit();
+                    reply.reply_errno(error);
+                }
+            }
+        }
+        let mut index = 0;
         while index < self.deferred_reads.len() {
             match self.deferred_reads[index].read.pending.poll() {
                 std::task::Poll::Pending => {
@@ -9636,6 +9720,10 @@ impl Filesystem for FuseVfsAdapter {
     }
 
     fn destroy(&mut self) {
+        #[cfg(target_os = "linux")]
+        for entry in self.deferred_writes.drain(..) {
+            entry.reply.reply_errno(Errno::EINTR);
+        }
         #[cfg(target_os = "linux")]
         for entry in self.deferred_reads.drain(..) {
             entry.reply.reply_errno(Errno::EINTR);
@@ -10142,6 +10230,24 @@ impl Filesystem for FuseVfsAdapter {
             return;
         }
 
+        #[cfg(target_os = "linux")]
+        match self.begin_host_write(&ctx, ino, fh, offset, data, WriteDispatchFlags {
+            write: write_flags, request_open: flags as u32,
+        }) {
+            Ok(Some(pending)) => {
+                self.deferred_writes.push(DeferredFuseWrite { pending, ino, fh, ctx, data: data.to_vec(),
+                    flags: WriteDispatchFlags { write: write_flags, request_open: flags as u32 },
+                    started: _start, reply });
+                return;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                crate::observability::HIST_WRITE.record(_start.elapsed());
+                crate::observability::FuseErrorCode::from_errno(error, "write", ino).emit();
+                reply.reply_errno(error);
+                return;
+            }
+        }
         let result = self.dispatch_write_with_request_flags(
             &ctx,
             ino,
