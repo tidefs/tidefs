@@ -252,3 +252,31 @@ assert not right.packs() and quota(22) == BLOCK
 with right.attached('quota-recovery-reopen', readonly=True) as (b, _):
     exact(b, 0x9a)
 print('PASS: quota-bypassed view stayed uncached; a newer view recovered on the same live device', flush=True)
+
+with right.attached('inode-substitution', follow=True) as (b, log):
+    pack = installed(right, b, 0x9a)
+    seq = right.diskseq
+    contents = pack.read_bytes()
+    inode = pack.stat().st_ino
+    original = pack.with_suffix('.original')
+    foreign = pack.with_suffix('.foreign')
+    foreign.write_bytes(contents)
+    assert foreign.stat().st_ino != inode
+    pack.rename(original)
+    foreign.rename(pack)
+    assert pack.read_bytes() == contents and quota(22) == 7 * BLOCK
+    for _ in range(8):
+        exact(b, 0x9a)
+    pack.rename(foreign)
+    original.rename(pack)
+    assert pack.stat().st_ino == inode and right.diskseq == seq
+    exact(b, 0x9a)
+report = log.read_text()
+match = re.search(r'auxiliary pack reads=(\d+) fallbacks=(\d+) retired=(\d+) ', report)
+assert match is not None, report
+hits, fallbacks, retired = map(int, match.groups())
+assert hits > 0 and fallbacks == 16 and retired == 1, report
+assert not right.packs() and foreign.read_bytes() == contents
+with right.attached('inode-substitution-reopen', readonly=True) as (b, _):
+    exact(b, 0x9a)
+print('PASS: byte-identical foreign inode bypassed; restored receipt served exact bytes', flush=True)
