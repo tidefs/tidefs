@@ -13209,6 +13209,19 @@ expiry from voter core and runtime delay; keep the applied read floor,
 transport admission, and all recall/return rules unchanged. This does not
 cover journal storage format or member I/O execution.
 
+After the bounded-write patch, the uncut Linux writer completed all 1,024
+writes but its readback failed at block 2175. The leader saw only itself on
+the fresh check; both followers redirected to that leader. All 180,201
+packets recorded by the switch were forwarded. This was before restart or
+peer RDMA. Console and TCP archive SHA-256
+`dc80f358648209e32c21640609bd0427ace67cea7cf3a205244fd8f7b29beb78`.
+
+**Taken — session nine (within #2735):** keep an admitted canonical block
+quorum check pending after successive insufficient rounds, within its
+existing deadline. Require a wholly fresh majority and applied floor; stop
+on rejection or expiry. Own only incomplete quorum recovery and its
+carrier test, not Raft timing, journal storage, or filesystem modes.
+
 The canonical Linux ublk and clustered guest writers now share the bounded
 saved-write path. The old Linux writer returned EIO after all three initial
 write handshakes were withheld. The candidate kept the same attachment,
