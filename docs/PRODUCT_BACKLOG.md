@@ -8002,15 +8002,24 @@ carriers. The same package passed `--mixed-resize-pressure` and
 This covers ordinary raw singleton rename, not dataset creation, reclaim,
 rollback, or externally leased catalog changes.
 
-**Taken — session six, initial filesystem publication on the local owner.**
-After sibling ublk write-time `ENOSPC`, the installed `e776d62aa` build
-refused the second `filesystem create --no-mount` but wrote 16 member sectors
-while preparing its initial transaction. The held FUSE write still synced in
-that run. The same probe found no writes on the refused empty volume create.
-Admit the initial filesystem metadata, typed root and catalog checkpoint
-together where the exact raw singleton planner can protect pending write
-credit. Reuse the mixed-carrier pressure gate. This excludes mounted ordinary
-file/directory admission and physical reuse, and does not change the format.
+**A refused initial filesystem creation leaves accepted writes funded.**
+On Linux `7.0.0-44-generic`, installed `b10d3b7b8` included the initial
+metadata, typed filesystem root and catalog checkpoint in one admission
+plan on a published raw singleton. After 777 acknowledged ublk writes and
+write-time `ENOSPC`, `filesystem create --no-mount` returned `ENOSPC` and
+wrote zero member sectors. The previously accepted FUSE write synced on the
+same descriptor. A fresh guest recovered the exact data on both carriers,
+listed no refused dataset, and mounted the successful control filesystem.
+With the same gate, installed `e776d62aa` appended eight member sectors on
+a refused create; a syscall trace separately identified its new raw record.
+The gate drains prior kernel member writeback before taking sector counts;
+it does not sync the held FUSE write. Create gate log SHA-256:
+`3c9cf40230920e77be517c6ac489b10e84daa9c14b4f3365f3a6cf3aad3beb57`.
+The same landed package passed busy export and a catalog-rename repeat.
+The first catalog run timed out after the held write synced and before clean
+export. This remains an observed timeout, not a diagnosed regression. The
+admission change does not cover bootstrap, other layouts, external leases,
+mounted file/directory writes, or sustained physical reuse.
 
 **An accepted write can still sync under sibling pressure.** The installed
 `b0b2b2640` package passed both `--mixed-hold-pressure` arms on a fresh
