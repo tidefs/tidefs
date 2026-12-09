@@ -2060,9 +2060,14 @@ Investigate the payload stage first. Avoid repeating manifest work only
 under an exact live view; removing receipt checks or moving the owner lock
 alone does not address the largest measured cost. No runtime change.
 
-**Taken — snajpagent, scoped partial-read completion:** define and check
-when a verified unit can reply after an unrelated commit, overlapping dirty
-write, or authority change. Design/model only; leave mounted ownership as is.
+**Serialize current-view authorization with reply enqueue.**
+[ScopedReadCompletion.v](../proofs/local-root/ScopedReadCompletion.v)
+checks that overlapping dirty writes revoke a ticket, disjoint writes can
+preserve it, and later changes cannot revive a revoked ticket. A successful
+enqueue consumes the ticket; a full queue does not authorize delivery.
+Checking early and using that answer later leaves a stale-reply window.
+The model assumes exact mutation scopes and a serialized enqueue. No
+mounted callback, runtime, or performance gate changed.
 
 **A held partial read cannot reply under a superseded Pool root.**
 The [raw-singleton regression](../crates/tidefs-local-object-store/src/store/selected_partial_reply_tests.rs)

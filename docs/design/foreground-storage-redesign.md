@@ -303,13 +303,42 @@ reads the actual selected root receipt at admission and again before
 invoking the reply callback. The old unit still verifies after successor
 selection, but the receipt mismatch refuses current-view delivery. This is
 a test rule, not a plan to reread the Pool root for every callback. For
-mounted reads, keep an owner-issued view stamp scoped to the file range.
-Invalidate it before a change to that mapping, placement authority, or dirty
-range can become visible; on a mismatch, revalidate the exact reference or
-retry through the owner. An unrelated commit should not make a sequential
-reader fetch the same root again. [AuthenticatedMappingPage.v](../../proofs/local-root/AuthenticatedMappingPage.v)
-models revalidation of the clean range and exact mapping before completion.
-The fixture does not test the scoped stamp or dirty-overlay checks.
+mounted reads, issue a non-reused ticket under the owner after checking the
+exact selected mapping and the clean range. Bind the ticket to the owner
+incarnation, dataset, inode incarnation, half-open reply range, and held
+physical reference. Keep tickets only for admitted work, with a fixed table
+charged to the existing read credits. Do not retain an invalidation history.
+If the ticket table is full, use the owner path or decline detached admission.
+
+Invalidate tickets before a mutation can become visible:
+
+- An exact dirty write or mapping change revokes tickets for overlapping
+  bytes in that file. Preserve disjoint tickets only if the operation also
+  preserves their mapping and clipping. Treat a resize, hole change with
+  unknown extent, or inode replacement as a whole-file change.
+- An unrelated typed update can preserve a ticket when it leaves the exact
+  mapping, placement authority, and logical bytes intact. An uncertain
+  publication, unknown effects, or a change to the owner or placement
+  authority revokes the affected authority; revoke all tickets if its scope
+  is unknown.
+
+Verify the bytes outside the owner. Then check and enqueue the reply in one
+short serialized step with respect to mutation visibility. A successful
+bounded enqueue consumes the ticket and passes custody to the reply path.
+Keep the pin through delivery. A full queue allows no detached enqueue; retry
+under authority or fall back, without sleeping or calling the transport in
+the serialized step. An earlier check is not a transferable permit. On a
+revoked ticket, discard the candidate reply and revalidate the exact mapping
+and dirty state or retry under the owner. Neither revocation nor cancellation
+releases a pin while provider I/O remains outstanding.
+
+[ScopedReadCompletion.v](../../proofs/local-root/ScopedReadCompletion.v)
+checks the range overlap, sticky revocation, and one-shot enqueue rules. It
+also exhibits a stale-reply window when check and enqueue are split. The
+model assumes accurate mutation scopes and a serialized enqueue; it does not
+establish either property in the mounted adapter.
+[AuthenticatedMappingPage.v](../../proofs/local-root/AuthenticatedMappingPage.v)
+separately models clean-range and exact mapping revalidation.
 
 Keep production whole-record checks until this admission and completion path
 exists. Charge envelope and mapping reads, whole-group writes and readback,
@@ -319,8 +348,12 @@ and scrub when comparing costs.
 placement decisions or eight durable publications per group. On a small
 host, keep the unit digests together under one authenticated mapping entry
 and preserve bounded admission even when adjacent requests cannot be batched.
-On wide hosts, coalesce reads and installs without enlarging the verification
-unit or widening the commit that a reader must trust. Test this against the
+A bounded ticket table needs no root reread on an unchanged hit and no
+unbounded range history. On wide hosts, keep admission and completion local
+to the owning Pool or dataset; do not put every reply through one host-wide
+lock. Coalesce reads and installs without enlarging the verification unit or
+widening the commit that a reader must trust. Measure invalidations, retries,
+and enqueue contention under mixed traffic. Test this against the
 buffered control, including unaligned reads and mixed traffic, and charge
 mapping, write and scrub work. A group is not ready to ship until the mounted
 carrier meets the existing gates without requiring `O_DIRECT`.
