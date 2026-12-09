@@ -15485,6 +15485,87 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_checkpoint_moves_a_record_below_the_next_preset_budget() {
+        const MIB: u64 = 1 << 20;
+        let dir = tempdir().unwrap();
+        let mut image = dir.path().join("member.img");
+        File::create(&image).unwrap().set_len(32 * MIB).unwrap();
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_RELOCATION_CEILING_MEMBER") {
+            use std::os::unix::fs::FileTypeExt;
+            image = PathBuf::from(path);
+            assert!(image.metadata().unwrap().file_type().is_block_device());
+        }
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let options = block_options(16 * MIB);
+        let mut store =
+            LocalObjectStore::open_block_device_writable_existing(&image, options.clone(), id)
+                .unwrap();
+        let left = ObjectKey::from_name(b"left checkpoint boundary");
+        let right = ObjectKey::from_name(b"right checkpoint boundary");
+        let before = ObjectKey::from_name(b"retired before bridge");
+        let after = ObjectKey::from_name(b"retired after bridge");
+        let bridge = ObjectKey::from_name(b"live bridge");
+        let bytes = |framed, fill| vec![fill; (framed - RECORD_OVERHEAD_BYTES) as usize];
+        let left_bytes = bytes(9 * MIB, 0x37);
+        let bridge_bytes = bytes(384 << 10, 0x45);
+        store.put_direct(left, &left_bytes).unwrap();
+        store.put_direct(before, &bytes(5 * MIB, 0x91)).unwrap();
+        store.put_direct(bridge, &bridge_bytes).unwrap();
+        let original = store.location_of(bridge).unwrap();
+        store.put_direct(after, &bytes(5 * MIB, 0x92)).unwrap();
+        let limit = store.capacity_bytes() / raw_span::ALIGN * raw_span::ALIGN;
+        let right_end = limit - (512 << 10) - 2 * RECORD_OVERHEAD_BYTES;
+        let right_bytes = bytes(right_end - store.current_offset, 0x79);
+        store.put_direct(right, &right_bytes).unwrap();
+        assert!(store.delete_and_retire_raw_current(before).unwrap());
+        assert!(store.delete_and_retire_raw_current(after).unwrap());
+        let active = store.raw_span.unwrap();
+        let staging = active
+            .checkpoint_staging_gaps(
+                store.current_offset,
+                store.capacity_bytes(),
+                store.raw_checkpoint_locations(&store.history).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(staging, vec![limit - (508 << 10)..limit]);
+
+        let frontier = store.next_sequence;
+        assert!(store.checkpoint_raw_online().unwrap() > 0);
+        let moved = store.location_of(bridge).unwrap();
+        assert_eq!(moved.sequence, original.sequence);
+        assert_ne!(moved.record_offset, original.record_offset);
+        assert_eq!(store.next_sequence, frontier);
+        let replacement = ObjectKey::from_name(b"replacement larger than either old hole");
+        let replacement_bytes = bytes(8 * MIB, 0x6a);
+        store.put_direct(replacement, &replacement_bytes).unwrap();
+        let placed = store.location_of(replacement).unwrap();
+        assert!(placed.record_offset < original.record_offset);
+        assert!(original.record_offset < placed.record_offset + 8 * MIB);
+        store.sync_strict_pool_authority().unwrap();
+        drop(store);
+        let cold = LocalObjectStore::open_block_device_read_only_existing(
+            &image,
+            options,
+            id.pool_guid,
+            id.device_guid,
+        )
+        .unwrap();
+        assert_eq!(cold.location_of(bridge), Some(moved));
+        for (key, expected) in [
+            (left, left_bytes),
+            (right, right_bytes),
+            (bridge, bridge_bytes),
+            (replacement, replacement_bytes),
+        ] {
+            assert_eq!(cold.get(key).unwrap().unwrap(), expected);
+        }
+        assert!(cold.version_locations_of(before).is_empty());
+        assert!(cold.version_locations_of(after).is_empty());
+    }
+
+    #[test]
     fn raw_checkpoint_packs_an_untouched_fragmented_window_and_reopens() {
         const MIB: usize = 1 << 20;
         let dir = tempdir().unwrap();
