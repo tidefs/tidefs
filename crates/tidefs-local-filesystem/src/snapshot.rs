@@ -507,6 +507,68 @@ impl LocalFileSystem {
         Ok(())
     }
 
+    /// On a canonical raw singleton, nominate objects alongside the root
+    /// that removes the snapshot. An early queue write does not release its
+    /// predecessor: the checkpoint subtracts the actual selected roots.
+    pub(crate) fn stage_raw_snapshot_release(&mut self, record: &SnapshotRecord) -> Result<()> {
+        if !crate::checkpoint_retirement_enabled(self.store.pool())
+            || !snapshot_record_retains_data(record)
+            || self.state.snapshots.values().any(|retained| {
+                snapshot_record_retains_data(retained) && retained.root == record.root
+            })
+        {
+            return Ok(());
+        }
+        use crate::types::TransactionManifestObjectRole::{VersionedContent, VersionedContentChunk};
+        use crate::{ReclaimObjectKey, ReclaimQueueEntry, ReclaimQueueFamily};
+
+        let current = self.selected_committed_root_summary()?;
+        let keyspace = self.object_keyspace();
+        let read = |summary: &crate::CommittedRootSummary| {
+            let root = crate::root_commit_from_summary(summary);
+            let (_, manifest, pages) = crate::recovery::read_pool_authenticated_transaction_manifest(
+                self.store.pool(),
+                &root,
+                self.root_authentication_key,
+                keyspace,
+            )?;
+            Ok::<_, FileSystemError>((manifest, pages))
+        };
+        let mut protected = std::collections::BTreeSet::new();
+        let mut roots = crate::recovery::snapshot_retained_roots(&self.state);
+        if !roots.contains(&current) {
+            roots.push(current);
+        }
+        for root in &roots {
+            let (manifest, pages) = read(root)?;
+            protected.insert(keyspace.transaction_manifest(root.transaction_id));
+            protected.extend(pages);
+            protected.extend(manifest.entries.into_iter().map(|entry| entry.object_key));
+        }
+        let (manifest, pages) = read(&record.root)?;
+        let mut queue = self.filesystem.reclaim_queue.lock().unwrap();
+        let mut nominate = |key: tidefs_local_object_store::ObjectKey, family| {
+            let id = ReclaimObjectKey(*key.as_bytes());
+            if !protected.contains(&key) && queue.get(&id).is_none() {
+                queue.insert(ReclaimQueueEntry::new(id, -1, family));
+            }
+        };
+        // Include only entries identified by the signed transaction. Dedup
+        // targets and mutable refcounts are not candidates; the existing
+        // Extent handoff handles redirects before freeing any dependency.
+        for entry in manifest.entries {
+            let family = match entry.role {
+                VersionedContent | VersionedContentChunk => ReclaimQueueFamily::Extent,
+                _ => ReclaimQueueFamily::FilesystemMetadata,
+            };
+            nominate(entry.object_key, family);
+        }
+        for key in pages.into_iter().chain([keyspace.transaction_manifest(record.root.transaction_id)]) {
+            nominate(key, ReclaimQueueFamily::FilesystemMetadata);
+        }
+        Ok(())
+    }
+
     pub(crate) fn enqueue_released_snapshot_deadlist(
         &mut self,
         record: &SnapshotRecord,
@@ -517,6 +579,10 @@ impl LocalFileSystem {
         }
 
         let snapshot_id = snapshot_record_display_name(record);
+        if crate::checkpoint_retirement_enabled(self.store.pool()) {
+            // The mounted queue was staged with the deleting mutation.
+            return self.release_snapshot_extent_pins_after_deadlist_queue(&snapshot_id);
+        }
         let deletion_generation = self.state.generation;
         let dataset_uuid = self.mounted_dataset_id();
         let released = DeadlistReleasedRoot::snapshot_or_clone(record.root.clone())?;
@@ -695,6 +761,9 @@ impl LocalFileSystem {
         }
 
         self.ensure_snapshot_authority_consistent()?;
+        let protect_snapshot_append = self.store.can_protect_ordinary_root()
+            && crate::checkpoint_retirement_enabled(self.store.pool())
+            && self.mounted_mutation_quiescence_failure().is_none();
 
         self.begin_mutation("delete clone")?;
         self.bump_generation();
@@ -707,11 +776,14 @@ impl LocalFileSystem {
             self.rollback_mutation_delta();
             return Err(error);
         }
+        if let Err(error) = self.stage_raw_snapshot_release(&record) {
+            self.rollback_mutation_delta();
+            return Err(error);
+        }
         self.mark_inode_metadata_dirty(ROOT_INODE_ID);
         self.mark_dir_dirty(ROOT_INODE_ID);
-        // Publish typed-root and catalog removal before deadlist derivation or
-        // caller-visible success.
-        let summary = self.force_commit(record.summary())?;
+        // Select catalog removal before reclaim uses the nominated objects.
+        let summary = self.force_commit_with_snapshot_admission(record.summary(), protect_snapshot_append)?;
         Ok((summary, record))
     }
 

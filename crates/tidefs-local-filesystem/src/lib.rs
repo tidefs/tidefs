@@ -9470,6 +9470,9 @@ impl PoolDatasetOwner {
             });
         }
         self.ensure_snapshot_authority_consistent()?;
+        let protect_snapshot_append = self.store.can_protect_ordinary_root()
+            && checkpoint_retirement_enabled(self.store.pool())
+            && self.mounted_mutation_quiescence_failure().is_none();
         self.begin_mutation("delete snapshot")?; // was: let previous_state = self.filesystem.state.clone()
         self.bump_generation();
         self.filesystem.state.snapshots.remove(&name);
@@ -9481,13 +9484,14 @@ impl PoolDatasetOwner {
             self.rollback_mutation_delta();
             return Err(error);
         }
+        if let Err(error) = self.stage_raw_snapshot_release(&record) {
+            self.rollback_mutation_delta();
+            return Err(error);
+        }
         self.mark_inode_metadata_dirty(ROOT_INODE_ID);
         self.mark_dir_dirty(ROOT_INODE_ID);
-        // Logical snapshot removal is an authority transition.  Publish the
-        // removal before deriving deadlist work or acknowledging success so
-        // reclaim never reasons from a newer in-memory generation than the
-        // canonical Pool root.
-        let summary = self.force_commit(record.summary())?;
+        // Raw nominations are not retirement authority until this root wins.
+        let summary = self.force_commit_with_snapshot_admission(record.summary(), protect_snapshot_append)?;
         Ok((summary, record))
     }
 

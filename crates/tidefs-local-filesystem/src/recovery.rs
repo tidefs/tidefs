@@ -4266,7 +4266,7 @@ fn pending_device_lifecycle_transaction_content_entries(
 
 // The signed superblock and manifest enumerate the immutable graph. Recovery
 // loads the full metadata projection; the reclaim cursor checks it in slices.
-fn read_pool_authenticated_transaction_manifest(
+pub(crate) fn read_pool_authenticated_transaction_manifest(
     pool: &Pool,
     root: &RootCommitRecord,
     root_authentication_key: RootAuthenticationKey,

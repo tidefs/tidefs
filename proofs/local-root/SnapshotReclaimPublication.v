@@ -1,0 +1,23 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Lists.List.
+Import ListNotations.
+
+Section SnapshotReclaimPublication.
+Context {Key : Type}.
+Definition may_omit (candidates protected : list Key) (key : Key) :=
+  In key candidates /\ ~ In key protected.
+
+(* Queue publication is preparation, not selection. Protected is the set
+   reached by the selected live and retained roots at omission time. *)
+Theorem prepared_queue_preserves_predecessor released other nominated key :
+  In key released -> ~ may_omit nominated (released ++ other) key.
+Proof. unfold may_omit. intros Hin [_ Hnot]. apply Hnot. apply in_or_app. now left. Qed.
+
+Theorem successor_preserves_retained shared live nominated key :
+  In key shared -> ~ may_omit nominated (live ++ shared) key.
+Proof. unfold may_omit. intros Hin [_ Hnot]. apply Hnot. apply in_or_app. now right. Qed.
+
+Theorem selected_release_makes_nominated_last_edge_eligible released already live key :
+  In key released -> ~ In key live -> may_omit (released ++ already) live key.
+Proof. unfold may_omit. intros Hin Hnot. split; [apply in_or_app; now left | exact Hnot]. Qed.
+End SnapshotReclaimPublication.
