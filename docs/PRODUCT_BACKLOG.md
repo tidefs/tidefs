@@ -8116,6 +8116,13 @@ retained snapshot and a new mirrored write. The same package passed the
 ordinary FUSE and explicit-member FUSE/ublk VM suites and the clean named
 ublk ext4 reopen. The rebuild checks cut only the owner, not the whole guest.
 
+**Taken — release integration (b851), device rebuild across Linux VM loss.**
+Cut the whole guest while the mounted recovery-only owner rebuilds a missing
+mirror member. Reopen without the missing member; verify the prior namespace
+before retry, refuse the wrong candidate without writes, then retry with the
+persisted candidate and verify live and retained data after a separate boot.
+Scope: the local raw-member operator path, not physical fencing or removal.
+
 The default Nix install from `tidefs/tidefs@81d8159e` passed both rebuild
 owner cuts again with the new raw checkpoint selector. Both retries used
 the recorded replacement GUID, verified all 37 receipts, and preserved the
