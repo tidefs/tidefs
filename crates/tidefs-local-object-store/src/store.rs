@@ -9435,7 +9435,7 @@ impl LocalObjectStore {
         protected_exact_locations: &[ObjectLocation],
         online: bool,
     ) -> Result<(u64, usize)> {
-        let Some(plan) = self.plan_raw_checkpoint(protected_exact_locations, online, &[], &[])? else {
+        let Some(plan) = self.plan_raw_checkpoint(protected_exact_locations, online, &[], &[], None)? else {
             return Ok((0, 0));
         };
         self.install_raw_checkpoint(plan, &mut Vec::new())
@@ -9447,6 +9447,7 @@ impl LocalObjectStore {
         online: bool,
         latest: &[RawPoolCheckpointProjection],
         unreachable: &[(ObjectKey, ObjectKey)],
+        verified_ceiling: Option<ObjectLocation>,
     ) -> Result<Option<RawCheckpointPlan>> {
         self.ensure_writable("plan raw member inventory")?;
         let Some(active) = self.raw_span.filter(|_| self.pool_bound_block_member) else {
@@ -9530,9 +9531,14 @@ impl LocalObjectStore {
             // prior copy. The replay check below verifies the current one
             // before a new inventory can replace the old selector.
             let superseded_local_anchor = *key == committed_root_key() && current.is_some();
+            // Pool authenticated the current ceiling under its exclusive
+            // owner. Neither import nor publication falls back to its history.
+            let superseded_ceiling = *key == crate::pool_receipt_generation_high_water_key()
+                && verified_ceiling.is_some() && verified_ceiling == current
+                && self.dead_object_reclaim_queue.entry(&ReclaimObjectKey(*key.as_bytes())).is_none();
             versions.retain(|version| {
                 let retired = self.retired_raw_births.contains(&version.sequence);
-                let keep = (!retired && !obsolete_metadata && !superseded_local_anchor)
+                let keep = (!retired && !obsolete_metadata && !superseded_local_anchor && !superseded_ceiling)
                     || Some(version) == current.as_ref()
                     || exact.contains(version)
                     || pinned
@@ -15196,7 +15202,7 @@ mod block_device_open_tests {
 
         let frontier = (store.current_offset, store.next_sequence);
         let epoch = store.raw_span.unwrap().epoch();
-        let plan = store.plan_raw_checkpoint(&[], true, &[], &[]).unwrap().unwrap();
+        let plan = store.plan_raw_checkpoint(&[], true, &[], &[], None).unwrap().unwrap();
         // Force the ordering where a detached read pins after the initial
         // eligibility check. It still owns the original record addresses.
         let source = store.raw_read_source().unwrap().unwrap();
@@ -15262,7 +15268,7 @@ mod block_device_open_tests {
         let staging = active.checkpoint_staging_gaps(owner.current_offset, capacity, held).unwrap();
         let widest = raw_span::largest_gap(&staging).unwrap();
         assert!(widest.contains(&old.record_offset));
-        let plan = owner.plan_raw_checkpoint(&[tail_location], false, &[], &[]).unwrap().unwrap();
+        let plan = owner.plan_raw_checkpoint(&[tail_location], false, &[], &[], None).unwrap().unwrap();
         assert!(plan.copies.is_empty());
         let window = plan.transition.next.start..plan.transition.next.end;
         assert!(window.start <= widest.start && widest.end <= window.end,

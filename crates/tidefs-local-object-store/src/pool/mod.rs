@@ -14734,10 +14734,17 @@ impl Pool {
             auxiliary.extend(self.plan_raw_pool_checkpoint_projection(key)?);
         }
         let auxiliary_len = auxiliary.len();
+        let ceiling = receipt_generation_high_water_key();
+        let verified_ceiling = if self.devices[0].store().version_locations(ceiling).len() > 1 {
+            self.validate_receipt_generation_high_water()?;
+            self.devices[0].store().location_of(ceiling)
+        } else {
+            None
+        };
         let mut authorities = auxiliary;
         authorities.extend(canonical);
         let mut verified = Vec::new();
-        if let Some(plan) = self.devices[0].store().plan_raw_checkpoint(&[], true, &authorities, &candidates)? {
+        if let Some(plan) = self.devices[0].store().plan_raw_checkpoint(&[], true, &authorities, &candidates, verified_ceiling)? {
             for &key in plan.omitted_keys() {
                 let receipt = placement_receipt_object_key(key);
                 let store = self.devices[0].store();
@@ -14764,7 +14771,7 @@ impl Pool {
             authorities.truncate(auxiliary_len);
             verified.retain(|(key, _)| !named.contains(key));
         }
-        let Some(plan) = self.devices[0].store().plan_raw_checkpoint(&[], true, &authorities, &verified)? else {
+        let Some(plan) = self.devices[0].store().plan_raw_checkpoint(&[], true, &authorities, &verified, verified_ceiling)? else {
             return Ok((0, Vec::new()));
         };
         self.install_raw_retirement(plan, files)
@@ -28633,7 +28640,7 @@ mod tests {
         // The current prefix is contiguous, so an intact short pair near
         // its start cannot improve the tail even if it is proposed for removal.
         assert!(pool.raw_primary_store().plan_raw_checkpoint(
-            &[], true, &[latest], &[(candidate, receipt)],
+            &[], true, &[latest], &[(candidate, receipt)], None,
         ).unwrap().is_none());
         let file = std::fs::OpenOptions::new().read(true).write(true).open(&config.devices[0].path).unwrap();
         let location = pool.raw_primary_store().location_of(receipt).unwrap();
@@ -28680,7 +28687,7 @@ mod tests {
         // The current prefix is contiguous, so an intact short pair near
         // its start cannot improve the tail even if it is proposed for removal.
         assert!(pool.raw_primary_store().plan_raw_checkpoint(
-            &[], true, &[latest], &[(candidate, receipt)],
+            &[], true, &[latest], &[(candidate, receipt)], None,
         ).unwrap().is_none());
         let before = std::fs::read(&config.devices[0].path).unwrap();
         let births = pool.raw_member_next_records();

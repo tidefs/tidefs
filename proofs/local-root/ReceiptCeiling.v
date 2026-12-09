@@ -104,3 +104,33 @@ Qed.
 
 Print Assumptions shared_prepare_fits_existing_ceiling.
 Print Assumptions shared_prepare_requires_observed_ceiling.
+
+(* Only the current, verified marker is import authority. The older
+   sequence numbers are retained solely for independently held births. *)
+Definition project_marker_history (selected : nat) (held : nat -> bool)
+    (history : list nat) : list nat :=
+  filter (fun birth => (birth =? selected) || held birth) history.
+
+Theorem projected_receipt_ceiling_preserves_selection selected held history :
+  In selected history -> In selected (project_marker_history selected held history).
+Proof. intro H. apply filter_In. split; [exact H|now rewrite Nat.eqb_refl]. Qed.
+
+Theorem projected_receipt_ceiling_preserves_held_birth selected held history birth :
+  In birth history -> held birth = true ->
+  In birth (project_marker_history selected held history).
+Proof. intros H Keep. apply filter_In. split; [exact H|now rewrite Keep, orb_true_r]. Qed.
+
+Theorem projected_receipt_ceiling_omits_only_unheld_predecessors
+    selected held history birth :
+  In birth history -> ~ In birth (project_marker_history selected held history) ->
+  birth <> selected /\ held birth = false.
+Proof.
+  intros H Gone. split.
+  - intro Same. subst birth. apply Gone. now apply projected_receipt_ceiling_preserves_selection.
+  - destruct (held birth) eqn:Keep; [|reflexivity].
+    exfalso. apply Gone. now apply projected_receipt_ceiling_preserves_held_birth.
+Qed.
+
+Print Assumptions projected_receipt_ceiling_preserves_selection.
+Print Assumptions projected_receipt_ceiling_preserves_held_birth.
+Print Assumptions projected_receipt_ceiling_omits_only_unheld_predecessors.
