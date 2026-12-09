@@ -8328,6 +8328,24 @@ This removes a source of retained bytes; it does not demonstrate mounted
 refill, does not fund a replacement, and does not cover old histories that
 lack authenticated nominations.
 
+A private companion derived body gaps from the authenticated checkpoint
+inventory, excluding both metadata banks and the forward control range.
+The ordinary raw log held exact pointers; replay rebuilt body occupancy
+in the same order. This removes the fixed roster of 16 body ranges, not
+its dependence on full member inventories or one contiguous control run.
+The unchanged 256 MiB Linux loop test passed two copies in both profiles
+and separate two-copy runs verified exact bytes and metadata after owner
+kill, writable import and read-only reopen. The six-copy attempt still
+left eight short files on copy three in strict and twelve on copy four
+in writeback. At one strict boundary a 133,842-byte scalar claim saw
+130,847 bytes, while the exact chunk-and-manifest check fit. The next
+write saw 101,811 bytes and still refused. This does not justify removing
+publication reserve or treating all derived gaps as one extent.
+Source: VM ref `session3/refill-dec9-body-arena-evidence` (`2d6ddedcaa`),
+not on `master`. Two-copy recovery logs, strict then writeback, SHA-256:
+`edabc20b9ca02ae4c4e0d850d970c0a56cd96286d8abf7114daf3f64d1ebf149`,
+`ef2ed54cf5eb8b63c6dfaf6baf0dd1fa6430ce0b6caabccfaaf1ef5ff0c31bcb`.
+
 Descriptor placement alone is not sufficient. In the captured sequence
 4684 projection, even 143 nominated omissions left 259,852,783 bytes of
 framed records. Subtracting the inventory and the fixed prefix left at
