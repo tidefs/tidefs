@@ -1227,12 +1227,22 @@ Keep the encoded prefix and its Store bookkeeping private to the pending
 attempt. Competing appends and root encoders must not consume the staged
 frontier as evidence of a complete prefix. After the exact prepare barrier
 and readback, the owner can install that bookkeeping and resume the existing
-selector path. This cut locates the write boundary; it does not exercise a
-posted provider or release the owner. The next carrier test must hold a
-posted canonical prefix, refuse a conflicting append without spending
-another slot, and check that abandoning it leaves the frontier fenced
-after terminal collection. Keep ordinary Store sync and selector repair
-unchanged.
+selector path.
+
+A scratch Linux fixture revalidated the ticket, fenced Pool and raw Store
+mutation, and handed only the exact range and bytes to a worker. Both
+conflicting append entry points refused while the write was queued, after
+write, barrier and exact readback but before result collection, and after
+the abandoned result was discarded. The live record frontier did not move.
+The exact prefix reached the member, but the selector did not change and a
+fresh read-only open recovered the signed predecessor and file bytes.
+
+This fault fixture uses the existing broad write fence and keeps the owner
+borrow. Do not copy that fence into ordinary pending admission: a live
+ticket should park conflicting appends outside the owner, while an abandoned
+write must retain its frontier fence after terminal collection. Test that
+distinction with a bounded lane and a resumed live publication. Keep
+ordinary Store sync and selector repair unchanged.
 
 Measure owner hold, foreground sync p95, validated bytes and refusals on
 the mounted carrier at equal durability and protection before comparing
