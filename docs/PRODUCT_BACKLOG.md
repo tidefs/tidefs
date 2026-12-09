@@ -2109,9 +2109,29 @@ last pin dropped, checkpoint advanced and the captured source could no
 longer acquire a pin. This checks physical custody, not reply authority for
 a changed root. No production verifier, allocator, or mount changed.
 
-**Taken — snajpagent, plain-unit publication cost:** compare one 1 MiB
-object and eight 128 KiB objects through ordinary raw-singleton Pool root
-selection and readback. Measure member work; no format or runtime change.
+**Grouping plain units saves receipt work, not publication barriers.**
+On a Linux file-backed raw singleton (`tidefs/tidefs@f3229d537`), both
+layouts staged the same 1 MiB payload in one ordinary Pool batch. The
+fixture then strictly reread the dependencies, published one root, and
+verified the exact root, receipts, and payload after a clean read-only
+reopen. Both repetitions of each layout produced the same counts.
+
+| Through root selection | Eight 128 KiB objects | One 1 MiB object |
+| --- | ---: | ---: |
+| Fixture root bytes | 1,112 | 384 |
+| Member read calls | 55 | 26 |
+| Member bytes read | 2,119,262 | 2,105,045 |
+| Member write calls | 5 | 5 |
+| Member bytes written | 1,056,589 | 1,050,842 |
+| Member sync calls | 5 | 5 |
+
+Staging itself used one write and one sync in both layouts. The separate
+strict dependency reread accounted for 28 of the 29 fewer read calls.
+These are member syscall counts and returned bytes, not timings or
+physical I/O. The fixture uses ordinary whole-object receipts, not a
+production partial verifier or rebake format. No runtime change or parity
+claim. Trace summary SHA-256:
+`3e8e9702863f7e177bbcce735ee10103909aabec79201f4de3975d6e2e57a488`.
 
 **One durable placement can carry independently verified plain units.**
 The [shared-placement fixture](../crates/tidefs-local-object-store/tests/shared_plain_unit_placement.rs)

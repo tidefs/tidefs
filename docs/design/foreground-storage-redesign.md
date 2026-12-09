@@ -354,10 +354,20 @@ Keep production whole-record checks until this admission and completion path
 exists. Charge envelope and mapping reads, whole-group writes and readback,
 and scrub when comparing costs.
 
-**Is this good enough?** Not if eight independent objects require eight
-placement decisions or eight durable publications per group. On a small
-host, keep the unit digests together under one authenticated mapping entry
-and preserve bounded admission even when adjacent requests cannot be batched.
+**Is this good enough?** Separate verification units do not require
+separate durable publications. On a Linux raw singleton, one ordinary
+Pool batch staged eight 128 KiB objects with the same write and sync call
+counts as one 1 MiB object. Grouping reduced the fixture root from 1,112
+to 384 bytes and the read calls through selection from 55 to 26, mostly
+in the separate strict dependency reread. It did not remove a barrier or
+materially change the number of bytes read. Both arms selected one root
+and verified the complete payload after reopen.
+
+Use the existing batched units as the control. Do not add a grouped format
+for a barrier saving this control already provides. A grouped design must
+earn its extra complexity by reducing mapping, receipt, or verification
+work on an actual workload. On a small host, keep unit digests together in
+the authenticated mapping and bound admission even without read batching.
 A bounded ticket table needs no root reread on an unchanged hit and no
 unbounded range history. On wide hosts, keep admission and completion local
 to the owning Pool or dataset; do not put every reply through one host-wide
