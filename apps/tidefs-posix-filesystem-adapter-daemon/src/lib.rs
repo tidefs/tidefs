@@ -1654,6 +1654,8 @@ impl Drop for PidFileGuard {
 
 // Resources established before the mount becomes a reachable live owner.
 struct StartedMount {
+    #[cfg(target_os = "linux")]
+    host_foreground_io: Option<tidefs_local_object_store::host_foreground_io::Client>,
     snapshot_export: bool,
     shutdown: Arc<AtomicBool>,
     session: fuser::BackgroundSession,
@@ -1670,6 +1672,7 @@ fn start_mount(
     config: &MountConfig,
     import_owner: Option<&mut tidefs_pool_import::PoolImportOwner>,
 ) -> Result<StartedMount, String> {
+    let mut import_owner = import_owner;
     use std::fs;
 
     use tidefs_dataset_lifecycle::DatasetId;
@@ -1677,6 +1680,17 @@ fn start_mount(
     use tidefs_local_filesystem::vfs_engine_impl::VfsLocalFileSystem;
     use tidefs_local_filesystem::PoolDatasetOwner;
 
+    #[cfg(target_os = "linux")]
+    let host_foreground_io = if config.rebuild_only || config.mount_authority.is_cluster_authorized() {
+        None
+    } else if let Some(owner) = import_owner.as_deref() {
+        tidefs_local_object_store::host_foreground_io::Client::discover(
+            std::path::Path::new("/run/tidefs/foreground-io"),
+            || owner.retain_member_io().map_err(std::io::Error::other),
+        ).map_err(|error| format!("host foreground I/O: {error}"))?
+    } else {
+        None
+    };
     let snapshot_export = config.snapshot_name.is_some();
     let mut effective_mode = effective_mount_mode(config, false);
     validate_rebuild_only_config(config)?;
@@ -1808,6 +1822,8 @@ fn start_mount(
         };
         let store_options_for_mode = |mode: EffectiveMountMode| StoreOptions {
             worker_budget: worker_budget.clone(),
+            #[cfg(target_os = "linux")]
+            host_foreground_io: host_foreground_io.clone(),
             background_scrub_interval_secs: mode.background_scrub_interval_secs,
             reclaim_enabled: !mode.read_only && config.runtime.enable_reclaim,
             fault_injection_config: if mode.read_only {
@@ -1882,7 +1898,7 @@ fn start_mount(
             recovery_policy
         };
         if !effective_mode.read_only {
-            if let Some(owner) = import_owner {
+            if let Some(owner) = import_owner.as_deref_mut() {
                 owner.activate_mount_labels()
                     .map_err(|error| format!("activate mounted Pool labels: {error}"))?;
             }
@@ -2073,6 +2089,10 @@ fn start_mount(
     } else {
         adapter = adapter.with_writeback_cache_disabled();
     }
+    #[cfg(target_os = "linux")]
+    if host_foreground_io.is_some() {
+        adapter.enable_host_foreground_reads();
+    }
     if effective_mode.read_only {
         adapter = adapter.with_read_only();
     }
@@ -2260,6 +2280,8 @@ fn start_mount(
     };
 
     Ok(StartedMount {
+        #[cfg(target_os = "linux")]
+        host_foreground_io,
         snapshot_export,
         shutdown,
         session,
@@ -2462,6 +2484,8 @@ fn run_existing_mount(mut config: MountConfig) -> Result<(), String> {
     };
 
     let StartedMount {
+        #[cfg(target_os = "linux")]
+        host_foreground_io,
         snapshot_export,
         shutdown,
         session,
@@ -2612,6 +2636,10 @@ fn run_existing_mount(mut config: MountConfig) -> Result<(), String> {
         Some(path) => write_queue_depth_runtime_artifact(&queue_depth_engine, path),
         None => Ok(()),
     };
+    #[cfg(target_os = "linux")]
+    if let Some(client) = host_foreground_io {
+        client.close_write_admission();
+    }
     let export_result = match (import_owner, &carrier_drain_result, &mounted_close_result) {
         (Some(owner), Ok(()), Ok(())) => {
             let current_device_paths = shared_pool_owner.borrow().current_pool_device_paths();

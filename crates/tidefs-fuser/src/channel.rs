@@ -35,6 +35,26 @@ impl Channel {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn wait_for_kernel_or_completion(&self, completions: &[c_int]) -> io::Result<bool> {
+        let mut fds: Vec<_> = std::iter::once(self.0.as_raw_fd())
+            .chain(completions.iter().copied())
+            .map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 })
+            .collect();
+        loop {
+            // SAFETY: the initialized array is writable for exactly its length.
+            // The session owns the channel and all listed completions until poll returns.
+            let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
+            if rc >= 0 {
+                return Ok(fds[0].revents != 0);
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+
     /// Returns a sender object for this channel. The sender object can be
     /// used to send to the channel. Multiple sender objects can be used
     /// and they can safely be sent to other threads.

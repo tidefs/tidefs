@@ -180,7 +180,17 @@ impl<FS: Filesystem> Session<FS> {
             buffer.deref_mut(),
             std::mem::align_of::<abi::fuse_in_header>(),
         );
+        #[cfg(target_os = "linux")]
+        let mut completions = Vec::new();
         loop {
+            #[cfg(target_os = "linux")]
+            {
+                completions.clear();
+                self.filesystem.poll_deferred_replies(&mut completions);
+                if !completions.is_empty() && !self.ch.wait_for_kernel_or_completion(&completions)? {
+                    continue;
+                }
+            }
             // Read the next request from the given channel to kernel driver
             // The kernel driver makes sure that we get exactly one request per read
             match self.ch.receive(buf) {

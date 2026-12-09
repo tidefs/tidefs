@@ -3059,8 +3059,30 @@ impl FusePruneNotifySink for UnsupportedFusePruneNotifySink {
     }
 }
 
+#[cfg(target_os = "linux")]
+struct HostReadReply {
+    pending: Box<dyn tidefs_vfs_engine::DeferredRead>,
+    snapshot: DataCacheGenerationSnapshot,
+}
+
+#[cfg(target_os = "linux")]
+struct DeferredFuseRead {
+    read: HostReadReply,
+    ino: u64,
+    fh: u64,
+    offset: i64,
+    size: u32,
+    lock_owner: Option<u64>,
+    ctx: RequestCtx,
+    reply: ReplyData,
+}
+
 /// FUSE filesystem adapter backed by a `VfsEngine`.
 pub struct FuseVfsAdapter {
+    #[cfg(target_os = "linux")]
+    deferred_reads: Vec<DeferredFuseRead>,
+    #[cfg(target_os = "linux")]
+    host_foreground_reads: bool,
     pub(crate) engine: Arc<Mutex<Box<dyn VfsEngineStatFs + Send>>>,
     file_handles: Arc<Mutex<AdapterFileHandleTable>>,
     dir_handles: Mutex<AdapterDirHandleTable>,
@@ -3192,6 +3214,10 @@ impl FuseVfsAdapter {
         let base_dentry_policy = DentryPolicy::default();
         let governor = Governor::new(GovernorConfig::default()).map_err(|_| Errno::EINVAL)?;
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            deferred_reads: Vec::new(),
+            #[cfg(target_os = "linux")]
+            host_foreground_reads: false,
             engine: Arc::clone(&engine),
             file_handles: Arc::new(Mutex::new(AdapterFileHandleTable::default())),
             dir_handles: Mutex::new(AdapterDirHandleTable::default()),
@@ -5651,6 +5677,41 @@ impl FuseVfsAdapter {
             }
             Err(errno) => Err(errno),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn enable_host_foreground_reads(&mut self) {
+        self.host_foreground_reads = true;
+    }
+
+    #[cfg(target_os = "linux")]
+    fn begin_host_read(&self, ino: u64, fh: u64, offset: i64, size: u32,
+        lock_owner: Option<u64>) -> Result<Option<HostReadReply>, Errno>
+    {
+        if !self.host_foreground_reads || self.timestamp_policy != TimestampPolicy::NoAtime
+            || !(1..=1024 * 1024).contains(&size)
+            || self.block_volume.lock().unwrap().is_some()
+        {
+            return Ok(None);
+        }
+        let handle = self.resolve_file_handle(ino, fh, lock_owner.unwrap_or(0))?;
+        let direct = handle.open_flags & libc::O_DIRECT as u32 != 0;
+        if !open_flags_allow_read(handle.open_flags).unwrap_or(false) {
+            // Internal page fills for writable handles have their own authority path.
+            return Ok(None);
+        }
+        let plan = plan_fuse_read_dispatch(ino, fh, offset, size, handle.open_flags as i32, lock_owner)?;
+        if direct && (plan.offset % DIRECT_IO_ALIGNMENT != 0 || u64::from(size) % DIRECT_IO_ALIGNMENT != 0) {
+            return Err(Errno::EINVAL);
+        }
+        let snapshot = self.data_cache_generation_snapshot(ino, plan.offset, u64::from(size));
+        if !direct && self.page_cache.lock().unwrap()
+            .get_range(ino, plan.offset, size, snapshot.generation).is_some()
+        {
+            return Ok(None);
+        }
+        Ok(self.engine.lock().unwrap().begin_deferred_read(&handle, plan.offset, size)?
+            .map(|pending| HostReadReply { pending, snapshot }))
     }
 
     #[tracing::instrument(skip(self, ctx), fields(ino = %ino, fh = %fh, offset = %offset, size = %size, op = "read"))]
@@ -9535,7 +9596,50 @@ impl Filesystem for FuseVfsAdapter {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    fn poll_deferred_replies(&mut self, descriptors: &mut Vec<i32>) {
+        let mut index = 0;
+        while index < self.deferred_reads.len() {
+            match self.deferred_reads[index].read.pending.poll() {
+                std::task::Poll::Pending => {
+                    self.deferred_reads[index].read.pending.readiness(descriptors);
+                    index += 1;
+                }
+                std::task::Poll::Ready(result) => {
+                    let DeferredFuseRead { read, ino, fh, offset, size, lock_owner, ctx, reply } =
+                        self.deferred_reads.swap_remove(index);
+                    let snapshot = read.snapshot;
+                    drop(read); // Release the raw lease before normal dispatch.
+                    match result {
+                        Err(error) => {
+                            reply.reply_errno(error);
+                            continue;
+                        }
+                        Ok(Some(bytes)) => {
+                            let invalidations = self.data_cache_invalidations.lock().unwrap();
+                            if invalidations.snapshot_allows_range(ino, offset as u64, u64::from(size), snapshot) {
+                                // Do not hand old bytes back to the kernel after
+                                // an overlapping FUSE write or dataset fence.
+                                reply.data(&bytes);
+                                continue;
+                            }
+                        }
+                        Ok(None) => {}
+                    }
+                    match self.dispatch_read(&ctx, ino, fh, offset, size, lock_owner) {
+                        Ok(bytes) => reply.data(&bytes),
+                        Err(error) => reply.reply_errno(error),
+                    }
+                }
+            }
+        }
+    }
+
     fn destroy(&mut self) {
+        #[cfg(target_os = "linux")]
+        for entry in self.deferred_reads.drain(..) {
+            entry.reply.reply_errno(Errno::EINTR);
+        }
         // Step 1: stop deferred advisory-lock waits before tearing down the
         // carrier. Reset wakes registered waiters; the shutdown flag makes
         // each worker answer EINTR instead of reacquiring against discarded
@@ -9946,6 +10050,22 @@ impl Filesystem for FuseVfsAdapter {
                     "workload materialized"
                 );
                 self.signature_cache.refresh(stats);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if self.deferred_reads.len() < 2 {
+            match self.begin_host_read(ino, fh, offset, size, lock_owner) {
+                Ok(Some(read)) => {
+                    self.deferred_reads.push(DeferredFuseRead {
+                        read, ino, fh, offset, size, lock_owner, ctx, reply,
+                    });
+                    return;
+                }
+                Ok(None) => {},
+                Err(error) => {
+                    reply.reply_errno(error);
+                    return;
+                }
             }
         }
         match self.dispatch_read(&ctx, ino, fh, offset, size, lock_owner) {

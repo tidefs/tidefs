@@ -2866,6 +2866,9 @@ impl SharedPoolDatasetOwner {
     }
 
     fn read_admitted_member_plan(&self, plan: MemberReadPlan) -> Result<Option<Vec<u8>>> {
+        if plan.uses_host_lane() {
+            return plan.read(None);
+        }
         let Some(_permit) = self.worker_budget.try_reserve(2) else {
             return plan.read(None);
         };

@@ -131,7 +131,7 @@ fn build_child_path(parent_path: &str, name: &[u8]) -> std::result::Result<Strin
 }
 
 /// Map a PoolDatasetOwner error to the canonical VFS Errno.
-fn map_errno(err: &FileSystemError) -> Errno {
+pub(crate) fn map_errno(err: &FileSystemError) -> Errno {
     match err {
         FileSystemError::NotFound { .. } => Errno::ENOENT,
         FileSystemError::AlreadyExists { .. } => Errno::EEXIST,
@@ -8418,6 +8418,21 @@ impl VfsLocalFileSystem {
 impl VfsEngineStatFs for VfsLocalFileSystem {
     fn statfs(&self, _ctx: &RequestCtx) -> std::result::Result<StatFs, Errno> {
         self.fs.borrow_mut().status_statfs()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn begin_deferred_read(&self, handle: &EngineFileHandle, offset: u64, len: u32)
+        -> std::result::Result<Option<Box<dyn tidefs_vfs_engine::DeferredRead>>, Errno>
+    {
+        let live = self.validate_file_handle(handle)?;
+        if !open_flags_allow_read(live.open_flags) {
+            return Err(Errno::EBADF);
+        }
+        if self.timestamp_policy != TimestampPolicy::Noatime {
+            return Ok(None);
+        }
+        crate::content::MemberReadPlan::begin_deferred(&self.fs, handle.inode_id, offset, len as usize)
+            .map_err(|error| map_errno(&error))
     }
 
     fn live_pool_admin_request(

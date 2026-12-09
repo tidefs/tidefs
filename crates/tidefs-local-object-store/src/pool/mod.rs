@@ -2100,7 +2100,103 @@ pub struct PreparedMemberReads {
     plans: Vec<PreparedMemberRead>,
 }
 
+#[cfg(target_os = "linux")]
+struct DeferredMemberRow {
+    key: ObjectKey,
+    generation: Option<u64>,
+    plain_len: u64,
+    payload: crate::store::LeasedRawRecord,
+    receipt: crate::store::LeasedRawRecord,
+    payload_bytes: usize,
+    receipt_bytes: usize,
+}
+
+/// Outstanding exact member reads. The owner selected both locations under
+/// the same lease; the receipt bytes do not need a separate ingress round trip.
+#[cfg(target_os = "linux")]
+pub struct DeferredMemberReads {
+    lease: crate::store::RawReadLease,
+    accounting: Arc<crate::device::SingleReadAccounting>,
+    device_guid: [u8; 16],
+    placement_epoch: u64,
+    rows: Vec<DeferredMemberRow>,
+    request: crate::host_foreground_io::PendingRead,
+}
+
+#[cfg(target_os = "linux")]
+impl DeferredMemberReads {
+    /// Append the raw socket descriptor for the current ingress poll only.
+    pub fn readiness(&self, out: &mut Vec<i32>) {
+        out.push(self.request.fd());
+    }
+
+    /// Check exact positioned bytes and validate the captured receipt.
+    /// An unsupported layout asks the caller to use ordinary read semantics;
+    /// an I/O failure or corrupt receipt or payload never becomes a retry.
+    pub fn poll(&mut self) -> std::task::Poll<Result<Option<Vec<Result<Vec<u8>>>>>> {
+        use std::task::Poll;
+        let bytes = match self.request.poll() {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return Poll::Pending,
+            Err(source) => return Poll::Ready(Err(StoreError::Io {
+                operation: "receive leased member read",
+                path: std::path::PathBuf::new(),
+                source,
+            })),
+        };
+        let mut remaining = bytes.as_slice();
+        let mut output = Vec::with_capacity(self.rows.len());
+        for row in &self.rows {
+            let (wire, tail) = remaining.split_at(row.receipt_bytes);
+            let (payload, tail) = tail.split_at(row.payload_bytes);
+            remaining = tail;
+            match self.verify_row(row, wire, payload) {
+                Ok(Some(bytes)) => output.push(Ok(bytes)),
+                Err(error) => return Poll::Ready(Err(error)),
+                Ok(None) => return Poll::Ready(Ok(None)),
+            }
+        }
+        Poll::Ready(Ok(Some(output)))
+    }
+
+    fn verify_row(&self, row: &DeferredMemberRow, wire: &[u8], payload: &[u8]) -> Result<Option<Vec<u8>>> {
+        let Some(wire) = self.accounting.observe(self.lease.finish_deferred_read(&row.receipt, wire))?
+        else { return Ok(None); };
+        let receipt = decode_strict_receipt(&wire, row.key)?;
+        if receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+            || receipt.epoch != self.placement_epoch
+            || receipt.targets[0].device_guid != self.device_guid
+            || row.generation.is_some_and(|generation| receipt.generation != generation)
+            || receipt.payload_len != row.plain_len
+        {
+            return Ok(None);
+        }
+        let Some(payload) = self.accounting.observe(self.lease.finish_deferred_read(&row.payload, payload))?
+        else { return Ok(None); };
+        verify_detached_payload(&payload, &receipt)?;
+        Ok(Some(payload))
+    }
+}
+
+fn verify_detached_read(
+    plan: &PreparedMemberRead, payload: Option<Vec<u8>>, copy: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>> {
+    let (Some(payload), Some(copy)) = (payload, copy) else { return Ok(None) };
+    verify_detached_payload(&payload, &plan.receipt)?;
+    if PlacementReceipt::decode(&copy).as_ref() != Some(&plan.receipt) {
+        return Err(StoreError::InvalidOptions {
+            reason: "detached read placement receipt copy changed",
+        });
+    }
+    Ok(Some(payload))
+}
+
 impl PreparedMemberReads {
+    /// Member I/O uses host workers, not an owner-local executor.
+    pub fn uses_host_lane(&self) -> bool {
+        self.lease.uses_host_lane()
+    }
+
     /// Execute exact positioned reads and check the same receipt copy again.
     /// Each result stays in request order, including when a record fails.
     pub fn read(self, workers: Option<&rayon::ThreadPool>) -> Option<Vec<Result<Vec<u8>>>> {
@@ -2117,19 +2213,13 @@ impl PreparedMemberReads {
         use rayon::prelude::*;
 
         let read = |(index, plan): (usize, &PreparedMemberRead)| {
-            let Some(payload) = self.accounting.observe(self.lease.read(&plan.payload))? else {
+            let payload = self.accounting.observe(self.lease.read(&plan.payload))?;
+            if payload.is_none() {
                 return Ok(None);
-            };
-            verify_detached_payload(&payload, &plan.receipt)?;
-            let Some(copy) = self.accounting.observe(self.lease.read(&plan.copy))? else {
-                return Ok(None);
-            };
-            if PlacementReceipt::decode(&copy).as_ref() != Some(&plan.receipt) {
-                return Err(StoreError::InvalidOptions {
-                    reason: "detached read placement receipt copy changed",
-                });
             }
-            Ok(Some(consume(index, payload, &plan.receipt)))
+            let copy = self.accounting.observe(self.lease.read(&plan.copy))?;
+            Ok(verify_detached_read(plan, payload, copy)?
+                .map(|payload| consume(index, payload, &plan.receipt)))
         };
         let rows: Vec<_> = if let Some(workers) = workers {
             workers.install(|| self.plans.par_iter().enumerate().map(read).collect())
@@ -4872,9 +4962,9 @@ impl Pool {
     }
 
     fn ensure_writable(&self, operation: &'static str) -> Result<()> {
-        if self.canonical_root_selection_uncertain {
+        if self.canonical_root_selection_uncertain || self.requires_receipt_authority_recovery() {
             return Err(StoreError::InvalidOptions {
-                reason: "canonical root selection requires reopening the Pool",
+                reason: "uncertain Pool mutation requires reopening the Pool",
             });
         }
         if self.read_only && !self.missing_member_rebuild_active {
@@ -5837,6 +5927,7 @@ impl Pool {
     /// in memory; no subsequent mutation may rely on those receipts.
     pub fn requires_receipt_authority_recovery(&self) -> bool {
         self.receipt_generation_authority_state == ReceiptGenerationAuthorityState::RecoveryRequired
+            || self.devices.iter().any(|device| device.store().host_writes_uncertain())
     }
 
     /// Report a lower-layer fence to owners before they accept buffered edits.
@@ -8553,6 +8644,38 @@ impl Pool {
         self.verify_strict_receipt_target_copies(expected_receipt)
     }
 
+    #[cfg(target_os = "linux")]
+    fn finish_shared_member_appends(&mut self, indices: &[usize]) -> Result<bool> {
+        if !(2..=4).contains(&indices.len()) || !indices.iter().all(|&index| {
+            matches!(&self.devices[index], Device::Single(_))
+                && self.devices[index].store().can_delegate_complete_append()
+        }) {
+            return Ok(false);
+        }
+        // Admission is complete; nothing but the owner may mutate these
+        // stores. Each request owns a different member and keeps the same
+        // Pool import fence. Join every submitted write even after an error.
+        let submitted: Vec<_> = indices.iter().map(|&index| {
+            (index, self.devices[index].store().begin_complete_append())
+        }).collect();
+        let mut first_error = None;
+        for (index, pending) in submitted {
+            let result = pending.and_then(|pending| {
+                self.devices[index].store_mut().complete_delegated_append(pending)
+            });
+            if let Err(error) = result {
+                first_error.get_or_insert(error);
+            }
+        }
+        if let Some(error) = first_error {
+            // A missing completion cannot certify an append. Don't retry a
+            // delegated write or publish anything from its staged index.
+            self.set_receipt_generation_authority_state(ReceiptGenerationAuthorityState::RecoveryRequired);
+            return Err(error);
+        }
+        Ok(true)
+    }
+
     fn sync_prepublication_batch(&mut self, authority_indices: &[usize]) -> Result<()> {
         for &idx in authority_indices {
             if let Err(error) = self.devices[idx].sync_prepublication_batch() {
@@ -8989,9 +9112,15 @@ impl Pool {
                 shared_root = Some((bytes, receipt, encoded, birth, object, &mut *shared.before_unscoped));
             } else {
                 let mut tail_error = None;
-                for &idx in &authority_indices {
-                    if let Err(error) = self.devices[idx].finish_prepublication_append_batch() {
-                        tail_error.get_or_insert(error);
+                #[cfg(target_os = "linux")]
+                let joined = stage_error.is_none() && self.finish_shared_member_appends(&authority_indices)?;
+                #[cfg(not(target_os = "linux"))]
+                let joined = false;
+                if !joined {
+                    for &idx in &authority_indices {
+                        if let Err(error) = self.devices[idx].finish_prepublication_append_batch() {
+                            tail_error.get_or_insert(error);
+                        }
                     }
                 }
                 if let Some(error) = stage_error.or(tail_error) {
@@ -9953,6 +10082,88 @@ impl Pool {
             device_guid: self.device_guids[0],
             placement_epoch: self.placement_epoch,
             accounting: single.read_accounting(),
+        }))
+    }
+
+    /// Submit the manifest and its exact receipt without blocking ingress.
+    /// Keep the identity: the owner must compare it again before using those
+    /// bytes to admit child reads under a later owner borrow.
+    #[cfg(target_os = "linux")]
+    pub fn begin_deferred_manifest(&self, key: ObjectKey)
+        -> Result<Option<(RawReceiptIdentity, DeferredMemberReads)>>
+    {
+        let Some(identity) = self.raw_receipt_identity(IoClass::Data, key) else { return Ok(None); };
+        let len = identity.payload.payload_len;
+        if len > 128 * 1024 {
+            return Ok(None);
+        }
+        Ok(self.begin_deferred_rows([(key, None, len)].into_iter())?.map(|plan| (identity, plan)))
+    }
+
+    /// Select and pin the sole receipt slot and payload index in one owner
+    /// admission. Read the receipt and payload together on the host lane.
+    #[cfg(target_os = "linux")]
+    pub fn begin_deferred_member_reads(&self, keys: &[(ObjectKey, u64, u64)])
+        -> Result<Option<DeferredMemberReads>>
+    {
+        self.begin_deferred_rows(keys.iter().map(|&(key, generation, len)| (key, Some(generation), len)))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn begin_deferred_rows(&self, keys: impl ExactSizeIterator<Item = (ObjectKey, Option<u64>, u64)>)
+        -> Result<Option<DeferredMemberReads>>
+    {
+        let [device @ Device::Single(single)] = self.devices.as_slice() else { return Ok(None); };
+        if self.locked
+            || self.expected_device_count != 1
+            || self.device_label_indices.as_slice() != [0]
+            || self.device_guids != self.durable_device_guids
+            || self.properties.redundancy_policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+            || self.receipt_generation_authority_state != ReceiptGenerationAuthorityState::Converged
+            || self.missing_member_rebuild_active || self.missing_member_rebuild_only
+            || self.allocation_fenced_device_guid.is_some()
+            || self.replacement.is_some() || self.replacement_evidence.is_some()
+            || self.device_removal_marker.is_some()
+            || self.class_map.get(IoClass::Data) != [0]
+            || !device.has_single_raw_receipt_slot()
+            || !(1..=8).contains(&keys.len())
+        {
+            return Ok(None);
+        }
+        let member = device.store();
+        let Some(lease) = member.raw_read_source()?.and_then(|source| source.pin_shared())
+        else { return Ok(None); };
+        if !lease.uses_host_lane() {
+            return Ok(None);
+        }
+        let mut budget = 2 * 1024 * 1024_usize;
+        let mut rows = Vec::with_capacity(keys.len());
+        let mut ranges = Vec::with_capacity(keys.len() * 2);
+        for (key, generation, plain_len) in keys {
+            if self.pending_deletion_hides_generation(IoClass::Data, key, generation) {
+                return Ok(None);
+            }
+            let Some(payload) = member.leased_raw_record(key) else { return Ok(None); };
+            let Some(receipt) = member.leased_raw_record(placement_receipt_object_key(key))
+            else { return Ok(None); };
+            if payload.stored_len() != plain_len || receipt.stored_len() > 4096 {
+                return Ok(None);
+            }
+            let Some(data) = lease.deferred_range(&payload) else { return Ok(None); };
+            let Some(copy) = lease.deferred_range(&receipt) else { return Ok(None); };
+            let Some(remaining) = budget.checked_sub(data.1).and_then(|left| left.checked_sub(copy.1))
+            else { return Ok(None); };
+            budget = remaining;
+            rows.push(DeferredMemberRow {
+                key, generation, plain_len, payload, receipt,
+                payload_bytes: data.1, receipt_bytes: copy.1,
+            });
+            ranges.extend([copy, data]);
+        }
+        let request = lease.begin_deferred_read(&ranges)?;
+        Ok(Some(DeferredMemberReads {
+            lease, device_guid: self.device_guids[0], placement_epoch: self.placement_epoch,
+            accounting: single.read_accounting(), rows, request,
         }))
     }
 

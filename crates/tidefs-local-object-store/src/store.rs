@@ -689,10 +689,27 @@ pub(crate) struct RawCanonicalReceiptChoice {
     pub roster_prepared: bool,
 }
 
+#[cfg(target_os = "linux")]
+type HostIo = Option<crate::host_foreground_io::Client>;
+#[cfg(not(target_os = "linux"))]
+type HostIo = ();
+
+fn positioned_read_exact(
+    host_io: &HostIo, file: &File, out: &mut [u8], offset: u64,
+) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(client) = host_io {
+        return client.read_exact_at(file, out, offset);
+    }
+    let _ = host_io;
+    file.read_exact_at(out, offset)
+}
+
 /// One borrowed raw member interval set. It cannot change index or placement,
 /// and holds the member file description through completion.
 pub(crate) struct RawReadLease {
     current_file: Arc<File>,
+    host_io: HostIo,
     path: PathBuf,
     data_end: u64,
     generation: Arc<AtomicU64>,
@@ -704,6 +721,7 @@ pub(crate) struct RawReadLease {
 /// A checked source for a raw member's current object locations. Capture it
 /// under the owner; every use still has to pin the captured raw generation.
 pub(crate) struct RawReadSource {
+    host_io: HostIo,
     index: Arc<RwLock<BTreeMap<ObjectKey, ObjectLocation>>>,
     file: Arc<File>,
     path: PathBuf,
@@ -724,6 +742,7 @@ impl RawReadSource {
     fn pin(&self, units: u64) -> Option<RawReadLease> {
         let mut lease = RawReadLease {
             current_file: Arc::clone(&self.file),
+            host_io: self.host_io.clone(),
             path: self.path.clone(),
             data_end: self.data_end,
             generation: Arc::clone(&self.generation),
@@ -783,15 +802,60 @@ impl RawReadLease {
         self.held
     }
 
+    pub(crate) fn uses_host_lane(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        { self.host_io.is_some() }
+        #[cfg(not(target_os = "linux"))]
+        { false }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn deferred_range(&self, record: &LeasedRawRecord) -> Option<(u64, usize)> {
+        self.host_io.as_ref()?;
+        let location = record.location;
+        let len = LocalObjectStore::checked_record_total_len_u64(location.payload_len);
+        (location.record_offset.checked_add(len)? <= self.data_end)
+            .then(|| (location.record_offset, len as usize))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn begin_deferred_read(&self, ranges: &[(u64, usize)])
+        -> Result<crate::host_foreground_io::PendingRead>
+    {
+        assert!(self.held);
+        self.host_io.as_ref().expect("admitted host read")
+            .begin_read(&self.current_file, ranges)
+            .map_err(|error| io_error("submit leased member read", &self.path, error))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn finish_deferred_read(&self, record: &LeasedRawRecord, bytes: &[u8])
+        -> Result<Option<Vec<u8>>>
+    {
+        assert!(self.held);
+        let location = record.location;
+        let (payload, compression) = LocalObjectStore::decode_bound_raw_window(
+            &self.path, location, self.data_end, bytes,
+        )?;
+        self.verify_read_result(record, payload, compression)
+    }
+
     pub(crate) fn read(&self, record: &LeasedRawRecord) -> Result<Option<Vec<u8>>> {
         assert!(self.held, "raw member read requires a held generation");
         let location = record.location;
         let (payload, compression) = LocalObjectStore::read_bound_raw_record(
+            &self.host_io,
             &self.current_file,
             &self.path,
             self.data_end,
             location,
         )?;
+        self.verify_read_result(record, payload, compression)
+    }
+
+    fn verify_read_result(&self, record: &LeasedRawRecord, payload: Vec<u8>, compression: u8)
+        -> Result<Option<Vec<u8>>>
+    {
         // Historical data can use a transform even after policy changes.
         // Do not run that decompressor within the plain-record budget.
         if compression != 0 {
@@ -6516,8 +6580,16 @@ impl LocalObjectStore {
         }
     }
 
+    pub(crate) fn host_writes_uncertain(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Some(client) = &self.options.host_foreground_io {
+            return client.write_uncertain();
+        }
+        false
+    }
+
     fn ensure_pool_raw_mutation_allowed(&self) -> Result<()> {
-        if self
+        if self.host_writes_uncertain() || self
             .pool_raw_mutation_allowed
             .as_ref()
             .is_some_and(|allowed| !allowed.load(Ordering::Acquire))
@@ -7043,25 +7115,64 @@ impl LocalObjectStore {
         }
     }
 
+    fn prepublication_append_geometry(&self) -> Result<(u64, usize, bool)> {
+        let start = self.prepublication_append_start.ok_or(StoreError::InvalidOptions {
+            reason: "prepublication append bytes are missing their block offset",
+        })?;
+        let bytes = &self.prepublication_append_bytes;
+        let includes_tail = bytes.strip_suffix(&[0_u8; RECORD_HEADER_LEN])
+            .and_then(|records| u64::try_from(records.len()).ok())
+            .and_then(|len| start.checked_add(len)) == Some(self.current_offset);
+        Ok((start, bytes.len(), includes_tail))
+    }
+
+    fn record_prepublication_append(&mut self, start: u64, len: usize) {
+        self.prepublication_readback_range = Some((start, len));
+        self.prepublication_append_bytes.clear();
+        self.prepublication_append_start = None;
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn can_delegate_complete_append(&self) -> bool {
+        self.host_io().is_some() && self.supports_raw_retirement()
+            && self.prepublication_tail_verification_deferred
+            && !self.prepublication_append_bytes.is_empty()
+            && self.prepublication_append_bytes.len() <= crate::host_foreground_io::MAX_BYTES
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn begin_complete_append(&self) -> Result<crate::host_foreground_io::PendingWrite> {
+        self.ensure_pool_raw_mutation_allowed()?;
+        self.ensure_writable("submit prepublication append")?;
+        let (start, _, _) = self.prepublication_append_geometry()?;
+        self.options.host_foreground_io.as_ref().expect("admitted host write")
+            .begin_write(&self.current_file, start, &self.prepublication_append_bytes)
+            .map_err(|source| io_error("submit prepublication append", &self.root, source))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn complete_delegated_append(&mut self, pending: crate::host_foreground_io::PendingWrite)
+        -> Result<()>
+    {
+        pending.wait().map_err(|source| io_error("complete prepublication append", &self.root, source))?;
+        let (start, len, includes_tail) = self.prepublication_append_geometry()?;
+        self.record_prepublication_append(start, len);
+        if !includes_tail {
+            self.write_block_device_tail_terminator(self.current_offset)?;
+        }
+        self.verify_block_device_tail_terminator(self.current_offset)?;
+        self.prepublication_tail_verification_deferred = false;
+        Ok(())
+    }
+
     fn flush_prepublication_append_bytes(&mut self) -> Result<bool> {
         if self.prepublication_append_bytes.is_empty() {
             self.prepublication_append_start = None;
             return Ok(false);
         }
-        let start = self
-            .prepublication_append_start
-            .ok_or(StoreError::InvalidOptions {
-                reason: "prepublication append bytes are missing their block offset",
-            })?;
-        let readback_len = self.prepublication_append_bytes.len();
-        let includes_current_tail = self
-            .prepublication_append_bytes
-            .strip_suffix(&[0_u8; RECORD_HEADER_LEN])
-            .and_then(|records| u64::try_from(records.len()).ok())
-            .and_then(|len| start.checked_add(len))
-            == Some(self.current_offset);
-        self.current_file
-            .write_all_at(&self.prepublication_append_bytes, start)
+        self.ensure_pool_raw_mutation_allowed()?;
+        let (start, readback_len, includes_current_tail) = self.prepublication_append_geometry()?;
+        self.write_positioned(&self.prepublication_append_bytes, start)
             .map_err(|source| {
                 io_error(
                     "write coalesced prepublication records and tail",
@@ -7069,9 +7180,7 @@ impl LocalObjectStore {
                     source,
                 )
             })?;
-        self.prepublication_readback_range = Some((start, readback_len));
-        self.prepublication_append_bytes.clear();
-        self.prepublication_append_start = None;
+        self.record_prepublication_append(start, readback_len);
         Ok(includes_current_tail)
     }
 
@@ -9327,6 +9436,7 @@ impl LocalObjectStore {
         Ok(Some(RawReadSource {
             index: Arc::clone(&self.index),
             file: Arc::new(current_file),
+            host_io: self.host_io(),
             path: self.root.clone(),
             data_end: capacity.saturating_sub(POOL_LABEL_SIZE as u64),
             generation: Arc::clone(&self.raw_read_generation),
@@ -11172,6 +11282,19 @@ impl LocalObjectStore {
         Ok(())
     }
 
+    fn host_io(&self) -> HostIo {
+        #[cfg(target_os = "linux")]
+        { self.options.host_foreground_io.clone() }
+    }
+
+    fn write_positioned(&self, bytes: &[u8], offset: u64) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(client) = &self.options.host_foreground_io {
+            return client.write_all_at(&self.current_file, bytes, offset);
+        }
+        self.current_file.write_all_at(bytes, offset)
+    }
+
     fn read_location_stored_payload(&self, location: ObjectLocation) -> Result<(Vec<u8>, u8)> {
         let expected_payload_offset = checked_record_offset(
             location.record_offset,
@@ -11206,9 +11329,18 @@ impl LocalObjectStore {
                 return Ok((payload, record.compression_algorithm));
             }
             if self.pool_bound_block_member {
-                return Self::read_bound_raw_record(&self.current_file, path, data_end, location);
+                // The generation high-water read is a publication/control
+                // dependency, not a foreground data read. A full data lane
+                // must not stall this check. Read the same exact framed bytes
+                // from the already-open member, without caching authority.
+                let host_io = if location.key == crate::pool_receipt_generation_high_water_key() {
+                    HostIo::default()
+                } else {
+                    self.host_io()
+                };
+                return Self::read_bound_raw_record(&host_io, &self.current_file, path, data_end, location);
             }
-            return Self::read_raw_record(&self.current_file, path, data_end, location);
+            return Self::read_raw_record(&HostIo::default(), &self.current_file, path, data_end, location);
         }
 
         let path = segment_path(&self.segments_dir, location.segment_id);
@@ -11233,64 +11365,71 @@ impl LocalObjectStore {
     }
 
     fn read_bound_raw_record(
+        host_io: &HostIo,
         file: &File,
         path: &Path,
         data_end: u64,
         location: ObjectLocation,
     ) -> Result<(Vec<u8>, u8)> {
-        Self::try_read_small_raw_record(file, path, location, data_end)
-            .unwrap_or_else(|| Self::read_raw_record(file, path, data_end, location))
+        let len = Self::checked_record_total_len_u64(location.payload_len);
+        if let Ok(len) = usize::try_from(len) {
+            if location.record_offset.checked_add(len as u64).is_some_and(|end| end <= data_end) {
+                // The exact index bounds the frame before any bytes cross the
+                // host lane. Don't pay two socket round trips for one record.
+                #[cfg(target_os = "linux")]
+                if let Some(client) = host_io {
+                    if (1025..=crate::host_foreground_io::MAX_BYTES).contains(&len) {
+                        let mut bytes = vec![0; len];
+                        client.read_exact_at(file, &mut bytes, location.record_offset)
+                            .map_err(|source| io_error("read positioned member window", path, source))?;
+                        return Self::decode_bound_raw_window(path, location, data_end, &bytes);
+                    }
+                }
+                if len <= 1024 {
+                    let mut window = [0; 1024];
+                    let bytes = &mut window[..len];
+                    match positioned_read_exact(host_io, file, bytes, location.record_offset) {
+                        Ok(()) => return Self::decode_bound_raw_window(path, location, data_end, bytes),
+                        Err(error) => {
+                            #[cfg(target_os = "linux")]
+                            if host_io.is_some() {
+                                return Err(io_error("read positioned member window", path, error));
+                            }
+                            let _ = error;
+                            // Older formats may fit the member's exact
+                            // record extent but not the conservative window.
+                        }
+                    }
+                }
+            }
+        }
+        Self::read_raw_record(host_io, file, path, data_end, location)
     }
 
-    fn try_read_small_raw_record(
-        file: &File,
+    fn decode_bound_raw_window(
         path: &Path,
         location: ObjectLocation,
         data_end: u64,
-    ) -> Option<Result<(Vec<u8>, u8)>> {
-        const MAX_WINDOW: usize = 1024;
-        let len = Self::checked_record_total_len_u64(location.payload_len);
-        if len > MAX_WINDOW as u64 || location.record_offset.checked_add(len)? > data_end {
-            return None;
-        }
-        let mut bytes = [0_u8; MAX_WINDOW];
-        let bytes = &mut bytes[..len as usize];
-        // Older records may end before the end of the window. Only their
-        // decoded record participates in verification; on a failed window
-        // read, retry via the existing exact-range reader.
-        file.read_exact_at(bytes, location.record_offset).ok()?;
-        let mut header = [0_u8; RECORD_HEADER_LEN];
-        header.copy_from_slice(&bytes[..RECORD_HEADER_LEN]);
-        Some((|| {
-            let record = decode_header(&header, location.segment_id, location.record_offset)?;
-            // Bound the decoder allocation by the indexed size, not the
-            // potentially damaged length in the just-read header.
-            if record.payload_len != location.payload_len {
-                return Err(StoreError::CorruptHeader {
-                    segment_id: location.segment_id,
-                    offset: location.record_offset,
-                    reason: "header no longer matches the in-memory location index",
-                });
-            }
-            let decoded = decode_stored_record_after_header(
-                &mut &bytes[RECORD_HEADER_LEN..],
-                path,
-                location.segment_id,
-                location.record_offset,
-                data_end,
-                header,
-            )?;
-            validate_location_record(location, decoded)
-        })())
+        bytes: &[u8],
+    ) -> Result<(Vec<u8>, u8)> {
+        let (header, mut tail) = bytes.split_at(RECORD_HEADER_LEN);
+        let header = header.try_into().expect("admitted record header");
+        let record = decode_header(&header, location.segment_id, location.record_offset)?;
+        validate_location_header(location, record)?;
+        let decoded = decode_stored_record_after_header(
+            &mut tail, path, location.segment_id, location.record_offset, data_end, header,
+        )?;
+        Ok((decoded.payload, record.compression_algorithm))
     }
 
     fn read_raw_record(
+        host_io: &HostIo,
         file: &File,
         path: &Path,
         data_end: u64,
         location: ObjectLocation,
     ) -> Result<(Vec<u8>, u8)> {
-        let decoded = Self::read_raw_record_with_header(file, path, data_end, location)?;
+        let decoded = Self::read_raw_record_with_header_via(host_io, file, path, data_end, location)?;
         Ok((decoded.payload, decoded.header.compression_algorithm))
     }
 
@@ -11300,9 +11439,18 @@ impl LocalObjectStore {
         data_end: u64,
         location: ObjectLocation,
     ) -> Result<DecodedStoredRecord> {
+        Self::read_raw_record_with_header_via(&HostIo::default(), file, path, data_end, location)
+    }
+
+    fn read_raw_record_with_header_via(
+        host_io: &HostIo,
+        file: &File,
+        path: &Path,
+        data_end: u64,
+        location: ObjectLocation,
+    ) -> Result<DecodedStoredRecord> {
         let mut header = [0_u8; RECORD_HEADER_LEN];
-        file
-            .read_exact_at(&mut header, location.record_offset)
+        positioned_read_exact(host_io, file, &mut header, location.record_offset)
             .map_err(|source| io_error("read_exact_at header", path, source))?;
 
         let record = decode_header(&header, location.segment_id, location.record_offset)?;
@@ -11329,8 +11477,7 @@ impl LocalObjectStore {
                 }
             })?;
         let mut tail = vec![0_u8; tail_len];
-        file
-            .read_exact_at(&mut tail, range.payload_offset)
+        positioned_read_exact(host_io, file, &mut tail, range.payload_offset)
             .map_err(|source| io_error("read_exact_at record", path, source))?;
         let mut tail = io::Cursor::new(tail);
         let decoded = decode_stored_record_after_header(
@@ -13940,6 +14087,7 @@ mod block_device_open_tests {
             let end = block_bootstrap_data_end();
             let read_window = |end| {
                 LocalObjectStore::try_read_small_raw_record(
+                    &HostIo::default(),
                     &store.current_file,
                     &store.root,
                     location,
@@ -13969,6 +14117,7 @@ mod block_device_open_tests {
         store.sync_strict_pool_authority().unwrap();
         let location = store.location_of(key).unwrap();
         assert!(LocalObjectStore::try_read_small_raw_record(
+            &HostIo::default(),
             &store.current_file,
             &store.root,
             location,
@@ -14806,6 +14955,9 @@ mod block_device_open_tests {
         disk.write_all_at(&footer_byte, tail_offset).unwrap();
         disk.sync_all().unwrap();
         drop(lease);
+        assert_eq!(owner.checkpoint_raw_inventory(&[], false).unwrap(), (0, 0));
+        assert_eq!(other.read(&held).unwrap().as_deref(), Some(&b"predecessor"[..]));
+        drop(other);
         let next = source.pin_shared().unwrap();
         let updated = source.record(key).unwrap();
         assert_eq!(next.read(&updated).unwrap().as_deref(), Some(&b"successor"[..]));

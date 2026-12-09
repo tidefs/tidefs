@@ -1,0 +1,490 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Exercise the shared host lanes through two disposable mounted Pool owners."""
+
+import errno
+import mmap
+import os
+from pathlib import Path
+import random
+import secrets
+from select import select
+import signal
+import subprocess as sp
+import sys
+import tempfile
+import time
+
+
+if sys.argv[1] == 'actor':
+    fd = os.open(sys.argv[2], os.O_RDONLY | (os.O_DIRECT if sys.argv[3] == 'direct' else 0))
+    size = 64 << 10 if 'slice' in sys.argv[4:] else 1 << 20
+    with mmap.mmap(-1, size) as buffer:
+        print('open', flush=True)
+        assert sys.stdin.buffer.read(1) == b'g'
+        try:
+            size = os.preadv(fd, [buffer], 0)
+        except OSError as error:
+            if sys.argv[4:] != ['eio'] or error.errno != errno.EIO:
+                raise
+            sys.stdout.buffer.write(b'EIO')
+        else:
+            assert sys.argv[4:] != ['eio'], 'corrupt receipt served data'
+            sys.stdout.buffer.write(buffer[:size])
+    os.close(fd)
+    raise SystemExit(0)
+
+
+cli, service = (Path(arg).resolve(strict=True) for arg in sys.argv[1:3])
+scenario = sys.argv[3] if len(sys.argv) > 3 else 'write'
+assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
+                    'mirror', 'mirror-serial-control', 'mirror-service-loss',
+                    'receipt-read', 'receipt-control', 'receipt-corrupt',
+                    'manifest-read', 'manifest-control', 'singleton-service-loss',
+                    'receipt-overwrite', 'receipt-overwrite-control',
+                    'read-owner-loss', 'read-single-worker')
+manifest_test = scenario.startswith('manifest-')
+receipt_test = manifest_test or scenario.startswith('receipt-')
+mirror = scenario.startswith('mirror')
+overwrite = scenario.startswith('receipt-overwrite')
+read_custody = scenario in ('read-owner-loss', 'read-single-worker')
+runtime = Path('/run/tidefs')
+assert os.geteuid() == 0
+assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
+assert sp.check_output(['findmnt', '-rn', '-M', runtime, '-o', 'FSTYPE'],
+                       text=True).strip() == 'tmpfs'
+directory = runtime / 'foreground-io'
+directory.mkdir(mode=0o700)
+env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
+env.pop('LD_PRELOAD', None)
+guard = random.Random(37).randbytes(256 << 10)
+payload = random.Random(91).randbytes(1 << 20)
+
+
+def until(test, stopped=None):
+    end = time.monotonic() + 20
+    while time.monotonic() < end:
+        if test():
+            return
+        if stopped and stopped.poll() is not None:
+            raise AssertionError(f'process exited with {stopped.returncode}')
+        time.sleep(.025)
+    raise AssertionError('condition did not become ready')
+
+
+def mounted(path):
+    targets = sp.check_output(['findmnt', '-rn', '-o', 'TARGET'], text=True, timeout=5)
+    return str(path) in targets.splitlines()
+
+
+def stalled_receipt_offset(path, inode, manifest):
+    # Locate the record carrying the first chunk of the known file. Its raw
+    # object key is also embedded in the v3 placement receipt. Choose the most
+    # recent exact key if an older staged copy survived on the file member.
+    header, chunk_header = 96, 44
+    with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        if manifest:
+            starts = []
+            for tag in (b'VFSCMAN1', b'VFSCMAN2'):
+                at = media.find(tag)
+                while at >= header:
+                    if (media[at - header:at - header + 8] == b'VLOSREC1'
+                            and int.from_bytes(media[at + 12:at + 20], 'little') == inode
+                            and int.from_bytes(media[at + 28:at + 36], 'little') == len(payload)):
+                        starts.append(at - header)
+                    at = media.find(tag, at + len(tag))
+            assert starts, 'the first file must have a persisted framed manifest'
+            start = max(starts, key=lambda row: int.from_bytes(media[row + 16:row + 24], 'little'))
+        else:
+            data = media.find(payload[:64])
+            start = data - chunk_header - header
+            assert start >= 0 and media[start:start + 8] == b'VLOSREC1'
+            assert media[start + header:start + header + 8] == b'VFSCHNK1'
+        key = media[start + 56:start + 88]
+        needle = b'TFSPRC3\0' + key
+        pos = media.rfind(needle)
+        assert pos >= header and media[pos - header:pos - header + 8] == b'VLOSREC1'
+        return pos - header
+
+
+class Pool:
+    def __init__(self, base, mirrored=False):
+        base.mkdir()
+        self.name = 'qahio' + secrets.token_hex(4)
+        self.member, self.mount, self.log = (base / x for x in ('member', 'mnt', 'log'))
+        self.mount.mkdir()
+        self.members = [self.member, base / 'replica'] if mirrored else [self.member]
+        for member in self.members:
+            with member.open('xb') as f:
+                f.truncate(1 << 30)
+        self.owner = None
+        redundancy = ['--redundancy', 'replicated=2'] if mirrored else []
+        self.ctl('create', self.name, '--file-devices', '--no-mount',
+                 *redundancy, '--devices', *self.members)
+
+    def ctl(self, *args):
+        p = sp.run([cli, 'pool', *args], env=env, capture_output=True, timeout=30)
+        assert p.returncode == 0, (args, p.stdout, p.stderr)
+
+    def start(self, *flags, wait=True):
+        with self.log.open('ab') as log:
+            self.owner = sp.Popen([cli, 'pool', 'mount', self.name, self.mount,
+                                   *flags, '--devices', *self.members],
+                                  env=env, stdout=log, stderr=log)
+        if wait:
+            until(lambda: mounted(self.mount), self.owner)
+
+    def put(self, name, data):
+        with (self.mount / name).open('xb') as f:
+            assert f.write(data) == len(data)
+            f.flush()
+            os.fsync(f.fileno())
+        fd = os.open(self.mount, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def read(self, name, direct=True):
+        flags = ['iflag=direct'] if direct else []
+        return sp.Popen(['dd', f'if={self.mount / name}', *flags, 'bs=1M', 'status=none'],
+                        stdout=sp.PIPE)
+
+    def exact(self):
+        with self.read('guard') as reader:
+            data, _ = reader.communicate(timeout=20)
+            assert reader.returncode == 0 and data == guard
+
+    def kill(self):
+        self.owner.kill()
+        assert self.owner.wait(timeout=10) == -signal.SIGKILL
+        self.detach()
+
+    def detach(self):
+        if mounted(self.mount):
+            sp.run(['umount', '--lazy', '--no-canonicalize', self.mount], check=True, timeout=10)
+
+    def export(self):
+        self.ctl('export', self.name)
+        assert self.owner.wait(timeout=30) == 0
+
+    def close(self):
+        if self.owner and self.owner.poll() is None:
+            self.kill()
+        self.detach()
+
+
+if scenario == 'startup-refusal':
+    with tempfile.TemporaryDirectory(prefix='host-foreground-refusal-', dir='/var/tmp') as scratch:
+        row = Path(scratch)
+        member, mountpoint = row / 'member', row / 'mnt'
+        mountpoint.mkdir()
+        with member.open('xb') as f:
+            f.truncate(1 << 30)
+        name = 'qahio' + secrets.token_hex(4)
+        sp.run([cli, 'pool', 'create', name, '--file-devices', '--no-mount',
+                '--devices', member], env=env, check=True, timeout=30)
+        # The administrator configured the service directory, but no service
+        # has bound the sockets. Keep that state until the importer unwinds.
+        command = [cli, 'pool', 'mount', name, mountpoint, '--devices', member]
+        refusal = sp.run(command, env=env, text=True, capture_output=True, timeout=30)
+        assert refusal.returncode != 0 and not mounted(mountpoint), refusal
+        assert 'host foreground I/O' in refusal.stderr, refusal.stderr
+        assert 'pool import unwound' in refusal.stderr, refusal.stderr
+        worker = sp.Popen([service, directory, '2', '1'], env=env)
+        owner = None
+        try:
+            until(lambda: (directory / 'write').exists() and (directory / 'read').exists(), worker)
+            owner = sp.Popen(command, env=env)
+            until(lambda: mounted(mountpoint), owner)
+            with (mountpoint / 'after-refusal').open('xb') as f:
+                f.write(guard)
+                f.flush()
+                os.fsync(f.fileno())
+            assert (mountpoint / 'after-refusal').read_bytes() == guard
+            sp.run([cli, 'pool', 'export', name], env=env, check=True, timeout=30)
+            assert owner.wait(timeout=30) == 0
+        finally:
+            if owner and owner.poll() is None:
+                owner.kill()
+                owner.wait(timeout=10)
+            if mounted(mountpoint):
+                sp.run(['umount', '--lazy', '--no-canonicalize', mountpoint], check=True, timeout=10)
+            worker.terminate()
+            worker.wait(timeout=10)
+    print('configured offline service refused; clean reimport and write passed')
+    raise SystemExit(0)
+
+
+with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') as scratch:
+    row = Path(scratch)
+    gate, arm, ready = (row / label for label in ('gate', 'arm', 'ready'))
+    os.mkfifo(gate, 0o600)
+    with os.fdopen(os.open(gate, os.O_RDWR | os.O_NONBLOCK), 'wb', buffering=0) as release:
+        shim = row / 'hold.so'
+        sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
+                '-o', shim, Path(__file__).with_name('hold.c'), '-ldl'], check=True)
+        expected = row / 'payload'
+        expected.write_bytes(payload)
+        service_env = dict(env, LD_PRELOAD=str(shim),
+                           TIDEFS_TEST_STALL_ARM=str(arm), TIDEFS_TEST_STALL_READY=str(ready),
+                           TIDEFS_TEST_STALL_RELEASE=str(gate),
+                           TIDEFS_TEST_STALL_MEMBER=str(row / 'a/member'),
+                           TIDEFS_TEST_STALL_WORKER='tidefs-write-')
+        if scenario in ('read', 'serial-read-control') or receipt_test or read_custody:
+            service_env.update(TIDEFS_TEST_STALL_WORKER='tidefs-read-', TIDEFS_TEST_STALL_READ='1')
+        selected_receipt = row / 'receipt-offset'
+        if receipt_test:
+            service_env.update(TIDEFS_TEST_STALL_RECEIPT=str(selected_receipt))
+        sibling = row / 'sibling'
+        if mirror:
+            service_env.update(TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / 'a/replica'),
+                               TIDEFS_TEST_OBSERVE_WRITE_DONE=str(sibling))
+        worker = sp.Popen([service, directory, '1' if scenario == 'read-single-worker' else '2',
+                           '2' if mirror else '1'], env=service_env)
+        pools = []
+        writers = []
+        try:
+            until(lambda: (directory / 'write').exists() and (directory / 'read').exists(), worker)
+            for path in ([row / 'a'] if mirror else [row / 'a', row / 'b']):
+                pool = Pool(path, mirrored=mirror)
+                pools.append(pool)
+                pool.start()
+                pool.put('guard', guard)
+            if mirror:
+                a = pools[0]
+                arm.touch()
+                writer = sp.Popen(['dd', f'if={expected}', f'of={a.mount / "two-copies"}',
+                                   'bs=1M', 'conv=fsync', 'status=none'])
+                writers.append(writer)
+                until(ready.exists, writer)
+                if scenario == 'mirror-serial-control':
+                    time.sleep(.8)
+                    assert not sibling.exists(), 'serial member control submitted both writes'
+                else:
+                    until(sibling.exists, writer)
+                assert writer.poll() is None, 'sync acknowledged before both member writes'
+                if scenario == 'mirror-service-loss':
+                    worker.kill()
+                    assert worker.wait(timeout=10) == -signal.SIGKILL
+                    assert writer.wait(timeout=10) != 0
+                    a.kill()
+                    for endpoint in ('read', 'write'):
+                        (directory / endpoint).unlink()
+                    worker = sp.Popen([service, directory, '2', '2'], env=env)
+                    until(lambda: (directory / 'write').exists() and (directory / 'read').exists(), worker)
+                else:
+                    release.write(b'g')
+                    assert writer.wait(timeout=15) == 0
+                    assert sibling.exists()
+                    a.export()
+                a.start('--read-only')
+                a.exact()
+                if scenario != 'mirror-service-loss':
+                    assert (a.mount / 'two-copies').read_bytes() == payload
+                a.export()
+                print(f'{scenario}: member completion, publication boundary and exact reopen passed')
+                raise SystemExit(0)
+            if scenario == 'singleton-service-loss':
+                a, b = pools
+                arm.touch()
+                writer = sp.Popen(['dd', f'if={expected}', f'of={a.mount / "cut"}',
+                                   'bs=1M', 'conv=fsync', 'status=none'])
+                writers.append(writer)
+                until(ready.exists, writer)
+                worker.kill()
+                assert worker.wait(timeout=10) == -signal.SIGKILL
+                assert writer.wait(timeout=10) != 0
+                for endpoint in ('read', 'write'):
+                    (directory / endpoint).unlink()
+                worker = sp.Popen([service, directory, '2', '1'], env=env)
+                until(lambda: (directory / 'write').exists() and (directory / 'read').exists(), worker)
+                # Restarting workers alone must not rearm the same owner. A
+                # different Pool did not delegate an uncertain write.
+                assert a.owner.poll() is None
+                retry = sp.run(['dd', f'if={expected}', f'of={a.mount / "retry"}',
+                                'bs=1M', 'conv=fsync', 'status=none'], capture_output=True, timeout=12)
+                assert retry.returncode != 0, retry.stderr
+                b.put('healthy', payload)
+                b.export()
+                b.start('--read-only')
+                assert (b.mount / 'healthy').read_bytes() == payload
+                b.export()
+                a.kill()
+                a.start()
+                a.exact()
+                a.put('after-reopen', payload)
+                a.export()
+                a.start('--read-only')
+                a.exact()
+                assert (a.mount / 'after-reopen').read_bytes() == payload
+                a.export()
+                print('singleton-service-loss: intact peer, fenced live owner, exact durable reopen passed')
+                raise SystemExit(0)
+            a, b = pools
+            if read_custody:
+                for pool, data in ((a, payload), (b, payload[::-1])):
+                    pool.put('cold', data)
+                    pool.export()
+                    pool.start('--read-only')
+                for pool in (a, b):
+                    child = sp.Popen([sys.executable, __file__, 'actor', pool.mount / 'cold', 'direct'],
+                                     stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE)
+                    writers.append(child)
+                    assert select([child.stdout], [], [], 10)[0] and child.stdout.readline() == b'open\n'
+                first, peer = writers
+                arm.touch()
+                first.stdin.write(b'g')
+                first.stdin.flush()
+                until(ready.exists, first)
+                a.kill()
+                assert first.wait(timeout=8) != 0 and not first.stdout.read()
+                peer.stdin.write(b'g')
+                peer.stdin.flush()
+                if scenario == 'read-single-worker':
+                    try:
+                        peer.communicate(timeout=1)
+                    except sp.TimeoutExpired:
+                        pass
+                    else:
+                        raise AssertionError('the sole read worker was reused before backend release')
+                else:
+                    data, failure = peer.communicate(timeout=8)
+                    assert peer.returncode == 0 and data == payload[::-1], failure
+                release.write(b'g')
+                data, failure = peer.communicate(timeout=12)
+                assert peer.returncode == 0 and data == payload[::-1], failure
+                a.start('--read-only')
+                with a.read('cold') as reader:
+                    data, _ = reader.communicate(timeout=12)
+                    assert reader.returncode == 0 and data == payload
+                a.exact()
+                a.export()
+                b.export()
+                print(f'{scenario}: stopped owner, shared read capacity, and exact reopen passed')
+                raise SystemExit(0)
+            if scenario != 'write':
+                # Separate files on the same ordinary RW mount. Reopen to avoid
+                # both the adapter and the kernel satisfying the test from cache.
+                a.put('first', payload)
+                a.put('second', payload[::-1])
+                inode = (a.mount / 'first').stat().st_ino
+                a.export()
+                if receipt_test:
+                    position = stalled_receipt_offset(a.member, inode, manifest_test)
+                    selected_receipt.write_text(str(position))
+                a.start()
+                first_options = ['eio'] if scenario == 'receipt-corrupt' else (['slice'] if overwrite else [])
+                first = sp.Popen([sys.executable, __file__, 'actor', a.mount / 'first', 'direct',
+                                  *first_options], stdin=sp.PIPE, stdout=sp.PIPE)
+                second = sp.Popen([sys.executable, __file__, 'actor', a.mount / 'second', 'buffered'],
+                                  stdin=sp.PIPE, stdout=sp.PIPE)
+                writers.extend([first, second])
+                for child in (first, second):
+                    assert select([child.stdout], [], [], 10)[0] and child.stdout.readline() == b'open\n'
+                arm.touch()
+                first.stdin.write(b'g')
+                first.stdin.flush()
+                until(ready.exists, first)
+                second.stdin.write(b'g')
+                second.stdin.flush()
+                if scenario in ('serial-read-control', 'receipt-control', 'manifest-control'):
+                    try:
+                        second.communicate(timeout=1)
+                    except sp.TimeoutExpired:
+                        pass
+                    else:
+                        raise AssertionError('serial control completed before release')
+                else:
+                    exact, _ = second.communicate(timeout=8)
+                    assert second.returncode == 0 and exact == payload[::-1]
+                assert first.poll() is None
+                if overwrite:
+                    # Direct reader has no cache page to hold across the
+                    # write. Do not release the deferred chunk until the
+                    # overlapping ordinary write has acknowledged.
+                    replacement = payload[-(64 << 10):]
+                    source = row / 'replacement'
+                    source.write_bytes(replacement)
+                    writer = sp.Popen(['dd', f'if={source}', f'of={a.mount / "first"}',
+                                       'bs=64K', 'conv=notrunc,fsync', 'status=none'])
+                    writers.append(writer)
+                    assert writer.wait(timeout=8) == 0
+                    assert first.poll() is None
+                if scenario == 'receipt-corrupt':
+                    # No production media: the worker is held before this
+                    # exact pread on the fixture's temporary regular file.
+                    fd = os.open(a.member, os.O_RDWR)
+                    try:
+                        at = position + 96 + 8
+                        original = os.pread(fd, 1, at)
+                        assert len(original) == 1
+                        assert os.pwrite(fd, bytes([original[0] ^ 1]), at) == 1
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+                release.write(b'g')
+                exact, _ = first.communicate(timeout=20)
+                first_expected = payload
+                if overwrite:
+                    first_expected = (payload[:64 << 10] if scenario.endswith('-control') else replacement)
+                if scenario == 'receipt-corrupt':
+                    first_expected = b'EIO'
+                assert first.returncode == 0 and exact == first_expected, (len(exact), len(first_expected))
+                exact, _ = second.communicate(timeout=20)
+                assert second.returncode == 0 and exact == payload[::-1]
+                if scenario == 'receipt-corrupt':
+                    a.kill()
+                else:
+                    a.export()
+                b.export()
+                if overwrite:
+                    a.start('--read-only')
+                    assert (a.mount / 'first').read_bytes() == replacement + payload[64 << 10:]
+                    a.export()
+                print(f'{scenario}: exact same-mount responses passed')
+                raise SystemExit(0)
+            arm.touch()
+            writers.append(sp.Popen(['dd', f'if={expected}', f'of={a.mount / "cut"}',
+                                     'bs=1M', 'conv=fsync', 'status=none']))
+            until(ready.exists, writers[0])
+            # The only host write worker is occupied by A. The independent
+            # read pool must still serve B, and B's durable write must wait.
+            b.exact()
+            writers.append(sp.Popen(['dd', f'if={expected}', f'of={b.mount / "queued"}',
+                                     'bs=1M', 'conv=fsync', 'status=none']))
+            time.sleep(.25)
+            assert writers[1].poll() is None
+            a.kill()
+            a.start('--read-only', wait=False)
+            assert a.owner.wait(timeout=8) != 0 and not mounted(a.mount)
+            assert writers[1].poll() is None
+            release.write(b'g')
+            assert writers[1].wait(timeout=20) == 0
+            assert writers[0].wait(timeout=10) != 0
+            a.start('--read-only')
+            a.exact()
+            a.export()
+            b.export()
+            b.start('--read-only')
+            b.exact()
+            assert (b.mount / 'queued').read_bytes() == payload
+            b.export()
+            print('cross-Pool write bound, independent read, dead-owner fence, and exact reopen passed')
+        except Exception:
+            for pool in pools:
+                print(pool.log.read_text(), file=sys.stderr)
+            raise
+        finally:
+            try:
+                release.write(b'g')
+            except OSError:
+                pass
+            for child in writers:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=10)
+            for pool in pools:
+                pool.close()
+            worker.terminate()
+            worker.wait(timeout=10)

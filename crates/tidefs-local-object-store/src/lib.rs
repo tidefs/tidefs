@@ -562,6 +562,10 @@ pub struct StoreOptions {
     pub verify_read_checksums: bool,
     /// Optional shared admission for extra worker activity on this owner.
     pub worker_budget: worker_budget::WorkerBudget,
+    /// Executor selected by the local mounted owner. Offline callers do not
+    /// send member descriptors to the host service.
+    #[cfg(target_os = "linux")]
+    pub host_foreground_io: Option<host_foreground_io::Client>,
 }
 
 impl StoreOptions {
@@ -581,6 +585,8 @@ impl StoreOptions {
             write_throttle_enabled: false,
             verify_read_checksums: true,
             worker_budget: worker_budget::WorkerBudget::unlimited(),
+            #[cfg(target_os = "linux")]
+            host_foreground_io: None,
             background_scrub_interval_secs: DEFAULT_BACKGROUND_SCRUB_INTERVAL_SECS,
             segment_count: DEFAULT_SEGMENT_COUNT,
         }
@@ -604,6 +610,8 @@ impl StoreOptions {
             write_throttle_enabled: false,
             verify_read_checksums: false,
             worker_budget: worker_budget::WorkerBudget::unlimited(),
+            #[cfg(target_os = "linux")]
+            host_foreground_io: None,
         }
     }
 
@@ -952,6 +960,8 @@ pub use encrypt::{decrypt_object, encrypt_object, EncryptionConfig, StoreEncrypt
 pub use error::*;
 
 pub mod store;
+#[cfg(target_os = "linux")]
+pub mod host_foreground_io;
 pub mod worker_budget;
 pub mod xattr;
 pub use scrub::{ScrubCursor, ScrubOutcome, ScrubReport, SegmentIntegrityScrubber};
