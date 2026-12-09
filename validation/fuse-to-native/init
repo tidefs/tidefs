@@ -109,6 +109,15 @@ if $bb grep -qw tidefs_native=handback /proc/cmdline; then
     while :; do $bb sleep 1; done
 fi
 if $bb grep -qw tidefs_native=recover /proc/cmdline; then
+    if $bb grep -qw tidefs_native_extend=1 /proc/cmdline; then
+        open_fuse "$ds" --read-only
+        /bin/extend-probe verify /mnt
+        $bb umount /mnt
+        wait "$pid"
+        echo M3:fuse-recovered-native-extend
+        $bb umount /work
+        exit 0
+    fi
     if $bb grep -qw tidefs_native_links=1 /proc/cmdline; then
         open_fuse "$ds" --read-only
         linked=$($bb sed -n 's/.* tidefs_linked_ino=\([0-9]*\).*/\1/p' /proc/cmdline)
@@ -277,7 +286,10 @@ if $bb grep -qw tidefs_native=overwrite /proc/cmdline; then
         IFS= read -r go
         [ "$go" = go ]
     fi
-    if $bb grep -qw tidefs_native_links=1 /proc/cmdline; then
+    if $bb grep -qw tidefs_native_extend=1 /proc/cmdline; then
+        /bin/extend-probe extend /native
+        echo M3:native-extend-fsynced
+    elif $bb grep -qw tidefs_native_links=1 /proc/cmdline; then
         /bin/links-probe links /native
         echo M3:native-links-fsynced
     elif $bb grep -qw tidefs_native_create=1 /proc/cmdline; then

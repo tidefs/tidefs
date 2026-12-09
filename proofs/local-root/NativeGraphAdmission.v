@@ -281,11 +281,57 @@ Proof.
   now rewrite firstn_all.
 Qed.
 
-Definition native_append_count_code := append_count_with
+Definition native_write_count_code := append_count_with
   (fun copied space => "min(" ++ copied ++ ", " ++ space ++ ")")
-  (fun limit eof => limit ++ " - " ++ eof)
-  "limit" "eof" "copied".
-Redirect "native-append-count" Eval vm_compute in native_append_count_code.
+  (fun limit pos => limit ++ " - " ++ pos)
+  "limit" "start" "copied".
+Redirect "native-write-count" Eval vm_compute in native_write_count_code.
+
+(* One verified image substitutes the copied range, with a zero gap only
+   when the range starts after EOF. A nonempty accepted count fixes the end. *)
+Definition positioned_end_with {N} (maximum plus : N -> N -> N) old pos count :=
+  maximum old (plus pos count).
+Definition positioned_end := @positioned_end_with nat Nat.max Nat.add.
+Definition positioned_byte {A} (zero : A) (old data : list A) (pos q : nat) : option A :=
+  if Nat.ltb q (positioned_end (List.length old) pos (List.length data)) then
+    if (Nat.leb pos q && Nat.ltb q (pos + List.length data)) then nth_error data (q - pos)
+    else if Nat.ltb q (List.length old) then nth_error old q else Some zero
+  else None.
+Theorem positioned_fits limit old pos copied :
+  old <= limit -> pos <= limit -> positioned_end old pos (append_count limit pos copied) <= limit.
+Proof. unfold positioned_end, positioned_end_with, append_count, append_count_with; lia. Qed.
+Theorem positioned_only_changes_range {A} (zero : A) old data pos q :
+  q < List.length old -> (q < pos \/ pos + List.length data <= q) ->
+  positioned_byte zero old data pos q = nth_error old q.
+Proof.
+  intros Old Outside; unfold positioned_byte, positioned_end, positioned_end_with.
+  assert (q < Nat.max (List.length old) (pos + List.length data)) as E by lia.
+  apply Nat.ltb_lt in E; apply Nat.ltb_lt in Old; rewrite E, Old.
+  destruct Outside as [L|R]; [apply Nat.leb_gt in L; now rewrite L|
+    apply Nat.ltb_ge in R; now rewrite R, andb_false_r].
+Qed.
+Theorem positioned_writes_copied_bytes {A} (zero : A) old data pos i :
+  i < List.length data -> positioned_byte zero old data pos (pos + i) = nth_error data i.
+Proof.
+  intro H; unfold positioned_byte, positioned_end, positioned_end_with.
+  assert (pos + i < Nat.max (List.length old) (pos + List.length data)) as E by lia.
+  assert (pos + i < pos + List.length data) as D by lia.
+  assert (pos <= pos + i) as P by lia.
+  apply Nat.ltb_lt in E, D; apply Nat.leb_le in P.
+  rewrite E, D, P; cbn. now replace (pos + i - pos) with i by lia.
+Qed.
+Theorem positioned_zero_gap {A} (zero : A) old data pos q :
+  List.length old <= q -> q < pos -> positioned_byte zero old data pos q = Some zero.
+Proof.
+  intros O P; unfold positioned_byte, positioned_end, positioned_end_with.
+  assert (q < Nat.max (List.length old) (pos + List.length data)) as E by lia.
+  apply Nat.ltb_lt in E; apply Nat.ltb_ge in O; apply Nat.leb_gt in P.
+  now rewrite E, O, P.
+Qed.
+Definition native_positioned_end_code := positioned_end_with
+  (fun old end_ => old ++ ".max(" ++ end_ ++ ")")
+  (fun pos count => pos ++ " + " ++ count) "old_len" "offset" "data.len()".
+Redirect "native-positioned-end" Eval vm_compute in native_positioned_end_code.
 
 (* One birth per transaction: the name and empty inode are a single
    projection of the stable selected generation, not separate events. *)

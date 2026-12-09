@@ -11,12 +11,18 @@ use namespace_wire::{EditError, EditNames, RenameEffect, RenameMode};
 const EDIT_FRAMES: u64 = 5;
 
 enum Edit<'a> {
-    Overwrite(&'a [u8]),
-    Append {
-        expected_eof: usize,
-        suffix: &'a [u8],
+    Write {
+        expected_size: usize,
+        offset: usize,
+        data: &'a [u8],
     },
     Resize(usize),
+}
+
+pub struct WriteAt<'a> {
+    pub expected_size: usize,
+    pub offset: usize,
+    pub data: &'a [u8],
 }
 
 #[derive(Clone, Copy)]
@@ -125,7 +131,7 @@ pub enum DirectoryEffect {
     Unlink,
 }
 
-struct StagedDirectory {
+struct StagedNamespace {
     before: Record,
     g: NonZeroU64,
     names: Edge,
@@ -248,36 +254,28 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
         }
     }
 
-    /// Replace the bytes of a linked regular file, keeping its inode and all
-    /// name aliases. The caller supplies the bounded write result; this path
-    /// reauthenticates the old edge and prohibits length changes for now.
-    pub fn overwrite(
+    /// Overlay the copied prefix on the verified current linked inode.
+    /// Append supplies its serialized EOF as the offset. Refuse any
+    /// disagreement with the projected size rather than rebase the write.
+    pub fn write_at(
         &mut self,
         inode: NonZeroU64,
-        data: &[u8],
+        edit: WriteAt<'_>,
         work: Scratch<'_>,
         candidate: &mut Sector,
         hash: impl Fn(&[u8]) -> [u8; 32],
-    ) -> Result<leaf_wire::Edge, OpenError> {
-        self.edit(inode, Edit::Overwrite(data), work, candidate, hash)
-    }
-
-    /// Append to the verified old inode at the adapter's serialized EOF.
-    /// A mismatch is not converted into a positioned or rebased write.
-    pub fn append(
-        &mut self,
-        inode: NonZeroU64,
-        expected_eof: usize,
-        suffix: &[u8],
-        work: Scratch<'_>,
-        candidate: &mut Sector,
-        hash: impl Fn(&[u8]) -> [u8; 32],
-    ) -> Result<leaf_wire::Edge, OpenError> {
+    ) -> Result<Edge, OpenError> {
+        let WriteAt {
+            expected_size,
+            offset,
+            data,
+        } = edit;
         self.edit(
             inode,
-            Edit::Append {
-                expected_eof,
-                suffix,
+            Edit::Write {
+                expected_size,
+                offset,
+                data,
             },
             work,
             candidate,
@@ -310,6 +308,21 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
         candidate: &mut Sector,
         hash: impl Fn(&[u8]) -> [u8; 32],
     ) -> Result<leaf_wire::Edge, OpenError> {
+        let (edge, staged) = self.stage_edit(inode, edit, &mut work, &hash)?;
+        if let Some(s) = staged {
+            self.finish_staged(work, candidate, s, &hash)?;
+        }
+        Ok(edge)
+    }
+
+    #[inline(never)]
+    fn stage_edit(
+        &mut self,
+        inode: NonZeroU64,
+        edit: Edit<'_>,
+        work: &mut Scratch<'_>,
+        hash: &impl Fn(&[u8]) -> [u8; 32],
+    ) -> Result<(Edge, Option<StagedNamespace>), OpenError> {
         if self.fenced || !self.port.held() {
             return Err(OpenError::NotExclusive);
         }
@@ -317,9 +330,9 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
         let old = inspect_namespace(
             self.bytes,
             self.request,
-            &mut work,
+            work,
             |o, b| self.port.read(o, b),
-            &hash,
+            hash,
         )?;
         let View::Filesystem(fs) = old.view else {
             return Err(OpenError::Unverified);
@@ -331,7 +344,7 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
         let id = self.request.identity;
         let dataset = self.request.dataset;
         let [image, readback, scratch] = &mut *work.graph.sectors;
-        let table = read_payload(&fs.inodes, scratch, &mut |o, b| self.port.read(o, b), &hash)?;
+        let table = read_payload(&fs.inodes, scratch, &mut |o, b| self.port.read(o, b), hash)?;
         let (row, edge) = row_err(Tree::Inodes.rows(table))?
             .enumerate()
             .find_map(|(i, row)| {
@@ -343,14 +356,15 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
             .ok_or(OpenError::ShapeChange)?;
         let old_len = edge.frame.payload_len as usize;
         match edit {
-            Edit::Overwrite(data) if old_len != data.len() => return Err(OpenError::ShapeChange),
-            Edit::Resize(size) if size == old_len => return Ok(edge),
-            Edit::Append {
-                expected_eof,
-                suffix,
-            } if expected_eof != old_len
-                || suffix.is_empty()
-                || suffix.len() > wire::MAX_PAYLOAD - old_len =>
+            Edit::Resize(size) if size == old_len => return Ok((edge, None)),
+            Edit::Write {
+                expected_size,
+                offset,
+                data,
+            } if expected_size != old_len
+                || offset >= wire::MAX_PAYLOAD
+                || data.is_empty()
+                || data.len() > wire::MAX_PAYLOAD - offset =>
             {
                 return Err(OpenError::Unverified)
             }
@@ -372,16 +386,18 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
         let [leaf, resize, ..] = &mut *work.map;
         leaf[..len].copy_from_slice(table);
         let data = match edit {
-            Edit::Overwrite(data) => data,
-            Edit::Append { suffix, .. } => {
-                let old = read_payload(&edge, scratch, &mut |o, b| self.port.read(o, b), &hash)?;
-                let end = old_len + suffix.len();
+            Edit::Write { offset, data, .. } => {
+                let old = read_payload(&edge, scratch, &mut |o, b| self.port.read(o, b), hash)?;
+                let size = include!("native_positioned_end.inc");
                 resize[..old_len].copy_from_slice(old);
-                resize[old_len..end].copy_from_slice(suffix);
-                &resize[..end]
+                if offset > old_len {
+                    resize[old_len..offset].fill(0);
+                }
+                resize[offset..offset + data.len()].copy_from_slice(data);
+                &resize[..size]
             }
             Edit::Resize(size) => {
-                let old = read_payload(&edge, scratch, &mut |o, b| self.port.read(o, b), &hash)?;
+                let old = read_payload(&edge, scratch, &mut |o, b| self.port.read(o, b), hash)?;
                 let prefix = include!("native_resize_prefix.inc");
                 resize[..prefix].copy_from_slice(&old[..prefix]);
                 resize[prefix..size].fill(0);
@@ -399,14 +415,14 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
             readback,
             redo: None,
         };
-        let updated = batch.stage(namespace_wire::data_key(dataset, inode, g), data, &hash)?;
+        let updated = batch.stage(namespace_wire::data_key(dataset, inode, g), data, hash)?;
         leaf[at..at + 64].copy_from_slice(&leaf_wire::encode_ref(&updated));
         let inodes = batch.stage(
             namespace_wire::meta_key(dataset, Tree::Inodes, g),
             &leaf[..len],
-            &hash,
+            hash,
         )?;
-        let manifest = stage_namespace(&mut batch, leaf, dataset, g, fs.names, inodes, &hash)?;
+        let manifest = stage_namespace(&mut batch, leaf, dataset, g, fs.names, inodes, hash)?;
         let (catalog, alloc, frontier) = stage_roots(
             &mut batch,
             work.map,
@@ -420,24 +436,21 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
             g,
             end,
             false,
-            &hash,
+            hash,
         )?;
         batch.port.sync()?;
-        self.commit_namespace(
-            work,
-            candidate,
-            old.tip,
-            g,
-            Namespace {
+        Ok((
+            updated,
+            Some(StagedNamespace {
+                before: old.tip,
+                g,
                 names: fs.names,
                 inodes,
-            },
-            catalog,
-            alloc,
-            frontier,
-            &hash,
-        )?;
-        Ok(updated)
+                catalog,
+                alloc,
+                frontier,
+            }),
+        ))
     }
 
     /// Create an empty regular file and publish its name and inode together.
@@ -602,22 +615,32 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
     ) -> Result<DirectoryEffect, OpenError> {
         let (effect, staged) = self.stage_directory(edit, &mut work, &hash)?;
         if let Some(s) = staged {
-            self.commit_namespace(
-                work,
-                candidate,
-                s.before,
-                s.g,
-                Namespace {
-                    names: s.names,
-                    inodes: s.inodes,
-                },
-                s.catalog,
-                s.alloc,
-                s.frontier,
-                &hash,
-            )?;
+            self.finish_staged(work, candidate, s, &hash)?;
         }
         Ok(effect)
+    }
+
+    fn finish_staged(
+        &mut self,
+        work: Scratch<'_>,
+        candidate: &mut Sector,
+        s: StagedNamespace,
+        hash: &impl Fn(&[u8]) -> [u8; 32],
+    ) -> Result<(), OpenError> {
+        self.commit_namespace(
+            work,
+            candidate,
+            s.before,
+            s.g,
+            Namespace {
+                names: s.names,
+                inodes: s.inodes,
+            },
+            s.catalog,
+            s.alloc,
+            s.frontier,
+            hash,
+        )
     }
 
     #[inline(never)]
@@ -626,7 +649,7 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
         edit: DirectoryEdit<'_>,
         work: &mut Scratch<'_>,
         hash: &impl Fn(&[u8]) -> [u8; 32],
-    ) -> Result<(DirectoryEffect, Option<StagedDirectory>), OpenError> {
+    ) -> Result<(DirectoryEffect, Option<StagedNamespace>), OpenError> {
         if self.fenced || !self.port.held() {
             return Err(OpenError::NotExclusive);
         }
@@ -764,7 +787,7 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
         batch.port.sync()?;
         Ok((
             effect,
-            Some(StagedDirectory {
+            Some(StagedNamespace {
                 before: old.tip,
                 g,
                 names,

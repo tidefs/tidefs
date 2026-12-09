@@ -3,6 +3,7 @@ use super::*;
 use core::ptr::NonNull;
 use fs_graph::clean_writer::{
     DirectoryEdit, DirectoryEffect, ExclusiveMember, NamespaceWriter, OpenError, Rename, Scratch,
+    WriteAt,
 };
 use kernel::{alloc::KBox, error::Error};
 
@@ -140,7 +141,8 @@ unsafe extern "C" fn tc_writer_edit(
     ino: u64,
     bytes: *const u8,
     len: usize,
-    append_eof: isize,
+    offset: usize,
+    expected_size: usize,
     out: *mut Updated,
 ) -> c_int {
     let state = unsafe { &mut *state.cast::<State>() };
@@ -152,13 +154,17 @@ unsafe extern "C" fn tc_writer_edit(
         state.owner.resize(ino, len, work, candidate, hash)
     } else {
         let data = unsafe { core::slice::from_raw_parts(bytes, len) };
-        if append_eof < 0 {
-            state.owner.overwrite(ino, data, work, candidate, hash)
-        } else {
-            state
-                .owner
-                .append(ino, append_eof as usize, data, work, candidate, hash)
-        }
+        state.owner.write_at(
+            ino,
+            WriteAt {
+                offset,
+                expected_size,
+                data,
+            },
+            work,
+            candidate,
+            hash,
+        )
     };
     match result {
         Ok(edge) => {

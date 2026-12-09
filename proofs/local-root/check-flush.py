@@ -152,10 +152,14 @@ with tempfile.TemporaryDirectory() as work:
     code = here.parents[1] / 'crates/tidefs-canonical-frame/src/fs_graph/native_resize_prefix.inc'
     if not expression or code.read_text() != header + expression[1] + '\n':
         raise SystemExit('native resize prefix differs from checked rules')
-    expression = re.fullmatch(r'\s*= "([^"]+)"\s*:\s*string\s*', Path(work, 'native-append-count.out').read_text())
-    code = here.parents[1] / 'crates/tidefs-kmod-posix-vfs/native_append_count.inc'
+    expression = re.fullmatch(r'\s*= "([^"]+)"\s*:\s*string\s*', Path(work, 'native-write-count.out').read_text())
+    code = here.parents[1] / 'crates/tidefs-kmod-posix-vfs/native_write_count.inc'
     if not expression or code.read_text() != header + expression[1] + '\n':
-        raise SystemExit('native append count differs from checked rules')
+        raise SystemExit('native write count differs from checked rules')
+    expression = re.fullmatch(r'\s*= "([^"]+)"\s*:\s*string\s*', Path(work, 'native-positioned-end.out').read_text())
+    code = here.parents[1] / 'crates/tidefs-canonical-frame/src/fs_graph/native_positioned_end.inc'
+    if not expression or code.read_text() != header + expression[1] + '\n':
+        raise SystemExit('native positioned write end differs from checked rules')
     expression = re.fullmatch(r'\s*= "([^"]+)"\s*:\s*string\s*', Path(work, 'fs-birth.out').read_text())
     code = here.parents[1] / 'crates/tidefs-canonical-frame/src/fs_birth.inc'
     if not expression or code.read_text() != header + expression[1] + '\n':

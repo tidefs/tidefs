@@ -21,7 +21,7 @@ int main(int argc, char **argv)
     if (held < 0 || writer < 0 || fstat(held, &a) || fstat(writer, &b) ||
         a.st_ino != b.st_ino || a.st_nlink != 2 || a.st_size != sizeof(expected) - 1)
         return 2;
-    if (pwrite(writer, "X", 1, a.st_size) != -1 || errno != EOPNOTSUPP)
+    if (pwrite(writer, "X", 1, 4032) != -1 || errno != EFBIG)
         return 3;
     if (pwrite(writer, expected, 6, 0) != 6 || fsync(writer))
         return 4;

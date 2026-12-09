@@ -34,6 +34,9 @@ def stage(opts, dst):
         if opts.native_truncate:
             sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
                     HERE / 'truncate.c', '-o', out / 'bin' / 'resize-probe'], check=True)
+        if opts.native_extend:
+            sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
+                    HERE / 'extend.c', '-o', out / 'bin' / 'extend-probe'], check=True)
         if opts.native_links:
             sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
                     HERE / 'links.c', '-o', out / 'bin' / 'links-probe'], check=True)
@@ -72,6 +75,8 @@ def main():
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='tcg')
     p.add_argument('--neighbor-ublk', type=lambda s: s if s == 'builtin' else Path(s).resolve(),
                    help="exercise a populated indexed neighbor using the given ublk module or 'builtin'")
+    p.add_argument('--native-extend', action='store_true',
+                   help='extend native files with positioned writes and cold-reopen the exact bytes')
     p.add_argument('--native-links', action='store_true',
                    help='link and unlink through native VFS and cold-reopen the exact remaining namespace')
     p.add_argument('--native-create', action='store_true',
@@ -91,10 +96,10 @@ def main():
     opts = p.parse_args()
     if opts.handback and not opts.descriptor_cut:
         p.error('--handback requires --descriptor-cut')
-    if sum(map(bool, (opts.native_links, opts.native_create, opts.native_append, opts.native_rename,
+    if sum(map(bool, (opts.native_extend, opts.native_links, opts.native_create, opts.native_append, opts.native_rename,
                      opts.native_truncate, opts.native_overwrite, opts.descriptor_cut))) > 1:
         p.error('select one native write cut profile')
-    if opts.descriptor_cut or opts.native_truncate or opts.native_rename or opts.native_append or opts.native_create or opts.native_links:
+    if opts.descriptor_cut or opts.native_truncate or opts.native_rename or opts.native_append or opts.native_create or opts.native_links or opts.native_extend:
         opts.native_overwrite = True
     if opts.native_overwrite and opts.neighbor_ublk is None:
         p.error('--native-overwrite also requires --neighbor-ublk')
@@ -130,6 +135,8 @@ def main():
             argv[command_line] += ' tidefs_native_create=1'
         if opts.native_links:
             argv[command_line] += ' tidefs_native_links=1'
+        if opts.native_extend:
+            argv[command_line] += ' tidefs_native_extend=1'
         expected = ['M3:native-writer-excludes-hard-link-open']
         if opts.descriptor_cut:
             from cut_disk import cut, inspect
@@ -151,6 +158,8 @@ def main():
                 ack = 'M3:native-create-fsynced'
             if opts.native_links:
                 ack = 'M3:native-links-fsynced'
+            if opts.native_extend:
+                ack = 'M3:native-extend-fsynced'
             cut_at_ack(argv, dst / 'write-cut.console', ack.encode(),
                        event_label=b'M3-host: SIGKILL QEMU after native file fsync')
             expected.append(ack)
@@ -199,6 +208,8 @@ def main():
         markers = ('M3:fuse-recovered-native-create', 'M3:exit=0')
     if opts.native_links:
         markers = ('M3:fuse-recovered-native-links', 'M3:exit=0')
+    if opts.native_extend:
+        markers = ('M3:fuse-recovered-native-extend', 'M3:exit=0')
     if opts.descriptor_cut:
         markers = ('M3:exact-root-reopened-read-only', 'M3:fuse-recovered-selected-bytes-and-hard-link', 'M3:exit=0')
     if (any(lines.count(m) != 1 for m in markers) or

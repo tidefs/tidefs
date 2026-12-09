@@ -34,7 +34,7 @@ extern int tidefs_canon_verify(const u8 *sector, const u8 *dataset, u64 ino, u64
 struct tc_updated { u64 offset, version; u8 digest[32]; };
 extern int tc_writer_open(void *ctx, u64 capacity, const u8 *arg, size_t len, void **out);
 extern void tc_writer_drop(void *state);
-extern int tc_writer_edit(void *state, u64 ino, const u8 *bytes, size_t len, ssize_t append_eof, struct tc_updated *out);
+extern int tc_writer_edit(void *state, u64 ino, const u8 *bytes, size_t len, size_t offset, size_t expected_size, struct tc_updated *out);
 extern int tc_writer_create(void *state, const u8 *name, size_t len, u64 max_ino,
 			    struct tc_updated *out);
 extern int tc_writer_names(void *state, const u8 *from, size_t from_len,
@@ -82,9 +82,8 @@ struct tc_job {
 	const struct qstr *birth;
 	const struct tc_names_edit *names;
 	struct tc_file *file;
-	const u8 *bytes; /* NULL for resize; otherwise full replacement bytes */
-	size_t len;
-	bool append;
+	const u8 *bytes; /* NULL for resize; otherwise new range bytes */
+	size_t len, offset;
 	struct tc_updated updated;
 	int err;
 };
@@ -112,7 +111,7 @@ static void tc_work(struct work_struct *work)
 					    r->source, r->target, r->mode);
 	} else
 		job->err = tc_writer_edit(m->writer, job->file->ino, job->bytes,
-					  job->len, job->append ? (ssize_t)job->file->size : -1,
+					  job->len, job->offset, job->file->size,
 					  &job->updated);
 	revert_creds(old);
 	memalloc_nofs_restore(nofs);
@@ -234,88 +233,66 @@ static ssize_t tc_write(struct kiocb *iocb, struct iov_iter *from)
 	struct tc_mount *m = inode->i_sb->s_fs_info;
 	struct tc_file *f = inode->i_private;
 	bool append = iocb->ki_flags & IOCB_APPEND;
-	struct tc_job job = { .m = m, .file = f, .append = append };
+	struct tc_job job = { .m = m, .file = f };
+	struct kiocb check = *iocb;
 	size_t n = iov_iter_count(from), copied, limit = inode->i_sb->s_maxbytes;
-	size_t accepted;
-	loff_t pos = iocb->ki_pos;
+	size_t start, accepted;
+	loff_t allowed;
 	u8 *buf;
 	ssize_t ret;
 
 	if (!m->writable)
 		return -EROFS;
-	if (pos < 0)
+	if (iocb->ki_pos < 0)
 		return -EINVAL;
 	if (!n)
 		return 0;
-	if (!append && ((u64)pos > limit || n > limit - pos))
-		return -EOPNOTSUPP;
 	n = min(n, limit);
-	buf = kmalloc(8192, GFP_NOFS);
+	buf = kmalloc(n, GFP_NOFS);
 	if (!buf)
 		return -ENOMEM;
 	/* Faulting user pages cannot reenter the mount under m->io. Copy a
 	 * bounded prefix before the lock; no EOF or receipt is chosen yet. */
-	copied = copy_from_iter(buf + 4096, n, from);
+	copied = copy_from_iter(buf, n, from);
 	mutex_lock(&m->io);
 	if (m->fenced || !f->links) {
 		ret = m->fenced ? -EIO : -EOPNOTSUPP;
 		goto out;
 	}
-	if (append) {
-		struct kiocb check = *iocb;
-		size_t eof = f->size;
-		loff_t allowed = n;
-
-		/* The same lock serializes EOF selection, truncate, rename,
-		 * and publication. Let Linux enforce the caller's file limit. */
-		ret = generic_write_checks_count(&check, &allowed);
-		if (ret)
-			goto out;
-		if (check.ki_pos != eof || eof > limit) {
-			m->fenced = true;
-			ret = -EIO;
-			goto out;
-		}
-		accepted =
-#include "native_append_count.inc"
-		;
-		accepted = min(accepted, (size_t)allowed);
-		if (!accepted) {
-			ret = copied ? -EFBIG : -EFAULT;
-			goto out;
-		}
-		pos = eof;
-		job.bytes = buf + 4096;
-		job.len = accepted;
-	} else {
-		/* A concurrent truncate may have changed the positioned bound. */
-		if ((u64)pos > f->size || n > f->size - pos) {
-			ret = -EOPNOTSUPP;
-			goto out;
-		}
-		if (!copied) {
-			ret = -EFAULT;
-			goto out;
-		}
-		ret = tidefs_canon_sector(m, f->offset, buf);
-		if (!ret)
-			ret = tidefs_canon_verify(buf, m->dataset, f->ino, f->version, f->size, f->digest);
-		if (ret) {
-			m->fenced = true;
-			goto out;
-		}
-		accepted = copied;
-		memcpy(buf + 64 + pos, buf + 4096, accepted);
-		job.bytes = buf + 64;
-		job.len = f->size;
+	/* Linux checks the task and filesystem size limits. Selecting append
+	 * EOF here also orders the write against truncate and other writers. */
+	allowed = n;
+	ret = generic_write_checks_count(&check, &allowed);
+	if (ret)
+		goto out;
+	if ((append && check.ki_pos != f->size) || f->size > limit) {
+		m->fenced = true;
+		ret = -EIO;
+		goto out;
 	}
+	if ((u64)check.ki_pos >= limit) {
+		ret = -EFBIG;
+		goto out;
+	}
+	start = check.ki_pos;
+	accepted =
+#include "native_write_count.inc"
+	;
+	accepted = min(accepted, (size_t)allowed);
+	if (!accepted) {
+		ret = copied ? -EFBIG : -EFAULT;
+		goto out;
+	}
+	job.bytes = buf;
+	job.offset = start;
+	job.len = accepted;
 	ret = tc_run(&job);
 	if (!ret) {
 		f->offset = job.updated.offset;
 		f->version = job.updated.version;
 		memcpy(f->digest, job.updated.digest, sizeof(f->digest));
-		iocb->ki_pos = pos + accepted;
-		if (append) {
+		iocb->ki_pos = start + accepted;
+		if (iocb->ki_pos > f->size) {
 			f->size = iocb->ki_pos;
 			i_size_write(inode, f->size);
 		}
