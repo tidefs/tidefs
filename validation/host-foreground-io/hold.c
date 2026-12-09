@@ -88,7 +88,9 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
     ssize_t n = real(fd, buf, count, offset);
     const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
     const char *done = getenv("TIDEFS_TEST_OBSERVE_WRITE_DONE");
+    const char *observe_tag = getenv("TIDEFS_TEST_OBSERVE_WRITE_TAG");
     if (n >= 4096 && (size_t)n == count && arm && done && !access(arm, F_OK) &&
+        (!observe_tag || memmem(buf, count, observe_tag, strlen(observe_tag))) &&
         matches_member(fd, getenv("TIDEFS_TEST_OBSERVE_WRITE_MEMBER"))) {
         int marker = open(done, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
         if (marker < 0) {

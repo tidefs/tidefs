@@ -37,6 +37,8 @@ if sys.argv[1] == 'actor':
 
 if sys.argv[1] == 'direct-writer':
     fd = os.open(sys.argv[2], os.O_WRONLY | os.O_DIRECT)
+    print('open', flush=True)
+    assert sys.stdin.buffer.read(1) == b'g'
     payload = Path(sys.argv[3]).read_bytes()
     with mmap.mmap(-1, len(payload)) as buffer:
         buffer[:] = payload
@@ -56,7 +58,7 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'manifest-read', 'manifest-control', 'singleton-service-loss',
                     'receipt-overwrite', 'receipt-overwrite-control',
                     'read-owner-loss', 'read-single-worker',
-                    'detached-file', 'detached-file-control', 'detached-file-cut')
+                    'detached-file', 'detached-file-control', 'detached-file-cut', 'detached-file-child')
 detached_file = scenario.startswith('detached-file')
 manifest_test = scenario.startswith('manifest-')
 receipt_test = manifest_test or scenario.startswith('receipt-')
@@ -146,7 +148,8 @@ class Pool:
         if detached_file and not scenario.endswith('-control') and '--read-only' not in flags:
             mount_env['TIDEFS_TEST_DETACHED_FILE_WRITES'] = '1'
             mount_env['TIDEFS_FUSE_OP_DIAGNOSTICS'] = '1'
-        mount_env['TIDEFS_CONTENT_CHUNK_SIZE'] = '65536'
+        if detached_file:
+            mount_env['TIDEFS_CONTENT_CHUNK_SIZE'] = '65536'
         with self.log.open('ab') as log:
             self.owner = sp.Popen([cli, 'pool', 'mount', self.name, self.mount,
                                    *flags, '--devices', *self.members],
@@ -260,10 +263,12 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
         if detached_file:
             tag = b'qa-held-mounted-body-apt2'
             held_payload = tag + payload[len(tag):65536]
-            other_payload = random.Random(657).randbytes(65536)
+            observe_tag = b'qa-independent-mounted-body-bpt2'
+            other_payload = observe_tag + random.Random(657).randbytes(65536 - len(observe_tag))
             (row / 'held-data').write_bytes(held_payload)
             (row / 'other-data').write_bytes(other_payload)
             service_env.update(TIDEFS_TEST_STALL_WRITE_TAG=tag.decode(),
+                               TIDEFS_TEST_OBSERVE_WRITE_TAG=observe_tag.decode(),
                                TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / 'a/member'),
                                TIDEFS_TEST_OBSERVE_WRITE_DONE=str(sibling))
         if mirror:
@@ -282,20 +287,38 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                 pool.put('guard', guard)
             if detached_file:
                 a = pools[0]
-                first, other = (a.mount / name for name in ('held', 'other'))
-                a.put(first.name, b'')
-                a.put(other.name, b'')
+                child = scenario.endswith('-child')
+                other_dir = a.mount / 'child' if child else a.mount
+                if child:
+                    result = sp.run([cli, 'dataset', 'create', 'filesystem', a.name + '/child'], env=env,
+                                    capture_output=True, timeout=15)
+                    assert result.returncode == 0, (result.stdout, result.stderr)
+                    assert mounted(other_dir)
+                first, other = a.mount / 'held', other_dir / 'other'
+                for path in (first, other):
+                    path.touch(exist_ok=False)
+                    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
                 assert first.stat().st_size == 0
                 with first.open('rb') as previous:
                     assert previous.read() == b''
+                def direct_writer(path, payload):
+                    proc = sp.Popen([sys.executable, __file__, 'direct-writer', path, payload],
+                                    stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE)
+                    writers.append(proc)
+                    assert select([proc.stdout], [], [], 5)[0] and proc.stdout.readline() == b'open\n'
+                    return proc
+                held = direct_writer(first, row / 'held-data')
+                second = direct_writer(other, row / 'other-data')
                 arm.touch()
-                held = sp.Popen([sys.executable, __file__, 'direct-writer', first, row / 'held-data'],
-                                stdout=sp.PIPE, stderr=sp.PIPE)
-                writers.append(held)
+                held.stdin.write(b'g')
+                held.stdin.flush()
                 until(lambda: ready.exists() and ready.stat().st_size != 0, held)
-                second = sp.Popen([sys.executable, __file__, 'direct-writer', other, row / 'other-data'],
-                                  stdout=sp.PIPE, stderr=sp.PIPE)
-                writers.append(second)
+                second.stdin.write(b'g')
+                second.stdin.flush()
                 if scenario.endswith('-control'):
                     try:
                         second.communicate(timeout=1.5)
@@ -321,8 +344,11 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     if scenario.endswith('-cut'):
                         a.kill()
                         assert held.wait(timeout=10) != 0
+                        log_start = a.log.stat().st_size
                         a.start('--read-only', wait=False)
                         assert a.owner.wait(timeout=8) != 0 and not mounted(a.mount)
+                        refusal = a.log.read_bytes()[log_start:].decode()
+                        assert 'still has delegated member I/O in flight' in refusal, refusal
                         release.write(b'g')
                         time.sleep(.25)
                     else:
