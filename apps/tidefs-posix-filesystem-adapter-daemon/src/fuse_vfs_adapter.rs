@@ -41655,13 +41655,15 @@ mod tests {
                 .is_empty(),
             "write-through cache writes must not leave dirty page mirrors"
         );
-        let page = fixture
-            .adapter
-            .write_page_cache
-            .lookup(ino, 0)
-            .expect("dirty mirror remains resident");
-        assert_eq!(page.data(), payload.as_slice());
-        assert!(!page.is_dirty());
+        {
+            let page = fixture
+                .adapter
+                .write_page_cache
+                .lookup(ino, 0)
+                .expect("dirty mirror remains resident");
+            assert_eq!(page.data(), payload.as_slice());
+            assert!(!page.is_dirty());
+        } // Release the cache guard before syncfs inspects the dirty index.
 
         fixture
             .adapter
