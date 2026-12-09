@@ -912,6 +912,10 @@ early block reply. On `b8ddd25fe` and with no dirty leaf it waited. The test
 confirmed the full cross-leaf callback and exact cleared and adjacent bytes.
 Fresh-map authentication and the combined reservation remain guarded.
 
+**Taken — mounted ublk discard and write-zeroes planning up to 256 KiB (snajpagent):**
+use the existing two-leaf planner for larger clear requests. Leave fresh
+authentication and combined capacity admission under the Pool lock.
+
 **Mounted ublk reads disjoint from pending edits:** in the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
 FUSE synced during a held member read that stopped immediately before a
