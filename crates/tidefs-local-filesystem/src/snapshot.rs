@@ -2199,6 +2199,13 @@ mod tests {
             )
             .expect("corrupt released root manifest");
 
+        // A native deletion has no result for a deferred deadlist. It must
+        // still fail before selecting a catalog without the snapshot.
+        let before = fs.selected_current_root_summary().expect("selected root before native delete");
+        fs.delete_snapshot("released").expect_err("native delete must refuse corrupt manifest");
+        assert_eq!(fs.selected_current_root_summary().unwrap(), before);
+        assert_eq!(fs.snapshot_summary("released").unwrap(), released);
+
         let report = fs
             .apply_vfssend2_snapshot_mutation(&SnapshotMutation::delete(root_id, "released"))
             .expect("receive delete should not fail on deadlist derivation");
@@ -2229,7 +2236,38 @@ mod tests {
             Err(FileSystemError::SnapshotNotFound { .. })
         ));
 
+        drop(fs);
+        let fs = reopen_fs(&dir);
+        assert!(matches!(fs.snapshot_summary("released"), Err(FileSystemError::SnapshotNotFound { .. })));
+        assert_eq!(fs.read_file("/retained.bin").unwrap(), b"deadlist receive trigger");
+        drop(fs);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "replication-io")]
+    #[test]
+    fn received_delete_refuses_corrupt_surviving_snapshot_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut fs = new_fs(dir.path());
+        seed_file(&mut fs, "/f", b"first");
+        let keep = fs.create_snapshot("keep").unwrap();
+        fs.write_file("/f", 0, b"later").unwrap();
+        let remove = fs.create_snapshot("remove").unwrap();
+        assert_ne!(keep.source_transaction_id, remove.source_transaction_id);
+        let id = record_root_id(&fs, "remove");
+        let before = fs.selected_current_root_summary().unwrap();
+        fs.store.pool_mut().put(
+            tidefs_local_object_store::DeviceIoClass::Metadata,
+            crate::object_keys::transaction_manifest_object_key(keep.source_transaction_id),
+            b"corrupt retained manifest",
+        ).unwrap();
+        let error = fs.apply_vfssend2_snapshot_mutation(&SnapshotMutation::delete(id, "remove"))
+            .expect_err("a corrupt surviving manifest is not a deferred release");
+        assert!(matches!(error, FileSystemError::CorruptState { reason: "transaction manifest checksum does not match root commit" }));
+        assert_eq!(fs.selected_current_root_summary().unwrap(), before);
+        assert_eq!(fs.snapshot_summary("remove").unwrap(), remove);
+        assert_eq!(fs.snapshot_summary("keep").unwrap(), keep);
+        assert_eq!(fs.read_file("/f").unwrap(), b"later");
     }
 
     #[test]
