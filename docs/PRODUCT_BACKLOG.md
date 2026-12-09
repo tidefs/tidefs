@@ -622,10 +622,12 @@ it waited. Exact contents survived reopen: allocated zeros still reported as
 data, and zeros written over a hole left it unallocated. Partial chunks
 remain guarded. Placement, retirement, and sync order are unchanged.
 
-**Taken — detached short EOF-chunk FUSE overwrite (snajpagent):**
-prepare same-size overwrites that supply every byte of the final short chunk
-from an aligned offset. Keep writes that leave any predecessor bytes in that
-chunk guarded. Do not change placement, retirement, or durability.
+**Detached short EOF-chunk FUSE overwrite:** same-size overwrites that
+supply every byte of the final short chunk can encode outside the Pool
+owner. In the [Linux FUSE regression](../validation/local-write-preparation/README.md),
+the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
+it waited. An overwrite leaving old bytes in the last chunk still waited.
+Exact bytes and file length survived reopen. Durability order is unchanged.
 
 **POSIX append preserves unrelated read views:** mounted `O_APPEND` selects
 EOF and stages the write under one owner guard, without withdrawing another
