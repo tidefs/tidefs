@@ -5124,10 +5124,30 @@ carriers backed by a quorum.
 
 ### M5: voter-loss replay on the installed receipt-reclamation candidate
 
-**Taken — release integration (b851):** carry the same `4a4910e65` package
-through the existing raw clustered FUSE warm-stream lost-reply and guest
-block receipt-loss/ublk handback cases. This claims the combined installed
-run only, not healthy ublk recovery or the quorum apply work in progress.
+The same `4a4910e65` package passed the raw clustered FUSE cut. The
+fixture withheld the second durable reply on the already-used TLS edit
+stream and killed the leader VM. The retained FUSE descriptor recovered
+exact bytes through the surviving pair and after all voters rebooted.
+All three reopened members verified exactly two committed edits, and a
+replacement writer verified the bytes and returned its grant.
+
+The guest block case withheld the elected voter's full 245-byte reply and
+killed its VM. A survivor supplied the receipt; the guest flushed without
+resubmitting the write. After all voters reopened their original media,
+Linux ublk read both guest blocks and the hole, synced a third block and
+returned the grant. A fresh guest read all three blocks and the hole.
+Separately, a direct minority write returned `EIO` and a healed majority
+refused another attachment while the faulted grant remained live. The run
+did not resolve that grant or establish the failed range's later outcome.
+These are separate Linux VM fault domains, not independent physical hosts;
+this does not cover clustered native carriers or clustered virtiofs.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Voter and consumer input list | `d0b074c3d84617c32868db3ad59a30d3203f3c1ce905932af76d5b77c7e86668` |
+| Clustered FUSE warm-stream cut | `7831ce932b448bd151b04d2b1a59066208fdb7628ea5318e291d12b6501cf49c` |
+| Guest block lost receipt and ublk handback | `bcd299633da3dcbf42001b6977c70e5570ab154d57fb02a59cc444cf8d8b47b9` |
+| Guest block minority refusal | `32d96607765227cabec43f54215945693f8466cb71d379bbf1d725fd400bf819` |
 
 ### M3–M5: carry the installed snapshot-admission candidate through handoff and voter loss
 
