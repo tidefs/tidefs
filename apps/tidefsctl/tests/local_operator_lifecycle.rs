@@ -147,6 +147,46 @@ impl Drop for Pool<'_> {
 }
 
 #[test]
+#[ignore = "requires writable TideFS runtime directories"]
+fn pool_import_no_mount_keeps_a_live_owner_until_export() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "headless");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let imported = json(ctl()
+        .args(["pool", "import", &pool.name, "--no-mount", "--devices"])
+        .arg(&pool.member));
+    assert_eq!(imported["state"], "Active");
+    assert_eq!(imported["owner_kind"], "fuse");
+    assert!(imported["mountpoint"].is_null());
+    assert!(!pool.mount.exists());
+    let pid = imported["pid"].as_u64().unwrap();
+    for fd in fs::read_dir(format!("/proc/{pid}/fd")).unwrap() {
+        match fs::read_link(fd.unwrap().path()) {
+            Ok(path) => assert_ne!(path, Path::new("/dev/fuse")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => panic!("inspect unmounted owner file descriptor: {error}"),
+        }
+    }
+    let status = json(ctl().args(["pool", "status", &pool.name]));
+    assert_eq!(status["pid"], imported["pid"]);
+    assert!(status["mountpoint"].is_null());
+    assert!(status["carrier_statfs"].is_null());
+    assert!(status["physical_capacity"]["total_bytes"].as_u64().unwrap() > 0);
+    let again = json(ctl()
+        .args(["pool", "import", &pool.name, "--devices"])
+        .arg(&pool.member));
+    assert_eq!(again["pid"], imported["pid"]);
+    assert_eq!(again["already_owned"], true);
+    assert!(again["mountpoint"].is_null());
+    let child = format!("{}/child", pool.name);
+    json(ctl().args(["fs", "create", &child, "--no-mount"]));
+    pool.export();
+    let scan = json(ctl().args(["pool", "scan", "--devices"]).arg(&pool.member));
+    assert_eq!(scan["devices"][0]["pool_state"], "EXPORTED");
+    assert!(!ctl().args(["pool", "status", &pool.name]).output().unwrap().status.success());
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn pool_import_starts_the_root_owner_and_reopens_data() {
     let work = tempfile::tempdir().unwrap();

@@ -1656,7 +1656,7 @@ impl Drop for PidFileGuard {
 struct StartedMount {
     snapshot_export: bool,
     shutdown: Arc<AtomicBool>,
-    session: fuser::BackgroundSession,
+    session: Option<fuser::BackgroundSession>,
     live_owner: Option<live_owner::LiveOwnerHandle>,
     queue_depth_engine: live_owner::LiveOwnerEngine,
     background_scheduler: Option<Arc<Mutex<Option<BackgroundScheduler>>>>,
@@ -1669,6 +1669,7 @@ struct StartedMount {
 fn start_mount(
     config: &MountConfig,
     import_owner: Option<&mut tidefs_pool_import::PoolImportOwner>,
+    mount: bool,
 ) -> Result<StartedMount, String> {
     use std::fs;
 
@@ -1702,8 +1703,10 @@ fn start_mount(
         fs::create_dir_all(&config.backing_dir)
             .map_err(|e| format!("create backing dir {}: {e}", config.backing_dir.display()))?;
     }
-    prepare_mountpoint_directory(&config.mountpoint)
-        .map_err(|e| format!("create mountpoint {}: {e}", config.mountpoint.display()))?;
+    if mount {
+        prepare_mountpoint_directory(&config.mountpoint)
+            .map_err(|e| format!("create mountpoint {}: {e}", config.mountpoint.display()))?;
+    }
 
     let root_auth_key = match config.runtime.root_authentication_key {
         Some(key) => key,
@@ -1998,9 +2001,10 @@ fn start_mount(
         };
         #[cfg(not(target_os = "linux"))]
         let engine = VfsLocalFileSystem::new(lfs);
-        let mut engine = engine
-            .with_sync_guarantee(sync_guarantee)
-            .with_live_mountpoint(config.mountpoint.display().to_string());
+        let mut engine = engine.with_sync_guarantee(sync_guarantee);
+        if mount {
+            engine = engine.with_live_mountpoint(config.mountpoint.display().to_string());
+        }
         if effective_mode.read_only {
             engine
                 .set_timestamp_policy(tidefs_inode_attributes::timestamp::TimestampPolicy::Noatime)
@@ -2126,63 +2130,68 @@ fn start_mount(
         }
     }
 
-    let mut options = vec![
-        if effective_mode.read_only {
-            fuser::MountOption::RO
-        } else {
-            fuser::MountOption::RW
-        },
-        fuser::MountOption::FSName(config.runtime.fs_name.clone()),
-    ];
-    options.extend(fuse_mount_options_for_mode(
-        &config.runtime.mount_options,
-        effective_mode.read_only,
-    ));
-    if !config.foreground && !options.contains(&fuser::MountOption::AllowOther) {
-        options.push(fuser::MountOption::AllowOther);
-    }
-    if effective_mode.writeback_cache {
-        options.push(fuser::MountOption::WritebackCache);
-    }
-
-    let session = fuser::spawn_mount2(adapter, &config.mountpoint, &options)
-        .map_err(|e| format!("FUSE mount: {e}"))?;
-
-    if session.guard.is_finished() {
-        return Err(
-            "FUSE background session exited during mount; refusing a hung mountpoint".to_string(),
-        );
-    }
-    let initialized = session
-        .wait_until_initialized(std::time::Duration::from_secs(MOUNT_FUSE_INIT_TIMEOUT_SECS))
-        .map_err(|error| format!("wait for FUSE INIT: {error}"))?;
-    if !initialized {
-        return Err(format!(
-            "FUSE kernel initialization did not complete within {MOUNT_FUSE_INIT_TIMEOUT_SECS}s"
+    let mut session = if mount {
+        let mut options = vec![
+            if effective_mode.read_only {
+                fuser::MountOption::RO
+            } else {
+                fuser::MountOption::RW
+            },
+            fuser::MountOption::FSName(config.runtime.fs_name.clone()),
+        ];
+        options.extend(fuse_mount_options_for_mode(
+            &config.runtime.mount_options,
+            effective_mode.read_only,
         ));
-    }
-    if session.guard.is_finished() {
-        return Err(
-            "FUSE background session exited during kernel initialization; refusing a hung mountpoint"
-                .to_string(),
+        if !config.foreground && !options.contains(&fuser::MountOption::AllowOther) {
+            options.push(fuser::MountOption::AllowOther);
+        }
+        if effective_mode.writeback_cache {
+            options.push(fuser::MountOption::WritebackCache);
+        }
+
+        let session = fuser::spawn_mount2(adapter, &config.mountpoint, &options)
+            .map_err(|e| format!("FUSE mount: {e}"))?;
+
+        if session.guard.is_finished() {
+            return Err(
+                "FUSE background session exited during mount; refusing a hung mountpoint".to_string(),
+            );
+        }
+        let initialized = session
+            .wait_until_initialized(std::time::Duration::from_secs(MOUNT_FUSE_INIT_TIMEOUT_SECS))
+            .map_err(|error| format!("wait for FUSE INIT: {error}"))?;
+        if !initialized {
+            return Err(format!(
+                "FUSE kernel initialization did not complete within {MOUNT_FUSE_INIT_TIMEOUT_SECS}s"
+            ));
+        }
+        if session.guard.is_finished() {
+            return Err(
+                "FUSE background session exited during kernel initialization; refusing a hung mountpoint"
+                    .to_string(),
+            );
+        }
+        let notifier = session.notifier();
+        *notifier_cell.lock().unwrap() = Some(notifier.clone());
+        dataset_replacement.install_kernel_cache_invalidator(notifier);
+
+        let mode = if effective_mode.read_only { "RO" } else { "RW" };
+        eprintln!(
+            "Mounted TideFS (VFS engine) at {} ({mode})",
+            config.mountpoint.display()
         );
-    }
-    let notifier = session.notifier();
-    *notifier_cell.lock().unwrap() = Some(notifier.clone());
-    dataset_replacement.install_kernel_cache_invalidator(notifier);
 
-    let mode = if effective_mode.read_only { "RO" } else { "RW" };
-    eprintln!(
-        "Mounted TideFS (VFS engine) at {} ({mode})",
-        config.mountpoint.display()
-    );
-
-    // Refuse idmapped mounts: TideFS does not support idmapped mount
-    // UID/GID translation in the current FUSE adapter boundary.
-    if let Err(err) = check_idmapped_mount(&config.mountpoint) {
-        session.join();
-        return Err(err);
-    }
+        // Refuse idmapped mounts: TideFS does not support idmapped mount
+        // UID/GID translation in the current FUSE adapter boundary.
+        if let Err(err) = check_idmapped_mount(&config.mountpoint) {
+            session.join();
+            return Err(err);
+        }
+        Some(session)
+    } else {
+        None
+    };
     #[cfg(feature = "cluster")]
     let mut cluster_vfs_rpc_owner = match config
         .mount_authority
@@ -2198,7 +2207,9 @@ fn start_mount(
         }) {
         Ok(owner) => owner,
         Err(error) => {
-            session.join();
+            if let Some(session) = session.take() {
+                session.join();
+            }
             return Err(error);
         }
     };
@@ -2225,7 +2236,7 @@ fn start_mount(
                     rebuild_only: config.rebuild_only,
                 };
                 // Cluster teardown has a separate lease-authority boundary.
-                let start_owner = if config.mount_authority.is_cluster_authorized() {
+                let start_owner = if !mount || config.mount_authority.is_cluster_authorized() {
                     live_owner::start_fuse_owner
                 } else {
                     live_owner::start_mounted_fuse_owner
@@ -2243,7 +2254,9 @@ fn start_mount(
                         let vfs_rpc_stop_error = cluster_vfs_rpc_owner
                             .as_mut()
                             .and_then(|owner| owner.stop().err());
-                        session.join();
+                        if let Some(session) = session.take() {
+                            session.join();
+                        }
                         #[cfg(feature = "cluster")]
                         if let Some(stop_error) = vfs_rpc_stop_error {
                             return Err(format!(
@@ -2420,9 +2433,15 @@ impl From<CanonicalMount> for MountRequest {
 }
 pub fn run_mount(config: impl Into<MountRequest>) -> Result<(), String> {
     match config.into() {
-        MountRequest::Existing(c) => run_existing_mount(*c),
+        MountRequest::Existing(c) => run_existing_mount(*c, true),
         MountRequest::Canonical(c) => canonical_mount::run(c),
     }
+}
+
+/// Serve an allocated local userspace owner without opening a FUSE session.
+/// The owned import guard follows the same startup unwind and export path.
+pub fn run_unmounted_pool(config: MountConfig) -> Result<(), String> {
+    run_existing_mount(config, false)
 }
 
 /// Bootstrap the TideFS FUSE mount lifecycle.
@@ -2438,7 +2457,15 @@ pub fn run_mount(config: impl Into<MountRequest>) -> Result<(), String> {
 ///
 /// Returns a human-readable string on store-open, adapter-init, FUSE mount,
 /// startup-unwind, or clean-export failure.
-fn run_existing_mount(mut config: MountConfig) -> Result<(), String> {
+fn run_existing_mount(mut config: MountConfig, mount: bool) -> Result<(), String> {
+    if !mount && (config.import_owner.is_none() || config.pool_uuid.is_none()
+        || config.pool_name.is_none() || !config.mountpoint.as_os_str().is_empty()
+        || config.rebuild_only || config.mount_authority.is_cluster_authorized()
+        || config.snapshot_name.is_some() || config.dataset_path.as_deref() != Some("root"))
+    {
+        // Drop the unadmitted claim without publishing a live owner.
+        return Err("unmounted startup requires an ordinary local Pool import".into());
+    }
     let mut import_owner = config.import_owner.take();
     let _pid_guard = match PidFileGuard::from_environment() {
         Ok(guard) => guard,
@@ -2472,7 +2499,7 @@ fn run_existing_mount(mut config: MountConfig) -> Result<(), String> {
         shared_pool_owner,
         #[cfg(feature = "cluster")]
         mut cluster_vfs_rpc_owner,
-    } = match start_mount(&config, import_owner.as_mut()) {
+    } = match start_mount(&config, import_owner.as_mut(), mount) {
         Ok(started) => started,
         Err(primary_error) => {
             let mut errors = vec![primary_error];
@@ -2496,7 +2523,7 @@ fn run_existing_mount(mut config: MountConfig) -> Result<(), String> {
         }
     };
 
-    if config.debug {
+    if config.debug && mount {
         eprintln!("tidefsctl: FUSE session active, Ctrl-C to stop");
     }
 
@@ -2551,7 +2578,7 @@ fn run_existing_mount(mut config: MountConfig) -> Result<(), String> {
             }
             Some(_) => std::thread::yield_now(),
         }
-        if session.guard.is_finished() {
+        if session.as_ref().is_some_and(|session| session.guard.is_finished()) {
             shutdown.store(true, Ordering::Release);
         }
     }
@@ -2601,7 +2628,9 @@ fn run_existing_mount(mut config: MountConfig) -> Result<(), String> {
     });
     #[cfg(not(feature = "cluster"))]
     let cluster_vfs_rpc_owner_result: Result<(), String> = Ok(());
-    session.join();
+    if let Some(session) = session {
+        session.join();
+    }
     let mounted_close_result = shared_pool_owner
         .borrow_mut()
         .close_mounted()

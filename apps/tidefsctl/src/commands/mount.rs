@@ -131,7 +131,7 @@ impl Default for PoolMountRuntimeArgs {
 /// devices and mounted through this userspace harness. When `--devices` is
 /// absent, `pool_name` identifies an already imported pool and must route
 /// through that pool's live runtime owner.
-#[derive(Args, Debug)]
+#[derive(Args, Debug, Default)]
 pub struct PoolMountArgs {
     /// Pool name (imported-pool identity; not a backing-directory path)
     pub pool_name: String,
@@ -673,6 +673,23 @@ fn build_cluster_client_mount(
 /// 2. Launch the FUSE daemon on the runtime metadata directory.
 /// 3. Route already-imported pools through the live runtime owner.
 pub fn handle_mount(args: PoolMountArgs) {
+    start_userspace(args, true);
+}
+
+pub(super) fn serve_unmounted(pool_name: String, devices: Vec<PathBuf>, read_only: bool) {
+    start_userspace(
+        PoolMountArgs {
+            pool_name,
+            devices: Some(devices),
+            filesystem: "root".into(),
+            read_only,
+            ..PoolMountArgs::default()
+        },
+        false,
+    );
+}
+
+fn start_userspace(args: PoolMountArgs, mount: bool) {
     validate_rebuild_only_mount(&args).unwrap_or_else(|error| {
         eprintln!("tidefsctl pool mount: {error}");
         process::exit(1);
@@ -759,13 +776,15 @@ pub fn handle_mount(args: PoolMountArgs) {
     }
     // Route a reachable owner. Otherwise import exclusion, not cached owner
     // metadata or an ACTIVE label, decides whether this process may own mount.
-    super::live_owner::route_reachable_owner_for_uuid_with_args(
-        "pool",
-        "mount",
-        &args.pool_name,
-        existing_config.pool_uuid,
-        live_args.clone(),
-    );
+    if mount {
+        super::live_owner::route_reachable_owner_for_uuid_with_args(
+            "pool",
+            "mount",
+            &args.pool_name,
+            existing_config.pool_uuid,
+            live_args.clone(),
+        );
+    }
 
     // Complete all CLI preflight before activating labels or acquiring the
     // import exclusion. The unique import owner is created only immediately
@@ -1047,6 +1066,10 @@ pub fn handle_mount(args: PoolMountArgs) {
                 );
                 process::exit(1);
             }
+            if !mount {
+                eprintln!("tidefsctl pool import: another owner holds the Pool");
+                process::exit(1);
+            }
             super::live_owner::route_imported_with_format_and_args(
                 "pool",
                 "mount",
@@ -1127,8 +1150,14 @@ pub fn handle_mount(args: PoolMountArgs) {
         runtime,
     };
 
-    if let Err(err) = tidefs_posix_filesystem_adapter_daemon::run_mount(config) {
-        eprintln!("tidefsctl pool mount: {err}");
+    let run = if mount {
+        tidefs_posix_filesystem_adapter_daemon::run_mount(config)
+    } else {
+        tidefs_posix_filesystem_adapter_daemon::run_unmounted_pool(config)
+    };
+    if let Err(err) = run {
+        let operation = if mount { "mount" } else { "import" };
+        eprintln!("tidefsctl pool {operation}: {err}");
         process::exit(1);
     }
 }

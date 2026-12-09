@@ -172,7 +172,7 @@ pub enum PoolCommand {
         json: bool,
     },
 
-    /// Start a userspace pool owner and mount the root filesystem
+    /// Start a userspace pool owner and mount the root filesystem by default
     Import {
         /// Name of the pool.
         #[arg(value_parser = parse_pool_name)]
@@ -185,6 +185,13 @@ pub enum PoolCommand {
         /// Mount the root filesystem at this path; omit to use a private runtime directory
         #[arg(long, requires = "devices")]
         mountpoint: Option<PathBuf>,
+
+        /// Keep the imported owner live without mounting filesystems
+        #[arg(long, conflicts_with = "mountpoint")]
+        no_mount: bool,
+
+        #[arg(long, hide = true, requires_all = ["no_mount", "devices"], conflicts_with_all = ["mountpoint", "lock_dir", "encryption_envelope", "json"])]
+        foreground_owner: bool,
 
         /// Request read-only import; this does not remount a live pool
         #[arg(long = "read-only")]
@@ -586,6 +593,8 @@ pub fn handle_pool(cmd: PoolCommand) {
             pool_name,
             devices,
             mountpoint,
+            no_mount,
+            foreground_owner,
             read_only,
             lock_dir,
             encryption_envelope,
@@ -594,6 +603,8 @@ pub fn handle_pool(cmd: PoolCommand) {
             pool_name,
             devices,
             mountpoint,
+            no_mount,
+            foreground_owner,
             read_only,
             lock_dir,
             encryption_envelope,
@@ -1119,7 +1130,7 @@ fn handle_pool_create(
                 encryption_envelope.as_deref().filter(|_| encrypt_pool),
                 false,
             ) {
-                Ok(pid) => Some((pid, mount.mountpoint.clone())),
+                Ok(pid) => Some((pid, mount.mountpoint.clone().expect("create requested a mount"))),
                 Err(err) => {
                     if json {
                         println!(
@@ -1285,6 +1296,8 @@ fn handle_pool_import(
     pool_name: String,
     devices: Option<Vec<PathBuf>>,
     mountpoint: Option<PathBuf>,
+    no_mount: bool,
+    foreground_owner: bool,
     read_only: bool,
     lock_dir: Option<PathBuf>,
     encryption_envelope: Option<PathBuf>,
@@ -1315,6 +1328,11 @@ fn handle_pool_import(
         );
     };
 
+    if foreground_owner {
+        super::mount::serve_unmounted(pool_name, devices, read_only);
+        return;
+    }
+
     let mut owner_args = live_args;
     if let Some(path) = mountpoint.as_ref() {
         owner_args.0.insert("mountpoint".into(), LivePoolAdminArg::String(path.display().to_string()));
@@ -1341,14 +1359,14 @@ fn handle_pool_import(
         owner_args,
     );
 
-    let launch = || -> Result<(u32, PathBuf), String> {
+    let launch = || -> Result<(u32, Option<PathBuf>), String> {
         if lock_dir.as_deref().is_some_and(|path| path != std::path::Path::new("/run/tidefs/import")) {
             return Err("starting the owner requires the standard /run/tidefs/import lock directory".into());
         }
         if encryption_envelope.is_some() {
             return Err(tidefs_pool_import::ImportError::EncryptedFilesystemMountUnsupported.to_string());
         }
-        let mut mount = super::auto_mount::AutoMount::prepare_import(mountpoint.as_deref(), config.pool_uuid)?;
+        let mut mount = super::auto_mount::AutoMount::prepare_import(mountpoint.as_deref(), config.pool_uuid, !no_mount)?;
         let pid = mount.start(&pool_name, &devices, None, read_only)?;
         Ok((pid, mount.mountpoint.clone()))
     };
@@ -1363,7 +1381,7 @@ fn handle_pool_import(
             "pid": pid,
             "already_owned": false,
         })),
-        Ok((pid, path)) => println!("pool imported: {pool_name}\n  owner:      fuse (pid {pid})\n  mountpoint: {}", path.display()),
+        Ok((pid, path)) => println!("pool imported: {pool_name}\n  owner:      fuse (pid {pid})\n  mountpoint: {}", path.as_deref().map_or_else(|| "not mounted".into(), |path| path.display().to_string())),
         Err(err) => {
             if json {
                 println!("{}", serde_json::json!({"ok": false, "command": "pool import", "pool_name": pool_name, "error": err}));

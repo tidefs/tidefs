@@ -23,3 +23,14 @@ Definition import_ready (exact_owner matched_mount : bool) :=
 Theorem mounted_import_requires_exact_owner_and_mount owner mounted :
   import_ready owner mounted = true -> owner = true /\ mounted = true.
 Proof. now destruct owner, mounted. Qed.
+
+Inductive ImportMode := WithMount | WithoutMount.
+
+(* Owner readiness is mandatory in both modes. Headless import must neither
+   require a FUSE mount nor report one. *)
+Definition owner_ready (mode : ImportMode) (owner mounted : bool) :=
+  andb owner (match mode with WithMount => mounted | WithoutMount => negb mounted end).
+
+Theorem unmounted_import_needs_live_owner_and_no_mount owner mounted :
+  owner_ready WithoutMount owner mounted = true -> owner = true /\ mounted = false.
+Proof. now destruct owner, mounted. Qed.

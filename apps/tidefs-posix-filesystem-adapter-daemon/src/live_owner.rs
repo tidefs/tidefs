@@ -2629,11 +2629,13 @@ fn pool_status(
             let Some(mut owner) = pool_owner.try_borrow_mut() else {
                 return pool_status_owner_busy();
             };
-            let statfs = owner.status_statfs()
-                .map_err(|errno| format!("live owner statfs failed with {errno:?}"));
+            let statfs = (!manifest.mountpoint.is_empty()).then(|| {
+                owner.status_statfs()
+                    .map_err(|errno| format!("live owner statfs failed with {errno:?}"))
+            });
             (
                 owner.pool_topology_status(),
-                Some(statfs),
+                statfs,
                 owner.pool_runtime().physical_capacity(),
                 Some(pool_owner.read_cache_budget().0),
             )
@@ -2776,7 +2778,7 @@ fn pool_status_json(
         "owner_kind": manifest.owner_kind,
         "pid": manifest.pid,
         "owner_metadata_dir": manifest.backing_dir,
-        "mountpoint": manifest.mountpoint,
+        "mountpoint": (!manifest.mountpoint.is_empty()).then_some(&manifest.mountpoint),
         "socket_path": manifest.socket_path,
         "health": pool_health_label(topology.health),
         "access": if topology.read_only { "ReadOnly" } else { "ReadWrite" },
@@ -2826,7 +2828,7 @@ fn pool_status_text(
             manifest.owner_kind,
             manifest.pid,
             manifest.backing_dir,
-            manifest.mountpoint,
+            if manifest.mountpoint.is_empty() { "not mounted" } else { &manifest.mountpoint },
             topology.expected_members,
             topology.present_members,
             topology.missing_members,
@@ -2904,7 +2906,7 @@ fn already_owned(
         "owner_kind": manifest.owner_kind,
         "pid": manifest.pid,
         "backing_dir": manifest.backing_dir,
-        "mountpoint": manifest.mountpoint,
+        "mountpoint": (!manifest.mountpoint.is_empty()).then_some(&manifest.mountpoint),
         "operation": operation,
         "already_owned": true,
     });
@@ -2913,7 +2915,8 @@ fn already_owned(
     } else {
         LivePoolAdminResponse::ok_text(format!(
             "pool already imported: {}\n  owner:      {} (pid {})\n  mountpoint: {}",
-            manifest.pool_name, manifest.owner_kind, manifest.pid, manifest.mountpoint
+            manifest.pool_name, manifest.owner_kind, manifest.pid,
+            if manifest.mountpoint.is_empty() { "not mounted" } else { &manifest.mountpoint }
         ))
     }
 }

@@ -14,7 +14,7 @@ use rustix::process::{kill_process, Pid, Signal};
 
 pub(super) struct AutoMount {
     pub(super) uuid: [u8; 16],
-    pub(super) mountpoint: PathBuf,
+    pub(super) mountpoint: Option<PathBuf>,
     runtime: PathBuf,
     executable: PathBuf,
     remove_failed_mountpoint: bool,
@@ -22,27 +22,31 @@ pub(super) struct AutoMount {
 
 impl AutoMount {
     pub(super) fn prepare(mountpoint: Option<&Path>) -> Result<Self, String> {
-        Self::prepare_inner(mountpoint, None)
+        Self::prepare_inner(mountpoint, None, true)
     }
 
     pub(super) fn prepare_import(
         mountpoint: Option<&Path>,
         uuid: [u8; 16],
+        mount: bool,
     ) -> Result<Self, String> {
-        Self::prepare_inner(mountpoint, Some(uuid))
+        Self::prepare_inner(mountpoint, Some(uuid), mount)
     }
 
     fn prepare_inner(
         mountpoint: Option<&Path>,
         imported_uuid: Option<[u8; 16]>,
+        mount: bool,
     ) -> Result<Self, String> {
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open("/dev/fuse")
-            .map_err(|err| {
-                format!("cannot open /dev/fuse: {err}")
-            })?;
+        if mount {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open("/dev/fuse")
+                .map_err(|err| {
+                    format!("cannot open /dev/fuse: {err}")
+                })?;
+        }
         let executable =
             std::env::current_exe().map_err(|err| format!("locate tidefsctl: {err}"))?;
         let mut uuid = [0; 16];
@@ -62,6 +66,15 @@ impl AutoMount {
             .mode(0o700)
             .create(&runtime)
             .map_err(|err| format!("create {}: {err}", runtime.display()))?;
+        if !mount {
+            return Ok(Self {
+                uuid: imported_uuid.unwrap_or(uuid),
+                mountpoint: None,
+                runtime,
+                executable,
+                remove_failed_mountpoint: false,
+            });
+        }
         let mountpoint = mountpoint.map_or_else(|| runtime.join("root"), Path::to_owned);
         let prepared = (|| {
             let parent = mountpoint
@@ -94,7 +107,7 @@ impl AutoMount {
         match prepared {
             Ok((mountpoint, remove_failed_mountpoint)) => Ok(Self {
                 uuid: imported_uuid.unwrap_or(uuid),
-                mountpoint,
+                mountpoint: Some(mountpoint),
                 runtime,
                 executable,
                 remove_failed_mountpoint,
@@ -124,9 +137,12 @@ impl AutoMount {
             .open(&log_path)
             .map_err(|err| format!("open {}: {err}", log_path.display()))?;
         let mut cmd = Command::new(&self.executable);
-        cmd.arg0(format!("tidefsd {pool}"))
-            .args(["pool", "mount", pool])
-            .arg(&self.mountpoint);
+        cmd.arg0(format!("tidefsd {pool}"));
+        if let Some(path) = self.mountpoint.as_ref() {
+            cmd.args(["pool", "mount", pool]).arg(path);
+        } else {
+            cmd.args(["pool", "import", pool, "--no-mount", "--foreground-owner"]);
+        }
         if let Some(envelope) = envelope {
             cmd.arg("--encryption-envelope").arg(envelope);
         }
@@ -173,11 +189,11 @@ impl AutoMount {
                     log_path.display()
                 ));
             }
-            if super::live_owner::created_mount_ready(
+            if super::live_owner::launched_owner_ready(
                 pool,
                 self.uuid,
                 pid,
-                &self.mountpoint,
+                self.mountpoint.as_deref(),
                 remaining,
             ) {
                 self.remove_failed_mountpoint = false;
@@ -191,7 +207,9 @@ impl AutoMount {
 impl Drop for AutoMount {
     fn drop(&mut self) {
         if self.remove_failed_mountpoint {
-            let _ = fs::remove_dir(&self.mountpoint);
+            if let Some(path) = self.mountpoint.as_ref() {
+                let _ = fs::remove_dir(path);
+            }
         }
         // A nonempty runtime directory contains the startup log. Keep it.
         let _ = fs::remove_dir(&self.runtime);

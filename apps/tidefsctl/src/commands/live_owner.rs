@@ -881,11 +881,11 @@ fn append_inventory_json(
 }
 
 /// Readiness requires the new FUSE child itself to answer for the exact pool.
-pub(crate) fn created_mount_ready(
+pub(crate) fn launched_owner_ready(
     pool: &str,
     uuid: [u8; 16],
     pid: u32,
-    mountpoint: &Path,
+    mountpoint: Option<&Path>,
     startup_remaining: Duration,
 ) -> bool {
     let root = pool_runtime_root();
@@ -924,11 +924,13 @@ pub(crate) fn created_mount_ready(
             };
             value.get("pid").and_then(serde_json::Value::as_u64) == Some(u64::from(pid))
                 && value.get("owner_kind").and_then(serde_json::Value::as_str) == Some("fuse")
-                && value
-                    .get("mountpoint")
-                    .and_then(serde_json::Value::as_str)
-                    .map(Path::new)
-                    == Some(mountpoint)
+                && match (mountpoint, value.get("mountpoint")) {
+                    (Some(expected), Some(serde_json::Value::String(actual))) => {
+                        Path::new(actual) == expected
+                    }
+                    (None, Some(serde_json::Value::Null)) => true,
+                    _ => false,
+                }
         }
         _ => false,
     }

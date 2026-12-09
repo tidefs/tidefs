@@ -228,7 +228,9 @@ To reopen an exported pool, set the same authentication key and run
 `tidefsctl pool import <pool> --devices <device>...`. This starts the
 userspace owner and mounts the root filesystem. Use `--mountpoint <path>`
 to choose the destination; otherwise the command reports the private
-runtime mountpoint. Importing an already live pool does not remount it.
+runtime mountpoint. Use `--no-mount` to start the owner without mounting a
+filesystem. The pool stays imported, answers `pool status`, and can be
+exported without a mount. Repeating an import never changes existing mounts.
 
 To serve named volumes without mounting FUSE, start `tidefsctl block attach
 <pool>/<volume> --devices <device>...` in the foreground. While it serves the
