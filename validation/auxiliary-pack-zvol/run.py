@@ -43,7 +43,7 @@ def ublk_present():
 
 
 @contextlib.contextmanager
-def attach(args, log, packs=None, trace=None, short_root=None):
+def attach(args, log, packs=None, trace=None, short_root=None, *, expect_fenced=False):
     assert not ublk_present()
     if packs is not None:
         args = [*args, '--pack-copy-dir', packs, '--pack-bytes', '65536', '--pack-follow']
@@ -63,7 +63,13 @@ def attach(args, log, packs=None, trace=None, short_root=None):
 
         yield wait_for(serving, log.read_text)
         child.send_signal(signal.SIGTERM)
-        assert child.wait(timeout=30) == 0, log.read_text()
+        status = child.wait(timeout=30)
+        if expect_fenced:
+            report = log.read_text()
+            assert status > 0 and 'final flush failed (I/O error: member storage: WriterFenced)' in report, report
+            assert 'unclean ublk close: final writable backend flush did not complete' in report, report
+        else:
+            assert status == 0, log.read_text()
         wait_for(lambda: not ublk_present(), log.read_text)
     finally:
         if child.poll() is None:
@@ -299,11 +305,13 @@ def damage_inside_span(fd, page, packs, data):
             assert os.pwrite(pack.fileno(), byte, at) == 1
 
 
-def check_binding_damage(args, work, member, packs, offset, data):
+def check_binding_damage(args, work, member, offset, data):
     with member.open('r+b', buffering=0) as backing, mmap.mmap(-1, BLOCK) as page:
         for i, at in enumerate((offset + 64, offset + BLOCK + 64)):
             log, trace = work / f'binding-damaged-{i}.log', work / f'binding-damaged-{i}.trace'
-            with attach(args, log, packs, trace) as disk:
+            packs = work / f'binding-damaged-{i}-packs'
+            packs.mkdir(mode=0o700)
+            with attach(args, log, packs, trace, expect_fenced=True) as disk:
                 wait_for_packs(packs, log)
                 with direct(disk, os.O_RDONLY) as fd:
                     assert os.preadv(fd, [page], 0) == BLOCK and page[:] == data[:BLOCK]
@@ -434,7 +442,7 @@ def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_roo
             assert counts['arena'] + counts['binding_pair'] + frame_reads(size, [0]) == expected[size, 0] + 1, counts
             print('damaged frame inside a span: exactly one member fallback', dict(counts), flush=True)
     if expect_binding and not short_binding:
-        check_binding_damage(args, work, member, packs, binding_offset, data)
+        check_binding_damage(args, work, member, binding_offset, data)
 
 
 if __name__ == '__main__':
