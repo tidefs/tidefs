@@ -2482,6 +2482,17 @@ allocation ownership on reopen. A read of the selected mapping alone does
 not protect its range from a subsequent checkpoint or reuse. No mounted
 write, physical discard, or durable allocation policy changed.
 
+A follow-up Linux pilot (`3f02e109f`) used the normal raw checkpoint writer to
+reserve one bounded body region. On writable reopen, raw replay recovered the
+region before the first append. A later append and checkpoint left the selected
+body byte-for-byte intact; another reopen followed the same Pool receipt. An
+otherwise valid selected checkpoint whose region overlapped the append window
+refused both writable and read-only opens without changing the image. Both
+targeted tests and all 16 raw checkpoint regressions passed. The pilot refuses
+new body allocations after reopen and does not recycle a completed address even
+before reopen. Keep it off `master`: it does not recover the selected extent
+map, reopen body admission, or qualify mounted writes or performance.
+
 A second Linux release test (`ccad5ddef`, landed as `2c08389fb`) used the
 existing Pool root receipt to select a 96-byte test mapping after installing,
 syncing and verifying the exact detached frame. The raw sequence and old

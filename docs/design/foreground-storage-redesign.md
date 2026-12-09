@@ -543,6 +543,16 @@ Recovery follows exact authenticated extent references; it never concludes
 that a frame was selected just because it is valid or sits next to a
 selected frame. A selected mapping with a missing or wrong extent refuses.
 
+Raw import can repair or append control records before the runtime opens its
+canonical mapping. One way to keep those writes safe is to recover a protected
+body region from the selected member geometry and exclude it from control
+placement before writable open. That geometry says where body allocation is
+allowed, not which bytes inside it are free. Keep body allocation disabled
+until the canonical root's exact allocation state, including retained roots,
+has been verified. New pointer publication must not require rewriting the raw
+inventory. Measure space stranded by the split and how it can be resized; a
+fixed private region is not a production allocation policy.
+
 The reservation and on-disk reference must use a distinct allocation birth
 for the addressed body. Do not spend or skip the raw append sequence to
 reserve one: the current replay scanner needs the exact next sequence even
