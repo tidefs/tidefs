@@ -52,6 +52,28 @@ Theorem healthy_gates_preserve_clean_barrier :
   admit (effective_owner false false) (Flush false) = LowerSync.
 Proof. reflexivity. Qed.
 
+(* The owner holds the Pool while it extends a reservation. The lower
+   publisher returns to Converged only after its successful verification;
+   failure returns with ReservationPending. Either gate's failure must
+   refuse ordinary edits and flushes before a second carrier can stage. *)
+Inductive reservation_state := Converged | ReservationPending.
+Definition finish_reservation result :=
+  match result with Confirmed => Converged | Uncertain => ReservationPending end.
+Definition reservation_fence state :=
+  match state with Converged => false | ReservationPending => true end.
+
+Theorem failed_reservation_refuses_every_volume_request runtime_fence r :
+  admit (effective_owner runtime_fence
+    (reservation_fence (finish_reservation Uncertain))) r = Refuse.
+Proof. apply pool_fence_refuses_every_volume_request. Qed.
+
+Theorem confirmed_reservation_preserves_clean_barrier :
+  admit (effective_owner false
+    (reservation_fence (finish_reservation Confirmed))) (Flush false) = LowerSync.
+Proof. reflexivity. Qed.
+
+Print Assumptions failed_reservation_refuses_every_volume_request.
+Print Assumptions confirmed_reservation_preserves_clean_barrier.
 Print Assumptions pool_fence_refuses_every_volume_request.
 Print Assumptions healthy_gates_preserve_clean_barrier.
 Print Assumptions uncertain_publication_refuses_every_volume_request.

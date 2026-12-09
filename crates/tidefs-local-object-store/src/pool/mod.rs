@@ -5841,11 +5841,14 @@ impl Pool {
 
     /// Report a lower-layer fence to owners before they accept buffered edits.
     /// A closed gate on a read-only or locked Pool is not a new failure, and
-    /// explicit lifecycle transitions keep their own recovery rules.
+    /// explicit topology transitions keep their own recovery rules. A pending
+    /// generation reservation observed after the owner released its borrow
+    /// did not finish and cannot authorize new buffered edits.
     #[must_use]
     pub fn mutation_requires_reopen(&self) -> bool {
         self.canonical_root_selection_uncertain
             || self.requires_receipt_authority_recovery()
+            || matches!(self.receipt_generation_authority_state, ReceiptGenerationAuthorityState::ReservationPending { .. })
             || (!self.read_only
                 && !self.locked
                 && self.receipt_generation_authority_state == ReceiptGenerationAuthorityState::Converged
