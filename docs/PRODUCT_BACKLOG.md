@@ -9270,10 +9270,28 @@ recovery. Reuse the canonical receipt checks where they agree; do not add a
 second owner. Keep native intent, standalone reboot custody and cluster
 admission in their own lanes.
 
-Session 926a is checking the ordinary mounted named ublk receipt selector:
-what a cold owner may serve after one or both selector copies fail, and
-what the same open device must refuse when the second selector sync fails.
-This does not cover the separate raw span selector or standalone custody.
+On Linux `7.0.0-44-generic`, the `868f6dda8` mounted owner recovered
+an acknowledged named ublk overwrite after a VM kill with both fixed
+receipt selectors intact or with either copy separately erased. The live
+page, guard, holes, and snapshot rollback matched exactly. With both
+copies erased, two read-only and two writable attempts each refused
+because no selector authenticated. In a separate arm, a torn second
+selector sync made the original descriptor return `EIO` on sync, retry,
+and a later write. The first selector had persisted: after the VM kill,
+a new owner recovered the overwrite and exact snapshot. A failed sync
+does not promise that the write was rolled back. This checks the fixed
+receipt selectors, not the separate raw span selectors or physical power
+loss. Output manifest SHA-256:
+`610c0d87ff3136808de847e899dad88236b3e7a10198f079559307e1b8b5b420`.
+
+**Taken — session 926a, mounted import label activation.** The refused
+read-only attempts left the member hash unchanged. The refused writable
+attempts released the import claim but rewrote 33 bytes in the leading
+label during activation and unwind, before opening the Store. Hold the
+exact import claim across the existing read-only probe, and defer label
+activation until that probe admits a writable owner. A refusal at the
+probe must not change any member bytes. This does not change standalone
+carrier custody, active-owner export, or the on-media layout.
 
 The ordinary mounted Linux ublk trace at `3c5d08e11` recorded 36 backing
 flushes in 12 direct 4 KiB write-and-sync operations: one shared prepare
