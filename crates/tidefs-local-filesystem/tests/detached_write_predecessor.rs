@@ -12,7 +12,8 @@ use tidefs_local_filesystem::{
     RootAuthenticationKey, DEFAULT_FILE_PERMISSIONS,
 };
 use tidefs_local_object_store::{host_foreground_io::Client, StoreOptions};
-use tidefs_vfs_engine::{RequestCtx, VfsEngine, VfsEngineStatFs, O_WRONLY};
+use tidefs_posix_semantics::O_WRONLY;
+use tidefs_vfs_engine::{RequestCtx, VfsEngine, VfsEngineStatFs};
 
 struct Host(Child);
 
