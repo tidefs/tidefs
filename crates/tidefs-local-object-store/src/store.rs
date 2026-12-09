@@ -9897,11 +9897,7 @@ impl LocalObjectStore {
         record.format_version = RECORD_FORMAT_VERSION;
         record.raw_window_epoch = 0;
         let frame = encode_record_frame(record, payload);
-        let mut bytes = Vec::with_capacity(
-            RECORD_HEADER_LEN + payload.len() + RECORD_FOOTER_LEN + INTEGRITY_TRAILER_V2_LEN,
-        );
-        frame.append_to(&mut bytes);
-        file.write_all_at(&bytes, destination.record_offset)
+        frame.write_all_at(file, destination.record_offset)
             .map_err(|source| io_error("stage inventory-only record", path, source))?;
         Ok(InventoryInstall {
             destination,
@@ -12093,6 +12089,54 @@ impl EncodedRecordFrame<'_> {
         out.extend_from_slice(&self.footer);
         out.extend_from_slice(&self.trailer);
     }
+
+    #[cfg(target_os = "linux")]
+    fn write_all_at(&self, file: &File, offset: u64) -> io::Result<()> {
+        use io::IoSlice;
+
+        let mut parts = [
+            IoSlice::new(&self.header),
+            IoSlice::new(self.payload),
+            IoSlice::new(&self.footer),
+            IoSlice::new(&self.trailer),
+        ];
+        write_positioned_slices(&mut parts, offset, |parts, at| {
+            rustix::io::pwritev(file, parts, at).map_err(Into::into)
+        })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn write_all_at(&self, file: &File, offset: u64) -> io::Result<()> {
+        let mut bytes = Vec::with_capacity(
+            RECORD_HEADER_LEN + self.payload.len() + RECORD_FOOTER_LEN + INTEGRITY_TRAILER_V2_LEN,
+        );
+        self.append_to(&mut bytes);
+        file.write_all_at(&bytes, offset)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn write_positioned_slices(
+    mut parts: &mut [io::IoSlice<'_>],
+    mut offset: u64,
+    mut write: impl FnMut(&[io::IoSlice<'_>], u64) -> io::Result<usize>,
+) -> io::Result<()> {
+    while !parts.is_empty() {
+        match write(parts, offset) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(written) => {
+                io::IoSlice::advance_slices(&mut parts, written);
+                if !parts.is_empty() {
+                    offset = offset.checked_add(written as u64).ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidInput, "frame write offset overflow")
+                    })?;
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 // Frame only. The caller still owns space checks, offsets, and the zero tail.
@@ -14548,6 +14592,47 @@ mod block_device_open_tests {
                 reason: "invalid selected raw span descriptor"
             })
         ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn positioned_frame_output_retries_only_the_unwritten_suffix() {
+        use io::{ErrorKind, IoSlice};
+
+        let mut parts = [IoSlice::new(b"ab"), IoSlice::new(b""), IoSlice::new(b"cdef")];
+        let mut seen: Vec<(u64, Vec<u8>)> = Vec::new();
+        write_positioned_slices(&mut parts, 37, |parts, at| {
+            seen.push((at, parts.iter().flat_map(|part| part.iter().copied()).collect()));
+            match seen.len() {
+                1 => Err(ErrorKind::Interrupted.into()),
+                2 => Ok(3),
+                3 => Ok(3),
+                _ => panic!("submitted data after the frame was complete"),
+            }
+        })
+        .unwrap();
+        assert_eq!(seen, [(37, b"abcdef".to_vec()), (37, b"abcdef".to_vec()), (40, b"def".to_vec())]);
+
+        for error in [None, Some(ErrorKind::Other)] {
+            let mut parts = [IoSlice::new(b"abc")];
+            let mut calls = 0;
+            let result = write_positioned_slices(&mut parts, 37, |parts, at| {
+                calls += 1;
+                match calls {
+                    1 => {
+                        assert_eq!(at, 37);
+                        Ok(1)
+                    }
+                    2 => {
+                        assert_eq!(at, 38);
+                        assert_eq!(&*parts[0], b"bc");
+                        error.map_or(Ok(0), |kind| Err(kind.into()))
+                    }
+                    _ => panic!("retried a terminal frame write result"),
+                }
+            });
+            assert_eq!(result.unwrap_err().kind(), error.unwrap_or(ErrorKind::WriteZero));
+        }
     }
 
     #[test]
