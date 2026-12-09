@@ -3600,10 +3600,15 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
-**Taken — snajpagent, positioned inventory frame output:** remove the
-redundant packed record copy in Linux inventory-only relocation using the
-shared encoder. Keep the replay stream, provider, allocator, and selector
-order unchanged; validate actual raw relocation and reopen.
+Linux raw inventory relocation writes the four shared frame slices without
+packing a second buffer. On a fresh loop device, the before/after trace
+showed one 384 KiB positioned write at the same offset. A damaged staged
+copy still refused selection and reopened the exact predecessor. All 43
+focused Store checks passed, including short-write handling. The replay
+append, selector order, and non-Linux writer are unchanged. This removes
+one userspace copy; it does not qualify async rebake or establish a
+throughput gain. Result log SHA-256:
+`bfe2188349ff6960965da5a37c3117f96e9c61884fff09407115c7a5db0bcf2b`.
 
 The private rebake candidate (`tidefs/tidefs@3bb1c7a67`) built the prepared
 append in one sealed backing using the shared frame encoder. The provider
