@@ -4,10 +4,21 @@ set -eu
 bb=/bin/busybox
 pool=mirrorcut
 other() { case "$1" in spare) echo spare2;; spare2) echo spare;; *) exit 2;; esac; }
+list_catalog() {
+    attempts=0
+    until tidefsctl "$1" list --pool "$pool" >/catalog-list.log 2>&1; do
+        $bb grep -Fq 'live Pool owner busy; retry dataset list' /catalog-list.log || {
+            $bb cat /catalog-list.log; return 1;
+        }
+        attempts=$((attempts + 1))
+        [ "$attempts" -lt 40 ] || { $bb cat /catalog-list.log; return 1; }
+        $bb sleep 0.05
+    done
+}
 verify() {
     current=$1
     absent=$(other "$current")
-    tidefsctl volume list --pool "$pool" >/catalog-list.log
+    list_catalog volume
     # The first column holds the fully qualified name.
     $bb awk -v kept="$pool/$current" -v missing="$pool/$absent" '
         $1 == kept { present++ }
@@ -17,20 +28,24 @@ verify() {
 }
 verify_filesystems() {
     stopped=$1
-    tidefsctl filesystem list --pool "$pool" >/catalog-list.log
+    list_catalog filesystem
     $bb awk -v prefix="$pool/new" -v stop="$stopped" '
-        index($1,prefix) == 1 {
+        index($1,prefix) == 1 && $1 != prefix "-control" {
             name=substr($1,length(prefix)+1)
             if (name !~ /^(0|[1-9][0-9]*)$/ || name >= stop || seen[name]++) exit 1
             count++
         }
-        END { if (count != stop) exit 1 }
+        $1 == prefix "-control" { control++ }
+        END { if (count != stop || control != 1) exit 1 }
     ' /catalog-list.log || { $bb cat /catalog-list.log; return 1; }
 }
 case "$1" in
 create)
     i=0
     while [ "$i" -lt 256 ]; do
+        # Flush prior raw-member page-cache writeback, not either product
+        # carrier. Preflight reads can otherwise trigger those old writes.
+        $bb sync /dev/vda
         before=$($bb awk '{print $7}' /sys/block/vda/stat)
         rc=0
         tidefsctl filesystem create "$pool/new$i" --no-mount >/create.log 2>&1 || rc=$?
@@ -79,15 +94,13 @@ verify)
     fs-*)
         count=${2#fs-}
         verify_filesystems "$count"
-        if [ "$count" -gt 0 ]; then
-            # Mount a selected initial transaction on reopen, not just its name.
-            $bb mkdir /newfs
-            tidefsctl pool mount "$pool/new0" /newfs --read-only
-            $bb grep -Fq " /newfs " /proc/mounts
-            contents=$($bb ls -A /newfs)
-            [ -z "$contents" ]
-            $bb umount /newfs
-        fi
+        # Mount a selected initial transaction on reopen, not just its name.
+        $bb mkdir /newfs
+        tidefsctl pool mount "$pool/new-control" /newfs --read-only
+        $bb grep -Fq " /newfs " /proc/mounts
+        contents=$($bb ls -A /newfs)
+        [ -z "$contents" ]
+        $bb umount /newfs
         ;;
     *) verify "$2";;
     esac

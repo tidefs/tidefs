@@ -255,6 +255,9 @@ elif [ "$pressure_seed" = yes ]; then
         # First confirm this same owner can rename the same volume with credit.
         tidefsctl volume rename "$pool/spare2" "$pool/spare"
     fi
+    if [ "$mode" = pressure-hold-create ]; then
+        tidefsctl filesystem create "$pool/new-control" --no-mount
+    fi
     case "$mode" in
     pressure-hold-catalog) M2_CATALOG_ACTION=rename m2-consumer "$mode" "$order";;
     pressure-hold-create) M2_CATALOG_ACTION=create m2-consumer pressure-hold-catalog "$order";;
