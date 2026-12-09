@@ -9934,11 +9934,15 @@ candidate changed none of those I/O counts. This traces successful 4 KiB
 `pread64` calls, not physical media I/O or time spent verifying metadata.
 No runtime, retention or recovery changes.
 
-**Taken — Pool cache delivery, canonical local read binding:** compare freshly
-authenticated catalog rows without allocating a temporary serialized catalog.
-Keep full-catalog equality, touched-map checks and error fencing; validate on
-the canonical ublk attachment with and without auxiliary packs. No new cache
-policy or clustered authority change.
+Canonical volume reads now compare the freshly authenticated catalog against
+the live rows without building a second catalog buffer. The comparison still
+covers the header and every dataset row, using the same row encoder as
+publication. Matched Linux direct ublk traces removed two catalog-sized
+allocation calls per 4 KiB or 128 KiB request, with and without auxiliary
+packs. Backing read counts were unchanged. Damage to either binding sector
+still fenced the attachment before pack I/O; fresh reopen, short combined
+reads and replayable reads returned exact bytes. This does not qualify
+latency or new cache policy.
 
 The auxiliary reader now fetches the header and first body frame together
 when opening a pack for slot zero. It still checks the pinned inode, header
