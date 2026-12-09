@@ -26,3 +26,14 @@ Proof.
 Qed.
 
 Print Assumptions held_body_survives_checkpoint.
+
+(* The recovered member need not know which body is selected before its
+   first control append. Quarantine the containing arena until the selected
+   allocation map has been checked and loaded. *)
+Definition within body arena := first arena <= first body /\ limit body <= limit arena.
+
+Theorem recovered_control_cannot_touch_a_selected_body arena body control byte :
+  within body arena -> disjoint arena control -> covers body byte -> ~ covers control byte.
+Proof. unfold within, disjoint, covers. lia. Qed.
+
+Print Assumptions recovered_control_cannot_touch_a_selected_body.
