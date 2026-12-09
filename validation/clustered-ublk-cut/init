@@ -67,6 +67,7 @@ for word in $(cat /proc/cmdline); do
 done
 . /role.env
 if [ "$trace_witness" = 1 ]; then export TIDEFS_TRACE_WARM_WITNESS=1; fi
+if [ "$joined_witness" = 1 ]; then export TIDEFS_PROBE_JOINED_WITNESS=1; fi
 links=0
 for p in /sys/class/net/*; do
     [ "${p##*/}" = lo ] && continue

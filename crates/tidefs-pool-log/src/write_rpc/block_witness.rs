@@ -12,7 +12,7 @@ use tidefs_canonical_frame::{
 use tidefs_delegation_rpc::{
     Access, BoundView, GrantOffer, Holder, Scope, VOLUME_BLOCK_BYTES as BLOCK,
 };
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 const CALL: u16 = 0x0313;
 const REPLY: u16 = 0x0314;
@@ -20,6 +20,26 @@ const REQUEST: usize = 120;
 const DIGEST: usize = 32;
 const RESPONSE: usize = 3 * DIGEST;
 const SIZES: [usize; 2] = [MAX_PAYLOAD, BLOCK - MAX_PAYLOAD];
+
+async fn send_witness(
+    stream: &mut (impl AsyncWrite + Unpin),
+    h: &[u8; HEADER],
+    body: &[u8],
+) -> io::Result<()> {
+    if std::env::var_os("TIDEFS_PROBE_JOINED_WITNESS").is_none() {
+        return send(stream, h, body).await;
+    }
+    if !matches!(body.len(), REQUEST | RESPONSE) {
+        return Err(bad());
+    }
+    let mut message = [0; HEADER + REQUEST];
+    let end = HEADER + body.len();
+    message[..HEADER].copy_from_slice(h);
+    message[HEADER..end].copy_from_slice(body);
+    stream.write_all(&message[..end]).await?;
+    stream.flush().await?;
+    stream.shutdown().await
+}
 
 pub(super) fn offset(d: &Domain, block: u64) -> io::Result<u64> {
     if !d.canonical_volume() || block >= d.volume_bytes / BLOCK as u64 {
@@ -110,7 +130,7 @@ pub(super) async fn serve(
         let reference = encode_into(key, fragment, &mut frame).map_err(|_| bad())?;
         out.copy_from_slice(&reference.digest);
     }
-    send(
+    send_witness(
         s,
         &header(d.pool, server_id(id), inc, round, REPLY, RESPONSE),
         &response,
@@ -167,7 +187,7 @@ impl Client {
                 REQUEST,
             );
             let want = correlation(&head, &b);
-            send(&mut s, &head, &b).await?;
+            send_witness(&mut s, &head, &b).await?;
             let mut head = [0; HEADER];
             s.read_exact(&mut head).await?;
             if head

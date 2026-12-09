@@ -174,6 +174,7 @@ def stage(opts, pool, dataset, genesis, tmp):
                                       f'writer4={WRITERS[3]}\nwriter5={WRITERS[4]}\nreader1={READERS[0]}\nreader2={READERS[1]}\nrxe={int(bool(opts.rxe_root))}\n'
                                       f'host_ram={opts.reader_host_ram if slot == 6 else "none"}\n'
                                       f'trace_witness={int(opts.warm_witness_timing)}\n'
+                                      f'joined_witness={int(opts.warm_witness_send == "joined")}\n'
                                       f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.warm_witness_timing or opts.reader_host_ram.startswith("fuse-"))}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n')
         overlay = tmp / f'role-{slot}.gz'
@@ -644,6 +645,9 @@ def measure_witness(lab, votes, source, commands):
             'warm witness phases exceed their enclosing call')
     require(lab.roce == before and any(lab.traffic[s, 6] > traffic[s, 6] for s in votes),
             'expected live voter traffic and no RXE payload')
+    print(f'WITNESS {lab.opts.warm_witness_send} TCP packets: '
+          f'{sum(lab.traffic[6, s] - traffic[6, s] for s in votes)} to voters, '
+          f'{sum(lab.traffic[s, 6] - traffic[s, 6] for s in votes)} from voters', flush=True)
     for tag, samples in [('direct', [x[1] for x in direct]), ('witness', [x[1] for x in sink]),
                          ('tcp', [x[1] for x in rpc]), ('tls', [x[2] for x in rpc]),
                          ('request-reply', [x[3] for x in rpc]),
@@ -1362,9 +1366,13 @@ def main():
                         help='start a reader without a paired source grant; check return and a distinct writer')
     parser.add_argument('--warm-witness-timing', action='store_true',
                         help='time one warm exact O_DIRECT block with witness tracing')
+    parser.add_argument('--warm-witness-send', choices=['split', 'joined'], default='split',
+                        help='compare the two fixed witness writes to one combined write')
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
     opts = parser.parse_args()
+    require(opts.warm_witness_timing or opts.warm_witness_send == 'split',
+            '--warm-witness-send joined needs the warm witness timing case')
     if opts.warm_witness_timing:
         require(opts.rxe_root and opts.blocks == 2 and opts.reader_cache_frames is None and
                 opts.reader_host_ram == 'none' and sum(v is True for v in vars(opts).values()) == 1,
