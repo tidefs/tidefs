@@ -1121,11 +1121,49 @@ discarded the reply, and dropped the pin did the exclusive read succeed.
 This verifies the read-side handoff with the real member pin; it does not
 exercise a shared executor, kernel cancellation, or write-range custody.
 
-The bounded executor still needs the same process cuts and a held write
-test. Keep its exact range and completion slot reserved after cancellation
-until the original operation reaches terminal collection. Reopen the exact
-successor after a fully funded control. Keep ordinary Store sync and
-selector repair unchanged.
+#### Release completion credit and append space separately
+
+`RootAppendPlan` checks member headroom while the Pool owner is held. It
+does not reserve a physical range after that borrow ends. The Store's
+prepublication batch holds the contiguous frames and terminal header in
+one mutable buffer; a later writer cannot pass an unresolved gap in that
+prefix. The private delegated-write provider retains the import claim
+until its positioned write returns. That excludes another import, not an
+overlapping allocation by the same live owner, and it does not prove a
+barrier or readback. A raw read pin does not supply write custody either.
+
+Keep one exact reservation on the existing Store append frontier for the
+first optional rebake. Under the Pool owner, bind the member incarnation,
+range including the terminal header, record births, and exact prepared
+bytes to the completion slot. The worker gets only those ranges and
+buffers. It neither advances the frontier nor updates the lookup index
+or selector. While the prefix is unresolved, operations that need that
+append tail wait outside the owner. Reads and work with independent
+ranges or on other members can still proceed. Do not reserve an optional
+prefix ahead of ready foreground work or create a second append arena to
+avoid this dependency.
+
+Return a reservation directly only if the transport proves it submitted
+nothing. After a possible post, cancellation suppresses the reply but does
+not return the slot or range. Collect the original terminal result and
+release the slot and buffers; keep an abandoned or failed write's range
+unavailable until recovery and the allocator prove it reusable. A current
+owner can install an exact verified completion through the existing
+publisher, but installation is not an acknowledgment. Do not keep a
+worker or completion slot occupied while recovery resolves the range.
+Charge quarantined bytes to the member until reconciliation. Do not admit
+another optional prefix on an unresolved frontier just because a worker
+slot is free.
+
+[RebakeWriteCustody.v](../../proofs/local-root/RebakeWriteCustody.v) checks
+these two release boundaries for one ticket. It assumes the provider can
+prove terminal release and the allocator can prove reuse eligibility.
+On Linux, hold an exact posted write, stop the requester, and test that a
+conflicting range and the charged result slot remain unavailable before
+terminal collection. After collection, check that the slot can be reused
+but the abandoned range is still excluded. Exercise a separate proven
+unsent withdrawal, then repeat the process cuts and exact reopen for a
+fully funded control. Keep ordinary Store sync and selector repair unchanged.
 
 Measure owner hold, foreground sync p95, validated bytes and refusals on
 the mounted carrier at equal durability and protection before comparing

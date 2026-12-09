@@ -3131,9 +3131,13 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
-**Taken — snajpagent, signed rebake write custody:** reconcile existing
-raw append planning and provider drain with exact-range and completion
-release. Design and model only; no raw append, host executor, or selector changes.
+`RebakeWriteCustody.v` checks separate release of write completion credit
+and append space. The serial append plan is not a reservation outside
+the Pool borrow, and the private provider's import lock does not exclude
+overlap within one Pool. A possibly posted write retains both charges
+until exact terminal collection. An abandoned or failed write can then
+release its completion slot but not its range without allocator evidence.
+No runtime change; a held-write carrier test remains open.
 
 Two Linux singleton runs (`tidefs/tidefs@20f577797` plus a scratch patch)
 held the existing detached member read pin in a one-result test slot after
