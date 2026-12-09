@@ -4735,6 +4735,14 @@ Run `validation/power-cut/run.py` with `--owner-loss`. This checks pending
 host operations, not guest resets, a lost reply after commit, or the pinned
 release package.
 
+### M3–M4: extend the installed M2 candidate through host and guest handoff
+
+**Taken — release integration agent:** use the already installed
+`25412ec7b5c12c2778336b1b771965c2821d3d42` candidate for host FUSE and
+ublk owner loss, indexed native block handback, and the two local guest
+reset cases with host readback. This is a package-regression slice, not
+clustered carrier development or a performance comparison.
+
 ### Exact-package M2–M4 VM run
 
 The locked Nix package at `9d1f0bd0088e359e57dd49804c6fd8ef36484318`
