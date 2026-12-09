@@ -20,4 +20,20 @@ Proof. unfold may_omit. intros Hin [_ Hnot]. apply Hnot. apply in_or_app. now ri
 Theorem selected_release_makes_nominated_last_edge_eligible released already live key :
   In key released -> ~ In key live -> may_omit (released ++ already) live key.
 Proof. unfold may_omit. intros Hin Hnot. split; [apply in_or_app; now left | exact Hnot]. Qed.
+(* An unreadable released manifest contributes no candidates. An unreadable
+   surviving manifest does not authorize selection of the deletion at all. *)
+Definition release_candidates (survivors_verified : bool)
+    (released : option (list Key)) (prior : list Key) : option (list Key) :=
+  if survivors_verified then
+    Some (match released with Some ks => ks ++ prior | None => prior end)
+  else None.
+
+Theorem unknown_survivor_blocks_selection released prior :
+  release_candidates false released prior = None.
+Proof. reflexivity. Qed.
+
+Theorem deferred_release_adds_no_omissions prior protected next key :
+  release_candidates true None prior = Some next ->
+  may_omit next protected key -> may_omit prior protected key.
+Proof. cbn. intros H. now inversion H. Qed.
 End SnapshotReclaimPublication.

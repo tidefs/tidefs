@@ -510,7 +510,11 @@ impl LocalFileSystem {
     /// On a canonical raw singleton, nominate objects alongside the root
     /// that removes the snapshot. An early queue write does not release its
     /// predecessor: the checkpoint subtracts the actual selected roots.
-    pub(crate) fn stage_raw_snapshot_release(&mut self, record: &SnapshotRecord) -> Result<()> {
+    pub(crate) fn stage_raw_snapshot_release(
+        &mut self,
+        record: &SnapshotRecord,
+        on_invalid_released_manifest: impl FnOnce(FileSystemError) -> Result<()>,
+    ) -> Result<()> {
         if !crate::checkpoint_retirement_enabled(self.store.pool())
             || !snapshot_record_retains_data(record)
             || self.state.snapshots.values().any(|retained| {
@@ -545,7 +549,16 @@ impl LocalFileSystem {
             protected.extend(pages);
             protected.extend(manifest.entries.into_iter().map(|entry| entry.object_key));
         }
-        let (manifest, pages) = read(&record.root)?;
+        // A bad surviving root cannot authorize a deletion. Only the walk of
+        // the released root is advisory for received deletes. On corrupt input
+        // nominate nothing; leave the extent pins for deferred reclaim.
+        let (manifest, pages) = match read(&record.root) {
+            Ok(released) => released,
+            Err(error @ (FileSystemError::CorruptState { .. } | FileSystemError::Decode { .. })) => {
+                return on_invalid_released_manifest(error);
+            }
+            Err(error) => return Err(error),
+        };
         let mut queue = self.filesystem.reclaim_queue.lock().unwrap();
         let mut nominate = |key: tidefs_local_object_store::ObjectKey, family| {
             let id = ReclaimObjectKey(*key.as_bytes());
@@ -733,6 +746,7 @@ impl LocalFileSystem {
     pub(crate) fn delete_clone_without_deadlist(
         &mut self,
         name: impl AsRef<str>,
+        on_invalid_released_manifest: impl FnOnce(FileSystemError) -> Result<()>,
     ) -> Result<(SnapshotSummary, SnapshotRecord)> {
         self.ensure_mutation_allowed("delete mounted filesystem clone")?;
         let name = name.as_ref();
@@ -776,7 +790,7 @@ impl LocalFileSystem {
             self.rollback_mutation_delta();
             return Err(error);
         }
-        if let Err(error) = self.stage_raw_snapshot_release(&record) {
+        if let Err(error) = self.stage_raw_snapshot_release(&record, on_invalid_released_manifest) {
             self.rollback_mutation_delta();
             return Err(error);
         }
@@ -789,7 +803,7 @@ impl LocalFileSystem {
 
     pub fn delete_clone(&mut self, name: impl AsRef<str>) -> Result<SnapshotSummary> {
         self.ensure_mutation_allowed("delete mounted filesystem clone")?;
-        let (summary, record) = self.delete_clone_without_deadlist(name)?;
+        let (summary, record) = self.delete_clone_without_deadlist(name, Err)?;
         self.enqueue_released_snapshot_deadlist(&record)?;
         Ok(summary)
     }
@@ -881,8 +895,13 @@ impl LocalFileSystem {
         summary: SnapshotSummary,
         record: &SnapshotRecord,
         mutation: &SnapshotMutation,
+        deferred: Option<FileSystemError>,
     ) -> SnapshotMutationApplyReport {
-        match self.enqueue_released_snapshot_deadlist(record) {
+        let result = match deferred {
+            Some(error) => Err(error),
+            None => self.enqueue_released_snapshot_deadlist(record),
+        };
+        match result {
             Ok(()) => SnapshotMutationApplyReport::Deleted(summary),
             Err(err) => SnapshotMutationApplyReport::DeletedWithDeferredDeadlist {
                 summary,
@@ -921,9 +940,14 @@ impl LocalFileSystem {
                     "snapshot-record deletion",
                     "snapshot root",
                 )?;
+                let mut deferred = None;
+                let defer_invalid = |error| {
+                    deferred = Some(error);
+                    Ok(())
+                };
                 let result = match record.kind {
-                    SnapshotKind::Snapshot => self.delete_snapshot_without_deadlist(&name),
-                    SnapshotKind::Clone => self.delete_clone_without_deadlist(&name),
+                    SnapshotKind::Snapshot => self.delete_snapshot_without_deadlist(&name, defer_invalid),
+                    SnapshotKind::Clone => self.delete_clone_without_deadlist(&name, defer_invalid),
                     SnapshotKind::Bookmark => {
                         return Err(FileSystemError::Unsupported {
                             operation: "apply VFSSEND2 snapshot deletion",
@@ -936,6 +960,7 @@ impl LocalFileSystem {
                         summary,
                         &deleted_record,
                         mutation,
+                        deferred,
                     )),
                     Err(FileSystemError::SnapshotHeld {
                         name,

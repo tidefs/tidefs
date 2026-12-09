@@ -9458,6 +9458,7 @@ impl PoolDatasetOwner {
     pub(crate) fn delete_snapshot_without_deadlist(
         &mut self,
         name: impl AsRef<str>,
+        on_invalid_released_manifest: impl FnOnce(FileSystemError) -> Result<()>,
     ) -> Result<(SnapshotSummary, SnapshotRecord)> {
         self.ensure_mutation_allowed("delete mounted filesystem snapshot")?;
         let name = snapshot_name_bytes(name.as_ref())?;
@@ -9499,7 +9500,7 @@ impl PoolDatasetOwner {
             self.rollback_mutation_delta();
             return Err(error);
         }
-        if let Err(error) = self.stage_raw_snapshot_release(&record) {
+        if let Err(error) = self.stage_raw_snapshot_release(&record, on_invalid_released_manifest) {
             self.rollback_mutation_delta();
             return Err(error);
         }
@@ -9512,7 +9513,7 @@ impl PoolDatasetOwner {
 
     pub fn delete_snapshot(&mut self, name: impl AsRef<str>) -> Result<SnapshotSummary> {
         self.ensure_mutation_allowed("delete mounted filesystem snapshot")?;
-        let (summary, record) = self.delete_snapshot_without_deadlist(name)?;
+        let (summary, record) = self.delete_snapshot_without_deadlist(name, Err)?;
         self.enqueue_released_snapshot_deadlist(&record)?;
         Ok(summary)
     }
