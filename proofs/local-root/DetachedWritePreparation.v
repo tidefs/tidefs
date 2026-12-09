@@ -306,3 +306,17 @@ Proof.
   assert (B : (start + offset <? eof) = true) by (apply Nat.ltb_lt; lia).
   rewrite A, B. cbn. f_equal. lia.
 Qed.
+
+(* With EOF at a grain boundary, the first appended chunk and every
+   later chunk are disjoint from all previously visible bytes. *)
+Theorem aligned_append_preserves_old_chunk grain chunks appended index offset prior patch :
+  index < chunks -> offset < grain ->
+  overwrite_range_byte (chunks * grain) (chunks * grain + appended)
+    prior patch (index * grain + offset) = prior (index * grain + offset).
+Proof.
+  intros Hindex Hoffset. unfold overwrite_range_byte.
+  assert (H : (chunks * grain <=? index * grain + offset) = false).
+  { apply Nat.leb_gt. assert ((index + 1) * grain <= chunks * grain) by
+      (apply Nat.mul_le_mono_r; lia). nia. }
+  now rewrite H.
+Qed.

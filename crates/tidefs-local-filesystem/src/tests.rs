@@ -141,6 +141,12 @@ fn detached_tail_overwrite_is_rejected_after_an_overlapping_write() {
     check_detached_overwrite_is_rejected_after_an_overlapping_write(2 * chunk + tail, &[(2 * chunk, tail)]);
 }
 
+#[test]
+fn detached_append_is_rejected_after_an_overlapping_write() {
+    let chunk = content_chunk_size() as usize;
+    check_detached_overwrite_is_rejected_after_an_overlapping_write(3 * chunk, &[(3 * chunk, chunk / 2)]);
+}
+
 fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, extents: &[(usize, usize)]) {
     let root = tempfile::tempdir().unwrap();
     let member = root.path().join("member.img");
@@ -157,12 +163,15 @@ fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, 
     fs.write_file_by_inode(inode, 0, &bytes).unwrap();
     fs.sync_inode(inode).unwrap();
     for &(start, len) in extents {
+        if start + len > bytes.len() {
+            bytes.resize(start + len, 0);
+        }
         bytes[start..start + len].fill(0x24);
         fs.write_file_by_inode(inode, start as u64, &bytes[start..start + len]).unwrap();
     }
     assert_eq!(fs.detached_file_image_size(inode), Some(extents.iter().map(|&(_, len)| len as u64).sum()));
     let image = fs.pin_detached_file(inode).unwrap();
-    assert_eq!(image.base_size, bytes.len() as u64);
+    assert_eq!(image.base_size, size as u64);
     assert!(image.encode().unwrap().is_some());
     assert!(fs.detached_file_image_is_current(inode, &image));
 

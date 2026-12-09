@@ -32,6 +32,8 @@ LARGE_OVERWRITE = hashlib.shake_256(b"a larger file image").digest(768 << 10)
 LARGE_PREVIOUS = hashlib.shake_256(b"the larger predecessor").digest(len(LARGE_OVERWRITE))
 TAIL_SIZE = 320 << 10
 TAIL_OVERWRITES = ("overwrite-tail", "overwrite-tail-partial")
+APPENDS = ("append-aligned", "append-unaligned")
+APPEND_BYTES = CHILD[:64 << 10]
 LARGE_OVERWRITES = ("overwrite-large-chunk", "overwrite-large-full", "overwrite-disjoint",
                     "overwrite-disjoint-unaligned")
 DISJOINT_OVERWRITES = ("overwrite-disjoint", "overwrite-disjoint-unaligned")
@@ -74,10 +76,14 @@ def overwrite(shape):
 
 def actor(kind, path, child_sync, sparse, shape):
     flags = os.O_WRONLY
-    if kind in NEW_FILES and not (kind == "child" and shape in OVERWRITES):
+    if kind == "child" and shape in APPENDS:
+        flags |= os.O_APPEND
+    elif kind in NEW_FILES and not (kind == "child" and shape in OVERWRITES):
         flags |= os.O_CREAT | os.O_EXCL
     fd = os.open(path, flags, 0o600)
-    if kind == "child" and shape in OVERWRITES:
+    if kind == "child" and shape in APPENDS:
+        assert os.write(fd, APPEND_BYTES) == len(APPEND_BYTES)
+    elif kind == "child" and shape in OVERWRITES:
         for start, data in overwrite(shape):
             assert os.pwrite(fd, data, start) == len(data)
     elif kind == "child" and shape:
@@ -144,7 +150,8 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
                 gate_chunk = {"shared-chunk": "1", "four": "2", "five": "2",
                               "overwrite-chunk": "1", "overwrite-chunk-zero": "1",
                               "overwrite-hole-zero": "2", "overwrite-tail": "2",
-                              "overwrite-tail-partial": "2",
+                              "overwrite-tail-partial": "2", "append-aligned": "3",
+                              "append-unaligned": "2",
                               "overwrite-large-chunk": "4", "overwrite-disjoint": "4",
                               "overwrite-disjoint-unaligned": "4"}.get(shape)
                 if instrument and gate_chunk:
@@ -205,7 +212,11 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
             ok("dataset", "create", "filesystem", name + "/child")
             assert os.path.ismount(mnt / "child")
             child_path, root_path = mnt / "child" / "new", mnt / "root"
-            if shape in OVERWRITES:
+            if shape in APPENDS:
+                previous = PREVIOUS if shape == "append-aligned" else PREVIOUS[:TAIL_SIZE]
+                child_path.write_bytes(previous)
+                fsync(child_path, os.O_RDONLY)
+            elif shape in OVERWRITES:
                 previous = LARGE_PREVIOUS if shape in LARGE_OVERWRITES else PREVIOUS
                 if shape in TAIL_OVERWRITES:
                     previous = previous[:TAIL_SIZE]
@@ -354,7 +365,9 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
             ok("pool", "export", name)
             assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
             owner = mount("reopen", False)
-            if shape in OVERWRITES:
+            if shape in APPENDS:
+                assert child_path.read_bytes() == previous + APPEND_BYTES
+            elif shape in OVERWRITES:
                 expected = bytearray(previous)
                 for start, data in overwrite(shape):
                     expected[start:start + len(data)] = data
@@ -418,8 +431,8 @@ if __name__ == "__main__":
         parser.add_argument("--child-sync", choices=("close", "fsync", "fdatasync"), default="close")
         geometry = parser.add_mutually_exclusive_group()
         geometry.add_argument("--sparse", action="store_true", help="write one child extent after a leading hole")
-        geometry.add_argument("--extents", choices=(*EXTENTS_KIB, *OVERWRITES),
-                              help="write a sparse extent layout or overwrite an existing file")
+        geometry.add_argument("--extents", choices=(*EXTENTS_KIB, *OVERWRITES, *APPENDS),
+                              help="write a sparse extent layout, overwrite, or append")
         args = parser.parse_args()
         if (args.child_sync != "close" or args.sparse or args.extents) and args.mode not in ("plain", "serial", "overlap"):
             parser.error("--child-sync, --sparse and --extents apply to plain, serial, and overlap")

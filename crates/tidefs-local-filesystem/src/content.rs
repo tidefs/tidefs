@@ -3220,13 +3220,19 @@ pub(crate) fn write_chunked_content_with_patch_batch<S: ContentWriteStore>(
     write_chunked_content_with_patch_batch_from_layout(request, &old_layout)
 }
 
-// Every touched chunk must be supplied in full, including a short last
-// chunk when the patch ends exactly at the unchanged EOF.
-pub(crate) fn is_detached_overwrite_extent(grain: u32, size: u64, start: u64, len: usize) -> bool {
+// Every touched chunk must be supplied in full. An append must start at
+// the old EOF on a chunk boundary, so all predecessor lengths stay valid.
+pub(crate) fn is_detached_replacement_extent(
+    grain: u32, base_size: u64, size: u64, start: u64, len: usize,
+) -> bool {
     let grain = u64::from(grain);
     let len = len as u64;
     start % grain == 0 && len != 0 && start.checked_add(len).is_some_and(|end| {
-        end <= size && (end == size || end % grain == 0)
+        if base_size == size {
+            end <= size && (end == size || end % grain == 0)
+        } else {
+            start == base_size && end == size
+        }
     })
 }
 
@@ -3251,7 +3257,7 @@ pub(crate) fn write_mounted_content_with_patch_batch(
             None
         } else if predecessor.file_size == 0 && old.chunks.is_empty() {
             Some(BTreeMap::new())
-        } else if request.old_record.size == request.new_record.size {
+        } else {
             let size = request.new_record.size;
             let grain_bytes = u64::from(grain);
             let replaced = request.patches.iter().flat_map(|patch| {
@@ -3259,7 +3265,7 @@ pub(crate) fn write_mounted_content_with_patch_batch(
                 first..first + (patch.bytes.len() as u64).div_ceil(grain_bytes)
             });
             if request.patches.iter().all(|patch| {
-                is_detached_overwrite_extent(grain, size, patch.offset, patch.bytes.len())
+                is_detached_replacement_extent(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
             }) && replaced.eq(prepared.descriptors.iter().map(|row| row.0)) {
                 // Every replaced row is present. Retain the exact old rows
                 // outside that set and let the publisher seal the new ones.
@@ -3270,8 +3276,6 @@ pub(crate) fn write_mounted_content_with_patch_batch(
             } else {
                 None
             }
-        } else {
-            None
         };
         if let Some(inherited) = inherited {
             prepared.omit_zeros_over_holes(old);

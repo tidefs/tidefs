@@ -11102,13 +11102,13 @@ impl PoolDatasetOwner {
             return None;
         }
         let buffer = self.filesystem.write_buffers.get(&inode)?;
-        // Sparse new files can need zero fill. An aligned replacement
-        // prepares only the captured range, regardless of predecessor size.
+        // Sparse new files can need zero fill. An aligned replacement or
+        // append prepares only the captured range.
         let bytes = if base.size == 0 && buffer.can_pin_write_extents(record.size) {
             record.size
-        } else if base.size == record.size && buffer.has_bounded_extents() {
+        } else if base.size != 0 && buffer.has_bounded_extents() {
             buffer.segments().try_fold(0_u64, |total, (start, bytes)| {
-                is_detached_overwrite_extent(grain, record.size, start, bytes.len())
+                is_detached_replacement_extent(grain, base.size, record.size, start, bytes.len())
                     .then(|| total + bytes.len() as u64)
             })?
         } else {

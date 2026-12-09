@@ -64,7 +64,11 @@ untouched chunk remains a hole after reopen. Use `--extents overwrite-tail`
 with `serial` on the baseline and `overlap` on the candidate to replace a
 complete 64 KiB EOF chunk. `serial --extents overwrite-tail-partial` leaves
 part of that chunk untouched and must still wait. Both check exact bytes
-and file size after reopen.
+and file size after reopen. `--extents append-aligned` uses `O_APPEND` to
+add 64 KiB after a chunk boundary. Use `serial` on the baseline and
+`overlap` on the candidate. `serial --extents append-unaligned` still waits
+because that append shares the predecessor's final chunk. Reopen checks the
+exact prefix and appended bytes.
 
 Run `ready-serial` on the instrumented baseline and `ready-overlap` on the
 instrumented candidate to pause two 384 KiB encodes at once. The baseline's
