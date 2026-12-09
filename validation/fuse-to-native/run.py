@@ -58,7 +58,11 @@ def main():
                    help="exercise a populated indexed neighbor using the given ublk module or 'builtin'")
     p.add_argument('--native-overwrite', action='store_true',
                    help='cut the VM after an acknowledged native overwrite and reopen via FUSE')
+    p.add_argument('--descriptor-cut', choices=('backup', 'primary'),
+                   help='hold a descriptor write below the guest, kill QEMU and reopen read-only')
     opts = p.parse_args()
+    if opts.descriptor_cut:
+        opts.native_overwrite = True
     if opts.native_overwrite and opts.neighbor_ublk is None:
         p.error('--native-overwrite also requires --neighbor-ublk')
     dst = opts.artifacts
@@ -70,7 +74,7 @@ def main():
     disk = dst / 'scratch.raw'
     with disk.open('xb') as image:
         image.truncate(64 * 1024 * 1024)
-    sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
+    sp.run(['mkfs.ext4', '-q', '-F', *(['-b', '4096'] if opts.descriptor_cut else []), disk], check=True)
     console = dst / 'console'
     start = time.monotonic()
     argv = ['qemu-system-x86_64', '-machine', f'q35,accel={opts.accel}',
@@ -83,14 +87,27 @@ def main():
     if opts.native_overwrite:
         command_line = argv.index('-append') + 1
         argv[command_line] += ' tidefs_native=overwrite'
-        cut_at_ack = runpy.run_path(str(HERE.parent / 'ublk-to-native' / 'run.py'))['cut_at_ack']
-        cut_at_ack(argv, dst / 'write-cut.console', b'M3:native-overwrite-fsynced',
-                   event_label=b'M3-host: SIGKILL QEMU after native file fsync')
-        cut = (dst / 'write-cut.console').read_text(errors='replace')
-        for marker in ('M3:native-writer-excludes-hard-link-open', 'M3:native-overwrite-fsynced'):
-            if cut.splitlines().count(marker) != 1:
-                raise SystemExit(f'native overwrite missing {marker}')
-        if any(bad in cut for bad in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall', 'M3:exit=')):
+        expected = ['M3:native-writer-excludes-hard-link-open']
+        if opts.descriptor_cut:
+            from cut_disk import cut, inspect
+
+            argv[command_line] += ' tidefs_native_hold=1'
+            target = 1 if opts.descriptor_cut == 'backup' else 2
+            before, writes = cut(argv, dst, disk, target, b'M3:native-ready-for-lower-cut')
+            digest = inspect(dst, disk, before, writes, target)
+            argv[command_line] += f' tidefs_native_cut={opts.descriptor_cut} tidefs_expected={digest}'
+            expected += ['M3:native-ready-for-lower-cut', 'M3-host: cut before lower descriptor write']
+        else:
+            cut_at_ack = runpy.run_path(str(HERE.parent / 'ublk-to-native' / 'run.py'))['cut_at_ack']
+            cut_at_ack(argv, dst / 'write-cut.console', b'M3:native-overwrite-fsynced',
+                       event_label=b'M3-host: SIGKILL QEMU after native file fsync')
+            expected.append('M3:native-overwrite-fsynced')
+        cut_log = (dst / 'write-cut.console').read_text(errors='replace')
+        if any(cut_log.splitlines().count(marker) != 1 for marker in expected):
+            raise SystemExit(f'native overwrite missing a marker: {expected}')
+        if opts.descriptor_cut and 'M3:native-overwrite-fsynced' in cut_log:
+            raise SystemExit('guest acknowledged the write despite the lower cut')
+        if any(bad in cut_log for bad in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall', 'M3:exit=')):
             raise SystemExit('kernel failure or clean exit instead of an abrupt cut')
         argv[command_line] = argv[command_line].replace('=overwrite', '=recover')
     with console.open('xb') as log:
@@ -104,6 +121,8 @@ def main():
         markers += ('M3:ublk-indexed-neighbor-verified', 'M3:unselected-volume-corruption-refused')
     if opts.native_overwrite:
         markers = ('M3:fuse-recovered-native-overwrite-and-hard-link', 'M3:exit=0')
+    if opts.descriptor_cut:
+        markers = ('M3:exact-root-reopened-read-only', 'M3:fuse-recovered-selected-bytes-and-hard-link', 'M3:exit=0')
     if (any(lines.count(m) != 1 for m in markers) or
             any(any(bad in line for bad in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall'))
                 for line in lines)):
@@ -116,6 +135,13 @@ def main():
         inputs = [opts.cli, opts.kernel, opts.module, console]
         if opts.native_overwrite:
             inputs.append(dst / 'write-cut.console')
+        if opts.descriptor_cut:
+            from cut_disk import dump_member
+
+            dump_member(disk, dst / 'reopened.member')
+            if (dst / 'reopened.member').read_bytes() != (dst / 'after.member').read_bytes():
+                raise SystemExit('cold read-only reopen changed the canonical member')
+            inputs.extend(dst / name for name in ('before.member', 'after.member', 'reopened.member'))
         if isinstance(opts.neighbor_ublk, Path):
             inputs.append(opts.neighbor_ublk)
         for image in inputs:

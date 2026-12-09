@@ -4451,11 +4451,26 @@ setup from the hot path, and does not qualify performance or physical loss.
 
 ### M3: native VFS cuts during descriptor publication
 
-**Taken — release integration agent:** cut KVM immediately before either
-native overwrite descriptor copy reaches backing storage. Verify the raw
-copy state and selected root through a cold FUSE reopen. Use the installed
-module without fault branches, and keep the result distinct from physical
-power loss and from the cut after acknowledged `fsync`.
+The installed `37ecd6f0b35e04a59202a8f6090ad21c2ce706d0` package and pinned Linux 7.0.0
+module passed [both descriptor cuts](../validation/fuse-to-native/README.md).
+The unmodified native VFS module staged exactly five frames on a zeroed
+append-only ext4 member, after handoff from FUSE and indexed ublk. A private
+QEMU disk endpoint held the target write before persisting it and reported
+no acknowledgment. Before the backup, both old descriptor pairs remained
+intact and FUSE selected generation 99. Before the primary, only the saved
+backup changed, and FUSE selected the linked generation 100. In both cases
+FUSE required the exact selected digest and checked both hard links, inode
+and bytes. The entire member was unchanged by cold read-only reopen.
+The ordinary read-only, corruption and post-acknowledgment cuts also passed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Before-backup gate | `2a43e6a819a9fdd5234099b1b7ce38ef8b20fd3e9ca4c8a14bad1a9ded5e3a21` |
+| Before-primary gate | `5bade12314c19f24581d997d5e0483e2fb5c9d33d0756e0f17bb6b6221abf88c` |
+| Read-only and acknowledged overwrite controls | `10967f466187e1058305edeb249287250f9f238daefeb70fad5298fcafcc7747` |
+
+This controls the cut before each lower descriptor write; it does not
+exercise a torn copy, restore a writable owner, or qualify physical loss.
 
 ### M3: durable mutations through the canonical native VFS
 

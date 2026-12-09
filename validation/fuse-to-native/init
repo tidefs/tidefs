@@ -23,7 +23,10 @@ if [ -f /neighbor-ublk ]; then
     volume_bytes=2097152
 fi
 open_fuse() {
-    tidefsctl pool mount "$p" /mnt --canonical-member "$m" --filesystem "$1" --canonical-edit --devices "$f" &
+    dataset=$1
+    shift
+    if [ "$#" -eq 0 ]; then set -- --canonical-edit; fi
+    tidefsctl pool mount "$p" /mnt --canonical-member "$m" --filesystem "$dataset" --devices "$f" "$@" &
     pid=$!
     i=0
     until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; do
@@ -32,19 +35,41 @@ open_fuse() {
     done
 }
 if $bb grep -qw tidefs_native=recover /proc/cmdline; then
-    open_fuse "$ds"
-    [ "$($bb cat /mnt/live)" = 'NATIVEhed through FUSE' ]
-    [ "$($bb cat /mnt/alias)" = 'NATIVEhed through FUSE' ]
+    mode=
+    expected=
+    for arg in $($bb cat /proc/cmdline); do case "$arg" in
+        tidefs_native_cut=*) mode="${arg#*=}" ;;
+        tidefs_expected=*) expected="${arg#*=}" ;;
+    esac; done
+    contents='NATIVEhed through FUSE'
+    if [ -n "$mode" ]; then
+        [ "${#expected}" -eq 64 ]
+        if [ "$mode" = backup ]; then contents='published through FUSE'; fi
+        open_fuse "$ds" --read-only --expected-root-digest "$expected"
+        echo M3:exact-root-reopened-read-only
+    else
+        open_fuse "$ds"
+    fi
+    [ "$($bb cat /mnt/live)" = "$contents" ]
+    [ "$($bb cat /mnt/alias)" = "$contents" ]
     [ "$($bb stat -c %i /mnt/live)" = "$($bb cat /work/expected-ino)" ]
     [ "$($bb stat -c %i /mnt/alias)" = "$($bb cat /work/expected-ino)" ]
     [ "$($bb stat -c %h /mnt/alias)" = 2 ]
     $bb umount /mnt
     wait "$pid"
-    echo M3:fuse-recovered-native-overwrite-and-hard-link
+    if [ -n "$mode" ]; then
+        echo M3:fuse-recovered-selected-bytes-and-hard-link
+    else
+        echo M3:fuse-recovered-native-overwrite-and-hard-link
+    fi
     $bb umount /work
     exit 0
 fi
-tidefsctl pool create "$p" --canonical-member "$m" --file-devices --member-bytes "$member_bytes" --devices "$f"
+set --
+# The raw host inspection should not require ext4 journal replay to find
+# the new data blocks. Pre-initialize the descriptor-cut fixture at create.
+if $bb grep -qw tidefs_native_hold=1 /proc/cmdline; then set -- --zero; fi
+tidefsctl pool create "$p" --canonical-member "$m" --file-devices --member-bytes "$member_bytes" --devices "$f" "$@"
 tidefsctl filesystem create "$p/$ds" --canonical-member "$m" --devices "$f"
 tidefsctl filesystem create "$p/$neighbor" --canonical-member "$m" --devices "$f"
 open_fuse "$neighbor"
@@ -122,6 +147,12 @@ if $bb grep -qw tidefs_native=overwrite /proc/cmdline; then
     fi
     $bb grep -Fq 'MemberBusy' /mount-output || { $bb cat /mount-output; exit 26; }
     echo M3:native-writer-excludes-hard-link-open
+    if $bb grep -qw tidefs_native_hold=1 /proc/cmdline; then
+        $bb sync -f /work
+        echo M3:native-ready-for-lower-cut
+        IFS= read -r go
+        [ "$go" = go ]
+    fi
     /bin/overwrite
     echo M3:native-overwrite-fsynced
     while :; do $bb sleep 1; done
