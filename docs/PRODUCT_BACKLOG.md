@@ -1770,6 +1770,13 @@ both scans and the separate read-only access probe. Revisit reuse if a
 representative recovery workload shows material cost and the existing
 Pool exclusion covers an unchanged raw projection. No runtime change.
 
+**Taken — release integration (b851), mounted recovery startup cost.**
+On the installed recovery candidate, measure writable and read-only FUSE
+readiness on the same steady, exported raw mirror and attribute independent
+member reads before readiness. Keep the access-policy check before label
+activation. This scope does not claim source-tree extraction, foreground
+write placement, raw inventory changes, or a new import authority.
+
 **Regular-file Store preflight retains the writable member handles.**
 Ordinary writable Store open checks receipts through duplicates of the
 retained handles and rescans the original handles for activation. A
