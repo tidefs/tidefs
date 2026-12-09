@@ -9,7 +9,7 @@ fi
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]; [ -c /dev/fuse ]
 mode=${1%%:*}; order=${1#*:}
-case "$mode" in seed|interrupt|advance|selected|final|refuse|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-hold-catalog|pressure-hold-property|pressure-hold-destroy|pressure-hold-create|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize|pressure-hold-filesystem-snapshot|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
+case "$mode" in seed|interrupt|advance|selected|final|refuse|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-hold-catalog|pressure-hold-property|pressure-hold-destroy|pressure-hold-volume-destroy|pressure-hold-create|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize|pressure-hold-filesystem-snapshot|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
 case "$order" in file-first|volume-first) :;; *) exit 2;; esac
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$($bb cat /test-key)"
 pool=mirrorcut
@@ -274,6 +274,20 @@ elif [ "$pressure_seed" = yes ]; then
     fi
     if [ "$mode" = pressure-hold-property ]; then
         tidefsctl pool set "$pool" perf.write-workers=2
+    elif [ "$mode" = pressure-hold-volume-destroy ]; then
+        for i in $($bb seq 0 11); do tidefsctl volume create "$pool/destroy$i" --size 8388608; done
+        tidefsctl volume create "$pool/control" --size 8388608
+        tidefsctl volume create "$pool/held-control" --size 8388608
+        tidefsctl volume destroy "$pool/control" >/destroy-control.log
+        $bb grep -Eq 'candidates=[1-9][0-9]* handed_off=[1-9][0-9]* pending_objects=0 pending_plans=0 secure_erasure=false$' /destroy-control.log
+        # Put a distinguishable guard in the last target, which must survive
+        # any valid refusal below. Reattach the same named ublk volume cold.
+        detach
+        attach destroy11
+        printf 'retained volume guard\n' > /expected-destroy
+        $bb dd if=/expected-destroy of="$disk" bs=4096 seek=257 conv=sync,fsync 2>/dev/null
+        detach
+        attach
     elif [ "$mode" = pressure-hold-destroy ]; then
         tidefsctl pool set "$pool" perf.write-workers=2
         for i in $($bb seq 0 11); do tidefsctl filesystem create "$pool/destroy$i" --no-mount; done
@@ -292,7 +306,7 @@ elif [ "$pressure_seed" = yes ]; then
     case "$mode" in
     pressure-hold-catalog) M2_CATALOG_ACTION=rename m2-consumer "$mode" "$order";;
     pressure-hold-create) M2_CATALOG_ACTION=create m2-consumer pressure-hold-catalog "$order";;
-    pressure-hold-property|pressure-hold-destroy|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize)
+    pressure-hold-property|pressure-hold-destroy|pressure-hold-volume-destroy|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize)
         M2_CATALOG_ACTION=${mode#pressure-hold-} m2-consumer pressure-hold-catalog "$order";;
     pressure-hold-filesystem-snapshot)
         M2_CATALOG_ACTION=filesystem-snapshot m2-consumer "$mode" "$order";;
@@ -308,6 +322,15 @@ elif [ "${mode#pressure-reopen}" != "$mode" ]; then
     case "$catalog" in
         ''|resize) :;;
         *) /catalog-pressure verify "$catalog";;
+    esac
+    case "$catalog" in
+        volume-destroy-*)
+            detach
+            attach destroy11
+            printf 'retained volume guard\n' | $bb dd of=/expected-destroy bs=4096 conv=sync 2>/dev/null
+            $bb dd if="$disk" bs=4096 skip=257 count=1 iflag=direct 2>/dev/null | $bb cmp /expected-destroy -
+            echo 'M2:mixed-volume-destroy-guard-exact'
+            ;;
     esac
 elif [ "$mode" = span-seed ] || [ "$mode" = span-verify ]; then
     m2-consumer "$mode" "$order"

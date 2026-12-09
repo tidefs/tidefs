@@ -141,7 +141,8 @@ static void hold_during_sibling_pressure(int f, int v, int hold_volume,
     const int fs_snapshot = action && !strcmp(action, "filesystem-snapshot");
     const int mirror_catalog = catalog && getenv("M2_MIXED_PRESSURE_MIRROR");
     const int fill_with_sibling = !mirror_catalog || !strcmp(action, "rename") ||
-                                    !strcmp(action, "property") || !strcmp(action, "destroy");
+                                    !strcmp(action, "property") || !strcmp(action, "destroy") ||
+                                    !strcmp(action, "volume-destroy");
     const unsigned warm = mirror_catalog ? 128 : 544;
     while (*volumes < warm) {
         const char *stopped = pressure_op(v, *volumes);
@@ -171,6 +172,8 @@ static void hold_during_sibling_pressure(int f, int v, int hold_volume,
     const unsigned limit = hold_volume ? 512 : 4096;
     put(held, hold_volume ? 300 : 5, 37251);
     puts("M2:mixed-held-write-accepted"); fflush(stdout);
+    if (action && !strcmp(action, "volume-destroy") && system("/catalog-pressure volume-destroy-control") != 0)
+        fail("funded volume release");
     const char *stopped = NULL;
     while (fill_with_sibling && !fs_snapshot && *count < limit) {
         stopped = pressure_op(sibling, *count);
@@ -186,6 +189,7 @@ static void hold_during_sibling_pressure(int f, int v, int hold_volume,
         else if (!strcmp(action, "rename")) command = "/catalog-pressure rename";
         else if (!strcmp(action, "property")) command = "/catalog-pressure property";
         else if (!strcmp(action, "destroy")) command = "/catalog-pressure destroy";
+        else if (!strcmp(action, "volume-destroy")) command = "/catalog-pressure volume-destroy";
         else if (!strcmp(action, "volume")) command = "/catalog-pressure volume";
         else if (!strcmp(action, "clone")) command = "/catalog-pressure clone";
         else if (!strcmp(action, "snapshot")) command = "/catalog-pressure snapshot";

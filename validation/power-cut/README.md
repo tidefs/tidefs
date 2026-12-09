@@ -501,6 +501,13 @@ descriptor must still sync, the Pool must export cleanly, and a fresh
 boot must verify both data prefixes and the retained filesystem catalog
 and root. This is a pressure and clean-reopen check, not a VM cut.
 
+Use `--mixed-hold-pressure volume-destroy` for the named ublk variant.
+A funded release while the sibling FUSE write is held must leave durable
+reclaim work pending rather than spend the write's credit on deletion.
+The unfunded release must append nothing. Cold reopen checks the exact
+surviving volume names, both write prefixes and a full guard block in a
+retained named volume.
+
 ### Cut at the receipt decision
 
 Add `--mixed-receipt prepare` to stop after durable prepares on every member,

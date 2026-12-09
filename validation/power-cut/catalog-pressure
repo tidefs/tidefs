@@ -56,7 +56,7 @@ verify_filesystems() {
 }
 verify_destroyed() {
     stopped=$1
-    list_catalog filesystem
+    list_catalog "$2"
     $bb awk -v prefix="$pool/destroy" -v stop="$stopped" '
         index($1,prefix) == 1 {
             name=substr($1,length(prefix)+1)
@@ -106,16 +106,29 @@ verify_snapshots() {
         END { if (kept != 1 || count != stop) exit 1 }
     ' /snapshot-list.log || { $bb cat /snapshot-list.log; return 1; }
 }
+verify_pending_handoff() {
+    $bb grep -Eq 'candidates=[1-9][0-9]* handed_off=0 pending_objects=[1-9][0-9]* pending_plans=[1-9][0-9]* secure_erasure=false$' "$1" || {
+        $bb cat "$1"; return 1;
+    }
+}
 case "$1" in
-destroy)
-    # Repeated root-only removals approach the boundary without consuming
-    # the held write. Check the exact selected prefix at refusal.
+volume-destroy-control)
+    tidefsctl volume destroy "$pool/held-control" > /destroy-control.log
+    verify_pending_handoff /destroy-control.log
+    echo M2:mixed-volume-destroy-handoff-deferred
+    ;;
+destroy|volume-destroy)
+    action=$1
+    kind=filesystem
+    [ "$action" != volume-destroy ] || kind=volume
+    # Each successful removal must select only its own name. Check the
+    # exact selected prefix at refusal.
     i=0
     while [ "$i" -lt 12 ]; do
         for member in $member_disks; do $bb sync "/dev/$member"; done
         before=$(member_sectors)
         rc=0
-        tidefsctl filesystem destroy "$pool/destroy$i" >/destroy.log 2>&1 || rc=$?
+        tidefsctl "$kind" destroy "$pool/destroy$i" >/destroy.log 2>&1 || rc=$?
         if [ "$rc" = 0 ]; then
             i=$((i + 1))
             continue
@@ -127,11 +140,11 @@ destroy)
             "$(printf '%s' "$after" | $bb tr '\n' /)"
         [ "$rc" = 1 ]; $bb grep -Fiq 'no space left on device' /destroy.log
         [ "$before" = "$after" ]; ! $bb grep -Fiq 'uncertain' /destroy.log
-        verify_destroyed "$i"
-        echo "M2:mixed-destroy-refused-without-writes $i"
+        verify_destroyed "$i" "$kind"
+        echo "M2:mixed-$action-refused-without-writes $i"
         exit 0
     done
-    echo 'M2:mixed-destroy-no-refusal'; exit 1
+    echo "M2:mixed-$action-no-refusal"; exit 1
     ;;
 volume|clone)
     action=$1
@@ -307,9 +320,13 @@ verify)
         printf 'retained bytes\n' | $bb cmp - /retained
         ;;
     provision-*) verify_provisioned "${2#provision-}";;
+    volume-destroy-*)
+        verify_destroyed "${2#volume-destroy-}" volume
+        ! $bb awk -v name="$pool/held-control" '$1 == name { found=1 } END { exit !found }' /catalog-list.log
+        ;;
     destroy-*)
         stopped=${2#destroy-}
-        verify_destroyed "$stopped"
+        verify_destroyed "$stopped" filesystem
         $bb mkdir /newfs
         tidefsctl pool mount "$pool/destroy$stopped" /newfs --read-only
         $bb grep -Fq " /newfs " /proc/mounts
