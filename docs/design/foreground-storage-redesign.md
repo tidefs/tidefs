@@ -1837,8 +1837,13 @@ members before choosing the transport. Cancellation is not terminal release.
 Keep frame preparation distinct from writing. The mounted first-chunk
 trial sends a sealed input and an empty result buffer to the shared frame
 lane, with no member descriptor or import lock. The Pool continuation
-checks the sealed result's geometry, identity and framing metadata before
-passing that same result to the write lane. Only the write lane receives
+checks the sealed result's geometry, identity and framing metadata. That
+check makes the frame eligible to post, not authorized to write. Check the
+current predecessor and writer authority in the same Pool owner interval as
+the nonblocking post. If the socket refuses it before transferring any
+rights, keep the input but recheck both on the next attempt. An accepted
+post still needs terminal media completion; do not retry an uncertain post.
+Only the write lane receives
 the exact member and import descriptions; it still performs the write,
 data barrier and readback. The Pool owns receipt acceptance and root
 selection. [DetachedFrameHandoff.v](../../proofs/local-root/DetachedFrameHandoff.v)

@@ -3074,10 +3074,20 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, detached frame revalidation before member post:**
-Keep a computed body separate from a posted write. Revalidate the mounted
-predecessor and writer before a first or retried member post. Hold compute
-while changing the predecessor and check exact media and reopen.
+**Detached frame revalidation, private candidate:** `53c09c18b` separates
+frame completion from member submission. The mounted owner checks the
+predecessor and mutation authority before the first nonblocking post and
+after a refused post becomes eligible to retry. In the Linux filesystem
+integration test, truncate changed the predecessor while the real frame
+provider was held. The stale frame did not reach the member, and reopen
+returned the new zero-filled image. Disabling only the pre-post check
+made that same test find the stale bytes on the member, even though
+later receipt acceptance rejected the frame. Six integration tests and
+eight mounted regression scenarios passed. A separate mounted race with
+same-inode `setxattr` timed out while the direct WRITE was held, so the
+changed-predecessor result is from the filesystem integration boundary,
+not a mounted reproduction. A forced write-queue retry with a changed
+predecessor still lacks a carrier test. Keep the runtime off `master`.
 
 **Detached FUSE body framing, private candidate:** the Linux runtime
 `40ed2d455` handed raw framing and body digests to an optional host-wide
