@@ -1629,6 +1629,7 @@ impl LocalObjectStore {
         device_end: u64,
         checkpoint: Option<raw_span::Checkpoint>,
         pool_bound: bool,
+        pair_framing_reads: bool,
     ) -> Result<BlockIndexScan> {
         let (mut index, mut history, mut retired_raw_births, next_sequence) = checkpoint
             .map(raw_inventory::decode)
@@ -1644,10 +1645,18 @@ impl LocalObjectStore {
             .enumerate()
         {
             cursor = range.start;
+            let mut next_header = None;
             while range.end.saturating_sub(cursor) >= RECORD_HEADER_LEN_U64 {
-                let mut header = [0; RECORD_HEADER_LEN];
-                file.read_exact_at(&mut header, cursor)
-                    .map_err(|source| io_error("read raw member record header", path, source))?;
+                let header = match next_header.take() {
+                    Some(header) => header,
+                    None => {
+                        let mut header = [0; RECORD_HEADER_LEN];
+                        file.read_exact_at(&mut header, cursor).map_err(|source| {
+                            io_error("read raw member record header", path, source)
+                        })?;
+                        header
+                    }
+                };
                 let Ok(record) = decode_header(&header, 0, cursor) else {
                     break;
                 };
@@ -1677,9 +1686,15 @@ impl LocalObjectStore {
                     payload_checksum: record.payload_checksum,
                 };
                 let framed = match record.kind {
-                    RecordKind::Put if pool_bound => {
-                        Self::verify_bound_raw_put_footer(file, path, record, cursor, record_range)
-                    }
+                    RecordKind::Put if pool_bound => Self::verify_bound_raw_put_footer(
+                        file,
+                        path,
+                        record,
+                        cursor,
+                        record_range,
+                        pair_framing_reads.then_some(range.end),
+                        &mut next_header,
+                    ),
                     RecordKind::Put => Ok(()),
                     // A header is not a deletion: in particular, a torn
                     // reclaim tombstone must not clear an outstanding row.
@@ -1780,6 +1795,8 @@ impl LocalObjectStore {
         record: RecordHeader,
         offset: u64,
         range: CheckedRecordRange,
+        span_end: Option<u64>,
+        next_header: &mut Option<[u8; RECORD_HEADER_LEN]>,
     ) -> Result<()> {
         if record.format_version != RECORD_FORMAT_VERSION {
             return Err(StoreError::CorruptHeader {
@@ -1788,10 +1805,15 @@ impl LocalObjectStore {
                 reason: "raw Pool put is not in the current record format",
             });
         }
-        let mut footer = [0; RECORD_FOOTER_LEN];
-        file.read_exact_at(&mut footer, range.footer_offset)
-            .map_err(|source| io_error("read raw Pool put footer", path, source))?;
-        decode_footer(&footer, record, 0, range.footer_offset)
+        let (footer, paired_header) = read_raw_put_framing(
+            |dest, offset| file.read_exact_at(dest, offset),
+            range,
+            span_end,
+        )
+        .map_err(|source| io_error("read raw Pool put footer", path, source))?;
+        decode_footer(&footer, record, 0, range.footer_offset)?;
+        *next_header = paired_header;
+        Ok(())
     }
 
     fn load_physical_lifetime_sequence_high_water(
@@ -2848,6 +2870,7 @@ impl LocalObjectStore {
                 active,
                 device_end,
                 checkpoint,
+                expected_identity.is_some(),
                 expected_identity.is_some(),
             )?;
         Self::apply_raw_receipt_selection(
@@ -9739,6 +9762,7 @@ impl LocalObjectStore {
             self.current_offset,
             previous,
             true,
+            false,
         )?;
         Self::apply_raw_receipt_selection(
             &self.current_file, &self.root, self.capacity_bytes(),
@@ -12228,6 +12252,36 @@ struct CheckedRecordRange {
     footer_offset: u64,
     integrity_trailer_offset: Option<u64>,
     end_offset: u64,
+}
+
+/// Join the exact framing reads for a current PUT and the following header.
+/// The intervening integrity trailer is not used as authority here. Only
+/// import uses this pair; never carry it across a span or a scan, or into a
+/// strict record/receipt read. The live checkpoint asks for an exact footer.
+fn read_raw_put_framing(
+    mut read_exact: impl FnMut(&mut [u8], u64) -> std::io::Result<()>,
+    range: CheckedRecordRange,
+    span_end: Option<u64>,
+) -> std::io::Result<([u8; RECORD_FOOTER_LEN], Option<[u8; RECORD_HEADER_LEN]>)> {
+    const HEADER_AT: usize = RECORD_FOOTER_LEN + INTEGRITY_TRAILER_V2_LEN;
+    if span_end.is_some_and(|end| {
+        end.saturating_sub(range.end_offset) >= RECORD_HEADER_LEN_U64
+            && range.end_offset - range.footer_offset == HEADER_AT as u64
+    }) {
+        let mut bytes = [0; HEADER_AT + RECORD_HEADER_LEN];
+        if read_exact(&mut bytes, range.footer_offset).is_ok() {
+            return Ok((
+                bytes[..RECORD_FOOTER_LEN].try_into().unwrap(),
+                Some(bytes[HEADER_AT..].try_into().unwrap()),
+            ));
+        }
+        // A short read or an error in the speculative portion cannot make
+        // the predecessor fail. Retry its exact footer, and fetch the next
+        // header only if replay advances to it.
+    }
+    let mut footer = [0; RECORD_FOOTER_LEN];
+    read_exact(&mut footer, range.footer_offset)?;
+    Ok((footer, None))
 }
 
 /// Evidence captured from the verified source's encoded destination, not
@@ -15577,6 +15631,53 @@ mod block_device_open_tests {
             owner.capacity_bytes(),
             starts.len()
         );
+    }
+
+    #[test]
+    fn raw_framing_pair_uses_exact_slices_and_retries_only_the_footer_on_error() {
+        const TAIL: u64 = RECORD_FOOTER_LEN_U64 + INTEGRITY_TRAILER_V2_LEN_U64;
+        let range = CheckedRecordRange {
+            payload_offset: 100,
+            payload_end_offset: 120,
+            footer_offset: 120,
+            integrity_trailer_offset: Some(120 + RECORD_FOOTER_LEN_U64),
+            end_offset: 120 + TAIL,
+        };
+        let span_end = range.end_offset + RECORD_HEADER_LEN_U64;
+        for (limit, fail_pair, expected_pair) in [
+            (Some(span_end), false, true),
+            (Some(span_end), true, false),
+            (Some(span_end - 1), false, false),
+            (None, false, false),
+        ] {
+            let mut lengths = Vec::new();
+            let (footer, next) = read_raw_put_framing(
+                |dest, offset| {
+                    assert_eq!(offset, range.footer_offset);
+                    lengths.push(dest.len());
+                    dest[..RECORD_FOOTER_LEN].fill(0x31);
+                    if dest.len() > RECORD_FOOTER_LEN {
+                        dest[RECORD_FOOTER_LEN..].fill(0x99);
+                        if fail_pair {
+                            return Err(std::io::ErrorKind::UnexpectedEof.into());
+                        }
+                    }
+                    Ok(())
+                },
+                range,
+                limit,
+            )
+            .unwrap();
+            assert_eq!(footer, [0x31; RECORD_FOOTER_LEN]);
+            assert_eq!(next, expected_pair.then_some([0x99; RECORD_HEADER_LEN]));
+            let pair = TAIL as usize + RECORD_HEADER_LEN;
+            let expected = match (expected_pair, fail_pair) {
+                (true, _) => vec![pair],
+                (false, true) => vec![pair, RECORD_FOOTER_LEN],
+                _ => vec![RECORD_FOOTER_LEN],
+            };
+            assert_eq!(lengths, expected);
+        }
     }
 
     #[test]
