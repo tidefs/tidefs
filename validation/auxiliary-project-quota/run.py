@@ -48,7 +48,7 @@ class Volume:
         return json.loads(sp.check_output([CLI, *args, '--json', *self.common], timeout=30))
 
     @contextlib.contextmanager
-    def attached(self, tag, follow=False, readonly=False):
+    def attached(self, tag, follow=False, readonly=False, crash=False):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = ['setpriv', '--bounding-set=-sys_resource', CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -65,15 +65,22 @@ class Volume:
             path = until(serving, log.read_text)[1]
             status = dict(line.split(':', 1) for line in Path(f'/proc/{child.pid}/status').read_text().splitlines())
             assert all(not int(status[key], 16) & (1 << 24) for key in ('CapEff', 'CapBnd'))
+            sysfs = Path('/sys/class/block', Path(path).name)
+            self.diskseq = int((sysfs / 'diskseq').read_text())
             flags = os.O_DIRECT | os.O_CLOEXEC | (os.O_RDONLY if readonly else os.O_RDWR)
             direct = until(lambda: os.open(path, flags) if Path(path).exists() else None, log.read_text)
             try:
                 yield direct, log
+                if crash:
+                    # Do not let closing the direct fd or TERM drain the owner.
+                    child.kill()
+                    assert child.wait(timeout=10) == -signal.SIGKILL, log.read_text()
             finally:
                 os.close(direct)
-            child.send_signal(signal.SIGTERM)
-            assert child.wait(timeout=20) == 0, log.read_text()
-            until(lambda: not Path('/sys/class/block', Path(path).name).exists(), log.read_text)
+            if not crash:
+                child.send_signal(signal.SIGTERM)
+                assert child.wait(timeout=20) == 0, log.read_text()
+            until(lambda: not sysfs.exists(), log.read_text)
         finally:
             if child.poll() is None:
                 child.kill()
@@ -167,3 +174,42 @@ for v, value in ((left, 0x45), (right, 0x56)):
     with v.attached('reopen', readonly=True) as (disk, _):
         exact(disk, value)
 print('PASS: EDQUOT isolated to auxiliary copies; both authoritative members reopened exact', flush=True)
+
+# Leave a complete old-session pack occupying the only allocation. Its bytes
+# still match the authoritative block at the next attach, so content equality
+# alone cannot explain why the new owner refuses to read or retire it.
+with right.attached('neighbor', follow=True) as (b, neighbor_log):
+    old_b = installed(right, b, 0x56)
+    neighbor_seq = right.diskseq
+    with left.attached('cut', follow=True, crash=True) as (a, cut_log):
+        stranded = installed(left, a, 0x45)
+        stranded_ino = stranded.stat().st_ino
+        stranded_bytes = stranded.read_bytes()
+        assert len(stranded_bytes) == 3 * BLOCK and quota(21) == 4 * BLOCK
+        old_seq = left.diskseq
+    assert 'auxiliary pack reads=' not in cut_log.read_text(), cut_log.read_text()
+    assert left.packs() == {stranded} and quota(21) == 4 * BLOCK
+    with left.attached('full-restart', follow=True) as (a, restart_log):
+        assert left.diskseq > old_seq
+        exact(a, 0x45)
+        write(b, 0x67)
+        new_b = installed(right, b, 0x67, old_b)
+        until(lambda: not old_b.exists(), neighbor_log.read_text)
+        assert right.packs() == {new_b} and right.diskseq == neighbor_seq
+        exact(a, 0x45)
+        write(a, 0x78)
+        exact(a, 0x78)
+        exact(b, 0x67)
+    report = restart_log.read_text()
+    assert 'auxiliary pack reads=0 ' in report and ' retired=0 ' in report, report
+    assert 'Disk quota exceeded' in report, report
+    assert left.packs() == {stranded} and quota(21) == 4 * BLOCK
+    assert stranded.stat().st_ino == stranded_ino and stranded.read_bytes() == stranded_bytes
+assert not right.packs() and quota(22) == BLOCK
+assert ' retired=2 ' in neighbor_log.read_text() and ' error=None' in neighbor_log.read_text()
+for v, value in ((left, 0x78), (right, 0x67)):
+    with v.attached('final-reopen', readonly=True) as (disk, _):
+        exact(disk, value)
+assert left.packs() == {stranded} and quota(21) == 4 * BLOCK
+assert stranded.stat().st_ino == stranded_ino and stranded.read_bytes() == stranded_bytes
+print('PASS: a new carrier bypassed a full stale project; sibling refreshed and both members reopened exact', flush=True)
