@@ -2066,9 +2066,18 @@ Investigate the payload stage first. Avoid repeating manifest work only
 under an exact live view; removing receipt checks or moving the owner lock
 alone does not address the largest measured cost. No runtime change.
 
-**Taken — snajpagent, FUSE reply boundary:** hold a read reply before
-transport on the existing mounted path and observe overlap with a dirty
-write and an unrelated mounted update. No runtime or reply-queue change.
+**A held FUSE reply stops the child session, not the parent session.**
+On Linux, a test interposer held the `writev` of a 1 MiB child read reply
+to `/dev/fuse` (`tidefs/tidefs@8e425e1a0`). In both cases the parent mount
+wrote and synced a different file while the reply was held. On the child
+mount, both a same-file overlapping write and a different-file write
+waited until release. The released read returned exact old bytes, and
+clean read-only reopen verified the final files. The different-file
+control shows that this wait does not require byte overlap. The current
+session dispatches and sends inline; the fixture does not test concurrent
+same-session completion, reply tickets, or asynchronous enqueue. No
+runtime change. Comparison log SHA-256:
+`ed8583332c59335498bab5084256499e0508db223f5456e736ba4179f93d1426`.
 
 **Serialize current-view authorization with reply enqueue.**
 [ScopedReadCompletion.v](../proofs/local-root/ScopedReadCompletion.v)

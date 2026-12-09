@@ -340,6 +340,16 @@ establish either property in the mounted adapter.
 [AuthenticatedMappingPage.v](../../proofs/local-root/AuthenticatedMappingPage.v)
 separately models clean-range and exact mapping revalidation.
 
+The current Linux FUSE session dispatches synchronously and sends its reply
+inline. Holding a child read's `writev` to `/dev/fuse` stopped both an
+intersecting write and a different-file write on that child session, while
+a parent-session write and sync finished. This is a carrier limit, not a
+range-authorization test. Do not add a reply queue just to apply the model
+to this serialized path. If a candidate returns control to the session before
+reply delivery, test the actual new handoff: a revoked range must not enqueue,
+a disjoint update must not cause a retry, and transport backpressure must not
+hold the Pool owner or recycle an in-flight buffer.
+
 Keep production whole-record checks until this admission and completion path
 exists. Charge envelope and mapping reads, whole-group writes and readback,
 and scrub when comparing costs.
