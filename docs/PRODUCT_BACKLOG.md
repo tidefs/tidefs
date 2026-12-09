@@ -2265,18 +2265,15 @@ snapshot scrub. Separate 5 MiB runs verified inline fallback at a zero
 worker limit and writable recovery with a limit of two after an owner kill
 following a survivor receipt flush. The prototype remains unmerged.
 
-**Taken — snajpagent, serial rebake root fence:** reject a superseded
-predecessor receipt in the existing raw singleton root publisher before any
-root append. No independent installation, allocation, or mounted worker.
-
 The [serial rebake fixture](../crates/tidefs-local-object-store/tests/serial_rebake_selection.rs)
-used a file-backed Linux raw singleton with unchanged placement policy.
-The fixture refused a stale attempt after an unrelated root update. A
-separate Pool refusal left a durable replacement unselected on reopen.
-After the fixture published through the canonical root, read-only reopen
-resolved the exact replacement and retained source receipts, plus the
-unrelated update. This tests Pool selection with fixture root bytes, not
-mounted rebake, a power cut, retirement, or physical reuse.
+exercises the conditional Pool publisher on a file-backed Linux raw
+singleton. A superseded root receipt is refused even when the new root
+has identical bytes. That refusal and a publication credit refusal leave
+the append frontier unchanged and do not call the encoder. A separate
+Pool refusal leaves a durable replacement unselected on reopen. A funded
+publication with the current receipt selects the replacement and preserves
+the retained source and unrelated data on read-only reopen. No mounted
+worker, power-cut result, or physical reuse was verified.
 
 The [rebake selection design](design/foreground-storage-redesign.md#select-a-rebake-replacement-through-the-current-pool-root)
 qualifies one bounded, receipt-backed move without changing protection.

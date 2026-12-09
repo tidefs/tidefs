@@ -9371,6 +9371,44 @@ impl Pool {
         Ok(())
     }
 
+    /// Publish a replacement on a healthy raw singleton only if the exact
+    /// captured canonical receipt is still selected. `Ok(false)` is a stale
+    /// attempt: no encoder, append, or barrier ran. Errors keep the ordinary
+    /// publisher's `root_write_started` contract.
+    ///
+    /// The caller verifies the source and staged dependencies under the Pool
+    /// owner, and supplies the bytes reserved for other Data writers. This
+    /// operation neither stages dependencies nor retires their predecessors.
+    pub fn replace_canonical_root_if_current(
+        &mut self,
+        expected: &PlacementReceipt,
+        len: usize,
+        protected_data: u64,
+        root_write_started: &mut bool,
+        encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+    ) -> Result<bool> {
+        let key = Self::canonical_root_key();
+        self.ensure_writable("replace current canonical root")?;
+        if !self.has_single_raw_checkpoint_inventory()
+            || !self.has_complete_raw_canonical_roster(IoClass::Data, key, &[0])
+            || self.devices[0].status().state != DeviceState::Online
+            || expected.object_key != key
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "canonical root replacement requires exact authority on an online raw singleton",
+            });
+        }
+        if self.load_current_placement_receipt_strict(&[0], key)?.as_ref() != Some(expected) {
+            return Ok(false);
+        }
+        // No other publisher can change the selecting receipt during this
+        // borrow. Use the existing validation, credit, and selection path.
+        self.put_canonical_root_with_dependencies(
+            &[], len, Some(protected_data), root_write_started, encode,
+        )?;
+        Ok(true)
+    }
+
     /// Try a single append and prepare barrier for ordinary immutable Data
     /// dependencies plus the canonical checkpoint. `false` is an unmoved
     /// fallback, not an I/O failure. Dependencies are subject to the normal

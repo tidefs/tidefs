@@ -83,21 +83,6 @@ fn stage(
     receipt
 }
 
-// The first serial trial compares the exact selected predecessor under the
-// same mutable borrow as publication. This guard lives only in the fixture.
-fn publish_if_current(
-    pool: &mut Pool,
-    predecessor: &PlacementReceipt,
-    next: Vec<u8>,
-    started: &mut bool,
-) -> tidefs_local_object_store::Result<bool> {
-    if &selected(pool).1 != predecessor {
-        return Ok(false);
-    }
-    pool.put_canonical_root_with_dependencies(&[], next.len(), None, started, |_| next)?;
-    Ok(true)
-}
-
 #[test]
 fn serial_rebake_selection_refuses_stale_work_and_reopens_exact_receipts() {
     let dir = tempfile::tempdir().unwrap();
@@ -143,6 +128,33 @@ fn serial_rebake_selection_refuses_stale_work_and_reopens_exact_receipts() {
         &source,
         &source_bytes,
     );
+    // Re-select byte-identical root bytes under a fresh receipt. Comparing
+    // only the previous bytes or their digest would admit the stale move.
+    let mut started = false;
+    pool.put_canonical_root_with_dependencies(&[], predecessor.len(), None, &mut started, |_| {
+        predecessor.clone()
+    })
+    .unwrap();
+    assert!(started);
+    let (unchanged, reselected) = selected(&pool);
+    assert_eq!(unchanged, predecessor);
+    assert_eq!(reselected.payload_digest, captured.payload_digest);
+    assert_ne!(reselected.generation, captured.generation);
+    let frontiers = pool.raw_member_next_records();
+    started = false;
+    assert!(!pool
+        .replace_canonical_root_if_current(
+            &captured,
+            predecessor.len(),
+            0,
+            &mut started,
+            |_| panic!("a stale replacement called the encoder"),
+        )
+        .unwrap());
+    assert!(!started);
+    assert_eq!(pool.raw_member_next_records(), frontiers);
+    assert_eq!(selected(&pool).1, reselected);
+
     // Change only the unrelated object. Equal source bytes and a valid
     // destination do not allow this attempt to publish an older root.
     let new_other_key = key(b"rebake newer sibling");
@@ -150,20 +162,21 @@ fn serial_rebake_selection_refuses_stale_work_and_reopens_exact_receipts() {
         .unwrap();
     let (_, new_other) = current(&pool, new_other_key);
     let intervening = root_bytes(&source, &source, &new_other);
-    let mut started = false;
     pool.put_canonical_root_with_dependencies(&[], intervening.len(), None, &mut started, |_| {
         intervening
     })
     .unwrap();
     assert!(started);
     started = false;
-    assert!(!publish_if_current(
-        &mut pool,
-        &captured,
-        root_bytes(&staged, &source, &other),
-        &mut started
-    )
-    .unwrap());
+    assert!(!pool
+        .replace_canonical_root_if_current(
+            &reselected,
+            predecessor.len(),
+            0,
+            &mut started,
+            |_| panic!("an unrelated root update did not fence the stale attempt"),
+        )
+        .unwrap());
     assert!(!started);
     let (_, after_intervention) = selected(&pool);
     assert_ne!(after_intervention, captured);
@@ -214,13 +227,26 @@ fn serial_rebake_selection_refuses_stale_work_and_reopens_exact_receipts() {
         current(&pool, dest_key),
         (bytes.clone(), destination.clone())
     );
-    assert!(publish_if_current(
-        &mut pool,
-        &after_intervention,
-        root_bytes(&destination, &source, &new_other),
-        &mut started
-    )
-    .unwrap());
+    let next = root_bytes(&destination, &source, &new_other);
+    let frontiers = pool.raw_member_next_records();
+    assert!(matches!(
+        pool.replace_canonical_root_if_current(
+            &after_intervention,
+            next.len(),
+            u64::MAX,
+            &mut started,
+            |_| panic!("a replacement without credit called the encoder"),
+        ),
+        Err(StoreError::NoSpace)
+    ));
+    assert!(!started);
+    assert_eq!(pool.raw_member_next_records(), frontiers);
+    assert_eq!(selected(&pool).1, after_intervention);
+    assert!(pool
+        .replace_canonical_root_if_current(&after_intervention, next.len(), 0, &mut started, |_| {
+            next
+        },)
+        .unwrap());
     assert!(started);
     pool.sync_all().unwrap();
     drop(pool);
