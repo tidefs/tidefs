@@ -104,3 +104,44 @@ Proof.
     simpl. now rewrite reuse_preserves_each_target_check, IH. }
   now rewrite (Same before), (Same after).
 Qed.
+
+(* The adapter supplies the exact current receipt identity and its logical
+   length only after strict observation. record_ok stands for the checked
+   plain singleton record, its framed bounds, and lack of fallback. A debit
+   represents an issued body read, not successful delivery. *)
+Definition admit_plain_body remaining_reads remaining_bytes receipt_len stored_len record_ok :=
+  record_ok && (0 <? remaining_reads) &&
+  (stored_len =? receipt_len) && (stored_len <=? remaining_bytes).
+
+Definition finish_bounded_body issued before after exact_payload :=
+  issued && bracketed_read true (before =? after) exact_payload.
+
+Theorem admitted_body_fits_before_issue reads bytes receipt_len stored_len record_ok :
+  admit_plain_body reads bytes receipt_len stored_len record_ok = true ->
+  record_ok = true /\ 0 < reads /\ stored_len = receipt_len /\ stored_len <= bytes.
+Proof.
+  unfold admit_plain_body. rewrite !andb_true_iff, Nat.ltb_lt, Nat.eqb_eq, Nat.leb_le.
+  tauto.
+Qed.
+
+Theorem smaller_receipt_does_not_admit_a_larger_body reads bytes receipt_len stored_len record_ok :
+  receipt_len < stored_len ->
+  admit_plain_body reads bytes receipt_len stored_len record_ok = false.
+Proof.
+  intros Larger. destruct (admit_plain_body reads bytes receipt_len stored_len record_ok) eqn:Admitted;
+    [|reflexivity].
+  apply admitted_body_fits_before_issue in Admitted as [_ [_ [Equal _]]].
+  subst stored_len. now apply Nat.lt_irrefl in Larger.
+Qed.
+
+Theorem no_delivery_without_issue_and_fresh_authority issued before after exact_payload :
+  finish_bounded_body issued before after exact_payload = true ->
+  issued = true /\ before = after /\ exact_payload = true.
+Proof.
+  unfold finish_bounded_body, bracketed_read. cbn.
+  now rewrite !andb_true_iff, Nat.eqb_eq.
+Qed.
+
+Print Assumptions admitted_body_fits_before_issue.
+Print Assumptions smaller_receipt_does_not_admit_a_larger_body.
+Print Assumptions no_delivery_without_issue_and_fresh_authority.

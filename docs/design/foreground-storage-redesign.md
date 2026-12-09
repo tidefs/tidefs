@@ -665,6 +665,49 @@ sync wait for a maintenance budget. On refusal, keep the predecessor
 selected and account for staged allocations until normal retirement. The
 signed check and selection still run under the same owner decision.
 
+Put the payload admission check inside the strict Pool read, after its
+first current-receipt observation and before body allocation or I/O. The
+filesystem supplies the remaining operation budget, not an authority token.
+`placement_receipt_for_key` is a best-available receipt lookup, not this
+observation. Checking its length, then issuing an independent strict get,
+would not bind the charged length to the record the get actually reads.
+Charging the returned bytes would be too late.
+
+For the trial, use only a complete, online raw singleton with a plain
+record and one receipt slot. Use the same receipt and indexed record for
+admission and the read. Check the receipt's exact target against the member
+and bind the I/O to the indexed record's location and birth. Require that
+the body precedes the receipt and that its indexed stored length matches
+the receipt's logical length. Bound the receipt record before reading it;
+charge its bytes and framing separately. At the raw reader, check the header
+against the admitted record and size before reading the body. A combined
+header and body read is not a preflight. Refuse unsupported transforms,
+newer unreceipted bodies, or any case requiring a history search. The ordinary
+strict reader can attempt recovery in those cases; the optional bounded
+path must not fall through to it. Do not expose a bare length as a permit
+or add a second receipt lookup just to find it.
+
+Debit the count and bytes before submitting. Read and verify the exact
+body and take the normal fresh receipt observation before delivering it.
+A failed verification or changed receipt refuses the attempt but does not
+refund I/O already issued. A clean refusal before body I/O does not spend
+body credit; account for receipt and header work that still took place.
+For a real candidate, trace member offsets: zero body reads on refusal,
+no unbounded retry after a stale observation, and exact signed recovery
+for the control. Also test a larger same-key unreceipted append to ensure
+that the small receipt cannot fund reading its body. Leave ordinary reads
+and recovery unchanged. This design adds no standalone Pool method without
+a bounded publication caller. On a small host, reuse the current strict
+observations rather than adding a separate receipt probe. At checkpoint
+scale, keep this admission local to the Pool and defer work that needs a
+broader scan. Measure foreground sync wait and total validation I/O at the
+same recoverability floor; a fast early rejection is not a successful move.
+
+[StrictReceiptObservation.v](../../proofs/local-root/StrictReceiptObservation.v)
+checks the body issue decision and the fresh completion check separately.
+It assumes that the Pool can bind the issued operation to the admitted
+record and lengths; it does not check framing, allocation, or kernel I/O.
+
 Do not adopt a filesystem-wide reload for larger Pools. The ordinary
 filesystem publisher already matches a reused manifest entry by exact
 role, key, and checksum under an authenticated predecessor. For a future

@@ -2781,9 +2781,13 @@ reads. Its refusal is test logic, not production admission. No runtime
 change. Log SHA-256:
 `dbcdfeec9716390af3afce63161c88c185e3d68854e4ff3b1c05eec4bb8bea43`.
 
-**Taken — snajpagent, strict current-read budget seam:** trace receipt
-observation and define refusal before metadata payload I/O. Design and model
-only; do not add a test-only Pool method.
+For bounded rebake validation, admit payload bytes inside the strict Pool
+read. A best-available receipt lookup is not strict current authority, and
+checking only the strict reader's returned length comes after allocation
+and I/O. The first design admits a bound plain singleton record and refuses
+unsupported transforms or a newer unreceipted body without history fallback.
+The model checks refusal before body issue and receipt revalidation after
+it. No runtime change or trace result for the proposed reader.
 
 The Pool selector does not validate a signed filesystem transaction. On a
 Linux file-backed raw singleton (`tidefs/tidefs@bf6d09aa9`), a diagnostic
