@@ -2977,12 +2977,6 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, barrier credits across ticket changes and attached writes:**
-On the private raw singleton FUSE carrier, keep one Pool-wide outstanding
-file-barrier bound across receipt tickets and route eligible child-mount
-body writes through the same provider. Leave canonical append and selector
-work to the shared-frontier slice.
-
 **FUSE file barriers at a busy receipt frontier, private candidate:**
 The Linux singleton runtime `6d3d4d5fd` held one delegated receipt write.
 `fsync`, `fdatasync`, and `close` reached FUSE while it was held. With
@@ -2996,10 +2990,20 @@ file bytes survived reopen. Owner and provider loss both refused parked
 requests and recovered the predecessor. Fixture `547d9487e`; the two
 previous torn-receipt cuts passed on the same runtime.
 
-Keep the runtime off `master`. The bound is per live receipt, not a
-persistent per-Pool queue spanning successive tickets. The child case
-exercised attached barrier ingress; a child body write still took the
-legacy path and returned `EIO` under this hold. The normal barrier still
+The private `b78afdbb3` follow-up charges a parked reply to the shared
+Pool owner, not to the receipt that woke it. A Linux integration test
+held eight credits across two real receipt tickets with different
+completion descriptors: the second ticket admitted no ninth reply, and
+releasing a credit made room for one. The mounted test shared the bound
+across root and child mounts and now routed the child's 64 KiB direct
+write through the host writer while the root mount's receipt was held.
+On the previous binary, the same child request returned `EIO` without
+reaching the member. On the candidate both files synced and reopened
+exactly. Nine mounted scenarios, including owner and provider loss and
+both torn-receipt cuts, and two filesystem integration tests passed.
+
+Keep the runtime off `master`. The private limit covers one Pool across
+receipt tickets, not node-wide reply admission. The normal barrier still
 executes synchronously after readmission. General `O_SYNC`, `syncfs`,
 no-flush release, same-inode changes and other mutation callers remain
 unqualified.

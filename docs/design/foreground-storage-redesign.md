@@ -677,10 +677,13 @@ Revalidate the handle and writer authority and take append exclusion on
 resume. A wake is neither proof of durable data nor permission to reuse a
 stale descriptor. An interrupt can discard a parked reply without
 canceling the original append. [MountedBarrierWait.v](../../proofs/local-root/MountedBarrierWait.v)
-models this distinction; it does not model kernel dispatch, cross-mount
-credit or durable sync. Bound outstanding replies across consecutive
-append tickets before enabling the path, and move the actual barrier's
-media phases out of the dispatcher rather than just parking around them.
+models this distinction and the Pool reply count across notifier changes,
+not kernel dispatch or durable sync. Charge each parked reply once to
+the shared Pool owner. Replacing the notifier neither returns nor takes
+credit; replying, canceling or tearing down the mount returns it. This
+bounds outstanding replies across mounts and tickets, not across the
+node. Move the actual barrier's media phases out of the dispatcher rather
+than just parking around them.
 
 Raw replay may index a complete locator before it sees the corresponding
 receipt. That location is physical evidence, not read authority. The
