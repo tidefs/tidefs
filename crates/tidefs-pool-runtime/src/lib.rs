@@ -8636,6 +8636,63 @@ mod tests {
     }
 
     #[test]
+    fn raw_filesystem_destroy_preserves_an_admitted_sibling_write() {
+        let singleton = tempfile::tempdir().unwrap();
+        let mirror = tempfile::tempdir().unwrap();
+        let images = [mirror.path().join("member-a.img"), mirror.path().join("member-b.img")];
+        for (image, size) in images.iter().zip([16, 20]) {
+            OpenOptions::new().create_new(true).write(true).open(image).unwrap()
+                .set_len(size << 20).unwrap();
+        }
+        let replicated = PoolRuntime::open_block_devices(
+            mirror.path(), &images, "tank", PoolRedundancyPolicy::Replicated { copies: 2 },
+            &StoreOptions::default(),
+        ).unwrap();
+        assert!(replicated.pool().has_complete_raw_protection_mirror());
+        for mut owner in [runtime(singleton.path()), replicated] {
+            let id = DatasetId::from_bytes([11; 16]);
+            owner.create_dataset_with_root(
+                "spare", id, DatasetType::Filesystem, Vec::new(), DatasetFlags::NONE,
+                SyncGuarantee::Local, 1, b"spare root",
+            ).unwrap();
+            create_volume(&mut owner, "held", 12);
+            let selected = *owner.dataset_root(id).unwrap();
+            let mut held = owner.open_volume("held").unwrap();
+            let payload = [0x52; 4096];
+            held.write_blocks(&owner, 0, &payload).unwrap();
+            let claim = held.claim.reserved_bytes();
+            assert!(claim > 0);
+            let free = owner.pool().pool_stats().available_bytes;
+            let births = owner.pool().raw_member_next_records();
+            let generation = owner.generation();
+            owner.pool_mut().set_low_watermark_bytes(free - claim);
+            let result = owner.destroy_filesystem("spare");
+            assert!(matches!(result, Err(PoolRuntimeError::Store(StoreError::NoSpace))),
+                "{} copies: {result:?}", births.len());
+            assert_eq!(owner.pool().raw_member_next_records(), births);
+            assert_eq!(owner.generation(), generation);
+            assert_eq!(owner.dataset_catalog().lookup("spare").unwrap(), id);
+            assert_eq!(owner.dataset_root(id), Some(&selected));
+            assert!(!owner.publication_requires_reopen());
+            assert_eq!(owner.pending_payload.total(), claim);
+
+            owner.pool_mut().set_low_watermark_bytes(0);
+            held.flush(&mut owner).unwrap();
+            drop(held);
+            let mut owner = reopen(owner);
+            assert_eq!(owner.dataset_catalog().lookup("spare").unwrap(), id);
+            assert_eq!(owner.dataset_root(id), Some(&selected));
+            assert_eq!(owner.load_dataset_root(id, DatasetRootKind::Filesystem).unwrap(), b"spare root");
+            assert_eq!(owner.open_volume("held").unwrap().read_blocks(&owner, 0, 1).unwrap(), payload);
+            assert_eq!(owner.destroy_filesystem("spare").unwrap(), id);
+            let owner = reopen(owner);
+            assert!(owner.dataset_catalog().lookup("spare").is_err());
+            assert!(owner.dataset_root(id).is_none());
+            assert_eq!(owner.open_volume("held").unwrap().read_blocks(&owner, 0, 1).unwrap(), payload);
+        }
+    }
+
+    #[test]
     fn raw_volume_snapshot_refuses_without_spending_an_admitted_write() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
