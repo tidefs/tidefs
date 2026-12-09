@@ -4832,10 +4832,34 @@ outstanding.
 
 ### M3/M7: current native VFS durable overwrite performance
 
-**Taken — release integration agent:** rerun the matched installed native
-VFS/OpenZFS overwrite workload after the canonical write and recovery
-changes. Diagnose the remaining native latency under equivalent durability;
-keep the exact cold-read checks and exclude native block and FUSE hot paths.
+The matched overwrite gate remains below target on `4e68459c2eaf1c96d65dbd5f940e57424314963c`.
+The Nix-installed CLI and same-source native module ran on Ubuntu
+Linux `7.0.0-44-generic`, the same kernel and guest geometry as OpenZFS.
+Each arm ran three times; all nine cuts recovered exact file contents.
+Each timed batch used 96 `pwrite`/`fsync` pairs, not setup or export.
+
+| Arm | Runs (MiB/s) | Median MiB/s | Runs (p95 ms) | Median p95 ms |
+| --- | --- | ---: | --- | ---: |
+| Sparse TideFS | 1.2524 / 1.1869 / 1.2161 | 1.2161 | 3.193 / 3.457 / 3.312 | 3.3118 |
+| Zero-initialized TideFS | 2.0147 / 1.9717 / 2.0258 | 2.0147 | 1.992 / 2.010 / 1.964 | 1.9918 |
+| OpenZFS | 2.2863 / 2.1737 / 2.2044 | 2.2044 | 1.754 / 1.813 / 1.834 | 1.8126 |
+
+Zero-initialized TideFS was 8.6% below OpenZFS throughput and 9.9% higher
+at p95. It wrote 5,376 sectors and completed 288 lower flushes per timed
+batch; sparse TideFS wrote 9,216 sectors and completed 384 flushes. OpenZFS
+wrote 6,144 sectors and completed 192 flushes in that interval, which does
+not include work deferred beyond the cut. In a separate zero-initialized
+trace, each of 108 edits including warmup issued a data write and flush,
+then a backup descriptor write and flush, then a primary descriptor write
+and flush. The trace is diagnostic, not a timed comparison. Neither it nor
+these narrow overwrite results qualifies richer native features.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `0f07a7ee291c710b2612377dbc17ce9d26cc5ae9be6ee6f65f8271f017928633` |
+| Ubuntu native VFS module | `adb696c5f51238eb397d7bfa562207403f4650559eb58e4c5439d73b965e45f4` |
+| Matched three-arm comparison | `d49fef48e6af588fb26b9722aef878410b18e5783ac12082f2aea1a64e681cd1` |
+| Ordered lower-I/O trace console | `6a01d1a5481678b576e563853176c9943cf73078e793e67f1c2c0009a1fb37b6` |
 
 ### M3/M7: measure durable overwrites on the native filesystem
 
