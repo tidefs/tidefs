@@ -309,6 +309,11 @@ write must still sync on its original descriptor. Both carriers and the
 snapshot inventory must match after clean export and fresh import; the
 refused snapshot must not exist.
 
+Run `--mixed-hold-pressure volume` and `--mixed-hold-pressure clone` to
+exercise sparse volume creation and writable clone creation in the same gate.
+The first refusal must write no member sectors. Reopen must show the exact
+prefix of selected names and the source snapshot, but not the refused name.
+
 ## Local import after PID reuse
 
 Run `--import-pid-reuse fuse` and `--import-pid-reuse ublk` with the packaged

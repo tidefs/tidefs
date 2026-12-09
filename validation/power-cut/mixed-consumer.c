@@ -163,6 +163,8 @@ static void hold_during_sibling_pressure(int f, int v, int hold_volume,
         const char *command;
         if (!strcmp(action, "create")) command = "/catalog-pressure create";
         else if (!strcmp(action, "rename")) command = "/catalog-pressure rename";
+        else if (!strcmp(action, "volume")) command = "/catalog-pressure volume";
+        else if (!strcmp(action, "clone")) command = "/catalog-pressure clone";
         else if (!strcmp(action, "snapshot")) command = "/catalog-pressure snapshot";
         else fail("invalid catalog pressure action");
         if (system(command) != 0) fail("catalog pressure");
