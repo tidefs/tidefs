@@ -3131,6 +3131,10 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
+**Taken — snajpagent, signed rebake write custody:** reconcile existing
+raw append planning and provider drain with exact-range and completion
+release. Design and model only; no raw append, host executor, or selector changes.
+
 Two Linux singleton runs (`tidefs/tidefs@20f577797` plus a scratch patch)
 held the existing detached member read pin in a one-result test slot after
 the requester dropped its reply receiver. An unrelated read succeeded.
