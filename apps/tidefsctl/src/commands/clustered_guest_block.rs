@@ -47,7 +47,7 @@ impl StableIo for GuestQueue<'_> {
         let n = block(at, bytes.len())?;
         let (voter, _) = self
             .rt
-            .block_on(self.queue.write_guest(self.voter, n, bytes))
+            .block_on(self.queue.write_routed(self.voter, n, bytes))
             .inspect_err(|_| {
                 self.shutdown.store(true, Ordering::Release);
             })?;

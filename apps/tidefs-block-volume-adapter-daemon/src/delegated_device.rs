@@ -86,7 +86,10 @@ impl BlockVolumeStorageBackend for Device<'_> {
         let (used, _) = self
             .rt
             .block_on(self.queue.write_routed(self.slot.get(), start, b))
-            .inspect_err(|_| self.shutdown.store(true, Ordering::Release))?;
+            .inspect_err(|e| {
+                self.shutdown.store(true, Ordering::Release);
+                eprintln!("delegated block writer stopped at block {start}: {e}");
+            })?;
         self.slot.set(used);
         Ok(BackendWriteResult {
             completion_class: Completed,

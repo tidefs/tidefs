@@ -273,6 +273,9 @@ is implemented; membership replacement is not established by that code.
    kernel tag. The owner thread waits for `write_routed` before replying, so
    disjoint writes do not overlap. If the result is uncertain, it checks
    exact receipts on voter routes before any resend of that same operand.
+   The Linux and clustered guest writers share the bounded recovery path.
+   Expiry leaves the write pending, and an observed recall closes the gate
+   for new submissions even while the holder can still check receipts.
    A pending write also prevents a read/flush on that queue. Plain WRITE
    completes only on a matching committed result. FLUSH checks the settled
    queue/root rather than flushing a dirty kernel-facing device cache. The

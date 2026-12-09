@@ -26,6 +26,25 @@ Proof. intros D. unfold step; rewrite D. destruct e; simpl; try rewrite D; try d
  - destruct (Nat.eqb_spec (pending q) 0); simpl; intuition congruence. Qed.
 Theorem unknown_preserves_operand q : step q Ambiguous=q.
 Proof. unfold step. destruct (detached q); reflexivity. Qed.
+
+(* A repeated route can submit only the pending operand. Expiration, a
+   closed gate, and an empty queue cannot initiate a new mutation. *)
+Definition resend q (within_budget:bool) :=
+ if within_budget && negb (closed q) && negb (detached q) && negb (pending q =? 0)
+ then Some (pending q) else None.
+
+Theorem resend_exact_pending q budget k : resend q budget = Some k ->
+ budget=true /\ closed q=false /\ detached q=false /\ pending q=k /\ k<>0.
+Proof.
+ unfold resend. destruct (budget && negb (closed q) && negb (detached q) && negb (pending q =? 0)) eqn:B;
+ [|discriminate]. intros [= <-].
+ repeat rewrite andb_true_iff in B. destruct B as [[[T C] D] N].
+ apply negb_true_iff in C, D, N. apply Nat.eqb_neq in N. tauto.
+Qed.
+
+Theorem recall_blocks_resend q budget : resend (step q Recall) budget = None.
+Proof. unfold resend,step. destruct (detached q) eqn:D; cbn;
+ [rewrite D; destruct budget, (closed q); reflexivity|now destruct budget]. Qed.
 (* No ordinary queue event discharges the attachment's Holder use. *)
 Definition advance_gate h q e g pin :=
  if detached (step q e) && negb (detached q) then end_use (recall h g) g pin

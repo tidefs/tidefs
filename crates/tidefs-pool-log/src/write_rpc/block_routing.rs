@@ -22,21 +22,10 @@ impl BlockQueue<'_> {
         }
         self.submit_saved(id).await
     }
-    /// Submit one new block under the existing pin. Stage it once. After a lost reply
-    /// inspect each receipt route before considering any further data call.
-    /// Cancellation leaves the saved operand on the queue, not a reusable tag.
+    /// Stage one block. Within the device write budget, reconcile a lost
+    /// reply and, if still open, resume only the exact saved operand. Timeout
+    /// or cancellation leaves that operand pending, not a reusable tag.
     pub async fn write_routed(
-        &mut self,
-        first: u64,
-        block: usize,
-        bytes: &[u8],
-    ) -> io::Result<(u64, WriteOutcome)> {
-        let slots = voter_slots(first)?;
-        self.stage(block, bytes)?;
-        self.route_saved(slots).await
-    }
-    /// A guest request can span an election. Resume exactly the saved request.
-    pub async fn write_guest(
         &mut self,
         first: u64,
         block: usize,
