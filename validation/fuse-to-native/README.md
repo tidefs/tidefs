@@ -31,3 +31,14 @@ The test does not model a partial sector write or physical power loss.
 `--native-overwrite` without `--descriptor-cut` is a separate cut after
 acknowledged `fsync`; without either flag the fixture checks read-only
 handoff and corruption refusal.
+
+Add `--handback` to test returning to writable native service after either
+cut. Direct native write admission must refuse the interrupted state.
+Descriptor repair alone is not a takeover: it does not reclaim the
+abandoned suffix, and it refuses the interrupted rotation when both slots
+contain different valid copies. The fixture takes over through writable
+FUSE using the cold-verified digest, checks the selected bytes, unmounts
+FUSE, and gets the new digest with `pool status`. It mounts native writable
+again, fsyncs a different overwrite, and cuts the VM again. Cold FUSE
+verifies the second write; raw comparisons check that takeover and the
+second write did not overwrite old or staged frames.

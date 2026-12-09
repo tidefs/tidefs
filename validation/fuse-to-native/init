@@ -34,7 +34,17 @@ open_fuse() {
         $bb sleep 0.05
     done
 }
-if $bb grep -qw tidefs_native=recover /proc/cmdline; then
+root_status() {
+    tidefsctl pool status "$p" --canonical-member "$m" --devices "$f" | $bb sed -n 's/^Root digest: //p'
+}
+selected_bytes() {
+    [ "$($bb cat "$1/live")" = "$contents" ]
+    [ "$($bb cat "$1/alias")" = "$contents" ]
+    [ "$($bb stat -c %i "$1/live")" = "$($bb cat /work/expected-ino)" ]
+    [ "$($bb stat -c %i "$1/alias")" = "$($bb cat /work/expected-ino)" ]
+    [ "$($bb stat -c %h "$1/alias")" = 2 ]
+}
+selected_cut() {
     mode=
     expected=
     for arg in $($bb cat /proc/cmdline); do case "$arg" in
@@ -42,19 +52,72 @@ if $bb grep -qw tidefs_native=recover /proc/cmdline; then
         tidefs_expected=*) expected="${arg#*=}" ;;
     esac; done
     contents='NATIVEhed through FUSE'
+    if [ "$mode" = backup ]; then contents='published through FUSE'; fi
+}
+if $bb grep -qw tidefs_native=handback-verify /proc/cmdline; then
+    selected_cut
+    [ "${#expected}" -eq 64 ]
+    [ "$(root_status)" = "$expected" ]
+    open_fuse "$ds" --read-only --expected-root-digest "$expected"
+    contents='AGAIN!hed through FUSE'
+    selected_bytes /mnt
+    $bb umount /mnt
+    wait "$pid"
+    echo M3:cold-handback-verified
+    $bb umount /work
+    exit 0
+fi
+if $bb grep -qw tidefs_native=handback /proc/cmdline; then
+    selected_cut
+    [ "${#expected}" -eq 64 ]
+    [ "$(root_status)" = "$expected" ]
+    [ "$mode" = backup ] || [ "$mode" = primary ]
+    $bb insmod /vfs.ko
+    native_write() {
+        tidefsctl pool mount-native "$p" /native --member-file "$f" --canonical-member "$m" \
+            --filesystem "$ds" --expected-root-digest "$1" --overwrite-existing
+    }
+    if native_write "$expected" >/mount-output 2>&1; then exit 31; fi
+    $bb grep -Fq '(os error 117)' /mount-output
+    echo M3:incomplete-writer-admission-refused
+    if [ "$mode" = backup ]; then
+        tidefsctl pool repair "$p" --canonical-member "$m" --devices "$f" \
+            --expected-root-digest "$expected" >/repair
+        $bb grep -Fq 'Repaired 0 root descriptor copies' /repair
+        if native_write "$expected" >/mount-output 2>&1; then exit 32; fi
+        $bb grep -Fq '(os error 117)' /mount-output
+        echo M3:descriptor-repair-did-not-clear-abandoned-suffix
+    else
+        # Two different valid descriptors do not constitute a missing copy.
+        if tidefsctl pool repair "$p" --canonical-member "$m" --devices "$f" \
+                --expected-root-digest "$expected" >/repair 2>&1; then exit 33; fi
+        $bb grep -Fq 'RootRotationInProgress' /repair
+        echo M3:descriptor-repair-refused-interrupted-rotation
+    fi
+    [ "$(root_status)" = "$expected" ]
+    open_fuse "$ds" --canonical-edit --expected-root-digest "$expected"
+    selected_bytes /mnt
+    $bb umount /mnt
+    wait "$pid"
+    root=$(root_status)
+    [ "${#root}" -eq 64 ] && [ "$root" != "$expected" ]
+    echo M3:fuse-takeover-preserved-selected-bytes
+    native_write "$root"
+    selected_bytes /native
+    /bin/overwrite 'AGAIN!'
+    echo M3:native-handback-fsynced
+    while :; do $bb sleep 1; done
+fi
+if $bb grep -qw tidefs_native=recover /proc/cmdline; then
+    selected_cut
     if [ -n "$mode" ]; then
         [ "${#expected}" -eq 64 ]
-        if [ "$mode" = backup ]; then contents='published through FUSE'; fi
         open_fuse "$ds" --read-only --expected-root-digest "$expected"
         echo M3:exact-root-reopened-read-only
     else
         open_fuse "$ds"
     fi
-    [ "$($bb cat /mnt/live)" = "$contents" ]
-    [ "$($bb cat /mnt/alias)" = "$contents" ]
-    [ "$($bb stat -c %i /mnt/live)" = "$($bb cat /work/expected-ino)" ]
-    [ "$($bb stat -c %i /mnt/alias)" = "$($bb cat /work/expected-ino)" ]
-    [ "$($bb stat -c %h /mnt/alias)" = 2 ]
+    selected_bytes /mnt
     $bb umount /mnt
     wait "$pid"
     if [ -n "$mode" ]; then

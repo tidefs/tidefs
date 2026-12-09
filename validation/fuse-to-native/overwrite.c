@@ -6,9 +6,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-int main(void)
+int main(int argc, char **argv)
 {
-    const char expected[] = "NATIVEhed through FUSE\n";
+    char expected[] = "NATIVEhed through FUSE\n";
+    if (argc > 2 || (argc == 2 && strlen(argv[1]) != 6))
+        return 1;
+    if (argc == 2)
+        memcpy(expected, argv[1], 6);
     struct stat a, b;
     char buf[sizeof(expected)];
     int held = open("/native/live", O_RDONLY);
@@ -19,7 +23,7 @@ int main(void)
         return 2;
     if (pwrite(writer, "X", 1, a.st_size) != -1 || errno != EOPNOTSUPP)
         return 3;
-    if (pwrite(writer, "NATIVE", 6, 0) != 6 || fsync(writer))
+    if (pwrite(writer, expected, 6, 0) != 6 || fsync(writer))
         return 4;
     if (pread(held, buf, sizeof(buf), 0) != sizeof(expected) - 1 ||
         memcmp(buf, expected, sizeof(expected) - 1) || fstat(held, &b) || a.st_ino != b.st_ino)

@@ -4499,10 +4499,25 @@ The ordinary read-only, corruption and post-acknowledgment cuts also passed.
 This controls the cut before each lower descriptor write; it does not
 exercise a torn copy, restore a writable owner, or qualify physical loss.
 
-**Taken — release integration agent:** use the canonical operator repair
-and takeover paths after these two native VFS cuts. Check whether a fresh
-native writer can be admitted again, without changing selected user data
-or overwriting abandoned staged frames. Keep the read-only cut check.
+With `--handback`, this same installation exercised writable recovery.
+Direct native admission returned `EUCLEAN` after both cuts. Before the
+backup, `pool repair` correctly made no descriptor changes and did not
+clear the abandoned suffix. Before the primary, it refused to treat valid
+unequal descriptors as damage (`RootRotationInProgress`). In both cases an
+exact-digest writable FUSE takeover preserved the selected bytes and inode
+before handing the closed member back to native VFS. The new native mount
+fsynced a distinct overwrite, the host killed the VM again, and cold FUSE
+read-only verified both names and the new digest. The raw handback images
+kept every retained and staged frame unchanged. The before-backup handback
+appended one allocator frame and five edit frames to reach generation 101;
+the before-primary handback appended only the five edit frames to reach 102.
+This covers explicit operator handback with room to append; it does not
+establish full-member handback or physical loss.
+
+| Writable handback artifact | SHA-256 |
+| --- | --- |
+| Before-backup | `9c6fd7e62096e1f6123ba11d4fef0bc3b8a21c7b7d2c40e1dec24f90ea9b8165` |
+| Before-primary | `f2cb98410f04c133024ed4852f6b0160e8eff11ccd88df0fdd4b27458539cf4e` |
 
 ### M3: durable mutations through the canonical native VFS
 

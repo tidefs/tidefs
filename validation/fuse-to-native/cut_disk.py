@@ -203,3 +203,32 @@ def inspect(dst, disk, before, writes, target):
     print(f'cut before {"backup" if target == 1 else "primary"}: exact five staged frames and raw descriptor pairs; '
           f'expected generation {generation(selected)}', flush=True)
     return selected[-32:].hex()
+
+
+def check_handback(before, after, cut_descriptor, target):
+    """The native write may append, never overwrite a staged or retained frame."""
+    end = len(before) - LABEL_AREA
+    old_then_staged = int.from_bytes(cut_descriptor[200:208], 'little') + BLOCK
+    if len(before) != len(after) or not LABEL_AREA < old_then_staged < end:
+        raise ValueError('bad taken-over member geometry')
+    if before[LABEL_AREA:old_then_staged] != after[LABEL_AREA:old_then_staged]:
+        raise ValueError('handback changed a retained or staged frame')
+    copies = [[after[base + n * BLOCK:base + (n + 1) * BLOCK] for n in (1, 2)] for base in (0, end)]
+    if copies[0] != copies[1] or not all(root.startswith(ROOT_MAGIC) for root in copies[0]):
+        raise ValueError('handback did not leave two exact root pairs')
+    cut_generation = int.from_bytes(cut_descriptor[56:64], 'little')
+    generation = cut_generation + (1 if target == 1 else 2)
+    root = copies[0][generation % 2]
+    if int.from_bytes(root[56:64], 'little') != generation:
+        raise ValueError('handback did not leave the expected generation')
+    appended = 6 if target == 1 else 5
+    frontier = int.from_bytes(root[200:208], 'little') + BLOCK
+    if frontier != old_then_staged + appended * BLOCK:
+        raise ValueError('handback did not append the expected number of frames')
+    if before[old_then_staged:frontier] != bytes(appended * BLOCK) or any(
+            after[at:at + 8] != b'TIDEFRM\0' for at in range(old_then_staged, frontier, BLOCK)):
+        raise ValueError('handback did not use only fresh member slots')
+    if before[frontier:end] != after[frontier:end]:
+        raise ValueError('handback changed the remaining append suffix')
+    print(f'handback generation {generation} retained old and staged frame bytes, appended {appended} frames', flush=True)
+    return root[-32:].hex()
