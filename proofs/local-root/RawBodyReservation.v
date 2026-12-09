@@ -37,3 +37,14 @@ Theorem recovered_control_cannot_touch_a_selected_body arena body control byte :
 Proof. unfold within, disjoint, covers. lia. Qed.
 
 Print Assumptions recovered_control_cannot_touch_a_selected_body.
+
+Theorem reopened_reuse_preserves_retained_births live retained candidate byte :
+  Forall (disjoint candidate) (live ++ retained) -> covers candidate byte ->
+  Forall (fun old => ~ covers old byte) (live ++ retained).
+Proof.
+  intros Separate Reused.
+  induction Separate as [|old rest Outside _ IH]; constructor; auto.
+  unfold disjoint, covers in *; lia.
+Qed.
+
+Print Assumptions reopened_reuse_preserves_retained_births.

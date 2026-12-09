@@ -970,6 +970,7 @@ pub struct LocalObjectStore {
     // arena remains quarantined until the canonical allocation map is loaded.
     raw_body_arena: Option<Range<u64>>,
     raw_body_next: Option<u64>,
+    raw_body_retained: Vec<Range<u64>>,
     raw_read_generation: Arc<AtomicU64>,
 }
 pub trait ObjectStore {
@@ -2958,6 +2959,7 @@ impl LocalObjectStore {
             raw_body_holds: Vec::new(),
             raw_body_arena,
             raw_body_next: None,
+            raw_body_retained: Vec::new(),
             raw_read_generation: Arc::new(AtomicU64::new(0)),
         };
 
@@ -3325,6 +3327,7 @@ impl LocalObjectStore {
             raw_body_holds: Vec::new(),
             raw_body_arena: None,
             raw_body_next: None,
+            raw_body_retained: Vec::new(),
             raw_read_generation: Arc::new(AtomicU64::new(0)),
         };
         if let Some(payload) = store.get(physical_lifetime_sequence_high_water_key())? {
@@ -9427,13 +9430,59 @@ impl LocalObjectStore {
         Ok(true)
     }
 
-    /// Admit at most two synchronous positioned writes. On this pilot no
-    /// allocation map has been installed after reopen, so don't reissue an
-    /// address from a recovered arena, even if its old token is gone.
+    /// Reopen body admission from the one authenticated selected census.
+    /// Never scan lane bytes to infer whether a write was published.
+    pub(crate) fn restore_raw_body_allocations(
+        &mut self, selected: &[RawBodyRef], through: u64,
+    ) -> Result<()> {
+        self.ensure_writable("restore raw body allocations")?;
+        self.ensure_pool_raw_mutation_allowed()?;
+        let invalid = || StoreError::InvalidOptions { reason: "invalid selected raw body allocation" };
+        let arena = self.raw_body_arena.as_ref().ok_or_else(invalid)?;
+        let member = self.raw_span.ok_or_else(invalid)?.identity().device_guid;
+        if self.raw_body_next.is_some() || !self.raw_body_holds.is_empty() || selected.len() > 2 {
+            return Err(invalid());
+        }
+        let mut occupied: Vec<Range<u64>> = Vec::with_capacity(selected.len());
+        let mut births = BTreeSet::new();
+        for entry in selected {
+            let location = entry.location;
+            let start = location.record_offset;
+            let end = start.checked_add(Self::checked_record_total_len_u64(location.payload_len))
+                .filter(|&end| end <= arena.end).ok_or_else(invalid)?;
+            if entry.member != member || start < arena.start || location.segment_id != 0
+                || location.payload_offset != start + RECORD_HEADER_LEN_U64
+                || location.payload_len > self.options.max_object_bytes()
+                || location.sequence == 0 || location.sequence > through
+                || !births.insert(location.sequence)
+                || occupied.iter().any(|r| r.start < end && start < r.end)
+            {
+                return Err(invalid());
+            }
+            // Validate the exact stored frame, not merely a well-formed range.
+            let frame = Self::read_raw_record_with_header(
+                &self.current_file, &self.root, end, location,
+            )?;
+            if frame.range.end_offset != end || frame.record_digest != Some(entry.digest)
+                || frame.header.raw_window_epoch != 0 || frame.header.raw_receipt_parent.is_some()
+                || frame.header.compression_algorithm != 0 || frame.header.raw_receipt_prepared
+            {
+                return Err(invalid());
+            }
+            occupied.push(start..end);
+        }
+        occupied.sort_unstable_by_key(|r| r.start);
+        self.raw_body_retained = occupied;
+        self.raw_body_next = Some(arena.start);
+        Ok(())
+    }
+
+    /// Admit at most two synchronous positioned writes. Retain all ranges
+    /// verified at recovery; a new write is not recycled in its incarnation.
     pub(crate) fn reserve_raw_body(&mut self, payload_len: u64) -> Result<Option<RawBodyReservation>> {
         self.ensure_writable("reserve raw body")?;
         self.ensure_pool_raw_mutation_allowed()?;
-        let (Some(arena), Some(start)) = (&self.raw_body_arena, self.raw_body_next) else {
+        let (Some(arena), Some(mut start)) = (&self.raw_body_arena, self.raw_body_next) else {
             return Ok(None);
         };
         if payload_len > self.options.max_object_bytes() {
@@ -9446,6 +9495,12 @@ impl LocalObjectStore {
             return Ok(None);
         }
         let bytes = Self::checked_record_total_len_u64(payload_len);
+        for occupied in &self.raw_body_retained {
+            if start.checked_add(bytes).is_some_and(|end| end <= occupied.start) {
+                break;
+            }
+            start = start.max(occupied.end);
+        }
         let Some(end) = start.checked_add(bytes).filter(|&end| end <= arena.end) else {
             return Ok(None);
         };
@@ -9458,6 +9513,7 @@ impl LocalObjectStore {
         self.raw_body_holds.push(Arc::downgrade(&range));
         Ok(Some(RawBodyReservation {
             file, range, path: self.root.clone(), limit: self.capacity_bytes(), payload_len,
+            member: self.raw_span.expect("body arena has a selected span").identity().device_guid,
         }))
     }
 
@@ -12248,6 +12304,7 @@ struct CheckedRecordRange {
 /// frame or extend its address. An asynchronously posted operation would
 /// need to keep this token until its original completion, not just cancel.
 pub(crate) struct RawBodyReservation {
+    member: [u8; 16],
     file: File,
     range: Arc<Range<u64>>,
     path: PathBuf,
@@ -12299,12 +12356,58 @@ impl RawBodyWrite {
     }
 }
 
+/// Exact immutable reference carried by the private Pool-root census.
+#[derive(Clone, Copy)]
+pub(crate) struct RawBodyRef {
+    member: [u8; 16],
+    location: ObjectLocation,
+    digest: ProductionIntegrityDigest,
+}
+
+impl RawBodyRef {
+    pub(crate) const LEN: usize = 112;
+
+    pub(crate) fn encode(self) -> [u8; Self::LEN] {
+        let mut bytes = [0; Self::LEN];
+        bytes[..16].copy_from_slice(&self.member);
+        bytes[16..48].copy_from_slice(self.location.key.as_bytes());
+        for (field, value) in bytes[48..80].chunks_exact_mut(8).zip([
+            self.location.record_offset, self.location.sequence,
+            self.location.payload_len, self.location.payload_checksum.get(),
+        ]) {
+            field.copy_from_slice(&value.to_le_bytes());
+        }
+        bytes[80..].copy_from_slice(&self.digest.as_bytes32());
+        bytes
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
+        let bytes: &[u8; Self::LEN] = bytes.try_into().ok()?;
+        let word = |at| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+        let record_offset = word(48);
+        Some(Self {
+            member: bytes[..16].try_into().unwrap(),
+            location: ObjectLocation {
+                key: ObjectKey::from_bytes32(bytes[16..48].try_into().unwrap()), segment_id: 0,
+                record_offset, payload_offset: record_offset.checked_add(RECORD_HEADER_LEN_U64)?,
+                sequence: word(56), payload_len: word(64), payload_checksum: IntegrityDigest64(word(72)),
+            },
+            digest: ProductionIntegrityDigest::from_bytes32(bytes[80..].try_into().unwrap()),
+        })
+    }
+}
+
 struct InstalledRawBody {
     reservation: RawBodyReservation,
     witness: InventoryInstall,
 }
 
 impl InstalledRawBody {
+    fn selected_reference(&self) -> Result<RawBodyRef> {
+        let location = self.sync_and_verify()?;
+        Ok(RawBodyRef { member: self.reservation.member, location, digest: self.witness.digest })
+    }
+
     fn sync_and_verify(&self) -> Result<ObjectLocation> {
         let r = &self.reservation;
         r.file.sync_data().map_err(|source| io_error("sync raw body", &r.path, source))?;
@@ -14739,55 +14842,69 @@ mod block_device_open_tests {
         let checkpoint_epoch = store.raw_span.unwrap().epoch();
         assert!(checkpoint_epoch > active.epoch());
         assert_eq!(installed.sync_and_verify().unwrap(), frame);
-        drop(reserved_a);
-        assert!(store.reserve_raw_body(payload.len() as u64).unwrap().is_some());
-        let expected = *blake3::hash(payload).as_bytes();
+        let orphan_bytes = b"independent fresh LOST";
+        let orphan = reserved_a.install(orphan_bytes).unwrap();
+        let orphan_frame = orphan.sync_and_verify().unwrap();
+        drop(orphan);
+        let live = installed.selected_reference().unwrap();
         let read_body = |frame| LocalObjectStore::read_raw_record_with_header(&disk, &image, limit, frame);
-        assert_eq!(blake3::hash(&read_body(frame).unwrap().payload).as_bytes(), &expected);
         let floor = pool.raw_primary_store().next_sequence;
-        assert_eq!(pool.get(IoClass::Data, frame.key).unwrap(), None);
         let unselected = Pool::open_read_only_existing(config.clone(), props.clone(), &options).unwrap();
         assert_eq!(unselected.raw_primary_store().next_sequence, floor);
         assert_eq!(unselected.get(IoClass::Data, root).unwrap().as_deref(), Some(b"predecessor".as_slice()));
         assert_eq!(unselected.get(IoClass::Data, frame.key).unwrap(), None);
         drop(unselected);
 
-        // A bounded ordinary dependency carries the exact detached reference.
-        // The preexisting Pool selector owns visibility. Lookup by raw key
-        // must never be enough to find a detached body.
-        let mut mapping = [0; 96];
-        mapping[..32].copy_from_slice(frame.key.as_bytes());
-        for (field, value) in mapping[32..64].chunks_exact_mut(8).zip([
-            frame.record_offset, frame.sequence, frame.payload_len, frame.payload_checksum.get(),
-        ]) {
-            field.copy_from_slice(&value.to_le_bytes());
-        }
-        mapping[64..].copy_from_slice(&expected);
-        let key = ObjectKey::from_name(b"fixture extent leaf");
-        let mut started = false;
-        pool.put_canonical_root_with_dependencies(&[(key, &mapping)], 32, &mut started,
-            |_| key.as_bytes().to_vec()).unwrap();
-        assert!(started);
-        pool.sync_all().unwrap();
-        assert_eq!(pool.raw_primary_store().raw_span.unwrap().epoch(), checkpoint_epoch);
-        // Dropping a completed provider token is not retirement, even before
-        // reopen. A further write must not reuse the selected destination.
+        let retained_bytes = b"independent fresh KEEP";
+        let retained = pool.reserve_plain_raw_body(
+            ObjectKey::from_name(b"retained body"), retained_bytes.len() as u64,
+        ).unwrap().unwrap().install(retained_bytes).unwrap();
+        let retained_ref = retained.selected_reference().unwrap();
+        let publish = |pool: &mut Pool, refs: [RawBodyRef; 2]| {
+            let mut census = [0; 2 * RawBodyRef::LEN];
+            for (dest, entry) in census.chunks_exact_mut(RawBodyRef::LEN).zip(refs) {
+                dest.copy_from_slice(&entry.encode());
+            }
+            let digest = blake3::hash(&census);
+            let key = ObjectKey::from_name(digest.as_bytes());
+            let mut root = [0; 64];
+            root[..32].copy_from_slice(key.as_bytes());
+            root[32..].copy_from_slice(digest.as_bytes());
+            let mut started = false;
+            pool.put_canonical_root_with_dependencies(&[(key, &census)], root.len(), &mut started,
+                |_| root.to_vec()).unwrap();
+            assert!(started);
+            pool.sync_all().unwrap();
+        };
+        // A selected but invalid census cannot reopen body allocation.
+        publish(&mut pool, [live, live]);
+        drop(retained);
         drop(installed);
-        let next = pool.reserve_plain_raw_body(a, payload.len() as u64).unwrap().unwrap();
-        assert!(next.reservation.range.start >= frame.record_offset +
-            LocalObjectStore::checked_record_total_len_u64(frame.payload_len));
-        let c = next.install(b"independent fresh DATA").unwrap();
-        c.sync_and_verify().unwrap();
-        assert_eq!(read_body(frame).unwrap().payload, payload);
-        drop(c);
         drop(pool);
         let mut pool = open();
-        assert_eq!(pool.raw_primary_store().raw_body_arena.as_ref(), Some(&arena));
-        // The raw Store cannot infer which bodies are free in the selected
-        // geometry. A reopened writer may append control, but not allocate
-        // any body before loading the canonical allocation map.
+        assert!(pool.restore_plain_raw_body_allocations().is_err());
         assert!(pool.reserve_plain_raw_body(a, payload.len() as u64).unwrap().is_none());
-        let successor = ObjectKey::from_name(b"first write after reopening with selected body");
+        publish(&mut pool, [live, retained_ref]);
+        assert_eq!(pool.raw_primary_store().raw_span.unwrap().epoch(), checkpoint_epoch);
+        drop(pool);
+
+        let mut pool = open();
+        assert_eq!(pool.raw_primary_store().raw_body_arena.as_ref(), Some(&arena));
+        assert!(pool.reserve_plain_raw_body(a, payload.len() as u64).unwrap().is_none());
+        pool.restore_plain_raw_body_allocations().unwrap();
+        let reuse_bytes = b"independent fresh REUS";
+        let reuse = pool.reserve_plain_raw_body(a, reuse_bytes.len() as u64).unwrap().unwrap();
+        assert_eq!(reuse.reservation.range.start, orphan_frame.record_offset);
+        assert!(reuse.birth > retained_ref.location.sequence && reuse.birth > orphan_frame.sequence);
+        let reuse = reuse.install(reuse_bytes).unwrap();
+        let reused = reuse.sync_and_verify().unwrap();
+        assert_eq!(read_body(reused).unwrap().payload, reuse_bytes);
+        assert!(read_body(orphan_frame).is_err());
+        assert_eq!(read_body(live.location).unwrap().payload, payload);
+        assert_eq!(read_body(retained_ref.location).unwrap().payload, retained_bytes);
+        drop(reuse);
+
+        let successor = ObjectKey::from_name(b"first control append beside selected bodies");
         pool.put(IoClass::Data, successor, b"new control record").unwrap();
         pool.sync_all().unwrap();
         let store = pool.raw_primary_store_mut();
@@ -14795,29 +14912,20 @@ mod block_device_open_tests {
         assert!(plan.transition.avoids(&arena));
         assert!(store.install_raw_checkpoint(plan, &mut Vec::new()).unwrap().0 > 0);
         drop(pool);
-        let pool = open();
-        assert_eq!(pool.raw_primary_store().raw_body_arena.as_ref(), Some(&arena));
+        let mut pool = open();
+        pool.restore_plain_raw_body_allocations().unwrap();
         assert_eq!(pool.get(IoClass::Data, successor).unwrap().as_deref(), Some(b"new control record".as_slice()));
         assert_eq!(pool.get(IoClass::Data, guard).unwrap().as_deref(), Some(b"guard".as_slice()));
         assert_eq!(pool.get(IoClass::Data, beside).unwrap().as_deref(), Some(b"independent control append".as_slice()));
-        let selected = pool.get(IoClass::Data, root).unwrap().unwrap();
-        let key = ObjectKey::from_bytes32(selected.try_into().unwrap());
-        let selected = pool.get(IoClass::Data, key).unwrap().unwrap();
-        assert_eq!(selected, mapping);
-        let word = |at| u64::from_le_bytes(selected[at..at + 8].try_into().unwrap());
-        let decoded = ObjectLocation {
-            key: ObjectKey::from_bytes32(selected[..32].try_into().unwrap()), segment_id: 0,
-            record_offset: word(32), payload_offset: word(32) + RECORD_HEADER_LEN_U64,
-            sequence: word(40), payload_len: word(48), payload_checksum: IntegrityDigest64(word(56)),
-        };
-        assert_eq!(decoded, frame);
-        let installed = read_body(decoded).unwrap();
-        assert_eq!(blake3::hash(&installed.payload).as_bytes(), &selected[64..]);
-        assert_eq!(installed.payload, payload);
+        assert_eq!(read_body(live.location).unwrap().payload, payload);
+        assert_eq!(read_body(retained_ref.location).unwrap().payload, retained_bytes);
         assert_eq!(pool.get(IoClass::Data, frame.key).unwrap(), None);
+        drop(pool);
         disk.write_all_at(b"!", frame.payload_offset).unwrap();
         disk.sync_data().unwrap();
-        assert!(read_body(decoded).is_err());
+        let mut pool = open();
+        assert!(pool.restore_plain_raw_body_allocations().is_err());
+        assert!(pool.reserve_plain_raw_body(a, payload.len() as u64).unwrap().is_none());
     }
 
     #[test]

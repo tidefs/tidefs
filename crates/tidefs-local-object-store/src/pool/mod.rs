@@ -50,7 +50,7 @@ use crate::device_layout::{
 use crate::device_manager::{DeviceManager, SparePolicy};
 use crate::io_scheduler::IoClass as SchedClass;
 use crate::log_device::{LogDeviceWriter, LOG_DEVICE_HEADER_SIZE};
-use crate::store::{data_append_credit, RawBodyWrite};
+use crate::store::{data_append_credit, RawBodyRef, RawBodyWrite};
 use crate::{
     BlockStoreBootstrapInspection, BlockStoreIdentity, IntegrityDigest64, LocalObjectStore,
     ObjectKey, ObjectLocation, Result, ScrubStats, StoreError, StoreOptions,
@@ -5938,6 +5938,35 @@ impl Pool {
         };
         let birth = self.allocate_placement_receipt_generation()?;
         Ok(Some(range.bind(key, birth)))
+    }
+
+    /// Private pilot: the current canonical receipt selects a leaf containing
+    /// the complete live and retained census for this single member.
+    pub(crate) fn restore_plain_raw_body_allocations(&mut self) -> Result<()> {
+        self.ensure_writable("restore plain raw body allocations")?;
+        self.validate_receipt_generation_high_water()?;
+        let invalid = || StoreError::InvalidOptions { reason: "missing or invalid selected raw body census" };
+        if !self.has_single_raw_checkpoint_inventory()
+            || self.devices[0].status().state != DeviceState::Online
+        {
+            return Err(invalid());
+        }
+        let (root, pending) = self.read_canonical_root_for_open()?;
+        let root = root.ok_or_else(invalid)?;
+        if pending.is_some() || root.len() != 64 {
+            return Err(invalid());
+        }
+        let key = ObjectKey::from_bytes32(root[..32].try_into().unwrap());
+        let bytes = self.get(IoClass::Data, key)?.ok_or_else(invalid)?;
+        if bytes.len() != 2 * RawBodyRef::LEN || blake3::hash(&bytes).as_bytes() != &root[32..] {
+            return Err(invalid());
+        }
+        let (live, retained) = bytes.split_at(RawBodyRef::LEN);
+        let selected = [RawBodyRef::decode(live).ok_or_else(invalid)?,
+            RawBodyRef::decode(retained).ok_or_else(invalid)?];
+        self.devices[0].store_mut().restore_raw_body_allocations(
+            &selected, self.reserved_placement_receipt_generation_through,
+        )
     }
 
     /// Extend durable receipt-generation authority for a known batch before
