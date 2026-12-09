@@ -8060,12 +8060,17 @@ export. This remains an observed timeout, not a diagnosed regression. The
 admission change does not cover bootstrap, other layouts, external leases,
 mounted file/directory writes, or sustained physical reuse.
 
-**Taken — session six, mixed pressure completion after the held sync.**
-Pin down the intermittent timeout after the accepted FUSE descriptor synced
-in the singleton catalog-pressure test. The next steps are exact FUSE and
-ublk reads, close, and normal export. Identify the stalled operation before
-changing deadlines or the carrier. This does not claim ordinary admission,
-physical reuse, serial rebake, or native VFS.
+Three instrumented repeats with the same installed binary and unmodified
+220-second deadline did not reproduce the catalog timeout. Exact readback
+began immediately after the sync and took 4.6–18.0 seconds. Both descriptors
+closed in under 32 ms, and the last guest phase marker arrived at 87–170
+seconds. All three fresh guests recovered the prior catalog name and exact
+bytes. The original run reached the sync marker but not the readback marker;
+there is not enough evidence to distinguish slow progress from a stalled
+read in that run. No deadline or product path changed. Preserve this
+failure for a repeat with per-carrier progress and timing. Slowest repeat
+log SHA-256:
+`954dfaa452fa725c27fd3a1c2c71cff7a6a801238dddf50d0d3c2851e781d230`.
 
 **An accepted write can still sync under sibling pressure.** The installed
 `b0b2b2640` package passed both `--mixed-hold-pressure` arms on a fresh
