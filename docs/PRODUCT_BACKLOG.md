@@ -3701,6 +3701,11 @@ a clustered ublk reader bypass the substituted slot and fetch exact data
 over RXE; it still refused reads in minority. This does not coordinate
 separate policies across mount namespaces.
 
+**Taken — Pool cache delivery, same-dataset peer RAM:** keep one live
+cached ublk reader, start another reader for the same Pool and dataset,
+and verify only one gets host retention. After the first returns, admit
+a later reader. Runtime unchanged; use current grant and source rules.
+
 On Linux 7.0.0-44 with managed ublk and nested RXE, the exact last-block
 probe with a free slot sent no payload datagrams; the first-block and
 refill probes sent 32 forward and two reverse each. With the slot held
