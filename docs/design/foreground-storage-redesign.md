@@ -1311,13 +1311,25 @@ and block reuse rather than interpreting closure as completion.
 checks that the two kinds contend for the same reservation, stale or
 nonterminal results cannot release it, and canonical acknowledgment still
 requires selection and the final seal. It assumes exact ticket and terminal
-evidence. The ordinary receipt experiment and the canonical scratch run
-have not exercised both contenders together. The latter rebuilt Store
-bookkeeping and compared a second encoded buffer on resume. The next test
-must use one staged delta and the same bounded provider, in both contention
-orders. Hold progress, check an exact read and a waiting foreground append,
-then test successful resume and abandoned drain. Keep ordinary Store sync
-and selector repair unchanged.
+evidence.
+
+A private Linux Pool fixture used one staging buffer and one Store delta
+for either pair on the existing host provider. In both contention orders,
+the losing append was refused before posting and found the original wait
+handle. An unrelated read returned exact bytes while the provider was held.
+Installing the ordinary receipt did not select a root. In the canonical
+case, the owner held the publication lock through selection and final sync;
+the original waiter remained blocked after selection and woke after sync.
+Both successful orders reopened the exact root, guard, and receipted body.
+
+After the fixture collected and discarded an abandoned canonical write,
+new appends still refused and strict canonical reopen recovered the exact
+predecessor. Generic Pool `get` returned no root in that case; it is not the
+canonical recovery path. The fixture retried contenders itself, restaged the
+body after a consumed refusal, and used a synthetic Pool root. It did not
+exercise mounted parking, provider loss before collection, or live signed
+filesystem publication on the shared lane. Keep ordinary Store sync and
+selector repair unchanged.
 
 **Is this good enough?** This removes the prepare write's owner wait, not
 the serial frontier or the durability barriers. On inexpensive hosts, keep

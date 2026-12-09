@@ -3455,9 +3455,17 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
-**Taken — snajpagent, mixed append frontier contention:** test both
-contention orders on the private detached receipt provider. Do not change
-master's allocator, selector, or foreground executor.
+Two Linux runs of the private mixed-append fixture (`tidefs/tidefs@f44fbb2f2`)
+used one Store append ticket for either an ordinary receipt or a canonical
+pair. Both contention orders refused the loser before posting, preserved
+the original wait handle, and served an exact guard read during the hold.
+The canonical waiter stayed asleep through selection and woke after final
+sync. Discarding an abandoned terminal result fenced further appends;
+strict canonical reopen recovered the predecessor even though generic Pool
+`get` returned no root. The fixture used a synthetic root and manual retries,
+not mounted parking or provider-loss drain. No runtime change on `master`.
+Result log SHA-256:
+`a87e00e6b80110013cc65bb19f0ab8bb4ca9b01df0a92115a819df1081fb83cd`.
 
 `SharedAppendFrontier.v` checks one Store reservation for ordinary receipt
 and canonical rebake appends. A live conflict waits on the existing ticket;
