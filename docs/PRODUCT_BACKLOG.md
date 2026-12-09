@@ -4629,6 +4629,13 @@ establish full-member handback or physical loss.
 | Before-backup | `9c6fd7e62096e1f6123ba11d4fef0bc3b8a21c7b7d2c40e1dec24f90ea9b8165` |
 | Before-primary | `f2cb98410f04c133024ed4852f6b0160e8eff11ccd88df0fdd4b27458539cf4e` |
 
+### M3: bounded native VFS append
+
+**Taken — release integration agent:** append to existing native regular
+files in the private append-only ext4 profile. Verify whole-call EOF
+selection across separate opens and hard links, short writes at the size
+boundary, and exact cold FUSE recovery. No new media format.
+
 ### M3: bounded native VFS rename
 
 The installed `74131ca6df5d442d023052ad1270ff39e628be06` candidate passed `--native-rename` on the
