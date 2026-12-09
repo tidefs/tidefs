@@ -381,14 +381,14 @@ fn verify_read_binding(
     end: u64,
 ) -> Result<(), Error> {
     let mut buffer = [0; 2 * FRAME_BYTES];
-    let (catalog_matches, manifest) = match reader.read_adjacent_append_frames(
-        &root.roots.catalog,
-        &v.manifest,
-        &mut buffer,
-    ) {
-        Some((catalog, manifest)) => (catalog == catalog_bytes, Some(manifest)),
-        None => (reader.read_frame(&root.roots.catalog)? == catalog_bytes, None),
-    };
+    let (catalog_matches, manifest) =
+        match reader.read_adjacent_append_frames(&root.roots.catalog, &v.manifest, &mut buffer) {
+            Some((catalog, manifest)) => (catalog == catalog_bytes, Some(manifest)),
+            None => (
+                reader.read_frame(&root.roots.catalog)? == catalog_bytes,
+                None,
+            ),
+        };
     if !include!("volume_read_binding.inc") {
         return Err(Error::InvalidVolume);
     }

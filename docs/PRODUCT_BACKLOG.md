@@ -8352,11 +8352,13 @@ at 4 KiB. Damage inside a span fell back for one frame; an injected span
 I/O error retried the exact sectors through the same pack. Admission and
 retention are unchanged. This measures calls, not OpenZFS parity.
 
-**Taken — Pool cache delivery, canonical volume read binding:** combine
-fresh reads of the catalog and map root when their checked append-only
-member sectors are adjacent. Verify both frames and retain the current
-catalog and map checks. Exercise short reads and damaged metadata through
-Linux ublk. No import scan, replay, filesystem or admission change.
+**Canonical volume read binding:** [Linux ublk traces](../validation/auxiliary-pack-zvol/README.md#adjacent-catalog-and-map-root-reads)
+showed one fewer member read per 4 KiB and 128 KiB request when the current
+catalog and map root were adjacent, with and without packs. Each sector
+still has its own verifier. Short reads retried both sectors. Damage to
+either one fenced the writer before pack I/O; a fresh attachment read
+the restored bytes. Replayable member traces were unchanged. This measures
+calls, not OpenZFS parity.
 
 Linux auxiliary pack preparation now writes and syncs an anonymous file
 before linking its final name without replacement. In the canonical ublk

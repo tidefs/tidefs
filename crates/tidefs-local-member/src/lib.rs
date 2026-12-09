@@ -654,8 +654,15 @@ impl MemberReader {
             return None;
         }
         let (low, high) = buffer.split_at(FRAME_BYTES);
-        let (a, b) = if first.offset == start { (low, high) } else { (high, low) };
-        Some((verify(&first.frame, a).ok()?, verify(&second.frame, b).ok()?))
+        let (a, b) = if first.offset == start {
+            (low, high)
+        } else {
+            (high, low)
+        };
+        Some((
+            verify(&first.frame, a).ok()?,
+            verify(&second.frame, b).ok()?,
+        ))
     }
 
     // Authenticate in the read buffer: graph walks do not need owned bytes.

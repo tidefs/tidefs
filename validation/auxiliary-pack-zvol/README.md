@@ -136,6 +136,28 @@ the pack, with zero member fallbacks. The short backup-root read case also
 passed. This does not measure throughput, p95, or physical media reads,
 and does not qualify the OpenZFS performance gate.
 
+## Adjacent catalog and map-root reads
+
+Run the append-only trace with `--expect-root-pairs --expect-binding-pair`.
+When both current references name adjacent local sectors, TideFS reads
+them together and verifies each against its own reference. The volume
+still checks the full catalog, its map root, and the pages for the request.
+
+On Linux `7.0.0-44-generic` in the same scoped guest, the optimized CLI
+`81d98c15c` made one fewer member arena call than `2bc01460a` at every
+sampled 4 KiB and 128 KiB offset. With packs, member arena calls fell from
+3 to 2 and from 4 to 3, respectively. Member root and pack I/O counts did
+not change. Both exact bytes and the original replayable path passed.
+
+The test damages each of the two binding sectors in its own attachment.
+Each fault returns `EIO` before pack I/O; restoring the byte does not
+unfence that attachment. Detach reports the failed final flush, and a
+fresh attachment reads exact bytes. In a separate run, pass
+`--short-binding-pair /absolute/path/to/short-root.so` (built as above) with
+those same options. The shortened combined read on the pack arm caused two
+individual member reads, with exact bytes and no pack fallback. These are
+call counts, not a latency or throughput result.
+
 ## Interleaved root-read comparison
 
 Use `--control /absolute/path/to/old-tidefsctl OLD_SHA256` with the
