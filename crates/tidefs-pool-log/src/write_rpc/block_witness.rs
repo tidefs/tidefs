@@ -60,7 +60,7 @@ pub(super) async fn serve(
     d: &Domain,
     id: u64,
     inc: Nz,
-    leaf: &[u8],
+    leaf: tokio_rustls::rustls::pki_types::CertificateDer<'static>,
     v: &Voter,
 ) -> io::Result<()> {
     let mut h = [0; HEADER];

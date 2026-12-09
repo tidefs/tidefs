@@ -68,6 +68,27 @@ Theorem detached_witness_matches_locked frames_at q start finish verified w :
  start = true /\ finish = true /\ verified = true /\ w = mint frames_at q.
 Proof. destruct start, finish, verified; simpl; intros E; try discriminate; now inversion E. Qed.
 
+(* An admitted slot belongs to the I/O job, not to the socket awaiting
+   it. Queueing cannot submit without a free slot. Closing the socket
+   removes the recipient without returning that job's credit. *)
+Inductive witness_slot := WitnessIdle | WitnessBusy (waiting : bool).
+Definition witness_charge s := match s with WitnessIdle => 0 | WitnessBusy _ => 1 end.
+Definition witness_cancel s := match s with
+ | WitnessIdle => WitnessIdle | WitnessBusy _ => WitnessBusy false end.
+Definition witness_start s := match s with
+ | WitnessIdle => Some (WitnessBusy true) | WitnessBusy _ => None end.
+Definition witness_complete s (result : option witness) :=
+ (WitnessIdle, match s with WitnessBusy true => result | _ => None end).
+
+Theorem witness_cancel_keeps_credit s :
+ witness_charge (witness_cancel s) = witness_charge s.
+Proof. now destruct s. Qed.
+
+Theorem witness_cancel_cannot_return_credit_or_reply waiting result :
+ witness_start (witness_cancel (WitnessBusy waiting)) = None /\
+ witness_complete (witness_cancel (WitnessBusy waiting)) result = (WitnessIdle, None).
+Proof. auto. Qed.
+
 Definition publish_block h live q w trusted captured :=
  complete_block h (grant_serial q) live (root (requested q)) (admit trusted q w) captured.
 Theorem published_block_has_exact_fragments frames_at h live q sent trusted captured refs :

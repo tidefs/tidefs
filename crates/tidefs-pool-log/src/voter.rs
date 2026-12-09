@@ -33,6 +33,7 @@ impl ReadChecks {
     }
 }
 const READ_CHECK_LIMIT: Duration = Duration::from_secs(2);
+const WITNESS_IO_SLOTS: u32 = 2;
 
 // Cancellation can only happen during the consensus barrier. No buffers or
 // publication are handed to an asynchronous worker by this read path.
@@ -54,6 +55,7 @@ pub struct Voter {
     core: Raft<Types>,
     applied: Machine,
     read_checks: Arc<ReadChecks>,
+    witness_io: Arc<Semaphore>,
     filesystem_edit: Arc<Mutex<()>>,
 }
 impl Voter {
@@ -181,6 +183,7 @@ impl Voter {
             core,
             applied,
             read_checks: Arc::new(ReadChecks::new()),
+            witness_io: Arc::new(Semaphore::new(WITNESS_IO_SLOTS as usize)),
             filesystem_edit: Arc::new(Mutex::new(())),
         })
     }
@@ -385,10 +388,24 @@ impl Voter {
         &self,
         offer: tidefs_delegation_rpc::GrantOffer,
         at: u64,
-        leaf: &[u8],
+        leaf: tokio_rustls::rustls::pki_types::CertificateDer<'static>,
     ) -> io::Result<[u8; tidefs_delegation_rpc::VOLUME_BLOCK_BYTES]> {
+        // Wait within the holder service's existing deadline, before spending
+        // the fresh quorum check. Only bounded work reaches the I/O executor.
+        let credit = Arc::clone(&self.witness_io)
+            .acquire_owned()
+            .await
+            .map_err(|_| io::ErrorKind::NotConnected)?;
         self.data_barrier().await?;
-        self.applied.canonical_block_for(offer, at, leaf)
+        let applied = self.applied.clone();
+        tokio::task::spawn_blocking(move || {
+            // Socket cancellation doesn't stop a member read. Own the slot
+            // until the operation (including its locked fallback) returns.
+            let _credit = credit;
+            applied.canonical_block_for(offer, at, leaf.as_ref())
+        })
+        .await
+        .map_err(io::Error::other)?
     }
     /// A local projection, not an authority check. The RDMA source first
     /// obtains the exact live pair and block witness from a current majority.
@@ -479,7 +496,13 @@ impl Voter {
             .map_err(io::Error::other)
     }
     pub async fn stop(&self) -> io::Result<()> {
-        self.core.shutdown().await.map_err(io::Error::other)
+        let result = self.core.shutdown().await.map_err(io::Error::other);
+        // A closed semaphore means a previous stop already owned all slots.
+        // Keep the drain guard held while closing so nothing enters afterward.
+        if let Ok(_drained) = self.witness_io.acquire_many(WITNESS_IO_SLOTS).await {
+            self.witness_io.close();
+        }
+        result
     }
 }
 
