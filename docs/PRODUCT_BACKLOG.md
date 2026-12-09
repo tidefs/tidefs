@@ -887,6 +887,11 @@ capacity together before staging. Refusal preserves the earlier edit and
 sibling reservations. Exact bytes were verified before flush and after
 reopen. Discard and write-zeroes eligibility is unchanged.
 
+**Taken — mounted ublk private-map planning up to 256 KiB (snajpagent):**
+use the classified write's dirty maps before Pool entry without increasing
+the two-leaf bound. Keep fresh authentication, combined admission, and the
+discard and write-zeroes limits unchanged.
+
 **Mounted ublk discard and write-zeroes planning:** requests of up to
 64 KiB scan the export's private map before taking the Pool lock when all
 touched leaves are already dirty. In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
