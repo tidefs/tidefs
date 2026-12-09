@@ -10204,6 +10204,12 @@ log SHA-256 is `9c69d462ee212722057edcdda0e1a1a1f6c7e3c7fe4a22556da9a8885d2c3bc3
 This verifies reuse after closing the old descriptor, not immediate reuse
 while another process holds it or serialization with raw kernel commands.
 
+**Taken — session six, ordinary ublk transfer limits during drain.**
+Use the live queue's transfer validation and user-copy result checks while
+finishing requests during shutdown. Keep one bounded scratch buffer for the
+serial dispatcher. Scope: the userspace ublk adapter's live and drain
+payload paths; no change to dispatch order, opener policy, or durability.
+
 Ordinary standalone `pool export` now refuses a busy Linux disk without
 interrupting it (`adaef719b`). The old installed `f3d769d86` began shutdown
 with an opener held, and the export command timed out. The default Nix CLI
