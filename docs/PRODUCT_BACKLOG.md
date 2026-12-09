@@ -8605,12 +8605,32 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — release integration agent, mounted clustered filesystem ENOSPC:**
-the installed full-window package returns EIO on the eighth overwrite of a
-2.25 MiB member, after accepting seven writes. Have the leader select a
-request-bound refusal before appending an edit it cannot apply. An ambiguous
-request still needs the exact committed outcome; retain mounted read, sync,
-and handback. Follower-only space loss and reclaim are separate.
+**Installed clustered filesystem ENOSPC:** the leader quotes the verified
+member's append budget before proposing an edit. A refusal is committed
+for that exact operation, without advancing the filesystem cursor. A lost
+reply still leaves the operation pending until the holder resolves it.
+
+On Linux `7.0.0-44-generic`, the installed control `7f741c8c5a8f61f31045fc54cc4c0c841a333e0d`
+returned `EIO` on the eighth overwrite of a 2.25 MiB member. The installed
+candidate `c2645bdb822ee96c79e2728c15a52283dee2e123` returned `ENOSPC` on the eighth
+write and subsequent extending truncate. After all replicas mirrored the
+prior edit, the fixture verified the complete member images stayed
+unchanged through both refusals. Reads, sync, cold readback and grant
+return succeeded. With the refusal reply dropped, the holder stayed
+pending until `fsync` resolved the original record without proposing a
+second one. A lost successful write reply, raw full-window recovery,
+ordinary rename, Rocq and focused Rust checks also passed. This does not
+establish follower-only capacity admission or reclaim.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed candidate CLI | `6838a0e8b5a7d9ce231c47e6a358897391c507a1eb6c393b0857fd32589aca18` |
+| Installed low-space control | `87f9659a42beb99c6a3e5fd5a0c0edd3fcbed45a36658f04b756d9b8959cb020` |
+| Mounted leader exhaustion | `e7ed23ed97ff19703ae3669fcae5b919828e63157a874ed14df8ca07be766923` |
+| Lost refusal reply | `cd113b8e79f8e6dc31548c50a5aaee533239ec1fa2c8279cc666b0e44e0511ad` |
+| Lost success reply | `5a96b6baf6e25cc33761a7f383f23fc1fef15cf6f91e0ba0b093604cfe83ddb0` |
+| Raw full-window cut | `0cdbc48824f9f728742e447dd70d83401a4dc7dcd71048d34f932ddc1db7fef1` |
+| Mounted rename | `6fcbf4c2b74b34f254b9115711637491f0678d1e8bb7bd46791420be85182919` |
 
 A cold filesystem voter can finish the exact committed root pair with
 no append credit. It rechecks the enrollment, replayed cursor, retained

@@ -14,6 +14,7 @@ import subprocess as sp
 import time
 from threading import Event
 
+from machine import root_generation, root_slots
 from reply_cut import ObservationStreams, relays
 from seed import DATA, FS, POOL, Lab, durable, fingerprint, require
 
@@ -254,6 +255,13 @@ def main():
         mount, client, log = start_mount(1)
         mounted.append((mount, client, log))
         if args.exhaust_overwrite:
+            def mirrored_generation(slot):
+                slots = root_slots(seeded[slot][1][0])
+                return max((root_generation(s) for s, copy in zip(slots[:2], slots[2:])
+                            if s == copy), default=0)
+
+            base = {slot: mirrored_generation(slot) for slot in SLOTS}
+            require(all(base.values()), 'seed must have mirrored roots')
             with (mount / 'source').open('r+b', buffering=0) as opened:
                 before = os.fstat(opened.fileno())
                 require(opened.read() == DATA, 'wrong low-space seed')
@@ -287,6 +295,10 @@ def main():
                         break
                     require(written == len(patch), 'short write before space exhaustion')
                     os.fsync(opened.fileno())
+                    # A durable commit index can be persisted before the
+                    # follower applies the edit. Wait for its actual root.
+                    wait_for(lambda: all(mirrored_generation(slot) == base[slot] + i + 2
+                                         for slot in SLOTS), 'edit was not mirrored on each member')
                     expected = DATA[:7] + patch + DATA[13:]
                 else:
                     raise RuntimeError('did not exhaust append space')
