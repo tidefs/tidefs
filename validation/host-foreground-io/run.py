@@ -44,6 +44,8 @@ if sys.argv[1] == 'direct-writer':
         buffer[:] = payload
         assert os.pwritev(fd, [buffer], 0) == len(payload)
         print('write', flush=True)
+        if 'before-sync' in sys.argv[4:]:
+            assert sys.stdin.buffer.read(1) == b's'
         os.fsync(fd)
         print('sync', flush=True)
     os.close(fd)
@@ -81,8 +83,10 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'receipt-overwrite', 'receipt-overwrite-control',
                     'read-owner-loss', 'read-single-worker',
                     'detached-file', 'detached-file-control', 'detached-file-cut', 'detached-file-child',
-                    'detached-file-open', 'detached-file-truncate', 'detached-file-chmod')
+                    'detached-file-open', 'detached-file-truncate', 'detached-file-chmod',
+                    'detached-file-receipt', 'detached-file-receipt-cut')
 detached_file = scenario.startswith('detached-file')
+receipt_hold = scenario.startswith('detached-file-receipt')
 manifest_test = scenario.startswith('manifest-')
 receipt_test = manifest_test or scenario.startswith('receipt-')
 mirror = scenario.startswith('mirror')
@@ -290,7 +294,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
             other_payload = observe_tag + random.Random(657).randbytes(65536 - len(observe_tag))
             (row / 'held-data').write_bytes(held_payload)
             (row / 'other-data').write_bytes(other_payload)
-            service_env.update(TIDEFS_TEST_STALL_WRITE_TAG=tag.decode(),
+            service_env.update(TIDEFS_TEST_STALL_WRITE_TAG=('TFSPRC3' if receipt_hold else tag.decode()),
                                TIDEFS_TEST_OBSERVE_WRITE_TAG=observe_tag.decode(),
                                TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / 'a/member'),
                                TIDEFS_TEST_OBSERVE_WRITE_DONE=str(sibling))
@@ -329,7 +333,8 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                 with first.open('rb') as previous:
                     assert previous.read() == b''
                 def direct_writer(path, payload):
-                    proc = sp.Popen([sys.executable, __file__, 'direct-writer', path, payload],
+                    handoff = ['before-sync'] if receipt_hold else []
+                    proc = sp.Popen([sys.executable, __file__, 'direct-writer', path, payload, *handoff],
                                     stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE)
                     writers.append(proc)
                     assert select([proc.stdout], [], [], 5)[0] and proc.stdout.readline() == b'open\n'
@@ -350,6 +355,42 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                 until(lambda: ready.exists() and ready.stat().st_size != 0, held)
                 second.stdin.write(b'g')
                 second.stdin.flush()
+                if receipt_hold:
+                    until(lambda: sibling.exists() and sibling.stat().st_size != 0, second)
+                    start, length = map(int, ready.read_text().split())
+                    other_start, other_length = map(int, sibling.read_text().split())
+                    assert length < 4096 and other_length >= len(other_payload)
+                    assert start + length <= other_start or other_start + other_length <= start
+                    assert not select([held.stdout, second.stdout], [], [], .1)[0], 'receipt wait acknowledged a write'
+                    assert other.stat().st_size == 0 and first.stat().st_size == 0
+                    a.exact()
+                    if scenario.endswith('-cut'):
+                        a.kill()
+                        assert held.wait(timeout=10) != 0 and second.wait(timeout=10) != 0
+                        log_start = a.log.stat().st_size
+                        a.start('--read-only', wait=False)
+                        assert a.owner.wait(timeout=8) != 0 and not mounted(a.mount)
+                        refusal = a.log.read_bytes()[log_start:].decode()
+                        assert 'still has delegated member I/O in flight' in refusal, refusal
+                        release.write(b'g')
+                        time.sleep(.25)
+                    else:
+                        release.write(b'g')
+                        for writer in (held, second):
+                            assert select([writer.stdout], [], [], 8)[0] and writer.stdout.readline() == b'write\n'
+                        for writer in (held, second):
+                            writer.stdin.write(b's')
+                            writer.stdin.flush()
+                            out, err = writer.communicate(timeout=10)
+                            assert writer.returncode == 0 and out == b'sync\n', (out, err)
+                        a.export()
+                    a.start('--read-only')
+                    a.exact()
+                    assert first.read_bytes() == (b'' if scenario.endswith('-cut') else held_payload)
+                    assert other.read_bytes() == (b'' if scenario.endswith('-cut') else other_payload)
+                    a.export()
+                    print(f'{scenario}: body progress and predecessor reads while the receipt held the frontier')
+                    raise SystemExit(0)
                 if scenario.endswith('-control'):
                     try:
                         second.communicate(timeout=1.5)
