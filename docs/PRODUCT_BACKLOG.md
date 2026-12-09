@@ -5429,11 +5429,28 @@ setup from the hot path, and does not qualify performance or physical loss.
 
 ### M2: install and cut-test the mounted snapshot admission candidate
 
-**Taken — release integration agent:** use a fresh Nix installation of the
-integrated package for the local mounted replacement and ublk VM cuts and the
-mounted filesystem snapshot refusal gate with an outstanding named-volume
-write. Use the existing Linux fixtures. This does not claim snapshot or
-cluster implementation work, or substitute for physical power interruption.
+A fresh Nix profile installed the package from `b9788312d5f1c6ee0d1203ece2cc0488050198d7`.
+With that CLI (`4c205d9476b772eec368fb1383468e3e745ca48372c67a389853fb9da0c845f0`) and the pinned Linux 7.0.0 kernel with built-in
+ublk, the combined fixture recovered the acknowledged mounted rename and
+ublk flush after a VM cut, and recovered them again after a second cut
+with torn recovery descriptors. A damaged payload returned `EIO` live and
+prevented a fresh import.
+
+The singleton `--mixed-hold-pressure filesystem-snapshot` fixture passed
+on the same installation. After 21 snapshots, the next creation returned
+`ENOSPC` without writing any member sectors. The previously accepted ublk
+write still synced on its original descriptor. After export and a fresh
+boot the selected snapshot names and retained bytes were exact, the refused
+name was absent, and both FUSE and ublk matched their expected bytes.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Nix outputs | `508247f04973be0875644d9545de6b982a74205b65b24bbfe88705b6cbd2f0c4` |
+| Gate inputs (including pinned Linux 7.0.0) | `f0250e65acc768f731e35959ac2b0f7a3ff9bc87116811b283df9de8ba929fe2` |
+| Combined gate log | `82051b85b567da1216cccb1422b127c2f886b9ee729798c63c1e98d8b485c9fc` |
+
+The VM cuts do not constitute physical power interruption. The singleton
+test does not cover the separately owned raw mirror pressure check.
 
 ### M2: repeat mounted replacement and ublk recovery on the installed package
 
