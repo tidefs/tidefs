@@ -6570,6 +6570,13 @@ rename and truncate with the prior CLI. No media format change.
 
 ### M3: bounded native VFS rename
 
+**Taken — release integration (b851), interrupted native rename.** Cut the
+installed flat native VFS replacement before its first descriptor write and
+again before its second write in a separate trial. Require no syscall reply,
+exact predecessor or successor bindings at the respective boundary, and
+pinned read-only FUSE on the same member. This does not claim directory-tree
+rename, detached writes, or any changes to the ordinary FUSE owner.
+
 The installed `74131ca6df5d442d023052ad1270ff39e628be06` candidate passed `--native-rename` on the
 pinned Linux 7.0.0 kernel with built-in ublk. The native mount moved into
 a vacant name, replaced an occupied name, and exchanged names using the
