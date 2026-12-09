@@ -28935,6 +28935,138 @@ mod tests {
     }
 
     #[test]
+    fn raw_publication_reserves_existing_accounting_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config =
+            regular_file_pool_config(dir.path(), "inventory-accounting-budget", 64 << 20);
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_ACCOUNTING_MANIFEST_MEMBER") {
+            use std::os::unix::fs::FileTypeExt;
+            let path = PathBuf::from(path);
+            assert!(path.metadata().unwrap().file_type().is_block_device());
+            config.devices[0].path = path.clone();
+            config.devices[0].kind = DeviceKind::Block { path };
+            config.devices[0].backing = DeviceBacking::BlockDevice;
+        }
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let root = Pool::canonical_root_key();
+        let mut started = false;
+        pool.put_canonical_root_with_dependencies(&[], 3, None, &mut started, |_| b"old".to_vec())
+            .unwrap();
+
+        let prior_datasets = 512_u128;
+        for id in 0..prior_datasets {
+            pool.raw_primary_store_mut()
+                .sync_dataset_counters(id.to_be_bytes(), 4096, 0);
+        }
+        assert_eq!(
+            pool.raw_primary_store_mut()
+                .persist_space_accounting()
+                .unwrap(),
+            prior_datasets as usize
+        );
+        pool.sync_all().unwrap();
+        let keep = pool.raw_primary_store().list_keys();
+        assert!(
+            pool.compact_retaining(&keep, &[])
+                .unwrap()
+                .raw_checkpoint_bytes
+                > 0
+        );
+
+        // The large and small attempts differ only in dependency size. At
+        // this tail only the small one fits the existing 512-ID listing rewrite.
+        let target = 24 << 10;
+        let padding = vec![0x31; 1 << 20];
+        for index in 0_u64..64 {
+            let free = pool
+                .raw_primary_store()
+                .pool_member_append_capacity()
+                .unwrap()
+                .1;
+            if free <= target {
+                break;
+            }
+            let len = (free - target).min(padding.len() as u64) as usize;
+            pool.raw_primary_store_mut()
+                .put_prepublication_pool_internal(
+                    ObjectKey::from_name(index.to_le_bytes()),
+                    &padding[..len],
+                )
+                .unwrap();
+        }
+        let new_id = prior_datasets.to_be_bytes();
+        let ordinary =
+            ObjectKey::from_name(b"pending ordinary commit with a new accounting record");
+        pool.raw_primary_store_mut()
+            .put(ordinary, b"retained")
+            .unwrap();
+        pool.raw_primary_store_mut()
+            .sync_dataset_counters(new_id, 8192, 1024);
+        let dependency = ObjectKey::from_name(b"inventory-accounting-budget dependency");
+        let frontier = pool.raw_member_next_records();
+        started = false;
+        assert!(matches!(
+            pool.put_canonical_root_with_dependencies(
+                &[(dependency, &padding[..16 << 10])],
+                3,
+                None,
+                &mut started,
+                |_| b"bad".to_vec(),
+            ),
+            Err(StoreError::NoSpace)
+        ));
+        assert!(!started);
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert!(pool.get(IoClass::Data, dependency).unwrap().is_none());
+        assert_eq!(
+            pool.get(IoClass::Data, root).unwrap().as_deref(),
+            Some(&b"old"[..])
+        );
+        assert!(pool.raw_primary_store().space_accounting_dirty());
+
+        pool.put_canonical_root_with_dependencies(
+            &[(dependency, &padding[..1024])],
+            3,
+            None,
+            &mut started,
+            |_| b"new".to_vec(),
+        )
+        .expect("the smaller exact publication must fit");
+        assert!(started);
+        assert!(!pool.raw_primary_store().space_accounting_dirty());
+        drop(pool);
+        let mut cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert_eq!(
+            cold.get(IoClass::Data, root).unwrap().as_deref(),
+            Some(&b"new"[..])
+        );
+        assert_eq!(
+            cold.get(IoClass::Data, dependency).unwrap().as_deref(),
+            Some(&padding[..1024])
+        );
+        assert_eq!(
+            cold.raw_primary_store().get(ordinary).unwrap().as_deref(),
+            Some(&b"retained"[..])
+        );
+        assert_eq!(
+            cold.devices[0].store_mut().load_space_accounting().unwrap(),
+            prior_datasets as usize + 1
+        );
+        for id in 0..prior_datasets {
+            let usage = cold
+                .raw_primary_store()
+                .get_dataset_usage(id.to_be_bytes())
+                .unwrap();
+            assert_eq!((usage.bytes_used, usage.bytes_reserved), (4096, 0));
+        }
+        let usage = cold.raw_primary_store().get_dataset_usage(new_id).unwrap();
+        assert_eq!((usage.bytes_used, usage.bytes_reserved), (8192, 1024));
+    }
+
+    #[test]
     fn raw_checkpoint_retains_payload_with_caller_owned_side_effects() {
         let dir = tempfile::tempdir().unwrap();
         let config = regular_file_pool_config(dir.path(), "geometry", 64 << 20);
