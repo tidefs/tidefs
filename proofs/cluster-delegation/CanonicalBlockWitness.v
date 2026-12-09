@@ -80,6 +80,26 @@ Definition witness_start s := match s with
 Definition witness_complete s (result : option witness) :=
  (WitnessIdle, match s with WitnessBusy true => result | _ => None end).
 
+(* An immediate fallback stays under the same owner as map selection. It
+   can reuse the selected spans, not the result of a failed verification.
+   This assumes the owner keeps map and receipt authority unchanged. *)
+Definition committed_block_read (select : option (option nat)) (payload : nat -> option nat) (detach : bool) :=
+  match select with
+  | None => None
+  | Some None => Some 0
+  | Some (Some span) => if detach then None else payload span
+  end.
+
+Theorem committed_immediate_fallback_matches_locked select payload :
+  committed_block_read select payload false =
+    match select with None => None | Some None => Some 0 | Some (Some span) => payload span end.
+Proof. now destruct select as [[span|]|]. Qed.
+
+Theorem committed_immediate_fallback_does_not_hide_error select payload :
+  (select = None \/ exists span, select = Some (Some span) /\ payload span = None) ->
+  committed_block_read select payload false = None.
+Proof. intros [->|[span [-> H]]]; simpl; auto. Qed.
+
 Theorem witness_cancel_keeps_credit s :
  witness_charge (witness_cancel s) = witness_charge s.
 Proof. now destruct s. Qed.
