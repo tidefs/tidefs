@@ -2088,6 +2088,12 @@ pair. The timing spread does not isolate a syscall cost. Keep the existing
 reader and prioritize the larger extract-through-fsync gap. No full-archive
 or OpenZFS result follows from these runs.
 
+**Taken — release integration (b851), incremental snapshot send base
+selection.** Reproduce the installed live-owner command with a base retained
+from a real FUSE mount. Check whether the detached raw-slot audit hides the
+Pool-selected base. Scope: incremental sender admission for the root dataset;
+not stream receive, rollback or any change to the mount recovery authority.
+
 **Open — recovery probe disagrees with a successful reopen.** The
 `invalid_transaction_manifest_makes_newer_root_candidate_unselectable`
 fixture retains its committed file and excludes the unselected raw
