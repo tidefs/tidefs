@@ -222,10 +222,12 @@ impl CopyService {
                     self.quota_refused_root = Some(refused);
                     self.plan = None;
                     self.repairs.clear();
+                    // A publication can advance while seal runs outside the
+                    // owner lock. Do not let our stale copy block that head.
                     let old = shared
                         .lock()
                         .map_err(|_| Error::WriterFenced)?
-                        .take_stale_pack_after_quota_refusal(&self.store, refused)?;
+                        .take_stale_pack_after_quota_refusal(&self.store)?;
                     // Release the owner's reference outside its lock. Only
                     // the last pin can enqueue, and the kernel still owns
                     // allocation accounting after exact retirement.
