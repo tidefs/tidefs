@@ -9138,6 +9138,12 @@ member geometry after a release, not just logical free-space accounting.
 Session five retains the mounted admission path; named-volume owners retain
 their reachability and queue policy.
 
+**Taken — session three, exact raw checkpoint relocation ceiling:** test and
+fix a small predecessor-free staging range that has room for a useful move
+below the next sampled copy budget. Scope: the Store raw checkpoint planner,
+its checked geometry, and a Linux raw-member recovery regression. No
+foreground admission, detached body allocation, or reader protocol change.
+
 `837685ddf` charges the full rewritten raw store accounting manifest when new
 dataset IDs join, and no manifest write when membership is unchanged.
 The Pool's quote and the flush use the same listing builder. On a 64 MiB
