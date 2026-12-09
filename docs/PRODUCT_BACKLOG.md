@@ -2935,6 +2935,10 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
+**Taken — snajpagent, signed rebake shared validation attempt:** exercise
+one bounded transaction and typed-root read budget through the existing
+loader and selector on the raw singleton fixture. Diagnostic only.
+
 A Linux diagnostic (`tidefs/tidefs@4325ca4e9`) exercised a one-shot
 positioned reader on a staged signed root. Exhausted body count and
 insufficient control bytes issued no member reads. An injected `EINTR`
