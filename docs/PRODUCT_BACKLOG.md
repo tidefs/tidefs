@@ -2468,6 +2468,12 @@ This does not qualify the verified read path or justify a size threshold.
 No runtime or format change. Log SHA-256:
 `25400fbce59aa03691457623cd6bbaf36a329369e35a81fa109ad1cc1add8f28`.
 
+**Taken — snajpagent, ordinary mounted placement overlap baseline:**
+hold one identifiable file payload before its positioned member write and
+check whether a second ordinary file reaches that same member. Distinguish
+payload installation from application write and sync replies. Check the same
+mount and attached filesystem; no change to close batching or admission.
+
 **Taken — snajpagent, independent raw install and selection:** on a
 fresh file-backed raw member, the existing relocation encoder installed B
 at its exact range with A held before its install. After B's barrier and
