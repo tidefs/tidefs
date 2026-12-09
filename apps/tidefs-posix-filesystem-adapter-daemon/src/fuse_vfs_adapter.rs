@@ -7275,6 +7275,9 @@ impl FuseVfsAdapter {
                     Ok(FileBarrierAdmission::Legacy) => None,
                     Ok(FileBarrierAdmission::Run(guard)) => Some(guard),
                     Ok(FileBarrierAdmission::Wait(wait)) if self.deferred_file_barriers.len() < 8 => {
+                        if std::env::var_os("TIDEFS_FUSE_OP_DIAGNOSTICS").is_some() {
+                            eprintln!("tidefs-diagnostic: fuse file barrier parked unique={} ino={ino} fh={fh}", req.unique());
+                        }
                         self.deferred_file_barriers.push(DeferredFileBarrier {
                             unique: req.unique(), inode: ino, fh, handle, operation, ctx, started, reply, wait,
                         });
