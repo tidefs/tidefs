@@ -2521,7 +2521,7 @@ impl tidefs_vfs_engine::DeferredWrite for DetachedNewFileWrite {
         let prepared = self.prepared.take().expect("stable body is delivered once");
         let result = self.owner.scoped_file_change(false, |owner| {
             use tidefs_inode_attributes::timestamp::TimestampUpdate;
-            if owner.inode(self.inode)? != &self.predecessor
+            if owner.inode(self.inode)? != self.predecessor
                 || owner.has_buffered_file_state(self.inode)
                 || !owner.allows_detached_file_encoding()
                 || owner.filesystem.content_compression_policy.algorithm != ContentCompressionAlgorithm::None
@@ -2844,7 +2844,7 @@ impl SharedPoolDatasetOwner {
         let length = prepared.first_encoded_chunk().len() as u64;
         let reservation = {
             let mut owner = self.lock_selected();
-            if owner.inode(inode)? != &predecessor {
+            if owner.inode(inode)? != predecessor {
                 return Ok(None);
             }
             owner.store.pool().check_write_admission(DeviceIoClass::Data, length)?;
