@@ -161,6 +161,14 @@ fn detached_disjoint_extension_is_rejected_after_an_overlapping_write() {
     );
 }
 
+#[test]
+fn detached_mixed_growth_is_rejected_after_an_overlapping_write() {
+    let chunk = content_chunk_size() as usize;
+    check_detached_overwrite_is_rejected_after_an_overlapping_write(
+        3 * chunk, &[(chunk, chunk), (16 * chunk, chunk / 2)],
+    );
+}
+
 fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, extents: &[(usize, usize)]) {
     let root = tempfile::tempdir().unwrap();
     let member = root.path().join("member.img");

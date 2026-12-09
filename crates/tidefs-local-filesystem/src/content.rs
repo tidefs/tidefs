@@ -3229,7 +3229,7 @@ pub(crate) fn is_detached_replacement_extent(
     let grain = u64::from(grain);
     let len = len as u64;
     start % grain == 0 && len != 0
-        && (base_size == size || (base_size % grain == 0 && start >= base_size))
+        && (base_size == size || (base_size < size && base_size % grain == 0))
         && start.checked_add(len).is_some_and(|end| end <= size && (end == size || end % grain == 0))
 }
 

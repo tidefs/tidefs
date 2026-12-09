@@ -77,6 +77,11 @@ on the baseline and `overlap` on the candidate with `--extents
 extend-disjoint` to add a second, separated extent at 1 MiB. Both gaps must
 remain sparse on reopen. `serial --extents extend-disjoint-partial` checks
 that a partially written interior chunk still takes the guarded path.
+Use `--extents extend-mixed` with `serial` on the baseline and `overlap` on
+the candidate for a batch replacing a full predecessor chunk and writing
+past EOF. Reopen checks the replacement, the old bytes on either side,
+and the sparse gap. `serial --extents extend-mixed-partial` leaves some
+predecessor bytes in the replaced chunk and must still wait.
 
 Run `ready-serial` on the instrumented baseline and `ready-overlap` on the
 instrumented candidate to pause two 384 KiB encodes at once. The baseline's

@@ -349,3 +349,19 @@ Proof.
   rewrite aligned_batch_retains_untouched_reference by exact Hnot.
   now apply Hold.
 Qed.
+
+(* When the predecessor ends at a chunk boundary, growing the file does
+   not change the length of any retained chunk. The same merge can replace
+   old rows and add new ones; untouched old rows and holes are unchanged. *)
+Theorem aligned_mixed_growth_retains_old_refs_and_holes {Ref}
+    (ready : list (nat * option Ref)) prior old_eof index :
+  ~ In index (map fst ready) ->
+  (forall i, old_eof <= i -> prior i = None) ->
+  merge_aligned_chunks ready prior index =
+    if index <? old_eof then prior index else None.
+Proof.
+  intros Hnot Hold.
+  rewrite aligned_batch_retains_untouched_reference by exact Hnot.
+  destruct (index <? old_eof) eqn:H; [reflexivity|].
+  apply Nat.ltb_ge in H. now apply Hold.
+Qed.

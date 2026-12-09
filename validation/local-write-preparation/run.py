@@ -35,7 +35,8 @@ TAIL_OVERWRITES = ("overwrite-tail", "overwrite-tail-partial")
 APPENDS = ("append-aligned", "append-unaligned")
 APPEND_BYTES = CHILD[:64 << 10]
 DISJOINT_EXTENSIONS = ("extend-disjoint", "extend-disjoint-partial")
-EXTENSIONS = ("extend-sparse", "extend-sparse-unaligned", *DISJOINT_EXTENSIONS)
+MIXED_EXTENSIONS = ("extend-mixed", "extend-mixed-partial")
+EXTENSIONS = ("extend-sparse", "extend-sparse-unaligned", *DISJOINT_EXTENSIONS, *MIXED_EXTENSIONS)
 EXTENSION_START = 2 << 20
 LARGE_OVERWRITES = ("overwrite-large-chunk", "overwrite-large-full", "overwrite-disjoint",
                     "overwrite-disjoint-unaligned")
@@ -79,6 +80,9 @@ def overwrite(shape):
 
 def extension(shape):
     tail = (EXTENSION_START, APPEND_BYTES)
+    if shape in MIXED_EXTENSIONS:
+        start = (128 if shape == "extend-mixed" else 160) << 10
+        return [(start, CHILD[start:256 << 10]), tail]
     if shape in DISJOINT_EXTENSIONS:
         length = (128 if shape == "extend-disjoint" else 64) << 10
         return [(1 << 20, CHILD[:length]), tail]
@@ -168,6 +172,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
                               "append-unaligned": "2",
                               "extend-sparse": "16", "extend-sparse-unaligned": "16",
                               "extend-disjoint": "16", "extend-disjoint-partial": "16",
+                              "extend-mixed": "16", "extend-mixed-partial": "16",
                               "overwrite-large-chunk": "4", "overwrite-disjoint": "4",
                               "overwrite-disjoint-unaligned": "4"}.get(shape)
                 if instrument and gate_chunk:
@@ -385,14 +390,17 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
                 assert child_path.read_bytes() == previous + APPEND_BYTES
             elif shape in EXTENSIONS:
                 expected = bytearray(previous)
-                for offset, data in extension(shape):
-                    expected.extend(bytes(offset - len(expected)))
-                    expected.extend(data)
+                extents = extension(shape)
+                for offset, data in extents:
+                    if offset > len(expected):
+                        expected.extend(bytes(offset - len(expected)))
+                    expected[offset:offset + len(data)] = data
                 with child_path.open("rb", buffering=0) as f:
                     assert f.read() == expected
                     hole_start = 512 << 10
                     assert os.lseek(f.fileno(), hole_start, os.SEEK_HOLE) == hole_start
-                    assert os.lseek(f.fileno(), hole_start, os.SEEK_DATA) == extension(shape)[0][0]
+                    first_extension = next(offset for offset, _ in extents if offset >= len(previous))
+                    assert os.lseek(f.fileno(), hole_start, os.SEEK_DATA) == first_extension
                     if shape in DISJOINT_EXTENSIONS:
                         hole_start = (1 << 20) + (128 << 10)
                         assert os.lseek(f.fileno(), hole_start, os.SEEK_HOLE) == hole_start
