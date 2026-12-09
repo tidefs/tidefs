@@ -5819,10 +5819,29 @@ Run `validation/power-cut/run.py` with `--owner-loss`. This checks pending
 host operations, not guest resets, a lost reply after commit, or the pinned
 release package.
 
-**Taken — release integration (b851), M2 exact-package reboot regression.**
-Run the two-cut file replacement and volume flush plus fail-closed readback
-using the installed `598684abd` package and its archived power-cut fixture.
-Repeat ordinary FUSE and named ublk receipt-boundary checks on that package.
+### M2: recovery rerun on the installed guest-carrier package
+
+Four VM-cut rows passed using installed `598684abd0773b4a650c16e15181009df7646042`,
+its archived recovery fixture, and pinned Linux 7.0.0. The explicit test
+acknowledged a mounted file replacement and a volume flush before the
+first cut. During recovery the harness tore the primary descriptors and
+killed the VM again. A fresh boot recovered the exact name and volume
+bytes; deliberate corruption then caused `EIO` instead of returning data.
+
+Ordinary FUSE recovered the exact predecessor after a dependency-prefix
+cut. Named ublk recovered through the original device path and verified
+the exact successor after another write, flush and reopen. A cut before
+acknowledgment of an ordinary FUSE receipt recovered the predecessor;
+damaging the receipt after acknowledgment made a fresh import refuse
+rather than silently roll back. This rerun does not retest software/circuit
+correspondence or qualify electrical power loss.
+
+| Artifact (`m2-recovery-packaged.KoO7J2`) | SHA-256 |
+| --- | --- |
+| Installed `tidefsctl` | `2e2da143f8042a4f769956e56ecdba926670cffbdaf5ee33c89fc6c47e172c33` |
+| Four-row recovery log | `d34dfed3a826a3447f1582568da07f03cf2e19b14b30eca7c379cd4b2be775fa` |
+| Gate input list | `3787a2bf8cf2140035dd1598140e0d4f3b05eb7b03a48653c9121e51aa776bec` |
+| Recovery media manifest | `32715b497bad7acaf8340bdd8d3dad2a251191b15c461f4777cc2bdc52654d59` |
 
 ### M2: recovery and frame correspondence on the installed mirror-rebuild candidate
 
