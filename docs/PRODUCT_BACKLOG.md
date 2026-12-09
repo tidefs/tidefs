@@ -3208,12 +3208,16 @@ fix does not reconstruct records omitted by older writers until those
 datasets flush again. The listing is not the selected reservation ledger
 and the change does not guarantee writes into a preallocated file.
 
-**Taken — session two, snapshot rollback of a preallocated file.** On
-`4187630d` a live rollback after truncation restored the exact 1 MiB file
-but reported zero allocated blocks and zero reserved bytes, both immediately
-and after mount-owner loss. The snapshot had 4 KiB of data and 1,044,480
-unwritten bytes. Restore the selected extent map and its Pool charge together;
-refuse before selection if the restored grant cannot be backed.
+**Snapshot rollback of a preallocated file.** The mounted owner restores
+extent maps through the snapshot's authenticated Pool manifest. The same
+map supplies live allocation and the reservation selected with the new root.
+On Linux FUSE, rollback after truncation restored a 1 MiB file with 4 KiB
+of data and 1,044,480 unwritten bytes. A write to the last page spent 4 KiB;
+after killing the owner, a read-only reopen verified all file bytes, allocated
+blocks and the remaining 1,040,384-byte reservation. On a 128 MiB member,
+a separate 76 MiB child grant caused rollback of a 76 MiB root grant to
+refuse. Both datasets reopened with their prior grants. This does not close
+the small-write capacity failure with an already durable sibling file.
 
 **Competing file reservations.** `fallocate` checks the other filesystems'
 selected reservations, unpublished growth on attached siblings, and pending
