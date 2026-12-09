@@ -8165,8 +8165,19 @@ The captured projection at record 4689 had at most 8,694,041 bytes left
 after subtracting retained records and checkpoint metadata, even before
 alignment and the stop header. No contiguous placement can fund that
 request with those retained records. A wider search over the same layout
-will not help. This bound does not rule out an earlier release of verified
-obsolete records or a layout that funds control and body extents separately.
+will not help. A second projection at the same cut included all five queued
+retirements. It had 8,791,520 bytes in aggregate, but none of the 63,257
+aligned candidate windows could fund relocation. Even with perfect packing
+across every predecessor-free staging extent outside the candidate window,
+the closest cut was 38,413 bytes short. This rules out a larger contiguous
+window at this cut, not an earlier release or a different layout.
+
+The mounted request contains two large frames: a 131,340-byte data record
+and a 95,652-byte filesystem transaction manifest. Including both matters:
+a data-only placement can admit a write that cannot publish. Charge the
+remaining manifest, metadata, receipts and barriers as well as independently
+funded next-checkpoint workspace. Do not waive the data floor just because
+these two frames fit. The mounted check still fails on copy two.
 
 The mounted side must describe the ordered framed content and required
 publication before enrolling the request. The allocator must find disjoint
