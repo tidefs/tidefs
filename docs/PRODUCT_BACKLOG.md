@@ -9654,12 +9654,37 @@ result. Volume destroy and its reclaim plan are unchanged.
 
 ### Local block volume and shared transaction owner
 
-**Taken — session six, local named volume release admission.** Couple the
-immutable reclaim plan to the root that removes a volume, volume snapshot,
-or volume clone. On singleton and complete mirrored raw Pools, a known
-space refusal must leave both tails and sibling credit unchanged. Do not
-let best-effort handoff spend that credit after a successful release. This
-does not change victim selection, raw space reuse, or background scheduling.
+**Named volume release preserves admitted sibling writes.** `f9a0b339e`
+prices the immutable reclaim plan and selecting root together for volume,
+volume snapshot, and volume clone destroys on a raw singleton or complete
+raw mirror. Selection persists the reclaim cursor. If a sibling still holds
+payload credit, immediate handoff does no work; a later release or writable
+reopen can resume it. Victim selection and physical reuse are unchanged.
+
+The [installed pressure gate](../validation/power-cut/README.md#refused-filesystem-destroy-with-a-held-sibling-write)
+passed on exact `911d10aae` (CLI SHA-256
+`26bc8c09f95bed579bf27ce31c4fc4f88ac910ab61fd422a0fd7dd69c6233696`)
+on Linux `7.0.0-44-generic`. A funded named volume destroy after the FUSE
+write returned success with its reclaim work pending. The old singleton
+package handed that work off immediately. Under pressure, the new package
+returned `ENOSPC` without increasing any member's written-sector count.
+The original FUSE descriptor synced, both Pools exported cleanly, and a
+fresh VM verified the exact FUSE and ublk write prefixes, the surviving
+catalog, and the full guard block on a retained named ublk volume. The
+singleton refused after one pressured destroy at 1,522 ublk and 68 FUSE
+prefix syncs; the mirror refused the first at 462 and 16. Logs (singleton,
+mirror) SHA-256
+`1b0b4db30cd9ce6f947a6d272e6adac4b8b6c13b64f96d9f498a16299b88b14e`,
+`cdb8bf46c30923e41b9e9d0d638cf7b322fc4eacb86f92cbd9d2da1e974d579b`.
+
+The 81 landed Pool runtime tests include both rosters and all three
+release operations: unchanged tails on refusal, deferred handoff on
+funded release, and exact shared data after reopen. Rocq 9.3.0 and
+`coqchk` checked the release and shared admission properties in
+[`VolumeResizePublication.v`](../proofs/local-root/VolumeResizePublication.v).
+They assume exact append pricing and ordered selection. The mounted
+carrier check covers named volumes and clean reopen, not snapshot or
+clone CLI pressure, a power cut, or physical-space reuse.
 
 **Raw Store append path lookups did not close the gap.** On Linux
 `7.0.0-44-generic`, matched scratch release builds `119b79a6b` and its
