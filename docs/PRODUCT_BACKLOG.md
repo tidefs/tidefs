@@ -1095,6 +1095,14 @@ The Linux tests exercised an out-of-budget attribute fault, an in-budget
 and 1 GiB exactly after owner loss; the 150,000-name listing took 147 ms.
 This was a regression check, not an isolated throughput comparison.
 
+**Taken — session three, wide mounted transaction-manifest pages:** compare
+page writes at the 150,000–200,000-name `fsyncdir` workload. Reuse only
+exact immutable pages read under the authenticated predecessor, keep the
+signed logical manifest and send/receive bytes, and check cold recovery
+and snapshot/reclaim protection. Own the filesystem page encoding and
+reader, not generic raw admission, the private near-full `generic/077`
+experiment, or Pool/Runtime publication.
+
 The manifest is still rebuilt as a whole at commit. `READDIRPLUS` needs
 an ordering boundary before it can leave ingress. Unrelated directory
 edits still need separate admission, and cross-directory rename must
