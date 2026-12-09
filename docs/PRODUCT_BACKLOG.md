@@ -13015,6 +13015,25 @@ but unmodified TideFS still reached 251/302 at 7.72/5.84 ms versus OpenZFS's
 the flush count alone did not close the gap. These are VM diagnostics,
 not installed backend changes or physical power-loss qualification.
 
+A separate prototype (`3db9243ad`, not on `master`) persisted two full,
+aligned 8 KiB intent images through direct atomic writes and one flush,
+then read both back. On the same nested 8 KiB NVMe geometry, three
+160-write named ublk runs reached a median 285.49 writes/s and 6.827 ms
+p95, versus OpenZFS's 437.98 writes/s and 3.803 ms p95. All nine arms
+verified exact bytes after orderly reopen. Relative to the ordered TideFS
+prototype, each atomic arm reduced backing flushes from 332 to 177 but
+increased backing read sectors from 96 to 9,664. The prototype missed both
+gates and has no physical power-loss evidence. Do not ship its scratch
+arena layout.
+
+On the same emulated device, the isolated pair cost was 1.42–1.61 ms
+median and 2.76–4.55 ms p95 across four runs when both atomic synchronous
+writes and both direct readbacks were submitted in pairs. Those timings
+exclude ublk, arbitration and root folding. Test this specific alternative
+through the real carrier before adding it; keep the two full readbacks and
+refuse unsupported media. Evidence manifest SHA-256:
+`d55710c621d5f89f0b9d5464ac777e6df8197b2434eef4bed6aaa54fa4569412`.
+
 **Taken — session 926a, named ublk dataset `sync=disabled`.** Durable sync
 remains the default. An explicit dataset setting may acknowledge FLUSH and
 FUA without persisting the new writes; those writes may be lost in a crash.
