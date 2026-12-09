@@ -142,13 +142,18 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     if [ "$mode" = probe ] || [ "$mode" = probe-busy ]; then
-        refusal='timed out'
-        [ "$mode" != probe-busy ] || refusal='writer grant busy; no device attached'
         if tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json >/probe.log 2>&1; then
             fail 'probe unexpectedly granted a writer'
         fi
         cat /probe.log
-        grep -Fxq "tidefsctl block attach: $refusal" /probe.log || fail 'unexpected writer refusal'
+        if [ "$mode" = probe-busy ]; then
+            grep -Fxq 'tidefsctl block attach: writer grant busy; no device attached' /probe.log || fail 'missing committed writer busy refusal'
+        else
+            # The last route can reach a powered-off voter; the switch checks
+            # separately that the same attempt reached the lone live voter.
+            grep -Eq '^tidefsctl block attach: (timed out|No route to host \(os error 113\))$' /probe.log || fail 'unexpected lone voter refusal'
+        fi
+        ! grep -q 'managed block endpoint serving' /probe.log || fail 'probe served a writer'
         [ ! -S "$socket" ] || fail 'refused voter left a socket'
         [ ! -e /sys/class/block/ublkb0 ] || fail 'refused voter allocated a disk'
         if [ "$mode" = probe-busy ]; then echo 'CUT-WRITER-BUSY'; else echo 'CUT-LONE-REFUSED'; fi

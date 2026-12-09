@@ -11044,11 +11044,16 @@ on the installed Linux carrier. Use a diagnostic build without any authority,
 deadline, or retry changes. Does not cover witness member execution or the
 separate writer-election wait.
 
-**Taken — session nine:** make the lone-voter refusal check in
-`validation/clustered-ublk-cut` independent of which dead slot supplies the
-last routing error. Require an actual acquisition attempt at the reachable
-voter and no device or socket on the holder. Keep the competing-writer
-check separate; it still needs the exact committed `Busy` reply.
+The lone-voter check no longer requires the final route to time out. It
+requires the switch to forward an acquisition handshake and the client's
+half-close to the sole live voter, and the CLI must refuse without serving
+or leaving a device. The separate competing writer still needs `Busy`.
+The installed election-wait build passed both checks: two writes, one
+receipt query after the write reply and leader were cut, exact readback
+before and after all-voter restart, and a distinct writer refused after
+minority teardown. This validates the runner, not the election-wait change
+as a whole. Carrier log SHA-256
+`68dcc26f5062f85134ff06dc6dad22716d6e48ace61b43604010f0dd9598b52f`.
 
 The minority-writer carrier now reports the direct read refusal after the
 writer exits. The consumer still requires Linux `EIO` and an unchanged read

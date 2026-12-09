@@ -278,6 +278,9 @@ class Lab:
         self.write_cut = None
         self.receipt_flows = set()
         self.receipt_calls = set()
+        self.lone_probe = None
+        self.lone_acquire_flows = set()
+        self.lone_acquire_fin = False
         self.dropped_writes = 0
         self.isolated_voters = set()
         self.dropped_isolated = Counter()
@@ -538,6 +541,12 @@ class Lab:
                             self.roce[slot, dest] += 1
                         if tcp:
                             self.traffic[slot, dest] += 1
+                            if slot == 5 and dest == self.lone_probe and tcp[1] == 19202:
+                                src, _, flags, payload = tcp
+                                if offers_alpn(payload, b'tidefs-acquire/1'):
+                                    self.lone_acquire_flows.add(src)
+                                if flags & 1 and src in self.lone_acquire_flows:
+                                    self.lone_acquire_fin = True
                             if self.opts.minority_write or self.opts.writer_leader_cut:
                                 self.observe_write_call(slot, dest, tcp)
                             if (self.opts.issue_cut or self.opts.handoff or self.opts.source_return or self.opts.idle_reader_return or
@@ -772,10 +781,12 @@ def run(opts, tmp):
             lab.lines[s] = []
         lab.spawn(first, 'reopen')
         lab.wait('lone listener', lambda: lab.has(first, 'holder service on'), 120)
+        lab.lone_probe = first
         lab.spawn(5, 'probe')
         lab.wait('lone holder refusal', lambda: 5 not in lab.vm, 90, holders=(5,))
-        require(lab.has(5, 'CUT-LONE-REFUSED') and not leader() and
-                lab.traffic[5, first] and lab.traffic[first, 5], 'no real lone-voter refusal observed')
+        lab.lone_probe = None
+        require(lab.has(5, 'CUT-LONE-REFUSED') and not leader() and lab.lone_acquire_fin and
+                lab.traffic[first, 5], 'no completed acquisition send and refusal at the lone voter')
         source = SOURCE_SLOT
         if opts.same_dataset_peer_ram:
             lab.spawn(source, 'reopen')
