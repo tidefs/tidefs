@@ -11174,12 +11174,38 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — release integration agent, installed clustered filesystem prerequisites.**
-Check the raw reclaimable double cut and the mounted directory/read
-minority refusal on the `b9788312d` installation. Check the owning
-cluster model at the same source. Identify the existing filesystem
-operations a future clustered virtiofs attachment can actually use;
-no parallel storage authority or new feature before its prerequisite gate.
+**Installed clustered filesystem prerequisites.** The package from
+`b9788312d5f1c6ee0d1203ece2cc0488050198d7` passed the fixtures from `4c77a238ab2514900b0d21bc3d3600196564226f`.
+The reclaimable raw follower staged six reused frames while its two prior
+roots still verified. The first VM cut preceded the backup root write;
+the second interrupted replay after that backup was durable. The next boot
+changed only the exact primary root sector. Every reopened member/journal
+pair verified the same eight edits, and the original FUSE descriptor and
+replacement holder read the exact final bytes.
+
+The separate mounted process test refused reads, writes, truncate,
+directory sync and listings with only one reachable voter. After restart,
+a retained directory kept its captured name order while a fresh listing
+showed the rename. The framed observation stream recovered from disconnect
+and idle expiry. Rocq 9.3.0 checked the cluster delegation models and their
+assumption audit; the extracted holder test passed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Gate inputs | `bbc976986092c7bbe4b1ed34f1590200925fc0232bea41a6818d5ae4682938d9` |
+| Raw reuse and double cut | `d1dcf28ea3b2fadd4bace2edb95cae0584556fd381468090c55b7ff7f99ea2bf` |
+| Retained descriptors and minority refusal | `ea92d1d9be9267f506b61a7c3681163291261b0f1fe19fc2fce34d84c07c2233` |
+| Rocq and extracted holder model | `a3309efd4890c892e9a4a90f62abd836dd6e22a94a798051e5af7b01367d0991` |
+
+The clustered filesystem queue already provides quorum-confirmed barrier,
+lookup, inode read and listing, and committed overwrite, resize and rename.
+The virtiofs worker instead opens `AttachedNamespace` on a local member;
+there is no clustered virtiofs attachment on this revision. A route through
+the quorum queue must preserve the open guest descriptor and stop before
+grant return, not expose a voter disk to the worker or materialize a local
+copy. The existing queue does not provide clustered space observations,
+create, link or unlink. The host-path results above do not establish matched
+performance, supply those missing operations, or qualify physical fencing.
 
 **Raw reclaimable filesystem voter VM cuts:** the installed
 candidate `a7bced66db6e33fac6b477f2635e1295e504d6b7` staged six reused frames
