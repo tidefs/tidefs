@@ -7110,6 +7110,36 @@ mod tests {
     }
 
     #[test]
+    fn raw_catalog_rename_refuses_without_spending_an_admitted_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let spare = create_volume(&mut owner, "spare", 11);
+        create_volume(&mut owner, "held", 12);
+        let mut held = owner.open_volume("held").unwrap();
+        held.write_blocks(&owner, 0, &[0x52; 4096]).unwrap();
+        let claim = held.claim.reserved_bytes();
+        let free = owner.pool().pool_stats().available_bytes;
+        let births = owner.pool().raw_member_next_records();
+        owner.pool_mut().set_low_watermark_bytes(free - claim);
+        assert!(matches!(
+            owner.rename_dataset("spare", "renamed"),
+            Err(PoolRuntimeError::Store(StoreError::NoSpace))
+        ));
+        assert_eq!(owner.pool().raw_member_next_records(), births);
+        assert_eq!(owner.dataset_catalog().lookup("spare").unwrap(), spare);
+        assert!(owner.dataset_catalog().lookup("renamed").is_err());
+        assert!(!owner.publication_requires_reopen());
+        assert_eq!(owner.pending_payload.total(), claim);
+        owner.pool_mut().set_low_watermark_bytes(0);
+        held.flush(&mut owner).unwrap();
+        assert_eq!(owner.rename_dataset("spare", "renamed").unwrap(), spare);
+
+        let owner = reopen(owner);
+        assert_eq!(owner.dataset_catalog().lookup("renamed").unwrap(), spare);
+        assert_eq!(owner.open_volume("held").unwrap().read_blocks(&owner, 0, 1).unwrap(), [0x52; 4096]);
+    }
+
+    #[test]
     fn full_raw_volume_resize_refuses_before_map_append() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
