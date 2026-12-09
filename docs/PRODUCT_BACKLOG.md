@@ -3097,6 +3097,10 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
+**Taken — snajpagent, signed rebake prepared successor handoff:** design
+and check the admission-to-selection contract for the optional singleton.
+No Store, selector, or ordinary publication changes.
+
 In two Linux singleton traces (`tidefs/tidefs@b57dbe5a8` plus a scratch
 patch), one 1,436-byte positioned read covered both adjacent canonical
 predecessor frames; the test verified the selected receipt and payload
