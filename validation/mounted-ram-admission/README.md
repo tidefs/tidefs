@@ -64,6 +64,54 @@ from eviction of the shorter reused file. It also checks the overwrite on
 the original descriptor and after reopen. `--replacement insertion-order`
 checks the old victim on a control binary.
 
+## Compare retention under a synced writer
+
+Run `compare.py` in the same private mount namespace and tmpfs as `run.py`:
+
+```sh
+unshare --mount --propagation private sh -ec '
+  mount -t tmpfs -o mode=0755,size=4m tmpfs /run/tidefs
+  exec python3 validation/mounted-ram-admission/compare.py "$1" "$2"
+' sh "$tidefsctl" "$scratch"
+```
+
+Each arm creates fresh file-backed singleton Pools. The reader runs with
+zero or one host slot; the separate writer has no slot in either arm. A
+slot admits both whole-file payload retention and the inode cache. On one
+open descriptor, the runner reads the same 64 KiB file once to fill, then
+48 times at 25 ms offered intervals. Before each read it drops this file's
+clean Linux pages and checks that none are resident using `mincore`. It does
+not drop backing-file caches. The writer offers 24 fixed 4 KiB overwrites
+at 50 ms intervals and calls `fsync` after each. It drains all writes and
+checks the final exact file after owner kill and reopen. This is not a
+power-cut test. Four pairs alternate arm order by default.
+
+The JSON lines report operation start and completion times. To include
+queueing, subtract each operation's scheduled time from its completion,
+not its actual start. The offered time is `start` plus the zero-based
+operation index times its interval. Add the separate fill wait once to
+the reader total. `--pairs 1 --trace` performs a diagnostic run with
+`strace` to count member preads on the reader during the repeat wave;
+do not compare those timings with the untraced runs.
+
+On Linux `7.0.0-44-generic`, a release build from
+`tidefs/tidefs@4f3734e86` completed four pairs. All 48 repeat reads in each
+arm overlapped at least one synced write. The separate traced pair counted
+356 member preads with bypass and 28 with retention. These are syscalls,
+not device operations. Read service p95 improved in all four untraced pairs;
+the median of the four run p95 values was 20.08 ms with bypass and 5.18 ms
+with retention. Writer offered-to-completion p95 improved in two pairs and
+worsened in two. Including fill and both queues, total offered-request wait
+also improved in only two pairs. Guest CPU steal was 30–34%. The trace
+establishes less member-read work, but these timings do not justify wider
+admission, a policy change, or a competitive performance claim.
+
+Evidence SHA-256:
+
+- Release CLI: `3ca4d6fe8a4e77c94520bdb00e16991c0b8f804e144499eb66693f3bf67d2784`
+- Four untraced pairs: `f512eba6061f7df312529e1dbb80f31ccbcb8633b2ad23ee809f8e0e1d06373b`
+- Separate traced pair: `2ac48df3657c0bdf6aa325d99ea083b7935e6c0e3e142b215d492c60e1c1347c`
+
 ## Verify shared admission with a managed block reader
 
 Use the [clustered ublk runner](../clustered-ublk-cut/README.md) with an

@@ -208,13 +208,17 @@ def replacement(cli, scratch, expected):
         print(f'{expected}: exact FUSE reads, refill at the same cap, write invalidation and reopen', flush=True)
 
 
-def main(cli, scratch, replacement_expected):
+def require_private_runtime():
     if (os.geteuid() != 0
             or os.readlink('/proc/self/ns/mnt') == os.readlink('/proc/1/ns/mnt')
             or sp.check_output(['findmnt', '-rn', '-M', RUNTIME, '-o', 'FSTYPE'],
                                text=True, timeout=5).strip() != 'tmpfs'
             or any(RUNTIME.iterdir())):
         raise ValueError('run as root with a fresh private tmpfs at /run/tidefs')
+
+
+def main(cli, scratch, replacement_expected):
+    require_private_runtime()
     if replacement_expected is not None:
         replacement(cli, scratch, replacement_expected)
         return

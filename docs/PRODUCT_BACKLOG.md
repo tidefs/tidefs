@@ -3113,9 +3113,12 @@ optional retention, a read grant, or a tier move. It keeps tail latency,
 resource limits, and authority separate from predicted savings. No cache,
 delegation, or planner behavior changed.
 
-**Taken — adaptive storage, FUSE retention cost:** compare cache admission
-and bypass on a FUSE reader with a separate FUSE Pool doing synced writes.
-Validation only; named ublk, whole-file copy, and cache policy are unchanged.
+The [paired FUSE retention check](../validation/mounted-ram-admission/README.md#compare-retention-under-a-synced-writer)
+reduced member preads from 356 to 28 in a separate trace. Untraced read p95
+improved in all four pairs, but combined offered-request wait improved in
+only two. Each writer recovered its exact final synced bytes after owner
+kill. This measures whole-policy admission versus bypass, not a pure
+payload-cache effect, media reads, or OpenZFS/Ceph parity. No runtime change.
 
 **Taken — Pool cache delivery:** measure backend I/O and latency for repeated
 4 KiB reads through an ordinary named ublk volume, including two readers
