@@ -5054,13 +5054,34 @@ release package.
 
 ### M2: rerun the recovery prerequisite after receipt reclamation
 
-**Taken — release integration (b851), installed M2 recovery candidate:**
-install one exact package with singleton receipt-ceiling reclamation and
-mirror snapshot admission. Run the existing mounted replacement/flush and
-second-recovery-cut history, ordinary named ublk preselection cut, and
-mixed snapshot refusal on the healthy raw mirror. Own only this combined
-installed recovery run or defects it reproduces, not raw allocator or
-performance changes in progress.
+The exact `4a4910e657c549d993dcca8c2c1c51eb1539ae28` default Nix package
+installed offline into a fresh profile. With the pinned Linux 7.0.0 kernel
+and built-in ublk, the four-boot cut recovered the acknowledged mounted
+rename and block flush after killing the VM twice. The second cut persisted
+an 88-byte descriptor tear during recovery. Reachable corruption returned
+`EIO` on the live descriptor and was refused on a fresh mount. The named
+ublk preselection case separately recovered the exact previous FUSE/ublk
+prefix, synced a successor and exported and reopened it.
+
+On the two-member 12 MiB raw mirror, 128 synced volume overwrites and 16
+synced filesystem overwrites preceded the pressure check. The first
+refused snapshot (`fs-snap-71`) returned `ENOSPC` with no sector writes on
+either member. The previously accepted ublk write synced on the original
+descriptor. The next boot after clean export verified both carriers, the
+retained file and the exact snapshot catalog boundary. The harness raised
+only the pressure timeout from 220s to 420s; the acceptance checks are
+unchanged. Rocq checked six closed claims about selected/held receipt
+births and preserving both members and held credit on snapshot refusal.
+These checks do not qualify physical power loss or the six-carrier release.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed `tidefsctl` | `b7ecc72aca2937cf33433a8697ee3d730468fa9cc5b2e687e716a17a8a4bff22` |
+| Gate input list | `881049ebe5c280398c757c6ff2a71dde4b9edba6b0208a0dd429b3fd645e8896` |
+| Double-cut and corrupt-read log | `adfb8ac8a5f723f7a6a6692b2394ad8353c35edd410f493f93892fbffce55943` |
+| Named ublk cut log | `db1d132f35f1571071bb0e926a5e4b1d4403fea7ca254b1269aa6f7a062591cf` |
+| Mirror pressure log | `503fc8fe915e93282a55c8b5b783bbeba34f40d0f6f58c16a45b58ee16c06449` |
+| Rocq log | `8f30b9b1a2dba2264198ca3338a80b05ca66e83e7ae0e7b86c112cfeefaadbfa` |
 
 ### M3–M5: carry the installed snapshot-admission candidate through handoff and voter loss
 
