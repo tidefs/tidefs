@@ -3236,13 +3236,17 @@ a separate 76 MiB child grant caused rollback of a 76 MiB root grant to
 refuse. Both datasets reopened with their prior grants. This does not close
 the small-write capacity failure with an already durable sibling file.
 
-**Taken — session two, keep child mounts across a refused root rollback.**
-On `7402f4b6`, with a child filesystem mounted below the root, a 76 MiB
-child reservation correctly made root rollback return `ENOSPC`. Before
-rollback both FUSE mounts were present; afterward only the root remained.
-The child path exposed the empty mountpoint directory. Separately mounting
-the child verified its file and reservation. Keep a refused operation from
-withdrawing an unrelated mount; verify the child by pathname and open handle.
+**Verified — rollback preserves the mounted child filesystem.** On a 128 MiB
+member, restoring a 76 MiB root grant while a mounted child held another
+76 MiB correctly returned `ENOSPC`. The child kept its mount ID, its grant,
+and its readable file through both an open descriptor and a fresh lookup.
+After releasing the child grant, rollback restored the root grant and the
+snapshot's name, removed the post-snapshot name, and kept the child mounted.
+On `7402f4b6`, refusal had detached the child despite preserving its data.
+Mounted rollback now expires cached names rather than unhashing them. If
+the kernel cannot expire an observed name safely, rollback refuses before
+replacing the dataset. This fix does not address the separate small-write
+capacity shortfall above.
 
 **Competing file reservations.** `fallocate` checks the other filesystems'
 selected reservations, unpublished growth on attached siblings, and pending
