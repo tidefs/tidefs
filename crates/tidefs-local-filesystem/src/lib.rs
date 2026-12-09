@@ -12630,8 +12630,10 @@ impl PoolDatasetOwner {
         Ok(self.adjust_for_write_buffer(inode_id, result))
     }
 
-    fn dirty_parked_file_reservations(&self) -> impl Iterator<Item = (DatasetId, u64)> + '_ {
-        self.parked_filesystems.iter().filter_map(|(id, engine)| {
+    fn dirty_parked_file_reservations(
+        parked: &BTreeMap<[u8; 16], Box<FilesystemDatasetEngine>>,
+    ) -> impl Iterator<Item = (DatasetId, u64)> + '_ {
+        parked.iter().filter_map(|(id, engine)| {
             let space = &engine.state.space_accounting;
             space.has_pending_delta().then(|| {
                 (
@@ -12648,12 +12650,12 @@ impl PoolDatasetOwner {
             self.object_keyspace().dataset_id(),
             space.projected_counters_after_pending().reserved_bytes,
         ));
-        self.dirty_parked_file_reservations().chain(active)
+        Self::dirty_parked_file_reservations(&self.parked_filesystems).chain(active)
     }
 
     fn check_unwritten_growth(&self, live: u64, new_unwritten: u64) -> Result<()> {
         self.store
-            .check_unwritten_growth(self.object_keyspace().dataset_id(), live, new_unwritten, self.dirty_parked_file_reservations())
+            .check_unwritten_growth(self.object_keyspace().dataset_id(), live, new_unwritten, Self::dirty_parked_file_reservations(&self.parked_filesystems))
             .map_err(|error| self.map_physical_capacity_error(error))
     }
 

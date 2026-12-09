@@ -955,6 +955,20 @@ impl PoolRuntime {
         )
     }
 
+    // A writer can only convert unwritten ranges in its own dataset. Other
+    // datasets keep the greater of their selected and live grants until commit.
+    fn other_file_reservations(
+        &self,
+        id: DatasetId,
+        mut dirty_siblings: impl Iterator<Item = (DatasetId, u64)>,
+    ) -> Option<u64> {
+        let selected = self.root.file_reservations.total - self.filesystem_reserved_bytes(id);
+        dirty_siblings.try_fold(selected, |sum, (sibling, live)| {
+            debug_assert_ne!(sibling, id);
+            sum.checked_add(live.saturating_sub(self.filesystem_reserved_bytes(sibling)))
+        })
+    }
+
     /// Admit new UNWRITTEN bytes before the filesystem mutates its extents.
     /// Replace this dataset's selected subtotal with its live projection. An
     /// independently published sibling must cover its selected root *and* any
@@ -970,14 +984,10 @@ impl PoolRuntime {
             requested_bytes: growth,
             available_bytes: 0,
         };
-        let mut protected = (self.root.file_reservations.total - self.filesystem_reserved_bytes(id))
-            .checked_add(live)
+        let protected = self.other_file_reservations(id, dirty_siblings)
+            .and_then(|n| n.checked_add(live))
             .and_then(|n| n.checked_add(self.pending_payload.total()))
             .ok_or_else(no_space)?;
-        for (sibling, projected) in dirty_siblings {
-            let extra = projected.saturating_sub(self.filesystem_reserved_bytes(sibling));
-            protected = protected.checked_add(extra).ok_or_else(no_space)?;
-        }
         self.check_payload_capacity(growth, protected, growth)
     }
 

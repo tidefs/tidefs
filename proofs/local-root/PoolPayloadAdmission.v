@@ -223,3 +223,15 @@ Theorem observer_excludes_each_possible_grant free pending detached entries chos
     free - (pending + detached + fold_right Nat.add 0 chosen).
 Proof. intro H. unfold unreserved_bytes.
   pose proof (parked_selection_covered entries chosen H). lia. Qed.
+
+(* A growing file claim can only draw from its own filesystem. A detached
+   peer stays selected; each parked peer could recover or publish its live
+   projection. This is a lower bound, not a proof of future media placement. *)
+Theorem file_growth_excludes_peer_grants free pending own next detached entries chosen total :
+  own < next ->
+  Forall2 (fun p n => n = fst p \/ n = snd p) entries chosen ->
+  replace free (pending + detached + parked_floor entries) own next = Some total ->
+  next + pending + detached + fold_right Nat.add 0 chosen <= free.
+Proof. intros G H R. pose proof (parked_selection_covered entries chosen H).
+  unfold replace in R. rewrite (proj2 (Nat.leb_gt _ _) G) in R. simpl in R.
+  destruct (_ <=? free) eqn:F; try discriminate. apply Nat.leb_le in F. lia. Qed.

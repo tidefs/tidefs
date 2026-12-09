@@ -46,6 +46,24 @@ impl PayloadClaim {
         self.replace_protecting(runtime, 0, next, request)
     }
 
+    /// Price file payload without borrowing another dataset's file grant.
+    pub fn replace_filesystem(
+        &mut self,
+        runtime: &PoolRuntime,
+        dataset: DatasetId,
+        dirty_siblings: impl Iterator<Item = (DatasetId, u64)>,
+        next: u64,
+    ) -> Result<()> {
+        let growth = next.saturating_sub(self.bytes);
+        let protected = if growth == 0 {
+            0
+        } else {
+            runtime.other_file_reservations(dataset, dirty_siblings)
+                .ok_or(PoolRuntimeError::PhysicalNoSpace { requested_bytes: growth, available_bytes: 0 })?
+        };
+        self.replace_protecting(runtime, protected, next, growth)
+    }
+
     pub(super) fn replace_protecting(
         &mut self,
         runtime: &PoolRuntime,

@@ -120,6 +120,8 @@ impl PoolDatasetOwner {
             self.filesystem.buffered_space.remove(&id);
             return Ok(());
         }
+        let dataset = self.object_keyspace().dataset_id();
+        let siblings = Self::dirty_parked_file_reservations(&self.parked_filesystems);
         let claim = self
             .filesystem
             .buffered_space
@@ -128,7 +130,7 @@ impl PoolDatasetOwner {
         debug_assert_eq!(claim.grain, grain);
         let claim = &mut claim.claim;
         let old = claim.reserved_bytes();
-        let result = claim.replace(&self.store, next, next.saturating_sub(old));
+        let result = claim.replace_filesystem(&self.store, dataset, siblings, next);
         if result.is_err() && old == 0 {
             self.filesystem.buffered_space.remove(&id);
         }
