@@ -11608,12 +11608,37 @@ leader check and exact-root verification on **each** operation.
 - Tested package source: `a14a20770b35d7330df3b747d1120a5fb60b35a7` (installed CLI SHA-256 `33042d05e8bd198cac6c96b84cbaa804586c18eae8fa451975044981f9da4e2c`).
 - Logs and kernel events (absolute 1–3, then relative 1–3), SHA-256: `b163dd83452018d007ad6049551f1d88299ae872493f9c7b14c33901c5eb6256`.
 
-**Taken — release integration agent, clustered filesystem overwrite cost.**
-Use the installed `b9788312d` package for the existing FUSE durable
-overwrite fixture. Compare normal runs with a separate diagnostic of
-holder RPC and voter persistence activity; identify the next cost to
-remove without relaxing authority or barriers. This is not the clustered
-ublk performance slice or a parity claim.
+**Installed clustered filesystem overwrite cost.** The package from
+`b9788312d5f1c6ee0d1203ece2cc0488050198d7` ran three untraced `--mounted --measure-overwrite 96`
+trials on Linux `7.0.0-44-generic`. Each timed 96 six-byte `pwrite` and
+`fsync` pairs after eight warmups. The trials reached 97.696, 101.258,
+and 101.703 pairs/s (median 101.258); p95 was 12.134, 12.304, and 12.050
+ms (median 12.134). Each checked inode and guards, restarted all voter
+processes, and verified the exact result under a different holder.
+
+In a separate syscall-traced run, each of the 96 `pwrite` intervals
+contained five journal sync calls per voter: one entries `fdatasync`,
+two `image.next` file syncs and two journal directory syncs. There were
+102 new holder connections across the 96 writes. Member syncs overlapped
+the write and following `fsync`; no journal sync started inside those
+`fsync` intervals. The median union of journal sync intervals overlapped
+7.405 ms of a 23.719 ms traced `pwrite`; member sync intervals overlapped
+3.081 ms. These are elapsed trace overlaps across concurrent voters, not
+additive critical-path time or uninstrumented latency. Tracing lowered
+throughput to 38.368 pairs/s.
+
+Target the voter journal's two durable boundary replacements before
+adding a carrier. The append publication and committed cursor serve
+different purposes; do not merge or skip their persistence barriers
+without checking the recovery model and cutting the actual path. This
+is not an equivalent OpenZFS comparison or physical power-loss evidence.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Gate inputs | `3c0ed3df73fc5e0d58cf53732bd63a204cebc9b9b26323e12c75bbaf5e457b14` |
+| Runs | `5f287a6b0dbbf93eb1f26ea89c430fcf67ce59db0071c951d904d523f6a6c79f` |
+| Trace attribution | `66cfa2752cf172c832e3d02f321ed4fb244a46050ef34c7753b4b2ff8057d040` |
+| Traced syscalls | `9caf9a06da8150d8a177e0ae2bd5453bf79acae9159bc01ae25068e6aa904140` |
 
 Clustered file overwrite and truncate now stage all six immutable frames
 under one reserved batch before the mirrored root publication. Rename uses
