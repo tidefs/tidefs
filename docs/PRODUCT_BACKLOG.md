@@ -674,6 +674,11 @@ the root synced during the held extension encoder; on `eb85fc420` it
 waited. Partial replacement still waited. Reopen verified the exact old and
 new bytes and the hole. Publication is unchanged.
 
+**Taken — detached FUSE growth replacing a short predecessor tail (snajpagent):**
+prepare a bounded growth batch outside the Pool owner when it supplies the
+entire expanded predecessor tail chunk. Keep cases that need old tail bytes
+guarded, and preserve authenticated publication and sparse allocation.
+
 **POSIX append preserves unrelated read views:** mounted `O_APPEND` selects
 EOF and stages the write under one owner guard, without withdrawing another
 dataset's view. In the [Linux FUSE regression](../validation/local-read-progress/README.md),
