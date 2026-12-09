@@ -584,11 +584,13 @@ held the encoder on a shared chunk. Root sync completed before release;
 on `01bdace49` it waited. Five extents stayed guarded. Exact bytes and the
 full-chunk hole survived reopen. Credits and publication order are unchanged.
 
-**Taken — detached complete FUSE overwrite encoding (snajpagent):**
-move bounded full-file overwrite encoding outside the Pool owner when
-every chunk is supplied by one buffered extent. Keep partial overwrites,
-zero chunks, and unsupported predecessors on the guarded path. Keep the
-existing placement, sync, and recovery path; no per-sync durability change.
+**Detached complete FUSE overwrite encoding:** a bounded, same-size
+overwrite supplied by one buffered extent can encode outside the Pool
+owner. In the [Linux FUSE regression](../validation/local-write-preparation/README.md),
+the root synced before the held child encoder was released; on `22b8da6f3`
+it waited. Partial and zero-chunk overwrites stayed guarded. Reopen verified
+exact bytes and that an allocated zero chunk still reported as data.
+Placement, retirement, and durability order are unchanged.
 
 **POSIX append preserves unrelated read views:** mounted `O_APPEND` selects
 EOF and stages the write under one owner guard, without withdrawing another
