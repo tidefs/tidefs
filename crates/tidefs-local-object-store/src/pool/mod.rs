@@ -4964,6 +4964,14 @@ impl Pool {
     }
 
     fn ensure_writable(&self, operation: &'static str) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if self.detached_receipt_append_in_flight() {
+            return Err(StoreError::InvalidOptions { reason: "detached receipt append owns the raw frontier" });
+        }
+        self.ensure_writable_authority(operation)
+    }
+
+    fn ensure_writable_authority(&self, operation: &'static str) -> Result<()> {
         if self.canonical_root_selection_uncertain || self.requires_receipt_authority_recovery() {
             return Err(StoreError::InvalidOptions {
                 reason: "uncertain Pool mutation requires reopening the Pool",
@@ -5930,6 +5938,7 @@ impl Pool {
     pub fn requires_receipt_authority_recovery(&self) -> bool {
         self.receipt_generation_authority_state == ReceiptGenerationAuthorityState::RecoveryRequired
             || self.devices.iter().any(|device| device.store().host_writes_uncertain())
+            || self.abandoned_detached_receipt_append()
     }
 
     /// Report a lower-layer fence to owners before they accept buffered edits.
@@ -6047,6 +6056,18 @@ impl Pool {
         )
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn detached_receipt_append_in_flight(&self) -> bool {
+        self.devices.iter().any(|device| device.store().detached_append_in_flight())
+    }
+
+    fn abandoned_detached_receipt_append(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        { self.devices.iter().any(|device| device.store().abandoned_detached_append()) }
+        #[cfg(not(target_os = "linux"))]
+        { false }
+    }
+
     /// Admit a detached plain body only on the ordinary raw singleton. The
     /// generation reservation burns unused births on reopen; the body's birth
     /// never consumes or leaves a hole in the contiguous control sequence.
@@ -6055,7 +6076,14 @@ impl Pool {
         key: ObjectKey,
         payload_len: u64,
     ) -> Result<Option<RawBodyWrite>> {
-        self.ensure_writable("reserve plain raw body")?;
+        self.ensure_writable_authority("reserve plain raw body")?;
+        #[cfg(target_os = "linux")]
+        if self.detached_receipt_append_in_flight()
+            && self.next_placement_receipt_generation > self.reserved_placement_receipt_generation_through
+        {
+            // Extending the durable lease would itself append a record.
+            return Ok(None);
+        }
         if key == Self::canonical_root_key() || crate::is_pool_placement_scan_internal_key(key)
             || crate::store::is_pool_pending_deletion_key(key)
         {
@@ -6088,23 +6116,76 @@ impl Pool {
         self.devices[0].store_mut().establish_raw_body_arena(length)
     }
 
+    /// Reserve exactly one ordinary locator/receipt pair without touching media.
+    /// A caller must post and poll outside the owner, then return the verified
+    /// result to that same owner. No competing append may reuse this frontier.
+    #[cfg(target_os = "linux")]
+    pub fn prepare_plain_body_receipt(&mut self, body: SealedRawBody) -> Result<PreparedBodyReceipt> {
+        self.ensure_writable("prepare detached body receipt")?;
+        let receipt = self.plan_plain_body_receipt(&body)?;
+        if self.persisted_label_epoch != Some(self.placement_epoch) {
+            return Err(StoreError::InvalidOptions { reason: "detached receipt requires already durable Pool labels" });
+        }
+        let receipt_key = placement_receipt_object_key(receipt.object_key);
+        let append = self.devices[0].store_mut()
+            .prepare_detached_receipt_append(body, receipt_key, &receipt.encode()?)?;
+        Ok(PreparedBodyReceipt { receipt, append })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn complete_plain_body_receipt(&mut self, verified: VerifiedBodyReceipt) -> Result<PlacementReceipt> {
+        self.ensure_writable_authority("complete detached body receipt")?;
+        let VerifiedBodyReceipt { receipt, append } = verified;
+        if receipt.epoch != self.placement_epoch || !self.has_single_raw_checkpoint_inventory()
+            || self.devices[0].status().state != DeviceState::Online
+            || self.pending_deletion_for_subject(IoClass::Data, receipt.object_key).is_some()
+        {
+            return Err(StoreError::InvalidOptions { reason: "detached receipt lost its Pool authority" });
+        }
+        self.devices[0].store_mut().apply_detached_receipt_append(append)?;
+        Ok(receipt)
+    }
+
     /// Install the locator and normal placement receipt for a verified
     /// immutable object. The existing filesystem root still selects the file.
     pub fn seal_plain_raw_body(&mut self, body: SealedRawBody) -> Result<PlacementReceipt> {
         self.ensure_writable("seal detached body reference")?;
+        let receipt = self.plan_plain_body_receipt(&body)?;
+        let key = receipt.object_key;
+        self.persist_active_labels_if_needed()?;
+        self.devices[0].begin_prepublication_append_batch();
+        let result = (|| {
+            self.devices[0].store_mut().append_raw_body_reference(&body)?;
+            self.write_placement_receipt_with_durability(&[0], &receipt, ReceiptPublicationDurability::PreflightedAbsentBatch, &mut || {})?;
+            self.devices[0].finish_prepublication_append_batch()?;
+            self.sync_prepublication_batch(&[0])?;
+            if self.load_current_placement_receipt_strict(&[0], key)?.as_ref() != Some(&receipt) {
+                return Err(StoreError::InvalidOptions { reason: "detached body receipt changed after sync" });
+            }
+            // Verify the exact locator, not a second read of the stable body.
+            self.devices[0].store().verify_appended_body_reference(&body)?;
+            Ok(receipt)
+        })();
+        if result.is_err() {
+            self.set_receipt_generation_authority_state(ReceiptGenerationAuthorityState::RecoveryRequired);
+        }
+        result
+    }
+
+    fn plan_plain_body_receipt(&self, body: &SealedRawBody) -> Result<PlacementReceipt> {
         let location = body.location();
         let key = location.key;
         let invalid = || StoreError::InvalidOptions { reason: "detached body no longer has a fresh raw placement" };
         if !self.has_single_raw_checkpoint_inventory()
             || self.devices[0].status().state != DeviceState::Online
-            || !self.devices[0].store().owns_sealed_raw_body(&body)
+            || !self.devices[0].store().owns_sealed_raw_body(body)
             || location.sequence > self.reserved_placement_receipt_generation_through
             || self.pending_deletion_for_subject(IoClass::Data, key).is_some()
         {
             return Err(invalid());
         }
         if self.devices[0].store().location_of(key).is_some()
-            || self.load_current_placement_receipt_strict(&[0], key)?.is_some()
+            || self.devices[0].store().location_of(placement_receipt_object_key(key)).is_some()
         {
             return Err(StoreError::ImmutableKeyOccupied { key });
         }
@@ -6119,24 +6200,7 @@ impl Pool {
         if credit.get(&0).is_none_or(|&bytes| bytes < self.devices[0].payload_append_cost(crate::store::RawBodyRef::LEN as u64)) {
             return Err(StoreError::NoSpace);
         }
-        self.persist_active_labels_if_needed()?;
-        self.devices[0].begin_prepublication_append_batch();
-        let result = (|| {
-            self.devices[0].store_mut().append_raw_body_reference(&body)?;
-            self.write_placement_receipt_with_durability(&[0], &receipt, durability, &mut || {})?;
-            self.devices[0].finish_prepublication_append_batch()?;
-            self.sync_prepublication_batch(&[0])?;
-            if self.load_current_placement_receipt_strict(&[0], key)?.as_ref() != Some(&receipt) {
-                return Err(invalid());
-            }
-            // Verify the exact locator, not a second read of the stable body.
-            self.devices[0].store().verify_appended_body_reference(&body)?;
-            Ok(receipt)
-        })();
-        if result.is_err() {
-            self.set_receipt_generation_authority_state(ReceiptGenerationAuthorityState::RecoveryRequired);
-        }
-        result
+        Ok(receipt)
     }
 
     /// Private pilot: the current canonical receipt selects a leaf containing
@@ -16925,6 +16989,47 @@ fn digest32(bytes: &[u8]) -> [u8; 32] {
 
 pub(crate) fn canonical_root_receipt_key() -> ObjectKey {
     placement_receipt_object_key(Pool::canonical_root_key())
+}
+
+/// An exact raw receipt append prepared by the existing Pool owner.
+#[cfg(target_os = "linux")]
+pub struct PreparedBodyReceipt {
+    receipt: PlacementReceipt,
+    append: crate::store::DetachedReceiptAppend,
+}
+
+#[cfg(target_os = "linux")]
+impl PreparedBodyReceipt {
+    pub fn submit(self) -> Result<PendingBodyReceipt> {
+        Ok(PendingBodyReceipt { receipt: Some(self.receipt), append: self.append.submit()? })
+    }
+}
+
+/// The host write lane owes a terminal result for this pair of records.
+#[cfg(target_os = "linux")]
+pub struct PendingBodyReceipt {
+    receipt: Option<PlacementReceipt>,
+    append: crate::store::PostedReceiptAppend,
+}
+
+#[cfg(target_os = "linux")]
+impl PendingBodyReceipt {
+    pub fn readiness(&self, out: &mut Vec<i32>) {
+        self.append.readiness(out);
+    }
+
+    pub fn poll(&mut self) -> Result<Option<VerifiedBodyReceipt>> {
+        Ok(self.append.poll()?.map(|append| VerifiedBodyReceipt {
+            receipt: self.receipt.take().expect("only one terminal receipt result"), append,
+        }))
+    }
+}
+
+/// Only an exact stable host completion can produce this ticket.
+#[cfg(target_os = "linux")]
+pub struct VerifiedBodyReceipt {
+    receipt: PlacementReceipt,
+    append: crate::store::VerifiedReceiptAppend,
 }
 
 fn placement_receipt_object_key(key: ObjectKey) -> ObjectKey {

@@ -1042,6 +1042,8 @@ pub struct LocalObjectStore {
     raw_span_transition_uncertain: bool,
     raw_checkpoint_attempt: Option<RawCheckpointAttempts>,
     raw_body_holds: Vec<Weak<Range<u64>>>,
+    #[cfg(target_os = "linux")]
+    detached_append: Option<Weak<()>>,
     raw_body_arena: Option<Range<u64>>,
     raw_body_next: Option<u64>,
     #[cfg(test)]
@@ -3032,6 +3034,8 @@ impl LocalObjectStore {
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
             raw_body_holds: Vec::new(),
+            #[cfg(target_os = "linux")]
+            detached_append: None,
             raw_body_arena,
             raw_body_next: None,
             #[cfg(test)]
@@ -3401,6 +3405,8 @@ impl LocalObjectStore {
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
             raw_body_holds: Vec::new(),
+            #[cfg(target_os = "linux")]
+            detached_append: None,
             raw_body_arena: None,
             raw_body_next: None,
             #[cfg(test)]
@@ -9682,6 +9688,119 @@ impl LocalObjectStore {
         self.raw_body_holds.iter().any(|held| held.ptr_eq(&owner))
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn detached_append_in_flight(&self) -> bool {
+        self.detached_append.as_ref().is_some_and(|ticket| ticket.strong_count() != 0)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn abandoned_detached_append(&self) -> bool {
+        self.detached_append.as_ref().is_some_and(|ticket| ticket.strong_count() == 0)
+    }
+
+    /// Plan only two absent ordinary records, in a selected append window
+    /// that requires neither selector repair nor a new span. Do not advance
+    /// the live index or the replay frontier until the exact bytes are stable.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn prepare_detached_receipt_append(
+        &mut self, body: SealedRawBody, receipt_key: ObjectKey, receipt: &[u8],
+    ) -> Result<DetachedReceiptAppend> {
+        self.ensure_writable("reserve detached receipt append")?;
+        self.ensure_pool_raw_mutation_allowed()?;
+        let invalid = || StoreError::InvalidOptions { reason: "detached receipt append requires a clean raw window" };
+        let active = self.raw_span.ok_or_else(invalid)?;
+        let host = self.host_io().ok_or_else(invalid)?;
+        let reference = body.reference;
+        let key = reference.location.key;
+        Self::ensure_public_pool_key_mutation_allowed(key)?;
+        if !self.admits_detached_body() || !self.owns_sealed_raw_body(&body)
+            || self.raw_body_reference_end(reference).is_none()
+            || !is_pool_placement_receipt_key(receipt_key)
+            || receipt_key == crate::pool::canonical_root_receipt_key()
+            || self.index_location(&key).is_some() || self.index_location(&receipt_key).is_some()
+            || self.prepublication_tail_verification_deferred || !self.prepublication_append_bytes.is_empty()
+            || !self.raw_selectors_need_no_barrier_work()
+        {
+            return Err(invalid());
+        }
+        let start = self.current_offset;
+        let first = self.next_sequence;
+        let next = first.checked_add(2).ok_or_else(invalid)?;
+        let epoch = active.epoch();
+        let mut cursor = start;
+        let mut record = |key, seq, encoding, payload: &[u8]| {
+            let header = RecordHeader {
+                format_version: RECORD_FORMAT_VERSION, raw_window_epoch: epoch,
+                raw_receipt_prepared: false, raw_receipt_parent: None,
+                kind: RecordKind::Put, sequence: seq, key, compression_algorithm: encoding,
+                payload_len: payload_len_u64(payload.len(), self.options.max_object_bytes())?,
+                payload_checksum: checksum64(payload),
+            };
+            let range = checked_record_range(header, self.current_segment_id, cursor)?;
+            let location = ObjectLocation {
+                key, sequence: seq, segment_id: self.current_segment_id, record_offset: cursor,
+                payload_offset: range.payload_offset, payload_len: header.payload_len,
+                payload_checksum: header.payload_checksum,
+            };
+            cursor = range.end_offset;
+            Self::encode_exact_put(location, header, payload)
+        };
+        let (mut bytes, locator) = record(key, first, RAW_BODY_REFERENCE_ENCODING, &reference.encode())?;
+        let (encoded_receipt, copy) = record(receipt_key, first + 1, 0, receipt)?;
+        let end = cursor;
+        if end.checked_add(RECORD_HEADER_LEN_U64).is_none_or(|stop| stop > active.end.min(self.capacity_bytes()))
+            || active.strict_barrier_has_work(end)
+        {
+            return Err(StoreError::NoSpace);
+        }
+        for entry in [&locator, &copy] {
+            let loc = entry.destination;
+            if self.receipt_bound_physical_lifetimes.contains_key(&receipt_bound_physical_lifetime_id(loc.key, loc)) {
+                return Err(invalid());
+            }
+        }
+        let file = self.current_file.try_clone().map_err(|source| io_error("retain receipt member", &self.root, source))?;
+        bytes.extend_from_slice(&encoded_receipt);
+        bytes.extend_from_slice(&[0; RECORD_HEADER_LEN]);
+        let ticket = Arc::new(());
+        self.detached_append = Some(Arc::downgrade(&ticket));
+        Ok(DetachedReceiptAppend {
+            end, next, epoch, ticket, file, path: self.root.clone(), host, bytes,
+            records: [locator, copy], body,
+            receipt_checksum: ObjectDigest::compute(receipt, &DomainTag::ReadVerify.derive_key()),
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn apply_detached_receipt_append(&mut self, verified: VerifiedReceiptAppend) -> Result<()> {
+        let plan = verified.0;
+        let [locator, copy] = &plan.records;
+        let same_ticket = self.detached_append.as_ref().is_some_and(|held| held.ptr_eq(&Arc::downgrade(&plan.ticket)));
+        if !same_ticket || self.host_writes_uncertain() || self.raw_span_transition_uncertain
+            || self.raw_span.map(raw_span::Active::epoch) != Some(plan.epoch)
+            || self.current_offset != locator.destination.record_offset
+            || self.next_sequence != locator.destination.sequence
+            || !self.owns_sealed_raw_body(&plan.body)
+            || plan.records.iter().any(|r| self.index_location(&r.destination.key).is_some())
+        {
+            return Err(StoreError::InvalidOptions { reason: "detached append lost its exact frontier" });
+        }
+        for (entry, digest) in [(locator, plan.body.read_checksum), (copy, plan.receipt_checksum)] {
+            let location = entry.destination;
+            self.index_receipt_bound_physical_lifetime(location.key, location)?;
+            self.history.entry(location.key).or_default().push(location);
+            self.set_index_location(location.key, location);
+            self.checksums.insert(location.key, digest);
+            self.segment_record_digests.push(entry.digest);
+            self.enospc_bytes_written = self.enospc_bytes_written.saturating_add(location.payload_len);
+        }
+        self.current_offset = plan.end;
+        self.next_sequence = plan.next;
+        self.segment_write_count = self.segment_write_count.saturating_add(2);
+        self.detached_append = None;
+        Ok(())
+    }
+
     pub(crate) fn append_raw_body_reference(&mut self, sealed: &SealedRawBody) -> Result<StoredObject> {
         self.ensure_pool_raw_mutation_allowed()?;
         let reference = sealed.reference;
@@ -9721,6 +9840,13 @@ impl LocalObjectStore {
     /// Admit at most two synchronous positioned writes. Retain all ranges
     /// verified at recovery; a new write is not recycled in its incarnation.
     pub(crate) fn reserve_raw_body(&mut self, payload_len: u64) -> Result<Option<RawBodyReservation>> {
+        // This allocator cannot touch the append frontier. It may keep
+        // preparing disjoint body work while one receipt is in flight.
+        #[cfg(target_os = "linux")]
+        if !(self.detached_append_in_flight() && !self.read_only && !self.raw_span_transition_uncertain) {
+            self.ensure_writable("reserve raw body")?;
+        }
+        #[cfg(not(target_os = "linux"))]
         self.ensure_writable("reserve raw body")?;
         self.ensure_pool_raw_mutation_allowed()?;
         let (Some(arena), Some(start)) = (&self.raw_body_arena, self.raw_body_next) else {
@@ -10217,14 +10343,16 @@ impl LocalObjectStore {
         mut record: RecordHeader,
         payload: &[u8],
     ) -> Result<(Vec<u8>, InventoryInstall)> {
-        validate_location_header(destination, record)?;
-        if payload.len() as u64 != record.payload_len {
-            return Err(StoreError::InvalidOptions {
-                reason: "inventory-only payload does not fit its exact reservation",
-            });
-        }
         record.format_version = RECORD_FORMAT_VERSION;
         record.raw_window_epoch = 0;
+        Self::encode_exact_put(destination, record, payload)
+    }
+
+    fn encode_exact_put(destination: ObjectLocation, record: RecordHeader, payload: &[u8]) -> Result<(Vec<u8>, InventoryInstall)> {
+        validate_location_header(destination, record)?;
+        if payload.len() as u64 != record.payload_len {
+            return Err(StoreError::InvalidOptions { reason: "exact payload does not fit its record" });
+        }
         let mut header = [0; RECORD_HEADER_LEN];
         encode_header(&mut header, record);
         let footer = encode_footer(record);
@@ -11772,6 +11900,10 @@ impl LocalObjectStore {
         if self.read_only {
             return Err(StoreError::ReadOnly { operation });
         }
+        #[cfg(target_os = "linux")]
+        if self.detached_append.is_some() {
+            return Err(StoreError::InvalidOptions { reason: "detached receipt append owns the raw frontier" });
+        }
         if self.raw_span_transition_uncertain {
             return Err(StoreError::InvalidOptions {
                 reason: "raw span transition requires reopening the Pool member",
@@ -12767,6 +12899,62 @@ impl RawBodyRef {
         })
     }
 }
+
+/// The only in-flight owner of this raw append frontier. Losing a ticket
+/// never permits a new writer to guess which bytes reached media.
+#[cfg(target_os = "linux")]
+pub(crate) struct DetachedReceiptAppend {
+    ticket: Arc<()>,
+    file: File,
+    path: PathBuf,
+    host: crate::host_foreground_io::Client,
+    bytes: Vec<u8>,
+    records: [InventoryInstall; 2],
+    end: u64,
+    next: u64,
+    epoch: u64,
+    body: SealedRawBody,
+    receipt_checksum: ObjectDigest,
+}
+
+#[cfg(target_os = "linux")]
+impl DetachedReceiptAppend {
+    pub(crate) fn submit(self) -> Result<PostedReceiptAppend> {
+        let offset = self.records[0].destination.record_offset;
+        let pending = self.host.begin_stable_write(&self.file, offset, &self.bytes)
+            .map_err(|source| io_error("submit detached receipt append", &self.path, source))?;
+        Ok(PostedReceiptAppend { pending, plan: Some(self) })
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) struct PostedReceiptAppend {
+    pending: crate::host_foreground_io::PendingWrite,
+    plan: Option<DetachedReceiptAppend>,
+}
+
+#[cfg(target_os = "linux")]
+impl PostedReceiptAppend {
+    pub(crate) fn readiness(&self, out: &mut Vec<i32>) {
+        self.pending.readiness(out);
+    }
+
+    pub(crate) fn poll(&mut self) -> Result<Option<VerifiedReceiptAppend>> {
+        let Some(plan) = self.plan.as_ref() else { return Ok(None); };
+        match self.pending.poll() {
+            Ok(false) => Ok(None),
+            Ok(true) => Ok(self.plan.take().map(VerifiedReceiptAppend)),
+            Err(source) => {
+                let error = io_error("poll detached receipt append", &plan.path, source);
+                self.plan.take();
+                Err(error)
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) struct VerifiedReceiptAppend(DetachedReceiptAppend);
 
 /// A complete body verified against its exact reserved range after a barrier.
 pub struct SealedRawBody {
