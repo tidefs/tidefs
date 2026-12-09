@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 #define FRAME 4096
@@ -317,8 +318,18 @@ static void pressure(const char *phase, const char *path)
             int fd = openat(parent, name, O_WRONLY | O_CREAT | O_EXCL, 0600);
             CHECK(fd >= 0);
             pressure_bytes(i, expected);
+            struct statvfs space;
+            CHECK(fstatvfs(fd, &space) == 0);
+            CHECK(space.f_frsize != 0 && space.f_bavail <= space.f_bfree &&
+                  space.f_bfree <= space.f_blocks);
+            uintmax_t available = (uintmax_t)space.f_bavail * space.f_frsize;
             ssize_t n = write(fd, expected, PRESSURE_FILE_BYTES);
             if (n < 0 && errno == ENOSPC) {
+                printf("M2:fuse-pressure-available %ju bytes before refusal\n", available);
+                // The raw tail bound is not a promise that a write of that size
+                // fits: placement, framing and metadata also cost space. Only
+                // reject gross overstatement for these two fixed geometries.
+                CHECK(available <= 2 * PRESSURE_FILE_BYTES);
                 CHECK(close(fd) == 0);
                 CHECK(unlinkat(parent, name, 0) == 0);
                 CHECK(fsync(parent) == 0);
