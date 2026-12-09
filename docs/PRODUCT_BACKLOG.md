@@ -3399,6 +3399,10 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
+**Taken — snajpagent, shared append frontier contract:** reconcile the
+ordinary detached receipt and canonical rebake handoffs at the Store seam.
+Design and model only; no host executor, allocator, or selector changes.
+
 Two Linux singleton runs (`tidefs/tidefs@d24d992d2` plus a scratch patch)
 released the mounted owner while a canonical prefix worker was held. An
 exact file read and a sibling lookup completed. A separate pending gate
