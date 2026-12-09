@@ -2066,6 +2066,10 @@ Investigate the payload stage first. Avoid repeating manifest work only
 under an exact live view; removing receipt checks or moving the owner lock
 alone does not address the largest measured cost. No runtime change.
 
+**Taken — snajpagent, FUSE reply boundary:** hold a read reply before
+transport on the existing mounted path and observe overlap with a dirty
+write and an unrelated mounted update. No runtime or reply-queue change.
+
 **Serialize current-view authorization with reply enqueue.**
 [ScopedReadCompletion.v](../proofs/local-root/ScopedReadCompletion.v)
 checks that overlapping dirty writes revoke a ticket, disjoint writes can
