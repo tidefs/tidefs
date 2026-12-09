@@ -3800,8 +3800,23 @@ are unchanged.
 the existing applied-state lock, validate the exact grant/root/leaf and
 prepare an authenticated single-raw-member read. Execute that pinned
 immutable plan after releasing the lock; unsupported layouts keep the
-serialized path. Preserve fresh quorum, wire and source behavior, and
-validate overlapping real ublk reads plus writer progress.
+serialized path. Preserve the fresh quorum check and wire contract.
+
+The candidate (`experiment/detached-canonical-witness`, `465f16d0d`)
+and its parent (`3445c9f36`) both passed the same nested Linux ublk/RXE
+scenario on RAM-backed guest images. Two readers on one node issued
+overlapping exact direct reads; only the admitted reader retained payload.
+The bypassed reader kept fetching from its source after the first grant
+returned, a successor reused the host allowance, and a later writer
+flushed and read back exact data after both readers and sources returned.
+The single overlap took 397 ms on the parent and 499 ms on the candidate,
+including harness and guest scheduling; this does not establish a speedup
+or a regression. The proof audit passed. The focused runtime test
+(`c1fc972b3`) observed two live pins, an exact fallback at the pin limit,
+and exact old and new bytes across publication. Keep the candidate off
+master. The next check must hold a selected payload read and observe an
+independent request progress through the same voter's applied state before
+releasing it; overlapping guest commands alone do not prove this.
 
 The separate-kernel RBD reference (`experiment/separate-kernel-rbd`,
 `bbcb0a862`) completed 192 exact 4 KiB direct reads with Ceph 19.2.3 and
