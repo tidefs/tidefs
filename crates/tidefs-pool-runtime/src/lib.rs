@@ -5875,6 +5875,46 @@ mod tests {
 
     #[cfg(feature = "root-sync-fault")]
     #[test]
+    fn uncertain_pool_property_change_keeps_the_last_confirmed_value_and_fences_writes() {
+        use tidefs_dataset_properties::{PropertyKey, PropertyValue, WRITE_WORKERS_PROPERTY};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        create_volume(&mut owner, "sibling", 101);
+        let mut sibling = owner.open_volume_export("sibling").unwrap();
+        sibling.write_blocks(&owner, 0, &[0x35; 4096]).unwrap();
+        sibling.flush(&mut owner).unwrap();
+        let property = PropertyKey::new(WRITE_WORKERS_PROPERTY);
+        let mut props = owner.pool_properties().clone();
+        props.set_local(property.clone(), PropertyValue::U64(2));
+        owner.replace_pool_properties(props).unwrap();
+        let mut proposed = owner.pool_properties().clone();
+        proposed.set_local(property.clone(), PropertyValue::U64(3));
+        owner.fail_next_root_sync_for_test(std::io::Error::other("injected root sync failure"));
+        assert!(matches!(
+            owner.replace_pool_properties(proposed.clone()),
+            Err(PoolRuntimeError::PublicationOutcomeUncertain(_))
+        ));
+        let frontier = owner.pool.raw_member_next_records();
+        assert_eq!(owner.pool_properties().get(&property).unwrap().value, PropertyValue::U64(2));
+        assert!(matches!(
+            owner.replace_pool_properties(proposed),
+            Err(PoolRuntimeError::PublicationRequiresReopen)
+        ));
+        assert!(matches!(
+            sibling.write_blocks(&owner, 0, &[0x46; 4096]),
+            Err(PoolRuntimeError::PublicationRequiresReopen)
+        ));
+        assert_eq!(owner.pool.raw_member_next_records(), frontier);
+        drop(sibling);
+        let reopened = reopen(owner);
+        assert!(matches!(reopened.pool_properties().get(&property).unwrap().value, PropertyValue::U64(2 | 3)));
+        let sibling = reopened.open_volume("sibling").unwrap();
+        assert_eq!(sibling.read_blocks(&reopened, 0, 1).unwrap(), [0x35; 4096]);
+    }
+
+    #[cfg(feature = "root-sync-fault")]
+    #[test]
     fn uncertain_pool_publication_fences_clean_sibling_volume() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
