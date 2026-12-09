@@ -7953,6 +7953,27 @@ recovery. Reuse the canonical receipt checks where they agree; do not add a
 second owner. Keep native intent, standalone reboot custody and cluster
 admission in their own lanes.
 
+The ordinary mounted Linux ublk trace at `3c5d08e11` recorded 36 backing
+flushes in 12 direct 4 KiB write-and-sync operations: one shared prepare
+and two ordered selector writes per operation. An independent 160-operation
+trace and on-disk read counted ten framed records per steady-state write:
+one data record, three volume map/descriptor records, the Pool root, and
+five placement receipts. The prepare requested 10,932 bytes per steady
+write; the two selectors requested 80 bytes each. All operations reopened
+exactly. Write amplification and ordered waits are separate costs. Trace
+output manifests (SHA-256):
+`af88639bd4377cd328ad01b8bd7b341ad5724627826ff95bb7a216c3e314c361`,
+`8b5ef5cce28aa207a4517b5e6a565f4e16d17b3f17fc528dbc50be29fa5a5cc8`.
+
+**Taken — session 926a, tentative named intent publication study.** Stay
+within ordinary singleton per-dataset ublk intent and the existing Pool
+owner. Check whether an exact untouched previous witness allows a bounded
+intent to share a barrier with a tentative first witness, while retaining
+both witnesses before acknowledging and refusing rollback after a durable
+acknowledgement. No change to checkpoint selectors, filesystem sync,
+other carriers, or their recovery policy; no change to the on-disk format.
+Do not treat one fewer wait as parity.
+
 On December 8, 2026 the unshipped integrated candidate `4453e0a8c`
 fixed a false `ENOSPC` during an ext4 journal sync at a raw span
 boundary. Both timed `generic/263` and `generic/647` passed in both
