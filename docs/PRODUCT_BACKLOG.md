@@ -2915,6 +2915,15 @@ uncertain persistence. Timing and member-sync summary SHA-256:
 `29582f8fcb43af5f970777bf42cc7ca66dd8bb1c539db832c52c7891d9e17888` and
 `f2261680efc3892c8451bd7a69cfa599a9b5f3e77284f74cbcf0d4b8eadcb5a6`.
 
+**Taken — session eight, avoid whole-file cache scans evicting their entire working set.**
+On the default local FUSE mount, measure second-pass reads with enough
+cache entries for small files, inside the existing byte and RAM limits.
+A traced 4,096-file Linux archive window re-read 4,116 content ranges on
+pass two with a 256-entry cache. Keep cache admission generation checks,
+mutation invalidation, storage error handling, and all durability paths.
+This covers FUSE derived payload retention, not retirement, Pool cache
+policy, or kernel page-cache flags.
+
 **Reuse the verified whole-file cache through EOF.** On the default local
 buffered mount, a warm page-sized read can stop at the cached file's exact
 EOF. The whole inode's data generation must still match: extending a sparse
