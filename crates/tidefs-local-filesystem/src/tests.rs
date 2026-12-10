@@ -3148,6 +3148,65 @@ fn dedup_canonical_payload_substitution_falls_back_to_older_root() {
 }
 
 #[test]
+fn cold_content_window_refuses_exact_bytes_with_a_replaced_receipt() {
+    let root = tempfile::tempdir().unwrap();
+    let member = root.path().join("member.img");
+    fs::File::create(&member)
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    let open = || {
+        LocalFileSystem::open_with_block_devices(
+            root.path(),
+            std::slice::from_ref(&member),
+            StoreOptions::default(),
+            RootAuthenticationKey::demo_key(),
+        )
+    };
+    let mut fs = open().unwrap();
+    let original = vec![0x5a; 9 << 20];
+    fs.create_file("/data", 0o640).unwrap();
+    fs.write_file("/data", 0, &original).unwrap();
+    fs.sync_all().unwrap();
+    drop(fs);
+
+    let mut fs = open().unwrap();
+    let record = fs.stat("/data").unwrap();
+    let manifest = current_content_manifest(&fs, "/data");
+    assert!(manifest.chunks.len() >= 4);
+    let chunk = &manifest.chunks[3];
+    let key =
+        fs.object_keyspace()
+            .content_chunk(record.inode_id, chunk.data_version, chunk.chunk_index);
+    let (bytes, old) = fs
+        .store
+        .pool()
+        .get_with_current_receipt(DeviceIoClass::Data, key)
+        .unwrap()
+        .unwrap();
+    let (_, replacement) = fs
+        .store
+        .pool_mut()
+        .put_with_receipt(DeviceIoClass::Data, key, &bytes)
+        .unwrap();
+    assert_ne!(replacement.generation, old.generation);
+    fs.store.pool_mut().sync_all().unwrap();
+    fs.recovery_policy = RecoveryPolicy::ReadOnly;
+    drop(fs);
+
+    let error = match open() {
+        Ok(_) => panic!("a new receipt generation cannot satisfy the signed old chunk"),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(error, FileSystemError::ReceiptAuthorityStale {
+        object_key, expected_generation, observed_generation,
+    } if object_key == key && expected_generation == old.generation && observed_generation == replacement.generation),
+        "{error:?}"
+    );
+}
+
+#[test]
 fn mounted_patch_close_rejects_receiptless_predecessor_and_keeps_dirty_buffer() {
     let root = temp_root("mounted-patch-close-receiptless-predecessor");
     let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open fs");
