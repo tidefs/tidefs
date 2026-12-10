@@ -81,8 +81,19 @@ pub(super) fn run(args: Args) -> io::Result<()> {
         args.handoff_timeout,
         |c, h, rt, slot, grant| {
             let mut queue = c.attach_filesystem_queue(h, grant, slot)?;
-            tidefs_posix_filesystem_adapter_daemon::run_quorum_mount(&path, &mut queue, rt)?;
-            rt.block_on(queue.finish_unmounted())
+            let served =
+                tidefs_posix_filesystem_adapter_daemon::run_quorum_mount(&path, &mut queue, rt);
+            // The blocking session has either stopped or failed before it attached.
+            // Return an idle queue in both cases. An unresolved edit still makes
+            // finish_unmounted fail and keeps the reservation pinned.
+            let returned = rt.block_on(queue.finish_unmounted());
+            match (served, returned) {
+                (Err(mount), Err(handback)) => Err(io::Error::new(
+                    mount.kind(),
+                    format!("{mount}; writer grant return unconfirmed: {handback}"),
+                )),
+                (served, returned) => served.and(returned),
+            }
         },
     )
 }

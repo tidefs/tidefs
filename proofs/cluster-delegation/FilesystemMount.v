@@ -12,6 +12,8 @@ Definition may_return s unmounted := match s with Idle => unmounted | _ => false
 Theorem pending_blocks_observation_and_return unmounted :
   may_observe Pending = false /\ may_start Pending = false /\ may_return Pending unmounted = false.
 Proof. repeat split. Qed.
+Theorem unused_unmounted_queue_may_return : may_return Idle true = true.
+Proof. reflexivity. Qed.
 Theorem pending_resolves_only_after_exact_quorum exact quorum :
   resolve Pending exact quorum = Idle -> exact = true /\ quorum = true.
 Proof. simpl. destruct (exact && quorum) eqn:E; [now apply andb_true_iff in E|discriminate]. Qed.

@@ -14184,11 +14184,21 @@ in-flight turn and grant-return ordering under its synchronous-turn model.
 | Rust suite | `6bae3208f43b76820c0d6e52fde1aaa473f9d8a751bc477ac61c388641bcc953` |
 | Delegation and virtiofs proof suites | `43cef49345f07fa79630e8c19d1eb43342b101115a498f3673cae7ac50363ed4` |
 
-**Taken — release integration (b851), clustered FUSE admission failure.**
-Check the exact reservation after Linux refuses to start the FUSE
-session. Do not retain a writer grant that never attached, or return an
-unresolved edit from an attached session. Keep this to the existing
-cluster filesystem mount and its mounted voter fixture.
+**Clustered FUSE setup failure returns the unused grant.** Linux
+rejected a mount backed by a non-FUSE character device. The previously
+installed CLI left its unused grant committed; the next holder could not
+mount. The fixed command still reports Linux's setup error, but the next
+holder mounted and read exact bytes without changing any member. A
+mounted rename and clean handback also passed. After a lost rename reply,
+unmount still retained the unresolved grant across voter restart.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI failure log | `5c3517601310a6ec6bf467ae0e7f798bd906efbfd7866a37cecddd4dc5712ca2` |
+| Fixed mount failure log | `016f40dbe563aa45b02469efea1e22c5b6ff13ff6e5d6a4368dd1059c2863941` |
+| Mounted rename and handback log | `7677aefdc7f0471b7b74c0f5c056a4805a39be0e4a0b4f540a6d5bd367ab8b11` |
+| Lost reply and refusal log | `6e9d6c62d5eac5554a5e8444b602c25fb3d5b929a3996468c54b3a5e8f650c71` |
+| Fixed development CLI | `a0374e7af93e67ea6772aaa73f85523b4bf0775e035c3ae0511cab63c9299e7d` |
 
 **Installed clustered virtiofs handback.** A sandboxed offline Nix build
 of `.#default` from `6bf25d1cad3912bb2cce842c411a926fed735207` installed

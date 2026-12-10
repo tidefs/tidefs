@@ -53,6 +53,12 @@ starts without that option. With dedicated holder listeners and an enrolled
 writer, `cluster filesystem-mount` serves the canonical FUSE profile for
 lookup, directory listing, reads and rename to a vacant name. It does not open a local member.
 
+Pass `--mount-refused` to test grant return when Linux rejects FUSE
+setup. The fixture replaces `/dev/fuse` with `/dev/null` in the first
+holder's private mount namespace only. The command must report the
+setup error, then let a distinct enrolled holder mount with the real
+FUSE device and read the unchanged file.
+
 Pass `--mounted` to `voter.py` to run actual FUSE rename with an open file
 descriptor, minority refusal, cold readback and committed grant return.
 A directory kept open across rename retains its captured name order and

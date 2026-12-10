@@ -38,6 +38,8 @@ def main():
     p.add_argument('--virtiofs', action='store_true', help='attach a real ARM64 guest and hand back to host FUSE')
     for name in ('guest-kernel', 'guest-busybox', 'guest-module'):
         p.add_argument('--' + name, type=lambda path: Path(path).resolve(strict=True))
+    p.add_argument('--mount-refused', action='store_true',
+                   help='require release of an unused grant after the kernel refuses FUSE setup')
     p.add_argument("--mounted", action="store_true", help="exercise real quorum FUSE I/O and clean handback")
     p.add_argument('--reply-cut', choices=('retry', 'abandon'),
                    help='drop encrypted mutation replies; retry exactly or refuse unmount return')
@@ -222,7 +224,7 @@ def main():
         require(fingerprint(member) == checksum, 'control-plane start changed filesystem member')
     print('wrong/missing journal, wrong mode, and repeated bootstrap refused; members unchanged')
 
-    if not (args.mounted or args.virtiofs):
+    if not (args.mounted or args.virtiofs or args.mount_refused):
         return
 
     cutting = Event()
@@ -286,6 +288,35 @@ def main():
             for i in SLOTS:
                 start('mounted', i)
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no voter majority for mounted workload')
+        if args.mount_refused:
+            target, argv = mount_cmd(1)
+            before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
+            # /dev/null passes the adapter's character-device check but Linux
+            # will not accept it as a FUSE connection. Limit the substitution
+            # to this one child; the successor uses the real FUSE device.
+            failed = sp.run(['unshare', '--mount', '--propagation', 'private',
+                             'sh', '-ec', 'mount --bind /dev/null /dev/fuse; exec "$@"',
+                             'fuse-refusal', args.cli, *argv],
+                            capture_output=True, timeout=16, check=False)
+            print(f'kernel mount refusal: {failed.stderr.decode(errors="replace").strip()}', flush=True)
+            require(failed.returncode == 1 and not target.is_mount(), 'failed FUSE setup served a mount')
+            target, argv = mount_cmd(2)
+            with (args.work / 'holder-2.log').open('wb') as out:
+                client = sp.Popen([args.cli, *argv], stdout=out, stderr=out)
+            log = args.work / 'holder-2.log'
+            mounted.append((target, client, log))
+            def ready_successor():
+                require(client.poll() is None, f'unused grant blocked replacement: {log.read_text()}')
+                return target.is_mount()
+            wait_for(ready_successor, 'replacement failed to mount', seconds=16)
+            require((target / 'source').read_bytes() == DATA, 'replacement saw wrong bytes')
+            sp.run(['umount', target], timeout=10, check=True)
+            require(client.wait(timeout=15) == 0, f'second holder handback failed: {log.read_text()}')
+            require(all(fingerprint(seeded[i][1][0]) == before[i] for i in SLOTS),
+                    'mount refusal changed member data')
+            print('cluster FUSE: unused grant returned after kernel refused setup; successor read exact bytes',
+                  flush=True)
+            return
         if args.virtiofs:
             from virtiofs import run as guest
 
