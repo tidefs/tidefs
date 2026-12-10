@@ -9592,6 +9592,11 @@ a separately enrolled reader took the allowance after a voter change.
 The bypassed reader kept fetching, and the successor's warm read needed
 no RXE payload. This checks a node-local limit, not a cluster-wide limit.
 
+**Taken — Pool cache delivery:** capture two consecutive resident peer
+fragments under one cache guard. Release the guard before every miss
+fetch and take a fresh snapshot after it. Preserve the fresh quorum
+witness, per-fragment routing checks, and read publication gate.
+
 At a one-frame limit, the clustered reader keeps a matching fragment
 instead of replacing it with the other fragment of the same block. In
 the focused allocation test, three repeated reads needed no replacement
