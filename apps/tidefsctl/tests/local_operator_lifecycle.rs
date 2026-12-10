@@ -88,8 +88,7 @@ impl<'a> Pool<'a> {
         let log_path = self.temp.join("remount.log");
         let log = File::create(&log_path).unwrap();
         let mut command = ctl();
-        if dataset.is_none() && options.iter().all(|option| matches!(*option,
-            "--read-only" | "--writeback-cache" | "--rebuild-only"))
+        if dataset.is_none() && !options.contains(&"--background-scrub-interval")
         {
             command.args(["pool", "import", &target, "--foreground", "--exit-on-unmount", "--mountpoint"]);
         } else {
@@ -912,7 +911,7 @@ fn mounted_reopen_reads_from_the_selected_raw_checkpoint() {
         raw.write_all_at(&[0; 16], footer_offset).unwrap();
         raw.sync_all().unwrap();
         let rejected = ctl()
-            .args(["pool", "mount", &pool.name])
+            .args(["pool", "import", &pool.name, "--foreground", "--mountpoint"])
             .arg(&pool.mount)
             .args(["--read-only", "--devices"])
             .arg(&pool.member)

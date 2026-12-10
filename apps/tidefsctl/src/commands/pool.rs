@@ -2408,6 +2408,10 @@ mod tests {
             &["--coherency", "writeback"],
             &["--content-capacity-bytes", "8MiB"],
             &["--active-worker-limit", "0"],
+            &["--node-write-workers", "4"],
+            &["--node-parity-workers", "2"],
+            &["--compress-algo", "lz4"],
+            &["--enable-dedup"],
         ];
         for flag in flags {
             let parse = |mode: &[&str]| PoolCommand::try_parse_from(

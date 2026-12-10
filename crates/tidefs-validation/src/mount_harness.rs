@@ -2,7 +2,7 @@
 //! End-to-end FUSE mount harness for the canonical TideFS pool lifecycle.
 //!
 //! `MountHarness` creates a regular-file pool device through `tidefsctl pool
-//! create --file-devices`, mounts it through `tidefsctl pool mount --devices`,
+//! create --file-devices`, mounts it through `tidefsctl pool import --foreground --mountpoint … --devices …`,
 //! and exposes helper methods for I/O through the mounted filesystem path.
 //! Cleanup (unmount and temporary-device removal) happens on `Drop`.
 //!
@@ -44,9 +44,9 @@ pub struct MountHarness {
     mount_path: PathBuf,
     /// Canonical operator binary used for every lifecycle transition.
     tidefsctl_bin: PathBuf,
-    /// Retained `pool mount` arguments used by restart paths.
+    /// Retained `pool import` arguments used by restart paths.
     mount_args: Vec<String>,
-    /// Handle to the `tidefsctl pool mount` child process.
+    /// Handle to the `tidefsctl pool import` child process.
     child: Child,
     /// PID of the mount-owner process (cached before possible reap).
     daemon_pid: u32,
@@ -75,7 +75,7 @@ impl MountHarnessBuilder {
         self
     }
 
-    /// Extra arguments for the canonical `tidefsctl pool mount` command.
+    /// Extra arguments for the canonical `tidefsctl pool import` command.
     ///
     /// Use this to pass FUSE mount options such as `-o allow_other`.
     pub fn extra_args(mut self, args: &[&str]) -> Self {
@@ -162,7 +162,7 @@ impl MountHarnessBuilder {
                 kill_child(daemon_pid);
             }
             io::Error::other(format!(
-                "canonical pool mount {} did not become ready: {e}",
+                "supervised pool import {} did not become ready: {e}",
                 mount_path.display()
             ))
         })?;
@@ -237,7 +237,7 @@ impl MountHarness {
         &self.mount_path
     }
 
-    /// Pool identity passed to `tidefsctl pool mount`.
+    /// Pool identity passed to `tidefsctl pool import`.
     pub fn pool_name(&self) -> &str {
         &self.pool_name
     }
@@ -979,8 +979,11 @@ fn spawn_pool_mount(
     let mut command = Command::new(tidefsctl_bin);
     command
         .arg("pool")
-        .arg("mount")
+        .arg("import")
         .arg(pool_name)
+        .arg("--foreground")
+        .arg("--exit-on-unmount")
+        .arg("--mountpoint")
         .arg(mount_path)
         .args(mount_args)
         .arg("--devices")
@@ -991,7 +994,7 @@ fn spawn_pool_mount(
         );
     command.spawn().map_err(|error| {
         io::Error::other(format!(
-            "spawn canonical pool mount {}: {error}",
+            "spawn supervised pool import {}: {error}",
             tidefsctl_bin.display()
         ))
     })

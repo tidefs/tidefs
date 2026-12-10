@@ -211,6 +211,23 @@ pub struct InitialFuseArgs {
     /// Cap concurrent extra workers on this pool owner (0..=32)
     #[arg(long, requires_all = ["foreground", "mountpoint"], conflicts_with = "no_mount", value_parser = clap::value_parser!(u8).range(0..=i64::from(tidefs_local_object_store::worker_budget::WorkerBudget::MAX_WORKERS)))]
     active_worker_limit: Option<u8>,
+
+    /// Node ceiling for extra write preparation threads (0..=8)
+    #[arg(long, requires_all = ["foreground", "mountpoint"], conflicts_with_all = ["no_mount", "rebuild_only"], value_parser = clap::value_parser!(u8).range(0..=i64::from(tidefs_dataset_properties::MAX_WRITE_WORKERS)))]
+    node_write_workers: Option<u8>,
+
+    /// Node ceiling for parity threads (0..=8)
+    #[arg(long, requires_all = ["foreground", "mountpoint"], conflicts_with_all = ["no_mount", "rebuild_only"], value_parser = clap::value_parser!(u8).range(0..=i64::from(tidefs_dataset_properties::MAX_PARITY_WORKERS)))]
+    node_parity_workers: Option<u8>,
+
+    /// Per-object compression algorithm: zstd, lz4, or off
+    #[arg(long, requires_all = ["foreground", "mountpoint"], conflicts_with_all = ["no_mount", "rebuild_only"])]
+    compress_algo: Option<String>,
+
+    /// Enable deduplication for the initial root filesystem
+    #[arg(long, requires_all = ["foreground", "mountpoint"], conflicts_with_all = ["no_mount", "rebuild_only"])]
+    enable_dedup: bool,
+
 }
 
 impl From<InitialFuseArgs> for PoolMountRuntimeArgs {
@@ -224,6 +241,10 @@ impl From<InitialFuseArgs> for PoolMountRuntimeArgs {
             coherency: args.coherency,
             content_capacity_bytes: args.content_capacity_bytes,
             active_worker_limit: args.active_worker_limit,
+            node_write_workers: args.node_write_workers,
+            node_parity_workers: args.node_parity_workers,
+            compress_algo: args.compress_algo,
+            enable_dedup: args.enable_dedup,
             ..defaults
         }
     }

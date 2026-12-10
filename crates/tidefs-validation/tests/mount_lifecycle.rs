@@ -68,8 +68,11 @@ fn mount_reject_double() {
     let mut command = std::process::Command::new(&tidefsctl_bin);
     command
         .arg("pool")
-        .arg("mount")
+        .arg("import")
         .arg(harness.pool_name())
+        .arg("--foreground")
+        .arg("--exit-on-unmount")
+        .arg("--mountpoint")
         .arg(harness.mount_path())
         .arg("--devices")
         .args(harness.device_paths())
@@ -86,7 +89,7 @@ fn mount_reject_double() {
                     || String::from_utf8_lossy(&out.stderr).contains("already")
                     || String::from_utf8_lossy(&out.stderr).contains("busy")
                     || String::from_utf8_lossy(&out.stderr).contains("exist"),
-                "second canonical pool mount should not claim an occupied path;\
+                "second supervised pool import should not claim an occupied path;\
                  exit={}, stderr={}",
                 out.status,
                 String::from_utf8_lossy(&out.stderr)
