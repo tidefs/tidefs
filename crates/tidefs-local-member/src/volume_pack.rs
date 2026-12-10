@@ -28,6 +28,7 @@ pub struct VolumePackPlan {
     cut: Arc<Cut>,
     rows: Vec<(u64, FramePlacement)>,
     done: Vec<PackedFrame>,
+    mirror_cursor: usize,
     destination: Arc<PackDirectory>,
     reuse_attempted: Option<usize>,
 }
@@ -220,6 +221,7 @@ impl AttachedVolume {
             cut,
             rows,
             done: vec![],
+            mirror_cursor: 0,
             destination,
             reuse_attempted: None,
         })
@@ -330,6 +332,42 @@ impl VolumePackPlan {
         self.done.extend(receipt.places);
         Ok(())
     }
+    /// Only a complete local view may issue an initial mirror upload. Return
+    /// one whole pack pinned by this plan, never the entire queue of packs.
+    pub(crate) fn next_mirror(&self, v: &AttachedVolume) -> Result<Option<PackReceipt>, Error> {
+        self.cut.check(v)?;
+        if self.done.len() != self.rows.len() {
+            return Err(Error::InvalidPack);
+        }
+        let remaining = &self.done[self.mirror_cursor..];
+        let Some(first) = remaining.first() else {
+            return Ok(None);
+        };
+        if first.slot() != 0 {
+            return Err(Error::InvalidPack);
+        }
+        let places = remaining.iter().enumerate()
+            .take_while(|(i, next)| first.adjacent_at(next, *i as u32))
+            .map(|(_, p)| p.clone())
+            .collect();
+        Ok(Some(PackReceipt {
+            cut: self.cut.clone(),
+            start: self.mirror_cursor,
+            places,
+        }))
+    }
+
+    pub(crate) fn accept_mirror_attempt(
+        &mut self, v: &AttachedVolume, receipt: &PackReceipt,
+    ) -> Result<(), Error> {
+        self.cut.check(v)?;
+        if !Arc::ptr_eq(&self.cut, &receipt.cut) || receipt.start != self.mirror_cursor {
+            return Err(Error::StalePackCopy);
+        }
+        self.mirror_cursor += receipt.frames();
+        Ok(())
+    }
+
     pub fn finish(self, v: &AttachedVolume) -> Result<PackedVolume, Error> {
         self.cut.check(v)?;
         if self.done.len() != self.rows.len() {

@@ -300,11 +300,7 @@ impl CopyService {
                 }
                 other => other?,
             };
-            let remote = self.mirror.as_ref().map(|m| receipt.mirror(&self.store, m));
             let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
-            if let Some(res) = &remote {
-                mirror_retry::observed(&mut p, res, false);
-            }
             p.sealed_packs += 1;
             p.verified_frames += count;
             drop(p);
@@ -312,24 +308,48 @@ impl CopyService {
             if self.stop.load(Ordering::Acquire) {
                 return Err(Error::WriterFenced);
             }
-            let failed_mirror = self.follow && matches!(remote, Some(Err(_)));
-            let retry = (failed_mirror && self.repairs.has_room()).then(|| receipt.clone());
             plan.accept(&o, receipt)?;
-            if let Some(receipt) = retry {
-                self.repairs.enqueue(receipt);
-            } else if failed_mirror {
-                let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
-                p.remote_retries_omitted = p.remote_retries_omitted.saturating_add(1);
-            }
             r.processed = count;
             r.items_consumed = count;
-            let (per, overhead) = transfer_budget(self.mirror.is_some());
+            let (per, overhead) = transfer_budget(false);
             r.bytes_consumed = (per * count + overhead) * BLOCK;
             r.has_more = true;
         } else {
             let mut o = shared.lock().map_err(|_| Error::WriterFenced)?;
             if self.stop.load(Ordering::Acquire) {
                 return Err(Error::WriterFenced);
+            }
+            if let Some(mirror) = &self.mirror {
+                if let Some(receipt) = plan.next_mirror(&o)? {
+                    let count = receipt.frames() as u64;
+                    if count > limit as u64 {
+                        r.has_more = true;
+                        return Ok(r);
+                    }
+                    drop(o);
+                    let result = receipt.mirror(&self.store, mirror);
+                    let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
+                    mirror_retry::observed(&mut p, &result, false);
+                    drop(p);
+                    let o = shared.lock().map_err(|_| Error::WriterFenced)?;
+                    if self.stop.load(Ordering::Acquire) {
+                        return Err(Error::WriterFenced);
+                    }
+                    plan.accept_mirror_attempt(&o, &receipt)?;
+                    if self.follow && result.is_err() {
+                        if self.repairs.has_room() {
+                            self.repairs.enqueue(receipt);
+                        } else {
+                            let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
+                            p.remote_retries_omitted = p.remote_retries_omitted.saturating_add(1);
+                        }
+                    }
+                    let (per, overhead) = transfer_budget(true);
+                    r.items_consumed = count;
+                    r.bytes_consumed = (per * count + overhead) * BLOCK;
+                    r.has_more = true;
+                    return Ok(r);
+                }
             }
             let mut copy = self.plan.take().ok_or(Error::StalePackCopy)?.finish(&o)?;
             copy.set_read_mirror(self.mirror.as_ref().filter(|m| m.read_fallback).cloned());
