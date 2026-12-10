@@ -10444,6 +10444,11 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, host EC prepare readback:** route the bounded
+pinned prefix through the existing host read protocol, holding the
+local import description in the provider until physical completion.
+This does not move the mounted caller or root selector off the owner.
+
 **EC prepare readback completion, private candidate:** `ae16351d8`
 keeps the immutable prefix pin and private bytes through result collection.
 The Store accepts the result only from the same owner instance, batch and
