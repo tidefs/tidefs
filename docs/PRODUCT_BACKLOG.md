@@ -1524,14 +1524,24 @@ lost the owner immediately after that sync and reopened read-only with all
 remained about 16 s. This checks two owner cuts, not physical power loss
 or a new OpenZFS comparison.
 
-**Taken — session three, cold committed namespace materialization.** Build
-and check the mounted directory tree once from the selected, receipt-backed
-candidate. Reuse its exact ordered page rows for the final manifest check,
-and borrow immutable bytes already held by the candidate. Verify ordinary
-read-only and writable imports after owner loss, including rejection of
-bad namespace metadata. Own filesystem recovery's local materialization;
-leave Pool read plans, access policy, repair scope and mounted live reads
-with their current owners. No format, receipt or sync change.
+**Completed — cold committed namespace materialization.** Mounted recovery
+builds each directory tree and collects its ordered manifest rows in the
+same pass over the receipt-backed candidate. The final comparison still
+checks the exact signed manifest. Cold recovery rejects a correctly signed
+manifest that reorders otherwise valid directory pages. Snapshot retention
+checks passed; Pool receipt selection, format and barriers did not change.
+`DirectoryMaterialization.v` checks equivalence for one immutable input,
+not parser, receipt or device I/O conformance.
+
+A Linux loop-backed foreground FUSE comparison ran control, candidate,
+control on fresh members. Each run recovered 158,193 names and 1 GiB
+exactly after two owner kills. Writable readiness was 12.040, 11.733 and
+12.191 seconds; read-only readiness was 7.162, 6.857 and 7.162 seconds.
+The intervening create and parent sync used 2,440 sectors and 21 flushes
+in all three runs. This saves about 0.3 seconds of cold import here; it does
+not change the write path or qualify the OpenZFS or power-loss gate.
+Paired log SHA-256:
+`24f1fce508e2d5721edbd5532165877fcf1136486528c819a1e1a3c5a201cde3`.
 
 **Completed — bounded cold raw framing.** Cold Pool-member replay reuses
 one 16 KiB read window for dense frames. A large record's footer still
