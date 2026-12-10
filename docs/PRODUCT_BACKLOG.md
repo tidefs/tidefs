@@ -5624,10 +5624,12 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, hosted singleton filesystem tail attribution:**
-identify the actual post-selection writes and hold the final inode sync
-on the private hosted carrier. Do not change filesystem accounting,
-Store anchor batching, intent retirement, or durability policy.
+**Hosted singleton filesystem tail, private trace:** the post-selection
+space delta advanced the raw frontier in every observed commit. Holding
+the final inode sync stopped same-mount FUSE ingress even with two
+successor selectors. A cut recovered the selected file, but the final
+sync also appends Store records; do not skip it based on selector state.
+See the [filesystem tail evidence](../validation/performance/hosted-singleton/FILESYSTEM-TAIL.md).
 
 **Hosted singleton dependency drain, private candidate:** moving only
 its initial member `fsync` to the shared write service let a disjoint
