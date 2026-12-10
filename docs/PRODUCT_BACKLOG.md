@@ -4295,11 +4295,28 @@ The run does not isolate a handoff cost or qualify a default change. Keep
 existing lanes and repeat on less contended capacity before promoting a
 shared codec pool.
 
-**Taken — release integration (b851), interrupted supervised mirror repair.**
-Cut the installed FUSE owner during repair after durable publication begins
-and before its command reply. Require read-only refusal if reconciliation
-is still pending, writable recovery, and exact live and retained data on a
-fresh import. Excludes worker tuning and physical power control.
+**Installed mirror repair interrupted before receipt publication.** The
+[process-cut fixture](../validation/mounted-repair-workers) passed on the
+offline `.#default` package from `tidefs/tidefs@a7e96acf3`, Linux
+`7.0.0-44-generic`. After one exact payload-byte corruption, a test-only
+observer parked the supervised FUSE owner at the first replacement receipt
+write for the damaged object (generation 42), after a successful target
+sync. `SIGKILL` left the repair command unacknowledged. Read-only import
+refused the unfinished transition and preserved both member hashes.
+Writable import recovered without appending another repaired payload or
+moving the unique clean source or target payload. Pool and snapshot scrub
+passed. After export, a fresh read-only import returned the exact 1 MiB
+live file and extracted the exact 1 MiB retained snapshot. The same package
+passed the uninterrupted repair fixture. This does not cover mixed receipt
+copies, a second cut during recovery, or physical power loss.
+
+Guest staging `mounted-repair-cut.ASkFfZ` retains logs, not the closure or
+member images. Source pin: `integration/evidence-mounted-repair-cut`.
+Archive SHA-256 `bfe12185365352a2e6603c890ee32dbecc85e07f69355999d64e34fab98c5379`,
+CLI SHA-256 `0c064d5b21500d3c52915e65e313d1971e207f7a2bb16ba4f7acc5c3747f89bc`,
+NAR hash `sha256-KaQl4jcaJYOfJv6oa/NGAIBMPt9+oRmHxMxEXB1ovGQ=`,
+and evidence manifest SHA-256
+`201a26c5ee63c169791b9eb10cd843b838537a64c0e8502b99f73190e2f4c3cd`.
 
 **Installed supervised mirror repair.** The offline baseline at
 `tidefs/tidefs@d5888fbc8` rejected repair before it could inspect a healthy
