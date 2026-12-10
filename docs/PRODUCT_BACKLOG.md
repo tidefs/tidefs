@@ -10382,11 +10382,14 @@ stale copy and keeps only the attempted root bypassed. At the same 16 KiB
 limit, the control refused both roots; the fix installed the successor.
 The sibling kept its pack and both volumes reopened exact. No quota policy change.
 
-**Taken — Pool cache delivery, canonical local auxiliary refresh:** avoid
-rewriting a complete unchanged pack on a follow update. Preserve exact
-receipt and inode checks, admit no prefix or unknown file, and leave the
-mirrored and authoritative pack paths unchanged. Validate on direct ublk
-under an existing ext4 project limit with a live sibling.
+The canonical local follow worker can reuse a complete unchanged pack.
+It verifies the same inode, header, and every selected frame before accepting
+the pack for the current view. At the [same 40 KiB ext4 project limit](../validation/auxiliary-project-quota/README.md#reuse-a-complete-pack-on-refresh),
+the old worker hit `EDQUOT`; the new worker kept the unchanged inode and
+replaced one 12 KiB pack instead of rewriting both. A damaged pack fell
+back to the member and was rebuilt at a fixed 52 KiB limit. The live sibling
+and both read-only reopens returned exact bytes. Mirrored and authoritative
+packs are unchanged. This is not a native quota or a latency result.
 
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
