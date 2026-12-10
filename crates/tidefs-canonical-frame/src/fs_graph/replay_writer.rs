@@ -265,15 +265,10 @@ impl<P: ExclusiveMember> CleanWriter<P> {
                 }
                 Ok(_) => (),
             }
-            // Validate every newly touched chunk in the ordered overlay.
-            // Other previously granted chunks have not changed.
+            // Authenticate both the existing chunk and an absent path
+            // before publishing a receipt; a zero result is now admissible.
             self.fenced = true;
-            if let Err(e) = self.validate_shape(at, data, &mut work, log.writes, &hash) {
-                if e == OpenError::ShapeChange {
-                    self.fenced = false;
-                }
-                return Err(e);
-            }
+            self.validate_paths(at, &mut work, &hash)?;
             let n = self.log.len;
             let [image, observed] = &mut *log.images;
             intent_wire::encode_into(
@@ -322,35 +317,23 @@ impl<P: ExclusiveMember> CleanWriter<P> {
     }
 
     #[inline(never)]
-    fn validate_shape(
+    fn validate_paths(
         &mut self,
         at: u64,
-        data: &Sector,
         work: &mut Scratch<'_>,
-        writes: &[Sector; LIMIT],
         hash: &impl Fn(&[u8]) -> [u8; 32],
-    ) -> Result<(), OpenError> {
+    ) -> Result<(), GraphError> {
         for q in at / CHUNK..=(at + BLOCK - 1) / CHUNK {
-            let start = q * CHUNK;
             let len =
                 volume_wire::chunk_len(self.volume.capacity, q).ok_or(GraphError::InvalidGraph)?;
-            let bytes = &mut work.map[0][..len];
-            let present = super::super::read_volume_chunk(
+            super::super::read_volume_chunk(
                 self.volume,
                 q,
-                bytes,
+                &mut work.map[0][..len],
                 &mut work.graph.sectors[0],
                 |off, dst| self.port.read(off, dst),
                 hash,
             )?;
-            self.log.overlay(start, bytes, writes);
-            overlay(start, bytes, at, data);
-            // Userspace canonicalizes an all-zero ordinary write to a hole.
-            // Refuse erasing a mapped chunk before writing the receipt until
-            // removal and radix demotion can be reserved by this path too.
-            if present && bytes.iter().all(|&b| b == 0) {
-                return Err(OpenError::ShapeChange);
-            }
         }
         Ok(())
     }
@@ -469,11 +452,7 @@ impl<P: ExclusiveMember> CleanWriter<P> {
                 frames: &mut log.package[1..=upper],
             }),
         };
-        let edits_len = if self.index.is_none() {
-            plan.len + Tree::Volume.limit()
-        } else {
-            plan.len
-        };
+        let edits_len = plan.len + Tree::Volume.limit();
         let edits = work
             .graph
             .marks
@@ -481,6 +460,8 @@ impl<P: ExclusiveMember> CleanWriter<P> {
             .ok_or(GraphError::Workspace)?;
         edits.fill(None);
         let mut staged = 0;
+        let mut removed = [0; MAX_DIRTY];
+        let mut removed_count = 0;
         for (&q, entry) in plan.chunks[..plan.len].iter().zip(edits.iter_mut()) {
             let start = q * CHUNK;
             let len =
@@ -497,7 +478,8 @@ impl<P: ExclusiveMember> CleanWriter<P> {
             self.log.overlay(start, bytes, log.writes);
             if bytes.iter().all(|&b| b == 0) {
                 if present {
-                    return Err(OpenError::ShapeChange);
+                    removed[removed_count] = q;
+                    removed_count += 1;
                 }
                 *entry = None;
                 continue;
@@ -509,14 +491,16 @@ impl<P: ExclusiveMember> CleanWriter<P> {
                 hash,
             )?);
         }
-        let (manifest, next_index) = match (self.index, staged) {
-            (index, 0) => (self.volume.manifest, index),
-            (Some(index), _) => {
+        let removed = &removed[..removed_count];
+        let (manifest, next_index) = match (self.index, staged, removed.is_empty()) {
+            (index, 0, true) => (self.volume.manifest, index),
+            (Some(index), _, true) => {
                 let (manifest, replaced) = IndexEdit {
                     volume: self.volume,
                     g,
-                    edits,
+                    edits: &edits[..plan.len],
                     insert: true,
+                    removed,
                     hash,
                 }
                 .rewrite(
@@ -530,12 +514,25 @@ impl<P: ExclusiveMember> CleanWriter<P> {
                 if replaced != staged {
                     return Err(GraphError::InvalidGraph.into());
                 }
-                (manifest, Some(index))
+                (manifest.ok_or(GraphError::InvalidGraph)?, Some(index))
             }
-            (None, _) => stage_flat_map(
+            (Some(index), _, false) => stage_index_removal(
+                self.volume,
+                index,
+                edits,
+                plan.len,
+                removed,
+                work.map,
+                scratch,
+                &mut batch,
+                g,
+                hash,
+            )?,
+            (None, _, _) => stage_flat_map(
                 self.volume,
                 edits,
                 plan.len,
+                removed,
                 work.map,
                 scratch,
                 &mut batch,
@@ -560,6 +557,76 @@ impl<P: ExclusiveMember> CleanWriter<P> {
     }
 }
 
+// A removal can empty a child, unpin the old height, or make the whole
+// map fit inline. Walk authenticated metadata before staging any pages;
+// unchanged data references need not be re-staged or re-read here. The
+// prospective graph and the publication check still authenticate them.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn stage_index_removal(
+    volume: Volume,
+    index: Node,
+    edits: &mut [Option<leaf_wire::Edge>],
+    dirty_len: usize,
+    removed: &[u64],
+    pages: &mut [Sector; VOLUME_SECTORS],
+    scratch: &mut Sector,
+    batch: &mut Batch<'_, impl ExclusiveMember>,
+    g: NonZeroU64,
+    hash: &impl Fn(&[u8]) -> [u8; 32],
+) -> Result<(leaf_wire::Edge, Option<Node>), GraphError> {
+    let (dirty, retained) = edits.split_at_mut(dirty_len);
+    let mut count = dirty.iter().flatten().count();
+    let mut max = dirty.iter().flatten().map(|e| e.frame.key.ordinal).max();
+    let mut left = [None; volume_wire::MAX_LEVEL as usize];
+    super::super::inspect_map(
+        volume,
+        pages,
+        &mut |at, out| batch.port.read(at, out),
+        hash,
+        &mut |edge| {
+            let key = edge.frame.key;
+            let q = key.ordinal;
+            if key.kind == Kind::Data {
+                if removed.binary_search(&q).is_err()
+                    && !dirty.iter().flatten().any(|e| e.frame.key.ordinal == q)
+                {
+                    if let Some(row) = retained.get_mut(count) {
+                        *row = Some(edge);
+                    }
+                    count += 1;
+                    max = max.max(Some(q));
+                }
+            } else if let Some(node) = Node::from_wire(q).filter(|n| n.base == 0 && n.level > 0) {
+                left[node.level as usize] = Some(edge);
+            }
+            Ok(true)
+        },
+    )?;
+    if count <= Tree::Volume.limit() {
+        return stage_merged_flat(volume, edits, pages, scratch, batch, g, hash);
+    }
+    let tip = Node::for_tip(max.ok_or(GraphError::InvalidGraph)?);
+    if tip.level > index.level {
+        return Err(GraphError::InvalidGraph);
+    }
+    let prior = if tip == index {
+        Some(volume.manifest)
+    } else {
+        left[tip.level as usize]
+    };
+    let (manifest, _) = IndexEdit {
+        volume,
+        g,
+        edits: dirty,
+        insert: true,
+        removed,
+        hash,
+    }
+    .rewrite(tip, true, prior, pages, scratch, batch)?;
+    Ok((manifest.ok_or(GraphError::InvalidGraph)?, Some(tip)))
+}
+
 // Merge authenticated old placements into the same Mark arena as the new
 // replacements. Promotion never copies existing data or invents new refs.
 #[allow(clippy::too_many_arguments)]
@@ -568,6 +635,7 @@ fn stage_flat_map(
     volume: Volume,
     edits: &mut [Option<leaf_wire::Edge>],
     dirty_len: usize,
+    removed: &[u64],
     pages: &mut [Sector],
     scratch: &mut Sector,
     batch: &mut Batch<'_, impl ExclusiveMember>,
@@ -583,10 +651,25 @@ fn stage_flat_map(
     )?;
     for (row, slot) in row_err(Tree::Volume.rows(old))?.zip(retained) {
         let q = leaf_wire::u64_at(row, 0);
-        if !dirty.iter().flatten().any(|e| e.frame.key.ordinal == q) {
+        if removed.binary_search(&q).is_err()
+            && !dirty.iter().flatten().any(|e| e.frame.key.ordinal == q)
+        {
             *slot = Some(data_edge(volume, volume.manifest, row)?);
         }
     }
+    stage_merged_flat(volume, edits, pages, scratch, batch, g, hash)
+}
+
+#[inline(never)]
+fn stage_merged_flat(
+    volume: Volume,
+    edits: &mut [Option<leaf_wire::Edge>],
+    pages: &mut [Sector],
+    scratch: &mut Sector,
+    batch: &mut Batch<'_, impl ExclusiveMember>,
+    g: NonZeroU64,
+    hash: &impl Fn(&[u8]) -> [u8; 32],
+) -> Result<(leaf_wire::Edge, Option<Node>), GraphError> {
     let mut count = 0;
     for i in 0..edits.len() {
         if let Some(edge) = edits[i].take() {
@@ -613,13 +696,14 @@ fn stage_flat_map(
             g,
             edits: rows,
             insert: true,
+            removed: &[],
             hash,
         }
         .rewrite(tip, true, None, pages, scratch, batch)?;
         if emitted != count {
             return Err(GraphError::InvalidGraph);
         }
-        return Ok((manifest, Some(tip)));
+        return Ok((manifest.ok_or(GraphError::InvalidGraph)?, Some(tip)));
     }
     let page = pages.first_mut().ok_or(GraphError::Workspace)?;
     let header = leaf_wire::HEADER;
