@@ -13,7 +13,8 @@ import time
 
 CLI, ROOT, DEVICE = sys.argv[1:4]
 RACE = sys.argv[4:] == ['race']
-assert not sys.argv[4:] or RACE
+REUSE = sys.argv[4:] == ['reuse']
+assert not sys.argv[4:] or RACE or REUSE
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -101,26 +102,31 @@ class Volume:
         return set(self.directory.glob('*.tpack'))
 
 
-def write(disk, value):
+def write(disk, value, offset=0):
     with mmap.mmap(-1, BLOCK) as page:
         page[:] = bytes([value]) * BLOCK
-        assert os.pwritev(disk, [page], 0) == BLOCK
+        assert os.pwritev(disk, [page], offset) == BLOCK
     os.fsync(disk)
 
 
-def exact(disk, value):
+def exact(disk, value, offset=0):
     with mmap.mmap(-1, BLOCK) as page:
-        assert os.preadv(disk, [page], 0) == BLOCK
+        assert os.preadv(disk, [page], offset) == BLOCK
         assert page[:] == bytes([value]) * BLOCK
 
 
 def installed(volume, disk, value, old=None):
+    p = until(lambda: next(iter(volume.packs() - ({old} if old else set())), None),
+              lambda: f'no new pack for {volume.directory}')
+    assert_pack_reads(p, disk, value)
+    return p
+
+
+def assert_pack_reads(p, disk, value, offset=0):
     # A name alone precedes verified readback. The worker's own verification
     # can open the file once; observe repeated opens through direct reads.
     import ctypes
     api = ctypes.CDLL(None, use_errno=True)
-    p = until(lambda: next(iter(volume.packs() - ({old} if old else set())), None),
-              lambda: f'no new pack for {volume.directory}')
     watch = api.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
     assert watch >= 0
     try:
@@ -128,7 +134,7 @@ def installed(volume, disk, value, old=None):
         seen = 0
         def reads_pack():
             nonlocal seen
-            exact(disk, value)
+            exact(disk, value, offset)
             try:
                 events = os.read(watch, 4096)
             except BlockingIOError:
@@ -140,7 +146,6 @@ def installed(volume, disk, value, old=None):
         until(reads_pack, lambda: f'not reading from {p}')
     finally:
         os.close(watch)
-    return p
 
 
 def quota_publication_race(left, right):
@@ -190,11 +195,69 @@ def quota_publication_race(left, right):
     print('PASS: successor installed at unchanged quota; sibling stayed cached and both reopened exact', flush=True)
 
 
+def pack_at(volume, first_payload):
+    # The value at the start of the first frame identifies the unchanged
+    # pack in this fixture. The real carrier must still open and verify it.
+    def locate():
+        for path in volume.packs():
+            try:
+                with path.open('rb') as f:
+                    f.seek(BLOCK + 64)
+                    if f.read(1) == bytes([first_payload]):
+                        return path
+            except FileNotFoundError:
+                continue
+        return None
+    return until(locate, lambda: f'no pack beginning with {first_payload:#x}')
+
+
+def follow_reuse(left, right):
+    tail = 2 * BLOCK
+    with left.attached('reuse', follow=True) as (a, alog), \
+            right.attached('reuse', follow=True) as (b, blog):
+        before = pack_at(left, 0x21)
+        assert_pack_reads(before, a, 0x21)
+        sibling = installed(right, b, 0x32)
+        seq = left.diskseq, right.diskseq
+        inode = before.stat().st_ino
+        old = left.packs()
+        assert len(old) == 2 and quota(21) == 7 * BLOCK
+        write(a, 0x78, tail)
+        exact(a, 0x78, tail)
+        exact(b, 0x32)
+        def replaced():
+            packs = left.packs()
+            return packs if (len(packs) == 2 and before in packs and packs != old
+                             and quota(21) == 7 * BLOCK) else None
+        new = until(replaced, lambda: f'unchanged pack not retained: {left.packs()}')
+        assert before.stat().st_ino == inode and quota(21) == 7 * BLOCK
+        assert_pack_reads(before, a, 0x21)
+        assert_pack_reads(next(iter(new - {before})), a, 0x78, tail)
+        assert_pack_reads(sibling, b, 0x32)
+        assert (left.diskseq, right.diskseq) == seq
+    assert ' retired=3 ' in alog.read_text() and ' quota_bypasses=0 error=None' in alog.read_text(), alog.read_text()
+    assert ' quota_bypasses=0 error=None' in blog.read_text(), blog.read_text()
+    assert not left.packs() and not right.packs() and (quota(21), quota(22)) == (BLOCK, BLOCK)
+    with left.attached('reuse-reopen', readonly=True) as (a, _):
+        exact(a, 0x21)
+        exact(a, 0x78, tail)
+    with right.attached('reuse-reopen', readonly=True) as (b, _):
+        exact(b, 0x32)
+    print('PASS: unchanged inode kept, one pack replaced at the fixed quota, sibling and reopens exact', flush=True)
+
+
 left, right = Volume('a', '07', 21), Volume('b', '09', 22)
 for v, value in ((left, 0x21), (right, 0x32)):
     with v.attached('seed') as (disk, _):
         write(disk, value)
         exact(disk, value)
+        if REUSE and v is left:
+            write(disk, 0x42, 2 * BLOCK)
+            exact(disk, 0x42, 2 * BLOCK)
+
+if REUSE:
+    follow_reuse(left, right)
+    sys.exit(0)
 
 if RACE:
     quota_publication_race(left, right)
