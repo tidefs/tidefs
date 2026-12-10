@@ -33,9 +33,10 @@ the already covered intent without republishing the root.
 
 Candidate `390ab1f1d4d7bec4ebfc49bf673bea32de1156da`; Linux CLI SHA-256
 `7c38ad50819a0138d16e7da19017abac53684aa891d0268e414939a8c0bea094`.
-The runtime remains private. Qualify mounted replay and named datasets,
-capacity and quota enforcement, receive, and the media transition before
-promotion. No new OpenZFS or latency result is claimed here.
+The runtime remains private. The [mounted follow-up](MOUNTED-INTENT.md)
+checks recovery on root and named child datasets. Capacity and quota
+enforcement, receive, and the media transition still need qualification.
+No new OpenZFS or latency result is claimed here.
 
 | Raw record | SHA-256 |
 | --- | --- |
