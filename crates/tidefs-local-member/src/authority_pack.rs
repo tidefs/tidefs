@@ -273,19 +273,30 @@ impl AuthorityPack {
                         }
                         self.discard_stage(&stage, owned)?;
                         slot.staged = None;
-                    } else if !same_inode(&owned.inode, &Self::named(&self.dir, &stage)?)? {
-                        return Err(Error::InvalidPack);
                     }
                 }
                 let header = crate::pack_header::encode(self.id.pool, self.id.member, frames)?;
-                let (inode, created) =
-                    crate::pack_prepare::link_stage(&self.dir, &stage, &header, frames)?;
-                let promoted = (|| -> Result<_, Error> {
-                    if let Some(owned) = &slot.staged {
-                        if !same_inode(&owned.inode, &inode)? {
-                            return Err(Error::InvalidPack);
-                        }
+                let inode = match Self::named(&self.dir, &stage) {
+                    Ok(inode) => inode,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound && slot.staged.is_none() => {
+                        let inode = crate::pack_prepare::create_stage(&self.dir, &stage, &header, frames)?;
+                        slot.staged = Some(OwnedStage { inode, cut, unlinked: false });
+                        Self::named(&self.dir, &stage)?
                     }
+                    Err(error) => return Err(error.into()),
+                };
+                let owned = if let Some(stage) = &slot.staged {
+                    if !same_inode(&stage.inode, &inode)? {
+                        return Err(Error::InvalidPack);
+                    }
+                    // The exact read-only descriptor now holds custody. Drop
+                    // the writable one before enabling fs-verity.
+                    slot.staged = None;
+                    true
+                } else {
+                    false
+                };
+                let promoted = (|| -> Result<_, Error> {
                     crate::pack_prepare::seal_stage(&self.dir, &inode, &header, frames)?;
                     let pages = Self::inspect_pages(&inode, self.id, count)?;
                     // The directory must stay under exclusive operator custody.
@@ -305,21 +316,14 @@ impl AuthorityPack {
                 let pages = match promoted {
                     Ok(pages) => pages,
                     Err(error) => {
-                        // The opened inode matched our own successful link.
-                        // Losing a later preparation barrier does not lose custody.
-                        if created {
-                            slot.staged = Some(OwnedStage {
-                                inode,
-                                cut,
-                                unlinked: false,
-                            });
+                        if owned {
+                            slot.staged = Some(OwnedStage { inode, cut, unlinked: false });
                         }
                         return Err(error);
                     }
                 };
                 // An inherited stage can be promoted if verified, but not retired.
-                let may_retire = recycle && (created || slot.staged.is_some());
-                slot.staged = None;
+                let may_retire = recycle && owned;
                 slot.published = Some(Entry {
                     inode,
                     pages,

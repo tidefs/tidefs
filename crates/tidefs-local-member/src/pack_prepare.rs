@@ -13,65 +13,44 @@ enum Part {
     Link,
 }
 
-pub(super) fn link_stage(
+pub(super) fn create_stage(
     dir: &File,
     name: &str,
     header: &[u8; FRAME_BYTES],
     frames: &[(FrameRef, [u8; FRAME_BYTES])],
-) -> Result<(File, bool), Error> {
-    let open = || {
+) -> Result<File, Error> {
+    // No named partial file, even if the process dies during either write.
+    let inode = File::from(
         openat(
             dir,
-            name,
-            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-            Mode::empty(),
+            ".",
+            OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
         )
-        .map(File::from)
-    };
-    match open() {
-        Ok(f) => Ok((f, false)),
-        Err(rustix::io::Errno::NOENT) => {
-            // No named partial file, even if the process dies during either write.
-            let w = File::from(
-                openat(
-                    dir,
-                    ".",
-                    OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
-                    Mode::from_raw_mode(0o600),
-                )
-                .map_err(io::Error::from)?,
-            );
-            for part in include!("pack_prepare_order.in") {
-                match part {
-                    Part::Body => {
-                        for (i, (_, bytes)) in frames.iter().enumerate() {
-                            w.write_all_at(bytes, (1 + i as u64) * BLOCK)?;
-                        }
-                    }
-                    Part::Header => w.write_all_at(header, 0)?,
-                    Part::Sync => w.sync_all()?,
-                    // The pinned proc fd bridge works without CAP_DAC_READ_SEARCH.
-                    // linkat does not replace a name even if another inode exists.
-                    Part::Link => linkat(
-                        CWD,
-                        format!("/proc/self/fd/{}", w.as_raw_fd()),
-                        dir,
-                        name,
-                        AtFlags::SYMLINK_FOLLOW,
-                    )
-                    .map_err(io::Error::from)?,
+        .map_err(io::Error::from)?,
+    );
+    for part in include!("pack_prepare_order.in") {
+        match part {
+            Part::Body => {
+                for (i, (_, bytes)) in frames.iter().enumerate() {
+                    inode.write_all_at(bytes, (1 + i as u64) * BLOCK)?;
                 }
             }
-            let ro = open().map_err(io::Error::from)?;
-            let a = w.metadata()?;
-            let b = ro.metadata()?;
-            if (a.dev(), a.ino()) != (b.dev(), b.ino()) {
-                return Err(Error::InvalidPack);
-            }
-            Ok((ro, true))
+            Part::Header => inode.write_all_at(header, 0)?,
+            Part::Sync => inode.sync_all()?,
+            // No replacement. Return the create-time custody immediately;
+            // the owner must still verify the name before sealing or unlinking.
+            Part::Link => linkat(
+                CWD,
+                format!("/proc/self/fd/{}", inode.as_raw_fd()),
+                dir,
+                name,
+                AtFlags::SYMLINK_FOLLOW,
+            )
+            .map_err(io::Error::from)?,
         }
-        Err(e) => Err(io::Error::from(e).into()),
     }
+    Ok(inode)
 }
 
 pub(super) fn seal_stage(
