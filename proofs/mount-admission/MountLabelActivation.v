@@ -101,3 +101,29 @@ Theorem standalone_replacement_probe_retains_exact_reads_without_mutation exact 
 Proof. split; reflexivity. Qed.
 
 Print Assumptions standalone_replacement_probe_retains_exact_reads_without_mutation.
+
+(* Local named attach probes host capability before arming a slot, replacing
+   a Pool claim, or opening the writable Pool. This is a prerequisite, not
+   a reservation; the serving loop checks its actual control fd again. *)
+Inductive HostProbe := HostRefused | HostAdmitted.
+
+Definition claim_after_host probe old :=
+  match probe with HostRefused => old | HostAdmitted => Some Pending end.
+
+Definition recovery_after_host probe target :=
+  match probe with
+  | HostRefused => RecoveryDeferred
+  | HostAdmitted => recovery_after_target target
+  end.
+
+Theorem unsupported_host_keeps_original_claim_and_defers_recovery old target :
+  claim_after_host HostRefused old = old /\
+  recovery_after_host HostRefused target = RecoveryDeferred.
+Proof. split; reflexivity. Qed.
+
+Theorem host_preflight_preserves_admitted_target_decision target :
+  recovery_after_host HostAdmitted target = recovery_after_target target.
+Proof. reflexivity. Qed.
+
+Print Assumptions unsupported_host_keeps_original_claim_and_defers_recovery.
+Print Assumptions host_preflight_preserves_admitted_target_decision.

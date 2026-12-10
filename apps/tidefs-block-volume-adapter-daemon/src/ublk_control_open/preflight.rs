@@ -1,10 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
 
-/// Check the host without creating a device or opening a volume. The serving
-/// loop must still check its own control fd: this probe does not reserve one.
+use tidefs_block_volume_adapter_ublk_control_runtime::{
+    TIDEFS_UBLK_ADD_DEV_REQUIRED_FEATURES, TIDEFS_UBLK_FIXED_FEATURES,
+};
+
+/// Check the fixed profile without creating a device or opening a volume.
 pub fn check_fixed_export_host() -> Result<(), AppError> {
-    use tidefs_block_volume_adapter_ublk_control_runtime::TIDEFS_UBLK_FIXED_FEATURES;
+    check_export_host(TIDEFS_UBLK_FIXED_FEATURES)
+}
+
+/// Check the recovery-capable named profile before acquiring Pool custody.
+/// The serving loop must still check its actual control fd.
+pub fn check_standalone_export_host() -> Result<(), AppError> {
+    check_export_host(TIDEFS_UBLK_ADD_DEV_REQUIRED_FEATURES)
+}
+
+fn check_export_host(required: UblkFeatureFlags) -> Result<(), AppError> {
     let inputs = UblkControlOpenInputs::read_host()?;
     if let Some(reason) =
         inputs.preliminary_refusal(UblkControlOpenInputs::kernel_below_baseline_allowed())
@@ -25,10 +37,10 @@ pub fn check_fixed_export_host() -> Result<(), AppError> {
     let available = issue_get_features(control.as_fd())
         .map_err(|e| AppError::new(format!("ublk host preflight: GET_FEATURES: {}", e.as_str())))?
         .features;
-    if !available.contains(TIDEFS_UBLK_FIXED_FEATURES) {
+    if !available.contains(required) {
         return Err(AppError::new(format!(
-            "ublk host preflight: missing fixed-device features (need {:#x}, found {:#x})",
-            TIDEFS_UBLK_FIXED_FEATURES.bits(),
+            "ublk host preflight: missing required device features (need {:#x}, found {:#x})",
+            required.bits(),
             available.bits()
         )));
     }

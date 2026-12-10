@@ -609,6 +609,10 @@ fn handle_attach(
     super::live_owner::route_reachable_owner_for_uuid_with_args(
         "block", "attach", &target.pool, config.pool_uuid, live_args.clone(),
     );
+    // Reject unsupported hosts before changing any startup record or running
+    // writable recovery. Forwarded requests use the live owner's carrier.
+    tidefs_block_volume_adapter_daemon::ublk_control_open::check_standalone_export_host()
+        .map_err(|error| error.to_string())?;
     let lock_dir = PathBuf::from("/run/tidefs/import");
     let runtime_dir = PathBuf::from("/run/tidefs/pools").join(hex_uuid(&config.pool_uuid));
     let standalone_owner =
