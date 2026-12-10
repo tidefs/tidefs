@@ -138,6 +138,20 @@ Theorem member_only_when_busy_local_follow follow mirror result :
   follow = true /\ mirror = false /\ result = DirectoryBusy.
 Proof. destruct follow, mirror, result; simpl; intuition discriminate. Qed.
 
+(* Read-only media is a retryable optional-cache refusal only when no
+   anonymous inode has been created. It is not a retirement or a receipt. *)
+Inductive tier_failure := ReadOnlyCreate | LaterTierFailure.
+Definition retry_read_only follow mirrored prefix failure :=
+  match failure with
+  | ReadOnlyCreate => follow && negb mirrored && negb prefix
+  | LaterTierFailure => false
+  end.
+
+Theorem readonly_retry_requires_local_follow_before_creation follow mirrored prefix failure :
+  retry_read_only follow mirrored prefix failure = true <->
+  follow = true /\ mirrored = false /\ prefix = false /\ failure = ReadOnlyCreate.
+Proof. destruct follow, mirrored, prefix, failure; simpl; intuition discriminate. Qed.
+
 Local Open Scope string_scope.
 Definition rustcheck c := match c with Owner=>"same"|Root=>"exact"|Volume=>"self.id == v.id" end.
 Definition cut_guard := concat " && " (map rustcheck required).
