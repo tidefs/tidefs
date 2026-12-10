@@ -90,8 +90,8 @@ pub(crate) fn initial_state_for_dataset(dataset_id: DatasetId) -> FileSystemStat
         dirty_dirs: BTreeSet::new(),
         quota_table: QuotaTable::new(),
         space_accounting: SpaceAccounting::empty(),
-        last_inode_write_tx: BTreeMap::new(),
-        last_dir_write_tx: BTreeMap::new(),
+        committed_inode_keys: BTreeMap::new(),
+        committed_directory_keys: BTreeMap::new(),
         known_inode_ids: {
             let mut ids = BTreeSet::new();
             ids.insert(root_inode_id);
@@ -389,11 +389,19 @@ pub(crate) fn load_latest_committed_state_pool(
                         transaction_id,
                         root_authentication_key,
                     )?;
+                    let keyspace =
+                        FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID);
                     for inode_id in state.dirty_inodes.iter().copied() {
-                        state.last_inode_write_tx.insert(inode_id, transaction_id);
+                        state.committed_inode_keys.insert(
+                            inode_id,
+                            keyspace.transaction_inode(transaction_id, inode_id),
+                        );
                     }
                     for inode_id in state.dirty_dirs.iter().copied() {
-                        state.last_dir_write_tx.insert(inode_id, transaction_id);
+                        state.committed_directory_keys.insert(
+                            inode_id,
+                            keyspace.transaction_directory(transaction_id, inode_id),
+                        );
                     }
                     state.dirty_content.clear();
                     state.dirty_inodes.clear();
@@ -494,22 +502,20 @@ pub(crate) fn recover_canonical_committed_state_for_dataset(
         if count > 0 {
             let transaction_id =
                 next_mounted_commit_transaction_id(state.generation, &root.summary())?;
-            root = persist_state_with_runtime_at_vacant_successor(
+            let publication = persist_state_with_runtime_at_vacant_successor(
                 runtime,
                 &state,
                 transaction_id,
                 root_authentication_key,
             )?;
-            for inode_id in state.dirty_inodes.iter().copied() {
-                state
-                    .last_inode_write_tx
-                    .insert(inode_id, root.transaction_id);
-            }
-            for inode_id in state.dirty_dirs.iter().copied() {
-                state
-                    .last_dir_write_tx
-                    .insert(inode_id, root.transaction_id);
-            }
+            root = publication.root;
+            state.record_sealed_metadata_writes(
+                FilesystemObjectKeyspace::new(dataset_id),
+                root.transaction_id,
+                &publication.inode_write_ids,
+                &publication.directory_write_ids,
+                &publication.extent_map_write_ids,
+            );
             state.dirty_content.clear();
             state.dirty_inodes.clear();
             state.dirty_dirs.clear();
@@ -4968,20 +4974,17 @@ fn validate_transaction_manifest_matches_loaded_state_with_content(
     mut content_entries: impl FnMut(&InodeRecord) -> Result<Vec<TransactionManifestEntry>>,
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<()> {
-    let (manifest_inode_keys, manifest_directory_keys) =
-        manifest_transaction_object_key_maps(store, &manifest.entries, candidate_objects)?;
     let mut expected = Vec::new();
     for inode in state.inodes.values() {
         if inode.is_file_like() {
             expected.extend(content_entries(inode)?);
         }
 
-        let inode_key =
-            *manifest_inode_keys
-                .get(&inode.inode_id)
-                .ok_or(FileSystemError::CorruptState {
-                    reason: "transaction manifest validation expected a missing inode object",
-                })?;
+        let inode_key = *state.committed_inode_keys.get(&inode.inode_id).ok_or(
+            FileSystemError::CorruptState {
+                reason: "transaction manifest validation expected a missing inode object",
+            },
+        )?;
         let inode_bytes = recovery_object_bytes(store, candidate_objects, inode_key)?.ok_or(
             FileSystemError::CorruptState {
                 reason: "transaction manifest validation expected a missing inode object",
@@ -4999,7 +5002,7 @@ fn validate_transaction_manifest_matches_loaded_state_with_content(
         });
 
         if inode.carries_child_namespace() {
-            let directory_key = *manifest_directory_keys.get(&inode.inode_id).ok_or(
+            let directory_key = *state.committed_directory_keys.get(&inode.inode_id).ok_or(
                 FileSystemError::CorruptState {
                     reason: "transaction manifest validation expected a missing directory object",
                 },
@@ -5433,8 +5436,8 @@ fn load_state_from_superblock_with_content_validation(
         space_accounting: SpaceAccounting::empty(),
         known_inode_ids,
         corrupted_inodes: BTreeSet::new(),
-        last_inode_write_tx: BTreeMap::new(),
-        last_dir_write_tx: BTreeMap::new(),
+        committed_inode_keys: manifest_inode_keys.unwrap_or_default(),
+        committed_directory_keys: manifest_directory_keys.unwrap_or_default(),
         change_streams: BTreeMap::new(),
         extent_maps: Arc::new(Mutex::new(extent_maps)),
         dirty_extent_maps,

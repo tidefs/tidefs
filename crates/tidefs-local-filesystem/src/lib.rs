@@ -1168,8 +1168,10 @@ pub(crate) struct FileSystemState {
     dirty_dirs: BTreeSet<InodeId>,
     quota_table: QuotaTable,
     space_accounting: SpaceAccounting,
-    pub(crate) last_inode_write_tx: BTreeMap<InodeId, u64>,
-    pub(crate) last_dir_write_tx: BTreeMap<InodeId, u64>,
+    // Exact object identities from the selected root, not its transaction ID:
+    // a clean record may have been written many roots earlier.
+    committed_inode_keys: BTreeMap<InodeId, ObjectKey>,
+    committed_directory_keys: BTreeMap<InodeId, ObjectKey>,
     known_inode_ids: BTreeSet<InodeId>,
     corrupted_inodes: BTreeSet<InodeId>,
     /// Per-directory change-stream maps keyed by InodeId, then by dir_rev.
@@ -1197,6 +1199,27 @@ impl FileSystemState {
 
     pub(crate) fn next_inode_id_raw(&self) -> u64 {
         self.inode_authority.next_inode_id_raw()
+    }
+
+    fn record_sealed_metadata_writes(
+        &mut self,
+        keyspace: FilesystemObjectKeyspace,
+        transaction_id: u64,
+        inode_write_ids: &BTreeSet<InodeId>,
+        directory_write_ids: &BTreeSet<InodeId>,
+        extent_map_write_ids: &[InodeId],
+    ) {
+        for &id in inode_write_ids {
+            self.committed_inode_keys
+                .insert(id, keyspace.transaction_inode(transaction_id, id));
+        }
+        for &id in directory_write_ids {
+            self.committed_directory_keys
+                .insert(id, keyspace.transaction_directory(transaction_id, id));
+        }
+        for &id in extent_map_write_ids {
+            self.last_extent_map_write_tx.insert(id, transaction_id);
+        }
     }
 
     pub(crate) fn set_inode_authority_dataset_id(&mut self, dataset_id: [u8; 16]) {
@@ -4236,12 +4259,20 @@ impl PoolDatasetOwner {
         let current_root = self.selected_committed_root_summary()?;
         let transaction_id =
             next_mounted_commit_transaction_id(self.filesystem.state.generation, &current_root)?;
-        persist_state_with_runtime_at_vacant_successor(
+        let publication = persist_state_with_runtime_at_vacant_successor(
             &mut self.store,
             &self.filesystem.state,
             transaction_id,
             self.filesystem.root_authentication_key,
         )?;
+        let keyspace = self.object_keyspace();
+        self.filesystem.state.record_sealed_metadata_writes(
+            keyspace,
+            publication.root.transaction_id,
+            &publication.inode_write_ids,
+            &publication.directory_write_ids,
+            &publication.extent_map_write_ids,
+        );
         Ok(())
     }
 
@@ -17625,21 +17656,14 @@ impl PoolDatasetOwner {
         directory_write_ids: &BTreeSet<InodeId>,
         extent_map_write_ids: &[InodeId],
     ) -> Result<()> {
-        for &inode_id in inode_write_ids {
-            self.filesystem
-                .state
-                .last_inode_write_tx
-                .insert(inode_id, transaction_id);
-        }
-        for &inode_id in directory_write_ids {
-            self.filesystem
-                .state
-                .last_dir_write_tx
-                .insert(inode_id, transaction_id);
-        }
-        for &inode_id in extent_map_write_ids {
-            self.filesystem.state.last_extent_map_write_tx.insert(inode_id, transaction_id);
-        }
+        let keyspace = self.object_keyspace();
+        self.filesystem.state.record_sealed_metadata_writes(
+            keyspace,
+            transaction_id,
+            inode_write_ids,
+            directory_write_ids,
+            extent_map_write_ids,
+        );
         self.clear_metalogue_dirty_tracking()
     }
 
@@ -17666,8 +17690,11 @@ impl PoolDatasetOwner {
         self.filesystem.state.dirty_content.remove(&inode_id);
         self.filesystem.state.dirty_inodes.remove(&inode_id);
         self.filesystem.state.dirty_extent_maps.remove(&inode_id);
-        self.filesystem.state.last_inode_write_tx.remove(&inode_id);
-        self.filesystem.state.last_dir_write_tx.remove(&inode_id);
+        self.filesystem.state.committed_inode_keys.remove(&inode_id);
+        self.filesystem
+            .state
+            .committed_directory_keys
+            .remove(&inode_id);
         self.filesystem
             .state
             .last_extent_map_write_tx
@@ -23337,7 +23364,7 @@ mod recovery_integration_tests {
         let source = fs
             .create_file("/source", DEFAULT_FILE_PERMISSIONS)
             .expect("create source file");
-        let original_directory_transaction = fs.filesystem.state.last_dir_write_tx[&ROOT_INODE_ID];
+        let original_directory_key = fs.filesystem.state.committed_directory_keys[&ROOT_INODE_ID];
 
         fs.set_auto_commit(false).expect("defer hard-link commit");
         fs.link_file("/source", "/linked")
@@ -23355,13 +23382,21 @@ mod recovery_integration_tests {
             .selected_committed_root_summary()
             .expect("read rewritten committed root")
             .transaction_id;
-        assert_ne!(rewritten_transaction, original_directory_transaction);
+        assert_ne!(
+            fs.object_keyspace()
+                .transaction_directory(rewritten_transaction, ROOT_INODE_ID),
+            original_directory_key
+        );
         assert_eq!(
-            fs.filesystem.state.last_dir_write_tx[&ROOT_INODE_ID], rewritten_transaction,
+            fs.filesystem.state.committed_directory_keys[&ROOT_INODE_ID],
+            fs.object_keyspace()
+                .transaction_directory(rewritten_transaction, ROOT_INODE_ID),
             "directory reuse must follow the metadata key actually published"
         );
         assert_eq!(
-            fs.filesystem.state.last_inode_write_tx[&ROOT_INODE_ID], rewritten_transaction,
+            fs.filesystem.state.committed_inode_keys[&ROOT_INODE_ID],
+            fs.object_keyspace()
+                .transaction_inode(rewritten_transaction, ROOT_INODE_ID),
             "inode reuse must follow the metadata key actually published"
         );
 

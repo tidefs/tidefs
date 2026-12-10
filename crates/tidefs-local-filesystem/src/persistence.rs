@@ -508,9 +508,8 @@ pub(crate) fn persist_state_with_runtime_at_vacant_successor(
     state: &FileSystemState,
     transaction_id: u64,
     root_authentication_key: RootAuthenticationKey,
-) -> Result<RootCommitRecord> {
-    Ok(
-        persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
+) -> Result<FilesystemStatePublication> {
+    persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
             runtime,
             state,
             TransactionIdentity::VacantRingSuccessor(transaction_id),
@@ -520,8 +519,6 @@ pub(crate) fn persist_state_with_runtime_at_vacant_successor(
             None,
             false,
             false,
-        )?
-        .root,
     )
 }
 
@@ -1356,7 +1353,7 @@ fn raw_content_manifest_entries_for_state(
     let mut entries = BTreeMap::new();
     for inode in state.inodes.values().filter(|inode| inode.is_file_like()) {
         let needs_inode_write = state.dirty_inodes.contains(&inode.inode_id)
-            || !state.last_inode_write_tx.contains_key(&inode.inode_id);
+            || !state.committed_inode_keys.contains_key(&inode.inode_id);
         let inode_entries = if needs_inode_write {
             ensure_versioned_content_object(store, inode, &state.content_compression_policy)?;
             transaction_manifest_entries_for_content(store, inode, false)?
@@ -1391,16 +1388,18 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
 ) -> Result<RootCommitRecord> {
     use TransactionManifestObjectRole::TransactionInode;
 
+    // Direct snapshot/receive staging has no predecessor admission. Preserve
+    // its full namespace write; the separate raw writer still checks exact
+    // existing bytes when it carries a selected key.
+    let reuse_namespace =
+        prior_manifest.is_some() || matches!(content, ManifestContent::Prevalidated(_));
     let mut manifest_entries = Vec::new();
     for inode in state.inodes.values() {
         let current_bytes = try_encode_inode(inode)?;
-        let clean_key = if state.dirty_inodes.contains(&inode.inode_id) {
+        let clean_key = if !reuse_namespace || state.dirty_inodes.contains(&inode.inode_id) {
             None
         } else {
-            state
-                .last_inode_write_tx
-                .get(&inode.inode_id)
-                .map(|&tx| keyspace.transaction_inode(tx, inode.inode_id))
+            state.committed_inode_keys.get(&inode.inode_id).copied()
         };
         let inherited_inode = match (prior_manifest, clean_key) {
             (Some(prior), Some(key)) => prior.matching_metadata_entry(
@@ -1499,9 +1498,8 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
             )?;
             let role = TransactionManifestObjectRole::TransactionDirectory;
             let mut retained_root = None;
-            if !state.dirty_dirs.contains(&inode.inode_id) {
-                if let Some(last) = state.last_dir_write_tx.get(&inode.inode_id) {
-                    let key = keyspace.transaction_directory(*last, inode.inode_id);
+            if reuse_namespace && !state.dirty_dirs.contains(&inode.inode_id) {
+                if let Some(&key) = state.committed_directory_keys.get(&inode.inode_id) {
                     retained_root = if let Some(prior) = prior_manifest {
                         prior.matching_metadata_entry(key, role, &bytes,
                             "clean directory reference is missing from committed manifest")?
@@ -1905,7 +1903,16 @@ mod prior_manifest_tests {
         let runtime = fs.pool_runtime();
         let id = tidefs_pool_runtime::ROOT_DATASET_ID;
         let (prior, _) = load_authenticated_runtime_manifest(runtime, id, auth).unwrap();
-        let mut candidate = fs.filesystem.state.clone();
+        let (mut candidate, recovered_root) =
+            crate::recovery::load_canonical_committed_state_for_dataset(runtime, id, auth).unwrap();
+        assert_eq!(
+            candidate.committed_inode_keys,
+            fs.filesystem.state.committed_inode_keys
+        );
+        assert_eq!(
+            candidate.committed_directory_keys,
+            fs.filesystem.state.committed_directory_keys
+        );
         let selected = decode_root_commit(
             &runtime
                 .load_dataset_root(id, DatasetRootKind::Filesystem)
@@ -1913,15 +1920,12 @@ mod prior_manifest_tests {
         )
         .unwrap()
         .summary();
+        assert_eq!(recovered_root.summary(), selected);
         let data = fs.stat("/data").unwrap();
         let empty = fs.stat("/empty").unwrap();
         let keyspace = FilesystemObjectKeyspace::new(id);
-        let data_key = keyspace
-            .transaction_inode(candidate.last_inode_write_tx[&data.inode_id], data.inode_id);
-        let empty_key = keyspace.transaction_inode(
-            candidate.last_inode_write_tx[&empty.inode_id],
-            empty.inode_id,
-        );
+        let data_key = candidate.committed_inode_keys[&data.inode_id];
+        let empty_key = candidate.committed_inode_keys[&empty.inode_id];
         let original = TransactionManifestIndex::new(&prior.manifest).unwrap();
         let old_span = original.content_entries(&data, data_key, keyspace).unwrap();
         assert!(

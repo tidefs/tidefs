@@ -103,8 +103,8 @@ pub(crate) fn cleanup_orphans(
                 let was_directory = record.carries_child_namespace();
 
                 Arc::make_mut(&mut state.inodes).remove(&inode_id);
-                state.last_inode_write_tx.remove(&inode_id);
-                state.last_dir_write_tx.remove(&inode_id);
+                state.committed_inode_keys.remove(&inode_id);
+                state.committed_directory_keys.remove(&inode_id);
                 state.last_extent_map_write_tx.remove(&inode_id);
                 state.known_inode_ids.remove(&inode_id);
                 state.dirty_inodes.insert(inode_id);
@@ -262,8 +262,8 @@ mod tests {
             dirty_dirs: Default::default(),
             quota_table: Default::default(),
             space_accounting: Default::default(),
-            last_inode_write_tx: BTreeMap::new(),
-            last_dir_write_tx: BTreeMap::new(),
+            committed_inode_keys: BTreeMap::new(),
+            committed_directory_keys: BTreeMap::new(),
             known_inode_ids: {
                 let mut ids = std::collections::BTreeSet::new();
                 ids.insert(root_inode_id);
