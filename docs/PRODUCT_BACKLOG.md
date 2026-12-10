@@ -1947,6 +1947,10 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
+**Taken — reuse the bounded FUSE write predecessor manifest at seal (snajpagent):**
+carry only a small validated manifest from singleton detached preparation;
+check its exact live raw identity before avoiding the second guarded read.
+
 **Detached mounted FUSE overwrite across two materialized chunks:** on a raw
 singleton, one read lease protects both predecessors and sealing rechecks
 both births. Root fsync completed during the held member read for a 128 KiB
