@@ -94,7 +94,7 @@ fn completed_body_with_changed_predecessor_does_not_enter_the_filesystem() {
     let handle = engine.open(file.inode_id, O_WRONLY, &ctx).unwrap();
     let grain = content_chunk_size() as usize;
     let payload: Vec<_> = (0..grain).map(|i| (i / 59 ^ i / 1021) as u8).collect();
-    let mut attempt = engine.begin_deferred_write(&handle, payload.into()).unwrap()
+    let mut attempt = engine.begin_deferred_write(&handle, &payload).unwrap()
         .expect("file fits the staged carrier");
 
     let owner = engine.shared_pool_owner();
@@ -216,7 +216,7 @@ fn changed_predecessor_discards_completed_frame_before_member_post() {
     assert!(grain >= 64 << 10);
     let mut release = OpenOptions::new().read(true).write(true).open(_dir.path().join("gate")).unwrap();
     File::create(_dir.path().join("arm")).unwrap();
-    let mut attempt = engine.begin_deferred_write(&handle, payload.into()).unwrap().unwrap();
+    let mut attempt = engine.begin_deferred_write(&handle, &payload).unwrap().unwrap();
     let end = Instant::now() + Duration::from_secs(8);
     loop {
         assert!(matches!(attempt.poll(), Poll::Pending));

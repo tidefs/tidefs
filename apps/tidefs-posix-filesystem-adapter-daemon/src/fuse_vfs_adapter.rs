@@ -3092,7 +3092,6 @@ struct DeferredFuseWrite {
 #[cfg(target_os = "linux")]
 struct HostFileWrite {
     pending: Box<dyn tidefs_vfs_engine::DeferredWrite>,
-    data: Arc<[u8]>,
     handle: EngineFileHandle,
     direct: bool,
 }
@@ -5802,9 +5801,8 @@ impl FuseVfsAdapter {
         enforce_append_only_write_guard(raw_flags, attr.posix.size == 0)?;
         // The detached admission checks policy and writable authority without
         // claiming the append frontier. Normal fallback checks its own gate.
-        let data = Arc::<[u8]>::from(data);
-        Ok(engine.begin_deferred_write(&handle, Arc::clone(&data))?
-            .map(|pending| HostFileWrite { pending, data, handle, direct }))
+        Ok(engine.begin_deferred_write(&handle, data)?
+            .map(|pending| HostFileWrite { pending, handle, direct }))
     }
 
     #[cfg(target_os = "linux")]
@@ -9833,14 +9831,14 @@ impl Filesystem for FuseVfsAdapter {
             };
             let DeferredFuseWrite { work, ino, fh, ctx, flags, started, reply, .. } =
                 self.deferred_writes.swap_remove(index);
-            let HostFileWrite { pending, data, handle, direct } = work;
-            drop(pending);
+            let HostFileWrite { mut pending, handle, direct } = work;
+            let data = pending.finish();
             let result = match result {
                 Ok(Some(written)) if direct => {
                     self.remember_writeback_inode(ino);
                     self.invalidate_caches_after_direct_write(ino, 0, u64::from(written));
                     self.reconcile_dirty_mirrors_for_authoritative_range(ino, 0, u64::from(written),
-                        AuthoritativeRangePayload::Bytes(&data))
+                        AuthoritativeRangePayload::Bytes(data))
                         .map(|()| {
                             self.invalidate_inode_metadata_local(ino);
                             self.mark_relatime_read_atime_pending_after_write(ino);
@@ -9853,11 +9851,11 @@ impl Filesystem for FuseVfsAdapter {
                     // This path cannot fill partial pages from a member.
                     let _reconcile = self.write_cache_reconciliation.lock(ino);
                     let engine = self.engine.lock().unwrap();
-                    self.mark_dirty_after_write(&**engine, &ctx, &handle, ino, 0, written, &data, flags.write);
+                    self.mark_dirty_after_write(&**engine, &ctx, &handle, ino, 0, written, data, flags.write);
                     self.mark_relatime_read_atime_pending_after_write(ino);
                     Ok(written)
                 }
-                Ok(None) => self.dispatch_write_with_request_flags(&ctx, ino, fh, 0, &data, flags),
+                Ok(None) => self.dispatch_write_with_request_flags(&ctx, ino, fh, 0, data, flags),
                 Err(error) => Err(error),
             };
             crate::observability::HIST_WRITE.record(started.elapsed());

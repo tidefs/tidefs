@@ -2504,6 +2504,57 @@ impl Drop for ParkedBodyCredit {
 }
 
 #[cfg(target_os = "linux")]
+struct DetachedInputBudget {
+    limit: u64,
+    used: AtomicU64,
+}
+
+#[cfg(target_os = "linux")]
+impl DetachedInputBudget {
+    fn new() -> Self {
+        // Two active body slots and two parked admissions by default. Keep
+        // the reply payload charged even if its body or receipt has retired.
+        let count = std::env::var("TIDEFS_TEST_DETACHED_INPUT_SLOTS").ok()
+            .and_then(|n| n.parse::<u64>().ok()).filter(|n| (1..=4).contains(n)).unwrap_or(4);
+        Self { limit: count * u64::from(content_chunk_size().min(256 * 1024)), used: AtomicU64::new(0) }
+    }
+
+    fn copy(self: &Arc<Self>, bytes: &[u8]) -> Result<DetachedInput> {
+        let len = bytes.len() as u64;
+        if self.used.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+            used.checked_add(len).filter(|&next| next <= self.limit)
+        }).is_err() {
+            if std::env::var_os("TIDEFS_FUSE_OP_DIAGNOSTICS").is_some() {
+                eprintln!("tidefs-diagnostic: detached input byte limit refused len={len}");
+            }
+            return Err(FileSystemError::DetachedInputCreditFull);
+        }
+        let credit = DetachedInputCredit { budget: Arc::clone(self), len };
+        Ok(DetachedInput { bytes: bytes.into(), _credit: credit })
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct DetachedInput {
+    // Drop payload before returning its credit.
+    bytes: Box<[u8]>,
+    _credit: DetachedInputCredit,
+}
+
+#[cfg(target_os = "linux")]
+struct DetachedInputCredit {
+    budget: Arc<DetachedInputBudget>,
+    len: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for DetachedInputCredit {
+    fn drop(&mut self) {
+        self.budget.used.fetch_sub(self.len, Ordering::Relaxed);
+    }
+}
+
+#[cfg(target_os = "linux")]
 enum DetachedFileWritePhase {
     Admission(tidefs_local_object_store::BodyAdmissionWait),
     Body(tidefs_local_object_store::PendingRawBody),
@@ -2521,7 +2572,7 @@ struct DetachedNewFileWrite {
     prepared: Option<PreparedFileChunks>,
     phase: DetachedFileWritePhase,
     credit: Option<ParkedBodyCredit>,
-    bytes: Arc<[u8]>,
+    input: DetachedInput,
     timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
 }
 
@@ -2540,7 +2591,7 @@ impl DetachedNewFileWrite {
 
     fn admit_body(&mut self) -> Result<bool> {
         use tidefs_local_object_store::pool::RawBodyAdmission;
-        let len = encoding::chunk_wire_len(self.bytes.len() as u64);
+        let len = encoding::chunk_wire_len(self.input.bytes.len() as u64);
         let shared = self.owner.clone();
         let (target, policy, body) = {
             let mut owner = shared.lock_selected();
@@ -2568,12 +2619,12 @@ impl DetachedNewFileWrite {
             };
             self.version = owner.bump_generation();
             let mut target = self.predecessor.clone();
-            target.size = self.bytes.len() as u64;
+            target.size = self.input.bytes.len() as u64;
             target.data_version = self.version;
             (target, owner.filesystem.content_compression_policy.clone(), body)
         };
         self.credit.take();
-        let prepared = PreparedFileChunks::new_file_chunk(&target, &self.bytes, &policy)?;
+        let prepared = PreparedFileChunks::new_file_chunk(&target, &self.input.bytes, &policy)?;
         self.phase = DetachedFileWritePhase::Body(body.prepare(prepared.first_encoded_chunk())?);
         self.prepared = Some(prepared);
         Ok(true)
@@ -2647,9 +2698,9 @@ impl DetachedNewFileWrite {
                     let mut prepared = prepared.expect("stable body enters acceptance once");
                     prepared.attach_applied_body(applied);
                     owner.write_file_by_inode_with_ancestors(self.inode, &ancestors, "deferred file handle", 0,
-                        &self.bytes, Some((self.version, prepared)))?;
+                        &self.input.bytes, Some((self.version, prepared)))?;
                     let _ = owner.apply_deferred_timestamp_update(self.inode, TimestampUpdate::Write, self.timestamp);
-                    Ok(Ready(Some(self.bytes.len() as u32)))
+                    Ok(Ready(Some(self.input.bytes.len() as u32)))
                 });
             }
             Done => return Ok(Ready(None)),
@@ -2665,7 +2716,7 @@ impl DetachedNewFileWrite {
                 return Ok(Pending);
             }
             let mut target = self.predecessor.clone();
-            target.size = self.bytes.len() as u64;
+            target.size = self.input.bytes.len() as u64;
             target.data_version = self.version;
             let parent = owner.object_keyspace().scope(content_object_key_for_version(self.inode, self.version));
             let first_chunk = self.prepared.as_ref().expect("stable body has a prepared chunk");
@@ -2696,6 +2747,13 @@ impl tidefs_vfs_engine::DeferredWrite for DetachedNewFileWrite {
 
     fn is_waiting_for_admission(&self) -> bool {
         matches!(self.phase, DetachedFileWritePhase::Admission(_))
+    }
+
+    fn finish(&mut self) -> &[u8] {
+        self.phase = DetachedFileWritePhase::Done;
+        self.prepared.take();
+        self.credit.take();
+        &self.input.bytes
     }
 
     fn poll(&mut self) -> std::task::Poll<std::result::Result<Option<u32>, tidefs_vfs_engine::Errno>> {
@@ -2786,6 +2844,8 @@ pub struct SharedPoolDatasetOwner {
     mounted_barrier_replies: Arc<AtomicU64>,
     #[cfg(target_os = "linux")]
     parked_body_replies: Arc<AtomicU64>,
+    #[cfg(target_os = "linux")]
+    detached_input_budget: Arc<DetachedInputBudget>,
     attached: bool,
 }
 
@@ -2826,6 +2886,8 @@ impl SharedPoolDatasetOwner {
             mounted_barrier_replies: Arc::default(),
             #[cfg(target_os = "linux")]
             parked_body_replies: Arc::default(),
+            #[cfg(target_os = "linux")]
+            detached_input_budget: Arc::new(DetachedInputBudget::new()),
             attached: false,
             dataset,
         }
@@ -2983,7 +3045,7 @@ impl SharedPoolDatasetOwner {
 
     #[cfg(target_os = "linux")]
     fn begin_detached_new_file_write(
-        &self, inode: InodeId, bytes: Arc<[u8]>,
+        &self, inode: InodeId, bytes: &[u8],
         timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
     ) -> Result<Option<Box<dyn tidefs_vfs_engine::DeferredWrite>>> {
         let grain = content_chunk_size() as usize;
@@ -3009,7 +3071,8 @@ impl SharedPoolDatasetOwner {
         };
         let mut attempt = DetachedNewFileWrite {
             owner: self.clone(), inode, predecessor, version: 0, prepared: None,
-            phase: DetachedFileWritePhase::Done, credit: None, bytes, timestamp,
+            phase: DetachedFileWritePhase::Done, credit: None,
+            input: self.detached_input_budget.copy(bytes)?, timestamp,
         };
         if attempt.admit_body()? { Ok(Some(Box::new(attempt))) } else { Ok(None) }
     }
@@ -3273,6 +3336,8 @@ impl SharedPoolDatasetOwner {
             mounted_barrier_replies: Arc::clone(&self.mounted_barrier_replies),
             #[cfg(target_os = "linux")]
             parked_body_replies: Arc::clone(&self.parked_body_replies),
+            #[cfg(target_os = "linux")]
+            detached_input_budget: Arc::clone(&self.detached_input_budget),
             attached: true,
             dataset,
         })

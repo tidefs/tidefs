@@ -1895,6 +1895,9 @@ pub trait DeferredWrite: Send {
     /// without losing the result of a media operation.
     fn is_waiting_for_admission(&self) -> bool { false }
     fn readiness(&self, out: &mut Vec<i32>);
+    /// Retire the detached phase before reconciliation or synchronous fallback.
+    /// The one owned payload remains valid and charged until this reply drops.
+    fn finish(&mut self) -> &[u8];
     /// A changed predecessor asks ingress to revalidate and dispatch anew.
     fn poll(&mut self) -> core::task::Poll<Result<Option<u32>, Errno>>;
 }
@@ -1940,7 +1943,7 @@ pub trait VfsEngineStatFs: VfsEngine {
     }
 
     #[cfg(target_os = "linux")]
-    fn begin_deferred_write(&self, _handle: &EngineFileHandle, _bytes: alloc::sync::Arc<[u8]>)
+    fn begin_deferred_write(&self, _handle: &EngineFileHandle, _bytes: &[u8])
         -> Result<Option<alloc::boxed::Box<dyn DeferredWrite>>, Errno>
     {
         Ok(None)

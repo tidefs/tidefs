@@ -78,6 +78,8 @@ pub enum FileSystemError {
     },
     /// An eligible body did not touch media and could not queue for admission.
     DetachedBodyQueueFull,
+    /// The Pool cannot own another detached write payload.
+    DetachedInputCreditFull,
     AdvisoryLockConflict {
         conflict: LockConflict,
     },
@@ -346,6 +348,7 @@ impl fmt::Display for FileSystemError {
                 "cannot perform {operation} after an uncertain committed-root publication; reopen the filesystem first"
             ),
             Self::DetachedBodyQueueFull => write!(f, "detached body admission queue is full"),
+            Self::DetachedInputCreditFull => write!(f, "detached write input byte limit reached"),
             Self::AdvisoryLockConflict { conflict } => {
                 write!(f, "advisory lock conflicts with {conflict:?}")
             }

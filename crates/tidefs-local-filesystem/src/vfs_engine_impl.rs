@@ -134,7 +134,7 @@ fn build_child_path(parent_path: &str, name: &[u8]) -> std::result::Result<Strin
 pub(crate) fn map_errno(err: &FileSystemError) -> Errno {
     match err {
         FileSystemError::NotFound { .. } => Errno::ENOENT,
-        FileSystemError::DetachedBodyQueueFull => Errno::EAGAIN,
+        FileSystemError::DetachedBodyQueueFull | FileSystemError::DetachedInputCreditFull => Errno::EAGAIN,
         FileSystemError::AlreadyExists { .. } => Errno::EEXIST,
         FileSystemError::NotDirectory { .. } => Errno::ENOTDIR,
         FileSystemError::AclValidationFailed { .. } => Errno::EINVAL,
@@ -8479,7 +8479,7 @@ impl VfsEngineStatFs for VfsLocalFileSystem {
     }
 
     #[cfg(target_os = "linux")]
-    fn begin_deferred_write(&self, handle: &EngineFileHandle, bytes: std::sync::Arc<[u8]>)
+    fn begin_deferred_write(&self, handle: &EngineFileHandle, bytes: &[u8])
         -> std::result::Result<Option<Box<dyn tidefs_vfs_engine::DeferredWrite>>, Errno>
     {
         if self.read_only {
