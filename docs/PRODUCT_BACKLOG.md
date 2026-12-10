@@ -12978,10 +12978,11 @@ The runtime remains private. This validates overlap for a committed file
 beside a new-file append on direct 2+1 members, not concurrent allocator
 ownership, degraded EC reads or matched OpenZFS performance.
 
-**Taken — snajpagent, hosted EC manifest:** fetch and verify the bounded
-file manifest on the host read lane for clean read-only 2+1 imports.
-Continue to chunk selection only after matching the manifest to the
-admitted inode. Check FUSE progress and faults on disposable media.
+**Hosted EC manifest, private candidate:** clean read-only 2+1 imports
+fetch the bounded content layout through the host read lane before posting
+chunks. Holding the manifest no longer blocked unrelated same-mount reads.
+Both damage and interruption prevented chunk submission. See the
+[manifest checks](../validation/performance/hosted-ec/READ-MANIFEST.md).
 
 **Hosted initial EC receipts, private candidate:** read all three pinned
 receipt copies with the data shards on clean read-only 2+1 imports. A held

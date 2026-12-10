@@ -55,3 +55,6 @@ The runtime remains private.
 | Candidate parity receipt hold | `084b900ce09f64bd0460842f5fa52d4408a7f8212937073f6020977e7f90aa4f` |
 | Damaged parity receipt | `7475d22656eb919a66bb7d46efca6efbb728f286503bb644ca491e69aac1340d` |
 | Ordinary comparison | `782fa302f3331b706289421a59cbd001854b9b3eed38bebdcb2d50a502e42f1a` |
+
+The [manifest follow-up](READ-MANIFEST.md) moves bounded content-layout
+reads onto the provider before selecting the file chunks.
