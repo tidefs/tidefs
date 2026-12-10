@@ -10642,6 +10642,10 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, overlapping FUSE file sync:** retain file sync
+requests arriving during posted EC preflush without taking the inline
+path. Exercise a later write to the same inode, independent I/O and reopen.
+
 **Mounted EC preflush overlap, private candidate:** `f28d74bf0`
 returns the Linux FUSE dispatcher to ingress while the host provider
 reads back an eligible bounded new-file batch. The dirty buffer remains
