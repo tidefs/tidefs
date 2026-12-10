@@ -15609,6 +15609,12 @@ at byte 282624. `bc51c8acf` uses the exact Pool claim to check the volume
 through a read-only projection of the canonical Pool before writable
 recovery. Mounted admission, the format, and write barriers are unchanged.
 
+**Taken — session 926a, standalone ublk host preflight.** Refuse a host
+without the ordinary recovery-capable ublk control interface before taking
+Pool custody or performing writable recovery. Exercise an unavailable
+host and a valid retry on the same recorded member. Keep mounted routing
+and exact same-boot disk recovery unchanged.
+
 The Linux `7.0.0-44-generic` release build from `486e04601` refused the
 missing target twice without publishing a ublk slot or changing either
 member image (full SHA-256 comparison). A fresh guest attached the valid
