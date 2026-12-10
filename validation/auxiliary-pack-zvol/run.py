@@ -341,6 +341,27 @@ def expect_io_error(fd, page):
     else:
         raise AssertionError('damaged or fenced binding still served bytes')
 
+def fail_first_pack_pair(cli, work, replayable, shim):
+    _, packs, args, data = fixture(cli, work, replayable)
+    log = work / 'first-pair.log'
+    inject = ('-E', f'LD_PRELOAD={shim.resolve(strict=True)}', '-E', f'TIDEFS_FAIL_PACK_FIRST={packs}')
+    with attach(args, log, packs, work / 'first-pair.trace', inject) as disk:
+        wait_for_packs(packs, log)
+        with direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, BLOCK) as page:
+            assert os.preadv(fd, [page], 0) == BLOCK and page[:] == data[:BLOCK]
+            damage_first_pack_frame(fd, page, packs, data)
+            assert os.preadv(fd, [page], 0) == BLOCK and page[:] == data[:BLOCK]
+    with attach([*args, '--read-only'], work / 'member-reopen.log') as disk:
+        with direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, BLOCK) as page:
+            assert os.preadv(fd, [page], 0) == BLOCK and page[:] == data[:BLOCK]
+    report = log.read_text()
+    assert report.count('injected first pack pair EIO') == 4, report
+    # Each 4 KiB request reads two frames. A damaged header refuses both;
+    # a damaged first frame refuses only that frame.
+    assert 'auxiliary pack reads=5 fallbacks=3 ' in report, report
+    print('first pair EIO: exact sector retries; three verified member fallbacks for damage', flush=True)
+
+
 def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_root, expect_spans, fail_span,
             expect_binding, short_binding, frame_alloc_probe):
     member, packs, args, data = fixture(cli, work, replayable)
@@ -467,12 +488,18 @@ if __name__ == '__main__':
     parser.add_argument('--expect-spans', action='store_true', help='require bounded wide reads and test interior damage')
     parser.add_argument('--fail-pack-span', type=Path, help='inject wide pack I/O errors with this shim')
     parser.add_argument('--short-root-read', type=Path, help='inject a short combined backup read with this shim')
+    parser.add_argument('--fail-first-pack-pair', type=Path,
+                        help='inject an I/O error on the combined pack header and first frame')
     parser.add_argument('--expect-binding-pair', action='store_true', help='require one combined catalog and map root read')
     parser.add_argument('--short-binding-pair', type=Path, help='shorten only the packed arm binding read with this shim')
     parser.add_argument('--frame-alloc-probe', type=Path, help='trace mallocs of one frame payload on glibc')
     parser.add_argument('--control', nargs=2, metavar=('CLI', 'SHA256'),
                         help='interleave a second pinned pack build with this build and the zvol')
     opts = parser.parse_args()
+    if opts.fail_first_pack_pair and (not opts.trace_reads or any((
+            opts.expect_combined, opts.expect_root_pairs, opts.expect_spans, opts.fail_pack_span,
+            opts.short_root_read, opts.expect_binding_pair, opts.short_binding_pair, opts.frame_alloc_probe))):
+        parser.error('--fail-first-pack-pair requires a separate --trace-reads run')
     if opts.expect_combined and not opts.trace_reads:
         parser.error('--expect-combined requires --trace-reads')
     if opts.expect_spans and (not opts.trace_reads or opts.expect_combined):
@@ -507,7 +534,9 @@ if __name__ == '__main__':
         print('pack-before', opts.control[1], flush=True)
     work.mkdir(mode=0o700)
     print(opts.sha, command('uname', '-r'), 'replayable' if opts.replayable else 'append-only', flush=True)
-    if opts.trace_reads:
+    if opts.fail_first_pack_pair:
+        fail_first_pack_pair(cli, work, opts.replayable, opts.fail_first_pack_pair)
+    elif opts.trace_reads:
         profile(cli, work, opts.replayable, opts.expect_combined, opts.expect_root_pairs,
                 opts.short_root_read, opts.expect_spans, opts.fail_pack_span,
                 opts.expect_binding_pair, opts.short_binding_pair,
