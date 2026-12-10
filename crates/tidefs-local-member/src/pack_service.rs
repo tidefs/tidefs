@@ -291,14 +291,15 @@ impl CopyService {
             if self.stop.load(Ordering::Acquire) {
                 return Err(Error::WriterFenced);
             }
-            let local_follow = self.follow && self.mirror.is_none();
-            let reuse = if local_follow {
+            // Mirroring consumes the finished local plan, including any
+            // whole packs verified again for this cut.
+            let reuse = if self.follow {
                 plan.offer_reuse(&o, self.target, limit)?
             } else {
                 None
             };
             let batch = if reuse.is_none() {
-                let limit = if local_follow { plan.local_stage_limit(&o, self.target, limit) } else { limit };
+                let limit = if self.follow { plan.local_stage_limit(&o, self.target, limit) } else { limit };
                 plan.stage(&mut o, self.target, limit, None)?
             } else {
                 None
@@ -373,11 +374,7 @@ impl CopyService {
                     // cut; otherwise keep the existing stale-copy fallback.
                     let (withdrawn, old) = {
                         let mut owner = shared.lock().map_err(|_| Error::WriterFenced)?;
-                        let withdrawn = if self.mirror.is_none() {
-                            plan.withdraw_failed_pack(&mut owner, count as usize)?
-                        } else {
-                            None
-                        };
+                        let withdrawn = plan.withdraw_failed_pack(&mut owner, count as usize)?;
                         let old = if withdrawn.is_none() {
                             owner.take_stale_pack_after_capacity_refusal(&self.store)?
                         } else {
