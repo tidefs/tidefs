@@ -15688,9 +15688,8 @@ impl Pool {
         named: &BTreeSet<ObjectKey>,
         latest: Option<ObjectKey>,
         files: &[ObjectKey],
-        mut permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
+        permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
     ) -> Result<(u64, Vec<ObjectKey>)> {
-        let root = Self::canonical_root_key();
         let retirement = if files.is_empty() {
             None
         } else {
@@ -15716,6 +15715,29 @@ impl Pool {
         let Some(attempt) = self.devices[0].store_mut().begin_raw_online_checkpoint(retirement) else {
             return Ok((0, Vec::new()));
         };
+        match self.plan_raw_checkpoint_retirement(canonical, named, latest, files, permits_file_payload) {
+            Ok(Some(plan)) => self.install_raw_retirement(plan, files, attempt),
+            Ok(None) => Ok((0, Vec::new())),
+            Err(error) => {
+                // No installation has started. An incomplete read gives no
+                // evidence about fit or eligibility at this frontier.
+                if matches!(&error, StoreError::Io { operation, .. } if operation.starts_with("read")) {
+                    self.devices[0].store_mut().refund_unread_raw_checkpoint_attempt(attempt);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn plan_raw_checkpoint_retirement(
+        &self,
+        canonical: Option<crate::store::RawPoolCheckpointProjection>,
+        named: &BTreeSet<ObjectKey>,
+        latest: Option<ObjectKey>,
+        files: &[ObjectKey],
+        mut permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
+    ) -> Result<Option<crate::store::RawCheckpointPlan>> {
+        let root = Self::canonical_root_key();
         let candidates: Vec<_> = named.iter().copied().chain(files.iter().copied())
             .filter(|&key| key != root && Some(key) != latest
                 && !crate::is_pool_placement_scan_internal_key(key)
@@ -15759,10 +15781,10 @@ impl Pool {
             if verified.len() == plan.omitted_keys().len()
                 && named.iter().all(|key| plan.omitted_keys().binary_search(key).is_ok())
             {
-                return self.install_raw_retirement(plan, files, attempt);
+                return Ok(Some(plan));
             }
         } else if named.is_empty() {
-            return Ok((0, Vec::new()));
+            return Ok(None);
         }
         // If a named batch is incomplete, it cannot spend its nomination
         // history. A separately verified file pair can still advance.
@@ -15770,10 +15792,7 @@ impl Pool {
             authorities.truncate(auxiliary_len);
             verified.retain(|(key, _)| !named.contains(key));
         }
-        let Some(plan) = self.devices[0].store().plan_raw_checkpoint(&[], true, &authorities, &verified, verified_ceiling, retire_store_usage)? else {
-            return Ok((0, Vec::new()));
-        };
-        self.install_raw_retirement(plan, files, attempt)
+        self.devices[0].store().plan_raw_checkpoint(&[], true, &authorities, &verified, verified_ceiling, retire_store_usage)
     }
 
     fn install_raw_retirement(
