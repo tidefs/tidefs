@@ -5207,6 +5207,12 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, exact canonical selector execution plan:**
+separate the ordered pair of copy I/O operations from accepting the new
+in-memory choice. Keep the existing publisher, media layout, and raw
+checkpoint stop-header work unchanged. Check stale completions and copy
+failure before changing mounted scheduling.
+
 **Canonical receipt selector, private singleton baseline:** a new
 ordinary write waited in the Linux FUSE kernel while the owner was held
 at either selector copy. The owner did not consume the request, and the
