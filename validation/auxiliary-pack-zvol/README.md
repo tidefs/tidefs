@@ -20,6 +20,49 @@ fallbacks after drain. Throughput includes data comparison; p95 measures
 `preadv` only. The runner exports its own zpool and detaches its loop
 device. Logs and scratch files remain in the supplied directory.
 
+## Sustained comparison and pack lifecycle
+
+Add `--samples 8192` to the comparison command to use longer batches.
+The runner reports the time to attach, the time after attach until all
+pack names appear, and the time to detach. Pack names can appear before
+verification completes. The runner keeps a separate 500 ms settling
+wait and verifies pack use by counting hits and checking for fallbacks
+on detach. None of these lifecycle intervals is included in warm IOPS
+or read p95.
+
+Linux `7.0.0-44-generic`, six shared vCPUs, OpenZFS userspace `2.2.2`
+and kernel module `2.4.1`; optimized Cargo CLI from `tidefs/tidefs@0842ae0af`
+(SHA-256 `5f1aa140aa7a10b4e6a33ab18da462dd804c71cf5f2d51b9f383b29e5e085ac8`).
+Three rotated trials checked 8,192 reads per arm and size, for 147,456
+exact timed reads. Each pack arm reported 291,202 frame hits including
+warm-up, with no fallbacks.
+
+| Arm | Read | Trial IOPS | Trial p95 (ms) | Median IOPS / p95 (ms) |
+| --- | ---: | --- | --- | ---: |
+| zvol | 4 KiB | 7,710 / 12,344 / 7,803 | 0.159 / 0.092 / 0.146 | 7,803 / 0.146 |
+| member | 4 KiB | 4,144 / 5,812 / 4,161 | 0.277 / 0.212 / 0.285 | 4,161 / 0.277 |
+| pack | 4 KiB | 5,096 / 4,928 / 3,310 | 0.242 / 0.259 / 0.352 | 4,928 / 0.259 |
+| zvol | 128 KiB | 4,577 / 6,370 / 4,514 | 0.202 / 0.148 / 0.191 | 4,577 / 0.191 |
+| member | 128 KiB | 1,630 / 1,534 / 1,517 | 0.673 / 0.707 / 0.678 | 1,534 / 0.678 |
+| pack | 128 KiB | 2,117 / 2,120 / 1,605 | 0.591 / 0.608 / 0.689 | 2,117 / 0.608 |
+
+The pack reached 63% and 46% of zvol median throughput at 4 KiB and
+128 KiB, respectively, with 1.78× and 3.18× its p95. The reference's
+worst deviations from the median were 58% and 39% for throughput and
+37% and 23% for p95. Guest CPU steal ranged from 0.9% to 14.6%.
+This did not meet the 5% noise allowance or show OpenZFS parity.
+
+The runner first observed all pack names 224–267 ms after attach.
+Command-to-detach time was 165 ms rounded on both ublk arms; this
+includes device teardown, not only pack retirement. A separate trace
+with `--expect-root-pairs --expect-binding-pair` confirmed that at
+128 KiB, packs lowered member preads from 38–39 to five and added
+eight or nine pack preads. Both arms still checked the member root
+pairs, catalog, and map. Damage in either binding sector fenced the
+attachment before pack I/O; a fresh attachment after restoration read
+exact bytes. These observations do not measure physical NVMe, cold
+read performance, or lifecycle payback.
+
 ## First measurement
 
 Linux `7.0.0-44-generic`, six vCPUs, OpenZFS userspace `2.2.2` and kernel

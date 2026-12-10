@@ -13954,10 +13954,14 @@ fallbacks during the timing. Wide reads improved in each pair (median
 and guest CPU steal ranged from 31% to 38%. This does not qualify small
 reads, OpenZFS parity, or a cache tier.
 
-**Taken — Pool cache delivery:** measure sustained canonical ublk reads
-with the current auxiliary pack, the same member without packs, and a
-matched zvol. Report pack readiness and teardown outside the warm timing.
-No new cache policy or receipt changes.
+The [sustained auxiliary-pack comparison](../validation/auxiliary-pack-zvol/README.md#sustained-comparison-and-pack-lifecycle)
+checked 147,456 exact direct reads across packed ublk, the same member
+without packs, and a zvol. At 128 KiB, packs lowered member preads from
+38–39 to five and added eight or nine pack preads in a separate trace.
+The packed arm reached 63% and 46% of zvol median throughput at 4 KiB
+and 128 KiB. Timing variation exceeded the 5% allowance. In this layout,
+packs reduce member reads, but the result does not qualify new cache
+policy. Damage in either binding sector fenced the read before pack I/O.
 
 The [warm auxiliary-pack comparison](../validation/auxiliary-pack-zvol/README.md)
 did not qualify the existing cache path. Canonical ublk with and without
