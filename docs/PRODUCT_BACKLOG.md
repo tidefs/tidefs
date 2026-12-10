@@ -14866,6 +14866,15 @@ not near-full replacement, physical power loss or OpenZFS performance.
 QA log SHA-256:
 `072d11da83ff65a3491c484942ef3ea5b964c7f64bc841581c462430bbee7e10`.
 
+The exact default Nix install from `d15fa9fb8` did not complete the long
+profile on Linux `7.0.0-44-generic`. At the runner's 1,200-second deadline,
+the last progress marker was 43,008 synced block overwrites. No space
+refusal was observed. The final acknowledgement was not reached, so the
+runner did not qualify the selector pair or run cold recovery. This is a
+failed timed run, not evidence that recovery failed or that every overwrite
+could fit. Console SHA-256:
+`043fe6433704bb53a28c79f21babfd6f399b0306a3ae7f162c45722b951f8933`.
+
 The optional canonical pack worker polls every 250 ms after an idle
 follow-mode tick, rather than every 25 ms. Active work retains its 25 ms
 pacing, and shutdown wakes a parked worker before joining it. Linux traces
