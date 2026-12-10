@@ -73,32 +73,63 @@ Theorem learner_cannot_complete_minority answers slot :
  (forall v, answers (VoterSlot v) -> v = slot) -> ~ voter_majority answers.
 Proof. intros H (a & b & NE & A & B). apply NE. now rewrite (H a A), (H b B). Qed.
 
+(* OpenRaft may start an egress task for its effective (uncommitted)
+   membership. A sender uses the applied admission, not that task, for access. *)
+Definition learner_egress (applied : option nat) candidate authenticated : Prop :=
+ applied = Some candidate /\ authenticated = true.
+
+Theorem learner_egress_needs_committed_exact_identity applied proposed candidate authenticated :
+ applied <> Some proposed -> proposed = candidate ->
+ ~ learner_egress applied candidate authenticated.
+Proof. intros NE -> [H _]. now apply NE. Qed.
+
+Definition admit_once (applied : option nat) candidate :=
+ match applied with None => Some candidate | Some _ => applied end.
+
+Theorem learner_admission_cannot_replace_the_first first next :
+ admit_once (Some first) next = Some first.
+Proof. reflexivity. Qed.
+
+Definition operator_may_admit operator exact_seal verified_leaf : Prop :=
+ operator = true /\ exact_seal = true /\ verified_leaf = true.
+
+Theorem invalid_learner_leaf_cannot_admit operator exact_seal :
+ ~ operator_may_admit operator exact_seal false.
+Proof. intros (_ & _ & H). discriminate. Qed.
+
 (* The candidate records no new epoch. Its identity is the exact learner
    admission, and the reported closure is from the applied member, not the
    replication cursor. A frontier identifies both the log position and root. *)
 Record learner_frontier := LearnerFrontier {
  learner_admission : nat;
  learner_hold : nat;
+ learner_term : nat;
  learner_index : nat;
  learner_root : nat
 }.
 Definition same_frontier a b :=
  (learner_admission a =? learner_admission b) &&
  (learner_hold a =? learner_hold b) &&
+ (learner_term a =? learner_term b) &&
  (learner_index a =? learner_index b) &&
  (learner_root a =? learner_root b).
 
-Definition learner_ready (answers : participant -> Prop) authenticated closed
-    expected reported : Prop :=
- voter_majority answers /\ authenticated = true /\ closed = true /\
- same_frontier expected reported = true.
+Definition learner_ready (before after : participant -> Prop) authenticated closed
+    expected reported final : Prop :=
+ voter_majority before /\ voter_majority after /\ authenticated = true /\ closed = true /\
+ same_frontier expected reported = true /\ same_frontier expected final = true.
 
-Theorem learner_ready_requires_identical_applied_closure answers auth held expected report :
- learner_ready answers auth held expected report ->
- voter_majority answers /\ auth = true /\ held = true /\ report = expected.
+Lemma frontier_equality a b : same_frontier a b = true -> b = a.
 Proof.
- destruct expected, report. unfold learner_ready, same_frontier; simpl.
- intros (Q & A & H & E). repeat split; auto.
- repeat rewrite andb_true_iff in E. destruct E as (((P & I) & J) & R).
- apply Nat.eqb_eq in P, I, J, R. now subst.
+ destruct a, b. unfold same_frontier; simpl. intros E.
+ repeat rewrite andb_true_iff in E. destruct E as ((((A & H) & T) & I) & R).
+ apply Nat.eqb_eq in A, H, T, I, R. now subst.
+Qed.
+
+Theorem learner_ready_requires_identical_applied_closure before after auth held expected report final :
+ learner_ready before after auth held expected report final ->
+ voter_majority before /\ voter_majority after /\ auth = true /\ held = true /\
+ report = expected /\ final = expected.
+Proof.
+ intros (B & A & Auth & H & R & F). repeat split; auto using frontier_equality.
 Qed.
