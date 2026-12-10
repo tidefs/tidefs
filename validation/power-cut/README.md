@@ -192,6 +192,11 @@ before cutting a later write.
 python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --ordinary-ublk-prefix
 ```
 
+A second boot from the seed cuts after the first selector sync. It requires
+one read of the complete prepared prefix and no separate read of the root
+frame before selection. The fresh owner must recover the exact selected
+successor and export cleanly.
+
 In a KVM guest, a named Pool owner hosts both an ordinary FUSE mount and a named ublk
 volume. Seed and acknowledge both, then cut a second VM before the
 consumer's `fsync` returns. The cut requires a completed member barrier

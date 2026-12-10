@@ -127,7 +127,7 @@ def stage(opts, dst):
         run('gzip', '-1', dst / 'boot.cpio')
 
 
-def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_cmdline=""):
+def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_cmdline="", console=None):
     dst = opts.artifacts
     kvm = opts.ordinary_ublk_fence or opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or bool(members) or opts.ordinary_fuse_snapshots or mixed_guest(opts) or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
     machine, cpu = ('q35,accel=kvm', 'host') if kvm else ('q35,accel=tcg', 'max')
@@ -144,7 +144,7 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_
                      '-device', f'virtio-blk-pci,drive={name},serial={serial}'])
     seen = []
     with sp.Popen(argv, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT) as vm, \
-            (dst / f'{mode}.console').open('xb') as log, selectors.DefaultSelector() as poll:
+            (dst / f'{console or mode}.console').open('xb') as log, selectors.DefaultSelector() as poll:
         poll.register(vm.stdout, selectors.EVENT_READ)
         pressure = (opts.ordinary_fuse_pressure or opts.mixed_pressure or
                     opts.mixed_resize_pressure or opts.mixed_hold_pressure)
@@ -444,10 +444,20 @@ def ordinary_ublk_prefix(opts):
     with disk.open('xb') as image:
         image.truncate(128 << 20)
     boot(opts, 'mixed-seed:volume-first', disk, cut_when=('M2:mixed-file-volume-acked',))
+    split = opts.artifacts / 'first-selector.raw'
+    shutil.copyfile(disk, split)
+    no_ack = ('M2:mixed-unexpected-ack',)
     boot(opts, 'mixed-interrupt:volume-first', disk,
          cut_when=('M2:mixed-sync-issued', 'M2:ublk-shared-dependencies-durable '),
-         forbid=('M2:mixed-unexpected-ack',))
+         forbid=no_ack)
+    boot(opts, 'mixed-interrupt:volume-first', split,
+         extra_cmdline='tidefs_count_prepared_root=1', console='mixed-first-selector',
+         cut_when=('M2:mixed-sync-issued', 'M2:mixed-first-member-selected '),
+         expect=('M2:ublk-prepared-root-read-once ',),
+         forbid=no_ack + ('M2:ublk-prepared-root-reread ',))
     boot(opts, 'mixed-advance:volume-first', disk,
+         expect=('M2:mixed-recovered-and-advanced', 'M2:mixed-clean-export'))
+    boot(opts, 'mixed-selected:volume-first', split,
          expect=('M2:mixed-recovered-and-advanced', 'M2:mixed-clean-export'))
     boot(opts, 'mixed-final:volume-first', disk,
          expect=('M2:mixed-successor-exact', 'M2:mixed-clean-export'))

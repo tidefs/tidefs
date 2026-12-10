@@ -21,6 +21,15 @@ static _Thread_local off_t receipt_offset;
 static _Thread_local uint64_t receipt_generation;
 static _Thread_local int shared_prepare;
 static _Thread_local int shared_dependencies;
+// Installed singleton witness: count reads of the exact newly appended
+// root frame up to the first selecting write, not of its predecessor.
+static _Thread_local struct {
+    int fd;
+    off64_t start, root, root_end;
+    size_t len;
+    uint64_t receipt_birth;
+    unsigned int prefixes, extra;
+} root_readback = { .fd = -1 };
 static _Thread_local int mirror_prepare_fd[2] = {-1, -1};
 static _Thread_local uint64_t mirror_prepare_generation[2];
 static _Thread_local int mirror_prepare_synced[2];
@@ -135,7 +144,8 @@ static void observe_checkpoint_batch(int fd, const unsigned char *buf, size_t co
 {
     enum { HEADER = 96, OVERHEAD = HEADER + 16 + 112 };
     if (count < 2 * OVERHEAD + HEADER || memcmp(buf, "VLOSREC1", 8)) return;
-    int want_prefix = access("/mixed-single-prefix", F_OK) == 0;
+    int count_root = access("/count-prepared-root-readback", F_OK) == 0;
+    int want_prefix = count_root || access("/mixed-single-prefix", F_OK) == 0;
     size_t root = 0, records = 0;
     const unsigned char *dependency = NULL;
     uint64_t first_birth = le64_at(buf + 16);
@@ -193,6 +203,15 @@ static void observe_checkpoint_batch(int fd, const unsigned char *buf, size_t co
     }
     if (opened.st_rdev != target.st_rdev) return;
     if (root_fd != -1) _exit(38);
+    if (count_root) {
+        if (root_readback.fd != -1) _exit(86);
+        root_readback.fd = fd;
+        root_readback.start = base;
+        root_readback.len = count;
+        root_readback.root = base + root;
+        root_readback.root_end = base + receipt;
+        root_readback.receipt_birth = le64_at(row + 16);
+    }
     root_fd = fd;
     root_offset = base + root + HEADER;
     root_generation = le64_at(root_frame + HEADER + 10);
@@ -276,6 +295,13 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
     ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
     if (!real) _exit(43);
     ssize_t n = real(fd, buf, count, offset);
+    if (fd == root_readback.fd && n > 0) {
+        if (offset == root_readback.start && (size_t)n == root_readback.len) {
+            ++root_readback.prefixes;
+        } else if (offset < root_readback.root_end && offset + n > root_readback.root) {
+            ++root_readback.extra;
+        }
+    }
     if (n == 88 && offset == 274432 &&
         !memcmp(buf, "TFRAWSEL", 8) && !access("/replace-inventory-receipt-selector", F_OK) &&
         !access("/inventory-prior-receipt-copy", F_OK)) {
@@ -373,6 +399,12 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
             memcpy(&birth, (const char *)buf + 8, sizeof(birth));
             selector_generation = le64toh(selector_generation);
             if (!selector_generation || !le64toh(birth)) _exit(35);
+            if (access("/count-prepared-root-readback", F_OK) == 0) {
+                if (fd != root_readback.fd || le64toh(birth) != root_readback.receipt_birth ||
+                    root_readback.prefixes != 1) _exit(87);
+                mark(root_readback.extra ? "ublk-prepared-root-reread" : "ublk-prepared-root-read-once",
+                     root_readback.root, root_readback.prefixes + root_readback.extra);
+            }
             if (access("/require-mirror-batch", F_OK) == 0 && selector_fd < 0) {
                 if (!mirror_prepare_synced[0] || !mirror_prepare_synced[1] ||
                     !mirror_prepare_generation[0] || mirror_prepare_generation[0] != mirror_prepare_generation[1])

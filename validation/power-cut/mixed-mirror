@@ -99,7 +99,9 @@ if [ "${mode#pressure-reopen}" != "$mode" ]; then
     $bb grep -q 'pool_state=EXPORTED' /layout.log
 fi
 if [ "$mode" = interrupt ]; then
-    if [ -f /mixed-receipt ]; then
+    if [ -f /mixed-single-prefix ] && $bb grep -qw 'tidefs_count_prepared_root=1' /proc/cmdline; then
+        : > /cut-selector; : > /observe-receipt; : > /count-prepared-root-readback
+    elif [ -f /mixed-receipt ]; then
         : > /cut-selector; : > /observe-receipt
         if [ "$($bb cat /mixed-receipt)" = prepare ]; then : > /cut-before-selection; fi
     elif [ ! -f /mixed-erasure ] && [ "$order" = file-first ]; then
