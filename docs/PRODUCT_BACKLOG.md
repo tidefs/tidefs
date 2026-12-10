@@ -21,7 +21,7 @@ not to a newer build or another carrier. No row qualifies a release yet.
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
 | Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), exact sparse reopen and offline snapshot rollback across owner cuts, one-member corruption repair on a mirror, and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. | Close the matched FUSE performance gaps: `generic/001` on `87ad2f3e` was 7.87× ext4 RAID1 (limit 1.25×), and the fixed source-tree slice on `57a9b70b` was 20.10× OpenZFS by elapsed medians. The six-pass near-full FUSE test still fails on pass two in strict and writeback mode. Repeat reuse and recovery on the accepted build. |
-| Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the combined `e2726bf7e` build. | The [matched named ublk run](#local-block-volume-and-shared-transaction-owner) reopened exactly but reached 38.3% of OpenZFS throughput and 2.28× its p95 latency. Retest after reducing durable write cost. |
+| Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the [combined `2927043d` build](#local-block-volume-and-shared-transaction-owner). | The [matched named ublk run](#local-block-volume-and-shared-transaction-owner) reopened exactly but reached 38.3% of OpenZFS throughput and 2.28× its p95 latency. Retest after reducing durable write cost. |
 | Clustered mounted filesystem | A real FUSE holder read exact committed data after leader loss; the small reclaimable voter caught up on its original media. Separate VM cuts checked rename, overwrite, and reopen. | Bound capacity refusal, replay, and fencing across the supported roster; repeat on the combined build. The mounted rename improvement is not matched OpenZFS acceptance. |
 | Clustered block volume | A real Linux ublk holder verified lost-reply recovery and minority refusal. An independent installed run on `0ddaf677` read back all 1,024 blocks before an all-voter VM cut and after recovery over software RoCE. | Repeat sustained I/O and leader/route-loss tests on the combined build. The passing run does not explain every earlier healthy `EIO`. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
 
@@ -10454,6 +10454,17 @@ run is a clean-reopen check, not a power cut or a filesystem space-reuse
 result. Volume destroy and its reclaim plan are unchanged.
 
 ### Local block volume and shared transaction owner
+
+**Standalone reuse through a VM cut.** The default Nix install from
+`tidefs/tidefs@2927043d` used one 16 MiB raw member on Linux
+`7.0.0-44-generic`. One open Linux ublk device completed 4,096 synced
+overwrites and allocated a previously unwritten block. The test killed
+QEMU while that descriptor was open, verified that both raw inventory
+selectors agreed and had advanced, then booted a fresh guest. Named attach
+returned the exact live data and guard; rollback to the retained snapshot
+returned its exact data and holes. This repeats the earlier `e2726bf7e`
+result, not a physical power-loss or throughput test. Install and run log
+SHA-256: `feff6a4d539766acbcbc687587d72ab838eeec214c02717795b8d9fe54e66997`.
 
 **Named volume release preserves admitted sibling writes.** `f9a0b339e`
 prices the immutable reclaim plan and selecting root together for volume,
