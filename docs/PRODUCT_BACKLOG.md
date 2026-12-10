@@ -4228,9 +4228,16 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
-**Taken — snajpagent, bounded raw checkpoint publication:** cap positioned
-transfers for online inventory metadata and span selection. Preserve the
-publication fence, mandatory selector repair, and cold recovery.
+Online raw checkpoints with a selected inventory now submit each metadata
+and selector transfer once. The clean Linux loop-device run kept four reads,
+four writes, and three publication barriers. A simulated short inventory
+write and an interrupted inventory readback stopped before either selector
+write; read-only reopen recovered the predecessor. An interrupted readback
+after the first selector's barrier produced no live acknowledgement or
+second selector write; reopen recovered the successor. All faults fenced the
+live owner without retry. Canonical receipt verification, mandatory selector
+repair, and cold recovery are unchanged. Trace and test report SHA-256:
+`074effe8c5321207cc208749a88ac4dbaa3b8ddd4897406adf310ca7572d4b19`.
 
 The serial raw checkpoint relocator now submits each copy transfer once.
 Fresh 32 MiB Linux loop-device runs kept the healthy 384 KiB write and exact

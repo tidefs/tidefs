@@ -136,18 +136,29 @@ enum RawReceiptLocationCheck {
 }
 
 #[derive(Clone, Copy)]
-enum RawPositionedRead {
+enum RawPositionedIo {
     Recovery,
     SingleAttempt,
 }
 
-impl RawPositionedRead {
+impl RawPositionedIo {
     fn read_at(self, file: &File, dest: &mut [u8], offset: u64) -> io::Result<()> {
         match self {
             Self::Recovery => file.read_exact_at(dest, offset),
             Self::SingleAttempt => {
                 if file.read_at(dest, offset)? != dest.len() {
                     return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                Ok(())
+            }
+        }
+    }
+    fn write_at(self, file: &File, src: &[u8], offset: u64) -> io::Result<()> {
+        match self {
+            Self::Recovery => file.write_all_at(src, offset),
+            Self::SingleAttempt => {
+                if file.write_at(src, offset)? != src.len() {
+                    return Err(io::Error::new(io::ErrorKind::WriteZero, "short raw publication write"));
                 }
                 Ok(())
             }
@@ -1697,7 +1708,7 @@ impl LocalObjectStore {
         device_end: u64,
         checkpoint: Option<raw_span::Checkpoint>,
         pool_bound: bool,
-        framing_read: RawPositionedRead,
+        framing_read: RawPositionedIo,
     ) -> Result<BlockIndexScan> {
         let (mut index, mut history, mut retired_raw_births, next_sequence) = checkpoint
             .map(raw_inventory::decode)
@@ -1815,7 +1826,7 @@ impl LocalObjectStore {
         end: u64,
         location: ObjectLocation,
     ) -> Result<(DecodedStoredRecord, raw_receipt_selection::ReceiptBirth)> {
-        Self::raw_receipt_birth_with_read(file, path, end, location, RawPositionedRead::Recovery)
+        Self::raw_receipt_birth_with_read(file, path, end, location, RawPositionedIo::Recovery)
     }
 
     fn raw_receipt_birth_with_read(
@@ -1823,7 +1834,7 @@ impl LocalObjectStore {
         path: &Path,
         end: u64,
         location: ObjectLocation,
-        read: RawPositionedRead,
+        read: RawPositionedIo,
     ) -> Result<(DecodedStoredRecord, raw_receipt_selection::ReceiptBirth)> {
         let decoded = Self::read_raw_record_with_header_and_read(file, path, end, location, read)?;
         let parent = decoded.header.raw_receipt_parent.ok_or(StoreError::InvalidOptions {
@@ -1871,8 +1882,8 @@ impl LocalObjectStore {
                 });
             }
             let read = match check {
-                RawReceiptLocationCheck::Recover(_) => RawPositionedRead::Recovery,
-                RawReceiptLocationCheck::Expect(..) => RawPositionedRead::SingleAttempt,
+                RawReceiptLocationCheck::Recover(_) => RawPositionedIo::Recovery,
+                RawReceiptLocationCheck::Expect(..) => RawPositionedIo::SingleAttempt,
             };
             let (_, observed) = Self::raw_receipt_birth_with_read(file, path, end, location, read)?;
             if observed != birth {
@@ -1896,7 +1907,7 @@ impl LocalObjectStore {
         range: CheckedRecordRange,
         span_end: Option<u64>,
         next_header: &mut Option<[u8; RECORD_HEADER_LEN]>,
-        framing_read: RawPositionedRead,
+        framing_read: RawPositionedIo,
     ) -> Result<()> {
         if record.format_version != RECORD_FORMAT_VERSION {
             return Err(StoreError::CorruptHeader {
@@ -2971,7 +2982,7 @@ impl LocalObjectStore {
                 device_end,
                 checkpoint,
                 expected_identity.is_some(),
-                RawPositionedRead::Recovery,
+                RawPositionedIo::Recovery,
             )?;
         Self::apply_raw_receipt_selection(
             &file, &device_path, device_end, RawReceiptLocationCheck::Recover(receipt_selection),
@@ -9944,9 +9955,9 @@ impl LocalObjectStore {
             .map_err(|source| io_error("sync raw records before checkpoint", &self.root, source))?;
         let check_live_predecessor = online && active.epoch() != 0;
         let predecessor_read = if check_live_predecessor {
-            RawPositionedRead::SingleAttempt
+            RawPositionedIo::SingleAttempt
         } else {
-            RawPositionedRead::Recovery
+            RawPositionedIo::Recovery
         };
         if !empty {
             self.verify_block_device_tail_terminator_with_read(self.current_offset, predecessor_read)?;
@@ -10007,7 +10018,7 @@ impl LocalObjectStore {
         let checkpoint_bytes = transition.checkpoint_bytes();
         let path = self.root.clone();
         self.sync_with_raw_transition(
-            &path, true, "sync raw member inventory", Some(transition), installed,
+            &path, true, "sync raw member inventory", Some(transition), installed, predecessor_read,
         )?;
         // The fallible work above leaves the live index alone. Install the
         // projection only after the two verified selector writes complete.
@@ -10113,7 +10124,7 @@ impl LocalObjectStore {
             &self.root,
             self.capacity_bytes(),
             from,
-            RawPositionedRead::SingleAttempt,
+            RawPositionedIo::SingleAttempt,
         )?;
         let (payload, _) = source.verify(&self.root, from)?;
         Self::write_inventory_only_put(&self.current_file, &self.root, to, source.header, payload)
@@ -10171,7 +10182,9 @@ impl LocalObjectStore {
             .map(|active| active.prepare_seal(self.current_offset))
             .transpose()?
             .flatten();
-        self.sync_with_raw_transition(path, data_only, operation, transition, Vec::new())
+        self.sync_with_raw_transition(
+            path, data_only, operation, transition, Vec::new(), RawPositionedIo::Recovery,
+        )
     }
 
     fn sync_with_raw_transition(
@@ -10181,18 +10194,19 @@ impl LocalObjectStore {
         operation: &'static str,
         transition: Option<raw_span::Transition>,
         installed: Vec<InventoryInstall>,
+        positioned: RawPositionedIo,
     ) -> Result<()> {
         if let Some(transition) = transition {
             self.raw_span_transition_uncertain = true;
             let result = (|| {
-                transition.stage(&self.current_file, path)?;
+                transition.stage(&self.current_file, path, positioned)?;
                 self.sync_raw_records(path, data_only, operation)?;
                 // The copies and metadata crossed the same barrier. Verify
                 // both before publishing either successor selector.
                 for write in installed {
                     write.verify_readback(&self.current_file, path, self.capacity_bytes())?;
                 }
-                transition.publish(&self.current_file, path)
+                transition.publish(&self.current_file, path, positioned)
             })();
             match result {
                 Ok(next) => {
@@ -10998,7 +11012,7 @@ impl LocalObjectStore {
             record,
             header,
             range,
-            RawPositionedRead::Recovery,
+            RawPositionedIo::Recovery,
         )
     }
 
@@ -11009,7 +11023,7 @@ impl LocalObjectStore {
         record: RecordHeader,
         header: [u8; RECORD_HEADER_LEN],
         range: CheckedRecordRange,
-        framing_read: RawPositionedRead,
+        framing_read: RawPositionedIo,
     ) -> Result<()> {
         let bad_delete = || StoreError::CorruptHeader {
             segment_id: location.segment_id,
@@ -11076,11 +11090,11 @@ impl LocalObjectStore {
     }
 
     fn verify_block_device_tail_terminator(&mut self, offset: u64) -> Result<()> {
-        self.verify_block_device_tail_terminator_with_read(offset, RawPositionedRead::Recovery)
+        self.verify_block_device_tail_terminator_with_read(offset, RawPositionedIo::Recovery)
     }
 
     fn verify_block_device_tail_terminator_with_read(
-        &mut self, offset: u64, read: RawPositionedRead,
+        &mut self, offset: u64, read: RawPositionedIo,
     ) -> Result<()> {
         debug_assert!(self.block_device_mode);
         #[cfg(test)]
@@ -11593,7 +11607,7 @@ impl LocalObjectStore {
         data_end: u64,
         location: ObjectLocation,
     ) -> Result<DecodedStoredRecord> {
-        Self::read_raw_record_with_header_and_read(file, path, data_end, location, RawPositionedRead::Recovery)
+        Self::read_raw_record_with_header_and_read(file, path, data_end, location, RawPositionedIo::Recovery)
     }
 
     fn read_raw_record_with_header_and_read(
@@ -11601,7 +11615,7 @@ impl LocalObjectStore {
         path: &Path,
         data_end: u64,
         location: ObjectLocation,
-        read: RawPositionedRead,
+        read: RawPositionedIo,
     ) -> Result<DecodedStoredRecord> {
         let tail = Self::read_raw_record_tail_with_read(file, path, data_end, location, read)?;
         let mut framing = io::Cursor::new(tail.bytes);
@@ -11622,7 +11636,7 @@ impl LocalObjectStore {
         path: &Path,
         data_end: u64,
         location: ObjectLocation,
-        read: RawPositionedRead,
+        read: RawPositionedIo,
     ) -> Result<RawRecordTail> {
         let mut header = [0_u8; RECORD_HEADER_LEN];
         read.read_at(file, &mut header, location.record_offset)
@@ -12626,7 +12640,7 @@ struct InventoryInstall {
 impl InventoryInstall {
     fn verify_readback(self, file: &File, path: &Path, data_end: u64) -> Result<()> {
         let observed = LocalObjectStore::read_raw_record_tail_with_read(
-            file, path, data_end, self.destination, RawPositionedRead::SingleAttempt,
+            file, path, data_end, self.destination, RawPositionedIo::SingleAttempt,
         )?;
         let (_, digest) = observed.verify(path, self.destination)?;
         if digest != Some(self.digest) {
@@ -14942,7 +14956,7 @@ mod block_device_open_tests {
         let expected = install(header);
         let end = block_bootstrap_data_end();
         let tail = LocalObjectStore::read_raw_record_tail_with_read(
-            &file, &image, end, location, RawPositionedRead::SingleAttempt,
+            &file, &image, end, location, RawPositionedIo::SingleAttempt,
         ).unwrap();
         let (borrowed, digest) = tail.verify(&image, location).unwrap();
         assert_eq!(borrowed, payload);
@@ -15042,9 +15056,9 @@ mod block_device_open_tests {
             // even though it has no selected reference yet.
             held.push(a.record_offset..a_end);
             let transition = active.prepare_checkpoint(limit, inventory, descriptor, held).unwrap().unwrap();
-            transition.stage(disk, &image).unwrap();
+            transition.stage(disk, &image, RawPositionedIo::Recovery).unwrap();
             disk.sync_data().unwrap();
-            transition.publish(disk, &image).unwrap();
+            transition.publish(disk, &image, RawPositionedIo::Recovery).unwrap();
             let selected = reopen();
             assert_eq!(selected.get(a.key).unwrap(), None);
             assert_eq!(selected.get(b.key).unwrap().as_deref(), Some(b_bytes));
@@ -15106,9 +15120,9 @@ mod block_device_open_tests {
         held.push(body_start..descriptor);
         let transition = active.prepare_checkpoint(limit, inventory, descriptor, held).unwrap().unwrap();
         let disk = store.current_file.try_clone().unwrap();
-        transition.stage(&disk, &image).unwrap();
+        transition.stage(&disk, &image, RawPositionedIo::Recovery).unwrap();
         disk.sync_data().unwrap();
-        let member = transition.publish(&disk, &image).unwrap();
+        let member = transition.publish(&disk, &image, RawPositionedIo::Recovery).unwrap();
         assert!(member.end <= body_start || member.start >= descriptor);
         drop(pool);
         let open = || Pool::open(config.clone(), props.clone(), &options).unwrap();
@@ -16189,6 +16203,7 @@ mod block_device_open_tests {
                     "sync raw member inventory",
                     Some(plan.transition),
                     vec![witness],
+                    RawPositionedIo::SingleAttempt,
                 )
                 .is_err());
             assert_eq!(store.raw_span.unwrap().epoch(), active.epoch());
@@ -16325,6 +16340,40 @@ mod block_device_open_tests {
                     if actual == operation && source.kind() == io::ErrorKind::Interrupted));
             assert!(store.ensure_writable("test interrupted predecessor read").is_ok());
             assert!(gate.allows_mutation());
+        } else if let Ok(phase) = std::env::var("TIDEFS_TEST_CHECKPOINT_PUBLICATION_ERROR") {
+            let (operation, kind) = match phase.as_str() {
+                "stage" => ("write raw checkpoint", io::ErrorKind::WriteZero),
+                "metadata" => ("verify raw checkpoint", io::ErrorKind::Interrupted),
+                "selector" => ("verify raw span selector", io::ErrorKind::Interrupted),
+                _ => panic!("unknown publication fault"),
+            };
+            assert!(matches!(store.install_raw_checkpoint(plan, &mut Vec::new()),
+                Err(StoreError::Io { operation: actual, source, .. })
+                    if actual == operation && source.kind() == kind));
+            assert!(!gate.allows_mutation());
+            assert!(gate.transition_requires_reopen());
+            assert!(store.ensure_writable("test interrupted publication").is_err());
+            assert_eq!(store.raw_span.unwrap().epoch(), epoch);
+            assert_eq!((store.current_offset, store.next_sequence), frontier);
+            assert_eq!(store.index_location(&receipt), Some(exact));
+            drop(store);
+            let cold = LocalObjectStore::open_block_device_read_only_existing(
+                &image, block_options(48 << 20), id.pool_guid, id.device_guid,
+            ).unwrap();
+            assert_eq!(cold.next_sequence, frontier.1);
+            assert_eq!(cold.index_location(&receipt), Some(exact));
+            assert_eq!(cold.get(receipt).unwrap().as_deref(), Some(&body[..]));
+            assert_eq!(cold.get(guard).unwrap().as_deref(), Some(&b"retained bytes"[..]));
+            if phase == "selector" {
+                // The first complete selector crossed its barrier, even
+                // though its readback returned no live acknowledgement.
+                assert_eq!(cold.raw_span.unwrap().epoch(), epoch + 1);
+                assert!(cold.version_locations_of(retired).is_empty());
+            } else {
+                assert_eq!(cold.raw_span.unwrap().epoch(), epoch);
+                assert_eq!(cold.current_offset, frontier.0);
+            }
+            return;
         } else {
             assert!(store.install_raw_checkpoint(plan, &mut Vec::new()).unwrap().0 > 0);
             assert!(gate.allows_mutation());

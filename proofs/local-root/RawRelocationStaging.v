@@ -349,3 +349,20 @@ Print Assumptions bounded_framing_call_charge.
 Print Assumptions failed_read_without_mismatch_does_not_fence.
 Print Assumptions read_failure_cannot_authorize_descriptor.
 Print Assumptions short_copy_cannot_select.
+
+(* A failed positioned transfer stops the live publisher. Recovery after
+   a selector attempt may see either selection; it is not a live ack. *)
+Section PublicationSubmission.
+  Inductive publication_cut := IncompleteStage | IncompleteMetadataReadback |
+                                UncertainSelector | BothSelectorsVerified.
+  Definition publishes_live cut :=
+    match cut with BothSelectorsVerified => true | _ => false end.
+  Definition reopen_required cut := negb (publishes_live cut).
+
+  Theorem failed_publication_requires_reopen cut :
+    cut <> BothSelectorsVerified ->
+    publishes_live cut = false /\ reopen_required cut = true.
+  Proof. destruct cut; cbn; intuition. Qed.
+End PublicationSubmission.
+
+Print Assumptions failed_publication_requires_reopen.

@@ -1663,8 +1663,10 @@ full checkpoint cost in any comparison at equal guarantees.
 
 For a nonempty raw inventory of `I` encoded bytes, quote its publication
 separately from copying records or validating the predecessor. Use the already
-encoded transition, not a second encoding or a per-record estimate. With no
-short I/O or retries, publication reads and writes `I + 320` bytes each:
+encoded transition, not a second encoding or a per-record estimate. For an
+online transition from an already-selected inventory, each positioned
+transfer is submitted once. Successful publication reads and writes
+`I + 320` bytes each:
 `I` for the inventory, 144 for the descriptor, and 88 for each of the two
 span selector copies. That is four writes, four reads, and three durability
 barriers. These are requested bytes, not aligned reservations or bytes a
@@ -1676,9 +1678,11 @@ the relocated records, inventory, and descriptor, in that order. Write,
 sync, and verify each selector copy in turn. A damaged record that fails
 readback spends the metadata staging writes and prepare barrier but none of
 the inventory or selector reads or selector writes in this publication.
-It does not get back the I/O it already spent. An uncertain selector write
-still requires the existing fence and recovery path; never fund a new
-attempt by assuming that write did not happen.
+It does not get back the I/O it already spent. Short or failed publication
+transfers stop without retry and keep the existing fence. The first selector
+may already be durable even if its readback fails: cold recovery can select
+the successor, but the live owner grants neither an acknowledgement nor an
+append in the successor window. Do not retry under that owner.
 
 The quote does not cover the initial member sync, tail verification, raw
 span selector repair, receipt selector repair, predecessor descriptor and
@@ -1744,9 +1748,10 @@ stops the checkpoint without fencing. The installer also compares the
 replayed receipt's exact location to the live index before reading its frame.
 A location mismatch fences the owner; a match still requires strict body
 verification. Cold recovery still selects from the on-media copies.
-Before using the budget for admission, bound publication retries and keep
-mandatory selector repair separate from the optional checkpoint credit.
-Keep mandatory recovery and repair on their existing path. For optional
+Before using the budget for admission, bind the combined charges to a real
+caller and reserve them before it starts I/O. Keep mandatory selector repair
+separate from optional checkpoint credit. Cold recovery, initial inventory
+and ordinary span seals keep their existing transfer behavior. For optional
 work, prefer the empty-window case and defer if the width bound is too large.
 For a tighter bound on wide windows, keep the selected inventory's starting
 sequence when installing or reopening it. The difference from the admitted

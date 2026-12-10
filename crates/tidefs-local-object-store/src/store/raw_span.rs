@@ -4,7 +4,7 @@
 //! the fixed selector names its exact bytes. A checkpoint terminates the
 //! descriptor walk and replaces prefix replay with an exact record inventory.
 
-use super::{io_error, BlockStoreIdentity, RawPositionedRead, Result, StoreError, RECORD_HEADER_LEN_U64};
+use super::{io_error, BlockStoreIdentity, RawPositionedIo, Result, StoreError, RECORD_HEADER_LEN_U64};
 use std::fs::File;
 use std::ops::Range;
 use std::os::unix::fs::FileExt;
@@ -165,9 +165,9 @@ impl Active {
         expected: Option<Self>,
     ) -> Result<(Self, Vec<Range<u64>>, Option<Checkpoint>)> {
         let read = if expected.is_some() {
-            RawPositionedRead::SingleAttempt
+            RawPositionedIo::SingleAttempt
         } else {
-            RawPositionedRead::Recovery
+            RawPositionedIo::Recovery
         };
         let mut copies = [None; 2];
         let mut read_error = None;
@@ -345,7 +345,7 @@ impl Active {
 
     pub(super) fn repair_if_needed(&mut self, file: &File, path: &Path) -> Result<()> {
         if let Some(offset) = self.repair_copy {
-            write_selector(file, path, self.selection, self.id, offset)?;
+            write_selector(file, path, self.selection, self.id, offset, RawPositionedIo::Recovery)?;
             self.repair_copy = None;
         }
         Ok(())
@@ -772,24 +772,24 @@ impl Transition {
         self.payload.len() as u64
     }
 
-    pub(super) fn stage(&self, file: &File, path: &Path) -> Result<()> {
+    pub(super) fn stage(&self, file: &File, path: &Path, positioned: RawPositionedIo) -> Result<()> {
         // A selected inventory can name a write range overlapping old
         // records: only virgin serial seals may clear the successor early.
         if !self.payload.is_empty() {
-            file.write_all_at(&self.payload, self.next.selection.tip.offset + ALIGN)
+            positioned.write_at(file, &self.payload, self.next.selection.tip.offset + ALIGN)
                 .map_err(|source| io_error("write raw checkpoint", path, source))?;
         } else {
-            file.write_all_at(&[0; RECORD_HEADER_LEN_U64 as usize], self.next.start)
+            positioned.write_at(file, &[0; RECORD_HEADER_LEN_U64 as usize], self.next.start)
                 .map_err(|source| io_error("initialize raw span successor", path, source))?;
         }
-        file.write_all_at(&self.bytes, self.next.selection.tip.offset)
+        positioned.write_at(file, &self.bytes, self.next.selection.tip.offset)
             .map_err(|source| io_error("write raw span descriptor", path, source))
     }
 
-    pub(super) fn publish(self, file: &File, path: &Path) -> Result<Active> {
+    pub(super) fn publish(self, file: &File, path: &Path, positioned: RawPositionedIo) -> Result<Active> {
         if !self.payload.is_empty() {
             let mut observed = vec![0; self.payload.len()];
-            file.read_exact_at(&mut observed, self.next.selection.tip.offset + ALIGN)
+            positioned.read_at(file, &mut observed, self.next.selection.tip.offset + ALIGN)
                 .map_err(|source| io_error("verify raw checkpoint", path, source))?;
             if observed != self.payload {
                 return Err(invalid("raw checkpoint changed after sync"));
@@ -797,14 +797,14 @@ impl Transition {
         }
         if self.payload.is_empty() {
             let mut successor = [0; RECORD_HEADER_LEN_U64 as usize];
-            file.read_exact_at(&mut successor, self.next.start)
+            positioned.read_at(file, &mut successor, self.next.start)
                 .map_err(|source| io_error("verify raw span successor", path, source))?;
             if successor.iter().any(|byte| *byte != 0) {
                 return Err(invalid("raw span successor was not empty after sync"));
             }
         }
         let mut observed = [0; DESCRIPTOR_LEN];
-        file.read_exact_at(&mut observed, self.next.selection.tip.offset)
+        positioned.read_at(file, &mut observed, self.next.selection.tip.offset)
             .map_err(|source| io_error("verify raw span descriptor", path, source))?;
         if observed != self.bytes {
             return Err(invalid(
@@ -817,7 +817,7 @@ impl Transition {
         // first copy can leave the old choice, but once successor writes can
         // be acknowledged, losing one sector cannot select the predecessor.
         for offset in [first, second] {
-            write_selector(file, path, self.next.selection, self.next.id, offset)?;
+            write_selector(file, path, self.next.selection, self.next.id, offset, positioned)?;
         }
         Ok(self.next)
     }
@@ -829,13 +829,14 @@ fn write_selector(
     selection: Selector,
     id: BlockStoreIdentity,
     offset: u64,
+    positioned: RawPositionedIo,
 ) -> Result<()> {
     let bytes = selection.encode(id);
-    file.write_all_at(&bytes, offset)
+    positioned.write_at(file, &bytes, offset)
         .and_then(|()| file.sync_data())
         .map_err(|source| io_error("publish raw span selector", path, source))?;
     let mut observed = [0; SELECTOR_LEN];
-    file.read_exact_at(&mut observed, offset)
+    positioned.read_at(file, &mut observed, offset)
         .map_err(|source| io_error("verify raw span selector", path, source))?;
     if observed != bytes {
         return Err(invalid("raw span selector failed verification after sync"));
@@ -956,7 +957,7 @@ mod checkpoint_activation_tests {
             .unwrap();
         assert_eq!(transition.next.start, DATA_START);
         assert!(descriptor > cursor);
-        transition.stage(&file, path).unwrap();
+        transition.stage(&file, path, RawPositionedIo::Recovery).unwrap();
         file.sync_data().unwrap();
 
         let (still_old, _, inventory) = Active::recover(&file, path, id, limit).unwrap();
@@ -967,7 +968,7 @@ mod checkpoint_activation_tests {
         assert_eq!(observed, original);
 
         let selected = transition.next.selection;
-        write_selector(&file, path, selected, id, selected.first_copy_offset()).unwrap();
+        write_selector(&file, path, selected, id, selected.first_copy_offset(), RawPositionedIo::Recovery).unwrap();
         let (mut current, _, inventory) = Active::recover(&file, path, id, limit).unwrap();
         assert_eq!(current.selection, selected);
         assert_eq!(inventory.unwrap().payload, payload);
