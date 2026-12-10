@@ -233,3 +233,72 @@ pub(super) fn read(
     }
     Ok(bytes)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paged_threshold_reuses_exact_unchanged_rows() {
+        let keyspace = FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID);
+        let last_inline = (INLINE_BYTES - LOGICAL_HEADER) / ROW_BYTES;
+        let rows = last_inline + 1;
+        let manifest_len = LOGICAL_HEADER + rows * ROW_BYTES;
+        assert!(!requires_pages(last_inline as u64));
+        assert!(requires_pages(rows as u64));
+        let mut logical = vec![0x42; manifest_len];
+        // Force stable anchors about 90 KiB apart. All other row keys
+        // have a nonzero prefix and cannot match the anchor rule.
+        for row in 0..rows {
+            let start = LOGICAL_HEADER + row * ROW_BYTES + 6;
+            logical[start..start + 8].copy_from_slice(&(row as u64).to_le_bytes());
+        }
+        for row in (2048..rows).step_by(2048) {
+            let start = LOGICAL_HEADER + row * ROW_BYTES + 4;
+            logical[start..start + 2].fill(0);
+        }
+        let mut prior = BTreeMap::new();
+        write(keyspace, 1, &logical, None, |key, bytes| {
+            prior.insert(key, bytes.to_vec());
+            Ok(())
+        })
+        .unwrap();
+        let mut ranges = Vec::new();
+        let loaded = read(
+            prior[&keyspace.transaction_manifest(1)].clone(),
+            1,
+            Some(rows as u64),
+            |page| Ok(prior.get(&page.key(keyspace)).cloned()),
+            |page, range| ranges.push((page, range)),
+        )
+        .unwrap();
+        assert_eq!(loaded, logical);
+        assert!(ranges.len() >= 4);
+        let verified = VerifiedPages::from_authenticated(loaded, ranges);
+        logical[8] ^= 1;
+        let mut successor = BTreeMap::new();
+        write(keyspace, 2, &logical, Some(&verified), |key, bytes| {
+            assert!(bytes.len() <= MAX_PAGE);
+            successor.insert(key, bytes.to_vec());
+            Ok(())
+        })
+        .unwrap();
+        let marker = successor[&keyspace.transaction_manifest(2)].clone();
+        let (len, refs) = page_refs(&marker, 2, Some(rows as u64)).unwrap().unwrap();
+        assert_eq!(len, logical.len());
+        assert_eq!(successor.len(), 2, "new header page and directory only");
+        assert!(refs[1..].iter().all(|page| page.tx == 1));
+        let reopened = read(
+            marker,
+            2,
+            Some(rows as u64),
+            |page| {
+                let key = page.key(keyspace);
+                Ok(successor.get(&key).or_else(|| prior.get(&key)).cloned())
+            },
+            |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(reopened, logical);
+    }
+}
