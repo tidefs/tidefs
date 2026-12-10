@@ -1399,11 +1399,25 @@ lost the owner immediately after that sync and reopened read-only with all
 remained about 16 s. This checks two owner cuts, not physical power loss
 or a new OpenZFS comparison.
 
-**Taken — session three, wide raw recovery framing:** compare a bounded
-read window for dense framing during cold raw-member replay on Linux
-FUSE. The reader must still apply the original ordered framing, receipt
-and selected-root checks, with exact reads on speculation failure and no
-changes to online checkpoint I/O or mounted access admission.
+**Completed — bounded cold raw framing.** Cold Pool-member replay reuses
+one 16 KiB read window for dense frames. A large record's footer still
+uses the exact framing pair. A failed speculative read supplies no bytes;
+replay retries the exact range. Framing order, receipt and selected-root
+checks, and online checkpoint I/O are unchanged.
+
+On one Linux loop member, serial candidate/control/candidate runs of
+supervised FUSE import each recovered all 158,193 names and 1 GiB exactly
+after two owner kills. On the control (`05d463560`), writable/read-only
+readiness took 13.410/7.626 s; on the tested source (`371e61d2`), it took
+12.042/7.318 and 12.497/7.164 s. The intervening create and parent sync used
+2,440 sectors and 21 flushes in every run. The release build, two framing
+checks, the torn-delete check on a 64 MiB Linux loop device, and 28 raw
+checkpoint tests passed. `ColdRawFramingWindow.v` checks exact slice or
+fallback under stable reads; it does not prove Rust, member I/O, or
+physical power-loss recovery. These runs are not an OpenZFS comparison.
+
+Mounted run log SHA-256:
+`796a43c10d75f4a7db79f115c71c7453e0651c950c383d38d408a8d2ac085326`.
 
 Cold selected-root recovery (`57baec62`) now uses bounded pinned singleton
 member reads to verify large files with two budgeted workers. Each selected
