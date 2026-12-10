@@ -1068,18 +1068,20 @@ def main():
             if chosen[0] != int(fields['generation']) or chosen[1] == 0 or chosen[0] <= old[0] or old[1] != 0:
                 raise RuntimeError(f'not a mixed inventory cut: {epochs}')
             print(f'M2-host: independent inventory epochs at cut {epochs}', flush=True)
+            completed = int(fields['offset'])
             if opts.reuse_mirror_readmission:
                 boot(opts, 'volume-fence-reuse-mirror-readmission', disks[0], members=disks[1:],
                      expect=('M2:mirror-readmission-complete', 'M2:mirror-readmission-exported'))
-                boot(opts, 'volume-fence-reuse-mirror-cold', disks[0], members=disks[1:],
-                     extra_cmdline=f'tidefs_reuse_count={int(fields["offset"])}',
-                     expect=('M2:standalone-reuse-live-cold-exact',
-                             'M2:standalone-reuse-snapshot-cold-exact'))
-                return
-            boot(opts, 'volume-fence-reuse-mirror-resume', disks[0], members=disks[1:],
-                 extra_cmdline=f'tidefs_reuse_count={int(fields["offset"])}',
-                 cut_when=('M2:mirror-reuse-result 4096 exact',),
-                 expect=('M2:standalone-reuse-live-cold-exact', 'M2:standalone-reuse-new-block'))
+                boot(opts, 'volume-fence-reuse-mirror-close', disks[0], members=disks[1:],
+                     extra_cmdline=f'tidefs_reuse_count={completed}',
+                     expect=('M2:standalone-reuse-live-cold-exact', 'M2:mirror-reuse-clean-close'))
+            seen = boot(opts, 'volume-fence-reuse-mirror-resume', disks[0], members=disks[1:],
+                        extra_cmdline=f'tidefs_reuse_count={completed}',
+                        cut_when=('M2:mirror-reuse-result ',),
+                        expect=('M2:standalone-reuse-live-cold-exact',))
+            result = next(s for s in seen if s.startswith('M2:mirror-reuse-result '))
+            if result != 'M2:mirror-reuse-result 4096 exact' or 'M2:standalone-reuse-new-block' not in seen:
+                raise RuntimeError(f'mirror did not resume through 4096 acknowledged writes: {result}')
             for disk in disks:
                 print(f'{disk.name}: inventory {verify_inventory_selectors(disk)}')
             boot(opts, 'volume-fence-reuse-mirror-cold', disks[0], members=disks[1:],
