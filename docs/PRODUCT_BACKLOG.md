@@ -15891,6 +15891,12 @@ passed: the latter still fenced mutation. All 33 focused checkpoint tests
 passed. Rocq checked the retry decision, not Rust or I/O. This is not a
 power-cut result or a fix for near-full mounted refill.
 
+**Taken — session three, dense online raw replay reads.** Reuse the
+bounded cold framing reader only for dense runs inside the pinned live
+predecessor. Keep exact fallback, byte validation, and all barriers.
+Compare the ordinary mounted checkpoint workload and earlier recovery
+controls; no claim on the reclaim overlay or selector executor.
+
 **Completed — funded partial raw deletion (`3f2de55ae`).** A plain raw
 singleton now completes the longest verified prefix that fits its existing
 handoff and retirement records. The remainder stays queued. With exactly
