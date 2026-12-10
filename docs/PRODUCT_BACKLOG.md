@@ -543,6 +543,13 @@ qualification. All 39 focused Store checks passed. Rocq checked the fence
 decision given the read result, not Rust or I/O. Integrated run log SHA-256:
 `94c7ecc16b14718ace2f7177db002f7674f55b29d948e8b70a388fdf41abd258`.
 
+**Taken — session three, live selected canonical receipt body fence.**
+On ordinary named ublk, a completed online predecessor read that shows
+damage to the selected canonical receipt frame must fence the shared
+writer. A read error without mismatch evidence remains retryable. This
+does not change cold no-fallback selection, receipt-selector repair, or
+the receipt publication order.
+
 **Taken — session 926a, cold raw receipt repair sync witness.** On
 ordinary named Linux ublk, check loss of the original receipt selector
 while its mate is repaired, before the next selection can overwrite
