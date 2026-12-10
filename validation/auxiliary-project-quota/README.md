@@ -124,6 +124,21 @@ reading its original pack. One-shot copying, S3 mirroring, and a missing
 directory still refused attachment. Both members reopened with exact
 bytes. This does not qualify an authoritative pack tier or physical NVMe.
 
+## Recover after a read-only remount
+
+Run the same fixture with `readonly-tier` and `strace` available. The
+fixture remounts its disposable ext4 tier read-only and records real
+`EROFS` refusals from unnamed pack creates. It writes and reads the new
+contents on the original direct ublk descriptor, then remounts the tier
+writable. The same device must read the new contents from a verified pack.
+The fixture checks the project charge after the writable remount and
+after detach, and verifies both volumes again on cold reopen.
+
+A local `--pack-follow` pass retries only if it has no staged pack rows.
+The fixture also checks that one-shot and mirrored copies report the
+create refusal without retrying it. It does not test a read-only fault
+during a pack write, link, or retirement.
+
 ## Fill the shared filesystem
 
 Append `full` to exhaust the disposable ext4 tier without exceeding either
