@@ -12737,6 +12737,16 @@ placement for the next checkpoint. The two-selector test verified these
 ranges and the append markers after reopening a disposable raw member; it
 used dummy payloads, not filesystem publications.
 
+**Taken — session three, paired placement for mounted refill:** build a
+bounded raw allocator search for two complete framed demands. The second
+checkpoint must stage its descriptor and whole copies outside the first
+append window, after accounting for the first publication. Keep the existing
+wire format and selector. Return no-fit before writes when either placement
+fails. Session five retains mounted admission, demand construction and
+repricing after selection. Use the sequence 20399 capture and 20498 control
+when their exact interval fixtures are available; do not hand off only a
+slot count or synthetic proof.
+
 For the joint test, session three should provide the allocator source ref
 or bundle exposing the selected successor and its independent staging.
 Session five will reprice the complete mounted closure against that
