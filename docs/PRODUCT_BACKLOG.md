@@ -872,6 +872,10 @@ FUSE synced during the held block hash; on `1ede178aa` it waited. The block
 flush did not reply early. Five leaves at the same byte count and two leaves
 over the byte limit still waited. Both carriers reopened with exact bytes.
 
+**Taken — mounted ublk flush preparation across five dirty leaves (snajpagent):**
+keep ordered publication and the 64 KiB edit budget; check progress during
+packing, guarded fallback, and exact reopen on the mounted carrier.
+
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
