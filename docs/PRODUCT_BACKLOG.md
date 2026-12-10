@@ -13993,14 +13993,30 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
-**Taken — session six, foreground standalone ublk signal drain.** The
-installed `24ce6451f` candidate recovered the guarded volume after a VM cut,
-then a process-directed `SIGTERM` ended the serving owner with status 143
-instead of draining it. A separate run exported the same recovered volume
-cleanly via `pool export`. Reproduce the signal delivery on a recovered
-ordinary raw volume and ensure foreground shutdown drains and releases the
-exact disk, then reopens with exact data. Keep refused-target and mounted
-owner lifecycle changes with their existing owners.
+**Foreground standalone ublk drains on `SIGTERM` after recovery.** The
+installed `a9e516c7e` control had two unmasked checksum workers after a VM
+cut. A process-directed `SIGTERM` exited with status 143 before drain.
+`2587dd693` installs the existing waiter before the Pool can create workers
+and keeps it through export. The [signal model](../proofs/host-device/ServeSignal.v)
+checks the routing rule under inherited masks; the guest checks the drain.
+
+The exact installed `d96360d00a9eea93c8457d7fe5535798cbbce5be` on Linux
+`7.0.0-44-generic` recovered both acknowledged pages after the inventory VM
+cut and synced a replacement. `SIGTERM` then reached the waiter, the owner
+exited successfully, both ublk device nodes disappeared, and offline status
+reported `EXPORTED`. A second attach verified the replacement and guard and
+exported normally. Startup recovery also passed after owner kills before
+slot allocation and after kernel start but before disk publication. This
+checks process shutdown with no remaining block users, not physical power
+loss or throughput.
+
+| Installed artifact or run | SHA-256 |
+| --- | --- |
+| Exact landed `tidefsctl` | `9dc5718d622923388043b88a4cd4a0d8f5385ebfc170a7745c6f2c22bdf36cf4` |
+| Control console with worker masks | `96e8d0755d24b794f3535d0a9ea983df28d74048f699f6b0a86917b4a5e223bc` |
+| Same-gate control console | `cb94c43556a7034a2c0c646b2f931e087e185f6142d9a609fa26aa3398cb6ff2` |
+| Landed signal drain and exact reopen console | `fa7cb41ee023e6d14cd61a658c18c96258b659fb81da6082c064d66e77a654fa` |
+| Landed startup owner-loss console | `aa8324973cb54603fff8e646400b096d177d1192bb4406919785ef3488e8298c` |
 
 **A failed raw inventory transition fences the live Pool.** On the installed
 `b8c0b60d1` control, a fault before the first raw inventory selector write
