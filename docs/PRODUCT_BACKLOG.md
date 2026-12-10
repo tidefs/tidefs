@@ -12302,6 +12302,26 @@ file data. Pass two retained only 40 of the 191 previously exact files in
 each profile. These are private instrumented runs, not a released fix or
 cold recovery evidence.
 
+Passing the full publication cost and offering all file candidates when
+the queue fits the existing scan budget moved the failure later on private
+builds, but did not make reuse sustained. The second copy had 91 exact
+files in strict mode and 100 in writeback, out of 191 exact after copy one.
+Both still admitted truncates whose replacement writes got `ENOSPC`.
+
+For the allocator handoff, an offline replay used authenticated inventory
+ranges from an instrumented strict run. At epoch 123, sequence 20399, a
+1,851,392-byte window at `[126148608, 128000000)` could carry the priced
+publication, the stop header, and the existing control reserve. Moving 48
+whole records (1,085,749 bytes) to predecessor-free destinations left
+three separate full-record staging slots outside that window and the
+metadata workspace. At sequence 20498, no aligned 1,732,608-byte window
+with the same workspace met even the necessary whole-record slot count.
+All of the observed full-record staging at both frontiers was inside the
+then-current append tail. The replay did not select either layout or
+verify a subsequent publication. Use the earlier cut to test retaining
+relocation staging before consuming the current append tail; a byte total
+or descriptor-row count alone does not establish that handoff.
+
 Use the complete framed publication, including that manifest and the
 accounting suffix, as the handoff input even for a sub-grain write. Do not
 provision from the write length or record birth alone. Inventory selection
