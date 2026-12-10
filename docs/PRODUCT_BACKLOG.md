@@ -12068,6 +12068,13 @@ VM cut; a boot without either built-in ublk or the module correctly fails
 before exercising the volume. A positive run on the pinned kernel remains
 outstanding.
 
+**Taken — release integration (b851), native VFS write publication attribution.**
+On the locked native VFS overwrite fixture, measure the data, backup and
+primary lower file sync calls inside the kernel worker, plus worker CPU,
+lower reads/writes, and time outside the worker. Compare sparse and prepared
+ext4 with the same control and reference; retain exact cold recovery. Do
+not change the publication ordering or introduce a new admission mode.
+
 ### M3/M7: separate sparse allocation from native VFS overwrite and drain
 
 The [installed comparison](../validation/native-file-overwrite/README.md)
