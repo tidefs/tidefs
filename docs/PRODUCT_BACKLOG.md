@@ -14118,6 +14118,11 @@ in-flight turn and grant-return ordering under its synchronous-turn model.
 | Rust suite | `6bae3208f43b76820c0d6e52fde1aaa473f9d8a751bc477ac61c388641bcc953` |
 | Delegation and virtiofs proof suites | `43cef49345f07fa79630e8c19d1eb43342b101115a498f3673cae7ac50363ed4` |
 
+**Taken — release integration (b851), installed filesystem handback.**
+Build and install an exact `master` revision offline. Run the clustered
+virtiofs live recall, clean handback, and unresolved edit tests against
+that install. Do not count this as an independent-node or power test.
+
 **Live recall and handback.** `cluster filesystem-mount --handoff-timeout`
 uses the existing queued-writer protocol; without that option, a Busy
 request does not ask the current holder to return. An ARM64 guest kept
