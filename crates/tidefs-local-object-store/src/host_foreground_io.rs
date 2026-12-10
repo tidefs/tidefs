@@ -24,6 +24,8 @@ const RANGE: usize = 16;
 const MAX_RANGES: usize = 16;
 pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
 const INLINE_BYTES: usize = 1024;
+const MEDIA_SCRATCH: usize = 512 * 1024;
+const VERIFY_SCRATCH: usize = 16 * 1024;
 const FRAME_META: usize = 8 + 32;
 const WITNESS_BYTES: usize = 8 + 32 * 3;
 const MAX_FRAME_INPUT: usize = 256 * 1024 + 44;
@@ -294,8 +296,9 @@ impl Client {
     fn stage_positioned_write(&self, file: &File, offset: u64, bytes: &[u8], stable: bool) -> io::Result<PendingWrite> {
         self.write_allowed()?;
         range_batch_len(&[(offset, bytes.len())])?;
-        let input = File::from(memfd_create("tidefs-write-input", MemfdFlags::CLOEXEC)?);
+        let input = File::from(memfd_create("tidefs-write-input", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?);
         input.write_all_at(bytes, 0)?;
+        seal_frame(&input)?;
         self.stage_positioned_input(file, offset, input, bytes.len(), stable)
     }
 
@@ -641,7 +644,7 @@ fn decode_status(raw: [u8; 4]) -> io::Result<()> {
     }
 }
 
-fn execute(stream: &mut UnixStream, lane: Lane, bytes: &mut Vec<u8>) -> io::Result<usize> {
+fn execute(stream: &mut UnixStream, lane: Lane, bytes: &mut [u8]) -> io::Result<usize> {
     let mut header = [0; HEADER];
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
     let mut ancillary = RecvAncillaryBuffer::new(&mut space);
@@ -697,9 +700,9 @@ fn execute(stream: &mut UnixStream, lane: Lane, bytes: &mut Vec<u8>) -> io::Resu
         let birth = u64::from_le_bytes(meta[..8].try_into().unwrap());
         if birth == 0 { return Err(invalid("zero raw frame birth")); }
         let key = crate::ObjectKey::from_bytes32(meta[8..].try_into().unwrap());
-        bytes.resize(total, 0);
-        input.read_exact_at(bytes, 0)?;
-        let (frame, witness) = crate::store::compute_raw_body_frame(key, birth, bytes)
+        let input_bytes = &mut bytes[..total];
+        input.read_exact_at(input_bytes, 0)?;
+        let (frame, witness) = crate::store::compute_raw_body_frame(key, birth, input_bytes)
             .map_err(|_| invalid("raw frame preparation failed"))?;
         output.write_all_at(&frame, 0)?;
         output.write_all_at(&witness, frame.len() as u64)?;
@@ -711,39 +714,63 @@ fn execute(stream: &mut UnixStream, lane: Lane, bytes: &mut Vec<u8>) -> io::Resu
         (Lane::Read, [file, output]) => {
             let mut at = 0;
             for &(offset, len) in ranges.iter() {
-                bytes.resize(len, 0);
-                file.read_exact_at(bytes, offset)?;
-                output.write_all_at(bytes, at)?;
-                at += len as u64;
+                let mut copied = 0;
+                while copied < len {
+                    let take = bytes.len().min(len - copied);
+                    let part = &mut bytes[..take];
+                    file.read_exact_at(part, offset + copied as u64)?;
+                    output.write_all_at(part, at)?;
+                    copied += take;
+                    at += take as u64;
+                }
             }
             Ok(0)
         }
         (Lane::Read, [file]) if count == 1 && total <= INLINE_BYTES => {
             // Exactly one fresh 1 KiB response fits in the socket even if
             // ingress has not taken its next scheduling turn.
-            bytes.resize(total, 0);
-            file.read_exact_at(bytes, ranges[0].0)?;
+            file.read_exact_at(&mut bytes[..total], ranges[0].0)?;
             Ok(total)
         }
-        // The import description stays held until this syscall is terminal.
+        // The import description stays held until the whole operation is terminal.
         (Lane::Write, [file, _fence, input]) if count == 1 => {
-            bytes.resize(total, 0);
-            input.read_exact_at(bytes, 0)?;
+            // After a stable barrier, large writes reread their expected
+            // bytes from the input. It cannot change between those passes.
+            if !fcntl_get_seals(input)?.contains(frame_seals()) {
+                return Err(invalid("positioned write requires immutable input"));
+            }
+            let length = input.metadata()?.len();
+            if length != total as u64 && (!stable || length != (total + WITNESS_BYTES) as u64) {
+                return Err(invalid("positioned write input has the wrong length"));
+            }
             let offset = ranges[0].0;
-            file.write_all_at(bytes, offset)?;
+            let small = total <= bytes.len();
+            let mut at = 0;
+            while at < total {
+                let take = bytes.len().min(total - at);
+                let part = &mut bytes[..take];
+                input.read_exact_at(part, at as u64)?;
+                file.write_all_at(part, offset + at as u64)?;
+                at += take;
+            }
             if stable {
                 file.sync_data()?;
-                // Read bounded pieces of the exact frame after the barrier.
-                // The input stays independent of the member and provider result.
-                let mut observed = [0; 16 * 1024];
-                let mut at = offset;
-                for expected in bytes.chunks(observed.len()) {
-                    let observed = &mut observed[..expected.len()];
-                    file.read_exact_at(observed, at)?;
-                    if observed != expected {
+                let mut observed = [0; VERIFY_SCRATCH];
+                let mut at = 0;
+                while at < total {
+                    let take = VERIFY_SCRATCH.min(total - at);
+                    let expected = if small {
+                        &bytes[at..at + take]
+                    } else {
+                        input.read_exact_at(&mut bytes[..take], at as u64)?;
+                        &bytes[..take]
+                    };
+                    let part = &mut observed[..take];
+                    file.read_exact_at(part, offset + at as u64)?;
+                    if part != expected {
                         return Err(invalid("stable write readback differs"));
                     }
-                    at += expected.len() as u64;
+                    at += take;
                 }
             }
             Ok(0)
@@ -753,7 +780,8 @@ fn execute(stream: &mut UnixStream, lane: Lane, bytes: &mut Vec<u8>) -> io::Resu
 }
 
 fn serve(listener: &UnixListener, lane: Lane) -> io::Result<()> {
-    let mut bytes = Vec::new();
+    let size = if matches!(lane, Lane::Frame) { MAX_FRAME_INPUT } else { MEDIA_SCRATCH };
+    let mut bytes = vec![0; size].into_boxed_slice();
     loop {
         let (mut stream, _) = match listener.accept() {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
