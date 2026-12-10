@@ -13314,12 +13314,44 @@ and use cold admission and deliberate damage to verify the boundary.
 | Diagnostic module SHA-256 | `b5f8550a892ba0fcf28855f9868ab1889cd454c0c76b1d00194404fa3bc6f64f` |
 | Metering, comparison, and instrumentation manifest SHA-256 | `c2833926343756e87c651a0d0fdbfea6dea8561adc66cd5cf14155cf5f1be771` |
 
-**Taken — release integration (b851), native block 4 KiB digest acceleration.**
-Try computing the four independent BLAKE3 chunk chaining values together
-on eligible x86-64 kernel workers. Keep the same digest, scalar fallback,
-canonical format, durable barriers and independent inspections. Compare
-an exact build to scalar on the same host, then verify both CPU paths and
-retained/post-seal corruption. No ordinary Pool or VFS feature scope.
+### M3/M7: four-lane sector hashing improves but does not close the gap
+
+Do not ship the separate SSE2 compressor from the tested local candidate
+`61f8ff326fd7210d5ba0ad2e075479dc3cfaa071`. It hashes the four chunks of one
+4 KiB sector together, uses the scalar digest elsewhere, and leaves the
+format and both inspections unchanged. The modest gain does not justify
+another compressor and a kernel FPU boundary while the measured
+checkpoint remains 2.7 times slower than OpenZFS.
+
+| Matched VM measurement | SSE2 | Forced scalar | OpenZFS, SSE2 series |
+| --- | ---: | ---: | ---: |
+| Clean checkpoint, median ms | 18.234 | 20.373 | 6.737 |
+| Overwrites before cut, median MiB/s | 7.781 | 6.889 | 9.846 |
+| Overwrite p95 before cut, ms | 0.357 | 0.425 | 0.472 |
+
+Each series alternated three TideFS/OpenZFS pairs with the same installed
+userspace and Linux `7.0.0-44-generic`. Cold checks verified all 2,048
+blocks in all 24 clean and cut arms. Both digest modes rejected retained
+damage before publication, fenced after injected lower checkpoint and
+flush failure, and replayed the zero-write and flat-promotion cases.
+The separate post-seal injector damaged an unchanged frame after the
+successful barrier. Both modes fenced and cold ublk rejected the selected
+successor instead of falling back. Coq 8.20.1 checked the lane-local mix,
+chunk-block order and ordered parent reduction model. These checks do
+not qualify performance, physical power loss or the integrated release.
+
+The earlier metering puts about 9.7 ms in digest calls across both
+inspections. Even removing that entire cost would leave roughly 11 ms
+under the current fixture. Separate the native checkpoint command from
+the test's following backing-filesystem sync, and measure both before
+selecting the next bottleneck. Do not remove protection from the test.
+
+| Exact artifact | Identity |
+| --- | --- |
+| Installed workspace NAR | `sha256-iHSn6sG6DnAUCFO3Ra5UoP6fwNInqvTq2GObQ0sKMDs=` |
+| Installed CLI SHA-256 | `f699d97e5f8fe27b118c563ab831c25f32cd3b80823c1ffb9f6299a0aa582d4b` |
+| Candidate module SHA-256 | `6a8023ac9b3611d243650072e6ce650e81e139450387119cac86a6e4fee5160c` |
+| Build, proof, comparison and fault manifest SHA-256 | `efcd0f3bb4bb8ef9dccb74bb1c4e66f8e4d910f071ca6e4f0f6c31dad73fdd5d` |
 
 ### M3/M7: reduce scalar kernel digest work during verification
 
