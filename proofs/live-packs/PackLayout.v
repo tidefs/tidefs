@@ -121,6 +121,25 @@ Proof.
   unfold reuse_complete. rewrite !andb_true_iff, !Nat.eqb_eq, forallb_forall.
   rewrite Forall_forall. simpl. tauto.
 Qed.
+(* Candidate width comes from the held object, not the desired batch.
+   A shorter candidate still requires complete readback. *)
+Definition reuse_fits count target budget remaining :=
+  (0 <? count) && (count <=? target) && (count <=? budget) && (count <=? remaining).
+
+Theorem short_reuse_checks_complete_prefix same_inode header_ok first count rows target budget remaining :
+  reuse_fits count target budget remaining = true ->
+  reuse_complete same_inode header_ok first count rows = true ->
+  0 < List.length rows <= target /\ List.length rows <= budget /\
+  List.length rows <= remaining /\ same_inode = true /\ header_ok = true /\
+  first = 0 /\ Forall (fun row => row = true) rows.
+Proof.
+  unfold reuse_fits. rewrite !andb_true_iff, Nat.ltb_lt, !Nat.leb_le.
+  intros [[[Positive Target] Budget] Remaining] Reuse.
+  apply reuse_complete_exact in Reuse as (Inode & Header & Start & Count & Rows).
+  now subst count.
+Qed.
+Print Assumptions short_reuse_checks_complete_prefix.
+
 (* A contended optional local directory supplies no pack capability. It does
    not decide whether the independently checked member may attach. *)
 Inductive directory_result := DirectoryOpen | DirectoryBusy | DirectoryInvalid.

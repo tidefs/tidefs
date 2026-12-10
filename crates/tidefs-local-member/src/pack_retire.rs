@@ -25,6 +25,13 @@ pub(super) struct PackPin {
     pid: u32,
 }
 impl PackPin {
+    pub(super) fn body_frames(&self) -> usize {
+        // The seal path supplies the size of the complete object, including
+        // its header, before creating any placements that hold this pin.
+        let bytes = self.candidate.as_ref().expect("live pack pin").bytes;
+        (bytes / BLOCK - 1) as usize
+    }
+
     /// The original descriptor remains live, so its inode cannot be reused.
     pub(super) fn same_inode(&self, other: &std::fs::Metadata) -> bool {
         self.identity == (other.dev(), other.ino())
