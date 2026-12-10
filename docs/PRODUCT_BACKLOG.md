@@ -5303,11 +5303,11 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, selector continuation and member frontier:**
-retain one prepared singleton selector completion with explicit append
-exclusion. Verify a disjoint body can complete while the pair is pending,
-and neither stale nor abandoned completion can reopen mutation admission.
-This does not claim FUSE dispatch, raw refill, or reclaim work.
+**Selector frontier, private candidate:** exact completion releases the
+existing member append gate. A disjoint 64 KiB body reached stable media
+while the pair was held; stale and dropped completions left the gate
+fenced. This was a member-level witness, not mounted progress. See the
+[selector frontier result](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#member-frontier-continuation).
 
 **Hosted selector pair, private candidate:** one bounded request ran
 both canonical selector copies on the existing shared write lane. The

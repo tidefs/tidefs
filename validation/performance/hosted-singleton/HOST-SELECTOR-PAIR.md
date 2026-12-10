@@ -53,3 +53,44 @@ still fails the OpenZFS gate.
 | Before copy 2 | `67f12fd84afe19f2f1bb711fd8fb30844c972f6a799904c3a82a123b794a1e9f` |
 | Lost copy 1 | `8648eee77fad4a29d32f6cb9ae0d80df3ffdce146639883d09407e68e96d82c2` |
 | Body-hold control | `bb406c7ac3bcc91353b921a9c562d173a48f2758523b7d3e1dab6157bfdd868e` |
+
+## Member frontier continuation
+
+A private follow-up binds completion to the same append-gate ticket,
+raw span epoch, tail offset, next sequence, and exact selector
+predecessor. Before owner acceptance, this uses the existing detached
+append gate, not a second publisher or a per-mount executor. The gate
+excludes a second selector and ordinary appends, but does not prevent
+installation of a disjoint reserved body. A lost gate stays closed until
+reopen. The [Rocq model](../../../proofs/local-root/SelectorFrontier.v)
+checks the gate's state transitions, not physical geometry or transport.
+
+On disposable Linux, the provider was held before the first copy. In
+all three member-level runs, a 64 KiB body on the same member completed
+its barrier and readback; its bytes were exact, its key stayed
+unselected, and the original choice and append frontier did not move.
+After the hold, applying the verified result reopened append admission.
+Changing its expected sequence or dropping it did not. A fresh read-only
+open recovered the exact successor in all three cases: the on-media
+pair finished even when its live completion was rejected or lost.
+
+The mounted release, both process cuts, first-copy loss, and buffered
+body hold controls passed again. The mounted caller still joins and a
+same-mount WRITE still does not reach FUSE during the selector hold. The
+next boundary is the actual shared-checkpoint caller: return a pending
+publication instead of joining; hold the Pool candidate and exact
+filesystem transaction; resume owner acceptance before any retirement,
+derivative updates, or sync reply. During the wait, park operations that
+need the append frontier, including lease refill; do not broaden the
+body exception into general mutation admission. No performance rerun.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Runtime source | `2924767214ffad9bb021597ec7ade088f7fea713` |
+| Member witness source | `315cfba7fd3804985e5da9ce9a97e9a722e1ef22` |
+| CLI | `880687f216959bb4fcc649c2762e1c2e8b542c9deb9feee02f9a877728536a80` |
+| Provider | `6c628f11c30627301995b61a234996b71e7f2aee380aefbfa3062b8c9e05b5bc` |
+| Member test binary | `ff17b571012b2d6bd2eadc21d0aa32fd2f05f9a1e6fb330719f8eb8447a59f67` |
+| Exact application | `c9fa9f6be5263b985c4b59be4d91ca61449863d6cfdd105999c29a2ef5d1e0bd` |
+| Stale completion | `9da8c40877a932153ea49dd70cfd7f248435cf9483a1d6b871aa60cafc05ca4c` |
+| Abandoned completion | `2e37fc19f2236ef7446fe23df1383cef8476fa520f9a5ed3146c46b978b0306f` |
