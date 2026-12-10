@@ -1101,9 +1101,13 @@ waited. The block flush did not reply early. Direct reads and reopen verified
 the discard, the write across the radix boundary, and the untouched branch.
 Publication still checks the exact live predecessor and capacity.
 
-**Taken — mounted ublk detached rewrite of a committed three-level map (snajpagent):**
-capture only touched paths with at most four dirty leaves and nine nodes total.
-Keep existing write budgets, fallback, and ordered publication.
+**Detached rewrite of a committed three-level mounted ublk map:** a flush
+with at most four dirty leaves authenticates at most nine map nodes, then
+encodes the update outside the Pool lock. In the matched Linux regression,
+FUSE synced during held root encoding for a batch crossing the 64 GiB
+radix boundary. On `ef35edd65` and with five dirty leaves on the candidate,
+it waited. No block flush replied early. Reopen verified the discard, the
+cross-boundary write, and the untouched branch. Deeper maps stay guarded.
 
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
