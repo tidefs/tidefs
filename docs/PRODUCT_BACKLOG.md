@@ -11959,6 +11959,13 @@ setup from the hot path, and does not qualify performance or physical loss.
 | Device mapper cold recovery | `8b0672ffb0a82edbe3a79328a0c23497bca344d3f4a2a840f01a9d53f54bb35a` |
 | Matched diagnostic rerun | `20ce4408a2b5602be478b35e4d2929ee8e163dfee2615f4a862b61e8b6f76379` |
 
+**Taken — release integration (b851), install a transferred package into an empty store.**
+Build the default package and both pinned native modules from one revision.
+Install their closure into an independent offline Nix store, then run the
+mounted rename and ublk flush crash gate and the same-member native handoffs
+from the imported artifacts. This does not own raw Pool performance,
+physical cuts, or carrier behavior changes.
+
 ### M2: install and cut-test the mounted snapshot admission candidate
 
 A fresh Nix profile installed the package from `b9788312d5f1c6ee0d1203ece2cc0488050198d7`.
