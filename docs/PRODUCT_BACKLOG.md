@@ -16673,11 +16673,18 @@ repeatable; the timing improvement is not. Log SHA-256:
 `516556f5480f0190424303574972192c1bc4985b144aa37c610ad04ce4084d54`.
 OpenZFS parity still requires more than the checkpoint flush reduction.
 
-**Taken — session 926a, live raw receipt selector before publication.**
-Exercise known on-media damage to the untouched mate on an ordinary named
-ublk write while the previous selection is still held by the writer.
-Refuse to overwrite the surviving selector when the current pair has lost
-its redundancy. Keep existing cold repair and barrier ordering.
+**Guard the live raw receipt predecessor before publishing.** After a
+single selector was erased and synced on a Linux 7.0.0-44 guest, the control
+still acknowledged the next ordinary named ublk flush. It would have started
+by overwriting the only surviving selector. Publication now verifies the
+exact predecessor pair before the first overwrite. A cold-authorized repair
+can rebuild only its marked slot after rereading the exact survivor.
+The candidate refused the flush and later writes with `EIO`, left the two
+observed slots untouched, and reported `ReopenRequired` without replacing the
+device. A whole-VM cut and separate boot recovered the earlier acknowledged
+bytes and snapshot exactly. Existing first-selector, erased-copy, inventory
+and live-reuse checks passed. The two selector syncs and their order did not
+change; this is not a throughput or physical power-loss qualification.
 
 Do not put the two live selector copies behind one flush: a cut can tear
 both. Writing a disjoint pair avoids that cut, but must also invalidate
