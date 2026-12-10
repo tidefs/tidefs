@@ -46,6 +46,12 @@ is still below its OpenZFS target; no performance waiver or M4 exit is claimed.
 | Named FUSE and pinned reset manifest SHA-256 | `ccb5a1c0ac9b4e06047e5d36a123ce664a02f101c6309ea954355058555a94b1` |
 | Ordinary GUID refusal manifest SHA-256 | `1561757ca9e7afdf42feb3c93beaac1be3f3b09211295e723eeb1310478ec79e` |
 
+**Taken — release integration (b851), ordinary guest block in-flight fault gate.**
+Use an ordinary named volume through installed vhost-user-blk. Reset while
+its second write is held and separately fail a member durability barrier.
+Check the Linux write result, old queue stop and cold ublk recovery. No
+pinned, native, clustered, or general Pool publication changes in this gate.
+
 **M4: hand an ordinary local volume from ublk to guest block and back.**
 Installed `tidefs/tidefs@58b2265bb196d52fbb5bc56d12ee4f6b0ee91ff7` had no guest command
 for `POOL/VOLUME`; the pinned-member writer rejected that target and did not
