@@ -48,11 +48,33 @@ is still below its OpenZFS target; no performance waiver or M4 exit is claimed.
 | Named FUSE and pinned reset manifest SHA-256 | `ccb5a1c0ac9b4e06047e5d36a123ce664a02f101c6309ea954355058555a94b1` |
 | Ordinary GUID refusal manifest SHA-256 | `1561757ca9e7afdf42feb3c93beaac1be3f3b09211295e723eeb1310478ec79e` |
 
-**Taken — release integration (b851), ordinary guest block durable write cost.**
-Attribute the installed singleton guest block write against the matched
-OpenZFS workload. Count and time member operations without altering them;
-separate storage time from completion overhead. No concurrent work on Pool
-checkpoint, native replay, mirror or mounted preparation is implied.
+**M4/M7: three ordered member syncs dominate guest write I/O.**
+On the same installed `tidefs/tidefs@53151381d74f70b582998d980da15046121edcc2` binary as the
+comparison below, a test observer timed member calls and grouped them by
+successful virtqueue notifications. The traced order matched all 4,352
+operations in each timed Linux batch. In each TideFS run, 1,020 of 1,024
+4 KiB writes used one framed append and `fdatasync`, then two 80-byte
+selector writes with a separate `fdatasync` each. Four writes did additional
+member work. Every timed read used nine member reads. Each explicit guest
+flush used one member read and one `fsync`, without a new selector write.
+All six runs again completed 256 guest flushes and passed cold readback.
+
+| Cost per write (range across the three TideFS runs) | Wall time |
+| --- | ---: |
+| Median sum of observed member calls | 604–671 microseconds |
+| p95 sum of observed member calls | 714–732 microseconds |
+| p95 sum of sync calls | 611–630 microseconds |
+| p95 sum of read calls | 35–36 microseconds |
+
+The observed throughput was 2,116 vs. 6,144 data ops/s.
+The observer adds overhead and does not measure CPU time or physical
+persistence. The rows are separate percentiles, not additive. This confirms
+that the existing ordinary ublk publication cost also reaches guest block.
+Do not merge the selector barriers or substitute the existing replay window:
+loss of the final replay intent has previously been indistinguishable from no
+acknowledgment. Any new publication fast path must retain the ordinary
+carrier's no-stale-recovery rule, including cold open by other carriers.
+Evidence manifest SHA-256: `f46d913504e7ea766e0dbb609c6d754bea49812ef3acec246efabbbead7053ae`.
 
 **M4/M7: ordinary guest block misses the OpenZFS performance target.**
 The exact default Nix install from `tidefs/tidefs@53151381d74f70b582998d980da15046121edcc2` and an
