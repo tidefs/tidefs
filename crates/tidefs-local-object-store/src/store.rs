@@ -10298,15 +10298,7 @@ impl LocalObjectStore {
         };
         let receipt_selection = self.raw_receipt_selection.expect("bound raw receipt selector");
         if online {
-            receipt_selection
-                .verify_checkpoint_predecessor(&self.current_file, &self.root)
-                .inspect_err(|error| {
-                    if matches!(error, StoreError::InvalidOptions {
-                        reason: raw_receipt_selection::CHECKPOINT_RECEIPT_SELECTION_CHANGED,
-                    }) {
-                        self.fence_raw_checkpoint_predecessor();
-                    }
-                })?;
+            self.verify_live_checkpoint_receipt_selector()?;
         }
         let (mut index, history, retired, sequence, end) = Self::scan_block_device_for_index(
             &self.current_file,
@@ -10362,6 +10354,22 @@ impl LocalObjectStore {
         StoreError::InvalidOptions {
             reason: "durable raw prefix does not match checkpoint inventory",
         }
+    }
+
+    /// Check the live receipt selector before a Pool-level retirement uses
+    /// evidence from both members, including the member not being moved.
+    pub(crate) fn verify_live_checkpoint_receipt_selector(&mut self) -> Result<()> {
+        let selection = self.raw_receipt_selection.ok_or(StoreError::InvalidOptions {
+            reason: "raw canonical member selection unavailable",
+        })?;
+        selection.verify_checkpoint_predecessor(&self.current_file, &self.root)
+            .inspect_err(|error| {
+                if matches!(error, StoreError::InvalidOptions {
+                    reason: raw_receipt_selection::CHECKPOINT_RECEIPT_SELECTION_CHANGED,
+                }) {
+                    self.fence_raw_checkpoint_predecessor();
+                }
+            })
     }
 
     fn fence_raw_checkpoint_predecessor(&mut self) {
