@@ -13263,6 +13263,14 @@ No variant passed both copies, so none reached crash recovery. Keep the
 prototype private and verify the continuation at its actual frontier
 before spending it; making the first selection more frequent is not a fix.
 
+**Taken — session three, raw following placement validation:** provide the
+Pool operation that checks the quoted second window against the first
+selection's exact member descriptor, the actual settled append frontier,
+the currently authenticated canonical receipt and the fresh second byte
+charge. Rebuild the inventory from current exact rows and reject stale
+or overlapping staging before writing. Session five retains the mounted
+caller, dependency sealing, publication pricing and retry policy.
+
 The subsequent bounded relocation candidate (`c0dc17ef`, VM branch
 `session3/refill-dec9-adjacent`) completed all six copies and recovered exact
 bytes and metadata after owner kill once in each FUSE profile. The same
