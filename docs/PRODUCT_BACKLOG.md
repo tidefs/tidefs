@@ -11167,9 +11167,24 @@ provider response; this does not prove same-mount progress under a
 held ordinary read, general EC or transformed reads, or a matched
 OpenZFS speedup.
 
-**Taken — snajpagent, FUSE write admission during hosted appends:**
-queue bounded ordinary write replies while an EC append owns reserved
-spans. Verify same-mount ingress, order, and failure before publication.
+**Bounded FUSE writes during hosted appends, private candidate:**
+`38ca5ab9f` queues ordinary buffered FUSE writes behind the reserved EC
+append. The existing sync waiters share that FIFO, capped at 32 requests
+and 2 MiB of write payload per mount. A waiting write has not reached the
+Pool or been acknowledged. Cancellation drops only that request; failure
+of the active append refuses the queued requests without dispatching them.
+
+Two Linux FUSE runs observed a 4 KiB sibling write wait while a same-mount
+read and clean close completed. The old candidate refused the write.
+After release, the write succeeded and explicit sync and cold reopen
+returned the exact bytes. With an injected partial append, the waiting
+write and an independent queued `fsync` both returned `EIO`; cold reopen
+found the exact predecessor and an empty sibling. A separate interrupted
+write returned `EINTR` before provider release and left no data (`bcc0f5ea`).
+
+The runtime remains private. This validates queued admission, not parallel
+same-mount write execution. Saturation, direct/synchronous writes, kernel
+writeback, other mutations and matched performance remain unqualified.
 
 **FUSE readiness during hosted EC appends, private candidate:**
 `3365dc42f` returns to the dispatcher after posting the reserved member

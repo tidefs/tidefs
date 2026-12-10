@@ -186,3 +186,11 @@ Theorem posted_append_excludes_reuse fenced :
   may_reuse_hosted_append_span true false fenced = false.
 Proof. now destruct fenced. Qed.
 Print Assumptions posted_append_excludes_reuse.
+
+Definition may_dispatch_waiting_write (head_done head_failed interrupted : bool) :=
+  head_done && negb head_failed && negb interrupted.
+
+Theorem failed_head_never_dispatches_waiting_write done interrupted :
+  may_dispatch_waiting_write done true interrupted = false.
+Proof. now destruct done. Qed.
+Print Assumptions failed_head_never_dispatches_waiting_write.
