@@ -123,7 +123,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
     def mount(phase, child_env):
         with (row / f"{phase}.log").open("xb") as log:
             limit = [] if active_worker_limit is None else ["--active-worker-limit", str(active_worker_limit)]
-            process = sp.Popen([cli, "pool", "mount", name, mnt, *limit, "--devices", member],
+            process = sp.Popen([cli, "pool", "import", name, "--foreground",
+                                  "--mountpoint", mnt, *limit, "--devices", member],
                                stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, env=child_env)
         return process
 
@@ -203,8 +204,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         owner = mount("cold", child_env)
         wait_ready(owner)
         if active_worker_limit is not None:
-            rejected = ctl("pool", "mount", name, mnt, "--active-worker-limit", "4", "--devices", member)
-            assert rejected.returncode != 0 and "not to an attached filesystem" in rejected.stderr, rejected
+            rejected = ctl("pool", "import", name, "--foreground", "--mountpoint", mnt,
+                           "--active-worker-limit", "4", "--devices", member)
+            assert rejected.returncode != 0 and "another owner holds the Pool" in rejected.stderr, rejected
             assert not worker_threads(("tidefs-read-", "tidefs-write-", "tidefs-csum-"))
         # Open handles in advance so only READ, not LOOKUP or OPEN, is probed.
         if placement:

@@ -438,7 +438,7 @@ if [ "$FUSE_READY" -eq 1 ]; then
     mkdir -p "$MNT"
 
     # Start the FUSE daemon in background with writeback cache enabled
-    /bin/tidefsctl pool mount "$POOL" "$MNT" --devices "$DEVICE" \
+    /bin/tidefsctl pool import "$POOL" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEVICE" \
       --writeback-cache \
       --writeback-cache-timeout 30 \
       > /tmp/daemon.log 2>&1 &

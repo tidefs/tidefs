@@ -125,6 +125,54 @@ impl Default for PoolMountRuntimeArgs {
     }
 }
 
+/// Options for the initial root carrier of a supervised local import.
+#[derive(Args, Debug)]
+pub struct InitialFuseArgs {
+    /// Source name shown in the root mount table
+    #[arg(long, requires_all = ["foreground", "mountpoint"], conflicts_with = "no_mount")]
+    fs_name: Option<String>,
+
+    /// Comma-separated options for the initial root FUSE mount
+    #[arg(short = 'o', long, requires_all = ["foreground", "mountpoint"], conflicts_with = "no_mount")]
+    options: Option<String>,
+
+    /// Enable the kernel FUSE writeback cache
+    #[arg(long, requires_all = ["foreground", "mountpoint"], conflicts_with = "no_mount")]
+    writeback_cache: bool,
+
+    /// Maximum dirty-page age in seconds
+    #[arg(long = "writeback-cache-timeout", requires_all = ["foreground", "mountpoint"], conflicts_with = "no_mount")]
+    writeback_cache_timeout_secs: Option<u64>,
+
+    /// Cache coherency profile: strict, writeback, nearline, async, or offline
+    #[arg(long, requires_all = ["foreground", "mountpoint"], conflicts_with = "no_mount")]
+    coherency: Option<String>,
+
+    /// Mounted filesystem content-capacity limit in bytes
+    #[arg(long, requires_all = ["foreground", "mountpoint"], conflicts_with = "no_mount")]
+    content_capacity_bytes: Option<tidefs_vfs_engine::ByteSize>,
+
+    /// Cap concurrent extra workers on this pool owner (0..=32)
+    #[arg(long, requires_all = ["foreground", "mountpoint"], conflicts_with = "no_mount", value_parser = clap::value_parser!(u8).range(0..=i64::from(tidefs_local_object_store::worker_budget::WorkerBudget::MAX_WORKERS)))]
+    active_worker_limit: Option<u8>,
+}
+
+impl From<InitialFuseArgs> for PoolMountRuntimeArgs {
+    fn from(args: InitialFuseArgs) -> Self {
+        let defaults = Self::default();
+        Self {
+            fs_name: args.fs_name.unwrap_or(defaults.fs_name),
+            options: args.options,
+            writeback_cache: args.writeback_cache,
+            writeback_cache_timeout_secs: args.writeback_cache_timeout_secs,
+            coherency: args.coherency,
+            content_capacity_bytes: args.content_capacity_bytes,
+            active_worker_limit: args.active_worker_limit,
+            ..defaults
+        }
+    }
+}
+
 /// `pool mount <pool_name> <mount_point> [--devices <dev>...] [--read-only] [--relatime]`
 ///
 /// When `--devices` is provided, the pool is imported from the raw block

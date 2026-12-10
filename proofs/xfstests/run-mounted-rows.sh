@@ -98,7 +98,7 @@ export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX
 [ "${#TIDEFS_ROOT_AUTHENTICATION_KEY_HEX}" = 64 ] || die 'could not generate pool key'
 truncate -s 2147483648 "$device"
 "$ctl" pool create "$tag" --file-devices --devices "$device"
-"$ctl" pool mount "$tag" "$mnt" --devices "$device" --fs-name "$tag" \
+"$ctl" pool import "$tag" --foreground --exit-on-unmount --mountpoint "$mnt" --devices "$device" --fs-name "$tag" \
     --coherency writeback --writeback-cache --content-capacity-bytes 2147483648 \
     --options relatime,dev,allow_other >"$base/mount.log" 2>&1 &
 owner=$!

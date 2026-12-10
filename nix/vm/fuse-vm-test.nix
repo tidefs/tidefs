@@ -487,9 +487,9 @@ if [ "$SYNC_WRITE_CRASH" -eq 1 ]; then
         fi
 
         if [ "$CACHE_MODE" = "enabled" ]; then
-            tidefsctl pool mount "$POOL" "$MNT" --devices "$DEVICE" --writeback-cache >"$MOUNT_LOG" 2>&1 &
+            tidefsctl pool import "$POOL" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEVICE" --writeback-cache >"$MOUNT_LOG" 2>&1 &
         else
-            tidefsctl pool mount "$POOL" "$MNT" --devices "$DEVICE" >"$MOUNT_LOG" 2>&1 &
+            tidefsctl pool import "$POOL" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEVICE" >"$MOUNT_LOG" 2>&1 &
         fi
         MOUNT_PID=$!
         if ! wait_for_mount "$MNT" "$MOUNT_PID"; then
@@ -567,9 +567,9 @@ if [ "$SYNC_WRITE_CRASH" -eq 1 ]; then
         fi
 
         if [ "$CACHE_MODE" = "enabled" ]; then
-            tidefsctl pool mount "$POOL" "$MNT" --devices "$DEVICE" --writeback-cache >"$REMOUNT_LOG" 2>&1 &
+            tidefsctl pool import "$POOL" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEVICE" --writeback-cache >"$REMOUNT_LOG" 2>&1 &
         else
-            tidefsctl pool mount "$POOL" "$MNT" --devices "$DEVICE" >"$REMOUNT_LOG" 2>&1 &
+            tidefsctl pool import "$POOL" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEVICE" >"$REMOUNT_LOG" 2>&1 &
         fi
         MOUNT_PID=$!
         if ! wait_for_mount "$MNT" "$MOUNT_PID"; then
@@ -630,7 +630,7 @@ else
     finish
 fi
 
-tidefsctl pool mount "$POOL" "$MNT" --devices "$DEVICE" >/tmp/pool-mount.log 2>&1 &
+tidefsctl pool import "$POOL" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEVICE" >/tmp/pool-mount.log 2>&1 &
 MOUNT_PID=$!
 MOUNTED=0
 for i in $(seq 30); do
@@ -695,7 +695,7 @@ else
     fail "clean_unmount_export" "mount owner did not exit cleanly"
 fi
 
-tidefsctl pool mount "$POOL" "$MNT" --devices "$DEVICE" >/tmp/pool-remount.log 2>&1 &
+tidefsctl pool import "$POOL" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEVICE" >/tmp/pool-remount.log 2>&1 &
 REMOUNT_PID=$!
 REMOUNTED=0
 for i in $(seq 30); do
@@ -730,7 +730,7 @@ if ! umount "$MNT" || ! wait "$REMOUNT_PID"; then
     fail "post_destroy_unmount" "mount owner did not exit cleanly after snapshot destroy"
 fi
 
-tidefsctl pool mount "$POOL" "$MNT" --devices "$DEVICE" >/tmp/pool-final-remount.log 2>&1 &
+tidefsctl pool import "$POOL" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEVICE" >/tmp/pool-final-remount.log 2>&1 &
 FINAL_MOUNT_PID=$!
 FINAL_REMOUNTED=0
 for i in $(seq 30); do

@@ -423,7 +423,7 @@ FUSE_MOUNT_PID=""
 MOUNTED=0
 
 if [ "$FUSE_READY" -eq 1 ]; then
-    /bin/tidefsctl pool mount "$FUSE_POOL" "$MNT" --devices "$FUSE_DEVICE" \
+    /bin/tidefsctl pool import "$FUSE_POOL" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$FUSE_DEVICE" \
       --writeback-cache \
       > /tmp/fuse_mount.log 2>&1 &
 
@@ -558,7 +558,7 @@ echo "--- Phase 4: FUSE persistence verification ---"
 
 MOUNTED=0
 if [ "$FUSE_READY" -eq 1 ]; then
-    /bin/tidefsctl pool mount "$FUSE_POOL" "$MNT" --devices "$FUSE_DEVICE" \
+    /bin/tidefsctl pool import "$FUSE_POOL" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$FUSE_DEVICE" \
       --writeback-cache \
       > /tmp/fuse_mount2.log 2>&1 &
 

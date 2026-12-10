@@ -556,7 +556,7 @@ TIDEFS_FUSE_SLOW_REQUEST_DIAGNOSTICS="$mount_slow_request_diagnostics" \
 TIDEFS_FUSE_SLOW_REQUEST_MS="$mount_slow_request_ms" \
 TIDEFS_FUSE_SLOW_REQUEST_REPORT_MS="$mount_slow_request_report_ms" \
 TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$AUTH" \
-setsid /bin/tidefsctl pool mount "$pool_name" "$mnt" --devices "$device" \
+setsid /bin/tidefsctl pool import "$pool_name" --foreground --exit-on-unmount --mountpoint "$mnt" --devices "$device" \
     --fs-name "$dev" \
     --coherency "$mount_coherency" \
     --writeback-cache \
@@ -1851,7 +1851,7 @@ mount_owner_matches() {
     esac
     owner_cmd=$(tr '\000' ' ' <"/proc/$owner_pid/cmdline" 2>/dev/null || true)
     case "$owner_cmd" in
-        *"/bin/tidefsctl pool mount "*" $owner_mount "*) return 0 ;;
+        *"/bin/tidefsctl pool import "*" --foreground --exit-on-unmount --mountpoint $owner_mount "*) return 0 ;;
         *) return 1 ;;
     esac
 }

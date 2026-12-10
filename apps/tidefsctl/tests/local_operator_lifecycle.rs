@@ -87,10 +87,16 @@ impl<'a> Pool<'a> {
         fs::create_dir_all(&self.mount).unwrap();
         let log_path = self.temp.join("remount.log");
         let log = File::create(&log_path).unwrap();
+        let mut command = ctl();
+        if dataset.is_none() && options.iter().all(|option| matches!(*option,
+            "--read-only" | "--writeback-cache"))
+        {
+            command.args(["pool", "import", &target, "--foreground", "--exit-on-unmount", "--mountpoint"]);
+        } else {
+            command.args(["pool", "mount", &target]);
+        }
         self.child = Some(
-            ctl()
-                .args(["pool", "mount", &target])
-                .arg(&self.mount)
+            command.arg(&self.mount)
                 .args(options)
                 .arg("--devices")
                 .arg(&self.member)

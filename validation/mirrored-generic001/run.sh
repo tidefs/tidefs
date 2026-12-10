@@ -95,7 +95,7 @@ else
     # Test key for these newly created disposable members only.
     export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX; TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$(printf '41%.0s' {1..32})
     "$cli" pool create --no-mount "$pool" --devices "${loops[@]}" --redundancy replicated=2 --json >create.json
-    "$cli" pool mount "$pool" "$mnt" --devices "${loops[@]}" --fs-name "$dev" --coherency writeback --writeback-cache --options noatime,dev,allow_other >mount.log 2>&1 & owner=$!
+    "$cli" pool import "$pool" --foreground --exit-on-unmount --mountpoint "$mnt" --devices "${loops[@]}" --fs-name "$dev" --coherency writeback --writeback-cache --options noatime,dev,allow_other >mount.log 2>&1 & owner=$!
     for i in {1..400}; do
         if known_mount; then break; fi
         kill -0 "$owner" 2>/dev/null || { tail -50 mount.log; exit 1; }; sleep .1

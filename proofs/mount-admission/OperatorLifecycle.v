@@ -93,3 +93,10 @@ Definition foreground_owner_exits exit_on_external removal :=
 Theorem managed_detach_keeps_even_a_supervised_owner exit_on_external :
   foreground_owner_exits exit_on_external RequestedDetach = false.
 Proof. reflexivity. Qed.
+
+Definition may_set_initial_fuse_options foreground root_requested : bool :=
+  andb foreground root_requested.
+Theorem initial_fuse_options_require_foreground_root foreground root_requested :
+  may_set_initial_fuse_options foreground root_requested = true ->
+  foreground = true /\ root_requested = true.
+Proof. now destruct foreground, root_requested. Qed.

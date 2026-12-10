@@ -195,16 +195,11 @@ pub enum PoolCommand {
         foreground: bool,
 
         // Validation mount helpers use umount(8) and wait for owner exit.
-        #[arg(long, hide = true, requires_all = ["foreground", "mountpoint"])]
+        #[arg(long, hide = true, requires_all = ["foreground", "mountpoint"], conflicts_with = "no_mount")]
         exit_on_unmount: bool,
 
-        /// Source name to report in the root mount table
-        #[arg(long, requires_all = ["foreground", "mountpoint"])]
-        fs_name: Option<String>,
-
-        /// Comma-separated options for the initial root FUSE mount
-        #[arg(short = 'o', long, requires_all = ["foreground", "mountpoint"])]
-        options: Option<String>,
+        #[command(flatten)]
+        fuse: super::mount::InitialFuseArgs,
 
         /// Request read-only import; this does not remount a live pool
         #[arg(long = "read-only")]
@@ -581,8 +576,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             no_mount,
             foreground,
             exit_on_unmount,
-            fs_name,
-            options,
+            fuse,
             read_only,
             lock_dir,
             encryption_envelope,
@@ -594,8 +588,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             no_mount,
             foreground,
             exit_on_unmount,
-            fs_name,
-            options,
+            fuse,
             read_only,
             lock_dir,
             encryption_envelope,
@@ -1220,8 +1213,7 @@ fn handle_pool_import(
     no_mount: bool,
     foreground: bool,
     exit_on_unmount: bool,
-    fs_name: Option<String>,
-    options: Option<String>,
+    fuse: super::mount::InitialFuseArgs,
     read_only: bool,
     lock_dir: Option<PathBuf>,
     encryption_envelope: Option<PathBuf>,
@@ -1257,14 +1249,9 @@ fn handle_pool_import(
             eprintln!("tidefsctl pool import: --foreground requires --mountpoint or --no-mount");
             process::exit(1);
         }
-        let mut runtime = super::mount::PoolMountRuntimeArgs::default();
-        if let Some(name) = fs_name {
-            runtime.fs_name = name;
-        }
-        runtime.options = options;
         super::mount::serve_imported(
             pool_name, devices, mountpoint, read_only, encryption_envelope,
-            runtime, exit_on_unmount,
+            fuse.into(), exit_on_unmount,
         );
         return;
     }
@@ -2485,6 +2472,28 @@ mod tests {
     fn redundancy_rejects_bad_erasure_shape() {
         let err = parse_pool_redundancy_policy("erasure=2").unwrap_err();
         assert!(err.contains("erasure=D+P"));
+    }
+
+    #[test]
+    fn import_fuse_settings_require_supervised_root() {
+        let flags: &[&[&str]] = &[
+            &["--fs-name", "test-fuse"],
+            &["--options", "relatime"],
+            &["--writeback-cache"],
+            &["--writeback-cache-timeout", "30"],
+            &["--coherency", "writeback"],
+            &["--content-capacity-bytes", "8MiB"],
+            &["--active-worker-limit", "0"],
+        ];
+        for flag in flags {
+            let parse = |mode: &[&str]| PoolCommand::try_parse_from(
+                ["pool", "import", "tank", "--devices", "member"]
+                    .into_iter().chain(mode.iter().copied()).chain(flag.iter().copied()),
+            );
+            assert!(parse(&["--foreground", "--mountpoint", "/point"]).is_ok(), "{flag:?}");
+            assert!(parse(&["--mountpoint", "/point"]).is_err(), "{flag:?}");
+            assert!(parse(&["--foreground", "--no-mount"]).is_err(), "{flag:?}");
+        }
     }
 
     #[test]

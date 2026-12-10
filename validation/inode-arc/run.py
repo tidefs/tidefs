@@ -52,7 +52,8 @@ def mount(cli, phase, *opts):
     log = work / f"{phase}.log"
     prefix = [] if args.owner_cpu is None else ["taskset", "-c", str(args.owner_cpu)]
     with log.open("xb") as f:
-        owner = sp.Popen([*prefix, cli, "pool", "mount", pool, mountpoint, *opts, "--devices", member],
+        owner = sp.Popen([*prefix, cli, "pool", "import", pool, "--foreground",
+                          "--mountpoint", mountpoint, *opts, "--devices", member],
                          env=env, stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT)
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline and owner.poll() is None:
