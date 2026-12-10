@@ -1500,6 +1500,12 @@ and after clean export and read-only reopen. Failed seeks at EOF returned
 checks passed, including on the debug build at `f8732bcbd` with immutable
 extent-map retention. This does not qualify FIEMAP or hardware power loss.
 
+**Taken — live-packs delivery agent, local retirement header with an S3 mirror.**
+Check the exact held local inode on a live standalone ublk attachment.
+A transient header read must not stop retirement just because S3 mirroring
+is configured. Keep the existing identity checks, retry bounds, physical
+quota accounting and remote object policy. This does not claim S3 deletion.
+
 **Real S3 gateway outage and repair on an open ublk device.** With
 VersityGW 1.12.0 stopped, a synced overwrite installed two new local
 packs and retired the previous two. Restarting only the gateway repaired
