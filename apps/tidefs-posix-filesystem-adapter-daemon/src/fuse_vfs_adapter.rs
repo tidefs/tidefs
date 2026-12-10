@@ -7386,6 +7386,7 @@ impl FuseVfsAdapter {
             let engine = self.engine.lock().unwrap();
             let bridge = crate::fuse_flush_fsync::PageCacheDirtyFlush::new(&**engine, &handle, ctx);
             tidefs_local_filesystem::fuse_fsync::dispatch_namespace_fsync(&bridge, handle.inode_id, false)
+                .map_err(Errno::from)
                 .and_then(|()| engine.begin_file_sync(&handle))
         };
         match result {

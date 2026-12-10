@@ -511,7 +511,6 @@ fn validate_staged_runtime_successor(
     Ok(manifest)
 }
 
-#[derive(Debug)]
 pub(crate) struct FilesystemStatePublication {
     pub(crate) root: RootCommitRecord,
     pub(crate) inode_write_ids: BTreeSet<InodeId>,
