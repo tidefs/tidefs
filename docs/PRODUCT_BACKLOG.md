@@ -10,6 +10,12 @@ checks the release before publication, a surviving file across child creation,
 and exact state after export/reopen. The accounting and admission paths are
 unchanged.
 
+**Taken — release integration (b851), ordinary local virtiofs handoff gate.**
+Check the installed path from a filesystem created and synced under host
+FUSE, through real guest virtiofs, back to a cold FUSE mount. Scope: the
+ordinary local named filesystem and its stored access and identity; no
+native, clustered, or pinned-member transport changes in this gate.
+
 **M4: hand an ordinary local volume from ublk to guest block and back.**
 Installed `tidefs/tidefs@58b2265bb196d52fbb5bc56d12ee4f6b0ee91ff7` had no guest command
 for `POOL/VOLUME`; the pinned-member writer rejected that target and did not
