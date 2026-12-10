@@ -14908,6 +14908,15 @@ zero bytes on its second fill in both FUSE profiles. Neither the wider
 byte-granular relocation nor a separate aggregate reserve prevented the
 third-fill shorts on the workspace branch. Keep those experiments unmerged.
 
+**Taken — session three, encode only the chosen raw checkpoint.** The
+current Store serializes and hashes a projected inventory before it knows
+whether geometry will use it, then serializes it again when relocation
+wins. Let the raw planner choose using the checked encoded length first;
+serialize the final projection once, or not at all on no-fit. Preserve
+geometry, exact receipt checks, held addresses and the selector protocol.
+Verify relocation, no-fit and cold recovery; this removes wasted pressure
+work but does not itself increase refill capacity.
+
 **Taken — session three, receipt-backed raw extent reuse.** The installed
 `f9f9aafc0` control still refused the first 128 KiB replacement after a
 successful truncate on separate 256 MiB Strict and Writeback FUSE mounts.
@@ -15076,7 +15085,9 @@ a staging error without flushing buffered rollback. Two 64 MiB loop cases
 passed: the truncated-reference refusal and ordinary Pool replacement at
 the released address with exact cold receipts. The CLI/FUSE overwrite
 and owner-loss test passed as a regression check; it does not prove that
-mounted refill selected a detached body. Bundle SHA-256:
+mounted refill selected a detached body. Both unchanged 256 MiB first-write
+runs then filled 257,687,552 bytes and 61 files, and refused the first
+128 KiB replacement after truncate. Bundle SHA-256:
 `e0913df39decca68df6c12f7e3ce3325632d8cbd7a88ea4ed0b9d41f3bf5e9f0`.
 
 A guarded foreground retry on the existing allocator settled the truncate
