@@ -113,3 +113,35 @@ Theorem signed_leaf_cannot_replace_sealed_identity sealed leaf request role sign
   allowed_leaf request role signer = true ->
   sealed <> leaf -> accepts_enrolled_leaf sealed leaf = false.
 Proof. unfold accepts_enrolled_leaf. intros _. apply Nat.eqb_neq. Qed.
+
+(* Both writer carriers consume a projection of the validated deployment.
+   Local arguments select one writer and supply its matching key; they do not
+   supply a second domain or roster. Preparing a client is not a grant. *)
+Record writer_deployment := WriterDeployment {
+  writer_domain : nat;
+  writer_services : list nat;
+  writer_rows : nat -> option (nat * bool)
+}.
+Definition writer_projection d id local_key : option (nat * list nat * nat) :=
+  match writer_rows d id with
+  | Some (pin, true) =>
+      if pin =? local_key then Some (writer_domain d, writer_services d, id) else None
+  | _ => None
+  end.
+
+Theorem writer_projection_needs_exact_writer d id local_key domain services holder :
+  writer_projection d id local_key = Some (domain, services, holder) ->
+  writer_rows d id = Some (local_key, true) /\
+  domain = writer_domain d /\ services = writer_services d /\ holder = id.
+Proof.
+  unfold writer_projection. destruct (writer_rows d id) as [[p []]|]; try discriminate.
+  destruct (p =? local_key) eqn:E; try discriminate.
+  apply Nat.eqb_eq in E. subst p. intros H. inversion H. auto.
+Qed.
+
+Definition writer_may_serve (projection : option (nat * list nat * nat)) committed_grant :=
+  match projection with Some _ => committed_grant | _ => false end.
+
+Theorem writer_projection_is_not_a_grant d id local_key :
+  writer_may_serve (writer_projection d id local_key) false = false.
+Proof. unfold writer_may_serve. now destruct (writer_projection d id local_key). Qed.

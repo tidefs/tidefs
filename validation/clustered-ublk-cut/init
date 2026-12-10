@@ -126,17 +126,20 @@ create|reopen|reopen-minority|source)
 write|write-leader-cut|write-minority|write-recall|write-successor|probe|probe-busy|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
+    writer() { exec tidefsctl block attach-writer --deployment /deployment.toml \
+        --holder "$writer_holder" --private-key /cert/writer.key \
+        --state-dir /state/private --socket "$socket" "$@"; }
     if [ "$mode" = probe ] || [ "$mode" = probe-busy ]; then
-        if tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json >/probe.log 2>&1; then
+        if (writer) >/probe.log 2>&1; then
             fail 'probe unexpectedly granted a writer'
         fi
         cat /probe.log
         if [ "$mode" = probe-busy ]; then
-            grep -Fxq 'tidefsctl block attach: writer grant busy; no device attached' /probe.log || fail 'missing committed writer busy refusal'
+            grep -Fxq 'tidefsctl block attach-writer: writer grant busy; no device attached' /probe.log || fail 'missing committed writer busy refusal'
         else
             # The last route can reach a powered-off voter; the switch checks
             # separately that the same attempt reached the lone live voter.
-            grep -Eq '^tidefsctl block attach: (timed out|No route to host \(os error 113\))$' /probe.log || fail 'unexpected lone voter refusal'
+            grep -Eq '^tidefsctl block attach-writer: (timed out|No route to host \(os error 113\))$' /probe.log || fail 'unexpected lone voter refusal'
         fi
         ! grep -q 'managed block endpoint serving' /probe.log || fail 'probe served a writer'
         [ ! -S "$socket" ] || fail 'refused voter left a socket'
@@ -148,7 +151,7 @@ write|write-leader-cut|write-minority|write-recall|write-successor|probe|probe-b
         seconds=4
         # Keep the ticket pending beyond the reader's 30-second drain budget.
         [ "$mode" != drain-waiter ] || seconds=45
-        if tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json --handoff-timeout "$seconds" >/withdraw.log 2>&1; then
+        if (writer --handoff-timeout "$seconds") >/withdraw.log 2>&1; then
             fail 'queued writer obtained a device despite an unreturned grant'
         fi
         cat /withdraw.log
@@ -160,7 +163,7 @@ write|write-leader-cut|write-minority|write-recall|write-successor|probe|probe-b
         poweroff -f
     fi
     if [ "$mode" = issue-cut ]; then
-        tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json --handoff-timeout 60 >/holder.log 2>&1 &
+        writer --handoff-timeout 60 >/holder.log 2>&1 &
         pid=$!
         i=0
         until grep -q 'queued writer ticket' /holder.log; do
@@ -186,9 +189,9 @@ write|write-leader-cut|write-minority|write-recall|write-successor|probe|probe-b
         IFS= read -r action </dev/ttyS0 && [ "$action" = QUEUE-WRITER ] || fail 'missing fragment writer command'
     fi
     if [ "$mode" = handoff ] || [ "$mode" = handoff-fragment ] || [ "$mode" = write-successor ]; then
-        tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json --handoff-timeout 60 >/holder.log 2>&1 &
+        writer --handoff-timeout 60 >/holder.log 2>&1 &
     elif [ "$source" = 0 ]; then
-        tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json >/holder.log 2>&1 &
+        writer >/holder.log 2>&1 &
     else
         case "$host_ram" in
             fuse-first|fuse-second|fuse-bound-policy)
@@ -479,11 +482,11 @@ write|write-leader-cut|write-minority|write-recall|write-successor|probe|probe-b
         echo 'CUT-SINK-DONE'
         IFS= read -r action </dev/ttyS0 || fail 'missing competing writer command'
         [ "$action" = TRY-WRITER ] || fail 'invalid competing writer command'
-        if tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json >/compete.log 2>&1; then
+        if (writer) >/compete.log 2>&1; then
             fail 'competing writer obtained the volume'
         fi
         cat /compete.log
-        grep -Fxq 'tidefsctl block attach: writer grant busy; no device attached' /compete.log || fail 'not an explicit busy decision'
+        grep -Fxq 'tidefsctl block attach-writer: writer grant busy; no device attached' /compete.log || fail 'not an explicit busy decision'
         [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'busy writer gained device or socket'
         echo 'CUT-WRITER-BUSY'
         poweroff -f

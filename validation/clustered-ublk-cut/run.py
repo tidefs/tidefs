@@ -219,21 +219,14 @@ def stage(opts, report, tmp):
                     if opts.reader_cache_frames is not None:
                         reader['cache_frames'] = opts.reader_cache_frames
                     (role / f'reader-{src}.json').write_text(json.dumps(reader))
+        (role / 'deployment.toml').write_text(deployment)
         if slot <= 3:
-            (role / 'deployment.toml').write_text(deployment)
             for k, dest in [(f'v{slot}', 'peer.key'), (f's{slot}', 'service.key')]:
                 stage_key(k, role / 'cert' / dest)
         else:
-            writer = slot - 3
-            stage_key(f'w{writer}', role / 'cert/writer.key')
-            config = {
-                **quorum,
-                'writer_id': WRITERS[writer-1], 'writer_incarnation': 1,
-                'writer_certificate': f'/cert/w{writer}.der', 'writer_key': '/cert/writer.key',
-                'state_dir': '/state/private', 'socket': '/state/private/block.sock',
-            }
-            (role / 'writer.json').write_text(json.dumps(config))
+            stage_key(f'w{slot - 3}', role / 'cert/writer.key')
         (role / 'role.env').write_text(f'slot={slot}\npool={pool}\ndataset={dataset}\ncount={opts.blocks}\n'
+                                      f'writer_holder={WRITERS[slot - 4] if slot > 3 else ""}\n'
                                       f'rxe={int(bool(opts.rxe_root))}\n'
                                       f'second_source={SECOND_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'successor_source={SUCCESSOR_SOURCE if opts.same_dataset_peer_ram else 0}\n'

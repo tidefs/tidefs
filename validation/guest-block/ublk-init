@@ -29,7 +29,8 @@ chmod 0700 /state/private
 sock=/state/private/block.sock
 sys=/sys/class/block/ublkb0
 disk=/dev/ublkb0
-tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json >/holder.log 2>&1 &
+tidefsctl block attach-writer --deployment /deployment.toml --holder "$writer_holder" \
+    --private-key /cert/writer.key --state-dir /state/private --socket "$sock" >/holder.log 2>&1 &
 pid=$!
 i=0
 until [ -b "$disk" ] && grep -q '^managed block endpoint serving ' /holder.log; do

@@ -148,10 +148,11 @@ reuse while carrying a packed row, not publication of a new packed row.
 
 ## Clustered writer and fenced handoff
 
-`block cluster-guest POOL_ID/VOLUME_ID --quorum-config PATH` accepts the
-private clustered ublk writer JSON, with `socket` naming a fresh absolute
-vhost-user-blk socket in an owner-only directory. It uses the voter-owned
-Pool, not local member media on the holder. One Linux VMM may connect;
+`block cluster-guest --deployment PATH --holder ID --private-key PATH
+--state-dir PATH --socket PATH` uses the same public deployment as the
+voters and managed Linux ublk writer. Use a fresh absolute vhost-user-blk
+socket in an owner-only directory. The holder does not open member media.
+One Linux VMM may connect;
 the guest disk handles aligned 4 KiB data requests and flushes. The
 supervisor must fence the old VMM and all other consumers before writing
 the printed `quiesced ...` line to the holder's stdin. A dropped socket,
@@ -216,7 +217,7 @@ reaches the test relay, not before the leader forms a committed reply.
 
 Add `--receipt-cut --host-ublk` to test handoff in both directions. The x86
 kernel must include ublk. After voter restart, a separate Linux host VM with
-no member disks attaches the same volume through `block attach --cluster`.
+no member disks attaches the same volume through `block attach-writer`.
 It checks both guest pages and the zero hole through `/dev/ublkb0`, writes a
 third page with direct I/O, and calls `fsync`. The kernel reports this device
 as write-through, so `fsync` need not emit a separate cache-flush request.

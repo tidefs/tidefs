@@ -82,7 +82,6 @@ fn installed_ublk_writer_handoff_and_committed_data() {
     let work = dir.path();
     fs::set_permissions(work, fs::Permissions::from_mode(0o700)).unwrap();
     let config = Config::setup(work);
-    let ingress = config.service;
     let seed = work.join("seed.img");
     let (pool, root) = make_seed(&seed, 192 << 20);
     for id in 1..=3 {
@@ -115,41 +114,20 @@ fn installed_ublk_writer_handoff_and_committed_data() {
     };
     let mut nodes: Vec<_> = (1..=3).map(|id| start(id, true)).collect();
     assert!(confirmed(&mut nodes, Duration::from_secs(22)).is_some());
-    let target = format!("{pool}/{}", "34".repeat(16));
     let writer = |n: u8| {
         let holder = work.join(format!("writer-{n}"));
         fs::create_dir(&holder).unwrap();
         fs::set_permissions(&holder, fs::Permissions::from_mode(0o700)).unwrap();
-        // socket path remains within sockaddr_un's Linux length bound.
         let socket = holder.join("s");
-        let config_path = holder.join("config.json");
-        let peers: Vec<_> = ingress
-            .iter()
-            .enumerate()
-            .map(|(i, address)| {
-                serde_json::json!({
-                    "address": address, "name": "localhost", "incarnation": 1,
-                    "certificate": work.join(format!("leaf-{}.der", i+4)),
-                })
-            })
-            .collect();
-        let config = serde_json::json!({
-            "genesis": root, "volume_bytes": 64 << 20, "ca": work.join("root.der"), "peers": peers,
-            "writer_id": format!("{n}9").repeat(16), "writer_incarnation": 1,
-            "writer_certificate": work.join(format!("leaf-{}.der", n+6)),
-            "writer_key": work.join(format!("key-{}.der", n+6)), "state_dir": holder, "socket": socket,
-        });
-        OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&config_path)
-            .unwrap()
-            .write_all(config.to_string().as_bytes())
-            .unwrap();
         let mut cmd = cli_command();
-        cmd.args(["block", "attach", &target, "--cluster", "--cluster-config"])
-            .arg(config_path);
+        cmd.args(["block", "attach-writer", "--deployment"])
+            .arg(&deployment)
+            .args(["--holder", &format!("{n}9").repeat(16), "--private-key"])
+            .arg(work.join(format!("key-{}.der", n + 6)))
+            .arg("--state-dir")
+            .arg(&holder)
+            .arg("--socket")
+            .arg(&socket);
         (cmd, holder.join("process.log"), socket)
     };
     let spawn = |(mut cmd, log, socket): (Command, PathBuf, PathBuf)| {
@@ -160,6 +138,31 @@ fn installed_ublk_writer_handoff_and_committed_data() {
             .unwrap();
         (VoterProcess { child, log }, socket)
     };
+    let invalid = work.join("not-a-writer.toml");
+    let text = fs::read_to_string(&deployment).unwrap();
+    let (other, last) = text.rsplit_once("role = 'writer'").unwrap();
+    fs::write(&invalid, format!("{other}role = 'reader'{last}")).unwrap();
+    let invalid_socket = work.join("invalid.sock");
+    for (file, id, key, why) in [
+        (&invalid, "39", 9, "not enrolled as a writer"),
+        (&deployment, "29", 7, "private key does not match"),
+        (&deployment, "49", 8, "absent from the deployment"),
+    ] {
+        let out = cli_command()
+            .args(["block", "attach-writer", "--deployment"])
+            .arg(file)
+            .args(["--holder", &id.repeat(16), "--private-key"])
+            .arg(work.join(format!("key-{key}.der")))
+            .arg("--state-dir")
+            .arg(work)
+            .arg("--socket")
+            .arg(&invalid_socket)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && stderr.contains(why), "{stderr}");
+        assert!(!invalid_socket.exists() && ublk_slots().is_empty());
+    }
     let (mut current, socket) = spawn(writer(1));
     wait(&mut current, "managed block endpoint serving");
     assert_eq!(ublk_slots().len(), 1);

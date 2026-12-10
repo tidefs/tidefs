@@ -38,16 +38,13 @@ def run(opts, base):
     sp.run([cli, 'pool', 'create', 'guestseed', '--no-mount', '--file-devices', '--devices', seed], check=True)
     sp.run([cli, 'volume', 'create', target, '--size', str(BYTES), '--devices', seed], check=True)
     report = json.loads(sp.check_output([cli, 'cluster', 'volume-seed', target, '--devices', seed]))
-    pool, dataset, genesis = (report[k] for k in ('pool_id', 'dataset_id', 'root'))
     require(report['volume_bytes'] == BYTES, 'wrong seeded volume size')
-    target = f'{pool}/{dataset}'
     with ExitStack() as stack:
         six = [stack.enter_context(socket.socket()) for _ in range(6)]
         for s in six:
             s.bind(('127.0.0.1', 0))
         addrs = [f'127.0.0.1:{s.getsockname()[1]}' for s in six]
     peers = range(1, 4)
-    ca = certs / 'ca.der'
     deployment = base / 'deployment.toml'
     deployment.write_text(STAGING['volume_deployment'](report, certs, addrs[:3], addrs[3:], WRITERS))
     processes = []
@@ -92,15 +89,9 @@ def run(opts, base):
         home = base / f'h{n}'
         home.mkdir()
         sock = home / 's'
-        config = dict(genesis=genesis, volume_bytes=BYTES, ca=str(ca),
-            peers=[dict(address=addrs[j+2], name=f's{j}', incarnation=1,
-                certificate=str(certs / f's{j}.der')) for j in peers],
-            writer_id=WRITERS[n-1], writer_incarnation=1,
-            writer_certificate=str(certs / f'w{n}.der'), writer_key=str(certs / f'w{n}.key'),
-            state_dir=str(home), socket=str(sock))
-        conf = home / 'cli.json'
-        conf.write_text(json.dumps(config))
-        return start(f'holder{n}', [cli, 'block', 'cluster-guest', target, '--quorum-config', conf]), sock
+        return start(f'holder{n}', [cli, 'block', 'cluster-guest', '--deployment', deployment,
+            '--holder', WRITERS[n-1], '--private-key', certs / f'w{n}.key',
+            '--state-dir', home, '--socket', sock]), sock
 
     try:
         voters = {i: voter(i) for i in peers}

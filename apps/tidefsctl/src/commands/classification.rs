@@ -572,6 +572,13 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
     },
     #[cfg(all(feature = "block-volume", feature = "cluster", target_os = "linux"))]
     CommandSurface {
+        path: "block attach-writer",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::NoLivePoolState,
+        summary: "attach a managed Linux ublk writer authorized by the configured quorum",
+    },
+    #[cfg(all(feature = "block-volume", feature = "cluster", target_os = "linux"))]
+    CommandSurface {
         path: "block attach-reader",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::NoLivePoolState,

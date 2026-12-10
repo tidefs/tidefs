@@ -112,7 +112,6 @@ print(record['pool_id'], record['dataset_id'], record['root'])
 JSON
     )
     [[ $guid =~ ^[a-f0-9]{32}$ && $dataset =~ ^[a-f0-9]{32}$ && $genesis =~ ^[a-f0-9]{64}$ ]]
-    target=$guid/$dataset
     python3 - "$here" "$dir/seed.json" "$creds" "$holder" > "$dir/deployment.toml" <<'PYTHON'
 import json, runpy, sys
 from pathlib import Path
@@ -140,19 +139,8 @@ PYTHON
     done
     grep -q 'confirmed a fresh majority' "$dir"/voter{1,2,3}.log
     rm -- "$media/seed/seed.img"
-    python3 - "$media/h" "$creds" "$genesis" "$holder" <<'PY'
-import json, sys
-from pathlib import Path
-state, creds, genesis, holder = sys.argv[1:]
-Path(state, 'config').write_text(json.dumps({
-    'genesis': genesis, 'volume_bytes': 64 << 20, 'ca': creds + '/ca.der',
-    'peers': [{'address': f'127.0.0.{i}:38212', 'name': f's{i}', 'incarnation': 1,
-               'certificate': f'{creds}/s{i}.der'} for i in range(1, 4)],
-    'writer_id': holder, 'writer_incarnation': 1, 'writer_certificate': creds + '/w1.der',
-    'writer_key': creds + '/w1.key', 'state_dir': state, 'socket': state + '/s',
-}))
-PY
-    taskset -c 3,5 "$bin" block attach "$target" --cluster --cluster-config "$media/h/config" >"$dir/writer.log" 2>&1 &
+    taskset -c 3,5 "$bin" block attach-writer --deployment "$dir/deployment.toml" --holder "$holder" \
+        --private-key "$creds/w1.key" --state-dir "$media/h" --socket "$media/h/s" >"$dir/writer.log" 2>&1 &
     writer=$!
     pids+=("$writer")
     ready "$dir/writer.log" 'managed block endpoint serving' "$writer"

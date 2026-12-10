@@ -48,8 +48,6 @@ def network(host_ublk):
     run('ip', 'link', 'add', 'nodebr', 'type', 'bridge')
     run('ip', 'address', 'add', '192.0.2.254/24', 'dev', 'nodebr')
     run('ip', 'link', 'set', 'nodebr', 'up')
-    deployment = STAGING['volume_deployment'](report, Path('/cert'),
-        [f'192.0.2.{i}:19201' for i in VOTERS], [f'192.0.2.{i}:19202' for i in VOTERS], WRITERS)
     for i in (*VOTERS, 4) if host_ublk else VOTERS:
         run('ip', 'tuntap', 'add', 'dev', f'nodetap{i}', 'mode', 'tap')
         run('ip', 'link', 'set', f'nodetap{i}', 'master', 'nodebr')
@@ -65,6 +63,8 @@ def stage(opts, tmp):
     run(opts.cli, 'volume', 'create', target, '--size', str(BYTES), '--devices', seed)
     report = json.loads(sp.check_output([opts.cli, 'cluster', 'volume-seed', target, '--devices', seed]))
     require(report['volume_bytes'] == BYTES, 'wrong seeded volume size')
+    deployment = STAGING['volume_deployment'](report, Path('/cert'),
+        [f'192.0.2.{i}:19201' for i in VOTERS], [f'192.0.2.{i}:19202' for i in VOTERS], WRITERS)
     certs = tmp / 'certs'
     certs.mkdir()
     STAGING['certificates'](certs)
@@ -91,18 +91,15 @@ def stage(opts, tmp):
         public += [f'w{j}.der' for j in range(1, len(WRITERS) + 1)]
         for name in public:
             shutil.copyfile(certs / name, keys / name)
+        (role / 'deployment.toml').write_text(deployment)
         if i in VOTERS:
-            (role / 'deployment.toml').write_text(deployment)
             for name, dst in ((f'v{i}.key', 'peer.key'), (f's{i}.key', 'service.key')):
                 shutil.copyfile(certs / name, keys / dst)
         else:
             shutil.copyfile(HERE / 'ublk-init', role / 'init')
             (role / 'init').chmod(0o755)
             shutil.copyfile(certs / 'w2.key', keys / 'writer.key')
-            cfg = writer_config(report, 2, Path('/cert'), Path('/state/private'),
-                                Path('/state/private/block.sock'), Path('/cert/writer.key'))
-            (role / 'writer.json').write_text(json.dumps(cfg))
-        (role / 'role.env').write_text(f'slot={i}\npool={report["pool_id"]}\ndataset={report["dataset_id"]}\n')
+        (role / 'role.env').write_text(f'slot={i}\npool={report["pool_id"]}\ndataset={report["dataset_id"]}\nwriter_holder={WRITERS[1] if i == 4 else ""}\n')
         overlay = tmp / f'role{i}.gz'
         STAGING['archive'](role, overlay)
         with (tmp / f'boot{i}.gz').open('xb') as out:
@@ -116,18 +113,6 @@ def stage(opts, tmp):
         run('mkfs.ext4', '-q', '-F', tmp / f'journal{i}')
         run('cp', '--sparse=always', seed, tmp / f'member{i}')
     return report
-
-
-def writer_config(report, n, certs, home, sock, key, *, via_relay=False):
-    def address(i):
-        return f'192.0.2.254:{19300 + i}' if via_relay else f'192.0.2.{i}:19202'
-
-    return dict(genesis=report['root'], volume_bytes=BYTES, ca=str(certs / 'ca.der'),
-                peers=[dict(address=address(i), name=f's{i}', incarnation=1,
-                            certificate=str(certs / f's{i}.der')) for i in VOTERS],
-                writer_id=WRITERS[n-1], writer_incarnation=1,
-                writer_certificate=str(certs / f'w{n}.der'), writer_key=str(key),
-                state_dir=str(home), socket=str(sock))
 
 
 class Lab:
@@ -228,12 +213,17 @@ class Lab:
         home = self.tmp / f'h{n}'
         home.mkdir()
         sock, certs = home / 's', self.tmp / 'certs'
-        cfg = writer_config(self.report, n, certs, home, sock, certs / f'w{n}.key', via_relay=via_relay)
-        p = home / 'config.json'
-        p.write_text(json.dumps(cfg))
-        target = self.report['pool_id'] + '/' + self.report['dataset_id']
+        # The fault fixture substitutes only the transport address: TLS still
+        # verifies the same service name and exact leaf on every route.
+        services = ([f'192.0.2.254:{19300 + i}' for i in VOTERS] if via_relay else
+                    [f'192.0.2.{i}:19202' for i in VOTERS])
+        deployment = home / 'deployment.toml'
+        deployment.write_text(STAGING['volume_deployment'](self.report, certs,
+            [f'192.0.2.{i}:19201' for i in VOTERS], services, WRITERS))
         name = f'holder{n}'
-        self.spawn(name, [self.opts.cli, 'block', 'cluster-guest', target, '--quorum-config', p])
+        self.spawn(name, [self.opts.cli, 'block', 'cluster-guest', '--deployment', deployment,
+            '--holder', WRITERS[n-1], '--private-key', certs / f'w{n}.key',
+            '--state-dir', home, '--socket', sock])
         return name, sock
 
     def guest(self, n, mode, *, via_relay=False):

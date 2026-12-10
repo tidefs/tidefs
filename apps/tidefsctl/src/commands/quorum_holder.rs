@@ -78,17 +78,6 @@ impl Quorum {
             ));
         }
         let scope = peer_scope(&domain, &credential.id, credential.incarnation)?;
-        let dir = credential.state_dir;
-        let md = fs::symlink_metadata(&dir)?;
-        if !dir.is_absolute()
-            || !md.is_dir()
-            || md.mode() & 0o077 != 0
-            || md.uid() != rustix::process::geteuid().as_raw()
-        {
-            return Err(bad(
-                "holder state_dir must be an absolute owner-only directory",
-            ));
-        }
         let mut roots = RootCertStore::empty();
         roots
             .add(read_der(&self.ca, false)?.into())
@@ -108,21 +97,15 @@ impl Quorum {
                 leaf: read_der(&p.certificate, false)?.into(),
             });
         }
-        let client = Client::new(
+        Owner::prepare(
             domain,
-            peers.try_into().map_err(|_| bad("expected three voters"))?,
-            roots.clone(),
-            chain.clone(),
-            key.clone_key(),
-        )?;
-        Ok(Owner {
             scope,
+            peers.try_into().map_err(|_| bad("expected three voters"))?,
             roots,
             chain,
             key,
-            dir,
-            client,
-        })
+            credential.state_dir,
+        )
     }
 
     fn domain_values(&self) -> io::Result<([u8; 32], u64)> {
@@ -157,6 +140,36 @@ impl Quorum {
 }
 
 impl Owner {
+    pub fn prepare(
+        domain: Domain,
+        scope: Scope,
+        peers: [Peer; 3],
+        roots: RootCertStore,
+        chain: Vec<CertificateDer<'static>>,
+        key: PrivateKeyDer<'static>,
+        dir: PathBuf,
+    ) -> io::Result<Self> {
+        let md = fs::symlink_metadata(&dir)?;
+        if !dir.is_absolute()
+            || !md.is_dir()
+            || md.mode() & 0o077 != 0
+            || md.uid() != rustix::process::geteuid().as_raw()
+        {
+            return Err(bad(
+                "holder state_dir must be an absolute owner-only directory",
+            ));
+        }
+        let client = Client::new(domain, peers, roots.clone(), chain.clone(), key.clone_key())?;
+        Ok(Self {
+            scope,
+            roots,
+            chain,
+            key,
+            dir,
+            client,
+        })
+    }
+
     pub fn start(self) -> io::Result<(Client, Holder)> {
         Ok((
             self.client,

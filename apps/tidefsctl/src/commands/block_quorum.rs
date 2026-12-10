@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! The holder never imports Pool media. Its sole consumer endpoint owns a
 //! verified direct ublk descriptor, and a clean device close alone is not a return.
-use super::super::quorum_holder::{
-    Credential, PeerConfig, Quorum, acquire, return_grant, wait_for_handoff,
-};
-use crate::commands::cluster::quorum::read_der;
+use super::super::quorum_holder::{acquire, return_grant, wait_for_handoff, Credential, Quorum};
+use crate::commands::cluster::quorum::{block_deployment::WriterArgs, read_der};
 use serde::Deserialize;
 use std::{
     io,
-    num::NonZeroU64 as Nz,
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
@@ -19,25 +16,9 @@ use tidefs_block_volume_adapter_daemon::{
 use tidefs_delegation_rpc::{Access, GrantOffer, Holder};
 use tidefs_pool_log::write_rpc::Client;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WriterConfig {
-    genesis: String,
-    volume_bytes: u64,
-    ca: PathBuf,
-    peers: [PeerConfig; 3],
-    writer_id: String,
-    writer_incarnation: Nz,
-    writer_certificate: PathBuf,
-    writer_key: PathBuf,
-    state_dir: PathBuf,
-    socket: PathBuf,
-}
-
-pub(super) fn attach(target: &str, path: &Path, handoff: Option<u64>) -> Result<(), String> {
+pub(super) fn attach(writer: WriterArgs, handoff: Option<u64>) -> Result<(), String> {
     launch_writer(
-        target,
-        path,
+        writer,
         handoff,
         "cluster block attach",
         ManagedEndpoint::bind,
@@ -48,10 +29,9 @@ pub(super) fn attach(target: &str, path: &Path, handoff: Option<u64>) -> Result<
 }
 
 #[cfg(target_endian = "little")]
-pub(super) fn attach_guest(target: &str, path: &Path) -> Result<(), String> {
+pub(super) fn attach_guest(writer: WriterArgs) -> Result<(), String> {
     launch_writer(
-        target,
-        path,
+        writer,
         None,
         "cluster guest block",
         tidefs_guest_block::check_writer_socket,
@@ -60,32 +40,15 @@ pub(super) fn attach_guest(target: &str, path: &Path) -> Result<(), String> {
 }
 
 fn launch_writer<S>(
-    target: &str,
-    path: &Path,
+    writer: WriterArgs,
     handoff: Option<u64>,
     log_prefix: &'static str,
     prepare: impl FnOnce(PathBuf) -> io::Result<S>,
     serve: impl FnOnce(S, &Client, &Holder, GrantOffer, u64, Arc<AtomicBool>) -> io::Result<()>,
 ) -> Result<(), String> {
     let result = (|| {
-        let config: WriterConfig = serde_json::from_slice(&read_der(path, true)?)?;
-        let quorum = Quorum {
-            genesis: config.genesis,
-            volume_bytes: config.volume_bytes,
-            ca: config.ca,
-            peers: config.peers,
-        };
-        let owner = quorum.open(
-            target,
-            Credential {
-                id: config.writer_id,
-                incarnation: config.writer_incarnation,
-                certificate: config.writer_certificate,
-                key: config.writer_key,
-                state_dir: config.state_dir,
-            },
-        )?;
-        let endpoint = prepare(config.socket)?;
+        let (owner, socket) = writer.prepare()?;
+        let endpoint = prepare(socket)?;
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;

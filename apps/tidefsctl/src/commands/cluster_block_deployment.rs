@@ -61,6 +61,26 @@ pub struct Args {
     frame_source_config: Option<PathBuf>,
 }
 
+#[cfg(feature = "block-volume")]
+#[derive(clap::Args, Debug)]
+pub struct WriterArgs {
+    /// Shared public TOML deployment used by the voters
+    #[arg(long)]
+    deployment: PathBuf,
+    /// Enrolled writer ID (32 hexadecimal digits)
+    #[arg(long)]
+    holder: String,
+    /// Local writer PKCS#8 private key (DER, owner-only)
+    #[arg(long)]
+    private_key: PathBuf,
+    /// Existing absolute owner-only holder state directory
+    #[arg(long)]
+    state_dir: PathBuf,
+    /// Fresh local consumer socket under an owner-only directory
+    #[arg(long)]
+    socket: PathBuf,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Deployment {
@@ -179,12 +199,17 @@ struct Prepared {
     service_addr: SocketAddr,
 }
 
+struct Validated {
+    domain: Domain,
+    volume: String,
+    roots: RootCertStore,
+    peers: [Peer; 3],
+    services: [Peer; 3],
+    holders: Vec<Enrollment>,
+}
+
 impl Deployment {
-    fn prepare(self, args: &Args) -> io::Result<Prepared> {
-        let base = args
-            .deployment
-            .parent()
-            .ok_or_else(|| bad("missing deployment directory"))?;
+    fn validate(self, base: &Path) -> io::Result<Validated> {
         let domain = Domain {
             pool: identity(&self.seed.pool_id).map_err(bad)?,
             dataset: identity(&self.seed.dataset_id).map_err(bad)?,
@@ -288,6 +313,36 @@ impl Deployment {
                 },
             });
         }
+        Ok(Validated {
+            domain,
+            volume,
+            roots,
+            peers: peers.try_into().map_err(|_| bad("expected three voters"))?,
+            services: services
+                .try_into()
+                .map_err(|_| bad("expected three services"))?,
+            holders: entries,
+        })
+    }
+}
+
+fn validate(path: &Path) -> io::Result<Validated> {
+    let base = path
+        .parent()
+        .ok_or_else(|| bad("missing deployment directory"))?;
+    load(path)?.validate(base)
+}
+
+impl Validated {
+    fn prepare(self, args: &Args) -> io::Result<Prepared> {
+        let Self {
+            domain,
+            volume,
+            roots,
+            peers,
+            services,
+            holders,
+        } = self;
         let local = (args.slot - 1) as usize;
         let peer_addr = peers[local].addr;
         let peer_leaf = peers[local].leaf.clone();
@@ -295,7 +350,7 @@ impl Deployment {
         let net = VoterNet::new(
             domain.clone(),
             args.slot,
-            peers.try_into().map_err(|_| bad("expected three voters"))?,
+            peers,
             roots.clone(),
             vec![peer_leaf],
             key(&args.private_key)?,
@@ -310,7 +365,7 @@ impl Deployment {
             key(&args.holder_service_key)?,
         )
         .map_err(|e| configuration_error("local holder service identity", e))?
-        .with_enrollment(entries)
+        .with_enrollment(holders)
         .map_err(|e| configuration_error("holder enrollment", e))?;
         Ok(Prepared {
             domain,
@@ -323,6 +378,53 @@ impl Deployment {
     }
 }
 
+#[cfg(feature = "block-volume")]
+impl WriterArgs {
+    pub(in crate::commands) fn prepare(
+        self,
+    ) -> io::Result<(crate::commands::quorum_holder::Owner, PathBuf)> {
+        use crate::commands::quorum_holder::Owner;
+
+        let Validated {
+            domain,
+            services,
+            roots,
+            holders,
+            ..
+        } = validate(&self.deployment)?;
+        let id = identity(&self.holder).map_err(bad)?;
+        let enrollment = holders
+            .into_iter()
+            .find(|row| row.holder.scope.holder == id)
+            .ok_or_else(|| bad("writer ID is absent from the deployment"))?;
+        if enrollment.maximum != Access::Write {
+            return Err(bad("the selected holder is not enrolled as a writer"));
+        }
+        let private_key = key(&self.private_key)?;
+        let chain = vec![enrollment.holder.leaf];
+        let provider = rustls::crypto::ring::default_provider();
+        rustls::sign::CertifiedKey::from_der(chain.clone(), private_key.clone_key(), &provider)
+            .and_then(|cert| cert.keys_match())
+            .map_err(|e| {
+                configuration_error(
+                    "local writer private key does not match the enrolled certificate",
+                    e,
+                )
+            })?;
+        let owner = Owner::prepare(
+            domain,
+            enrollment.holder.scope,
+            services,
+            roots,
+            chain,
+            private_key,
+            self.state_dir,
+        )
+        .map_err(|e| configuration_error("local writer identity or state", e))?;
+        Ok((owner, self.socket))
+    }
+}
+
 pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
     let Prepared {
         domain,
@@ -331,7 +433,7 @@ pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
         server,
         peer_addr,
         service_addr,
-    } = load(&args.deployment)?.prepare(&args)?;
+    } = validate(&args.deployment)?.prepare(&args)?;
     if args.check {
         println!("Deployment valid for slot {}: {} / {} ({volume}, {} bytes)\nSource: static configuration and local credentials; no device, journal or quorum checked.",
             args.slot, canonical_hex(domain.pool), canonical_hex(domain.dataset), domain.volume_bytes);

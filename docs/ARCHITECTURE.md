@@ -338,9 +338,9 @@ cluster admission, and reopen boundary. It does not translate one format into
 another. Cluster loss or ownership transfer must fence old front ends before a
 new owner serves either dataset type.
 
-`tidefsctl block attach POOL_ID/VOLUME_ID --cluster --cluster-config FILE`
-opens a fresh Linux ublk attachment under one writer grant from the voter
-quorum. It neither imports local media nor accepts the old Pool lease as
+`tidefsctl block attach-writer --deployment FILE --holder ID` uses the same
+public deployment as the voters and opens a fresh Linux ublk attachment
+only under a writer grant from the voter quorum. It neither imports local media nor accepts the old Pool lease as
 block authority. Use the `full` CLI; the narrow, standalone ublk benchmark
 package does not include cluster commands. The served Unix socket is in an
 owner-only directory. Its worker keeps the verified `O_DIRECT` device file;

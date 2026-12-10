@@ -36,7 +36,6 @@ mod quorum;
 
 /// Canonical attachment mode and recovered-root preconditions.
 #[derive(clap::Args, Debug)]
-#[cfg_attr(feature = "cluster", group(conflicts_with = "cluster"))]
 pub struct CanonicalAttachOptions {
     /// Expose a read-only canonical device without repairing roots or taking writer ownership.
     #[arg(long, requires = "canonical_member")]
@@ -105,20 +104,15 @@ pub enum BlockCommand {
         /// Drain deadline in seconds for graceful shutdown
         #[arg(long, default_value_t = 30)]
         drain_deadline_secs: u64,
+    },
 
-        /// Attach a fresh managed ublk writer to the fixed voter quorum; never import local media.
-        #[cfg(feature = "cluster")]
-        #[arg(long, requires = "cluster_config", conflicts_with_all = ["devices", "canonical_member", "nr_hw_queues", "queue_depth", "drain_deadline_secs"])]
-        cluster: bool,
-
-        /// Private JSON holder configuration for the quorum, writer, and managed Unix socket.
-        #[cfg(feature = "cluster")]
-        #[arg(long, requires = "cluster", value_name = "PATH")]
-        cluster_config: Option<PathBuf>,
-
+    /// Attach a fresh managed ublk writer to the fixed voter quorum; never import local media.
+    #[cfg(all(feature = "cluster", target_os = "linux"))]
+    AttachWriter {
+        #[command(flatten)]
+        writer: super::cluster::quorum::block_deployment::WriterArgs,
         /// Request recall and wait up to this many seconds for all grants to return.
-        #[cfg(feature = "cluster")]
-        #[arg(long, requires = "cluster", value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..=600))]
+        #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..=600))]
         handoff_timeout: Option<u64>,
     },
 
@@ -135,11 +129,8 @@ pub enum BlockCommand {
     /// Serve a quorum-owned writer to one local vhost-user-blk VMM.
     #[cfg(all(feature = "cluster", target_os = "linux", target_endian = "little"))]
     ClusterGuest {
-        /// Exact POOL_ID/VOLUME_ID (32 hex digits each).
-        target: String,
-        /// Private writer JSON, with a guest socket instead of a ublk socket.
-        #[arg(long, value_name = "PATH")]
-        quorum_config: PathBuf,
+        #[command(flatten)]
+        writer: super::cluster::quorum::block_deployment::WriterArgs,
     },
 
     /// Serve one read-only canonical volume to one local vhost-user-blk VMM.
@@ -244,13 +235,21 @@ pub fn handle_block(cmd: BlockCommand) {
             }
         }
         #[cfg(all(feature = "cluster", target_os = "linux", target_endian = "little"))]
-        BlockCommand::ClusterGuest {
-            target,
-            quorum_config,
-        } => {
+        BlockCommand::ClusterGuest { writer } => {
             let _guard = super::authz::require_local_only("block cluster-guest");
-            if let Err(e) = quorum::attach_guest(&target, &quorum_config) {
+            if let Err(e) = quorum::attach_guest(writer) {
                 eprintln!("tidefsctl block cluster-guest: {e}");
+                process::exit(1);
+            }
+        }
+        #[cfg(all(feature = "cluster", target_os = "linux"))]
+        BlockCommand::AttachWriter {
+            writer,
+            handoff_timeout,
+        } => {
+            let _guard = super::authz::require_local_only("block attach-writer");
+            if let Err(e) = quorum::attach(writer, handoff_timeout) {
+                eprintln!("tidefsctl block attach-writer: {e}");
                 process::exit(1);
             }
         }
@@ -273,26 +272,7 @@ pub fn handle_block(cmd: BlockCommand) {
             nr_hw_queues,
             queue_depth,
             drain_deadline_secs,
-            #[cfg(feature = "cluster")]
-            cluster,
-            #[cfg(feature = "cluster")]
-            cluster_config,
-            #[cfg(feature = "cluster")]
-            handoff_timeout,
         } => {
-            #[cfg(feature = "cluster")]
-            if cluster {
-                let _guard = super::authz::require_local_only("block attach");
-                if let Err(e) = quorum::attach(
-                    &target,
-                    cluster_config.as_deref().expect("required by clap"),
-                    handoff_timeout,
-                ) {
-                    eprintln!("tidefsctl block attach: {e}");
-                    process::exit(1);
-                }
-                return;
-            }
             if let Some(member) = canonical_member {
                 let result = {
                     let _guard = super::authz::require_local_only("block attach");
