@@ -6902,13 +6902,36 @@ checks correspondence, not electrical loss or execution on an FPGA.
 
 ### M2: mirror replacement after VM loss on the installed guest-carrier package
 
-**Taken — release integration (b851), mirror rebuild through supervised import.**
-Use the installed default package from `tidefs/tidefs@b0b8fe2a6` to cut the VM
-before the first replacement write and after a synced prefix. Verify exact
-mounted degraded reads, refusal of a different target, and cold readback
-from the completed replacement after writable import, scrub and export.
-The two cuts at `tidefs/tidefs@ffd1bce15` passed through the old `pool mount`
-entrypoint and provide a control, not supervised-import evidence.
+**Mirror rebuild through supervised import.** Both whole-VM cuts passed
+with the offline default package from
+`tidefs/tidefs@b0b8fe2a6716182468a50ef3c5cfefa4d111cc90` installed in a fresh
+Nix profile. The archived fixture used `pool import --foreground`, not the
+old `pool mount` path. It cut before the replacement's first write and
+again in a separate run after its 16th successful sync. The interrupted
+replacement images were respectively blank and changed.
+
+Each cold boot reported degraded read-only service and the pending replacement
+GUID, and read the fsynced live file exactly. A different target was refused
+without changes to any attached disk. Retrying the original target preserved
+its GUID and verified all 49 rebuild receipts. Both pools then imported
+writable, synced a new file, scrubbed and exported. A fresh read-only import
+checked the same completed replacement, both live files and the retained
+snapshot byte for byte, and left both members unchanged.
+
+The b851 `mirror-import.5Dyzse` directory retains the consoles, hashes of
+all raw images, and the two interrupted **replacement** images (146,269
+compressed bytes in total, checked after decompression). The interrupted
+survivor images and Nix closure are not retained. The control before the
+operator-command change (`tidefs/tidefs@ffd1bce15`) passed the same cuts via
+`pool mount`; it does not count as supervised-import evidence. Neither run
+covers physical power loss or near-full rebuild performance.
+
+| Artifact | Digest |
+| --- | --- |
+| Source archive, SHA-256 | `bc4772cdd57a94203a21e7544b45851e6e313216e82671b7ccd7405b826c7d35` |
+| Installed `tidefsctl`, SHA-256 | `25d7c533d500cc72fa633f7f7fcb67465f74f8e5d55c321172780e17a435703b` |
+| Workspace output NAR hash | `sha256-dhupCnYHpEqQnhC7lGwukFQ5ze3rFLNeJlzdX+aD6Sk=` |
+| Package and rebuild evidence manifest, SHA-256 | `c94aa39a49474d76b5362c3d8aeb2f98c9613f62273270afc4153a64b1c5093d` |
 
 The installed `598684abd0773b4a650c16e15181009df7646042` CLI passed both
 `validation/power-cut/run.py --mirror-rebuild` phases with its archived
