@@ -673,23 +673,33 @@ fn build_cluster_client_mount(
 /// 2. Launch the FUSE daemon on the runtime metadata directory.
 /// 3. Route already-imported pools through the live runtime owner.
 pub fn handle_mount(args: PoolMountArgs) {
-    start_userspace(args, true);
+    start_userspace(args, true, false);
 }
 
-pub(super) fn serve_unmounted(pool_name: String, devices: Vec<PathBuf>, read_only: bool) {
+pub(super) fn serve_imported(
+    pool_name: String,
+    devices: Vec<PathBuf>,
+    mountpoint: Option<PathBuf>,
+    read_only: bool,
+    encryption_envelope: Option<PathBuf>,
+) {
+    let mount = mountpoint.is_some();
     start_userspace(
         PoolMountArgs {
             pool_name,
             devices: Some(devices),
             filesystem: "root".into(),
+            mount_point: mountpoint.unwrap_or_default(),
+            encryption_envelope,
             read_only,
             ..PoolMountArgs::default()
         },
-        false,
+        mount,
+        true,
     );
 }
 
-fn start_userspace(args: PoolMountArgs, mount: bool) {
+fn start_userspace(args: PoolMountArgs, mount: bool, managed_root: bool) {
     validate_rebuild_only_mount(&args).unwrap_or_else(|error| {
         eprintln!("tidefsctl pool mount: {error}");
         process::exit(1);
@@ -776,7 +786,7 @@ fn start_userspace(args: PoolMountArgs, mount: bool) {
     }
     // Route a reachable owner. Otherwise import exclusion, not cached owner
     // metadata or an ACTIVE label, decides whether this process may own mount.
-    if mount {
+    if !managed_root {
         super::live_owner::route_reachable_owner_for_uuid_with_args(
             "pool",
             "mount",
@@ -1066,7 +1076,7 @@ fn start_userspace(args: PoolMountArgs, mount: bool) {
                 );
                 process::exit(1);
             }
-            if !mount {
+            if managed_root {
                 eprintln!("tidefsctl pool import: another owner holds the Pool");
                 process::exit(1);
             }
@@ -1150,13 +1160,13 @@ fn start_userspace(args: PoolMountArgs, mount: bool) {
         runtime,
     };
 
-    let run = if mount {
-        tidefs_posix_filesystem_adapter_daemon::run_mount(config)
+    let run = if managed_root {
+        tidefs_posix_filesystem_adapter_daemon::run_imported_pool(config, mount)
     } else {
-        tidefs_posix_filesystem_adapter_daemon::run_unmounted_pool(config)
+        tidefs_posix_filesystem_adapter_daemon::run_mount(config)
     };
     if let Err(err) = run {
-        let operation = if mount { "mount" } else { "import" };
+        let operation = if managed_root { "import" } else { "mount" };
         eprintln!("tidefsctl pool {operation}: {err}");
         process::exit(1);
     }

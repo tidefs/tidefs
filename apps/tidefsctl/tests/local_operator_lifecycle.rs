@@ -148,6 +148,57 @@ impl Drop for Pool<'_> {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn root_filesystem_remount_does_not_replace_the_imported_owner() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "root-carrier");
+    json(pool.create().arg("--no-mount"));
+    fs::create_dir(&pool.mount).unwrap();
+    let other = work.path().join("new-root");
+    fs::create_dir(&other).unwrap();
+    let imported = json(ctl().args(["pool", "import", &pool.name, "--devices"])
+        .arg(&pool.member).arg("--mountpoint").arg(&pool.mount));
+    let status = || json(ctl().args(["pool", "status", &pool.name]));
+    let root_inventory = || {
+        let list = json(ctl().args(["fs", "list", "--pool", &pool.name]));
+        list["items"].as_array().unwrap().iter()
+            .find(|row| row["name"] == pool.name).unwrap()["mountpoint"].clone()
+    };
+    assert_eq!(root_inventory(), pool.mount.to_string_lossy().as_ref());
+    let child = format!("{}/child", pool.name);
+    json(ctl().args(["fs", "create", &child]));
+    assert!(!ctl().args(["fs", "umount", &pool.name]).output().unwrap().status.success());
+    json(ctl().args(["fs", "umount", &child]));
+    let payload = pool.mount.join("data");
+    fs::write(&payload, b"root carrier lifetime is independent").unwrap();
+    let held = File::open(&payload).unwrap();
+    let busy = ctl().args(["fs", "umount", &pool.name]).output().unwrap();
+    assert!(!busy.status.success(), "{busy:?}");
+    assert!(String::from_utf8_lossy(&busy.stderr).to_ascii_lowercase().contains("busy"), "{busy:?}");
+    drop(held);
+    json(ctl().args(["fs", "umount", &pool.name]));
+    assert_eq!(status()["pid"], imported["pid"]);
+    assert!(status()["mountpoint"].is_null());
+    assert!(root_inventory().is_null());
+    assert!(!payload.exists());
+    json(ctl().args(["fs", "mount", &pool.name]).arg(&other));
+    assert_eq!(status()["pid"], imported["pid"]);
+    assert_eq!(root_inventory(), other.to_string_lossy().as_ref());
+    assert_eq!(status()["mountpoint"], other.to_string_lossy().as_ref());
+    assert_eq!(fs::read(other.join("data")).unwrap(), b"root carrier lifetime is independent");
+    pool.export();
+    assert!(!other.join("data").exists());
+
+    let imported = json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"])
+        .arg(&pool.member));
+    assert!(root_inventory().is_null());
+    json(ctl().args(["fs", "mount", &pool.name]).arg(&pool.mount));
+    assert_eq!(status()["pid"], imported["pid"]);
+    assert_eq!(fs::read(payload).unwrap(), b"root carrier lifetime is independent");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn named_filesystem_mounts_cycle_under_the_same_imported_owner() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "fs-mount");

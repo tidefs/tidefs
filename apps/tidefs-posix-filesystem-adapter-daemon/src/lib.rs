@@ -1670,6 +1670,7 @@ fn start_mount(
     config: &MountConfig,
     import_owner: Option<&mut tidefs_pool_import::PoolImportOwner>,
     mount: bool,
+    managed_root: bool,
 ) -> Result<StartedMount, String> {
     use std::fs;
 
@@ -1704,6 +1705,15 @@ fn start_mount(
             .map_err(|e| format!("create backing dir {}: {e}", config.backing_dir.display()))?;
     }
     if mount {
+        #[cfg(target_os = "linux")]
+        if managed_root {
+            // Revalidate in the child before admitting labels or starting FUSE.
+            live_owner::inspect_mount_directory(&config.mountpoint, true)?;
+        } else {
+            prepare_mountpoint_directory(&config.mountpoint)
+                .map_err(|e| format!("create mountpoint {}: {e}", config.mountpoint.display()))?;
+        }
+        #[cfg(not(target_os = "linux"))]
         prepare_mountpoint_directory(&config.mountpoint)
             .map_err(|e| format!("create mountpoint {}: {e}", config.mountpoint.display()))?;
     }
@@ -2002,7 +2012,7 @@ fn start_mount(
         #[cfg(not(target_os = "linux"))]
         let engine = VfsLocalFileSystem::new(lfs);
         let mut engine = engine.with_sync_guarantee(sync_guarantee);
-        if mount {
+        if mount && !managed_root {
             engine = engine.with_live_mountpoint(config.mountpoint.display().to_string());
         }
         if effective_mode.read_only {
@@ -2230,7 +2240,7 @@ fn start_mount(
                     pool_name: pool_name.clone(),
                     pool_uuid,
                     backing_dir: config.backing_dir.clone(),
-                    mountpoint: config.mountpoint.clone(),
+                    mountpoint: if managed_root { PathBuf::new() } else { config.mountpoint.clone() },
                     runtime_dir,
                     read_only: effective_mode.read_only,
                     rebuild_only: config.rebuild_only,
@@ -2244,7 +2254,15 @@ fn start_mount(
                 } else {
                     live_owner::start_local_fuse_owner(
                         owner_config, Arc::clone(&live_owner_engine), dataset_replacement.clone(),
-                        shared_pool_owner.clone(), Arc::clone(&shutdown), mount,
+                        shared_pool_owner.clone(), Arc::clone(&shutdown),
+                        if managed_root {
+                            live_owner::RootCarrierStartup::Managed {
+                                session: session.take(),
+                                path: &config.mountpoint,
+                            }
+                        } else {
+                            live_owner::RootCarrierStartup::Legacy
+                        },
                     )
                 };
                 let owner = match start_owner {
@@ -2433,15 +2451,19 @@ impl From<CanonicalMount> for MountRequest {
 }
 pub fn run_mount(config: impl Into<MountRequest>) -> Result<(), String> {
     match config.into() {
-        MountRequest::Existing(c) => run_existing_mount(*c, true),
+        MountRequest::Existing(c) => run_existing_mount(*c, true, false),
         MountRequest::Canonical(c) => canonical_mount::run(c),
     }
 }
 
-/// Serve an allocated local userspace owner without opening a FUSE session.
-/// The owned import guard follows the same startup unwind and export path.
-pub fn run_unmounted_pool(config: MountConfig) -> Result<(), String> {
-    run_existing_mount(config, false)
+/// Serve a local userspace import with an independently owned root FUSE session.
+/// If `mount` is false, no FUSE session is opened on startup.
+pub fn run_imported_pool(config: MountConfig, mount: bool) -> Result<(), String> {
+    #[cfg(not(target_os = "linux"))]
+    if mount {
+        return run_existing_mount(config, true, false);
+    }
+    run_existing_mount(config, mount, true)
 }
 
 /// Bootstrap the TideFS FUSE mount lifecycle.
@@ -2457,14 +2479,14 @@ pub fn run_unmounted_pool(config: MountConfig) -> Result<(), String> {
 ///
 /// Returns a human-readable string on store-open, adapter-init, FUSE mount,
 /// startup-unwind, or clean-export failure.
-fn run_existing_mount(mut config: MountConfig, mount: bool) -> Result<(), String> {
-    if !mount && (config.import_owner.is_none() || config.pool_uuid.is_none()
-        || config.pool_name.is_none() || !config.mountpoint.as_os_str().is_empty()
+fn run_existing_mount(mut config: MountConfig, mount: bool, managed_root: bool) -> Result<(), String> {
+    if managed_root && (config.import_owner.is_none() || config.pool_uuid.is_none()
+        || config.pool_name.is_none() || mount == config.mountpoint.as_os_str().is_empty()
         || config.rebuild_only || config.mount_authority.is_cluster_authorized()
         || config.snapshot_name.is_some() || config.dataset_path.as_deref() != Some("root"))
     {
         // Drop the unadmitted claim without publishing a live owner.
-        return Err("unmounted startup requires an ordinary local Pool import".into());
+        return Err("managed root startup requires an ordinary local Pool import".into());
     }
     let mut import_owner = config.import_owner.take();
     let _pid_guard = match PidFileGuard::from_environment() {
@@ -2499,7 +2521,7 @@ fn run_existing_mount(mut config: MountConfig, mount: bool) -> Result<(), String
         shared_pool_owner,
         #[cfg(feature = "cluster")]
         mut cluster_vfs_rpc_owner,
-    } = match start_mount(&config, import_owner.as_mut(), mount) {
+    } = match start_mount(&config, import_owner.as_mut(), mount, managed_root) {
         Ok(started) => started,
         Err(primary_error) => {
             let mut errors = vec![primary_error];

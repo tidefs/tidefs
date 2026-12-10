@@ -219,9 +219,10 @@ each mounted filesystem. Use `--no-mount` to leave the filesystem
 unmounted. Use `filesystem mount <pool>/<path> <empty-dir>` to attach it
 through the imported userspace owner, and `filesystem umount <pool>/<path>`
 to detach it without exporting the pool. A busy mount refuses unmount.
-These explicit commands currently cover child filesystems; export still
-closes the initial root mount. An ordinary pool root mount restores
-filesystems created with automatic mounting enabled. Creation against exported devices only edits the catalog.
+For a pool started by `pool import` or `pool create`, use the bare pool
+name with `filesystem mount` or `filesystem umount` to operate on its root.
+Unmount its child mounts first. Default import restores filesystems created
+with automatic mounting enabled; an explicit mount attaches only its target. Creation against exported devices only edits the catalog.
 
 `tidefsctl pool export <pool>` unmounts its filesystems and stops the FUSE owner.
 If that owner is serving a named ublk volume, export refuses before unmounting.

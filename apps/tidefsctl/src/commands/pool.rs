@@ -190,7 +190,7 @@ pub enum PoolCommand {
         #[arg(long, conflicts_with = "mountpoint")]
         no_mount: bool,
 
-        #[arg(long, hide = true, requires_all = ["no_mount", "devices"], conflicts_with_all = ["mountpoint", "lock_dir", "encryption_envelope", "json"])]
+        #[arg(long, hide = true, requires = "devices", conflicts_with_all = ["lock_dir", "json"])]
         foreground_owner: bool,
 
         /// Request read-only import; this does not remount a live pool
@@ -1329,7 +1329,11 @@ fn handle_pool_import(
     };
 
     if foreground_owner {
-        super::mount::serve_unmounted(pool_name, devices, read_only);
+        if !no_mount && mountpoint.is_none() {
+            eprintln!("tidefsctl pool import: missing prepared owner mountpoint");
+            process::exit(1);
+        }
+        super::mount::serve_imported(pool_name, devices, mountpoint, read_only, encryption_envelope);
         return;
     }
 

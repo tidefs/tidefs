@@ -1869,11 +1869,8 @@ impl VfsLocalFileSystem {
                 .iter()
                 .map(|(path, id, dataset_type, _, _, _)| {
                     let is_mounted = *id.as_bytes() == mounted_dataset_id;
-                    let mountpoint = if is_mounted {
-                        live_mountpoint
-                    } else {
-                        fs.secondary_mountpoints.get(id.as_bytes()).map(String::as_str)
-                    };
+                    let mountpoint = fs.secondary_mountpoints.get(id.as_bytes()).map(String::as_str)
+                        .or_else(|| if is_mounted { live_mountpoint } else { None });
                     let (row_used_bytes, row_available_bytes) = capacity
                         .get(id).map_or((None, None), |&(used, available)| (Some(used), Some(available)));
                     json!({
@@ -1908,11 +1905,8 @@ impl VfsLocalFileSystem {
         }
 
         let rows = entries.iter().map(|(path, id, dataset_type, _, _, _)| {
-            let mountpoint = if *id.as_bytes() == mounted_dataset_id {
-                live_mountpoint
-            } else {
-                fs.secondary_mountpoints.get(id.as_bytes()).map(String::as_str)
-            };
+            let mountpoint = fs.secondary_mountpoints.get(id.as_bytes()).map(String::as_str)
+                .or_else(|| if *id.as_bytes() == mounted_dataset_id { live_mountpoint } else { None });
             let (used, available) = capacity
                 .get(id).map_or((None, None), |&(used, available)| (Some(used), Some(available)));
             tidefs_vfs_engine::DatasetInventoryRow {

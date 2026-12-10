@@ -51,3 +51,13 @@ Proof. now destruct carrier. Qed.
 Theorem busy_or_replaced_carrier_is_preserved carrier :
   carrier <> Ready -> unmount_carrier true carrier = (true, carrier).
 Proof. now destruct carrier. Qed.
+
+(* The root belongs to the pool even when there is no root carrier. Mounting
+   and unmounting it don't close the pool or the logical root engine. *)
+Inductive RootSession := Detached | Attached.
+Definition root_session_after (owned opened : bool) (current : RootSession) :=
+  if owned then if opened then Attached else Detached else current.
+
+Theorem root_can_remount_without_reimport :
+  root_session_after true true (root_session_after true false Attached) = Attached.
+Proof. reflexivity. Qed.
