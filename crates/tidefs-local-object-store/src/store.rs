@@ -1826,22 +1826,21 @@ impl LocalObjectStore {
         end: u64,
         location: ObjectLocation,
     ) -> Result<(DecodedStoredRecord, raw_receipt_selection::ReceiptBirth)> {
-        Self::raw_receipt_birth_with_read(file, path, end, location, RawPositionedIo::Recovery)
+        let decoded = Self::read_raw_record_with_header(file, path, end, location)?;
+        let birth = Self::verified_raw_receipt_birth(decoded.header, &decoded.payload)?;
+        Ok((decoded, birth))
     }
 
-    fn raw_receipt_birth_with_read(
-        file: &File,
-        path: &Path,
-        end: u64,
-        location: ObjectLocation,
-        read: RawPositionedIo,
-    ) -> Result<(DecodedStoredRecord, raw_receipt_selection::ReceiptBirth)> {
-        let decoded = Self::read_raw_record_with_header_and_read(file, path, end, location, read)?;
-        let parent = decoded.header.raw_receipt_parent.ok_or(StoreError::InvalidOptions {
+    fn verified_raw_receipt_birth(
+        header: RecordHeader,
+        payload: &[u8],
+    ) -> Result<raw_receipt_selection::ReceiptBirth> {
+        let parent = header.raw_receipt_parent.ok_or(StoreError::InvalidOptions {
             reason: "canonical raw receipt lacks its selection ancestry link",
         })?;
-        let birth = raw_receipt_selection::ReceiptBirth::from_record(location.sequence, parent, decoded.header.raw_receipt_prepared, &decoded.payload);
-        Ok((decoded, birth))
+        Ok(raw_receipt_selection::ReceiptBirth::from_record(
+            header.sequence, parent, header.raw_receipt_prepared, payload,
+        ))
     }
 
     fn apply_raw_receipt_selection(
@@ -1885,7 +1884,9 @@ impl LocalObjectStore {
                 RawReceiptLocationCheck::Recover(_) => RawPositionedIo::Recovery,
                 RawReceiptLocationCheck::Expect(..) => RawPositionedIo::SingleAttempt,
             };
-            let (_, observed) = Self::raw_receipt_birth_with_read(file, path, end, location, read)?;
+            let frame = Self::read_raw_record_tail_with_read(file, path, end, location, read)?;
+            let (payload, _) = frame.verify(path, location)?;
+            let observed = Self::verified_raw_receipt_birth(frame.header, payload)?;
             if observed != birth {
                 return Err(StoreError::InvalidOptions {
                     reason: "selected raw canonical receipt digest differs",
@@ -11607,17 +11608,9 @@ impl LocalObjectStore {
         data_end: u64,
         location: ObjectLocation,
     ) -> Result<DecodedStoredRecord> {
-        Self::read_raw_record_with_header_and_read(file, path, data_end, location, RawPositionedIo::Recovery)
-    }
-
-    fn read_raw_record_with_header_and_read(
-        file: &File,
-        path: &Path,
-        data_end: u64,
-        location: ObjectLocation,
-        read: RawPositionedIo,
-    ) -> Result<DecodedStoredRecord> {
-        let tail = Self::read_raw_record_tail_with_read(file, path, data_end, location, read)?;
+        let tail = Self::read_raw_record_tail_with_read(
+            file, path, data_end, location, RawPositionedIo::Recovery,
+        )?;
         let mut framing = io::Cursor::new(tail.bytes);
         let decoded = decode_stored_record_after_header(
             &mut framing,
@@ -16401,6 +16394,29 @@ mod block_device_open_tests {
         assert_eq!(cold.get(receipt).unwrap().as_deref(), Some(&body[..]));
         assert_eq!(cold.get(guard).unwrap().as_deref(), Some(&b"retained bytes"[..]));
         assert!(cold.version_locations_of(retired).is_empty());
+        if !change_location {
+            let location = cold.index_location(&receipt).unwrap();
+            let frame = LocalObjectStore::read_raw_record_tail_with_read(
+                &cold.current_file, &image, cold.capacity_bytes(), location,
+                RawPositionedIo::Recovery,
+            ).unwrap();
+            let (borrowed, _) = frame.verify(&image, location).unwrap();
+            assert_eq!(borrowed.as_ptr(), frame.bytes.as_ptr());
+            let (materialized, birth) = LocalObjectStore::raw_receipt_birth(
+                &cold.current_file, &image, cold.capacity_bytes(), location,
+            ).unwrap();
+            assert_eq!(borrowed, materialized.payload);
+            assert_eq!(LocalObjectStore::verified_raw_receipt_birth(frame.header, borrowed).unwrap(), birth);
+            assert_eq!(cold.raw_receipt_selection.unwrap().receipt(), Some(birth));
+            drop(cold);
+
+            let media = OpenOptions::new().write(true).open(&image).unwrap();
+            media.write_all_at(b"x", location.payload_offset).unwrap();
+            media.sync_data().unwrap();
+            assert!(matches!(LocalObjectStore::open_block_device_read_only_existing(
+                &image, block_options(48 << 20), id.pool_guid, id.device_guid,
+            ), Err(StoreError::ChecksumMismatch { offset, .. }) if offset == location.payload_offset));
+        }
     }
 
     fn raw_checkpoint_untouched_window_case(change_predecessor: bool) {
