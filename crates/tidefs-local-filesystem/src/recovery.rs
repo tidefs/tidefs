@@ -6928,6 +6928,52 @@ mod receipt_validation_tests {
     }
 
     #[test]
+    fn cold_directory_materialization_checks_exact_signed_page_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let key = RootAuthenticationKey::demo_key();
+        let mut fs = crate::LocalFileSystem::open_with_block_devices(
+            dir.path(), &[member], StoreOptions::default(), key,
+        ).unwrap();
+        fs.stop_background_scheduler();
+        fs.set_auto_commit(false).unwrap();
+        for ix in 0..96 {
+            fs.create_file(format!("/wide-{ix:04}-0123456789abcdef"), 0o644).unwrap();
+        }
+        fs.sync_all().unwrap();
+        let keyspace = fs.object_keyspace();
+        let dataset_id = keyspace.dataset_id();
+        let (state, root) = load_canonical_committed_state(&fs.store, key).unwrap();
+        assert_eq!(state.directories[&ROOT_INODE_ID].len(), 96);
+        let (superblock, mut manifest, _) = read_pool_authenticated_transaction_manifest(
+            fs.store.pool(), &root, key, keyspace,
+        ).unwrap();
+        let mut page_positions = manifest.entries.iter().enumerate().filter_map(|(ix, entry)| {
+            (entry.role == TransactionManifestObjectRole::DirectoryPage).then_some(ix)
+        });
+        let left = page_positions.next().expect("first indexed directory page");
+        let right = page_positions.next().expect("second indexed directory page");
+        manifest.entries.swap(left, right);
+        let bytes = encode_transaction_manifest(&manifest);
+        let changed = sign_root_commit(&RootCommitRecord {
+            manifest_checksum: checksum64(&bytes),
+            root_authentication: Some(root_authentication_record_for_bytes(&superblock, Some(&bytes))),
+            ..root
+        }, key).unwrap();
+        fs.store.pool_mut().put(DeviceIoClass::Metadata,
+            keyspace.transaction_manifest(changed.transaction_id), &bytes).unwrap();
+        fs.store.publish_dataset_root(dataset_id, DatasetRootKind::Filesystem,
+            changed.transaction_id, &encode_root_commit(&changed)).unwrap();
+        assert!(matches!(
+            load_canonical_committed_state(&fs.store, key),
+            Err(FileSystemError::CorruptState {
+                reason: "transaction manifest does not exactly match the loaded committed root"
+            })
+        ));
+    }
+
+    #[test]
     fn sealed_publication_seeds_only_exact_current_reclaim_metadata() {
         let dir = tempfile::tempdir().unwrap();
         let member = dir.path().join("member.img");
