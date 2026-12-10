@@ -5674,6 +5674,10 @@ receipt; dirty close and provider-loss fencing stayed on their existing
 paths. The matched sample reduced close latency but remained well
 behind OpenZFS. See the [clean close controls and timing](../validation/performance/hosted-singleton/CLEAN-FLUSH.md).
 
+**Taken — snajpagent, one bounded gather for direct ingest.** Compare
+the exact raw append image with the same bytes presented as borrowed
+payloads and packed framing. No change to Pool publication or recovery.
+
 **Streaming append cost is not all framing.** Four instrumented 16 MiB
 FUSE runs spent 39–52 ms of owner CPU building frames, 40–129 ms
 allocating and filling the append buffer, and about 7 ms issuing the
