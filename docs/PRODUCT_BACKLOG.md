@@ -5077,6 +5077,10 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
+**Taken — snajpagent, rebake exact read-slot evidence:** try returning
+verified payload and receipt identities from the existing member plan;
+check same-root slot changes on Linux raw media. No cold-import change.
+
 **Prepared rebake semantic evidence:** the design requires an attempt-local
 result from the complete bounded signed validation. The owner checks the
 current capture and exact payload and receipt slots for each dependency,
