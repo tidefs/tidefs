@@ -7528,10 +7528,15 @@ slot after its owner exported and the policy was restored. The check is
 shared with managed clustered readers, but this run did not exercise that
 carrier or coordinate separate policies across mount namespaces.
 
-**Taken — Pool cache delivery:** anchor the existing Linux RAM roster at
-`/run` so a separately mounted `/run/tidefs` cannot supply a second roster
-to a FUSE owner or managed block reader. Validate exact reads while the
-original owner keeps its reservation and after the roster is restored.
+Shared RAM admission now rejects a separately mounted `/run/tidefs`.
+On Linux, the control retained bytes against a second roster while the
+original FUSE owner held its slot. Both a new FUSE owner and a managed
+clustered reader now bypass cache retention and read exact bytes. The
+original FUSE owner keeps its slot; after export and restoration a new
+owner can take it. The clustered reader fetched each probe over RXE and
+returned `EIO` without peer payload after losing quorum. Participants
+still need the same `/run` mount and policy inodes; this is not a
+cluster-wide limit or a performance result.
 
 An installed clustered reader also refused a separately mounted whole
 `cache-ram` policy while a live local FUSE owner held the original slot.
