@@ -1885,6 +1885,45 @@ runs overlapped. Stock `tar` plus sync was unchanged (5.73 versus 5.74
 seconds). The ordinary close bottleneck and OpenZFS gap remain. This is
 not a full archive or parity result.
 
+The installed package from `tidefs/tidefs@28ea25ce` passed the mounted
+recovery and error checks. The lossless 128-file trace kept both selector
+syncs for all 139 publications; 124 file syncs took 15 member sync calls,
+three took 13, and one took 19. Injected prepare and second-selector failures
+returned `EIO` and preserved earlier acknowledgements on a fresh mount.
+Separate injected member-write and member-barrier failures still reached
+`close` as `EIO`. This tests owner loss, not physical power loss.
+
+Three runs per filesystem used the same guest, fresh 12 GiB sparse members,
+and the same 16,384-file Linux 7.0 archive slice. All runs listed and statted
+17,314 paths and verified 88,510,127 file bytes and five symlink targets on
+both passes. TideFS killed the owner immediately after acknowledged file and
+directory sync; OpenZFS used clean export and import. Median extraction plus
+sync was 110.75 s for TideFS and 4.23 s for OpenZFS; warm byte passes took
+20.21 s and 3.33 s. Guest steal ranged from 0.51% to 27.96% during extraction
+and sync. Stock tar does not establish equal work at each close or isolate
+this patch's timing effect.
+
+A separate six-arm test issued 128 file `fsync`s before their corresponding
+closes and eight directory `fsync`s on both systems. The medians through that
+boundary were 4.56 s and 0.56 s. All runs verified 135 paths and 631,857 bytes
+twice. TideFS still misses the OpenZFS baseline; keep the full archive gate.
+
+A separate lossless trace on the same installed package joined request IDs
+from tar to the FUSE dispatcher, reply, and kernel completion. Open calls
+spent 10.76 of 11.92 s in 16,384 `LOOKUP`, 15,238 `GETATTR`, and 16,384
+`CREATE` waits; request dispatch to reply accounted for 3.17 s. Each of the
+24,654 write calls also waited on `GETXATTR`, for 4.33 s in total. A
+1,024-file follow-up tied those write-side probes to `security.capability`
+and the kernel's privilege-removal hook. Keep the check intact; the trace
+does not show that the kernel can skip it safely.
+
+| Installed evidence | SHA-256 |
+| --- | --- |
+| Member and selector trace | `7ad2012cd7d4c08ec62239bd6362e2e2735e582b8e9e570c99b5346383c76361` |
+| 16,384-file run log | `7c9f179181b187ac1a7e263acfc9eff57e8a6d12dc925963de09823022d1dda6` |
+| Aligned per-file sync run log | `555dbd8ad5e5d5792bd646beb23668df7082d7e40d45e0f1d6f2f41d392860b6` |
+| Stock FUSE request attribution | `a52faeb49e607469cf309887208dc4c2533c969c78ecb9817f56f77ff503e2c4` |
+
 **Reuse the verified selector barrier for ordinary singleton roots.**
 After the root and its dependencies are written, the Pool reuses the second
 selector sync only if this publication selected the receipt at the current
