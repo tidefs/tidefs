@@ -4638,11 +4638,36 @@ and orderly export, not device loss, degraded writes or power loss.
 NAR `sha256-06Tblq3So0ltH9i6TefbcSf6i5qTHoYOQyVTL8sojRU=`,
 evidence SHA-256 `0cd709f84d5a9021a350003c62e008e65a42a4d877baa25bb1bd28d3d1cc035f`.
 
-**Taken — release integration (b851), exact offline Pool destroy admission.**
-Check the installed local CLI and its exclusive member-label authority. Require
-confirmation of the exact Pool UUID and reject destruction of a live or
-not-exported Pool. Verify refusals preserve media and an authorized destroy
-leaves neither label family importable. Interrupted zeroing is separate.
+**Installed exact offline Pool destroy admission.** The offline command now
+requires `--confirm-uuid` from `pool scan`, even with `--force`. Under the
+import lock it rechecks the UUID, disjoint members, and the complete exported
+local roster before any label write. The installed baseline `dba5e43a1`
+accepted an unconfirmed destroy on a disposable two-member mirror and changed
+both member hashes. Its evidence manifest SHA-256 is
+`5d4eaf76994aa04cf74664b94a70caec61fc6191136e0434f191b24ee4c880a7`.
+
+The offline `.#default` install from exact `baee2bbc9f182fc068df065d152e68d95cdf0082`
+on Linux `7.0.0-44-generic` passed `validation/pool-destroy-admission` and the
+updated `validation/loop-import-overlap`. Missing confirmation, a wrong UUID
+with `--force`, a missing mirror member, and a live FUSE owner with the correct
+UUID left both members byte-identical. After a clean export, exact confirmation
+retired all four label copies, with and without `--zero-superblock`. Both
+read-only and writable imports refused without changes. Entire data-region
+hashes matched across destroy. The loop test refused confirmed overlapping
+members without writes and admitted the same members in adjacent ranges.
+`LoopCreateRanges.destroy_label_effect_requires_confirmed_exported_roster`
+passed Coq 8.18 and `coqchk` with no added assumptions.
+
+| Tested artifact | Digest |
+| --- | --- |
+| Source archive | `43e222b94393537302cdd5a5c90c2675471ed499a890177b19855c2e87943425` |
+| `tidefsctl` | `a0bc256c5343df2080a1ee5177c8d414506fdcc4f60140470d33c9f9a589a1c9` |
+| Workspace NAR | `sha256-QvtpmY3UIb+7hBSC5x38D8bZ3ggyONCUIwdPkZkY0uY=` |
+| Evidence manifest | `9a1b43d2caf896100b4de83094068f59f1fac6edcb02328e80d7243d64cb48a7` |
+
+Only the run records and exact source references were retained. No claim is
+made about interrupted label publication or zeroing, sanitization, clustered
+destruction, or cumulative release acceptance.
 
 **Installed supervised device removal and restart.** The offline default
 package at `tidefs/tidefs@42282dfb3` refused ordinary removal with only its
