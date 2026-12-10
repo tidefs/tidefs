@@ -13,6 +13,12 @@ pub(super) struct Canonical {
     published: VecDeque<PublishedVolumeWrite>,
 }
 
+pub(super) enum OpenMode {
+    Create,
+    Reopen,
+    Rebuild([u8; 32]),
+}
+
 fn bad() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
@@ -28,8 +34,9 @@ impl Canonical {
         dir: &Path,
         node: u64,
         roster: [u8; 32],
-        create: bool,
+        mode: OpenMode,
     ) -> io::Result<(Self, LogStore)> {
+        let create = matches!(mode, OpenMode::Create);
         let probe = open_member(true)?;
         if !probe.pool().is_read_only() || !d.canonical_volume() || !d.valid_mode()
             || probe.pool().pool_guid() != d.pool
@@ -48,9 +55,9 @@ impl Canonical {
         let binding = probe.replicated_volume_journal(&path, d.dataset, d.root)
             .map_err(io::Error::other)?;
         if binding.is_none() {
-            if !create {
+            if matches!(mode, OpenMode::Reopen) {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput,
-                    "canonical volume not enrolled; use --create with the verified seed and original journal path"));
+                    "canonical volume not enrolled; use --create for a new voter or --rebuild-member for an existing journal"));
             }
             probe.verify_volume_commit(&path, d.dataset, d.root).map_err(io::Error::other)?;
         }
@@ -64,6 +71,10 @@ impl Canonical {
                 return Err(io::Error::new(io::ErrorKind::NotFound,
                     "bound volume requires its original voter journal; restore the exact pair"));
             }
+            Err(e) if e.kind() == io::ErrorKind::NotFound && matches!(mode, OpenMode::Rebuild(_)) => {
+                return Err(io::Error::new(io::ErrorKind::NotFound,
+                    "member rebuild requires the surviving original voter journal"));
+            }
             Err(e) => return Err(e),
         };
         if binding.is_some_and(|id| id != identity) {
@@ -72,6 +83,16 @@ impl Canonical {
         if create && !store.pristine()? {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists,
                 "voter journal already contains Raft state; reopen without --create"));
+        }
+        if let OpenMode::Rebuild(expected) = mode {
+            if expected != identity {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput,
+                    "member rebuild journal does not match the recorded journal ID"));
+            }
+            if store.committed_id()?.is_none() {
+                return Err(io::Error::new(io::ErrorKind::InvalidData,
+                    "member rebuild requires a committed voter journal prefix"));
+            }
         }
         // Keep the journal locked across writable open. The caller holds
         // Pool custody across both opens.
@@ -241,7 +262,8 @@ mod tests {
         fn open(&self, dir: &Path, create: bool) -> io::Result<(Canonical, LogStore)> {
             Canonical::open(
                 |read_only| Self::open_member(self.dir.path(), &self.member, read_only),
-                "vol".to_owned(), &self.domain, dir, 1, [1; 32], create,
+                "vol".to_owned(), &self.domain, dir, 1, [1; 32],
+                if create { OpenMode::Create } else { OpenMode::Reopen },
             )
         }
     }

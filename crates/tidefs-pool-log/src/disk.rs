@@ -300,6 +300,14 @@ impl LogStore {
         let d = self.0.lock().map_err(|_| invalid())?;
         Ok(d.boundary.volume_journal.as_ref().map(|j| j.roster))
     }
+    pub(super) fn volume_journal_id(&self) -> io::Result<Option<[u8; 32]>> {
+        let d = self.0.lock().map_err(|_| invalid())?;
+        Ok(d.boundary.volume_journal.as_ref().map(|j| j.id))
+    }
+    pub(super) fn committed_id(&self) -> io::Result<Option<Id>> {
+        let d = self.0.lock().map_err(|_| invalid())?;
+        Ok(d.boundary.committed)
+    }
     pub(super) fn pristine(&self) -> io::Result<bool> {
         let d = self.0.lock().map_err(|_| invalid())?;
         Ok(d.boundary.vote.is_none() && d.boundary.committed.is_none() && d.log.is_empty())

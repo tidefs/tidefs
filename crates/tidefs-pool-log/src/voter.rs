@@ -54,6 +54,7 @@ pub struct Voter {
     fresh: bool,
     domain: Domain,
     roster: Option<[u8; 32]>,
+    volume_journal_id: Option<[u8; 32]>,
     core: Raft<Types>,
     applied: Machine,
     read_checks: Arc<ReadChecks>,
@@ -116,12 +117,50 @@ impl Voter {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let roster = network.roster_for(&domain, node)?;
+        let mode = if create {
+            canonical::OpenMode::Create
+        } else {
+            canonical::OpenMode::Reopen
+        };
         let (canonical, mut store) =
-            canonical::Canonical::open(open_member, path, &domain, dir, node, roster, create)?;
+            canonical::Canonical::open(open_member, path, &domain, dir, node, roster, mode)?;
         let mut applied = Machine::new(domain.clone(), Some(volume::Volume::canonical(canonical)));
         replay_canonical(&mut store, &mut applied).await?;
         Self::start(domain, node, network, store, applied, create).await
     }
+    /// Rebuild the member from its verified seed or resume replay after a cut.
+    /// Use only the original surviving journal of this stopped slot, not a
+    /// backup. This takes local custody and cannot start Raft or mutate the log.
+    pub async fn rebuild_canonical_member(
+        dir: &Path,
+        domain: Domain,
+        node: u64,
+        network: impl transport::CanonicalNetwork,
+        open_member: impl FnMut(bool) -> io::Result<tidefs_pool_runtime::PoolRuntime>,
+        path: String,
+        expected_journal: [u8; 32],
+    ) -> io::Result<u64> {
+        let roster = network.roster_for(&domain, node)?;
+        let (canonical, mut store) = canonical::Canonical::open(
+            open_member,
+            path,
+            &domain,
+            dir,
+            node,
+            roster,
+            canonical::OpenMode::Rebuild(expected_journal),
+        )?;
+        let mut applied = Machine::new(domain, Some(volume::Volume::canonical(canonical)));
+        replay_canonical(&mut store, &mut applied).await?;
+        store.committed_id()?.map(|id| id.index).ok_or_else(|| io::ErrorKind::InvalidData.into())
+    }
+
+    /// Local enrollment ID to retain separately for member rebuild. This
+    /// identifies a journal; it does not attest its freshness or quorum.
+    pub fn volume_journal_id(&self) -> Option<[u8; 32]> {
+        self.volume_journal_id
+    }
+
     /// Reopen an enrolled filesystem voter and replay before starting Raft.
     pub async fn open_filesystem(
         dir: &Path,
@@ -164,6 +203,7 @@ impl Voter {
         .validate()
         .map_err(io::Error::other)?;
         let roster = store.roster()?;
+        let volume_journal_id = store.volume_journal_id()?;
         let core = Raft::new(node, Arc::new(config), network, store, applied.clone())
             .await
             .map_err(io::Error::other)?;
@@ -172,6 +212,7 @@ impl Voter {
             fresh,
             domain,
             roster,
+            volume_journal_id,
             core,
             applied,
             read_checks: Arc::new(ReadChecks::new()),

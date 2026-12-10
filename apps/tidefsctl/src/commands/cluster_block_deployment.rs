@@ -49,6 +49,9 @@ pub struct Args {
     /// Create or finish pristine enrollment; only slot 1 performs genesis
     #[arg(long)]
     create: bool,
+    /// Rebuild the stopped slot's member offline using its surviving journal and previously recorded ID
+    #[arg(long, value_name = "JOURNAL_ID", conflicts_with_all = ["create", "check", "frame_source_config"])]
+    rebuild_member: Option<blake3::Hash>,
     /// Absolute voter journal directory under a private operator-owned directory
     #[arg(long, required_unless_present = "check")]
     state_dir: Option<PathBuf>,
@@ -790,42 +793,58 @@ pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
         .enable_all()
         .build()?
         .block_on(async {
-            let listener = TcpListener::bind(peer_addr).await?;
-            let service = TcpListener::bind(service_addr).await?;
-            let source = source.map(frame_source::Binding::bind).transpose()?;
+            let listeners = if args.rebuild_member.is_none() {
+                Some((
+                    TcpListener::bind(peer_addr).await?,
+                    TcpListener::bind(service_addr).await?,
+                    source.map(frame_source::Binding::bind).transpose()?,
+                ))
+            } else {
+                None
+            };
             let pool_id = domain.pool;
             let mut owner = tidefs_pool_import::pool_import_owned_for_block_voter(
                 &args.devices, Path::new(IMPORT_DIR), pool_id,
             )
             .map_err(|e| configuration_error("claim voter Pool", e))?;
-            let result = async {
+            let result: io::Result<Option<u64>> = async {
+                let open_member = |read_only: bool| {
+                    if !read_only {
+                        owner.activate_admitted_labels()
+                            .map_err(|e| io::Error::other(format!("activate voter Pool labels: {e}")))?;
+                    }
+                    open_pool(metadata_dir, &args.devices, pool_id, &owner, read_only)
+                };
+                if let Some(expected) = args.rebuild_member {
+                    let index = Voter::rebuild_canonical_member(
+                        state_dir, domain, args.slot, net, open_member, volume, *expected.as_bytes(),
+                    ).await?;
+                    return Ok(Some(index));
+                }
+                let (listener, service, source) = listeners.expect("normal voter has bound listeners");
                 let volume_name = volume.clone();
                 let v = Voter::open_canonical(
-                    state_dir,
-                    domain,
-                    args.slot,
-                    net.clone(),
-                    |read_only| {
-                        if !read_only {
-                            owner.activate_admitted_labels()
-                                .map_err(|e| io::Error::other(format!("activate voter Pool labels: {e}")))?;
-                        }
-                        open_pool(metadata_dir, &args.devices, pool_id, &owner, read_only)
-                    },
-                    volume,
-                    args.create,
-                )
-                .await?;
+                    state_dir, domain, args.slot, net.clone(), open_member, volume, args.create,
+                ).await?;
                 eprintln!(
                     "cluster voter {}: verified canonical volume {}",
                     args.slot, volume_name
                 );
+                let journal_id = v.volume_journal_id().ok_or_else(|| bad("missing block journal ID"))?;
+                eprintln!("cluster voter {}: journal ID {}", args.slot, blake3::Hash::from_bytes(journal_id));
                 if args.create && args.slot == 1 {
                     v.bootstrap().await?;
                 }
-                serve_voter(args.slot, net, listener, Some((service, server)), v, source).await
+                serve_voter(args.slot, net, listener, Some((service, server)), v, source).await?;
+                Ok(None)
             }
             .await;
-            result.and(export(owner))
+            let released = export(owner);
+            let index = result?;
+            released?;
+            if let Some(index) = index {
+                println!("Rebuilt slot {} through local committed index {index}; no voter started and no quorum checked.", args.slot);
+            }
+            Ok(())
         })
 }
