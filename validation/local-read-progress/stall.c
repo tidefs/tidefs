@@ -109,7 +109,8 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
         ssize_t result = real(fd, buf, count, offset);
         const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
         const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
-        if (!strcmp(manifest, "receipt")) {
+        int second_receipt = !strcmp(manifest, "receipt-second");
+        if (second_receipt || !strcmp(manifest, "receipt")) {
             const char *path = getenv("TIDEFS_TEST_STALL_RECEIPT_OFFSET");
             const char *bytes = buf;
             size_t start = result >= 104 && !memcmp(bytes + 96, "TFSPRC3\0", 8) ? 96 : 0;
@@ -118,7 +119,10 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
                 FILE *target = fopen(path, "r");
                 unsigned long long wanted;
                 if (!target || fscanf(target, "%llu", &wanted) != 1 || fclose(target)) _exit(197);
-                if ((unsigned long long)offset + start == wanted && stall_member(fd, 0)) _exit(196);
+                static atomic_uint reads = 0;
+                if ((unsigned long long)offset + start == wanted
+                    && atomic_fetch_add(&reads, 1) == (unsigned)second_receipt
+                    && stall_member(fd, 0)) _exit(196);
             }
             return result;
         }

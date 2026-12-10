@@ -1003,7 +1003,7 @@ impl<'a> MountedContentReadAuthority<'a> {
             let receipt = manifest_receipt.as_ref().filter(|receipt| receipt.payload_len <= 4096)?;
             let key = self.keyspace.scope(manifest_key);
             let birth = self.pool.raw_receipt_identity(DeviceIoClass::Data, key)?;
-            Some(((key, receipt.generation, receipt.payload_len), PatchManifestRead {
+            Some((receipt, PatchManifestRead {
                 birth, keyspace: self.keyspace, record: base.clone(),
             }))
         };
@@ -1043,8 +1043,7 @@ impl<'a> MountedContentReadAuthority<'a> {
                     (right_key, right.placement_receipt_generation, plain_content_frame_len(right)),
                 ];
                 if let Some((metadata, manifest)) = manifest() {
-                    let rows = [reads[0], reads[1], metadata];
-                    if let Some(read) = self.pool.prepare_member_reads(&rows)? {
+                    if let Some(read) = self.pool.prepare_member_reads_with_metadata(&reads, metadata)? {
                         return Ok(Some(CapturedChunkPredecessors::LeasedPair {
                             rows: [(left.clone(), left_birth), (right.clone(), right_birth)],
                             read,
@@ -1072,7 +1071,7 @@ impl<'a> MountedContentReadAuthority<'a> {
         if let Some((metadata, manifest)) = manifest() {
             let len = content_chunk_len(grain, layout.file_size, index)?;
             if find_chunk_in_manifest(&layout, index).is_none_or(ContentChunkRef::is_hole) {
-                if let Some(read) = self.pool.prepare_member_reads(&[metadata])? {
+                if let Some(read) = self.pool.prepare_member_reads_with_metadata(&[], metadata)? {
                     return Ok(Some(CapturedChunkPredecessors::LeasedHoleWithManifest {
                         index, len: len as usize, read, manifest,
                     }));
@@ -1092,7 +1091,7 @@ impl<'a> MountedContentReadAuthority<'a> {
         inode: InodeId,
         index: u64,
         hole: Option<(u64, usize)>,
-        metadata: (ObjectKey, u64, u64),
+        metadata: &PlacementReceipt,
         manifest: PatchManifestRead,
     ) -> Result<Option<CapturedChunkPredecessors>> {
         let len = content_chunk_len(layout.chunk_size, layout.file_size, index)?;
@@ -1101,9 +1100,9 @@ impl<'a> MountedContentReadAuthority<'a> {
         };
         let key = self.keyspace.scope(content_chunk_object_key_for_version(inode, reference.data_version, index));
         let Some(birth) = self.pool.raw_receipt_identity(DeviceIoClass::Data, key) else { return Ok(None); };
-        let Some(read) = self.pool.prepare_member_reads(&[
-            (key, reference.placement_receipt_generation, plain_content_frame_len(reference)), metadata,
-        ])? else { return Ok(None); };
+        let Some(read) = self.pool.prepare_member_reads_with_metadata(&[
+            (key, reference.placement_receipt_generation, plain_content_frame_len(reference)),
+        ], metadata)? else { return Ok(None); };
         Ok(Some(CapturedChunkPredecessors::LeasedOneWithManifest {
             reference: reference.clone(), birth, read, manifest, hole,
         }))
