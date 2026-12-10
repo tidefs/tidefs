@@ -36,13 +36,34 @@ Proof.
     + intros s [A|A] [B|B]; subst; discriminate.
 Qed.
 
-Record closure := Closure { frontier_index : nat; frontier_root : nat }.
+Record closure := Closure {
+  admission_index : nat;
+  hold_index : nat;
+  frontier_term : nat;
+  frontier_index : nat;
+  frontier_root : nat
+}.
 Definition same_closure a b :=
-  (frontier_index a =? frontier_index b) && (frontier_root a =? frontier_root b).
+  (admission_index a =? admission_index b) && (hold_index a =? hold_index b) &&
+  (frontier_term a =? frontier_term b) && (frontier_index a =? frontier_index b) &&
+  (frontier_root a =? frontier_root b).
 Lemma closure_exact a b : same_closure a b = true -> a = b.
 Proof.
-  destruct a, b. unfold same_closure; simpl. rewrite andb_true_iff.
-  intros [A B]. apply Nat.eqb_eq in A, B. now subst.
+  destruct a, b. unfold same_closure; simpl. repeat rewrite andb_true_iff.
+  intros [[[[A H] T] I] R]. apply Nat.eqb_eq in A, H, T, I, R. now subst.
+Qed.
+
+(* TLS authentication of the separate service endpoint is evidence from
+   an incumbent's probe; it grants no voting or holder rights by itself. *)
+Definition readiness applied consensus service key_confirmed :=
+  key_confirmed && same_closure applied consensus && same_closure consensus service.
+
+Theorem candidate_requires_service_key_and_exact_closure applied consensus service key_confirmed :
+  readiness applied consensus service key_confirmed = true ->
+  key_confirmed = true /\ consensus = applied /\ service = applied.
+Proof.
+  unfold readiness. do 2 rewrite andb_true_iff. intros [[K C] S].
+  apply closure_exact in C, S. subst. auto.
 Qed.
 
 Record selection := Selection { replacement_phase : phase; hold : option nat }.
@@ -111,3 +132,16 @@ Definition can_serve s answering_slot answers :=
 Theorem retired_voter_cannot_serve active answers :
   ~ can_serve (Selection Replaced active) Three answers.
 Proof. unfold can_serve; simpl. intros (_ & [H|[H|[H|H]]]); discriminate || contradiction. Qed.
+
+(* The replacement helps form a joint quorum as a witness but does not
+   nominate itself until it has applied the successor configuration. *)
+Definition candidate_can_nominate p := match p with Replaced => true | _ => false end.
+Theorem candidate_cannot_nominate_in_joint : candidate_can_nominate Joint = false.
+Proof. reflexivity. Qed.
+
+Theorem old_two_including_retired_cannot_confirm active :
+  ~ can_serve (Selection Replaced active) One (fun s => s = One \/ s = Three).
+Proof.
+  intros [[a [b [D [A [B [X Y]]]]]] _].
+  destruct X, Y; subst; simpl in *; intuition discriminate.
+Qed.

@@ -22,7 +22,8 @@ set -- "$@" exact_reader_retry_cannot_issue exact_busy_reader_retry_stays_busy
 set -- "$@" joint_refuses_old_or_new_minority old_quorum_can_be_disjoint_from_new_quorum \
   intent_requires_current_hold_and_exact_frontier resume_before_intent_prevents_replacement \
   resumed_cannot_cross_prepared_or_joint joint_cut_preserves_hold exact_resume_after_finalization \
-  retired_voter_cannot_serve
+  retired_voter_cannot_serve candidate_requires_service_key_and_exact_closure \
+  candidate_cannot_nominate_in_joint old_two_including_retired_cannot_confirm
 printf 'Require Import Holder CountedHolder StageDrain PeerFrame PairLookup CachePublish PeerCache BlockCacheRead CanonicalBlockWitness FrameDemand Reservations TryAcquire InFlightOffer CommittedWrite PoolApply WriterRead WriteHistory QuorumCut VoterReplacement CommittedPrefix WriterWait CrashReplay QueueRecall VoterReply ReturnWire ReleaseReceipt RecallWorker SplitIngress AlignedBlock DeviceDrain FilesystemApply FilesystemSeed FilesystemBinding FilesystemStart FilesystemCursor FilesystemIngress FilesystemRead FilesystemEditStream FilesystemMount GuestFilesystem VolumeEnrollment.\n' > Audit.v
 for t in "$@" recalled_or_unmapped_refuses_reply drop_waits_for_turn return_requires_no_mapping_or_pending_edit no_late_reply_after_drop retain_at_most_limit zero_limit_retains_nothing reader_cache_blocks_return_after_device_drain bypass_stages_no_fill staged_fill_is_verified_miss no_allocation_after_closed_gate admitted_fill_fits_before_allocation; do
   printf 'Print Assumptions %s.\n' "$t" >> Audit.v
