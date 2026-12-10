@@ -1,0 +1,113 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import List PeanoNat Bool.
+Import ListNotations.
+
+Inductive slot := One | Two | Three | Four.
+Definition slot_eq_dec (a b : slot) : {a = b} + {a <> b}.
+Proof. decide equality. Defined.
+Definition old := [One; Two; Three].
+Definition next := [One; Two; Four].
+Definition majority (members : list slot) (answers : slot -> Prop) :=
+  exists a b, a <> b /\ In a members /\ In b members /\ answers a /\ answers b.
+
+(* The phases are the applied projection of one Raft journal. Intent binds
+   the hold and exact predecessor closure; it does not change the voter set. *)
+Inductive phase := Original | Prepared | Joint | Replaced.
+Definition quorum (p : phase) answers :=
+  match p with
+  | Original | Prepared => majority old answers
+  | Joint => majority old answers /\ majority next answers
+  | Replaced => majority next answers
+  end.
+
+Theorem joint_refuses_old_or_new_minority answers :
+  (~ majority old answers \/ ~ majority next answers) -> ~ quorum Joint answers.
+Proof. intros [N|N] [A B]; contradiction. Qed.
+
+Theorem old_quorum_can_be_disjoint_from_new_quorum :
+  exists a b : slot -> Prop, majority old a /\ majority next b /\
+    (forall s, a s -> ~ b s).
+Proof.
+  exists (fun s => s = One \/ s = Three), (fun s => s = Two \/ s = Four).
+  split.
+  - exists One, Three. simpl. intuition discriminate.
+  - split.
+    + exists Two, Four. simpl. intuition discriminate.
+    + intros s [A|A] [B|B]; subst; discriminate.
+Qed.
+
+Record closure := Closure { frontier_index : nat; frontier_root : nat }.
+Definition same_closure a b :=
+  (frontier_index a =? frontier_index b) && (frontier_root a =? frontier_root b).
+Lemma closure_exact a b : same_closure a b = true -> a = b.
+Proof.
+  destruct a, b. unfold same_closure; simpl. rewrite andb_true_iff.
+  intros [A B]. apply Nat.eqb_eq in A, B. now subst.
+Qed.
+
+Record selection := Selection { replacement_phase : phase; hold : option nat }.
+Definition intend s wanted applied reported operator : selection :=
+  match replacement_phase s, hold s with
+  | Original, Some active =>
+      if operator && (wanted =? active) && same_closure applied reported
+      then Selection Prepared (hold s) else s
+  | _, _ => s
+  end.
+Definition resume s wanted :=
+  match replacement_phase s, hold s with
+  | Original, Some active | Replaced, Some active =>
+      if wanted =? active then Selection (replacement_phase s) None else s
+  | _, _ => s
+  end.
+Definition enter_joint s :=
+  match replacement_phase s, hold s with
+  | Prepared, Some _ => Selection Joint (hold s)
+  | _, _ => s
+  end.
+Definition leave_joint s :=
+  match replacement_phase s, hold s with
+  | Joint, Some _ => Selection Replaced (hold s)
+  | _, _ => s
+  end.
+
+Theorem intent_requires_current_hold_and_exact_frontier s wanted applied reported operator :
+  replacement_phase s = Original ->
+  replacement_phase (intend s wanted applied reported operator) = Prepared ->
+  hold s = Some wanted /\ applied = reported /\ operator = true.
+Proof.
+  destruct s as [p h]; simpl. intros ->. destruct h as [active|]; unfold intend; simpl; try discriminate.
+  destruct (operator && (wanted =? active) && same_closure applied reported) eqn:E; try discriminate.
+  intros _. do 2 rewrite andb_true_iff in E. destruct E as [[O H] C].
+  apply Nat.eqb_eq in H. subst. repeat split; auto using closure_exact.
+Qed.
+
+Theorem resume_before_intent_prevents_replacement active applied reported operator :
+  intend (resume (Selection Original (Some active)) active) active applied reported operator =
+  Selection Original None.
+Proof. unfold resume. simpl. now rewrite Nat.eqb_refl. Qed.
+
+Theorem resumed_cannot_cross_prepared_or_joint s wanted :
+  replacement_phase s = Prepared \/ replacement_phase s = Joint -> resume s wanted = s.
+Proof. destruct s as [p h]. simpl. intros [H|H]; subst; reflexivity. Qed.
+
+Theorem joint_cut_preserves_hold active wanted :
+  resume (enter_joint (Selection Prepared (Some active))) wanted = Selection Joint (Some active).
+Proof. reflexivity. Qed.
+
+Theorem exact_resume_after_finalization active :
+  resume (leave_joint (Selection Joint (Some active))) active = Selection Replaced None.
+Proof. unfold resume, leave_joint; simpl. now rewrite Nat.eqb_refl. Qed.
+
+(* A transport success or a pinned genesis identity is not current service
+   authority. During the joint interval both voting sets have to reply. *)
+Definition can_serve s answering_slot answers :=
+  quorum (replacement_phase s) answers /\
+  match replacement_phase s with
+  | Original | Prepared => In answering_slot old
+  | Joint => In answering_slot old /\ In answering_slot next
+  | Replaced => In answering_slot next
+  end.
+
+Theorem retired_voter_cannot_serve active answers :
+  ~ can_serve (Selection Replaced active) Three answers.
+Proof. unfold can_serve; simpl. intros (_ & [H|[H|[H|H]]]); discriminate || contradiction. Qed.
