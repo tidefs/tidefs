@@ -14021,6 +14021,14 @@ advance one pinned pack per tick; exact remote readback and bounded retry
 remain in force. This does not collect old remote objects, qualify a remote
 authoritative tier, or improve ordinary durable-write performance.
 
+**Taken — session 926a, live auxiliary unlink sync retry.** On the existing
+canonical ublk pack-follow worker, retry a failed directory sync for an
+already unlinked, exactly held pack without detaching, repeating unlink,
+or crediting an unconfirmed retirement. Keep missing or conflicting names
+fail-closed. Exercise the original attachment, bounded retry, physical
+allocation under ext4 pressure, and independent member recovery. No new
+placement authority, remote deletion, or ordinary named ublk timing work.
+
 **Recover auxiliary follow packs after capacity returns.** The worker
 retries anonymous `ENOSPC` or `EDQUOT` for the same committed root with
 monotonic backoff from one to thirty seconds. A new root does not inherit
