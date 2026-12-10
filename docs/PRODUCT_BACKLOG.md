@@ -17001,6 +17001,13 @@ pass, including exactly one refcount decrement on retry. The broader
 feature-enabled reclaim filter is not green and is not qualified by those
 three tests.
 
+**Taken — session three, avoid duplicate lifetime hashing on append.**
+The Store allocates and hashes identical physical-birth evidence before
+and after an ordinary append. Reuse the preflight identity and encode its
+unchanged digest input without allocating. Keep the collision check,
+receipt, storage format, and sync order. Check raw retirement and mounted
+recovery, and measure at the same durability boundary.
+
 **Taken — session three, mounted overwrite durability without per-sync root folding.**
 The remaining gap is about 20×. Test an authenticated, bounded successor
 batch for overwrites of already allocated file bytes on the ordinary raw
