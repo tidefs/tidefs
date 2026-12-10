@@ -271,3 +271,32 @@ Proof. now rewrite filter_In; intros [_ H]. Qed.
 
 Print Assumptions admitted_omission_is_exact.
 Print Assumptions peer_visibility_bounds_carried_omissions.
+
+Inductive RetirementAuthority := RetirementRefuse | RetirementDefer | RetirementProject.
+
+(* Administrative labels may advance while the same exact current receipt
+   remains selected on both members. An older valid receipt cannot prune
+   history for a new topology, but is not evidence that publication failed. *)
+Definition retirement_authority (exact : bool) receipt_epoch topology_epoch :=
+  if exact then
+    match Nat.compare receipt_epoch topology_epoch with
+    | Eq => RetirementProject | Lt => RetirementDefer | Gt => RetirementRefuse
+    end
+  else RetirementRefuse.
+
+Theorem exact_older_receipt_defers_retirement receipt_epoch topology_epoch :
+  receipt_epoch < topology_epoch ->
+  retirement_authority true receipt_epoch topology_epoch = RetirementDefer.
+Proof. intro Older. unfold retirement_authority. now apply Nat.compare_lt_iff in Older as ->. Qed.
+
+Theorem retirement_projection_uses_current_epoch exact receipt_epoch topology_epoch :
+  retirement_authority exact receipt_epoch topology_epoch = RetirementProject ->
+  exact = true /\ receipt_epoch = topology_epoch.
+Proof.
+  destruct exact; unfold retirement_authority; try discriminate.
+  destruct (Nat.compare receipt_epoch topology_epoch) eqn:E; try discriminate.
+  now apply Nat.compare_eq_iff in E.
+Qed.
+
+Print Assumptions exact_older_receipt_defers_retirement.
+Print Assumptions retirement_projection_uses_current_epoch.
