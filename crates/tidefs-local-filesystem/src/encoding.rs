@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{hash_map::Entry, BTreeMap, HashMap};
 use tidefs_local_object_store::{checksum64, IntegrityDigest64, ObjectKey};
 use tidefs_types_vfs_core::{Generation, InodeId, NodeKind};
 
@@ -247,7 +247,34 @@ pub(crate) fn encode_transaction_manifest(manifest: &TransactionManifestRecord) 
     out
 }
 
+/// Exact key-to-row positions from the same pass that rejects duplicates.
+/// Logical order belongs to the decoded record, never to the lookup table.
+pub(crate) struct IndexedTransactionManifest {
+    manifest: TransactionManifestRecord,
+    positions: HashMap<ObjectKey, usize>,
+}
+
+impl IndexedTransactionManifest {
+    pub(crate) fn manifest(&self) -> &TransactionManifestRecord {
+        &self.manifest
+    }
+
+    pub(crate) fn position(&self, key: ObjectKey) -> Option<usize> {
+        self.positions.get(&key).copied()
+    }
+
+    pub(crate) fn entry(&self, key: ObjectKey) -> Option<&TransactionManifestEntry> {
+        self.position(key).map(|pos| &self.manifest.entries[pos])
+    }
+}
+
 pub(crate) fn decode_transaction_manifest(bytes: &[u8]) -> Result<TransactionManifestRecord> {
+    Ok(decode_indexed_transaction_manifest(bytes)?.manifest)
+}
+
+pub(crate) fn decode_indexed_transaction_manifest(
+    bytes: &[u8],
+) -> Result<IndexedTransactionManifest> {
     let mut decoder = Decoder::new("local filesystem transaction manifest", bytes);
     decoder.expect_magic(TRANSACTION_MANIFEST_MAGIC)?;
     let version = decoder.read_u16()?;
@@ -268,8 +295,8 @@ pub(crate) fn decode_transaction_manifest(bytes: &[u8]) -> Result<TransactionMan
     let max_entries = decoder.remaining() / 44; // u16+u16+ObjectKey(32)+u64 per entry
     let count = decoder.read_count_bounded(max_entries)?;
     let mut entries = Vec::with_capacity(count);
-    let mut seen_keys = BTreeSet::new();
-    for _ in 0..count {
+    let mut positions = HashMap::with_capacity(count);
+    for position in 0..count {
         let raw_role = decoder.read_u16()?;
         let role = TransactionManifestObjectRole::try_from(raw_role).map_err(|_| {
             FileSystemError::Decode {
@@ -286,11 +313,16 @@ pub(crate) fn decode_transaction_manifest(bytes: &[u8]) -> Result<TransactionMan
         let mut key_bytes = [0_u8; 32];
         key_bytes.copy_from_slice(decoder.read_bytes(32)?);
         let object_key = ObjectKey::from_bytes32(key_bytes);
-        if !seen_keys.insert(object_key) {
-            return Err(FileSystemError::Decode {
-                object: "local filesystem transaction manifest",
-                reason: "duplicate manifest object key",
-            });
+        match positions.entry(object_key) {
+            Entry::Vacant(slot) => {
+                slot.insert(position);
+            }
+            Entry::Occupied(_) => {
+                return Err(FileSystemError::Decode {
+                    object: "local filesystem transaction manifest",
+                    reason: "duplicate manifest object key",
+                })
+            }
         }
         let checksum = IntegrityDigest64(decoder.read_u64()?);
         entries.push(TransactionManifestEntry {
@@ -300,10 +332,13 @@ pub(crate) fn decode_transaction_manifest(bytes: &[u8]) -> Result<TransactionMan
         });
     }
     decoder.finish()?;
-    Ok(TransactionManifestRecord {
-        transaction_id,
-        generation,
-        entries,
+    Ok(IndexedTransactionManifest {
+        manifest: TransactionManifestRecord {
+            transaction_id,
+            generation,
+            entries,
+        },
+        positions,
     })
 }
 

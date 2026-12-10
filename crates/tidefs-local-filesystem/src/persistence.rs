@@ -176,33 +176,7 @@ impl TransactionMetadataStore for PoolTransactionMetadataBatch<'_> {
 /// objects retain their immutable key and checksum from the canonical prior
 /// root. Reopen and the scrub path remain responsible for reading and checking
 /// every retained payload.
-struct TransactionManifestIndex<'a> {
-    manifest: &'a TransactionManifestRecord,
-    positions: BTreeMap<ObjectKey, usize>,
-}
-
-impl<'a> TransactionManifestIndex<'a> {
-    fn new(manifest: &'a TransactionManifestRecord) -> Result<Self> {
-        let mut positions = BTreeMap::new();
-        for (position, entry) in manifest.entries.iter().enumerate() {
-            if positions.insert(entry.object_key, position).is_some() {
-                return Err(FileSystemError::CorruptState {
-                    reason: "committed transaction manifest repeats an object key",
-                });
-            }
-        }
-        Ok(Self {
-            manifest,
-            positions,
-        })
-    }
-
-    fn entry(&self, key: ObjectKey) -> Option<&TransactionManifestEntry> {
-        self.positions
-            .get(&key)
-            .map(|&position| &self.manifest.entries[position])
-    }
-
+impl IndexedTransactionManifest {
     fn matching_metadata_entry(
         &self,
         key: ObjectKey,
@@ -239,14 +213,12 @@ impl<'a> TransactionManifestIndex<'a> {
         content_key: ObjectKey,
         inode_key: ObjectKey,
     ) -> Result<&[TransactionManifestEntry]> {
-        let position =
-            self.positions
-                .get(&content_key)
-                .copied()
-                .ok_or(FileSystemError::CorruptState {
-                    reason: "clean inode has no committed content manifest entry",
-                })?;
-        let first = &self.manifest.entries[position];
+        let position = self
+            .position(content_key)
+            .ok_or(FileSystemError::CorruptState {
+                reason: "clean inode has no committed content manifest entry",
+            })?;
+        let first = &self.manifest().entries[position];
         if first.role != TransactionManifestObjectRole::VersionedContent {
             return Err(FileSystemError::CorruptState {
                 reason: "clean inode content key has the wrong committed manifest role",
@@ -255,7 +227,7 @@ impl<'a> TransactionManifestIndex<'a> {
 
         let mut cursor = position + 1;
         while self
-            .manifest
+            .manifest()
             .entries
             .get(cursor)
             .is_some_and(|entry| entry.role == TransactionManifestObjectRole::VersionedContentChunk)
@@ -264,7 +236,7 @@ impl<'a> TransactionManifestIndex<'a> {
         }
 
         let terminator =
-            self.manifest
+            self.manifest()
                 .entries
                 .get(cursor)
                 .ok_or(FileSystemError::CorruptState {
@@ -277,12 +249,12 @@ impl<'a> TransactionManifestIndex<'a> {
                 reason: "clean inode content entries do not terminate at their owning inode",
             });
         }
-        Ok(&self.manifest.entries[position..cursor])
+        Ok(&self.manifest().entries[position..cursor])
     }
 }
 
 struct AuthenticatedPredecessor {
-    manifest: TransactionManifestRecord,
+    manifest: IndexedTransactionManifest,
     pages: VerifiedPages,
 }
 
@@ -327,7 +299,8 @@ fn load_authenticated_runtime_manifest(
             reason: "canonical filesystem transaction manifest failed root authentication",
         });
     }
-    let manifest = decode_transaction_manifest(&manifest_bytes)?;
+    let indexed = decode_indexed_transaction_manifest(&manifest_bytes)?;
+    let manifest = indexed.manifest();
     if manifest.transaction_id != root.transaction_id
         || manifest.generation != root.generation
         || manifest.entries.len() as u64 != root.manifest_entry_count
@@ -337,7 +310,13 @@ fn load_authenticated_runtime_manifest(
         });
     }
     let pages = VerifiedPages::from_authenticated(manifest_bytes, pages);
-    Ok((AuthenticatedPredecessor { manifest, pages }, objects))
+    Ok((
+        AuthenticatedPredecessor {
+            manifest: indexed,
+            pages,
+        },
+        objects,
+    ))
 }
 
 // Check exactly the bytes to be submitted, not arbitrary pre-existing objects.
@@ -347,8 +326,8 @@ fn validate_staged_runtime_successor(
     dataset_id: DatasetId,
     root: &RootCommitRecord,
     root_authentication_key: RootAuthenticationKey,
-    prior: &TransactionManifestIndex<'_>,
-) -> Result<TransactionManifestRecord> {
+    prior: &IndexedTransactionManifest,
+) -> Result<IndexedTransactionManifest> {
     let authentication = validate_root_authentication_record(root, root_authentication_key)?;
     let keyspace = FilesystemObjectKeyspace::new(dataset_id);
 
@@ -407,7 +386,8 @@ fn validate_staged_runtime_successor(
             reason: "prepared filesystem transaction manifest failed root authentication",
         });
     }
-    let manifest = decode_transaction_manifest(&manifest_bytes)?;
+    let indexed = decode_indexed_transaction_manifest(&manifest_bytes)?;
+    let manifest = indexed.manifest();
     if manifest.transaction_id != root.transaction_id
         || manifest.generation != root.generation
         || manifest.entries.len() as u64 != root.manifest_entry_count
@@ -457,7 +437,7 @@ fn validate_staged_runtime_successor(
             }
         }
     }
-    Ok(manifest)
+    Ok(indexed)
 }
 
 #[derive(Debug)]
@@ -659,10 +639,9 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         // Pages still referenced by the successor are not obsolete. A
         // retained snapshot can also protect a page dropped here.
         obsolete.retain(|key| !page_keys.contains(key));
-        let successor_index = TransactionManifestIndex::new(&successor_manifest)?;
         obsolete.extend(superseded_transaction_metadata(
-            &prior.manifest,
-            &successor_index,
+            prior.manifest.manifest(),
+            &successor_manifest,
         ));
         if crate::checkpoint_retirement_enabled(runtime.pool()) {
             let prior = runtime.dataset_root(source_dataset_id).ok_or(
@@ -716,7 +695,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
 /// subtract current and retained snapshot roots again before handing it off.
 fn superseded_transaction_metadata(
     old: &TransactionManifestRecord,
-    next: &TransactionManifestIndex<'_>,
+    next: &IndexedTransactionManifest,
 ) -> Vec<ObjectKey> {
     old.entries
         .iter()
@@ -787,7 +766,7 @@ struct TransactionMetadataWrites {
 // A cold caller without an authenticated predecessor needs only its signed root.
 struct PreparedFilesystemTransaction {
     signed: RootCommitRecord,
-    manifest: Option<TransactionManifestRecord>,
+    manifest: Option<IndexedTransactionManifest>,
     writes: TransactionMetadataWrites,
     sealed_metadata: Vec<TransactionManifestEntry>,
     page_keys: BTreeSet<ObjectKey>,
@@ -849,9 +828,7 @@ fn stage_state_with_pool_at_transaction(
         });
     }
     let keyspace = FilesystemObjectKeyspace::new(state.dataset_id());
-    let prior_index = prior
-        .map(|prior| TransactionManifestIndex::new(&prior.manifest))
-        .transpose()?;
+    let prior_index = prior.map(|prior| &prior.manifest);
     let mut chunk_evidence = chunk_evidence;
     loop {
         let mut batch = PoolTransactionMetadataBatch::new(pool);
@@ -869,7 +846,7 @@ fn stage_state_with_pool_at_transaction(
                 chunk_evidence: chunk_evidence.as_deref_mut(),
             },
             keyspace,
-            prior_index.as_ref(),
+            prior_index,
             false,
             prior_index.is_some().then_some(&mut writes),
             prior_pages,
@@ -891,7 +868,6 @@ fn stage_state_with_pool_at_transaction(
         }
         let signed = sign_root_commit(&root, root_authentication_key)?;
         let manifest = prior_index
-            .as_ref()
             .map(|prior| {
                 validate_staged_runtime_successor(
                     &batch,
@@ -918,11 +894,20 @@ fn stage_state_with_pool_at_transaction(
             // Do not seed an inherited edge from its manifest checksum. A
             // receipt for some bytes is not evidence that these exact bytes
             // were staged and validated by this transaction.
-            manifest.iter().flat_map(|manifest| &manifest.entries)
-                .filter(|entry| batch.pending.get(&entry.object_key)
-                    .is_some_and(|bytes| checksum64(bytes) == entry.checksum))
-                .cloned().collect()
-        } else { Vec::new() };
+            manifest
+                .iter()
+                .flat_map(|manifest| &manifest.manifest().entries)
+                .filter(|entry| {
+                    batch
+                        .pending
+                        .get(&entry.object_key)
+                        .is_some_and(|bytes| checksum64(bytes) == entry.checksum)
+                })
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
         return Ok((
             PreparedFilesystemTransaction {
                 signed,
@@ -1245,7 +1230,7 @@ fn checked_pool_content_manifest_entries(
     pool: &Pool,
     inode: &InodeRecord,
     keyspace: FilesystemObjectKeyspace,
-    prior_manifest: Option<&TransactionManifestIndex<'_>>,
+    prior_manifest: Option<&IndexedTransactionManifest>,
     mut chunk_evidence: Option<&mut PublicationChunkEvidence>,
     recovery_workers: Option<&ContentVerificationWorkers>,
 ) -> Result<Vec<TransactionManifestEntry>> {
@@ -1406,7 +1391,7 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
     transaction_id: u64,
     mut content: ManifestContent<'_>,
     keyspace: FilesystemObjectKeyspace,
-    prior_manifest: Option<&TransactionManifestIndex<'_>>,
+    prior_manifest: Option<&IndexedTransactionManifest>,
     receive_extent_maps: bool,
     mut writes: Option<&mut TransactionMetadataWrites>,
     prior_pages: Option<&VerifiedPages>,
@@ -1578,9 +1563,12 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
                 reason: "received immutable extent map has no birth",
             })?
         } else {
-            prior_birth.filter(|birth| prior_manifest.is_some_and(|p| {
-                *birth != 0 && *birth <= p.manifest.transaction_id
-            })).unwrap_or(transaction_id)
+            prior_birth
+                .filter(|birth| {
+                    prior_manifest
+                        .is_some_and(|p| *birth != 0 && *birth <= p.manifest().transaction_id)
+                })
+                .unwrap_or(transaction_id)
         };
         let mut encoded = crate::transaction_extent_map::encode_storage(inode_id, birth, extent_map)?;
         let old_root = crate::transaction_extent_map::object_key(keyspace, &encoded.root);
@@ -1803,11 +1791,13 @@ mod prior_manifest_tests {
             generation: 1,
             entries: Vec::new(),
         };
-        let prior = TransactionManifestIndex::new(&prior).unwrap();
+        let prior =
+            decode_indexed_transaction_manifest(&encode_transaction_manifest(&prior)).unwrap();
         let manifest =
             validate_staged_runtime_successor(&batch, state.dataset_id(), &signed, auth, &prior)
                 .unwrap();
         let key = manifest
+            .manifest()
             .entries
             .iter()
             .find(|e| e.role == TransactionManifestObjectRole::TransactionInode)
@@ -1841,7 +1831,10 @@ mod prior_manifest_tests {
                 generation: 1,
                 entries: vec![manifest_entry(role, key, payload)],
             };
-            let index = TransactionManifestIndex::new(&prior_with_different_entry).unwrap();
+            let index = decode_indexed_transaction_manifest(&encode_transaction_manifest(
+                &prior_with_different_entry,
+            ))
+            .unwrap();
             assert!(matches!(
                 validate_staged_runtime_successor(&batch, state.dataset_id(), &signed, auth, &index),
                 Err(FileSystemError::CorruptState {
@@ -1920,7 +1913,7 @@ mod prior_manifest_tests {
         let keyspace = FilesystemObjectKeyspace::new(id);
         let data_key = candidate.committed_inode_keys[&data.inode_id];
         let empty_key = candidate.committed_inode_keys[&empty.inode_id];
-        let original = TransactionManifestIndex::new(&prior.manifest).unwrap();
+        let original = &prior.manifest;
         let old_span = original.content_entries(&data, data_key, keyspace).unwrap();
         assert!(
             old_span.len() > 1,
@@ -1941,7 +1934,7 @@ mod prior_manifest_tests {
         let (prepared, _) = stage(&candidate).unwrap();
         assert!(prepared.writes.inodes.is_empty());
         assert!(prepared.writes.directories.is_empty());
-        let new = TransactionManifestIndex::new(prepared.manifest.as_ref().unwrap()).unwrap();
+        let new = prepared.manifest.as_ref().unwrap();
         assert_eq!(
             new.content_entries(&data, data_key, keyspace).unwrap(),
             old_span
@@ -2426,7 +2419,10 @@ mod prior_manifest_tests {
             TransactionIdentity::VacantRingSuccessor(first),
             auth,
             Some(&AuthenticatedPredecessor {
-                manifest: fake_prior,
+                manifest: decode_indexed_transaction_manifest(&encode_transaction_manifest(
+                    &fake_prior,
+                ))
+                .unwrap(),
                 pages: VerifiedPages::default(),
             }),
             None,
@@ -2458,6 +2454,7 @@ mod prior_manifest_tests {
                 .manifest
                 .as_ref()
                 .unwrap()
+                .manifest()
                 .entries
                 .contains(&manifest_entry(role, key, bytes)));
         }
@@ -2818,7 +2815,8 @@ mod prior_manifest_tests {
                 committed,
             )],
         };
-        let index = TransactionManifestIndex::new(&manifest).expect("index prior manifest");
+        let index = decode_indexed_transaction_manifest(&encode_transaction_manifest(&manifest))
+            .expect("index prior manifest");
 
         let reused = index
             .matching_metadata_entry(
@@ -2874,7 +2872,8 @@ mod prior_manifest_tests {
                 ),
             ],
         };
-        let index = TransactionManifestIndex::new(&manifest).expect("index prior manifest");
+        let index = decode_indexed_transaction_manifest(&encode_transaction_manifest(&manifest))
+            .expect("index prior manifest");
 
         let entries = index
             .content_entries_between(content_key, inode_key)
