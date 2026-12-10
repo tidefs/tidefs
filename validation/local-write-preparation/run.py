@@ -50,7 +50,7 @@ EXTENSION_START = 2 << 20
 LARGE_OVERWRITES = ("overwrite-large-chunk", "overwrite-large-full", "overwrite-disjoint",
                     "overwrite-disjoint-unaligned")
 DISJOINT_OVERWRITES = ("overwrite-disjoint", "overwrite-disjoint-unaligned")
-OVERWRITES = ("overwrite", "overwrite-partial", "overwrite-zero", "overwrite-chunk",
+OVERWRITES = ("regrow-from-zero", "overwrite", "overwrite-partial", "overwrite-zero", "overwrite-chunk",
               "overwrite-chunk-zero", "overwrite-hole-zero", *LARGE_OVERWRITES, *TAIL_OVERWRITES,
               *INTERIOR_OVERWRITES, *INTERIOR_HOLES)
 NEW_FILES = {"child": CHILD, "root-new": NEW_ROOT, "extra-new": EXTRA, "later-new": LATER,
@@ -92,7 +92,7 @@ def overwrite(shape):
         return [(128 << 10, bytes(128 << 10))]
     if shape == "overwrite-hole-zero":
         return [(128 << 10, bytes(128 << 10) + CHILD[256 << 10:])]
-    assert shape == "overwrite"
+    assert shape in ("overwrite", "regrow-from-zero")
     return [(0, CHILD)]
 
 
@@ -347,6 +347,11 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                 else:
                     child_path.write_bytes(previous)
                 fsync(child_path, os.O_RDONLY)
+                if shape == "regrow-from-zero":
+                    with child_path.open("r+b", buffering=0) as f:
+                        f.truncate(0)
+                        os.fsync(f.fileno())
+                    previous = b""
             if not dual:
                 root_path.write_bytes(b"." * len(ROOT))
                 fsync(root_path, os.O_RDONLY)
@@ -590,7 +595,7 @@ if __name__ == "__main__":
             if args.manifest_gate == "chunk-receipt" and args.extents != "overwrite-interior-crossing":
                 parser.error("--manifest-gate chunk-receipt requires overwrite-interior-crossing")
             if not args.member_read_gate or args.mode not in ("serial", "overlap") or args.extents not in (
-                *INTERIOR_OVERWRITES, *INTERIOR_HOLES, "overwrite-chunk", "overwrite-disjoint",
+                *INTERIOR_OVERWRITES, *INTERIOR_HOLES, "overwrite-chunk", "overwrite-disjoint", "regrow-from-zero",
                 *APPENDS, "extend-sparse", "extend-suffix-over-limit",
             ):
                 parser.error("--manifest-gate requires --member-read-gate, serial or overlap, and a supported write shape")
