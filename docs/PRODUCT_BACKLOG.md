@@ -1422,6 +1422,14 @@ full-manifest work and serialized create path instead.
 QA log SHA-256:
 `48714e12a347cb94425c186ba7d12ad41f25025420654204e534914b59adb9f1`.
 
+**Taken — session three, wide-directory manifest rewrite granularity.**
+Use row-aligned bounded pages earlier so sync of a small changed span does
+not append a multi-megabyte manifest. Own filesystem persistence's manifest
+page layout and its existing readers; leave namespace admission, mounted
+retry and Pool publication unchanged. Compare physical writes, sync time
+and exact cold reopen on the installed FUSE path at matched sync cadence.
+The signed logical row sequence and send/receive identity must not change.
+
 **Completed — reuse inode encoding scratch during manifest staging.**
 The same encoder replaces the previous inode's bytes in a transaction-local
 buffer. Inherited rows still require a matching digest of the current
