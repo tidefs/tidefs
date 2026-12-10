@@ -147,7 +147,7 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_
         pressure = (opts.ordinary_fuse_pressure or opts.mixed_pressure or
                     opts.mixed_resize_pressure or opts.mixed_hold_pressure)
         seconds = 420 if opts.mixed_pressure_mirror or opts.ordinary_ublk_reuse or opts.raw_inventory_fence else 220 if pressure or opts.ordinary_ublk_siblings else 55
-        if opts.mixed_export or opts.mixed_shutdown:
+        if opts.mixed_export or opts.mixed_shutdown or opts.volume_snapshot_scrub:
             seconds = 220
         if mode.startswith("mixed-sustained-write:"):
             seconds = 1200
