@@ -48,6 +48,12 @@ Installed CLI SHA-256:
 Verification log SHA-256:
 `4a2960a952eb71d676d66c267da91f65696019fc8913284a31a93054386ba4a5`.
 
+Both bundle outputs also passed on `tidefs/tidefs@29e1c28c`. They reported
+122 identical registry entries, including the unsupported `snapshot receive`
+and the local-only `cluster volume-retire-holder`. The bundle and carrier
+verification log SHA-256 is
+`ee3c708feaf19f0eb6a1467ffca98308abeaa1c6f33a57d0362ca9be29f44b06`.
+
 ### Installed direct Linux ublk failover
 
 The default sandboxed Nix install from `tidefs/tidefs@18577b24` used Linux
@@ -115,23 +121,29 @@ the unreadable manifest. In the second it refuses the deletion. The local
 changed-record and snapshot-mutation checks do not qualify mounted stream
 restore, remote transport, or power-loss recovery.
 
-**Taken — session four, local snapshot stream restore:** verify whether the
-installed `snapshot receive` restores a real mounted filesystem. The
-changed-record reopen tests above do not call the live-owner CLI. Check
-full receive on a separate local Pool with a sparse file, before and after
-fresh reopen. Fix the owning receive boundary or make unsupported input and
-configurations explicit; do not fall back to writing behind a mounted owner.
-This does not change documented offline snapshot rollback or remote transport.
+**Mounted send works; stream receive refuses without changing the target.**
+The default sandboxed Nix install from `tidefs/tidefs@29e1c28c` on Linux
+`7.0.0-44-generic` produced a 264,301-byte VFSSEND1 stream from a checked
+sparse file on a real FUSE mount. `snapshot receive` exited 1 with the same
+unavailable-operation message for a valid stream, a missing input, and a
+missing target Pool. It did not contact the owner or fall back to writing
+behind the mount. The mounted target's whole member hash was unchanged; it
+reopened read-only with no new file and passed scrub. This verifies safe
+refusal, not mounted backup/restore or remote transport.
 
-Installed `21f0e501` on Linux `7.0.0-44-generic` produced a 264,301-byte
-VFSSEND1 stream from a sparse file on a real FUSE mount. The installed
-`receive` command rejected it before contacting the live owner of the
-separate mounted target: the CLI has no live-owner receive request to
-send. It did not fall back to direct device access. The destination
-member's hash did not change; the target was still empty and passed live
-scrub after export and read-only reopen. This verifies safe refusal, not
-mounted backup/restore. Carrier log SHA-256:
+The earlier `tidefs/tidefs@21f0e501` carrier also left the target unchanged but
+misattributed the refusal to the live owner. Its log SHA-256 is
 `a908ce6c619d16200ab2d940d3253d09702d41251a28a2d8400f4dbede8083a9`.
+The checked `SnapshotCliBoundary` model distinguishes local refusal from
+a live-owner operation and checks admission of only the empty or complete
+remote send tuple. It does not prove FUSE or Pool behavior. The full-feature
+parser tests checked all eight argument combinations; the replication-only
+build passed the receive tests. The mounted run above is separate evidence.
+
+Installed CLI SHA-256:
+`cbf9daa39599c62c09b3a86a36b90562b8189c868d437fa1195c6c99958420d5`.
+Mounted carrier log SHA-256:
+`4389d485383631e3449d6dbad4d50c7ec5edd6ad1890f30dd8a902a6094e9c41`.
 
 **Offline restore passes; stream receive remains unavailable.** The installed
 `9d092518232bab08444ca4af58911ed5675af16e` QA package on Linux
