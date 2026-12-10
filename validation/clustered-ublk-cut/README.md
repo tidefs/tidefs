@@ -202,6 +202,37 @@ the deployment identities, and majority health. Exit `1` reports invalid
 local inputs or a local setup error. Status is not proof that a holder's
 device is live, stopped, or fenced. Never use it to release a grant.
 
+## Hold block acquisition for planned maintenance
+
+When you create the deployment, issue a separate client credential with
+`cluster volume-credentials issue --role operator` and pass its public leaf as
+`--operator /absolute/path/to/leaf.der` to `cluster volume-create-deployment`.
+Keep its private key on the operator host, not on the voters or attachment
+hosts. A deployment created without an operator can still serve the volume,
+but it cannot use this command. Editing the deployment does not add authority
+to an existing journal.
+
+Use the same public deployment and private operator key for all three calls:
+
+```sh
+tidefsctl cluster volume-maintenance --deployment "$deployment" --private-key "$operator_key" status
+tidefsctl cluster volume-maintenance --deployment "$deployment" --private-key "$operator_key" enter --revision "$revision"
+tidefsctl cluster volume-maintenance --deployment "$deployment" --private-key "$operator_key" resume --hold "$hold"
+```
+
+Take `revision` from the confirmed status (`0` before the first hold). Enter
+refuses if any grant or writer ticket remains. Stop and drain the holder, and
+wait for its committed return; withdraw any queued writer before retrying.
+After entry, record the returned `hold` index. A voter restart does not reopen
+acquisition. Resume names that exact hold, not the revision from before entry.
+
+Exit `0` confirms status or a committed transition; `1` means invalid local
+input; `2` means unconfirmed; `3` means a grant, ticket, or stale operand
+blocked the transition. On an unconfirmed outcome, restore quorum and retry
+the exact operand or inspect status. Do not treat an unconfirmed reply as
+permission to work on the cluster. A held volume is not a storage fence:
+this command does not stop hosts, release reservations, or change membership.
+
 ## Rebuild a stopped voter's member disk
 
 Keep the original exported seed, its verification report, and each slot's
