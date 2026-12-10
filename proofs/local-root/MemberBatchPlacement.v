@@ -171,3 +171,10 @@ Definition hosted_read_pin_held (terminal : bool) (_reply_cancelled : bool) := n
 Theorem interrupted_hosted_read_keeps_pin : hosted_read_pin_held false true = true.
 Proof. reflexivity. Qed.
 Print Assumptions interrupted_hosted_read_keeps_pin.
+
+Definition all_hosted_ranges_exact (rows : list bool) := forallb (fun exact => exact) rows.
+
+Theorem one_bad_hosted_range_prevents_reply prefix suffix :
+  all_hosted_ranges_exact (prefix ++ false :: suffix) = false.
+Proof. unfold all_hosted_ranges_exact. rewrite forallb_app. simpl. now rewrite andb_false_r. Qed.
+Print Assumptions one_bad_hosted_range_prevents_reply.

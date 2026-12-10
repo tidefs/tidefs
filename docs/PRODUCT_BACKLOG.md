@@ -10965,9 +10965,21 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, multi-chunk hosted file reads:** post several
-exact record ranges through one host request on the read-only FUSE
-carrier; check whole-range integrity and same-mount progress.
+**Multi-chunk hosted file reads, private candidate:** `f1b58a2f4`
+posts up to eight exact record ranges, at most 2 MiB of member bytes,
+through one socket and one response file. It holds the same raw-generation
+pin across the entire request and verifies each record and receipt before
+returning bytes. The carrier is still the read-only singleton mount.
+
+Two Linux FUSE runs read a buffered 128 KiB file from two 64 KiB chunks.
+The provider put both ranges in one response, and a sibling 4 KiB read
+finished before release. The prior candidate stalled that sibling.
+Corruption confined to the second range caused the aligned direct read to
+return `EIO`; exact retry and cold reopen passed. The cancellation and
+one-worker cross-Pool controls also passed (`44ee13168`).
+
+The runtime remains private. This does not qualify read-write mounts,
+saturation across adapters, or a matched OpenZFS speedup.
 
 **Same-mount hosted file reads, private candidate:** `4b60c9990`
 returns eligible read-only singleton mounts to FUSE ingress while a
