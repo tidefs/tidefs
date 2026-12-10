@@ -999,6 +999,16 @@ impl<'a> MountedContentReadAuthority<'a> {
         if layout.chunk_size != grain {
             return Ok(None);
         }
+        // A live allocation identity does not verify its bytes. When the
+        // manifest fits, reread it under the same lease as the chunks.
+        let manifest = || {
+            let receipt = manifest_receipt.as_ref().filter(|receipt| receipt.payload_len <= 4096)?;
+            let key = self.keyspace.scope(manifest_key);
+            let birth = self.pool.raw_receipt_identity(DeviceIoClass::Data, key)?;
+            Some(((key, receipt.generation, receipt.payload_len), PatchManifestRead {
+                birth, keyspace: self.keyspace, record: base.clone(),
+            }))
+        };
         if crossing {
             // Choose both predecessors from the same verified manifest.
             if !self.pool.has_single_raw_checkpoint_inventory() {
@@ -1027,18 +1037,13 @@ impl<'a> MountedContentReadAuthority<'a> {
                     (left_key, left.placement_receipt_generation, plain_content_frame_len(left)),
                     (right_key, right.placement_receipt_generation, plain_content_frame_len(right)),
                 ];
-                // Reread the small manifest through the same lease. Birth
-                // alone cannot establish that its bytes were not damaged.
-                let manifest_key = self.keyspace.scope(manifest_key);
-                let manifest = self.pool.raw_receipt_identity(DeviceIoClass::Data, manifest_key)
-                    .zip(manifest_receipt.filter(|receipt| receipt.payload_len <= 4096));
-                if let Some((birth, receipt)) = manifest {
-                    let rows = [reads[0], reads[1], (manifest_key, receipt.generation, receipt.payload_len)];
+                if let Some((metadata, manifest)) = manifest() {
+                    let rows = [reads[0], reads[1], metadata];
                     if let Some(read) = self.pool.prepare_member_reads(&rows)? {
                         return Ok(Some(CapturedChunkPredecessors::LeasedPair {
                             rows: [(left.clone(), left_birth), (right.clone(), right_birth)],
                             read,
-                            manifest: Some(PatchManifestRead { birth, keyspace: self.keyspace, record: base.clone() }),
+                            manifest: Some(manifest),
                         }));
                     }
                 }
@@ -1051,6 +1056,26 @@ impl<'a> MountedContentReadAuthority<'a> {
             };
             let hole = CapturedChunkPredecessor::Hole { index, len: grain as usize };
             return Ok(Some(CapturedChunkPredecessors::Mixed(hole, right)));
+        }
+        if let Some((metadata, manifest)) = manifest() {
+            let len = content_chunk_len(grain, layout.file_size, index)?;
+            let materialized = find_chunk_in_manifest(&layout, index)
+                .filter(|row| !row.is_hole() && row.len == len)
+                .and_then(|row| {
+                    let key = self.keyspace.scope(content_chunk_object_key_for_version(inode, row.data_version, index));
+                    let birth = self.pool.raw_receipt_identity(DeviceIoClass::Data, key)?;
+                    Some((row, key, birth))
+                });
+            if let Some((reference, key, birth)) = materialized {
+                if let Some(read) = self.pool.prepare_member_reads(&[
+                    (key, reference.placement_receipt_generation, plain_content_frame_len(reference)),
+                    metadata,
+                ])? {
+                    return Ok(Some(CapturedChunkPredecessors::LeasedOneWithManifest {
+                        reference: reference.clone(), birth, read, manifest,
+                    }));
+                }
+            }
         }
         Ok(self.capture_chunk_from_layout(inode, &layout, index, false)?.map(CapturedChunkPredecessors::One))
     }
@@ -2784,6 +2809,12 @@ struct ChunkPredecessorProof {
 
 pub(crate) enum CapturedChunkPredecessors {
     One(CapturedChunkPredecessor),
+    LeasedOneWithManifest {
+        reference: ContentChunkRef,
+        birth: RawReceiptIdentity,
+        read: PreparedMemberReads,
+        manifest: PatchManifestRead,
+    },
     Mixed(CapturedChunkPredecessor, CapturedChunkPredecessor),
     LeasedPair {
         rows: [(ContentChunkRef, RawReceiptIdentity); 2],
@@ -2796,6 +2827,14 @@ impl CapturedChunkPredecessors {
     pub(crate) fn resolve(self) -> Result<Option<(CapturedChunkPredecessor, Option<CapturedChunkPredecessor>, Option<RetainedPatchManifest>)>> {
         match self {
             Self::One(chunk) => Ok(Some((chunk, None, None))),
+            Self::LeasedOneWithManifest { reference, birth, read, manifest } => {
+                let Some(payloads) = read.read(None) else { return Ok(None); };
+                let Ok([chunk, bytes]) = <[_; 2]>::try_from(payloads) else { return Ok(None); };
+                let chunk = CapturedChunkPredecessor::Materialized {
+                    reference, birth, payload: PredecessorChunkPayload::Owned(chunk?),
+                };
+                Ok(Some((chunk, None, Some(manifest.verify_layout(&bytes?)?))))
+            }
             Self::Mixed(left, right) => {
                 // Release the one lease before either side starts encoding.
                 let Some(left) = left.read_owned()? else { return Ok(None); };

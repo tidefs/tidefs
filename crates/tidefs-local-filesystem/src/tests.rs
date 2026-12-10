@@ -492,16 +492,22 @@ fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, 
         fs.write_file_by_inode(inode, start as u64, &bytes[start..start + len]).unwrap();
     }
     let grain = content_chunk_size();
-    let prepared_bytes = match extents {
-        [(start, len)] if partial_existing_chunk(grain, size as u64, size as u64, *start as u64, *len).is_some() => {
-            u64::from(grain).min((size - (start / grain as usize) * grain as usize) as u64)
-        }
-        _ => extents.iter().map(|&(_, len)| len as u64).sum(),
+    let partial = match extents {
+        [(start, len)] => partial_existing_chunk(grain, size as u64, size as u64, *start as u64, *len),
+        _ => None,
     };
+    let prepared_bytes = partial.map_or_else(
+        || extents.iter().map(|&(_, len)| len as u64).sum(),
+        |index| u64::from(grain).min(size as u64 - index * u64::from(grain)),
+    );
     assert_eq!(fs.detached_file_image_size(inode), Some(prepared_bytes));
-    let mut image = fs.pin_detached_file(inode, None).unwrap().unwrap();
+    let initial = fs.prepare_initial_detached_manifest(inode).unwrap();
+    let initial = initial.and_then(|read| read.read().unwrap());
+    assert_eq!(initial.is_some(), partial.is_some());
+    let mut image = fs.pin_detached_file(inode, initial).unwrap().unwrap();
     assert_eq!(image.base_size, size as u64);
-    assert!(image.encode().unwrap().is_some());
+    let prepared = image.encode().unwrap().unwrap();
+    assert_eq!(prepared.retained_manifest.is_some(), partial.is_some());
     assert!(fs.detached_file_image_is_current(inode, &image));
 
     let &(start, len) = extents.last().unwrap();
