@@ -2131,12 +2131,9 @@ impl PoolRuntime {
             self.open_volume_snapshot(snapshot_path)?;
         let (source_path, captured_root) =
             self.validate_volume_snapshot(snapshot_path, snapshot_reference, &snapshot_root)?;
-        let clone_id = volume_clone_dataset_id(clone_path, snapshot_id);
-        if self.root.catalog.get_by_id(&clone_id).is_some() {
-            return Err(PoolRuntimeError::InvalidVolume(
-                "derived clone identity collides with an existing dataset",
-            ));
-        }
+        // A retained snapshot can seed several incarnations of the same
+        // name. Allocate from this publication, not from snapshot lineage.
+        let clone_id = self.next_named_dataset_id()?;
 
         let clone_bytes = encode_volume_root(&captured_root);
         let clone_reference = make_dataset_root_ref(
@@ -4792,16 +4789,6 @@ fn volume_snapshot_dataset_id(path: &str, source_id: DatasetId) -> DatasetId {
     let mut identity = Vec::with_capacity(path.len().saturating_add(48));
     identity.extend_from_slice(b"tidefs:volume-snapshot-id:v1\0");
     identity.extend_from_slice(source_id.as_bytes());
-    identity.extend_from_slice(path.as_bytes());
-    let mut bytes = [0_u8; 16];
-    bytes.copy_from_slice(&blake3::hash(&identity).as_bytes()[..16]);
-    DatasetId::from_bytes(bytes)
-}
-
-fn volume_clone_dataset_id(path: &str, snapshot_id: DatasetId) -> DatasetId {
-    let mut identity = Vec::with_capacity(path.len().saturating_add(48));
-    identity.extend_from_slice(b"tidefs:volume-clone-id:v1\0");
-    identity.extend_from_slice(snapshot_id.as_bytes());
     identity.extend_from_slice(path.as_bytes());
     let mut bytes = [0_u8; 16];
     bytes.copy_from_slice(&blake3::hash(&identity).as_bytes()[..16]);
