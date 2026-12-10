@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List PeanoNat.
+From Stdlib Require Import List PeanoNat Bool.
 Require Import WriteHistory.
 Import ListNotations.
 (* A new round needs two distinct authenticated slots. No delayed response
@@ -61,4 +61,44 @@ Proof.
  apply in_app_or in R as [R|R].
  - now apply repeat_spec in R.
  - simpl in R. intuition discriminate.
+Qed.
+
+(* One extra member receives replication but supplies no voting evidence.
+   A quorum is still selected solely from the three original voter IDs. *)
+Inductive participant := VoterSlot (slot : replica) | Candidate.
+Definition voter_majority (answers : participant -> Prop) :=
+ exists a b, a <> b /\ answers (VoterSlot a) /\ answers (VoterSlot b).
+
+Theorem learner_cannot_complete_minority answers slot :
+ (forall v, answers (VoterSlot v) -> v = slot) -> ~ voter_majority answers.
+Proof. intros H (a & b & NE & A & B). apply NE. now rewrite (H a A), (H b B). Qed.
+
+(* The candidate records no new epoch. Its identity is the exact learner
+   admission, and the reported closure is from the applied member, not the
+   replication cursor. A frontier identifies both the log position and root. *)
+Record learner_frontier := LearnerFrontier {
+ learner_admission : nat;
+ learner_hold : nat;
+ learner_index : nat;
+ learner_root : nat
+}.
+Definition same_frontier a b :=
+ (learner_admission a =? learner_admission b) &&
+ (learner_hold a =? learner_hold b) &&
+ (learner_index a =? learner_index b) &&
+ (learner_root a =? learner_root b).
+
+Definition learner_ready (answers : participant -> Prop) authenticated closed
+    expected reported : Prop :=
+ voter_majority answers /\ authenticated = true /\ closed = true /\
+ same_frontier expected reported = true.
+
+Theorem learner_ready_requires_identical_applied_closure answers auth held expected report :
+ learner_ready answers auth held expected report ->
+ voter_majority answers /\ auth = true /\ held = true /\ report = expected.
+Proof.
+ destruct expected, report. unfold learner_ready, same_frontier; simpl.
+ intros (Q & A & H & E). repeat split; auto.
+ repeat rewrite andb_true_iff in E. destruct E as (((P & I) & J) & R).
+ apply Nat.eqb_eq in P, I, J, R. now subst.
 Qed.
