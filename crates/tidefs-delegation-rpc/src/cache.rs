@@ -200,19 +200,25 @@ impl VolumeCache {
         let pool = offer.scope.pool;
         let mut missing = [false; 2];
         let mut frame = [0; tidefs_canonical_frame::FRAME_BYTES];
+        let mut snapshot = None;
         for ((frame_ref, dst), fill) in refs
             .into_iter()
             .zip(staged.bytes.chunks_mut(MAX_PAYLOAD))
             .zip(&mut missing)
         {
-            let retain = {
-                let state = self.state.lock().map_err(|_| CacheReadError::Poisoned)?;
-                if let Some(bytes) = state.payload(pool, &frame_ref) {
-                    dst.copy_from_slice(bytes);
-                    continue;
-                }
-                state.limit != 0
+            let state = match snapshot.take() {
+                Some(state) => state,
+                None => self.state.lock().map_err(|_| CacheReadError::Poisoned)?,
             };
+            if let Some(bytes) = state.payload(pool, &frame_ref) {
+                dst.copy_from_slice(bytes);
+                snapshot = Some(state);
+                continue;
+            }
+            let retain = state.limit != 0;
+            // Only consecutive hits share a guard. A peer fetch may wait or
+            // change residency; the next fragment takes a fresh snapshot.
+            drop(state);
             fetch(frame_ref, dst)?;
             if tidefs_canonical_frame::encode_into(frame_ref.key, dst, &mut frame) != Ok(frame_ref) {
                 return Err(CacheReadError::InvalidFrame.into());
@@ -223,6 +229,7 @@ impl VolumeCache {
                 *fill = true;
             }
         }
+        drop(snapshot);
         staged.fills = Some(Fills::Witnessed { pool, refs, missing });
         Ok(staged)
     }

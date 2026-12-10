@@ -114,6 +114,30 @@ Proof. intro P. apply complete_block_exact. split; [reflexivity|]. split; [|exac
  constructor; [|constructor;[|constructor]]; unfold captured; simpl;
  rewrite Nat.eqb_refl; repeat rewrite orb_true_r; reflexivity. Qed.
 
+(* Capture consecutive hits from one cache observation. Stop at the first
+   miss; after fetching it, the remaining rows need a fresh observation. *)
+Fixpoint capture_prefix (resident : nat -> bool) (pending : list nat) :=
+  match pending with
+  | [] => ([], [])
+  | n :: rest => if resident n then
+      let '(hits, todo) := capture_prefix resident rest in (n :: hits, todo)
+    else ([], pending)
+  end.
+
+Theorem capture_prefix_stops_at_first_miss resident pending hits todo :
+  capture_prefix resident pending = (hits, todo) ->
+  pending = hits ++ todo /\ Forall (fun n => resident n = true) hits /\
+  (match todo with [] => True | n :: _ => resident n = false end).
+Proof.
+  revert hits todo. induction pending as [|n rest IH]; intros hits todo H; simpl in H.
+  - inversion H; subst. repeat split; constructor.
+  - destruct (resident n) eqn:E.
+    + destruct (capture_prefix resident rest) as [prefix suffix] eqn:C.
+      specialize (IH prefix suffix eq_refl) as [R [P S]].
+      inversion H; subst. simpl. repeat split; auto using Forall_cons.
+    + inversion H; subst. simpl. repeat split; auto using Forall_nil.
+Qed.
+
 (* A sink chooses one missing reference while holding its gate. The transport
    runs after the choice, not under the gate. Selection neither posts an IO
    nor licenses a later selection or publication. *)

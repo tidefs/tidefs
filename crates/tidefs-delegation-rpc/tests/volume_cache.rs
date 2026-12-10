@@ -320,6 +320,25 @@ fn witnessed_block_is_atomic_across_mismatch_and_recall() {
     );
     assert_eq!(dst, block);
 
+    // At two slots the full block is resident. Shrink to one so only the
+    // tail remains, then remove it while the head is fetched. The head's
+    // miss must release the cache guard and the tail must be checked anew.
+    cache.set_frame_limit(1).unwrap();
+    let mut fetched_after_eviction = Vec::new();
+    let result = cache
+        .prepare_witnessed_block(&h, o, refs, |r, dst| {
+            if r == refs[0] {
+                cache.set_frame_limit(0)?;
+            }
+            fetched_after_eviction.push(r);
+            fill(r, dst)
+        })
+        .unwrap()
+        .publish_owned()
+        .unwrap();
+    assert_eq!(fetched_after_eviction, refs);
+    assert_eq!(result, block);
+
     // At one slot a cold publication retains the head. Repeated reads
     // fetch only the tail, without replacing the head's allocation.
     let small = VolumeCache::default();
