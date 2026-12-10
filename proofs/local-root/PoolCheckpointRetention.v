@@ -329,3 +329,29 @@ Qed.
 
 Print Assumptions same_roster_older_ancestor_nominates.
 Print Assumptions history_rejects_unknown_roster_or_epoch.
+
+(* A queue handoff binds a specific old physical birth to a replacement.
+   An older-epoch row needs that exact replacement on this member's
+   authenticated same-roster chain, not just a generation below the ceiling.
+   [matches] includes its epoch, generation, payload length and digest. *)
+Definition older_queue_release current_authority older same_birth eligible unheld
+    (matches : nat -> bool) (selected_same_roster : list nat) :=
+  current_authority && older && same_birth && eligible && unheld &&
+  existsb matches selected_same_roster.
+
+Theorem older_queue_release_needs_exact_selected_replacement
+    current older same_birth eligible unheld matches selected :
+  older_queue_release current older same_birth eligible unheld matches selected = true ->
+  current = true /\ older = true /\ same_birth = true /\ eligible = true /\ unheld = true /\
+  exists receipt, In receipt selected /\ matches receipt = true.
+Proof.
+  unfold older_queue_release. rewrite !andb_true_iff, existsb_exists.
+  intros [[[[[? ?] ?] ?] ?] ?]. tauto.
+Qed.
+
+Theorem older_queue_release_without_ancestor current older birth eligible unheld matches :
+  older_queue_release current older birth eligible unheld matches [] = false.
+Proof. unfold older_queue_release. simpl. now rewrite andb_false_r. Qed.
+
+Print Assumptions older_queue_release_needs_exact_selected_replacement.
+Print Assumptions older_queue_release_without_ancestor.
