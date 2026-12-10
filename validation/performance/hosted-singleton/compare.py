@@ -247,6 +247,8 @@ try:
         with log.open('rb') as handle:
             handle.seek(log_start)
             trace = handle.read()
+        if args.phase_trace:
+            (args.phase_trace / 'routing.log').write_bytes(trace)
         result['routing_counts'] = {
             name: trace.count(marker) for name, marker in {
                 'write_ingress': b'fuse write start',

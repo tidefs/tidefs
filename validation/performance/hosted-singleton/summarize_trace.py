@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 import json
 from math import ceil
 from pathlib import Path
+import re
 import struct
 
 EVENT = struct.Struct('<6Qq2I')
@@ -53,6 +54,9 @@ def read_row(path):
     media = {role: [(event[0], event[1]) for event in stream if event[7] >= 3]
              for role, stream in [('owner', owner), ('provider', provider)]}
     groups = defaultdict(list)
+    routing_path = path / 'routing.log'
+    parked = {int(unique) for unique in re.findall(rb'fuse file barrier parked unique=(\d+)',
+              routing_path.read_bytes())} if routing_path.exists() else None
     start, end = app['window']
     counts = {}
     for role, stream in [('owner', owner), ('provider', provider)]:
@@ -67,7 +71,7 @@ def read_row(path):
             tx, tx_end, result = replies[unique]
             assert rx <= tx <= finish and result == 0, (file['name'], phase, result)
             groups[phase].append({
-                'app': finish - begin, 'pre_ingress': rx - begin, 'dispatch_to_reply': tx - rx,
+                'unique': unique, 'app': finish - begin, 'pre_ingress': rx - begin, 'dispatch_to_reply': tx - rx,
                 'reply_to_syscall_return': finish - tx,
                 'member_overlap': occupied(bounds(media['owner'] + media['provider'], rx, tx)),
             })
@@ -82,7 +86,7 @@ def read_row(path):
         groups['release'].append({'ingress_no_earlier_than_close_return': rx >= close_end,
                                   'reply_after_close_return': replies[unique][0] >= close_end})
     out = {'row': path.name, 'phases': {phase: {key: summary([s[key] for s in samples])
-                                              for key in samples[0]}
+                                              for key in samples[0] if key != 'unique'}
                                       for phase, samples in groups.items() if phase != 'release'},
            'release': {key: sum(s[key] for s in groups['release']) for key in groups['release'][0]},
            'member': {role: {'call_counts': {f'{kind}/{size}': n for (kind, size), n in sorted(count.items())},
@@ -94,6 +98,11 @@ def read_row(path):
     for phase in ('write', 'flush'):
         slow = sorted(groups[phase], key=lambda sample: sample['app'])[-4:]
         total = sum(s['app'] for s in slow)
+        if parked is not None and phase == 'flush':
+            out['flush_admission_wait'] = {
+                'total_parked': sum(s['unique'] in parked for s in groups[phase]),
+                'slowest_four_parked': sum(s['unique'] in parked for s in slow),
+            }
         out[f'slowest_four_{phase}'] = {key: round(100 * sum(s[key] for s in slow) / total, 2)
                                         for key in ('pre_ingress', 'dispatch_to_reply', 'member_overlap')}
     return out
