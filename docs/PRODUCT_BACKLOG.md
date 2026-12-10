@@ -19338,6 +19338,16 @@ improvement. It verifies recovery, not parity or a stable speedup.
 Integrated paired log SHA-256:
 `1818bad0d05327c07317a68d69c9eb28e680c3d69e44661963326402de3b0c8c`.
 
+**Taken — session six, one barrier for the final direct-mirror handoff.**
+After the existing direct-mirror shared checkpoint verifies both selector
+pairs, test appending a single receipt-bound handoff under the existing
+final Store barrier rather than syncing the row separately first. Match
+an exact already-durable pending row; leave all other queue changes,
+prepare, selector, admission, and general Store paths alone. Require a
+real flush reduction, exact predecessor and snapshot retention at cuts,
+final-sync failure and retry fencing, and the same mixed/held-credit gate.
+This does not change reclaim pricing, folding, or the on-media layout.
+
 **Not shipped — overlap the final drains on the bounded direct mirror.**
 The `157912f65` preview joined both existing Store drains after ordered
 selection, exact roster verification and staging the ordinary reclaim
