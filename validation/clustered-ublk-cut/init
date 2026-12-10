@@ -1123,6 +1123,12 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             cat /cut-replace
             [ "$rc" = 2 ] || fail 'interrupted replacement unexpectedly confirmed or decided'
             echo 'CUT-REPLACEMENT-UNCONFIRMED'
+            action REPLACEMENT-JOINT-OLD-ONLY
+            rc=0
+            maintain status >/joint-minority 2>&1 || rc=$?
+            cat /joint-minority
+            [ "$rc" = 2 ] || fail 'an original-only majority confirmed the joint configuration'
+            echo 'CUT-REPLACEMENT-JOINT-OLD-ONLY-UNCONFIRMED'
             action REPLACEMENT-CHECK-JOINT
             i=0
             until maintain status >/joint-status 2>&1; do

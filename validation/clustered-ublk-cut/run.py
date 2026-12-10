@@ -941,6 +941,9 @@ def block_learner(lab, votes, elected):
         lab.spawn(6, 'learner-joint')
         lab.wait('reopened original and candidate journals after the joint cut',
                  lambda: all(lab.has(s, 'holder service on') for s in (*votes, 6)), 90)
+        lab.isolated_voters.update({2, 6})
+        command('REPLACEMENT-JOINT-OLD-ONLY', 'CUT-REPLACEMENT-JOINT-OLD-ONLY-UNCONFIRMED')
+        lab.isolated_voters.clear()
         command('REPLACEMENT-CHECK-JOINT', 'CUT-REPLACEMENT-JOINT-HELD')
         command('REPLACEMENT-RETRY', 'CUT-REPLACEMENT-COMMITTED')
         # Never let the original three form a successor majority without
