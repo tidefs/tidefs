@@ -36,4 +36,8 @@ its final reclaim row, and stops at the other member's readback or
 injects a final `fsync` error. The host checks both selector pairs and, in
 each cut, the one-sided exact replacement receipt. The next boot checks
 the entire live image and the retained snapshot via offline rollback.
-The fixture is compiled; full carrier verification is pending.
+Build `probe/consumer.c` statically for the minimal initramfs. The first
+post-attach publication warms the ordinary overwrite path without the
+injector armed. A trace showed that the cold first publication after
+creating the retained snapshot uses the serial general path; a parked
+member cannot be used to test the joined helper there.

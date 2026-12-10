@@ -1,6 +1,6 @@
 --- a/probe/run.py
 +++ b/probe/run.py
-@@ -58,12 +58,22 @@
+@@ -58,12 +58,29 @@
 -def receipt_at(media, *, birth=None, generation=None):
 -    cursor = 0
 -    rows = []
@@ -26,25 +26,32 @@
 +            start = at+8
 +        generation, = generations
 +        present = []
++        pending = set()
 +        start = 0
 +        while (key := media.find(b'TFSRQE1\0', start)) != -1:
 +            h = media[key-56:key-56+96]
 +            payload = media[key+40:key+40+203]
-+            if h[:8] == b'VLOSREC1' and int.from_bytes(h[24:32], 'little') == 203 and payload[:4] == b'DRCL':
++            if (h[:8] == b'VLOSREC1' and h[24:32] == (203).to_bytes(8, 'little')
++                    and payload[:12] == b'DRCL\x02\0\0\0\x01\0\0\0'):
++                item = (media[key:key+32], payload[12:44])
++                if payload[77] == 0 and h[16:24] == (int.from_bytes(birth, 'little')+1).to_bytes(8, 'little'):
++                    pending.add(item)
 +                if payload[77] == 1 and payload[118:126] == generation:
-+                    present.append((media[key:key+32], payload[12:44]))
++                    if payload[78:110] != payload[12:44] or item not in pending:
++                        raise RuntimeError('replacement receipt does not match the prepared pending row')
++                    present.append(item)
 +            start = key+8
 +        return present
-@@ -73 +82,0 @@
+@@ -73 +89,0 @@
 -    import mmap
-@@ -80,3 +89,3 @@
+@@ -80,3 +96,3 @@
 -            phase = 'a-write' if mode.endswith('a') else 'b-sync'
 -            expected = (f'M2:selector-primary-{phase}-eio', 'M2:selector-peer-pair-durable-after-eio',
 -                        'M2:selector-flush-refused-and-fenced')
 +            expected = (f'M2:final-drain-{mode[-1]}-sync-eio',
 +                        'M2:final-drain-peer-readback-after-eio',
 +                        'M2:final-drain-flush-refused-and-fenced')
-@@ -89,31 +98,19 @@
+@@ -89,31 +105,19 @@
 -                     cut_when=('M2:exact-first-selector-' + mode[-1],), forbid=('M2:unexpected-ack',))
 -            index = 0 if mode.endswith('a') else 1
 -            with disks[index].open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
@@ -95,6 +102,6 @@
 +            winner = 0 if mode.endswith('a') else 1
 +            if len(attachments[winner]) != 1 or attachments[1-winner]:
 +                raise RuntimeError('wanted one exact receipt-bound handoff only on the unparked member')
-@@ -121 +118 @@
+@@ -121 +125 @@
 -                 expect=('M2:exact-64MiB',))
 +                 expect=('M2:retained-snapshot-64MiB-exact',))
