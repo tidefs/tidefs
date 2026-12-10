@@ -73,3 +73,59 @@ kernel wait stacks and owner logs. No TideFS production code is changed.
 | CLI | `eae05464f94745824e898bb0ab72585b0afe8a0868216143464ebf5151e9bbd9` |
 | Provider | `aa18372d7502d860bdffd09dd13acbe86ef0727d7199e848e1ce32f9c97b93dc` |
 | Four-run retained log manifest | `dfa9fc88130196e5e8c9d3cf7d0ce2ea3451529887472ca43dd5b2794f2c330a` |
+
+## Existing seal reuse does not cover this drain
+
+The installed singleton path already has an exact-seal reuse rule
+(`61ff3b534`): it can reuse the dependency batch's barrier for the initial
+Store member sync, but it does not skip the open transaction or anchor.
+A private hosted build applied that same rule, capturing the direct
+member frontier at the batch sync and rechecking after preparation of
+pending Store authority. This is not a new optimization for the installed
+path.
+
+| Clients | Hosted build | Selections | Initial dependency-drain member `fsync`s | Reclaim row `fdatasync`s in that drain | All owner member syncs |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 4 | Control | 9 | 9 | 9 | 180 |
+| 4 | Reuse rule | 10 | 10 | 10 | 199 |
+| 1 | Control | 16 | 16 | 16 | 319 |
+| 1 | Reuse rule | 16 | 16 | 16 | 319 |
+
+All rows used the same mounted write/fsync/close fixture with clean
+`FLUSH` enabled. All four passed both exact 1 MiB read passes after
+read-only reopen. No seal reuse was recorded in either candidate row.
+The candidate stacks put the reclaim-row append inside the Store drain,
+after the batch's seal and before the held member sync. The append
+advanced the record frontier; an earlier seal cannot cover the resulting
+frontier. This does not show that the row is the only failed predicate,
+or that its own `fdatasync` could replace the member `fsync`. The latter
+may also have raw selector repair or span-transition work. The
+four-client rows did not have equal selection counts. The one-client
+control did, and removed no member syncs. These diagnostic traces do
+not establish performance parity or a regression.
+
+The candidate also passed one release and one pre-syscall owner-cut
+row. B's WRITE and C's OPEN still entered the owner only after the
+same dependency sync returned in the release row. The second Pool
+still completed `fsync` while held. The cut kept both selector copies
+byte-identical and reopened the exact predecessor without an export
+flush. No runtime change landed.
+
+A continuation must distinguish an exact staged authority delta from
+its member barrier and from the owner-only accept step. Reserve all
+custody before posting; only a terminal success on the same member and
+frontier, with the same predecessor and required authority work complete,
+permits selection. Preserve reclaim accounting, span transitions, anchor
+writes and failed-owner fencing. Start with a raw singleton whose span
+and selectors need no repair; reject or retain the serial path for cases
+that do not fit. Do not have a worker run the whole mutable Store drain
+while holding the Pool guard.
+
+| Pinned evidence | Revision or SHA-256 |
+| --- | --- |
+| Private seal-reuse build | `6fdabd4a4ea0a294c1e076da5dbf222663fbfef7` |
+| Candidate CLI | `acc44c023f067b9039abfbccacfc622c4ada37e210788e31135df544463f0eab` |
+| Candidate provider | `b373e71924643113e7638b9a4955eec26c2f523013ed1ef40ee2eef465cb2cd5` |
+| Hold fixture with candidate ELF pins | `8628230b0830f307b09463467e823627e21941be` |
+| Four matched trace log manifest | `fd73d499606975f12cb331244615adaa7049c0bb93c476a191ca26929a6e42bf` |
+| Two hold rows log manifest | `33e78f27b80ab9a9f9ade6e9ba309cadf23ced5fd2fd788f893235e29f988812` |
