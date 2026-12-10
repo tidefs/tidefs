@@ -3206,6 +3206,11 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, bounded host media-worker scratch:** reduce the
+private provider's resident scratch for positioned reads and writes.
+Keep immutable write input, exact stable readback and import custody;
+this is not an admission-credit or member-prepare scheduling change.
+
 **Ordinary FUSE write-through first chunk, private candidate:** Linux
 runtime `3cc0860d5` accepted 64 KiB `pwrite` without `O_DIRECT` on the
 same single-member detached route. While A's combined manifest append
