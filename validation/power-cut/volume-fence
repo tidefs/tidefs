@@ -371,34 +371,54 @@ snapshot-scrub-*)
         export_fs
     fi
     scrub() {
-        if tidefsctl snapshot scrub "$target" --json > /scrub.out 2>/scrub.err; then code=0; else code=$?; fi
+        expect=$1; shift
+        if tidefsctl "$@" --json > /scrub.out 2>/scrub.err; then code=0; else code=$?; fi
         $bb cat /scrub.out /scrub.err
-        case "$arm" in
-        seed)
+        $bb grep -Eq '"state_source"[[:space:]]*:[[:space:]]*"live-owner"' /scrub.out
+        $bb grep -Eq '"repair_attempted"[[:space:]]*:[[:space:]]*false' /scrub.out
+        if [ "$expect" = pass ]; then
             [ "$code" = 0 ]; $bb grep -Eq '"pass"[[:space:]]*:[[:space:]]*true' /scrub.out
             $bb grep -Eq '"payloads"[[:space:]]*:[[:space:]]*[1-9]' /scrub.out
-            ;;
-        damaged)
+            $bb grep -Eq '"volume_generation"[[:space:]]*:[[:space:]]*[1-9]' /scrub.out
+        else
             [ "$code" = 1 ]; $bb grep -Eq '"pass"[[:space:]]*:[[:space:]]*false' /scrub.out
             $bb grep -Eqi 'checksum|corrupt|digest' /scrub.out
-            if tidefsctl snapshot scrub "$target" >/scrub-text.out 2>&1; then exit 1; fi
+            if tidefsctl "$@" >/scrub-text.out 2>&1; then exit 1; fi
             $bb grep -q 'pass: no' /scrub-text.out
-            ;;
-        esac
+        fi
+    }
+    scrub_both() {
+        if [ "$arm" = damaged ]; then
+            scrub fail snapshot scrub "$target"
+        else
+            scrub pass snapshot scrub "$target"
+        fi
+        if [ -f /check-live-volume ]; then
+            if [ "$arm" = live-damaged ]; then
+                scrub fail volume scrub "$volume"
+            else
+                scrub pass volume scrub "$volume"
+                $bb grep -Eq '"snapshot_generation"[[:space:]]*:[[:space:]]*null' /scrub.out
+            fi
+        fi
     }
     attach
     ! mounted
     seq=$($bb cat /sys/class/block/ublkb0/diskseq)
     before=$($bb sha256sum /dev/vda)
-    scrub
+    scrub_both
     [ "$before" = "$($bb sha256sum /dev/vda)" ]
     [ "$seq" = "$($bb cat /sys/class/block/ublkb0/diskseq)" ]
-    m2-consumer volume-sibling-check /dev/ublkb0 M
+    if [ "$arm" = live-damaged ]; then
+        m2-consumer volume-scrub-live-damage /dev/ublkb0
+    else
+        m2-consumer volume-sibling-check /dev/ublkb0 M
+    fi
     close_disk
     echo "M2:volume-snapshot-scrub-$arm-standalone"
     mount_fs --read-only
     before=$($bb sha256sum /dev/vda)
-    scrub
+    scrub_both
     tidefsctl snapshot scrub "$pool@fs-guard" --json > /scrub-fs.out
     $bb grep -Eq '"pass"[[:space:]]*:[[:space:]]*true' /scrub-fs.out
     $bb grep -q 'source_transaction_id' /scrub-fs.out

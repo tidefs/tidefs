@@ -358,6 +358,17 @@ static void volume_receipt_mate_lost(const char *volume, const char *member)
     puts("M2:ublk-receipt-live-mate-refused");
 }
 
+static void volume_scrub_live_damage(const char *path)
+{
+    int fd = open(path, O_RDONLY | O_DIRECT | O_NOFOLLOW);
+    CHECK(fd >= 0);
+    unsigned char buf[FRAME] __attribute__((aligned(FRAME)));
+    errno = 0;
+    CHECK(pread(fd, buf, sizeof(buf), 0) == -1 && errno == EIO);
+    map_page(fd, 8 * FRAME, 'N', 0);
+    CHECK(close(fd) == 0);
+}
+
 static void volume_sparse_batch(const char *path, const char *peer, int write)
 {
     const off_t stride = 1024 * 1024;
@@ -562,6 +573,8 @@ int main(int argc, char **argv)
         volume_sparse_batch(argv[2], argv[3], 0);
     else if (strcmp(argv[1], "volume-receipt-mate-lost") == 0 && argc == 4)
         volume_receipt_mate_lost(argv[2], argv[3]);
+    else if (strcmp(argv[1], "volume-scrub-live-damage") == 0 && argc == 3)
+        volume_scrub_live_damage(argv[2]);
     else if (strncmp(argv[1], "volume-sibling-", 15) == 0 && argc == 4)
         volume_sibling(argv[1], argv[2], argv[3]);
     else if (strcmp(argv[1], "volume-fence-signal-held") == 0 && argc == 3) {

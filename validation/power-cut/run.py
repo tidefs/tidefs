@@ -92,6 +92,8 @@ def stage(opts, dst):
             injector = None
             run('cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
                 here.parent / 'missing-mirror-rebuild/cut.c', '-o', out / 'rebuild-cut.so', '-ldl')
+        if opts.volume_scrub:
+            (out / 'check-live-volume').touch()
         if not opts.ordinary_fuse and isinstance(opts.ublk, Path):
             files.append((opts.ublk, 'ublk.ko'))
         for candidate, name in files:
@@ -662,6 +664,8 @@ def main():
                        help='test export with FUSE and a delegated block disk still open')
     modes.add_argument('--volume-snapshot-scrub', action='store_true',
                        help='scrub a retained volume before and after damaging its old-only payload')
+    modes.add_argument('--volume-scrub', action='store_true',
+                       help='scrub a live and retained volume, with isolated damage in each')
     modes.add_argument('--import-pid-reuse', choices=('fuse', 'ublk'),
                        help='recover a real local Pool owner after Linux reuses its PID')
     modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked', 'host-refused', 'no-safe-stop'),
@@ -702,6 +706,8 @@ def main():
     erasure.add_argument('--mixed-erasure-3plus1', dest='mixed_erasure', action='store_const', const='3+1',
                          help='use a four-member 3+1 stripe in the mixed-carrier test')
     opts = p.parse_args()
+    # Both modes share the same guest and snapshot corruption regression.
+    opts.volume_snapshot_scrub |= opts.volume_scrub
     if opts.require_mirror_batch and not (opts.mixed_mirror and opts.mixed_receipt and not opts.mixed_erasure):
         p.error('--require-mirror-batch requires a replicated --mixed-mirror with --mixed-receipt')
     if opts.raw_inventory_receipt_fence and not opts.raw_inventory_fence:
@@ -987,22 +993,29 @@ def main():
         boot(opts, 'volume-fence-snapshot-scrub-seed', disk,
              expect=('M2:volume-snapshot-scrub-seed-standalone',
                      'M2:volume-snapshot-scrub-seed-fuse'))
-        # Only the first old page is damaged; the other old page and
-        # both live pages carry different bytes. Require one exact hit.
+        # Corrupt exactly one page in one generation at a time.
         import mmap
-        with disk.open('rb') as image, mmap.mmap(image.fileno(), 0, access=mmap.ACCESS_READ) as media:
-            needle = b'G' * 4096
-            offset = media.find(needle)
-            if offset < 0 or media.find(needle, offset + 1) != -1:
-                raise RuntimeError('retained volume payload does not have one exact raw location')
-        with disk.open('r+b') as image:
-            image.seek(offset + 2048)
-            image.write(bytes([needle[0] ^ 1]))
-            image.flush()
-            os.fsync(image.fileno())
-        boot(opts, 'volume-fence-snapshot-scrub-damaged', disk,
-             expect=('M2:volume-snapshot-scrub-damaged-standalone',
-                     'M2:volume-snapshot-scrub-damaged-fuse'))
+        for arm, value in (('damaged', b'G'), ('live-damaged', b'M')):
+            if arm == 'live-damaged' and not opts.volume_scrub:
+                break
+            with disk.open('rb') as image, mmap.mmap(image.fileno(), 0, access=mmap.ACCESS_READ) as media:
+                needle = value * 4096
+                offset = media.find(needle)
+                if offset < 0 or media.find(needle, offset + 1) != -1:
+                    raise RuntimeError(f'{arm}: payload does not have one exact raw location')
+            with disk.open('r+b') as image:
+                image.seek(offset + 2048)
+                image.write(bytes([value[0] ^ 1]))
+                image.flush()
+                os.fsync(image.fileno())
+            boot(opts, f'volume-fence-snapshot-scrub-{arm}', disk,
+                 expect=(f'M2:volume-snapshot-scrub-{arm}-standalone',
+                         f'M2:volume-snapshot-scrub-{arm}-fuse'))
+            with disk.open('r+b') as image:
+                image.seek(offset + 2048)
+                image.write(value)
+                image.flush()
+                os.fsync(image.fileno())
         return
     if opts.ordinary_ublk_startup:
         disk = dst / 'singleton.raw'

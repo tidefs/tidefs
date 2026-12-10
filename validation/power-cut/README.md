@@ -382,6 +382,12 @@ report for the damaged capture, unchanged member hashes across scrub, exact
 live block bytes without replacing the Linux disk, and a passing filesystem
 snapshot on the same Pool. No repair is attempted.
 
+Use `--volume-scrub` to check the live and retained volumes together. Damage
+one generation at a time: only the scrub of that generation may fail.
+Check the live disk sequence, the unaffected guard page, and the unchanged
+member hashes across both commands. The damaged live page must return `EIO`.
+The FUSE owner must still verify the filesystem snapshot and export.
+
 ## Mixed low-space refusal and reopen
 
 Run `--mixed-pressure` on the default installed CLI. FUSE and named ublk
