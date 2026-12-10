@@ -814,7 +814,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                             return [os.pread(member.fileno(), 80, offset) for offset in (282624, 286720)]
 
                     def exact_usage(expected):
-                        result = sp.run([cli, 'fs', 'get', 'all', a.name], env=env,
+                        result = sp.run([cli, 'fs', 'get', 'all', a.name, '--json'], env=env,
                                         capture_output=True, timeout=10)
                         assert result.returncode == 0, (result.stdout, result.stderr)
                         values = {row['property']: row['value'] for row in json.loads(result.stdout)['items']}
