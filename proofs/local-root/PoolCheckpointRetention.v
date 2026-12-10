@@ -1,4 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Arith.PeanoNat.
 From Stdlib Require Import List Bool.
 Import ListNotations.
 Require Import ReceiptedCheckpoint.
@@ -226,3 +227,19 @@ Print Assumptions mirror_cut_keeps_protected_on_both_members.
 Print Assumptions mirror_cut_keeps_unselected_members_entire_inventory.
 Print Assumptions surviving_mirror_ancestry_is_not_lost.
 Print Assumptions mirror_does_not_nominate_without_a_selected_ancestor.
+
+(* A pruned predecessor is still the exact current receipt on the lagging
+   member. Only the proposed successor needs to retain its exact parent. *)
+Definition recover_after_pruning next_parent lagging_current : bool :=
+  match next_parent with
+  | Some parent => Nat.eqb parent lagging_current
+  | None => false
+  end.
+
+Theorem mirror_recovery_requires_successors_exact_parent parent current :
+  recover_after_pruning parent current = true -> parent = Some current.
+Proof.
+  destruct parent; simpl; [now intros H; apply Nat.eqb_eq in H; subst | discriminate].
+Qed.
+
+Print Assumptions mirror_recovery_requires_successors_exact_parent.
