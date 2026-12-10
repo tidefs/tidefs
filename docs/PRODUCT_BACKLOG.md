@@ -4110,6 +4110,10 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
+**Taken — snajpagent, raw checkpoint predecessor identity fence:** bind the
+online selected-inventory check to the owner span before following an on-media
+pointer. Leave cold recovery, repair, and allocation unchanged.
+
 The [raw predecessor replay budget](design/foreground-storage-redesign.md#bound-predecessor-replay-by-the-selected-window)
 bounds clean append replay by the selected window and prices inventory and
 receipt verification separately. On a fresh 64 MiB Linux loop device at
