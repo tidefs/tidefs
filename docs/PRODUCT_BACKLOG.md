@@ -3291,9 +3291,16 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, same-inode FUSE metadata ingress:** distinguish
-Linux inode locking from a TideFS owner wait in the held-frame
-`setxattr` row. No change to metadata publication or locking.
+**Same-inode FUSE metadata ingress:** on Linux `6.8.0-147-generic`,
+three held-frame runs (`a68bc7b99` fixture; two `19b44ef46`, one
+`ce73abaaf`) found the same-inode `setxattr` waiter in `vfs_setxattr`
+while the extending direct writer waited for its FUSE reply. At the
+live `/dev/fuse` descriptor, the same-inode `SETXATTR` was not delivered
+before release. The different-inode `SETXATTR` arrived and completed on
+the same mount during the hold. After release both attributes and both
+writes reopened exactly. This is a Linux ingress dependency for the
+measured operation, not a TideFS owner wait or evidence for concurrent
+same-inode mutation. No runtime change.
 
 **Detached FUSE input credit, private candidate:** `19b44ef46`
 charges a Pool-wide byte budget before copying an eligible request.
@@ -3308,9 +3315,9 @@ request to park before the held receipt completed. The surviving writes
 synced and reopened byte-exact; canceled and unused files reopened empty
 (`4efd200e7`). The prior build parked the fourth request under the same
 configuration. Existing attached saturation, cross-Pool buffered and
-frame progress, and one-slot owner-loss rows passed. A separate
-same-inode `setxattr` during held frame preparation timed out on both
-builds; neither qualifies that path. The limit covers detached request
+frame progress, and one-slot owner-loss rows passed. The ingress trace
+above explains why the separate same-inode `setxattr` trial had timed
+out. The byte limit covers detached request
 copies, not the kernel input buffer, clean cache, ordinary buffered
 writeback, or total node memory. No performance claim; the runtime
 remains private.

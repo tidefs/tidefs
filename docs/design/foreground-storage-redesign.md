@@ -1939,6 +1939,15 @@ under separate admission, and revalidate the Pool predecessor when a
 request retries. A node credit grants neither media range nor root
 authority.
 
+Separate kernel ingress from Pool scheduling when testing independence.
+In the Linux 6.8 held-frame trial, the extending direct write had
+already reached FUSE, but `vfs_setxattr` on the same inode did not
+send a `SETXATTR` until the write was released. The same operation on
+another inode reached `/dev/fuse` and completed during the hold. Use
+independent inodes for the foreground progress gate. Exercise a stale
+predecessor through a path that actually permits a concurrent change;
+a timeout before ingress is not a revalidation test.
+
 From FUSE, keep incoming bytes borrowed until the Pool can charge
 an owned detached payload. Share that budget across attached datasets.
 Keep the same copy through reply reconciliation or fallback; cancellation
