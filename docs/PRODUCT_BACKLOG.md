@@ -13016,6 +13016,11 @@ The runtime remains private. This validates overlap for a committed file
 beside a new-file append on direct 2+1 members, not concurrent allocator
 ownership, degraded EC reads or matched OpenZFS performance.
 
+**Taken — snajpagent, writable hosted EC manifest:** fetch the committed
+file layout outside the owner on healthy writable 2+1 imports, including
+an unrelated held append. Recheck the live layout locations and inode
+before using it. This is the foreground read path, not append preparation.
+
 **Hosted layout-only reads, private candidate:** return sparse ranges
 without rereading the verified manifest under the owner on clean,
 read-only 2+1 imports. Mixed ranges still fetch data; a damaged layout
