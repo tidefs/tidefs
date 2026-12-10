@@ -8266,7 +8266,7 @@ impl LocalObjectStore {
             && record.payload == payload).then_some(loc.sequence))
     }
 
-    pub(crate) fn select_raw_canonical_prepare(&mut self, sequence: u64, payload: &[u8]) -> Result<()> {
+    fn verify_raw_canonical_prepare(&self, sequence: u64, payload: &[u8]) -> Result<(ObjectLocation, raw_receipt_selection::ReceiptBirth)> {
         self.ensure_writable("select prepared canonical receipt")?;
         if self.prepublication_tail_verification_deferred {
             return Err(StoreError::InvalidOptions {
@@ -8283,8 +8283,56 @@ impl LocalObjectStore {
         {
             return Err(StoreError::InvalidOptions { reason: "raw canonical prepare does not extend the exact current choice" });
         }
+        Ok((location, birth))
+    }
+
+    pub(crate) fn select_raw_canonical_prepare(&mut self, sequence: u64, payload: &[u8]) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(pending) = self.begin_raw_canonical_selection(sequence, payload)? {
+            return self.accept_raw_canonical_selection(pending.wait()?);
+        }
+        let (location, birth) = self.verify_raw_canonical_prepare(sequence, payload)?;
         self.set_raw_receipt_selection(Some(birth))?;
         self.set_index_location(crate::pool::canonical_root_receipt_key(), location);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn begin_raw_canonical_selection(&mut self, sequence: u64, payload: &[u8]) -> Result<Option<PendingRawSelection>> {
+        let Some(host) = self.host_io() else { return Ok(None); };
+        let Some(selection) = self.raw_receipt_selection.filter(|selection| !selection.needs_repair()) else {
+            return Ok(None);
+        };
+        let (location, birth) = self.verify_raw_canonical_prepare(sequence, payload)?;
+        self.ensure_pool_raw_mutation_allowed()?;
+        let activation = selection.plan(Some(birth))?;
+        let ticket = DetachedAppendTicket::new(&self.root)?;
+        let frontier = (self.raw_span.map(raw_span::Active::epoch), self.current_offset, self.next_sequence);
+        // Claim the same exclusion used by a detached receipt. Its weak
+        // reference remains after a failed or abandoned submission; only
+        // exact owner acceptance may remove it. A reserved body cannot spend
+        // this append frontier and may still run while custody is live.
+        self.detached_append = Some(Arc::downgrade(&ticket));
+        let write = activation.begin(&host, &self.current_file)
+            .map_err(|source| io_error("post raw selector pair", &self.root, source))?;
+        Ok(Some(PendingRawSelection {
+            write, plan: RawSelectionPlan { ticket, activation, location, frontier }, path: self.root.clone(),
+        }))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn accept_raw_canonical_selection(&mut self, verified: VerifiedRawSelection) -> Result<()> {
+        let RawSelectionPlan { ticket, activation, location, frontier } = verified.0;
+        if self.host_writes_uncertain() || self.raw_span_transition_uncertain
+            || !self.detached_append.as_ref().is_some_and(|held| held.ptr_eq(&Arc::downgrade(&ticket)))
+            || frontier != (self.raw_span.map(raw_span::Active::epoch), self.current_offset, self.next_sequence)
+        {
+            return Err(StoreError::InvalidOptions { reason: "raw selector lost the exact append frontier" });
+        }
+        let selection = self.raw_receipt_selection.as_mut().expect("raw receipt selector");
+        activation.accept(selection)?;
+        self.set_index_location(crate::pool::canonical_root_receipt_key(), location);
+        self.detached_append = None;
         Ok(())
     }
 
@@ -12001,7 +12049,7 @@ impl LocalObjectStore {
         }
         #[cfg(target_os = "linux")]
         if self.detached_append.is_some() {
-            return Err(StoreError::InvalidOptions { reason: "detached receipt append owns the raw frontier" });
+            return Err(StoreError::InvalidOptions { reason: "detached operation owns the raw frontier" });
         }
         if self.raw_span_transition_uncertain {
             return Err(StoreError::InvalidOptions {
@@ -13172,6 +13220,32 @@ pub enum MountedFileBarrierAdmission {
     Legacy,
     Run(MountedFileBarrier),
     Wait(Arc<std::os::unix::net::UnixStream>),
+}
+
+#[cfg(target_os = "linux")]
+struct RawSelectionPlan {
+    ticket: Arc<DetachedAppendTicket>,
+    activation: raw_receipt_selection::Activation,
+    location: ObjectLocation,
+    frontier: (Option<u64>, u64, u64),
+}
+
+#[cfg(target_os = "linux")]
+struct PendingRawSelection {
+    write: crate::host_foreground_io::PendingWrite,
+    plan: RawSelectionPlan,
+    path: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+struct VerifiedRawSelection(RawSelectionPlan);
+
+#[cfg(target_os = "linux")]
+impl PendingRawSelection {
+    fn wait(self) -> Result<VerifiedRawSelection> {
+        self.write.wait().map_err(|source| io_error("finish raw selector pair", &self.path, source))?;
+        Ok(VerifiedRawSelection(self.plan))
+    }
 }
 
 /// The only in-flight owner of this raw append frontier. Losing a ticket

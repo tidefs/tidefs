@@ -69,7 +69,7 @@ pub(super) struct Selection {
     repair_slot: Option<usize>,
 }
 
-struct Activation {
+pub(super) struct Activation {
     predecessor: Selection,
     next: Choice,
 }
@@ -82,14 +82,14 @@ impl Activation {
     }
 
     #[cfg(target_os = "linux")]
-    fn begin(&self, host: &crate::host_foreground_io::Client, file: &File) -> io::Result<crate::host_foreground_io::PendingWrite> {
+    pub(super) fn begin(&self, host: &crate::host_foreground_io::Client, file: &File) -> io::Result<crate::host_foreground_io::PendingWrite> {
         let mut bytes = [0; 2 * LEN];
         bytes[..LEN].copy_from_slice(&self.predecessor.choice.encode(self.predecessor.id));
         bytes[LEN..].copy_from_slice(&self.next.encode(self.predecessor.id));
         host.begin_selector_pair(file, &bytes)
     }
 
-    fn accept(self, selection: &mut Selection) -> Result<()> {
+    pub(super) fn accept(self, selection: &mut Selection) -> Result<()> {
         if *selection != self.predecessor {
             return Err(invalid("raw receipt selector predecessor changed"));
         }
@@ -190,14 +190,18 @@ impl Selection {
         Ok(())
     }
 
+    pub(super) fn plan(&self, receipt: Option<ReceiptBirth>) -> Result<Activation> {
+        let generation = self.choice.generation.checked_add(1)
+            .ok_or_else(|| invalid("raw receipt selector generation exhausted"))?;
+        Ok(Activation { predecessor: *self, next: Choice { generation, receipt } })
+    }
+
     pub fn activate(
         &mut self, file: &File, path: &Path, receipt: Option<ReceiptBirth>, host: &super::HostIo,
     ) -> Result<()> {
         let repair = self.needs_repair();
         self.repair(file, path)?;
-        let generation = self.choice.generation.checked_add(1)
-            .ok_or_else(|| invalid("raw receipt selector generation exhausted"))?;
-        let activation = Activation { predecessor: *self, next: Choice { generation, receipt } };
+        let activation = self.plan(receipt)?;
         #[cfg(target_os = "linux")]
         if !repair {
             if let Some(host) = host {
