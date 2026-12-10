@@ -14987,15 +14987,16 @@ and a damaged staged copy could not displace its predecessor. The CLI/FUSE
 regression recovered the live file, guard and snapshot after 128 synced
 1 MiB overwrites and owner kill. No new capacity or performance claim.
 
-**Taken — session three, fund a partial raw deletion batch.** On a direct
-raw singleton, a mounted reclaim slice currently declines every key if the
-whole verified batch cannot fit in the active append prefix. Admit the
-longest ordered prefix that can finish its existing handoff and retirements.
-Return only completed keys so the rest remain queued. Preserve receipt and
-reachability checks, reserve, mirrored batch behavior and disk format.
-Verify a fit for one but not two on Linux loop media, exact cold reads, and
-that the ordinary FUSE reclaim caller still recovers after owner loss.
-Session five retains mounted admission, demand and retry policy.
+**Completed — funded partial raw deletion (`3f2de55ae`).** A plain raw
+singleton now completes the longest verified prefix that fits its existing
+handoff and retirement records. The remainder stays queued. With exactly
+1,818 append bytes left on an 8 MiB Linux loop member, one of two deletions
+completed and the next retry did not append. Cold import verified the first
+key was absent, the second retained its exact receipt and bytes, and an
+unrelated guard was unchanged. The singleton and mirror replay-cut tests
+passed, as did an ordinary CLI/FUSE owner-kill regression. The reserve,
+mirror behavior and format are unchanged. This does not qualify mounted
+full-member refill or physical power loss.
 
 **Taken — session three, receipt-backed raw extent reuse.** The installed
 `f9f9aafc0` control still refused the first 128 KiB replacement after a
