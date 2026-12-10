@@ -135,6 +135,78 @@ recovery authority to imitate its intent log. The current TideFS
 contract remains the test oracle for ordinary close vs. explicit sync,
 atomic namespace operations, snapshots, redundancy and recovery.
 
+### Keep reclaim debt in the selected commit
+
+Do not make an overwrite revalidate a growing reclaim queue merely to
+record new debt. The mounted format currently reads every selected page
+and re-encodes the queue to prepare a successor. Wider pages and a joined
+page-and-receipt read both saved requests without making the matched
+untraced workload faster. Neither bounds the work by what changed.
+
+Design the next format around **additions on the selected commit chain**,
+not a separate reclaim log or a cache that certifies unread media. A
+commit inherits the selected base queue and its exact delta head and adds
+one bounded, authenticated batch of debt. The Pool checks the captured
+parent and verifies the new batch before selecting the commit. It never
+credits those rows as free space. A prepared but unselected batch does
+not add debt. A stale parent requires re-preparation; an uncertain
+selection requires recovery, not retry. The write acknowledgement keeps
+its existing data, metadata, protection and selection requirements.
+
+Freeze a bounded batch for folding in a selected commit and start an
+empty active batch. Keep both in the selected root. A worker captures
+the exact base and frozen batch, pins only the births in its grant, and
+uses the existing host lanes. The first fold adds all frozen rows to the
+base and retires no debt. At selection, match the captured base and
+frozen batch, then carry forward the *current* active batch unchanged.
+Active additions alone do not invalidate the fold. A changed base or
+frozen batch does. Keep active delta links inside the active batch so
+installing the fold does not rewrite or strand that suffix. A separate
+retirement commit may omit a row only after current reachability and
+retirement checks prove that lifetime retired or absent.
+
+Preserve the current queue's replacement rules for repeated keys. Replay
+rows in commit order, not as a set; fold an older value only underneath
+any later value in the active batch. Never apply evidence for an old
+lifetime to a replacement. Start with an exclusive retirement commit
+that matches the exact effective row before removing it.
+
+Bound fold work as well as replay work. An immutable ordered base can
+replace just the affected leaves and their authentication paths. Split
+the frozen batch before installation if it exceeds the grant; persist
+the remaining frozen rows until their own fold succeeds. A full base
+rewrite on each fold would eventually spend background I/O faster than
+foreground commits can create debt. Do not rely on it for sustained
+progress.
+
+Cold reopen validates the selected base and both batches. Bound the
+additional replay work from the batches separately from the cost of the
+base queue. A missing, corrupt or reordered dependency refuses ordinary
+writable recovery. Scrub and retirement still read actual media.
+
+This changes *when inherited corruption is detected*: a new debt
+addition would not reread untouched base pages. A matching digest or
+slot does not establish that the older bytes are still readable. Keep
+the shipped check until the new format has an explicit recovery contract
+and tests for this difference. If the required contract remains fresh
+readback of all inherited debt before each acknowledgement, bound and
+move the strict read work outside the owner instead; do not hide the
+change in a cache hit.
+
+**Is this good enough?** Charge both bytes and rows to each dataset and
+the Pool, with separate progress credit for folding. Set a hard replay
+bound and pace additions before reaching it. An idle fold is not a
+progress guarantee; verify it under sustained writes and under an
+unavailable member. Do not silently drop debt or make a foreground sync
+perform an unbounded fold. The cheap-host target is work proportional
+to the changed rows without new threads or an unbounded hot cache. The
+wide-system target is independent progress across pools and datasets,
+with bounded extra replay work per Pool; megabytes of new debt in one
+operation still need admitted space and ordered publication. Prove the
+fold preserves the selected queue across interruption and measure
+foreground p95, retirement progress, and cold reopen as old debt grows.
+Re-run the matched OpenZFS gate; fewer calls alone are not acceptance.
+
 ### Wait on the dependency, not in the owner
 
 An operation may have to wait. The thread that admits it, the Pool owner,
