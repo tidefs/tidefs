@@ -1009,12 +1009,16 @@ empty, single-level map encodes the successor map outside the Pool owner.
 In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
 FUSE synced while map encoding was held. On `805c36192` and with a committed
 map on the candidate, it waited. The block flush did not reply early, and
-exact bytes and neighboring holes survived reopen. Deeper maps and committed
-maps stay guarded; predecessor, capacity, and publication checks are unchanged.
+exact bytes and neighboring holes survived reopen. Predecessor, capacity,
+and publication checks are unchanged.
 
-**Taken — mounted ublk first flush across an empty two-level volume map (snajpagent):**
-build both radix levels before Pool entry; keep the existing leaf budget,
-committed-map fallback, and unchanged live publication checks.
+**Detached first two-level map on mounted ublk:** the same bounded flush
+can encode both levels of an empty map before Pool entry. In the matched
+Linux regression, a write crossed the 256 MiB radix boundary. FUSE synced
+while the parent encoder was paused after both child nodes were built. On
+`28ee5c9ab` and with a committed map on the candidate, it waited. The block
+flush did not reply early; both sides and adjacent holes survived reopen.
+Committed and deeper maps still use the guarded path.
 
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
