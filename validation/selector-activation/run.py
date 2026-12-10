@@ -106,7 +106,9 @@ with tempfile.TemporaryDirectory(prefix='tidefs-selector-qa-', dir='/var/tmp') a
             try:
                 os.close(target)
             except OSError as exc:
-                assert args.mode.startswith('cut-') and exc.errno in (errno.ENOTCONN, errno.ECONNABORTED), exc
+                expected = {'lose-first': (errno.EIO,), 'cut-first': (errno.ENOTCONN, errno.ECONNABORTED),
+                            'cut-second': (errno.ENOTCONN, errno.ECONNABORTED)}
+                assert exc.errno in expected.get(args.mode, ()), exc
         current = copies()
         changed = sum(a != b for a, b in zip(previous, current))
         assert changed == {'clean': 2, 'cut-first': 0, 'cut-second': 1, 'lose-first': 2}[args.mode]
