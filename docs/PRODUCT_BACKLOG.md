@@ -659,11 +659,17 @@ passed these independent checks on Linux `7.0.0-44-generic`:
   authenticated connection. It did not qualify same-connection cut
   recovery on this install.
 
-The promoted-voter rebuild arm did not reach a VM because its runner
-could not find `strace`. That setup error is not evidence about rebuild.
-The seven Rocq modules checked their modeled transitions separately from
-these Linux observations; neither check establishes physical power-loss
-behavior or performance acceptance.
+The promoted-voter rebuild arm originally stopped before boot because the
+runner could not find `strace`. With the tracer on its path, the same
+installed revision passed the 22-boot test. The old-only quorum could
+not confirm the joint change. After promotion, the learner refused a
+same-CA replacement credential. The test stopped the offline rebuild at
+the first member `fsync`; the next boot replayed the original journal.
+The successor majority needed that voter to read the original two blocks,
+sync and read back a third, and return the grant. The seven Rocq modules
+checked their modeled transitions separately from these Linux observations.
+Neither check establishes physical power-loss behavior or performance
+acceptance.
 
 | Artifact | SHA-256 |
 | --- | --- |
@@ -672,6 +678,7 @@ behavior or performance acceptance.
 | Cold RXE console | `b9af887e21f7dd746cc9bcaa604b5fcafbcb74a80810998e069d99a31595dc0c` |
 | Cold RXE TCP switch trace | `c35d68e104cea7b9bcfc18044ed6f4d9905c7edf6c4f3394ceb92b0333d53265` |
 | Warm FUSE run | `e103a9501548e0426332424545b7f1f1c661ec486d97714fa668fc20c8a08492` |
+| Promoted-voter rebuild rerun | `8023c973bf8eae5909f58ae608c820445c2865517c835aee8c6b0f8ed481993c` |
 
 <a id="installed-four-carrier-recovery-cases"></a>
 
