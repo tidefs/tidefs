@@ -39,8 +39,10 @@ BUSY = sys.argv[4:] == ['busy-directory']
 ANONYMOUS = sys.argv[4:] == ['anonymous-stage']
 READONLY_S3 = sys.argv[4:] == ['readonly-tier-s3']
 READONLY_TIER = sys.argv[4:] == ['readonly-tier'] or READONLY_S3
+INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
+INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 assert not sys.argv[4:] or any((RACE, REUSE, SHORT_REUSE, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, SHARED, BUSY,
-                               ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER))
+                               ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT))
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -89,7 +91,7 @@ class Volume:
     @contextlib.contextmanager
     def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None,
                  mirror=(), retire_gate=None, pack_dir=None, stage_gate=None, create_trace=None,
-                 link_sync_gate=None, retire_header_gate=None, pack_bytes=12288):
+                 link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -129,6 +131,9 @@ class Volume:
             assert env is None
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-retire-header.so'),
                        TIDEFS_TEST_HEADER_GATE=str(retire_header_gate))
+        if interrupt_wait:
+            assert env is None
+            env = dict(os.environ, LD_PRELOAD=str(ROOT / 'wait-signal.so'))
         with log.open('xb') as fd:
             child = sp.Popen(args, stdout=fd, stderr=sp.STDOUT, stdin=sp.DEVNULL, env=env)
         try:
@@ -301,28 +306,72 @@ def shared_project(left, right):
 
 
 @contextlib.contextmanager
-def watch_readonly_create(pid):
-    # Use a private tracefs ring, not ptrace: follow must stay on the normal
-    # ublk execution path while curl children exit.
-    parent = Path('/sys/kernel/tracing/instances')
-    name = f'tidefs-pack-create-{os.getpid()}'
-    trace = parent / name
+def watch_syscall_error(tid, syscall, error):
+    # Private tracefs ring; never put the owner under ptrace here.
+    trace = Path('/sys/kernel/tracing/instances') / f'tidefs-{syscall}-{os.getpid()}'
     trace.mkdir()
     active = trace / 'tracing_on'
     try:
-        event = trace / 'events/syscalls/sys_exit_openat'
+        event = trace / f'events/syscalls/sys_exit_{syscall}'
         active.write_text('0')
-        tasks = Path(f'/proc/{pid}/task')
-        tids = [tid.name for tid in tasks.iterdir()
-                if (tid / 'comm').read_text().strip() == 'tidefs-pack-cop']
-        assert len(tids) == 1, 'expected one live pack-copy thread'
-        (event / 'filter').write_text(f'common_pid == {tids[0]} && ret == {-errno.EROFS}')
+        (event / 'filter').write_text(f'common_pid == {tid} && ret == {-error}')
         (event / 'enable').write_text('1')
         active.write_text('1')
-        yield lambda: len(re.findall(r': sys_(?:exit_openat:|openat ->)', (trace / 'trace').read_text()))
+        pattern = re.compile(rf': sys_(?:exit_{syscall}:|{syscall} ->)')
+        yield lambda: len(pattern.findall((trace / 'trace').read_text()))
     finally:
         active.write_text('0')
         trace.rmdir()
+
+
+def watch_readonly_create(pid):
+    tasks = Path(f'/proc/{pid}/task')
+    tids = [tid.name for tid in tasks.iterdir()
+            if (tid / 'comm').read_text().strip() == 'tidefs-pack-cop']
+    assert len(tids) == 1, 'expected one live pack-copy thread'
+    return watch_syscall_error(tids[0], 'openat', errno.EROFS)
+
+
+def interrupted_wait(left, right):
+    snapshot = left.target + '@' + '1a' * 16
+    sp.run([CLI, 'snapshot', 'create', snapshot, *left.common], check=True, timeout=30)
+    with right.attached('wait-sibling', follow=True) as (b, _):
+        sibling = installed(right, b, 0x32)
+        seq_b = right.diskseq
+        with versity_gateway(INTERRUPT_S3) as (mirror, remote), left.attached(
+            'interrupted-wait', follow=True, mirror=mirror, crash=True, interrupt_wait=True,
+        ) as (a, log), watch_syscall_error(left.pid, 'io_uring_enter', errno.EINTR) as interruptions:
+            old = installed(left, a, 0x21)
+            if remote is not None:
+                mirrored_bytes(remote / old.name, old.read_bytes())
+            seq_a = left.diskseq
+
+            def drive_signal(count):
+                if interruptions() >= count:
+                    return True
+                os.kill(left.pid, signal.SIGUSR2)
+                return False
+
+            for count in range(1, 4):
+                until(lambda: drive_signal(count), log.read_text)
+                print(f'kernel reported ublk io_uring_enter EINTR #{count}', flush=True)
+                exact(a, 0x21)
+            write(a, 0x56)
+            successor = installed(left, a, 0x56, old)
+            assert left.packs() == {successor} and quota(left.project) == 4 * BLOCK
+            if remote is not None:
+                mirrored_bytes(remote / successor.name, successor.read_bytes())
+                assert {p.name for p in remote.glob('*.tpack')} == {old.name, successor.name}
+            assert left.diskseq == seq_a
+        assert_pack_reads(sibling, b, 0x32)
+        assert right.diskseq == seq_b
+        with left.attached('wait-cold', readonly=True) as (a, _):
+            exact(a, 0x56)
+        sp.run([CLI, 'snapshot', 'rollback', snapshot, *left.common], check=True, timeout=30)
+        with left.attached('wait-snapshot', readonly=True) as (a, _):
+            exact(a, 0x21)
+    print('PASS: interrupted ublk wait preserved the attachment, pack reuse and cold live/snapshot bytes',
+          flush=True)
 
 
 def readonly_tier(left, right):
@@ -1113,6 +1162,10 @@ for v, value in ((left, 0x21), (right, 0x32)):
         if REUSE and v is left:
             write(disk, 0x42, 2 * BLOCK)
             exact(disk, 0x42, 2 * BLOCK)
+
+if INTERRUPT:
+    interrupted_wait(left, right)
+    sys.exit(0)
 
 if READONLY_TIER:
     readonly_tier(left, right)
