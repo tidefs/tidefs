@@ -9338,7 +9338,11 @@ impl PoolDatasetOwner {
         let previous = self.mounted_dataset_id();
         self.select_attached_filesystem(*dataset.as_bytes());
         let result = self.statfs().map(|stats| (
-            self.filesystem.dataset_capacity.used_bytes(),
+            // Report the accepted dataset charge, including pending frees.
+            // The admission mirror carries temporary write reservations and
+            // cannot represent a decrement to the committed ledger.
+            self.filesystem.state.space_accounting
+                .projected_counters_after_pending().total_consumed_bytes(),
             stats.bavail.saturating_mul(u64::from(stats.frsize)),
         ));
         self.select_attached_filesystem(previous);

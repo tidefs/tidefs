@@ -591,6 +591,58 @@ fn get_all_projects_configured_and_read_only_properties() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_dataset_used_tracks_last_unlink_before_publication() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "live-used");
+    json(pool.create().arg("--mountpoint").arg(&pool.mount));
+    let kept = pool.mount.join("kept");
+    let removed = pool.mount.join("removed");
+    let alias = pool.mount.join("alias");
+    let child = format!("{}/child", pool.name);
+    let used = |pool: &Pool<'_>, dataset: &str, expected: u64| {
+        let rows = json(ctl().args(["ds", "ls", "--pool", &pool.name]));
+        let row = rows["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == dataset)
+            .unwrap();
+        assert_eq!(row["used"], expected, "ds ls: {row}");
+        let report = json(ctl().args(["fs", "get", dataset, "space.used"]));
+        assert_eq!(report["value"], expected, "fs get: {report}");
+    };
+
+    fs::write(&kept, b"canary").unwrap();
+    File::open(&kept).unwrap().sync_all().unwrap();
+    fs::write(&removed, [7; 33]).unwrap();
+    let mut held = File::open(&removed).unwrap();
+    held.sync_all().unwrap();
+    fs::hard_link(&removed, &alias).unwrap();
+    fs::remove_file(&removed).unwrap();
+    used(&pool, &pool.name, 39);
+    fs::remove_file(&alias).unwrap();
+    used(&pool, &pool.name, 39);
+    let mut readback = Vec::new();
+    std::io::Read::read_to_end(&mut held, &mut readback).unwrap();
+    assert_eq!(readback, [7; 33]);
+    drop(held);
+    used(&pool, &pool.name, 6);
+    success(ctl().args(["ds", "mk", "fs", &child]).output().unwrap());
+    used(&pool, &pool.name, 6);
+    used(&pool, &child, 0);
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    used(&pool, &pool.name, 6);
+    assert_eq!(fs::read(&kept).unwrap(), b"canary");
+    pool.export();
+    pool.mount_again(&[]);
+    used(&pool, &pool.name, 6);
+    assert_eq!(fs::read(&kept).unwrap(), b"canary");
+    assert!(!removed.exists() && !alias.exists());
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn rm_alias_preserves_live_volume_removal_and_refusals() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "rm");
