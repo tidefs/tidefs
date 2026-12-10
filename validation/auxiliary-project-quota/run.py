@@ -27,7 +27,9 @@ RETIRE_SYNC = sys.argv[4:] == ['retire-sync']
 SHARED = sys.argv[4:] == ['shared-project']
 BUSY = sys.argv[4:] == ['busy-directory']
 ANONYMOUS = sys.argv[4:] == ['anonymous-stage']
-assert not sys.argv[4:] or RACE or REUSE or FULL or LINK_SPACE or MIRROR or RETIRE_SYNC or SHARED or BUSY or ANONYMOUS
+READONLY_TIER = sys.argv[4:] == ['readonly-tier']
+assert not sys.argv[4:] or any((RACE, REUSE, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, SHARED, BUSY,
+                               ANONYMOUS, READONLY_TIER))
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -70,18 +72,22 @@ class Volume:
 
     @contextlib.contextmanager
     def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None,
-                 mirror=(), retire_gate=None, pack_dir=None, stage_gate=None):
+                 mirror=(), retire_gate=None, pack_dir=None, stage_gate=None, create_trace=None):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
+        if follow or pack_dir is not None:
+            args += ['--pack-copy-dir', pack_dir or self.directory, '--pack-bytes', '12288']
         if follow:
-            args += ['--pack-copy-dir', pack_dir or self.directory, '--pack-bytes', '12288', '--pack-follow']
+            args += ['--pack-follow']
         args += mirror
         if readonly:
             args += ['--read-only']
         if link_trace is not None:
             args = ['strace', '-D', '-f', '-qq', '-s', '120', '-e', 'trace=linkat',
                     '-e', 'inject=linkat:error=ENOSPC:when=2', '-o', link_trace, *args]
+        if create_trace is not None:
+            args = ['strace', '-D', '-f', '-qq', '-y', '-e', 'trace=openat', '-o', create_trace, *args]
         env = None
         if gate is not None:
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-edquot.so'),
@@ -265,6 +271,81 @@ def shared_project(left, right):
             exact(disk, value)
     print('PASS: shared project 8 -> 20 KiB; unlink kept 20 KiB, close restored capacity; '
           'waiting ublk device installed without write or reattach; both members reopened exact', flush=True)
+
+
+def readonly_tier(left, right):
+    def remount(access):
+        sp.run(['mount', '-o', f'remount,{access}', ROOT / 'tier'], check=True, timeout=15)
+
+    def refusals(trace, directory):
+        return sum(str(directory) in line and 'O_TMPFILE' in line and 'EROFS' in line
+                   for line in trace.read_text().splitlines())
+
+    remount('ro')
+    restored = False
+    failure = None
+    try:
+        trace = ROOT / 'follow-create.trace'
+        with left.attached('readonly-tier', follow=True, create_trace=trace) as (a, alog):
+            seq = left.diskseq
+            until(lambda: refusals(trace, left.directory) >= 1, alog.read_text)
+            # ext4 suspends project quota queries during a read-only remount.
+            assert not left.packs()
+            exact(a, 0x21)
+            write(a, 0x56)
+            exact(a, 0x56)
+            try:
+                until(lambda: refusals(trace, left.directory) >= 2, alog.read_text)
+            except AssertionError as error:
+                failure = error
+            assert not left.packs()
+            remount('rw')
+            restored = True
+            assert left.diskseq == seq
+            exact(a, 0x56)
+            if not failure:
+                installed(left, a, 0x56)
+                assert left.diskseq == seq and quota(left.project) == 4 * BLOCK
+        if failure:
+            print(alog.read_text(), end='', flush=True)
+            raise failure
+        report = alog.read_text()
+        assert re.search(r'auxiliary pack read-only create refusals: (?:[2-9]|[1-9]\d+)\b', report), report
+        assert ' retired=1 ' in report and ' quota_bypasses=0 error=None' in report, report
+        assert not left.packs() and quota(left.project) == BLOCK
+    finally:
+        if not restored:
+            remount('rw')
+
+    remount('ro')
+    try:
+        # A requested copy or mirror is not an optional local-follow retry.
+        with tempfile.TemporaryDirectory(prefix='tidefs-mirror-') as credentials:
+            netrc = Path(credentials) / 'netrc'
+            netrc.write_text('machine 127.0.0.1 login fixture password fixture\n')
+            netrc.chmod(0o600)
+            mirror = ['--s3-region', 'us-east-1', '--s3-mirror', 'http://127.0.0.1:1/bucket',
+                      '--s3-netrc', netrc]
+            for tag, follow, opts in (('oneshot', False, ()), ('mirror', True, mirror)):
+                trace = ROOT / f'{tag}-create.trace'
+                with right.attached(tag, follow=follow, pack_dir=right.directory, mirror=opts,
+                                    create_trace=trace) as (b, log):
+                    until(lambda: refusals(trace, right.directory) >= 1, log.read_text)
+                    exact(b, 0x32)
+                    # Longer than the first local follow retry delay.
+                    time.sleep(2)
+                assert refusals(trace, right.directory) == 1, trace.read_text()
+                assert 'read-only create refusals:' not in log.read_text()
+                assert 'Read-only file system' in log.read_text()
+                assert not right.packs()
+    finally:
+        remount('rw')
+    assert quota(right.project) == BLOCK
+
+    for v, value in ((left, 0x56), (right, 0x32)):
+        with v.attached('readonly-tier-reopen', readonly=True) as (disk, _):
+            exact(disk, value)
+    print('PASS: read-only auxiliary tier recovered on the same ublk device; strict copies did not retry', flush=True)
 
 
 def anonymous_stage(left, right):
@@ -711,6 +792,10 @@ for v, value in ((left, 0x21), (right, 0x32)):
         if REUSE and v is left:
             write(disk, 0x42, 2 * BLOCK)
             exact(disk, 0x42, 2 * BLOCK)
+
+if READONLY_TIER:
+    readonly_tier(left, right)
+    sys.exit(0)
 
 if ANONYMOUS:
     anonymous_stage(left, right)

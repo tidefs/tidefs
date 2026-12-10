@@ -3,14 +3,17 @@
 set -eu
 umask 077
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-case ${1-}:${2-}:${3-} in /*:/*:|/*:/*:race|/*:/*:reuse|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync|/*:/*:shared-project|/*:/*:busy-directory|/*:/*:anonymous-stage) ;; *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|reuse|reuse-damaged|full|link-space|mirror-capacity|retire-sync|shared-project|busy-directory|anonymous-stage]' >&2; exit 2;; esac
+case ${1-}:${2-}:${3-} in
+    /*:/*:|/*:/*:race|/*:/*:reuse|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync|/*:/*:shared-project|/*:/*:busy-directory|/*:/*:anonymous-stage|/*:/*:readonly-tier) ;;
+    *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|reuse|reuse-damaged|full|link-space|mirror-capacity|retire-sync|shared-project|busy-directory|anonymous-stage|readonly-tier]' >&2; exit 2;;
+esac
 test "${TIDEFS_TEST_ISOLATED_UBLK-}" = 1
 test "$(id -u)" = 0
 test "$(readlink /proc/self/ns/mnt)" != "$(readlink /proc/1/ns/mnt)"
 test -c /dev/ublk-control
 test -z "$(find /sys/class/block -maxdepth 1 -name 'ublkb*')"
 test -x "$1"
-if [ "${3-}" = link-space ]; then command -v strace >/dev/null; fi
+case ${3-} in link-space|readonly-tier) command -v strace >/dev/null;; esac
 mkdir -m 700 -- "$2"
 root=$(realpath "$2")
 tier=$root/tier
