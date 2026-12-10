@@ -160,6 +160,17 @@ The sibling stays cached and both authoritative volumes reopen with exact
 bytes. This tests link
 failure handling, not whether a real full filesystem fails at that step.
 
+## Recover live after a failed link sync
+
+Append `link-sync` to hold and fail the directory sync after a pack has
+been linked. A write advances the authoritative member while the sync is
+held. After releasing it, the same owner must retire the failed pack
+without reading from it or needing another write. An independent pin
+keeps the inode charged at the 16 KiB quota even after unlink. Closing
+that pin allows a replacement allocation through the same ublk device.
+The test kills the first owner and separately verifies the live page and
+saved snapshot; a sibling stays attached and exact throughout.
+
 ## Retry the sync after unlink
 
 Append `retire-sync` to exercise a directory-sync failure after the follow
