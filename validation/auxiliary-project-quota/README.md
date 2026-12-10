@@ -82,6 +82,12 @@ and a full 16 KiB batch do not. The test checks that direct reads use
 both verified packs, the sibling stays readable, and both volumes reopen
 with exact data after detach.
 
+Run with `reuse-boundary` to add an overwrite of the first pack after
+the append. At a 40 KiB project limit, the worker can write a 12 KiB
+replacement beside the two existing packs, but a 16 KiB batch would
+exceed the limit. The test checks that the later pack keeps its inode
+and both packs serve exact reads on the same ublk device.
+
 ## Share one project limit across two Pools
 
 Append `shared-project` to give both auxiliary directories the same ext4
