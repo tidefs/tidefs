@@ -25,7 +25,8 @@ LINK_SPACE = sys.argv[4:] == ['link-space']
 MIRROR = sys.argv[4:] == ['mirror-capacity']
 RETIRE_SYNC = sys.argv[4:] == ['retire-sync']
 SHARED = sys.argv[4:] == ['shared-project']
-assert not sys.argv[4:] or RACE or REUSE or FULL or LINK_SPACE or MIRROR or RETIRE_SYNC or SHARED
+BUSY = sys.argv[4:] == ['busy-directory']
+assert not sys.argv[4:] or RACE or REUSE or FULL or LINK_SPACE or MIRROR or RETIRE_SYNC or SHARED or BUSY
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -67,12 +68,13 @@ class Volume:
         return int((self.sysfs / 'diskseq').read_text())
 
     @contextlib.contextmanager
-    def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None, mirror=(), retire_gate=None):
+    def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None,
+                 mirror=(), retire_gate=None, pack_dir=None):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
         if follow:
-            args += ['--pack-copy-dir', self.directory, '--pack-bytes', '12288', '--pack-follow']
+            args += ['--pack-copy-dir', pack_dir or self.directory, '--pack-bytes', '12288', '--pack-follow']
         args += mirror
         if readonly:
             args += ['--read-only']
@@ -257,6 +259,57 @@ def shared_project(left, right):
             exact(disk, value)
     print('PASS: shared project 8 -> 20 KiB; unlink kept 20 KiB, close restored capacity; '
           'waiting ublk device installed without write or reattach; both members reopened exact', flush=True)
+
+
+def busy_directory(left, right):
+    def refuses(message, *args):
+        before = set(Path('/sys/class/block').glob('ublkb*'))
+        result = sp.run([CLI, 'block', 'attach', right.target, *right.common, *args],
+                        stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=20)
+        assert result.returncode != 0 and message in result.stdout, result.stdout
+        assert 'carrier: serving' not in result.stdout and 'pack copying disabled' not in result.stdout
+        assert set(Path('/sys/class/block').glob('ublkb*')) == before
+
+    with contextlib.ExitStack() as contender:
+        with left.attached('busy-owner', follow=True) as (a, alog):
+            pack = installed(left, a, 0x21)
+            original = (pack.stat().st_ino, pack.read_bytes())
+            seq_a = left.diskseq
+            opts = ('--pack-copy-dir', left.directory, '--pack-bytes', '12288')
+            refuses('MemberBusy', *opts)
+            refuses('No such file or directory', '--pack-follow', '--pack-bytes', '12288',
+                    '--pack-copy-dir', ROOT / 'missing')
+            with tempfile.TemporaryDirectory(prefix='tidefs-mirror-') as credentials:
+                netrc = Path(credentials) / 'netrc'
+                netrc.write_text('machine 127.0.0.1 login fixture password fixture\n')
+                netrc.chmod(0o600)
+                refuses('MemberBusy', *opts, '--pack-follow', '--s3-region', 'us-east-1',
+                        '--s3-mirror', 'http://127.0.0.1:1/bucket', '--s3-netrc', netrc)
+            b, blog = contender.enter_context(right.attached('busy-bypass', follow=True,
+                                                             pack_dir=left.directory))
+            seq_b = right.diskseq
+            assert 'pack copying disabled for this attachment' in blog.read_text()
+            exact(b, 0x32)
+            write(b, 0x56)
+            exact(b, 0x56)
+            assert left.packs() == {pack} and (pack.stat().st_ino, pack.read_bytes()) == original
+            assert quota(left.project) == 4 * BLOCK
+            assert_pack_reads(pack, a, 0x21)
+            assert left.diskseq == seq_a
+        assert ' retired=1 ' in alog.read_text()
+        assert not left.packs() and quota(left.project) == BLOCK
+        assert right.diskseq == seq_b
+        exact(b, 0x56)
+    assert 'auxiliary pack reads=' not in blog.read_text(), blog.read_text()
+
+    with right.attached('busy-restored', follow=True, pack_dir=left.directory) as (b, log):
+        pack = until(lambda: next(iter(left.packs()), None), log.read_text)
+        assert_pack_reads(pack, b, 0x56)
+    assert not left.packs() and quota(left.project) == BLOCK
+    for v, value in ((left, 0x21), (right, 0x56)):
+        with v.attached('busy-reopen', readonly=True) as (disk, _):
+            exact(disk, value)
+    print('PASS: busy optional directory bypassed locally; strict modes refused; exact writes and reopens', flush=True)
 
 
 def pack_at(volume, first_payload):
@@ -615,6 +668,10 @@ for v, value in ((left, 0x21), (right, 0x32)):
         if REUSE and v is left:
             write(disk, 0x42, 2 * BLOCK)
             exact(disk, 0x42, 2 * BLOCK)
+
+if BUSY:
+    busy_directory(left, right)
+    sys.exit(0)
 
 if RETIRE_SYNC:
     retry_retirement_sync(left, right)
