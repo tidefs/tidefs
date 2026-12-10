@@ -9547,6 +9547,11 @@ slot after grant return and a voter change. A separate full-host run refused
 the read in minority without payload. This does not qualify performance or
 add the ordered cluster cap.
 
+**Taken — Pool cache delivery:** reserve node RAM for a managed ublk
+reader only after it finds a usable source pair, before exposing the
+device. Verify that a refused idle reader still returns its grant but
+never competes for local cache space. Keep the grant and drain rules.
+
 The ordered peer RAM candidate (`experiment/ordered-peer-ram-cap`,
 `f0a13fd3c`) assigns fixed 128 KiB allowances when the canonical reader
 grant commits. A full budget leaves the read grant usable without
