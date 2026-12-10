@@ -683,6 +683,35 @@ count total member bytes, pages rewritten, pinned bytes, refill/checkpoint work
 and tail latency. A proof about a slot, a smaller frame, or less work charged
 to the foreground alone is not acceptance.
 
+#### A granted file that still cannot finish
+
+On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a
+second file and reopen. Write distinct nonzero data into the grant with direct
+I/O and sync after every write. At 4 KiB per write the control stopped at
+6,787,072 bytes. Its recovered inventory had 3,200 reclaim entries: each
+identified a different obsolete physical birth of the same filesystem usage
+counter. Do not drop those entries from reclaim; stop creating the replacements.
+
+A trial put the filesystem counters in the transaction's authenticated
+superblock and checked the reserved subtotal against the selected Pool grant.
+There were no separate counter records or matching reclaim entries in the
+new image. The 1 MiB control spent the entire grant. The 4 KiB run synced
+13,049,856 bytes and still refused the next write, leaving 3,727,360 bytes
+reserved. After killing the owner, a read-only mount verified the written
+prefix, the zero suffix, the reservation and the entire sibling.
+
+The recovered checkpoint had 17,600,512 bytes in 239 aligned staging gaps.
+Only 549,664 bytes were available for raw data in its selected append window
+after the recovery reserve and stop header. Even treating every retained
+record as movable, no single disjoint staging gap could hold the checkpoint
+and all copies needed to make a 7,512,064-byte window in one transition.
+That window covers the remaining grant priced as 4 KiB records with their
+receipts, plus the reserve and stop header; it does not fund all publication
+work. The best single-gap placement fell short by 463,430 bytes. This is an
+enumeration for one recovered image, not a general impossibility result.
+Test multiple staging ranges or successive safe relocations against this case;
+never count scattered gaps as spendable until the Pool can actually use them.
+
 ### Select a bounded mapping update, not a new member inventory
 
 The first [raw-member test](../PRODUCT_BACKLOG.md) holds A before its
