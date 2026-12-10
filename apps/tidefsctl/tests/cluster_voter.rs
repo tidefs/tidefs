@@ -98,6 +98,7 @@ impl Config {
     }
     fn volume_deployment(&self, pool: &str, root: &str, bytes: u64, incarnations: [u64; 3]) -> PathBuf {
         use std::fmt::Write as _;
+        use std::io::Write as _;
         let mut text = format!("ca = 'root.der'\n[seed]\nvolume = 'test'\npool_id = '{pool}'\ndataset_id = '{}'\nroot = '{root}'\nvolume_bytes = {bytes}\n", "34".repeat(16));
         for (i, inc) in incarnations.into_iter().enumerate() {
             let slot = i + 1;
@@ -107,7 +108,8 @@ impl Config {
             writeln!(text, "[[holders]]\nid = '{}'\nincarnation = 1\ncertificate = 'leaf-{}.der'\nrole = 'writer'", prefix.repeat(16), 7 + i).unwrap();
         }
         let path = self.dir.join(format!("deployment-{root}-{bytes}-{}.toml", incarnations[2]));
-        fs::write(&path, text).unwrap();
+        OpenOptions::new().create(true).truncate(true).write(true).mode(0o600)
+            .open(&path).unwrap().write_all(text.as_bytes()).unwrap();
         path
     }
     fn volume_command(&self, deployment: &Path, slot: u64, service_key: u64) -> Command {
@@ -492,6 +494,61 @@ fn reader_refuses_foreign_identity_before_local_admission() {
         let refusal = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && refusal.contains(why), "{refusal}");
         assert!(!socket.exists());
+        assert_eq!(fs::read_dir(&state).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn frame_source_preflights_only_the_voter_deployment() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let config = Config::setup(dir.path());
+    let deployment = config.volume_deployment(&"12".repeat(16), &"56".repeat(32), 64 << 20, [1; 3]);
+    let text = fs::read_to_string(&deployment).unwrap();
+    fs::write(&deployment, text.replacen("role = 'writer'", "role = 'reader'", 2)).unwrap();
+    let state = dir.path().join("source-state");
+    fs::create_dir(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    let route_file = dir.path().join("source-route.json");
+    let route = serde_json::json!({
+        "source": "19".repeat(16), "sink": "29".repeat(16),
+        "private_key": dir.path().join("key-7.der"), "state_dir": state,
+        "local_gid": "fe80::2", "sink_gid": "fe80::6", "listen": "127.0.0.1:19203",
+    });
+    let command = || {
+        let mut cmd = config.volume_command(&deployment, 1, 4);
+        cmd.arg("--frame-source-config").arg(&route_file);
+        cmd
+    };
+    let write = |route: &serde_json::Value| {
+        fs::write(&route_file, route.to_string()).unwrap();
+        fs::set_permissions(&route_file, fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    write(&route);
+    let out = command().arg("--check").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let voter_state = dir.path().join("not-created");
+    let absent_device = dir.path().join("not-a-device");
+    for (field, value, why) in [
+        ("quorum", serde_json::json!({}), "unknown field `quorum`"),
+        ("source", serde_json::json!("39".repeat(16)), "not enrolled as a reader"),
+        ("sink", serde_json::json!("39".repeat(16)), "not enrolled as a reader"),
+        ("sink", serde_json::json!("19".repeat(16)), "distinct reader and source"),
+        ("sink", serde_json::json!("49".repeat(16)), "absent from the deployment"),
+        ("private_key", serde_json::json!(dir.path().join("key-8.der")), "private key does not match"),
+        ("sink_gid", serde_json::json!("::"), "unicast RDMA GIDs"),
+    ] {
+        let mut bad = route.clone();
+        bad[field] = value;
+        write(&bad);
+        let out = command().arg("--create").arg("--state-dir").arg(&voter_state)
+            .arg("--devices").arg(&absent_device).output().unwrap();
+        let refusal = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && refusal.contains(why), "{refusal}");
+        assert!(!voter_state.exists());
         assert_eq!(fs::read_dir(&state).unwrap().count(), 0);
     }
 }
