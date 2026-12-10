@@ -1388,7 +1388,7 @@ impl VfsLocalFileSystem {
                         self.live_dataset_create(pool, &args, wants_json, units)
                     }
                     LivePoolAdminCommand::DatasetList => {
-                        self.live_dataset_list(pool, &args, wants_json, units)
+                        self.fs.list_live_datasets(request, self.live_mountpoint.as_deref())
                     }
                     LivePoolAdminCommand::DatasetResize => {
                         self.live_dataset_resize(pool, &args, wants_json, units)
@@ -1834,103 +1834,6 @@ impl VfsLocalFileSystem {
             "{object_label} '{full_path}' created in imported pool '{pool}'\n  id={}  parent='{parent}'  {detail}",
             format_dataset_id(&dataset_id),
         ))
-    }
-
-    fn live_dataset_list(
-        &self,
-        pool: &str,
-        args: &Value,
-        wants_json: bool,
-        units: ByteUnits,
-    ) -> LivePoolAdminResponse {
-        let type_filter = match live_dataset_type_filter_arg(args) {
-            Ok(value) => value,
-            Err(err) => return live_admin_error(1, err),
-        };
-        let mut fs = match self.fs.try_borrow_checked() {
-            Ok(fs) => fs,
-            Err(Errno::EBUSY) => {
-                return live_admin_typed_error(LivePoolAdminError::owner_busy("dataset", "list"));
-            }
-            Err(_) => return live_admin_error(1, "live owner Pool lock poisoned"),
-        };
-        let mounted_dataset_id = fs.mounted_dataset_id();
-        let live_mountpoint = self.live_mountpoint.as_deref();
-        let entries: Vec<_> = fs.dataset_catalog()
-            .list_all()
-            .into_iter()
-            .filter(|(_, _, dataset_type, _, _, _)| {
-                type_filter
-                    .map(|filter| filter == *dataset_type)
-                    .unwrap_or(true)
-            })
-            .collect();
-
-        let mut capacity = BTreeMap::new();
-        for (path, id, kind, _, _, _) in &entries {
-            if *kind != DatasetType::Filesystem || !fs.filesystem_is_attached(*id) {
-                continue;
-            }
-            match fs.attached_dataset_capacity(*id) {
-                Ok(stats) => { capacity.insert(*id, stats); }
-                Err(error) => return live_admin_error(1, format!("filesystem '{pool}/{path}' capacity: {error}")),
-            }
-        }
-        let catalog = fs.dataset_catalog();
-        if wants_json {
-            let values: Vec<_> = entries
-                .iter()
-                .map(|(path, id, dataset_type, _, _, _)| {
-                    let is_mounted = *id.as_bytes() == mounted_dataset_id;
-                    let mountpoint = fs.secondary_mountpoints.get(id.as_bytes()).map(String::as_str)
-                        .or_else(|| if is_mounted { live_mountpoint } else { None });
-                    let (row_used_bytes, row_available_bytes) = capacity
-                        .get(id).map_or((None, None), |&(used, available)| (Some(used), Some(available)));
-                    json!({
-                        "pool": pool,
-                        "name": tidefs_dataset_lifecycle::qualified_dataset_name(pool, path),
-                        "path": tidefs_dataset_lifecycle::operator_dataset_path(path),
-                        "type": dataset_type.to_string(),
-                        "used": row_used_bytes,
-                        "available": row_available_bytes,
-                        "mountpoint": mountpoint,
-                        "id": id.to_string(),
-                        "sync": catalog.sync_guarantee(path).ok().map(|value| value.to_string()),
-                        "state": catalog.lifecycle_state(path).ok().map(|value| format!("{value:?}")),
-                    })
-                })
-                .collect();
-            return live_admin_ok_json(json!({
-                "ok": true,
-                "pool": pool,
-                "items": values,
-            }));
-        }
-
-        if entries.is_empty() {
-            let objects = match type_filter {
-                Some(DatasetType::Filesystem) => "filesystems",
-                Some(DatasetType::Volume) => "volumes",
-                Some(DatasetType::Snapshot) => "snapshots",
-                None => "objects",
-            };
-            return live_admin_ok_text(format!("pool '{pool}' has no {objects}"));
-        }
-
-        let rows = entries.iter().map(|(path, id, dataset_type, _, _, _)| {
-            let mountpoint = fs.secondary_mountpoints.get(id.as_bytes()).map(String::as_str)
-                .or_else(|| if *id.as_bytes() == mounted_dataset_id { live_mountpoint } else { None });
-            let (used, available) = capacity
-                .get(id).map_or((None, None), |&(used, available)| (Some(used), Some(available)));
-            tidefs_vfs_engine::DatasetInventoryRow {
-                name: tidefs_dataset_lifecycle::qualified_dataset_name(pool, path),
-                kind: dataset_type.to_string(),
-                used,
-                available,
-                mountpoint,
-            }
-        });
-        live_admin_ok_text(tidefs_vfs_engine::dataset_inventory_table(rows, units))
     }
 
     fn live_dataset_defrag(&self, pool: &str, args: &LivePoolAdminArgs) -> LivePoolAdminResponse {
@@ -3550,6 +3453,108 @@ fn mounted_scrub_finding_text(violation: &crate::scrub::ScrubViolation) -> Strin
 }
 
 impl SharedPoolDatasetOwner {
+    /// List the committed catalog without acquiring the FUSE engine or waiting
+    /// for the Pool writer. Space values are optional observations.
+    pub fn list_live_datasets(
+        &self,
+        request: &LivePoolAdminRequest,
+        initial_mountpoint: Option<&str>,
+    ) -> LivePoolAdminResponse {
+        let pool = request.pool.as_str();
+        let units = request.byte_units;
+        let wants_json = request.output.wants_json();
+        let args = live_admin_args_to_json(&request.args);
+        let type_filter = match live_dataset_type_filter_arg(&args) {
+            Ok(value) => value,
+            Err(err) => return live_admin_error(1, err),
+        };
+        let Some(catalog) = self.committed_catalog.snapshot() else {
+            return live_admin_error(1, "live dataset catalog lock poisoned");
+        };
+        let mountpoints = match self.mountpoints.lock() {
+            Ok(paths) => paths.clone(),
+            Err(_) => return live_admin_error(1, "live dataset mounts lock poisoned"),
+        };
+        let mountpoint = |id: &DatasetId| {
+            mountpoints.get(id.as_bytes()).map(String::as_str).or_else(|| {
+                if id.as_bytes() == &self.dataset { initial_mountpoint } else { None }
+            })
+        };
+        let entries: Vec<_> = catalog.list_all().into_iter()
+            .filter(|(_, _, kind, _, _, _)| type_filter.is_none_or(|filter| filter == *kind))
+            .collect();
+        let mut capacity = BTreeMap::new();
+        match self.try_borrow_checked() {
+            Ok(mut fs) => {
+                // A catalog commit can win the race with the capacity sample.
+                // Never attach measurements from that newer view to these rows.
+                if self.committed_catalog.snapshot().is_some_and(|current| Arc::ptr_eq(&current, &catalog)) {
+                    for (_, id, kind, _, _, _) in &entries {
+                        if *kind == DatasetType::Filesystem && fs.filesystem_is_attached(*id) {
+                            if let Ok(stats) = fs.attached_dataset_capacity(*id) {
+                                capacity.insert(*id, stats);
+                            }
+                        }
+                    }
+                }
+            }
+            Err(Errno::EBUSY) => {}
+            Err(_) => return live_admin_error(1, "live owner Pool lock poisoned"),
+        }
+        if wants_json {
+            let values: Vec<_> = entries
+                .iter()
+                .map(|(path, id, dataset_type, _, _, _)| {
+                    let mountpoint = mountpoint(id);
+                    let (row_used_bytes, row_available_bytes) = capacity
+                        .get(id).map_or((None, None), |&(used, available)| (Some(used), Some(available)));
+                    json!({
+                        "pool": pool,
+                        "name": tidefs_dataset_lifecycle::qualified_dataset_name(pool, path),
+                        "path": tidefs_dataset_lifecycle::operator_dataset_path(path),
+                        "type": dataset_type.to_string(),
+                        "used": row_used_bytes,
+                        "available": row_available_bytes,
+                        "mountpoint": mountpoint,
+                        "id": id.to_string(),
+                        "sync": catalog.sync_guarantee(path).ok().map(|value| value.to_string()),
+                        "state": catalog.lifecycle_state(path).ok().map(|value| format!("{value:?}")),
+                    })
+                })
+                .collect();
+            return live_admin_ok_json(json!({
+                "ok": true,
+                "pool": pool,
+                "items": values,
+            }));
+        }
+
+        if entries.is_empty() {
+            let objects = match type_filter {
+                Some(DatasetType::Filesystem) => "filesystems",
+                Some(DatasetType::Volume) => "volumes",
+                Some(DatasetType::Snapshot) => "snapshots",
+                None => "objects",
+            };
+            return live_admin_ok_text(format!("pool '{pool}' has no {objects}"));
+        }
+
+        let rows = entries.iter().map(|(path, id, dataset_type, _, _, _)| {
+            let mountpoint = mountpoint(id);
+            let (used, available) = capacity
+                .get(id).map_or((None, None), |&(used, available)| (Some(used), Some(available)));
+            tidefs_vfs_engine::DatasetInventoryRow {
+                name: tidefs_dataset_lifecycle::qualified_dataset_name(pool, path),
+                kind: dataset_type.to_string(),
+                used,
+                available,
+                mountpoint,
+            }
+        });
+        live_admin_ok_text(tidefs_vfs_engine::dataset_inventory_table(rows, units))
+    }
+
+
     fn live_pool_get(&self, pool: &str, args: &Value, wants_json: bool, units: ByteUnits) -> LivePoolAdminResponse {
         let property = match live_admin_arg(args, "property") {
             Ok(value) => value,
@@ -8752,20 +8757,20 @@ mod tests {
     }
 
     #[test]
-    fn live_dataset_list_refuses_a_held_pool_and_retries_current() {
+    fn live_dataset_list_has_committed_rows_without_a_capacity_sample() {
         let (engine, _td) = temp_fs();
         let mut request = LivePoolAdminRequest::new(LivePoolAdminCommand::DatasetList, "tank");
         request.output = LivePoolAdminOutput::MachineJson;
         let guard = engine.fs.borrow();
         let response = engine.live_pool_admin_request(&request).unwrap();
-        assert_eq!(response.exit_code, 1);
-        let LivePoolAdminResponseBody::Error { machine_json: Some(detail), .. } = response.body else {
-            panic!("expected a structured refusal without catalog rows");
+        assert_eq!(response.exit_code, 0);
+        let LivePoolAdminResponseBody::MachineJson(body) = response.body else {
+            panic!("expected committed rows");
         };
-        let detail: Value = serde_json::from_str(&detail).unwrap();
-        assert_eq!(detail["kind"], "owner_busy");
-        assert_eq!(detail["retryable"], true);
-        assert!(detail.get("items").is_none());
+        let detail: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(detail["items"][0]["name"], "tank");
+        assert_eq!(detail["items"][0]["used"], Value::Null);
+        assert_eq!(detail["items"][0]["available"], Value::Null);
         drop(guard);
         let response = engine.live_pool_admin_request(&request).unwrap();
         assert_eq!(response.exit_code, 0);

@@ -80,23 +80,31 @@ Section Admission.
     observe_runtime Poisoned physical carrier = None.
   Proof. reflexivity. Qed.
 
-  (* Catalog inventory first takes its mounted engine, then samples the
-     Pool owner. A held gate cannot yield rows from a cached catalog. *)
-  Definition observe_catalog (engine owner : RuntimeLock) physical carrier :=
-    match engine with
-    | Acquired _ => observe_runtime owner physical carrier
-    | Held => Some Busy
-    | Poisoned => None
-    end.
-
-  Theorem catalog_needs_both_live_gates current physical carrier :
-    observe_catalog Held (Acquired current) physical carrier = Some Busy /\
-    observe_catalog (Acquired current) Held physical carrier = Some Busy /\
-    observe_catalog (Acquired current) Poisoned physical carrier = None /\
-    observe_catalog (Acquired current) (Acquired current) physical carrier =
-      Some (Report (Some (current, physical, carrier))).
-  Proof. repeat split. Qed.
 End Admission.
+
+Section Catalog.
+  Context {Catalog Mounts Capacity : Type}.
+
+  Definition selected (previous candidate : Catalog) (durable : bool) :=
+    if durable then candidate else previous.
+
+  (* The live inventory observes the selected catalog and current mount
+     registrations. A capacity sample is optional, not authority to list. *)
+  Definition inventory (catalog : Catalog) (mounts : Mounts)
+      (sample : option Capacity) := (catalog, mounts, sample).
+
+  Theorem held_writer_preserves_catalog_and_mounts catalog mounts :
+    inventory catalog mounts None = (catalog, mounts, None).
+  Proof. reflexivity. Qed.
+
+  Theorem unpublished_catalog_never_listed previous candidate mounts sample :
+    inventory (selected previous candidate false) mounts sample =
+      inventory previous mounts sample.
+  Proof. reflexivity. Qed.
+End Catalog.
+
+Print Assumptions held_writer_preserves_catalog_and_mounts.
+Print Assumptions unpublished_catalog_never_listed.
 
 Print Assumptions unavailable_carrier_keeps_authority_and_physical.
 Print Assumptions unavailable_physical_keeps_authority_and_carrier.

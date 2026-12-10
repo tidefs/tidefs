@@ -580,11 +580,11 @@ impl SecondaryFilesystemMount {
     }
 
     fn close(self, primary: &SharedPoolDatasetOwner) -> Result<(), String> {
+        self.owner.set_secondary_mountpoint(None);
         self.session.join();
         // A mountpoint inside a parent filesystem is part of its namespace.
         // Leave the empty directory in place for reopen, including read-only.
         if let Some(read_only) = self.primary_read_only {
-            self.owner.set_secondary_mountpoint(None);
             let mut root = self.owner.borrow_mut();
             root.release_all_locks_for_mount();
             if !read_only {
@@ -1349,8 +1349,15 @@ fn dispatch_request(
         LivePoolAdminCommand::SnapshotScrub => {
             snapshot_scrub(&request, admin, export_completion, shutdown)
         }
-        LivePoolAdminCommand::DatasetList
-        | LivePoolAdminCommand::DatasetSetStrategy
+        LivePoolAdminCommand::DatasetList => match admin {
+            LiveOwnerAdmin::Fuse { pool_owner, .. } => pool_owner.list_live_datasets(
+                &request,
+                (!manifest.mountpoint.is_empty()).then_some(manifest.mountpoint.as_str()),
+            ),
+            #[cfg(feature = "block-volume")]
+            LiveOwnerAdmin::StandaloneBlock { .. } => delegate_admin_request(&request, admin),
+        },
+        LivePoolAdminCommand::DatasetSetStrategy
         | LivePoolAdminCommand::DatasetUpgrade
         | LivePoolAdminCommand::DatasetGet
         | LivePoolAdminCommand::DatasetSet
@@ -2260,18 +2267,7 @@ fn dispatch_to_filesystem_engine(
     engine: &LiveOwnerEngine,
     request: &LivePoolAdminRequest,
 ) -> LivePoolAdminResponse {
-    let guard = if request.command == LivePoolAdminCommand::DatasetList {
-        match engine.try_lock() {
-            Err(std::sync::TryLockError::WouldBlock) => {
-                return live_admin_typed_error(LivePoolAdminError::owner_busy("dataset", "list"));
-            }
-            Err(std::sync::TryLockError::Poisoned(err)) => Err(err),
-            Ok(engine) => Ok(engine),
-        }
-    } else {
-        engine.lock()
-    };
-    match guard {
+    match engine.lock() {
         Ok(engine) => match engine.live_pool_admin_request(request) {
             Ok(response) => response,
             Err(_) => unsupported_admin_command_response(request),

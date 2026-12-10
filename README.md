@@ -261,8 +261,10 @@ An already-open descriptor on an old sibling disk does not follow the volume.
 
 Run `tidefsctl pool list`, `tidefsctl pool status`, or `tidefsctl dataset list`
 without a name to inspect live userspace pools on this host.
-`filesystem list`
-and `volume list` provide the corresponding typed views. Use `pool scan
+`filesystem list` and `volume list` provide the corresponding typed views.
+A busy FUSE writer does not block dataset listing. The list still shows
+committed datasets and their mountpoints; it shows `-` (JSON `null`) when
+current space usage and availability cannot be sampled. Use `pool scan
 --devices` for offline device discovery rather than expecting exported pools in
 live inventory.
 

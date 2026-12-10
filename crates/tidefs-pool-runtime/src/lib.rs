@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use tidefs_dataset_catalog::{
@@ -507,7 +507,7 @@ struct ImmutableObjectRef {
 #[derive(Clone, Debug)]
 struct CanonicalPoolRoot {
     generation: u64,
-    catalog: DatasetCatalog,
+    catalog: Arc<DatasetCatalog>,
     pool_properties: PropertySet,
     dataset_roots: BTreeMap<DatasetId, DatasetRootRef>,
     filesystem_reclaim_indexes: BTreeMap<DatasetId, [u8; 32]>,
@@ -554,9 +554,21 @@ impl FileReservations {
     }
 }
 
+/// A read-only view of the catalog selected by the Pool's durability barrier.
+/// Readers do not lock the Pool; writers never hold this lock across I/O.
+#[derive(Clone, Debug)]
+pub struct CommittedDatasetCatalog(Arc<RwLock<Arc<DatasetCatalog>>>);
+
+impl CommittedDatasetCatalog {
+    pub fn snapshot(&self) -> Option<Arc<DatasetCatalog>> {
+        self.0.read().ok().map(|catalog| Arc::clone(&catalog))
+    }
+}
+
 /// Neutral owner shared by filesystem and volume dataset engines.
 #[derive(Debug)]
 pub struct PoolRuntime {
+    committed_catalog: CommittedDatasetCatalog,
     pool: Pool,
     root: CanonicalPoolRoot,
     pending_metadata: Option<PoolMetadataCandidate>,
@@ -581,7 +593,7 @@ impl PoolRuntime {
                 Some(bytes) => decode_pool_root(&bytes)?,
                 None => CanonicalPoolRoot {
                     generation: 0,
-                    catalog: DatasetCatalog::new(),
+                    catalog: Arc::new(DatasetCatalog::new()),
                     pool_properties: PropertySet::new(),
                     dataset_roots: BTreeMap::new(),
                     file_reservations: FileReservations::default(),
@@ -602,6 +614,7 @@ impl PoolRuntime {
         }
         let canonical_root_len = encode_pool_root(&root).len() as u64;
         let mut runtime = Self {
+            committed_catalog: CommittedDatasetCatalog(Arc::new(RwLock::new(root.catalog.clone()))),
             canonical_root_len,
             pool,
             root,
@@ -796,11 +809,16 @@ impl PoolRuntime {
     }
 
     #[must_use]
+    pub fn committed_dataset_catalog(&self) -> CommittedDatasetCatalog {
+        self.committed_catalog.clone()
+    }
+
+    #[must_use]
     pub fn dataset_catalog(&self) -> &DatasetCatalog {
         self.pending_metadata
             .as_ref()
             .map(|candidate| &candidate.catalog)
-            .unwrap_or(&self.root.catalog)
+            .unwrap_or(self.root.catalog.as_ref())
     }
 
     /// Stage catalog changes without changing live reopen authority. The
@@ -1410,7 +1428,7 @@ impl PoolRuntime {
         let mut next = self.root.clone();
         next.generation = next_generation(next.generation)?;
         if let Some(candidate) = &self.pending_metadata {
-            next.catalog = candidate.catalog.clone();
+            next.catalog = Arc::new(candidate.catalog.clone());
         }
         next.dataset_roots
             .retain(|id, _| next.catalog.get_by_id(id).is_some());
@@ -1569,7 +1587,7 @@ impl PoolRuntime {
         let kind = DatasetRootKind::from_dataset_type(dataset_type);
         let reference = make_dataset_root_ref(id, kind, semantic_generation, semantic_root);
         let mut next = self.root.clone();
-        next.catalog.create(
+        Arc::make_mut(&mut next.catalog).create(
             path,
             id,
             dataset_type,
@@ -1660,7 +1678,7 @@ impl PoolRuntime {
             self.ensure_volume_not_exported(dataset_id, "renaming the volume")?;
         }
         let mut next = self.root.clone();
-        next.catalog.rename(old_path, new_path)?;
+        Arc::make_mut(&mut next.catalog).rename(old_path, new_path)?;
         next.generation = next_generation(next.generation)?;
         self.publish_administrative_root(next)?;
         Ok(dataset_id)
@@ -1807,7 +1825,7 @@ impl PoolRuntime {
 
         let mut next = self.root.clone();
         let pool_generation = next_generation(next.generation)?;
-        next.catalog.create(
+        Arc::make_mut(&mut next.catalog).create(
             path,
             snapshot_id,
             DatasetType::Snapshot,
@@ -1816,8 +1834,8 @@ impl PoolRuntime {
             DatasetFlags::READONLY.union(DatasetFlags::CHECKSUMS),
             self.root.catalog.sync_guarantee(source_path)?,
         )?;
-        next.catalog.set_lineage_parent(path, volume.dataset_id)?;
-        next.catalog.publish_root(path)?;
+        Arc::make_mut(&mut next.catalog).set_lineage_parent(path, volume.dataset_id)?;
+        Arc::make_mut(&mut next.catalog).publish_root(path)?;
         next.dataset_roots.insert(snapshot_id, snapshot_reference);
         next.dataset_roots
             .insert(volume.dataset_id, volume_reference);
@@ -2001,7 +2019,7 @@ impl PoolRuntime {
         );
 
         let mut next = self.root.clone();
-        next.catalog.destroy(path)?;
+        Arc::make_mut(&mut next.catalog).destroy(path)?;
         next.dataset_roots.remove(&snapshot_id);
         next.generation = next_generation(next.generation)?;
         let candidate_objects = self.publish_volume_release(snapshot_reference, next)?;
@@ -2069,7 +2087,7 @@ impl PoolRuntime {
             DatasetFlags::from_bits(source_flags.bits() & !DatasetFlags::READONLY.bits())
                 .union(DatasetFlags::CLONE)
                 .union(DatasetFlags::CHECKSUMS);
-        next.catalog.create(
+        Arc::make_mut(&mut next.catalog).create(
             clone_path,
             clone_id,
             DatasetType::Volume,
@@ -2078,8 +2096,8 @@ impl PoolRuntime {
             clone_flags,
             self.root.catalog.sync_guarantee(&source_path)?,
         )?;
-        next.catalog.set_lineage_parent(clone_path, snapshot_id)?;
-        next.catalog.publish_root(clone_path)?;
+        Arc::make_mut(&mut next.catalog).set_lineage_parent(clone_path, snapshot_id)?;
+        Arc::make_mut(&mut next.catalog).publish_root(clone_path)?;
         next.dataset_roots.insert(clone_id, clone_reference);
         next.generation = pool_generation;
 
@@ -2124,7 +2142,7 @@ impl PoolRuntime {
         let mut summary = self.open_volume_clone(path)?;
         self.ensure_volume_not_exported(summary.clone_id, "promoting the volume clone")?;
         let mut next = self.root.clone();
-        next.catalog.promote_clone(path)?;
+        Arc::make_mut(&mut next.catalog).promote_clone(path)?;
         next.generation = next_generation(next.generation)?;
         self.publish_root(next)?;
         summary.promoted = true;
@@ -2147,7 +2165,7 @@ impl PoolRuntime {
             .get(&summary.clone_id)
             .ok_or(PoolRuntimeError::MissingRoot(summary.clone_id))?;
         let mut next = self.root.clone();
-        next.catalog.destroy(path)?;
+        Arc::make_mut(&mut next.catalog).destroy(path)?;
         next.dataset_roots.remove(&summary.clone_id);
         next.generation = next_generation(next.generation)?;
         let candidate_objects = self.publish_volume_release(released_reference, next)?;
@@ -2184,7 +2202,7 @@ impl PoolRuntime {
             .get(&dataset_id)
             .ok_or(PoolRuntimeError::MissingRoot(dataset_id))?;
         let mut next = self.root.clone();
-        next.catalog.destroy(path)?;
+        Arc::make_mut(&mut next.catalog).destroy(path)?;
         next.dataset_roots.remove(&dataset_id);
         next.generation = next_generation(next.generation)?;
         let candidate_objects = self.publish_volume_release(released_reference, next)?;
@@ -2251,7 +2269,7 @@ impl PoolRuntime {
         }
 
         let mut next = self.root.clone();
-        next.catalog.destroy(path)?;
+        Arc::make_mut(&mut next.catalog).destroy(path)?;
         next.dataset_roots.remove(&dataset_id);
         next.filesystem_reclaim_indexes.remove(&dataset_id);
         next.file_reservations.set(dataset_id, 0)?;
@@ -2851,6 +2869,13 @@ impl PoolRuntime {
             return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
         }
         self.canonical_root_len = encoded_len as u64;
+        if !Arc::ptr_eq(&self.root.catalog, &next.catalog) {
+            let old = std::mem::replace(
+                &mut *self.committed_catalog.0.write().unwrap_or_else(|e| e.into_inner()),
+                Arc::clone(&next.catalog),
+            );
+            drop(old);
+        }
         self.root = next;
         Ok(())
     }
@@ -2882,7 +2907,7 @@ impl PoolRuntime {
     fn ensure_metadata_candidate(&mut self) {
         self.pending_metadata
             .get_or_insert_with(|| PoolMetadataCandidate {
-                catalog: self.root.catalog.clone(),
+                catalog: self.root.catalog.as_ref().clone(),
             });
     }
 
@@ -5470,7 +5495,7 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
     }
     let root = CanonicalPoolRoot {
         generation,
-        catalog,
+        catalog: Arc::new(catalog),
         pool_properties,
         dataset_roots,
         filesystem_reclaim_indexes,
@@ -6735,7 +6760,7 @@ mod tests {
         let volume = owner.open_volume(path).unwrap();
         let released_reference = *owner.root.dataset_roots.get(&volume.dataset_id).unwrap();
         let mut next = owner.root.clone();
-        next.catalog.destroy(path).unwrap();
+        Arc::make_mut(&mut next.catalog).destroy(path).unwrap();
         next.dataset_roots.remove(&volume.dataset_id);
         next.generation = next_generation(next.generation).unwrap();
         let candidates = volume_reclaim_candidates(&owner.pool, released_reference, &next).unwrap();
@@ -6792,7 +6817,7 @@ mod tests {
     fn pool_root_refuses_checksum_corruption() {
         let root = CanonicalPoolRoot {
             generation: 1,
-            catalog: DatasetCatalog::new(),
+            catalog: Arc::new(DatasetCatalog::new()),
             pool_properties: PropertySet::new(),
             dataset_roots: BTreeMap::new(),
             file_reservations: FileReservations::default(),
@@ -6888,6 +6913,27 @@ mod tests {
                 .unwrap(),
             b"root-filesystem",
         );
+    }
+
+    #[test]
+    fn catalog_view_advances_only_when_metadata_is_published() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = create_volume(&mut owner, "before", 16);
+        let view = owner.committed_dataset_catalog();
+        let before = view.snapshot().unwrap();
+        owner.publish_metadata().unwrap();
+        assert!(Arc::ptr_eq(&before, &view.snapshot().unwrap()));
+
+        owner.dataset_catalog_mut().unwrap().rename("before", "after").unwrap();
+        assert_eq!(owner.dataset_catalog().lookup("after").unwrap(), id);
+        assert!(Arc::ptr_eq(&before, &view.snapshot().unwrap()));
+        assert!(!before.contains("after"));
+        owner.publish_metadata().unwrap();
+        let after = view.snapshot().unwrap();
+        assert_eq!(after.lookup("after").unwrap(), id);
+        assert!(!after.contains("before"));
+        assert_eq!(before.lookup("before").unwrap(), id);
     }
 
     #[test]
@@ -7301,7 +7347,7 @@ mod tests {
         let before = owner.pool().pool_stats();
         let released_reference = *owner.root.dataset_roots.get(&volume.dataset_id).unwrap();
         let mut next = owner.root.clone();
-        next.catalog.destroy("vol").unwrap();
+        Arc::make_mut(&mut next.catalog).destroy("vol").unwrap();
         next.dataset_roots.remove(&volume.dataset_id);
         next.generation = next_generation(next.generation).unwrap();
         let candidates = volume_reclaim_candidates(&owner.pool, released_reference, &next).unwrap();
@@ -8339,10 +8385,8 @@ mod tests {
         let snapshot_root =
             decode_snapshot_root(&load_immutable_object(&owner.pool, snapshot_reference).unwrap())
                 .unwrap();
-        owner.root.catalog.rename("first", "renamed").unwrap();
-        owner
-            .root
-            .catalog
+        Arc::make_mut(&mut owner.root.catalog).rename("first", "renamed").unwrap();
+        Arc::make_mut(&mut owner.root.catalog)
             .rename("renamed@before", "second@before")
             .unwrap();
         assert_eq!(owner.root.catalog.lookup("renamed").unwrap(), first_id);

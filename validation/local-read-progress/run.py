@@ -287,6 +287,22 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 except sp.TimeoutExpired:
                     assert expected == "blocked", "live query waited behind the barrier"
                 else:
+                    if expected == "ready":
+                        assert process.returncode == 0 and not stderr, (stdout, stderr)
+                        if arguments:
+                            reply = json.loads(stdout)
+                            assert reply["ok"] and reply["pool"] == name, reply
+                            rows = {item["name"]: item for item in reply["items"]}
+                            for dataset, mountpoint in ((name, mnt), (name + "/child", read_dir)):
+                                item = rows[dataset]
+                                assert item["mountpoint"] == str(mountpoint), item
+                                assert item["type"] == "filesystem" and item["used"] is None and item["available"] is None, item
+                        else:
+                            rows = {line.split()[0]: line.split()[1:] for line in stdout.splitlines()}
+                            assert rows[name] == ["filesystem", "-", "-", str(mnt)], rows
+                            assert rows[name + "/child"] == ["filesystem", "-", "-", str(read_dir)], rows
+                        pending_status.remove(process)
+                        continue
                     assert expected == "busy" and process.returncode == 1, (stdout, stderr)
                     if arguments:
                         reply = json.loads(stdout)
@@ -498,7 +514,7 @@ if __name__ == "__main__":
                             help="use a separate attached mount for the writer")
         parser.add_argument("--status-during-barrier", choices=("blocked", "busy"),
                             help="check live status while the mounted writer still holds the member")
-        parser.add_argument("--catalog-during-barrier", choices=("blocked", "busy"),
+        parser.add_argument("--catalog-during-barrier", choices=("blocked", "busy", "ready"),
                             help="check live catalog listing while the writer still holds the member")
         parser.add_argument("--observe-capacity", choices=("pool-status", "statvfs"),
                             help="query capacity between opening the reader and arming the writer")
