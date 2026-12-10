@@ -97,6 +97,23 @@ Proof.
   unfold reuse_complete. rewrite !andb_true_iff, !Nat.eqb_eq, forallb_forall.
   rewrite Forall_forall. simpl. tauto.
 Qed.
+(* A contended optional local directory supplies no pack capability. It does
+   not decide whether the independently checked member may attach. *)
+Inductive directory_result := DirectoryOpen | DirectoryBusy | DirectoryInvalid.
+Inductive auxiliary_start := StartWorker | MemberOnly | RefuseAttach.
+
+Definition auxiliary_admission follow mirror result :=
+  match result with
+  | DirectoryOpen => StartWorker
+  | DirectoryBusy => if follow && negb mirror then MemberOnly else RefuseAttach
+  | DirectoryInvalid => RefuseAttach
+  end.
+
+Theorem member_only_when_busy_local_follow follow mirror result :
+  auxiliary_admission follow mirror result = MemberOnly <->
+  follow = true /\ mirror = false /\ result = DirectoryBusy.
+Proof. destruct follow, mirror, result; simpl; intuition discriminate. Qed.
+
 Local Open Scope string_scope.
 Definition rustcheck c := match c with Owner=>"same"|Root=>"exact"|Volume=>"self.id == v.id" end.
 Definition cut_guard := concat " && " (map rustcheck required).

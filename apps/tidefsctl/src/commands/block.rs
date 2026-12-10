@@ -56,7 +56,8 @@ pub struct CanonicalAttachOptions {
     /// Maximum bytes per new pack including its 4 KiB header (8 KiB..16 MiB).
     #[arg(long, requires = "pack_copy_dir")]
     pack_bytes: Option<tidefs_vfs_engine::ByteSize>,
-    /// Refresh the copy after writes and retire superseded packs while this device is attached.
+    /// Refresh the copy after writes and retire superseded packs.
+    /// Without S3, a busy directory disables copying for this attachment.
     #[arg(long, requires = "pack_copy_dir")]
     pack_follow: bool,
     /// Mirror sealed packs to a path-style S3 bucket/prefix without changing the commit path.
@@ -482,13 +483,20 @@ fn attach_canonical(
         )
         .map(|(path, n)| {
             let target = tidefs_local_member::PackTarget::from_bytes(n)?;
-            Ok::<_, tidefs_local_member::Error>((
-                Arc::new(tidefs_local_member::PackDirectory::open(path)?),
-                target,
-            ))
+            match tidefs_local_member::PackDirectory::open(path) {
+                Ok(dir) => Ok(Some((Arc::new(dir), target))),
+                Err(tidefs_local_member::Error::MemberBusy)
+                    if canonical.pack_follow && mirror.is_none() =>
+                {
+                    eprintln!("auxiliary pack directory busy: {}; pack copying disabled for this attachment", path.display());
+                    Ok(None)
+                }
+                Err(error) => Err(error),
+            }
         })
         .transpose()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+        .flatten();
     let open = |path: &std::path::Path, pool, member, volume, root| {
         if canonical.read_only {
             CanonicalVolumeBackend::open_read_only(path, pool, member, volume, root)
