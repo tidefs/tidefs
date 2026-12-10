@@ -10395,6 +10395,10 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, EC prepare readback completion:** keep immutable
+range custody and private bytes through result collection; refuse a
+completion for a replaced member batch. No change to root selection.
+
 **EC prepare readback window custody, private candidate:** `63d772c18`
 reserves one prepare pin on the existing raw-window reuse fence without
 consuming either ordinary read slot. It pins only the bounded record
