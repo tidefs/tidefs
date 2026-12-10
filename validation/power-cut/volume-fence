@@ -464,8 +464,21 @@ siblings-loss|siblings-final|siblings-fault|siblings-fault-reopen)
         m2-consumer volume-sibling-check "$disk" M
         m2-consumer volume-sibling-write /dev/ublkb0 E
         m2-consumer volume-sibling-write "$disk" O
-        # TERM joins both carriers; the attached client must observe success.
-        kill -TERM "$owner"; wait "$child"; wait "$owner"
+        # A sibling opener is independent of the original disk's openers.
+        exec 9<>"$disk"
+        sequence=$($bb cat "/sys/class/block/${disk#/dev/}/diskseq")
+        kill -TERM "$owner"
+        tries=0
+        until $bb grep -Fq 'received signal 15, initiating graceful shutdown' /owner.log; do
+            kill -0 "$owner"; tries=$((tries+1)); [ "$tries" -lt 100 ]; $bb sleep 0.05
+        done
+        $bb sleep 1.5
+        [ "$sequence" = "$($bb cat "/sys/class/block/${disk#/dev/}/diskseq")" ]
+        kill -0 "$owner"; kill -0 "$child"
+        $bb timeout 8 m2-consumer volume-sibling-held O S
+        echo M2:standalone-sibling-served-during-signal
+        exec 9>&-
+        wait "$child"; wait "$owner"
         [ ! -e /dev/ublkb0 ]; [ ! -e "$disk" ]
         tidefsctl pool scan --devices /dev/vda | $bb grep -q EXPORTED
         echo M2:standalone-siblings-recovery-exact
@@ -490,7 +503,8 @@ siblings-loss|siblings-final|siblings-fault|siblings-fault-reopen)
     siblings-final|siblings-fault-reopen)
         attach_sibling
         m2-consumer volume-sibling-check /dev/ublkb0 E
-        m2-consumer volume-sibling-check "$disk" O
+        if [ "$phase" = siblings-final ]; then expected=S; else expected=O; fi
+        m2-consumer volume-sibling-check "$disk" "$expected"
         kill -TERM "$child"; wait "$child" || [ "$?" = 143 ]
         tries=0
         while [ -b "$disk" ]; do

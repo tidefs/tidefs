@@ -481,7 +481,17 @@ int main(int argc, char **argv)
         owner_loss(argv[2], 1, 0);
     else if (strcmp(argv[1], "owner-loss-retired-ublk") == 0 && argc == 3)
         owner_loss(argv[2], 1, 1);
-    else if (strncmp(argv[1], "volume-sibling-", 15) == 0 && argc == 4)
+    else if (strcmp(argv[1], "volume-sibling-held") == 0 && argc == 4) {
+        CHECK(strlen(argv[2]) == 1 && strlen(argv[3]) == 1);
+        int flags = fcntl(9, F_GETFL);
+        CHECK(flags >= 0 && fcntl(9, F_SETFL, flags | O_DIRECT) == 0);
+        unsigned char old = (unsigned char)argv[2][0], next = (unsigned char)argv[3][0];
+        map_page(9, 0, old, 0);
+        map_page(9, 8 * FRAME, old + 1, 0);
+        map_page(9, 0, next, 1);
+        map_page(9, 8 * FRAME, next + 1, 1);
+        CHECK(fsync(9) == 0);
+    } else if (strncmp(argv[1], "volume-sibling-", 15) == 0 && argc == 4)
         volume_sibling(argv[1], argv[2], argv[3]);
     else if (strcmp(argv[1], "volume-fence-signal-held") == 0 && argc == 3) {
         int flags = fcntl(9, F_GETFL);

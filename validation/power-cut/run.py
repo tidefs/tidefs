@@ -909,6 +909,7 @@ def main():
             boot(opts, 'volume-fence-siblings-loss', disk,
                  expect=('M2:standalone-siblings-busy-nondestructive',
                          'M2:ublk-retired-descriptor-refused',
+                         'M2:standalone-sibling-served-during-signal',
                          'M2:standalone-siblings-recovery-exact'))
             boot(opts, 'volume-fence-siblings-final', disk,
                  expect=('M2:standalone-siblings-cold-exact',))
