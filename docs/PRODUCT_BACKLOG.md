@@ -564,11 +564,25 @@ existing exact index totals; the regression checks replayed values on the
 primary and replica with both indexes held. A truly held owner still refuses
 with `owner_busy`; no cached topology or client retry was added.
 
-**Taken — local operator delivery: operator pool lifecycle cutover.** Put
-owner selection and root automount on `pool import`; let the selected owner
-serve filesystem mount/umount and volume attach/detach. Retire the duplicate
-mount entrypoints with their callers. Start with the local userspace owner;
-verify activation without a mount and honest native support before exposing it.
+**Local operator pool lifecycle.** `pool import` starts the userspace owner
+and mounts the root by default; `--no-mount` starts the same owner without a
+filesystem carrier. `filesystem mount/umount` uses that owner and does not
+import or export the pool. `volume attach/detach` manages named ublk volumes
+through the live owner. The bare mount, `pool mount`, and `pool mount-native`
+CLI routes are gone. Bounded canonical and recovery tests retain their own
+entrypoints.
+
+Real Linux FUSE checks covered headless activation, root and named filesystem
+mount cycles under the same owner, export and exact reopen. Mixed FUSE/ublk
+checks covered export refusal before unmount, opener-busy detach, sibling I/O,
+and readback through a reattached volume. Rocq checked `OperatorLifecycle.v`
+and `MixedCarrierExport.v`.
+
+**Open: independent native Pool ownership.** The current canonical kernel
+validation carrier owns a single mount, not an independently imported Pool.
+`pool import --owner kernel` refuses before opening members and never falls back
+to userspace. Expose a native Pool owner only when it can import without
+mounting, serve named mounts and unmounts, and export through the same authority.
 
 **Mounted status during a held owner:** on ordinary FUSE, `pool status`
 returns a retryable `owner_busy` refusal when it cannot acquire the live
