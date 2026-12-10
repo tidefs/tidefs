@@ -16816,13 +16816,22 @@ mod block_device_open_tests {
     #[test]
     fn raw_member_never_clears_a_key_on_a_torn_delete_header() {
         let dir = tempdir().unwrap();
-        let image = create_blank_block_image(&dir);
+        let image = match std::env::var_os("TIDEFS_TEST_COLD_FRAMING_MEMBER") {
+            Some(path) => {
+                let image = PathBuf::from(path);
+                assert!(image.metadata().unwrap().file_type().is_block_device());
+                image
+            }
+            None => create_blank_block_image(&dir),
+        };
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .open(&image)
             .unwrap();
-        file.set_len(4 * raw_span::TARGET).unwrap();
+        if file.metadata().unwrap().file_type().is_file() {
+            file.set_len(4 * raw_span::TARGET).unwrap();
+        }
         let id = block_test_identity();
         LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
         let options = block_options(2 * raw_span::TARGET);
