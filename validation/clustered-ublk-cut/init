@@ -1095,15 +1095,29 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         refused_confirmation "$hold"
         echo 'CUT-LEARNER-MINORITY-READY'
         if [ "$block_replace" = 1 ]; then
-            action LEARNER-REPLACE
-            readiness
-            [ "$root" = "$initial_root" ] || fail 'replacement frontier root changed across restart'
-            term=$(sed -n 's/.* term=\([0-9][0-9]*\) applied=.*/\1/p' /learner.log)
-            applied=$(sed -n 's/.* applied=\([0-9][0-9]*\) root=.*/\1/p' /learner.log)
+            replacement_frontier() {
+                readiness
+                [ "$root" = "$initial_root" ] || fail 'replacement frontier root changed across restart'
+                term=$(sed -n 's/.* term=\([0-9][0-9]*\) applied=.*/\1/p' /learner.log)
+                applied=$(sed -n 's/.* applied=\([0-9][0-9]*\) root=.*/\1/p' /learner.log)
+            }
             replace() { operator replace --address 192.0.2.6:19201 --name learner --certificate /cert/l1.der \
                 --service-address 192.0.2.6:19202 --service-name ls1 --service-certificate /cert/ls1.der \
                 --retire-slot "$1" --hold "$hold" --admission "$admission" --term "$term" --applied "$applied" --root "$root"; }
             intent_index() { sed -n 's/^voter replacement committed: retired=3 incoming=4 intent=\([0-9][0-9]*\) .*/\1/p' "$1"; }
+            action REPLACEMENT-SERVICE-CUT
+            replacement_frontier
+            rc=0
+            replace 3 >/service-cut 2>&1 || rc=$?
+            cat /service-cut
+            [ "$rc" = 2 ] || fail 'replacement did not refuse an unreachable holder service'
+            maintain status >/service-status 2>&1 && grep -Fq 'replacement=none' /service-status || {
+                cat /service-status; fail 'unreachable holder service published a replacement intent';
+            }
+            cat /service-status
+            echo 'CUT-REPLACEMENT-SERVICE-REFUSED'
+            action LEARNER-REPLACE
+            replacement_frontier
             rc=0
             replace 3 >/cut-replace 2>&1 || rc=$?
             cat /cut-replace

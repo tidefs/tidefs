@@ -369,6 +369,8 @@ class Lab:
         self.lone_acquire_fin = False
         self.dropped_writes = 0
         self.learner_dials = Counter()
+        self.cut_candidate_service = False
+        self.dropped_candidate_service = 0
         self.isolated_voters = set()
         self.dropped_isolated = Counter()
         self.disks = {p: p.stat().st_ino for p in opts.out.glob('*.raw')}
@@ -633,6 +635,9 @@ class Lab:
                         if ((self.opts.block_learner or self.opts.block_replace) and dest == 6 and slot <= 3 and
                                 segment and segment[1] == 19201 and segment[2] == 2):
                             self.learner_dials[slot] += 1
+                        if self.cut_candidate_service and dest == 6 and slot <= 3 and tcp and tcp[1] == 19202:
+                            self.dropped_candidate_service += 1
+                            continue
                         if roce and self.cut_rxe and {slot, dest} == {SOURCE_SLOT, 6}:
                             self.dropped_rxe[slot, dest] += 1
                             continue
@@ -917,6 +922,10 @@ def block_learner(lab, votes, elected):
              lambda: lab.has(6, 'listening on') and all(lab.has(s, 'holder service on') for s in votes) and
              any(lab.has(s, 'confirmed a fresh majority') for s in votes), 90)
     if lab.opts.block_replace:
+        lab.cut_candidate_service = True
+        command('REPLACEMENT-SERVICE-CUT', 'CUT-REPLACEMENT-SERVICE-REFUSED')
+        require(lab.dropped_candidate_service > 0, 'did not withhold the candidate service proof')
+        lab.cut_candidate_service = False
         lab.vm[4].stdin.write(b'LEARNER-REPLACE\n')
         lab.vm[4].stdin.flush()
         lab.wait('a voter reached the final WAL append without writing it',
@@ -944,9 +953,10 @@ def block_learner(lab, votes, elected):
         lab.spawn(6, 'learner-final')
         lab.wait('replacement and two original slots on the network',
                  lambda: all(lab.has(s, 'holder service on') for s in (*votes, 6)), 90)
+        before = lab.dropped_isolated.copy()
         command('REPLACEMENT-OLD-MAJORITY', 'CUT-REPLACEMENT-OLD-MAJORITY-REFUSED')
-        require(lab.dropped_isolated[1, 2] or lab.dropped_isolated[1, 6],
-                'no cross-partition voting traffic withheld')
+        require(any(lab.dropped_isolated[p] > before[p] for p in ((1, 2), (1, 6), (2, 1), (6, 1))),
+                'no cross-partition traffic withheld during the stale quorum probe')
         lab.isolated_voters.clear()
         lab.isolated_voters.update({2, 3})
         command('REPLACEMENT-RESUME', 'CUT-REPLACEMENT-RESUMED')
