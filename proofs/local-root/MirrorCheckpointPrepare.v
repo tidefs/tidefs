@@ -174,3 +174,46 @@ Qed.
 Print Assumptions valid_prefix_covers_dependency_and_credit.
 Print Assumptions mirror_shared_cut_requires_both_exact_prefixes.
 Print Assumptions mirror_shared_ack_requires_both_selectors_and_final_sync.
+
+(* Each Store has already staged its own funded prefix under the same Pool
+   owner. Sealing reads and writes only that Store. A successful outcome
+   includes durable bytes and exact readback. Ordered selectors still run
+   on the owner, only after it joins any admitted worker. *)
+Inductive seal_outcome := Running | Failed | Verified.
+Definition completed_exact (outcome : seal_outcome) : bool :=
+  match outcome with Verified => true | _ => false end.
+
+Definition may_consume_joins worker_admitted joined left right :=
+  (negb worker_admitted || joined) && completed_exact left && completed_exact right.
+
+Lemma prepare_completion_order_does_not_change_admission admitted joined a b :
+  may_consume_joins admitted joined a b = may_consume_joins admitted joined b a.
+Proof. destruct admitted, joined, a, b; reflexivity. Qed.
+
+Lemma parallel_prepare_never_selects_with_unjoined_or_failed_work
+    admitted joined left right :
+  may_consume_joins admitted joined left right = true ->
+  (admitted = true -> joined = true) /\ left = Verified /\ right = Verified.
+Proof.
+  unfold may_consume_joins. intros H. repeat rewrite andb_true_iff in H.
+  destruct H as [[J L] R].
+  split.
+  - intros E. now rewrite E in J.
+  - destruct left, right; simpl in *; try discriminate; auto.
+Qed.
+
+Theorem mirror_join_does_not_ack_before_ordered_selection_and_final_barrier
+    admitted joined lresult rresult a b left right deps first second final :
+  may_consume_joins admitted joined lresult rresult &&
+    may_ack_shared a b left right deps first second final = true ->
+  (admitted = true -> joined = true) /\ lresult = Verified /\ rresult = Verified /\
+  first = true /\ second = true /\ final = true /\ reopen BothSelected a b = Successor.
+Proof.
+  intros H. apply andb_true_iff in H as [J A].
+  apply parallel_prepare_never_selects_with_unjoined_or_failed_work in J.
+  apply mirror_shared_ack_requires_both_selectors_and_final_sync in A. tauto.
+Qed.
+
+Print Assumptions prepare_completion_order_does_not_change_admission.
+Print Assumptions parallel_prepare_never_selects_with_unjoined_or_failed_work.
+Print Assumptions mirror_join_does_not_ack_before_ordered_selection_and_final_barrier.
