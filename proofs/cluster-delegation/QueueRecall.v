@@ -104,3 +104,57 @@ Theorem handoff_withdrawal_cannot_attach stopping phase historical :
  queue_step phase Withdraw = Issued historical ->
  phase = Issued historical /\ attach_after_response stopping (HistoricalSerial historical) = None.
 Proof. intro H. split; [now apply withdrawal_after_issue_identifies_same_grant|now destruct stopping]. Qed.
+
+(* One sealed holder incarnation. Keep its blockers and its first committed
+   retirement index. The retirement itself cannot change either blocker. *)
+Record holder_admission := HolderAdmission {
+  holder_granted : bool;
+  holder_queued : bool;
+  holder_retired_at : option nat
+}.
+
+Definition retire_holder (barrier exact_identity : bool) (index : nat)
+    (s : holder_admission) : holder_admission * option nat :=
+  if barrier && exact_identity then
+    match holder_retired_at s with
+    | Some previous => (s, Some previous)
+    | None =>
+      if holder_granted s || holder_queued s then (s, None)
+      else (HolderAdmission false false (Some index), Some index)
+    end
+  else (s, None).
+
+Definition holder_may_acquire (s : holder_admission) :=
+  match holder_retired_at s with None => true | Some _ => false end.
+
+Theorem retirement_needs_authority barrier exact index s next receipt :
+  retire_holder barrier exact index s = (next, Some receipt) ->
+  barrier = true /\ exact = true.
+Proof.
+  unfold retire_holder. destruct (barrier && exact) eqn:E; try discriminate.
+  now apply andb_true_iff in E.
+Qed.
+
+Theorem retirement_never_releases_blockers barrier exact index s :
+  holder_granted (fst (retire_holder barrier exact index s)) = holder_granted s /\
+  holder_queued (fst (retire_holder barrier exact index s)) = holder_queued s.
+Proof.
+  destruct s as [granted queued prior]. unfold retire_holder. simpl.
+  destruct (barrier && exact), prior, granted, queued; simpl; auto.
+Qed.
+
+Theorem retirement_receipt_precludes_new_grant barrier exact index s next receipt :
+  retire_holder barrier exact index s = (next, Some receipt) ->
+  holder_may_acquire next = false /\ holder_retired_at next = Some receipt.
+Proof.
+  unfold retire_holder. destruct (barrier && exact); try discriminate.
+  destruct (holder_retired_at s) eqn:E.
+  - intros H. inversion H; subst. unfold holder_may_acquire. now rewrite E.
+  - destruct (holder_granted s || holder_queued s); try discriminate.
+    intros H. inversion H. auto.
+Qed.
+
+Theorem exact_retirement_retry_returns_first_receipt next index receipt :
+  holder_retired_at next = Some receipt ->
+  retire_holder true true index next = (next, Some receipt).
+Proof. intros E. unfold retire_holder. simpl. now rewrite E. Qed.
