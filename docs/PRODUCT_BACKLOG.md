@@ -5420,9 +5420,20 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
-**Taken — snajpagent, detached bounded rebake validation:** exercise one
-private admitted worker, exact single-member read custody and serial owner
-handoff on Linux FUSE. No new release executor or cold-import behavior.
+**Detached bounded rebake validation, private Linux FUSE trial:** while a
+single admitted worker held a raw read pin, a mounted attribute request
+and a signed observation of the live predecessor completed. The worker
+issued 44 positioned reads (277,106 bytes) for the exact fit; the owner
+issued the four reserved final-root reads and selected transaction 8.
+When canceled after debiting a body but before submitting it, the worker
+kept its pin, drained that body and its receipt reread after release, and
+never started the next object. The canceled attempt wrote nothing and
+reopened transaction 7. A byte-identical receipt reissue after validation
+also left transaction 7 selected; no member I/O followed the fault check.
+Both refusals preserved the file and retained snapshot after `SIGKILL`.
+This does not test interrupting an in-flight kernel read or a release
+executor. Trace summary SHA-256:
+`fcd9d59454e1b99f23f3b6c52dd54d09a03e8e770d56f872f4cb8f28c80a8d20`.
 
 **Bounded signed rebake carrier, private Linux FUSE trial:** the serial
 validator and final typed-root reread exhausted the exact grant: 9 metadata

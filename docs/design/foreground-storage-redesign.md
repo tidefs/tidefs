@@ -1491,6 +1491,25 @@ are userspace request counts, not physical I/O or a bound on owner hold.
 The trial held the owner, refused paged manifests and redirects, and did
 not exercise those refusals or change the release reader or publisher.
 
+A subsequent private FUSE trial captured a read-only raw source under the
+owner and ran the same bounded signed walk on one worker admitted by the
+existing worker budget. No Store or Pool borrow crossed to the worker.
+While a read held the pin, a mounted attribute request and a separate
+signed observation of the predecessor completed. The worker's exact fit
+still took 44 positioned reads; the owner did not repeat the walk and
+issued the four reserved final-root reads before selection. Independent
+maintenance could run before handoff; its I/O is not part of this grant.
+
+Canceling a debited read at the gate before submission kept the pin until
+the worker completed the body and receipt reads. The worker discarded the
+result without visiting the next object. The supervisor kept the job until
+join, and a duplicate ticket did not start new work. Reissuing an identical
+destination receipt after join caused the exact-slot comparison to refuse
+before the final reread. Both refusals recovered the predecessor after a
+process cut. This gate was in userspace: it does not establish cancellation
+or buffer custody for a request already issued to a kernel provider, or
+qualify a new release executor.
+
 Two traces of the existing raw-singleton publisher separated its typed-root
 reread from the canonical Pool commit. After the reread, the commit made
 19 member reads (6,732 bytes), four writes (1,788 bytes), and five sync
