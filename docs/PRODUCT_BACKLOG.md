@@ -10781,10 +10781,15 @@ a separately enrolled reader took the allowance after a voter change.
 The bypassed reader kept fetching, and the successor's warm read needed
 no RXE payload. This checks a node-local limit, not a cluster-wide limit.
 
-**Taken — Pool cache delivery:** recover a drained block grant when its
-saved return never committed before a voter election. Exercise the real
-ublk drain and authenticated return before allowing any reuse. A stopped
-process without a drain checkpoint still cannot return its grant.
+`cluster volume-recover-return` can now recover a drained block grant
+whose return did not reach quorum before a voter election. It retries the
+saved round first. If the grant is still outstanding, it can save a newer
+recall for the same grant and return it without reopening the holder. In
+the Linux ublk test, the old build left the grant reserved. The new build
+confirmed the return twice at the same committed index, then a different
+holder read the original data and wrote a new block. Missing, damaged,
+and wrong-grant checkpoints were refused. This does not reclaim a grant
+without a drain checkpoint or enable a cluster-wide RAM limit.
 
 An experimental clustered ublk reader passes a checked receive into
 private block staging instead of reconstructing and hashing the same
