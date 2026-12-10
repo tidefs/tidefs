@@ -5600,6 +5600,11 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
+**Taken — snajpagent, mixed FUSE drain attribution:** on the roomy
+singleton benchmark, separate file sync from deferred work and clean
+export. No append-pressure, overwrite-policy, or export implementation
+change.
+
 **The mounted path that rebake would share misses the OpenZFS gate.**
 Release `tidefs/tidefs@acb41b073` and OpenZFS ran the same 64 pairs of a
 128 KiB positioned read and a separate file's 4 KiB overwrite plus
