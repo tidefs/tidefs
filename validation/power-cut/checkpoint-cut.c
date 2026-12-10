@@ -331,19 +331,21 @@ int fsync(int fd)
     return rc;
 }
 
-/* Damage the exact selected span metadata, then return the changed bytes
- * in the successful read. Only an agreed pair on the guest test disk arms
- * this fault; a successor with just one selecting write cannot trigger it. */
-static void damage_selected_span_metadata(int fd, void *buf, size_t count, off64_t offset,
+/* Damage the selected predecessor, returning the changed byte in a
+ * successful read. Only an agreed pair on the guest test disk arms this
+ * fault; a successor with just one selecting write cannot trigger it. */
+static void damage_selected_metadata(int fd, void *buf, size_t count, off64_t offset,
     ssize_t (*get)(int, void *, size_t, off64_t))
 {
-    static _Thread_local uint64_t tip, generation, inventory_len;
+    static _Thread_local uint64_t tip, generation, inventory_len, selected_birth, tail_len;
+    static _Thread_local off64_t tail;
     const char *descriptor = "/damage-selected-span-descriptor";
     const char *inventory = "/damage-selected-span-inventory";
+    const char *receipt = "/damage-selected-receipt-body";
     if (count == 88 && offset == 278528) {
-        tip = 0;
-        inventory_len = 0;
-        if ((access(descriptor, F_OK) && access(inventory, F_OK)) ||
+        tip = inventory_len = selected_birth = 0;
+        tail = 0;
+        if ((access(descriptor, F_OK) && access(inventory, F_OK) && access(receipt, F_OK)) ||
             memcmp(buf, "TFRAWSEL", 8)) return;
         struct stat target, opened;
         unsigned char mate[88];
@@ -362,6 +364,18 @@ static void damage_selected_span_metadata(int fd, void *buf, size_t count, off64
         if (inventory_len) arm = descriptor;
     } else if (offset == (off64_t)(tip + 4096) && count == inventory_len) {
         arm = inventory;
+    } else if (inventory_len && count == 80 && offset == 286720 && !access(receipt, F_OK)) {
+        unsigned char mate[80];
+        if (get(fd, mate, sizeof mate, 282624) == sizeof mate && !memcmp(buf, mate, sizeof mate))
+            selected_birth = le64_at((unsigned char *)buf + 8);
+    } else if (selected_birth && count == 96 && !memcmp(buf, "VLOSREC1", 8) &&
+               !memcmp((unsigned char *)buf + 56, "TFSPRCPT", 8) &&
+               le64_at((unsigned char *)buf + 16) == selected_birth) {
+        // Replay skips the PUT body. Match only the full exact receipt tail.
+        tail = offset + 96;
+        tail_len = le64_at((unsigned char *)buf + 24) + 16 + 112;
+    } else if (tail && offset == tail && count == tail_len) {
+        arm = receipt;
     }
     if (!arm || unlink(arm)) return;
     tip = 0;
@@ -383,7 +397,7 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
     ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
     if (!real) _exit(43);
     ssize_t n = real(fd, buf, count, offset);
-    if (n > 0 && (size_t)n == count) damage_selected_span_metadata(fd, buf, count, offset, real);
+    if (n > 0 && (size_t)n == count) damage_selected_metadata(fd, buf, count, offset, real);
     // The consumer issues no I/O while armed. On the background thread,
     // fail a historical receipt header, not a readback after publication.
     if (n == 96 && gettid() != getpid() && !memcmp(buf, "VLOSREC1", 8) &&

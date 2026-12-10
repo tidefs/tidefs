@@ -106,6 +106,7 @@ inventory-inject|inventory-receipt-inject|inventory-metadata-*)
         inventory-receipt-inject) : > /replace-inventory-receipt-selector;;
         inventory-metadata-descriptor) : > /damage-selected-span-descriptor;;
         inventory-metadata-inventory) : > /damage-selected-span-inventory;;
+        inventory-metadata-receipt-body) : > /damage-selected-receipt-body;;
         *) : > /fail-raw-inventory-selector;;
     esac
     m2-consumer volume-fence-inventory-churn /dev/ublkb0
@@ -120,11 +121,14 @@ inventory-inject|inventory-receipt-inject|inventory-metadata-*)
     echo M2:raw-inventory-fence-refused
     while :; do $bb sleep 30; done
     ;;
-selected-metadata-refuse)
+selected-metadata-refuse|selected-receipt-body-refuse)
     rc=0
     $bb timeout 8 tidefsctl block attach "$volume" --devices /dev/vda >/retry.log 2>&1 || rc=$?
     [ "$rc" != 0 ] && [ "$rc" -lt 124 ] && [ ! -e /dev/ublkb0 ]
-    $bb grep -Eq 'selected raw checkpoint digest differs|invalid selected raw span descriptor' /retry.log
+    case "$phase" in
+        selected-receipt-body-refuse) $bb grep -Fq 'checksum mismatch' /retry.log;;
+        *) $bb grep -Eq 'selected raw checkpoint digest differs|invalid selected raw span descriptor' /retry.log;;
+    esac
     echo M2:raw-inventory-selected-metadata-cold-refused
     exit 0
     ;;

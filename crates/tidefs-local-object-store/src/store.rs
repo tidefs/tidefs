@@ -16762,14 +16762,23 @@ mod block_device_open_tests {
 
     #[test]
     fn raw_checkpoint_fences_a_changed_receipt_selector_before_reusing_history() {
-        raw_checkpoint_with_receipt_fault(false, true);
+        raw_checkpoint_with_receipt_fault(false, true, false);
+    }
+
+    #[test]
+    fn raw_checkpoint_fences_a_changed_selected_receipt_body() {
+        raw_checkpoint_with_receipt_fault(false, false, true);
     }
 
     fn raw_checkpoint_with_selected_receipt(change_location: bool) {
-        raw_checkpoint_with_receipt_fault(change_location, false);
+        raw_checkpoint_with_receipt_fault(change_location, false, false);
     }
 
-    fn raw_checkpoint_with_receipt_fault(change_location: bool, change_selector: bool) {
+    fn raw_checkpoint_with_receipt_fault(
+        change_location: bool,
+        change_selector: bool,
+        change_body: bool,
+    ) {
         let dir = tempdir().unwrap();
         let mut image = dir.path().join("member.img");
         File::create(&image).unwrap().set_len(64 << 20).unwrap();
@@ -16838,6 +16847,18 @@ mod block_device_open_tests {
                 Err(StoreError::InvalidOptions { reason: CHECKPOINT_RECEIPT_LOCATION_CHANGED })));
             assert!(store.ensure_writable("test refused receipt location").is_err());
             assert!(gate.transition_requires_reopen());
+        } else if change_body {
+            let media = OpenOptions::new().read(true).write(true).open(&image).unwrap();
+            let mut original = [0];
+            media.read_exact_at(&mut original, exact.payload_offset).unwrap();
+            media.write_all_at(&[original[0] ^ 1], exact.payload_offset).unwrap();
+            media.sync_data().unwrap();
+            assert!(matches!(store.install_raw_checkpoint(plan, &mut Vec::new()),
+                Err(StoreError::ChecksumMismatch { offset, .. }) if offset == exact.payload_offset));
+            assert!(store.ensure_writable("test refused changed receipt body").is_err());
+            assert!(gate.transition_requires_reopen());
+            media.write_all_at(&original, exact.payload_offset).unwrap();
+            media.sync_data().unwrap();
         } else if let Some(operation) = injected_read {
             assert!(matches!(store.install_raw_checkpoint(plan, &mut Vec::new()),
                 Err(StoreError::Io { operation: actual, source, .. })
