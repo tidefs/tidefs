@@ -5338,10 +5338,20 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
-**Taken — snajpagent, bounded signed rebake carrier:** exercise an explicit
-body and control grant through the signed mounted loader and final typed-root
-reread on a private singleton FUSE fixture. No cold-import, selector-writing,
-or release changes.
+**Bounded signed rebake carrier, private Linux FUSE trial:** the serial
+validator and final typed-root reread exhausted the exact grant: 9 metadata
+bodies (1,624 bytes), 3 content bodies (262,364 bytes), and 36 control
+requests (14,520 bytes). The trace counted 48 positioned member reads and
+278,508 bytes in those two stages. One byte less content credit stopped
+after the next receipt but before the chunk header or body. One fewer
+metadata read or control request stopped before the next receipt. All
+three refusals skipped the final reread, wrote nothing after staging, and
+reopened transaction 7 after `SIGKILL`. The exact fit reopened transaction 8;
+all four retained the original snapshot and file bytes. This tests an inline
+manifest under the serial owner, not detached execution, paged manifests,
+dedup targets, or a release path. Canonical commit I/O follows the validation
+grant. Trace summary SHA-256:
+`c010c23669ab92a49dddb9fd3fc4a17d48bd9730e4dc9785198eec3617a25e55`.
 
 **Complete rebake validation waves:** the design reuses the signed loader's
 checks with a bounded receipt reader and candidate bytes, without falling

@@ -1476,6 +1476,21 @@ the signed validation and typed-root verification boundaries. Do not copy
 the diagnostic's thread-local hook or reset the budget between those steps.
 Keep the canonical predecessor check and existing publication fence.
 
+A later private Linux FUSE trial passed the grant explicitly. It reused
+the signed comparison with bounded candidate bytes, checked the exact
+payload and receipt slots, and spent the final-root reserve only inside
+the publisher's typed-root check. The inline successor fit 9 metadata
+bodies (1,624 bytes), 3 content bodies (262,364 bytes), and 36 control
+requests (14,520 bytes). `strace` saw 44 positioned reads in preparation
+and four in the final check. With one less content byte, the last chunk
+issued only its first receipt read. With one fewer metadata read or
+control request, the next object's receipt was not read. All refusals
+left the staged member image unchanged and recovered the predecessor
+after a process cut; the exact fit reopened the signed successor. These
+are userspace request counts, not physical I/O or a bound on owner hold.
+The trial held the owner, refused paged manifests and redirects, and did
+not exercise those refusals or change the release reader or publisher.
+
 Two traces of the existing raw-singleton publisher separated its typed-root
 reread from the canonical Pool commit. After the reread, the commit made
 19 member reads (6,732 bytes), four writes (1,788 bytes), and five sync
