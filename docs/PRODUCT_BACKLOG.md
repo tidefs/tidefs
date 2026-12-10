@@ -1163,6 +1163,11 @@ FUSE synced during held first-root encoding for a write crossing the
 candidate. The flush did not reply early. Direct reads and reopen verified
 the writes and neighboring holes. Live publication checks are unchanged.
 
+**Taken — mounted ublk empty-map write planning (snajpagent):** plan
+bounded writes to a first leaf without the Pool lock when the selected
+volume handle has no committed map. Keep committed fresh-leaf loading,
+capacity reservation and publication unchanged.
+
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
