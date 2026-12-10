@@ -145,3 +145,38 @@ Qed.
 Print Assumptions admitted_body_fits_before_issue.
 Print Assumptions smaller_receipt_does_not_admit_a_larger_body.
 Print Assumptions no_delivery_without_issue_and_fresh_authority.
+
+(* One post-publication observation. On a directly attached raw member
+   with zero configured or attached replicas, the copy scan would see the
+   exact slot already read by strict get. No reuse across a write, barrier,
+   or a later request. The owning writer excludes intervening mutation;
+   the model does not promise to detect spontaneous damage after a read. *)
+Definition exact_publication_copy (expected : nat) observed :=
+  match observed with Some value => Nat.eqb expected value | None => false end.
+
+Definition scan_publication expected primary others :=
+  exact_publication_copy expected primary &&
+  forallb (exact_publication_copy expected) others.
+
+Definition verify_publication (sole_slot : bool) expected primary others :=
+  if sole_slot then exact_publication_copy expected primary
+  else scan_publication expected primary others.
+
+Theorem one_raw_slot_preserves_full_publication_check expected primary :
+  verify_publication true expected primary nil = scan_publication expected primary nil.
+Proof. unfold verify_publication, scan_publication. simpl. now rewrite andb_true_r. Qed.
+
+Theorem raw_sole_slot_requires_exact_observed_bytes expected primary :
+  verify_publication true expected primary nil = true -> primary = Some expected.
+Proof.
+  destruct primary as [value|]; simpl; [|discriminate].
+  rewrite Nat.eqb_eq. now intros ->.
+Qed.
+
+Theorem multiple_slots_still_all_checked expected primary others :
+  verify_publication false expected primary others = scan_publication expected primary others.
+Proof. reflexivity. Qed.
+
+Print Assumptions one_raw_slot_preserves_full_publication_check.
+Print Assumptions raw_sole_slot_requires_exact_observed_bytes.
+Print Assumptions multiple_slots_still_all_checked.

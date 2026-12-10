@@ -6657,8 +6657,16 @@ impl Pool {
                         "placement receipt publication verification found a non-identical receipt copy",
                 });
             }
-            let physical = self.devices[idx].placement_receipt_candidates_for_key(receipt_key)?;
-            if physical.is_empty() || physical.iter().any(|payload| payload != &encoded) {
+            // On a direct raw member with no replicas, strict get read the
+            // only slot the physical scan would visit. Check its wire bytes
+            // as well as the decoded receipt; the two checks are not equivalent.
+            let converged = if self.devices[idx].has_single_raw_receipt_slot() {
+                raw == encoded
+            } else {
+                let physical = self.devices[idx].placement_receipt_candidates_for_key(receipt_key)?;
+                !physical.is_empty() && physical.iter().all(|payload| payload == &encoded)
+            };
+            if !converged {
                 return Err(StoreError::InvalidOptions {
                     reason: "placement receipt publication did not converge across physical copies",
                 });
