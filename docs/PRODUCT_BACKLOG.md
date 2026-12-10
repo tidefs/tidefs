@@ -1539,6 +1539,13 @@ full-manifest work and serialized create path instead.
 QA log SHA-256:
 `48714e12a347cb94425c186ba7d12ad41f25025420654204e534914b59adb9f1`.
 
+**Taken — session three, wide FUSE directory commit cost.** Measure the
+current installed raw singleton path, then remove the largest avoidable
+filesystem-side work in periodic directory sync. Keep exact successor
+selection and first refusal, and verify predecessor/successor replay and
+snapshot protection. This covers filesystem transaction staging, not Pool
+checkpoint barriers, raw-append inventory geometry, or the FUSE archive path.
+
 **Cold singleton filesystem import reads metadata in bounded windows.**
 After authenticating the manifest, the filesystem reads up to 64 rows at
 a time using at most four admitted workers. They borrow the raw member's
