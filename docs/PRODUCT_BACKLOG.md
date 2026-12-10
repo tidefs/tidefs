@@ -5884,11 +5884,14 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
-**Taken — Pool cache delivery, sustained reference:** alternate three long
-4 KiB QD1 exact-read pairs on the ordinary standalone named ublk path and
-OpenZFS zvol. Seed and sync once, reopen independently, use the same loop
-geometry and warmed address sequence, and report throughput, p95 and steal
-per run. A noisy or slower result does not qualify new cache policy.
+Three [sustained warm-read pairs](../validation/standalone-zvol-read/) each
+checked 65,536 exact 4 KiB reads per carrier. Standalone named ublk ran at
+1,733 IOPS and 0.684 ms median p95, versus 8,537 IOPS and 0.137 ms on the
+zvol. The zvol p95 spread reached 10.3%, over the 5% allowance. A separate
+trace found eight calls and 68,908 member bytes per 4 KiB TideFS read,
+including the full allocation record. Loop reads stayed low in the timing
+runs. This identifies warm read amplification without qualifying new cache
+policy or changing the runtime.
 
 The warm zvol alone still fails the timing noise gate on shared Linux QA.
 Four batches of 4,096 exact direct reads each used a 512 KiB working set,
