@@ -10829,6 +10829,10 @@ holder read the original data and wrote a new block. Missing, damaged,
 and wrong-grant checkpoints were refused. This does not reclaim a grant
 without a drain checkpoint or enable a cluster-wide RAM limit.
 
+**Taken — Pool cache delivery:** test the ordered peer RAM allowance when
+an admitted reader drains but its return cannot reach quorum before an
+election. Keep the experiment separate from shipped cache policy.
+
 An experimental clustered ublk reader passes a checked receive into
 private block staging instead of reconstructing and hashing the same
 frame again. The receipt binds the fragment, grant and exact staging
