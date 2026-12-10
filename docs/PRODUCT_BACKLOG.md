@@ -16841,12 +16841,27 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
-**Taken — session six, remove the duplicate read of the prepared singleton root.**
-Use the exact indexed root bytes from the existing post-barrier read of the
-bounded shared checkpoint, before either selector changes. Keep the receipt
-birth and parent check, independent post-selection verification, flushes,
-and all receipt and span predecessor checks. This covers the named ublk
-shared prepare, not receipt selection, physical reuse, or per-dataset intent.
+**Mounted named ublk reads the prepared singleton root once.** The installed
+`e9a9f9581` control read the new root frame twice before the first receipt
+selector write. `786305c55` reuses the existing authenticated prefix
+read for the exact indexed root and keeps configured read verification.
+The receipt birth and parent check, independent selector syncs, and
+post-selection checks still read the member independently.
+[SingletonPreparePrefix](../proofs/local-root/SingletonPreparePrefix.v)
+checks the exact observation under one owner turn; it does not model device
+failures after that read. All eight focused raw checkpoint tests passed.
+
+The exact default Nix install from `2903c796a511d8d5908ddeb1b26e7fb214ede6ab`
+passed `--ordinary-ublk-prefix` and `--ordinary-ublk-receipt-witness` in
+Linux `7.0.0-44-generic` KVM. The mounted gate observed one prepared-root
+read and recovered the exact data after separate cuts before selection and
+after the first selector sync. Standalone selector-loss and damaged-receipt
+arms also behaved as expected. This removes one read, not a backing flush;
+it does not establish a throughput gain, parity with zvol, or physical
+power-loss qualification. Installed CLI SHA-256:
+`0041ac283eacd8d8faa19716d7b74a819b8d5d83f06cc6fb31488b41c7c0b6e5`.
+Combined gate log SHA-256:
+`9467909d9b965f8a674da6f6b709c597d77c4b5a3be8fde1134ee6ead22a129e`.
 
 **Named volume writeback reuses the selected Pool root size.** `d035ab196`
 shares the serial filesystem rebake sizing rule when the dataset and
