@@ -471,10 +471,11 @@ verifies named volume snapshots through a local FUSE or standalone ublk owner.
 Use `tidefsctl volume scrub <pool>/<volume>` (optionally `--json`) to verify
 one live local volume through its current Pool owner. It checks the committed
 generation selected when the scan starts, not unsynced writes or later commits.
-On a two-copy local mirror, live and retained volume scrub require both copies
-of every referenced object to match the committed digest. A readable survivor
-alone does not pass. Other volume layouts verify logical objects using the
-Pool's read policy, not every copy or shard. Neither command detaches volumes or
+On a single-copy Pool, both commands require a current placement receipt and
+verify the referenced object against the committed digest. On a two-copy local
+mirror, both copies must match. Readable bytes alone do not pass either check.
+Other volume layouts verify logical objects using the Pool's read policy, not
+every copy or shard. Neither command detaches volumes or
 attempts repairs. `pool scrub` still scans current mounted filesystem content;
 none of these checks scans the whole Pool.
 

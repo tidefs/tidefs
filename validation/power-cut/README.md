@@ -411,9 +411,13 @@ Use `--volume-scrub` to check the live and retained volumes together. Damage
 one generation at a time: only the scrub of that generation may fail.
 Check the live disk sequence, the unaffected guard page, and the unchanged
 member hashes across both commands. The damaged live page must return `EIO`.
-The FUSE owner must still verify the filesystem snapshot and export.
+The FUSE owner must still verify the filesystem snapshot and export. Two more
+arms damage only the placement receipt for a retained or live payload after
+each owner starts. The affected scrub must fail while direct ublk reads still
+return exact bytes. Both owners must leave the damaged media unchanged. The
+fixture restores the original receipt byte before closing each owner.
 
-Use `--volume-scrub-mirror` for the same three boots on a two-copy mirror.
+Use `--volume-scrub-mirror` for the intact and two payload-damage boots on a two-copy mirror.
 Damage the retained payload on the first member and, in a separate boot, the
 live payload on the second member. Only the affected generation may fail
 scrub; a direct block read must still return exact live bytes from the

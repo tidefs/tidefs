@@ -5,7 +5,7 @@ use super::*;
 /// One committed capture, independent of the current catalog path or export.
 pub struct VolumeScrub {
     pin: VolumeReadPin,
-    mirror_epoch: Option<u64>,
+    placement: VolumeScrubPlacement,
     geometry: VolumeGeometry,
     pending: Vec<(u8, u64, ImmutableObjectRef)>,
     payloads: Vec<volume_ranges::Span>,
@@ -41,13 +41,11 @@ impl PoolRuntime {
         }
         let (_, reference, snapshot) = self.open_volume_snapshot(path)?;
         let (_, volume) = self.validate_volume_snapshot(path, reference, &snapshot)?;
-        let mirror_epoch = mirror_epoch(&self.pool);
-        if mirror_epoch.is_some() {
-            verify_mirror_root(&self.pool, reference)?;
-            verify_mirror_root(&self.pool, snapshot.source_reference)?;
-        }
+        let placement = VolumeScrubPlacement::capture(&self.pool);
+        placement.verify_root(&self.pool, reference)?;
+        placement.verify_root(&self.pool, snapshot.source_reference)?;
         let pin = VolumeReadPin::new(&self.volume_read_pins, snapshot.source_reference)?;
-        Ok(Some(VolumeScrub::new(pin, mirror_epoch, volume, Some(snapshot.snapshot_generation))))
+        Ok(Some(VolumeScrub::new(pin, placement, volume, Some(snapshot.snapshot_generation))))
     }
 
     /// Capture one authenticated committed local volume root, independent of
@@ -62,35 +60,71 @@ impl PoolRuntime {
         {
             return Err(PoolRuntimeError::InvalidVolume("scrub requires a local volume owner"));
         }
-        let mirror_epoch = mirror_epoch(&self.pool);
-        if mirror_epoch.is_some() {
-            verify_mirror_root(&self.pool, volume.committed_reference)?;
-        }
-        Ok(VolumeScrub::new(volume.read_pin, mirror_epoch, volume.root, None))
+        let placement = VolumeScrubPlacement::capture(&self.pool);
+        placement.verify_root(&self.pool, volume.committed_reference)?;
+        Ok(VolumeScrub::new(volume.read_pin, placement, volume.root, None))
     }
 }
 
-fn mirror_epoch(pool: &Pool) -> Option<u64> {
-    (pool.redundancy_policy() == (PoolRedundancyPolicy::Replicated { copies: 2 }))
-        .then(|| pool.placement_epoch())
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum VolumeScrubPlacement {
+    Singleton(u64),
+    Mirror(u64),
+    Logical,
 }
 
-fn verify_mirror_root(pool: &Pool, reference: DatasetRootRef) -> Result<()> {
-    pool.read_verified_mirror_payload(reference.object_key, reference.digest)?;
-    Ok(())
+impl VolumeScrubPlacement {
+    fn capture(pool: &Pool) -> Self {
+        match pool.redundancy_policy() {
+            PoolRedundancyPolicy::Replicated { copies: 1 } => Self::Singleton(pool.placement_epoch()),
+            PoolRedundancyPolicy::Replicated { copies: 2 } => Self::Mirror(pool.placement_epoch()),
+            _ => Self::Logical,
+        }
+    }
+
+    fn verify_root(self, pool: &Pool, reference: DatasetRootRef) -> Result<()> {
+        // Logical captures already verified their root while decoding it.
+        if self != Self::Logical {
+            self.load(pool, ImmutableObjectRef {
+                object_key: reference.object_key,
+                digest: reference.digest,
+            })?;
+        }
+        Ok(())
+    }
+
+    fn load(self, pool: &Pool, reference: ImmutableObjectRef) -> Result<Vec<u8>> {
+        match self {
+            Self::Singleton(_) => {
+                let (payload, receipt) = pool
+                    .get_with_current_receipt(DeviceIoClass::Data, reference.object_key)?
+                    .ok_or(PoolRuntimeError::CorruptRoot("scrub found no current placement receipt"))?;
+                if receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+                    || receipt.payload_digest != reference.digest
+                {
+                    return Err(PoolRuntimeError::CorruptRoot(
+                        "scrub placement receipt does not match the captured object's digest and layout",
+                    ));
+                }
+                Ok(payload)
+            }
+            Self::Mirror(_) => Ok(pool.read_verified_mirror_payload(reference.object_key, reference.digest)?),
+            Self::Logical => load_immutable_ref(pool, reference),
+        }
+    }
 }
 
 impl VolumeScrub {
     fn new(
         pin: VolumeReadPin,
-        mirror_epoch: Option<u64>,
+        placement: VolumeScrubPlacement,
         volume: VolumeRoot,
         snapshot_generation: Option<u64>,
     ) -> Self {
         let level = volume.geometry.map_level() + 1;
         Self {
             pin,
-            mirror_epoch,
+            placement,
             geometry: volume.geometry,
             pending: volume.map_root.into_iter().map(|root| (level, 0, root)).collect(),
             payloads: Vec::new(),
@@ -113,18 +147,12 @@ impl VolumeScrub {
         if runtime.publication_requires_reopen() {
             return Err(PoolRuntimeError::PublicationRequiresReopen);
         }
-        if mirror_epoch(&runtime.pool) != self.mirror_epoch {
+        if VolumeScrubPlacement::capture(&runtime.pool) != self.placement {
             return Err(PoolRuntimeError::InvalidVolume(
-                "mirror placement changed during volume scrub; retry the scrub",
+                "placement changed during volume scrub; retry the scrub",
             ));
         }
-        let load = |reference: ImmutableObjectRef| {
-            if self.mirror_epoch.is_some() {
-                Ok(runtime.pool.read_verified_mirror_payload(reference.object_key, reference.digest)?)
-            } else {
-                load_immutable_ref(&runtime.pool, reference)
-            }
-        };
+        let load = |reference| self.placement.load(&runtime.pool, reference);
         if !self.payloads.is_empty() {
             for _ in 0..8 {
                 let Some(&span) = self.payloads.last() else {
