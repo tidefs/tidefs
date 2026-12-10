@@ -27,6 +27,7 @@ impl Canonical {
         d: &Domain,
         dir: &Path,
         node: u64,
+        roster: [u8; 32],
         create: bool,
     ) -> io::Result<(Self, LogStore)> {
         if !d.canonical_volume() || !d.valid_mode() || owner.pool().pool_guid() != d.pool {
@@ -44,11 +45,11 @@ impl Canonical {
         let binding = owner.replicated_volume_journal(&path, d.dataset, d.root)
             .map_err(io::Error::other)?;
         let (store, identity) = match fs::symlink_metadata(dir) {
-            Ok(metadata) if metadata.is_dir() => LogStore::reopen_volume(dir, d, node)?,
+            Ok(metadata) if metadata.is_dir() => LogStore::reopen_volume(dir, d, node, roster)?,
             Ok(_) => return Err(io::Error::new(io::ErrorKind::InvalidInput, "voter journal must be a directory, not a symlink")),
             Err(e) if e.kind() == io::ErrorKind::NotFound && create && binding.is_none() => {
                 owner.verify_volume_commit(&path, d.dataset, d.root).map_err(io::Error::other)?;
-                LogStore::create_volume(dir, d.clone(), node)?
+                LogStore::create_volume(dir, d.clone(), node, roster)?
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound && binding.is_some() => {
                 return Err(io::Error::new(io::ErrorKind::NotFound,
@@ -219,7 +220,7 @@ mod tests {
         }
 
         fn open(&self, dir: &Path, create: bool) -> io::Result<(Canonical, LogStore)> {
-            Canonical::open(self.owner(), "vol".to_owned(), &self.domain, dir, 1, create)
+            Canonical::open(self.owner(), "vol".to_owned(), &self.domain, dir, 1, [1; 32], create)
         }
     }
 
@@ -227,7 +228,7 @@ mod tests {
     fn interrupted_volume_enrollment_resumes_only_with_its_original_journal() {
         let seed = Seed::new();
         let dir = seed.dir.path().join("voter");
-        let (store, identity) = LogStore::create_volume(&dir, seed.domain.clone(), 1).unwrap();
+        let (store, identity) = LogStore::create_volume(&dir, seed.domain.clone(), 1, [1; 32]).unwrap();
         drop(store);
         let image = fs::read(dir.join("image")).unwrap();
         assert!(seed.open(&dir, false).is_err());
@@ -243,7 +244,7 @@ mod tests {
         let missing = seed.dir.path().join("missing");
         assert_eq!(seed.open(&missing, true).err().unwrap().kind(), io::ErrorKind::NotFound);
         assert!(!missing.exists());
-        let (store, wrong) = LogStore::create_volume(&missing, seed.domain.clone(), 1).unwrap();
+        let (store, wrong) = LogStore::create_volume(&missing, seed.domain.clone(), 1, [1; 32]).unwrap();
         assert_ne!(identity, wrong);
         drop(store);
         let other = fs::read(missing.join("image")).unwrap();
@@ -258,7 +259,7 @@ mod tests {
     async fn fresh_member_cannot_bind_to_a_journal_that_entered_raft() {
         let seed = Seed::new();
         let dir = seed.dir.path().join("voter");
-        let (mut store, _) = LogStore::create_volume(&dir, seed.domain.clone(), 1).unwrap();
+        let (mut store, _) = LogStore::create_volume(&dir, seed.domain.clone(), 1, [1; 32]).unwrap();
         store.blocking_append([crate::E {
             log_id: LogId::default(),
             payload: EntryPayload::Membership(Membership::new(vec![BTreeSet::from([1, 2, 3])], ())),

@@ -52,9 +52,19 @@ fn header(d: &Domain, from: Sender, s: Stamp, len: usize) -> io::Result<[u8; HEA
 // close_notify as the authenticated end of this exact length-delimited frame.
 const END: [u8; 4] = *b"TEND";
 
+pub(super) fn peer_root(domain: &Domain, roster: Option<[u8; 32]>) -> [u8; 32] {
+    let root = domain.wire_root();
+    let Some(roster) = roster else { return root };
+    let mut h = blake3::Hasher::new_derive_key("TideFS authenticated fixed block peer domain");
+    h.update(&root);
+    h.update(&roster);
+    *h.finalize().as_bytes()
+}
+
 pub(super) async fn write(
     stream: &mut (impl AsyncWrite + Unpin),
     d: &Domain,
+    peer_root: &[u8; 32],
     from: Sender,
     s: Stamp,
     payload: &[u8],
@@ -62,7 +72,7 @@ pub(super) async fn write(
     let h = header(d, from, s, 48 + payload.len())?;
     stream.write_all(&h).await?;
     stream.write_all(&d.dataset).await?;
-    stream.write_all(&d.wire_root()).await?;
+    stream.write_all(peer_root).await?;
     stream.write_all(payload).await?;
     stream.write_all(&END).await?;
     stream.flush().await
@@ -70,6 +80,7 @@ pub(super) async fn write(
 pub(super) async fn read(
     stream: &mut (impl AsyncRead + Unpin),
     d: &Domain,
+    peer_root: &[u8; 32],
     from: Sender,
     reply: Option<Stamp>,
 ) -> io::Result<(Stamp, Vec<u8>)> {
@@ -91,7 +102,7 @@ pub(super) async fn read(
     }
     let mut view = [0; 48];
     stream.read_exact(&mut view).await?;
-    if view[..16] != d.dataset || view[16..] != d.wire_root() {
+    if view[..16] != d.dataset || view[16..] != *peer_root {
         return Err(bad());
     }
     let mut b = vec![0; n - 48];
@@ -386,6 +397,7 @@ mod tests {
         write(
             &mut bytes,
             &d,
+            &peer_root(&d, None),
             sender,
             Stamp {
                 kind: APPEND + 1,
@@ -395,14 +407,14 @@ mod tests {
         )
         .await
         .unwrap();
-        let (_, ack) = read(&mut &bytes[..], &d, sender, Some(st)).await.unwrap();
+        let (_, ack) = read(&mut &bytes[..], &d, &peer_root(&d, None), sender, Some(st)).await.unwrap();
         assert_eq!(ack, [0]);
         let different_geometry = Domain {
             filesystem: false,
             volume_bytes: 64 << 20,
             ..d.clone()
         };
-        assert!(read(&mut &bytes[..], &different_geometry, sender, Some(st))
+        assert!(read(&mut &bytes[..], &different_geometry, &peer_root(&different_geometry, None), sender, Some(st))
             .await
             .is_err());
         for offset in [
@@ -427,12 +439,12 @@ mod tests {
             let mut altered = bytes.clone();
             altered[offset] ^= 1;
             assert!(
-                read(&mut &altered[..], &d, sender, Some(st)).await.is_err(),
+                read(&mut &altered[..], &d, &peer_root(&d, None), sender, Some(st)).await.is_err(),
                 "offset {offset}"
             );
         }
         for len in bytes.len() - END.len()..bytes.len() {
-            assert!(read(&mut &bytes[..len], &d, sender, Some(st))
+            assert!(read(&mut &bytes[..len], &d, &peer_root(&d, None), sender, Some(st))
                 .await
                 .is_err());
         }

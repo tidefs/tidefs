@@ -316,7 +316,7 @@ fn fixture_services(
     let roster: [Peer; 3] = std::array::from_fn(|_| {
         peer(
             String::from_utf8(get(input)).unwrap().parse().unwrap(),
-            epoch,
+            1,
             get(input).into(),
         )
     });

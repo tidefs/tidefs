@@ -53,6 +53,7 @@ pub struct Voter {
     node: u64,
     fresh: bool,
     domain: Domain,
+    roster: Option<[u8; 32]>,
     core: Raft<Types>,
     applied: Machine,
     read_checks: Arc<ReadChecks>,
@@ -106,7 +107,7 @@ impl Voter {
         dir: &Path,
         domain: Domain,
         node: u64,
-        network: impl RaftNetworkFactory<Types>,
+        network: impl transport::CanonicalNetwork,
         owner: tidefs_pool_runtime::PoolRuntime,
         path: String,
         create: bool,
@@ -114,7 +115,9 @@ impl Voter {
         if domain.filesystem || !(1..=3).contains(&node) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let (canonical, mut store) = canonical::Canonical::open(owner, path, &domain, dir, node, create)?;
+        let roster = network.roster_for(&domain, node)?;
+        let (canonical, mut store) =
+            canonical::Canonical::open(owner, path, &domain, dir, node, roster, create)?;
         let mut applied = Machine::new(domain.clone(), Some(volume::Volume::canonical(canonical)));
         replay_canonical(&mut store, &mut applied).await?;
         Self::start(domain, node, network, store, applied, create).await
@@ -160,6 +163,7 @@ impl Voter {
         }
         .validate()
         .map_err(io::Error::other)?;
+        let roster = store.roster()?;
         let core = Raft::new(node, Arc::new(config), network, store, applied.clone())
             .await
             .map_err(io::Error::other)?;
@@ -167,6 +171,7 @@ impl Voter {
             node,
             fresh,
             domain,
+            roster,
             core,
             applied,
             read_checks: Arc::new(ReadChecks::new()),
@@ -459,6 +464,14 @@ impl Voter {
     }
     pub(crate) fn matches(&self, id: u64, domain: &Domain) -> bool {
         self.node == id && &self.domain == domain
+    }
+    pub(crate) fn matches_peer_transport(
+        &self,
+        id: u64,
+        domain: &Domain,
+        roster: Option<[u8; 32]>,
+    ) -> bool {
+        self.matches(id, domain) && self.roster == roster
     }
     fn peer(&self, id: u64, vote: openraft::Vote<u64>) -> io::Result<()> {
         if !(1..=3).contains(&id) || id == self.node || vote.leader_id.voted_for() != Some(id) {

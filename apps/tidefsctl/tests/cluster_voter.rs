@@ -66,6 +66,16 @@ impl Config {
         command
     }
     fn command_with_root(&self, slot: u64, create: bool, pool: &str, root: &str) -> Command {
+        self.command_with_roster(slot, create, pool, root, [1, 1, 1])
+    }
+    fn command_with_roster(
+        &self,
+        slot: u64,
+        create: bool,
+        pool: &str,
+        root: &str,
+        incarnations: [u64; 3],
+    ) -> Command {
         let mut cmd = cli_command();
         cmd.args(["cluster", "voter", "--pool-id", pool])
             .args(["--dataset-id", &"34".repeat(16), "--root", root])
@@ -79,7 +89,8 @@ impl Config {
             .arg("--peer-address")
             .args(self.address.map(|a| a.to_string()))
             .args(["--peer-name", "localhost", "localhost", "localhost"])
-            .args(["--peer-incarnation", "1", "1", "1"])
+            .arg("--peer-incarnation")
+            .args(incarnations.map(|n| n.to_string()))
             .arg("--peer-certificate")
             .args((1..=3).map(|id| self.dir.join(format!("leaf-{id}.der"))));
         if create {
@@ -301,6 +312,17 @@ fn voter_checks_existing_pool_volume_before_opening_journal() {
     assert_eq!(fs::read(state2.join("image")).unwrap(), image2);
     start_replica(&replica); // cut after binding, before consensus
     assert_eq!(fs::read(state2.join("image")).unwrap(), image2);
+
+    for create in [false, true] {
+        let changed = config.command_with_roster(2, create, &pool, &digest, [1, 1, 2])
+            .args(["--volume", "test", "--devices"]).arg(&replica)
+            .output().unwrap();
+        let refusal = String::from_utf8_lossy(&changed.stderr);
+        assert!(!changed.status.success() && !refusal.contains("listening on"), "{refusal}");
+        assert!(refusal.contains("original authenticated roster"), "{refusal}");
+    }
+    assert_eq!(fs::read(state2.join("image")).unwrap(), image2);
+    eprintln!("changing a peer incarnation cannot reopen or re-enroll the original member");
 
     fs::rename(&state2, &retained).unwrap();
     let missing = slot2(&replica, true).output().unwrap();

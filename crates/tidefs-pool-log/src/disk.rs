@@ -14,7 +14,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 mod journal;
-use journal::{Boundary, Span};
+use journal::{Boundary, Span, VolumeJournal};
 
 struct Disk {
     dir: PathBuf,
@@ -121,8 +121,13 @@ impl LogStore {
         File::open(dir.parent().ok_or_else(invalid)?)?.sync_all()?;
         Ok(Self::opened(dir, owner, entries, boundary, vec![]))
     }
-    pub(super) fn create_volume(dir: &Path, domain: Domain, node: u64) -> io::Result<(Self, [u8; 32])> {
-        if !domain.canonical_volume() || !domain.valid_mode() {
+    pub(super) fn create_volume(
+        dir: &Path,
+        domain: Domain,
+        node: u64,
+        roster: [u8; 32],
+    ) -> io::Result<(Self, [u8; 32])> {
+        if !domain.canonical_volume() || !domain.valid_mode() || roster == [0; 32] {
             return Err(invalid());
         }
         let parent = dir.parent().ok_or_else(invalid)?;
@@ -132,7 +137,8 @@ impl LogStore {
         if identity == [0; 32] {
             return Err(invalid());
         }
-        let boundary = Self::initial_boundary(domain, node, None, Some(identity))?;
+        let boundary =
+            Self::initial_boundary(domain, node, None, Some(VolumeJournal { id: identity, roster }))?;
         // The name used to reopen a voter never exposes half a journal.
         // Keep the initialized owner descriptor locked across publication.
         let stage = tempfile::Builder::new().prefix(".volume-journal-").tempdir_in(parent)?;
@@ -145,7 +151,12 @@ impl LogStore {
         parent_fd.sync_all()?;
         Ok((Self::opened(dir, owner, entries, boundary, vec![]), identity))
     }
-    fn initial_boundary(domain: Domain, node: u64, filesystem_journal: Option<[u8; 32]>, volume_journal: Option<[u8; 32]>) -> io::Result<Boundary> {
+    fn initial_boundary(
+        domain: Domain,
+        node: u64,
+        filesystem_journal: Option<[u8; 32]>,
+        volume_journal: Option<VolumeJournal>,
+    ) -> io::Result<Boundary> {
         if !(1..=3).contains(&node) {
             return Err(invalid());
         }
@@ -168,21 +179,31 @@ impl LogStore {
         Ok((owner, entries))
     }
     pub fn reopen_node(dir: &Path, domain: &Domain, node: u64) -> io::Result<Self> {
-        let (store, boundary) = Self::reopen(dir, domain, node)?;
+        let (store, boundary) = Self::reopen(dir, domain, node, None)?;
         if boundary.volume_journal.is_some() || domain.filesystem || domain.canonical_volume() {
             return Err(invalid());
         }
         Ok(store)
     }
     pub(super) fn reopen_filesystem(dir: &Path, domain: &Domain, node: u64) -> io::Result<(Self, [u8; 32])> {
-        let (store, boundary) = Self::reopen(dir, domain, node)?;
+        let (store, boundary) = Self::reopen(dir, domain, node, None)?;
         Ok((store, boundary.filesystem_journal.ok_or_else(invalid)?))
     }
-    pub(super) fn reopen_volume(dir: &Path, domain: &Domain, node: u64) -> io::Result<(Self, [u8; 32])> {
-        let (store, boundary) = Self::reopen(dir, domain, node)?;
-        Ok((store, boundary.volume_journal.ok_or_else(invalid)?))
+    pub(super) fn reopen_volume(
+        dir: &Path,
+        domain: &Domain,
+        node: u64,
+        roster: [u8; 32],
+    ) -> io::Result<(Self, [u8; 32])> {
+        let (store, boundary) = Self::reopen(dir, domain, node, Some(roster))?;
+        Ok((store, boundary.volume_journal.ok_or_else(invalid)?.id))
     }
-    fn reopen(dir: &Path, domain: &Domain, node: u64) -> io::Result<(Self, Boundary)> {
+    fn reopen(
+        dir: &Path,
+        domain: &Domain,
+        node: u64,
+        roster: Option<[u8; 32]>,
+    ) -> io::Result<(Self, Boundary)> {
         let owner = OpenOptions::new().write(true).open(dir.join("owner"))?;
         flock(&owner, FlockOperation::NonBlockingLockExclusive)?;
         let boundary = Boundary::read(dir)?;
@@ -193,9 +214,15 @@ impl LogStore {
             || (domain.filesystem && domain.volume_bytes != 0)
             || boundary.volume_journal.is_some() != domain.canonical_volume()
             || boundary.filesystem_journal == Some([0; 32])
-            || boundary.volume_journal == Some([0; 32])
+            || boundary.volume_journal.as_ref().is_some_and(|j| j.id == [0; 32] || j.roster == [0; 32])
         {
             return Err(invalid());
+        }
+        if boundary.volume_journal.as_ref().map(|j| j.roster) != roster {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "voter journal requires its original authenticated roster",
+            ));
         }
         let mut entries = OpenOptions::new()
             .read(true)
@@ -268,6 +295,10 @@ impl LogStore {
         Err(io::Error::other(
             "filesystem cursor is ahead of the committed journal",
         ))
+    }
+    pub(super) fn roster(&self) -> io::Result<Option<[u8; 32]>> {
+        let d = self.0.lock().map_err(|_| invalid())?;
+        Ok(d.boundary.volume_journal.as_ref().map(|j| j.roster))
     }
     pub(super) fn pristine(&self) -> io::Result<bool> {
         let d = self.0.lock().map_err(|_| invalid())?;
@@ -410,7 +441,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let dir = t.path().join("voter");
         let domain = crate::test_volume_domain();
-        let (mut s, identity) = LogStore::create_volume(&dir, domain.clone(), 1).unwrap();
+        let (mut s, identity) = LogStore::create_volume(&dir, domain.clone(), 1, [1; 32]).unwrap();
         let id = |term, index| Id::new(CommittedLeaderId::new(term, 0), index);
         s.blocking_append([
             E {
@@ -442,7 +473,7 @@ mod tests {
         assert!(fs::metadata(dir.join("entries")).unwrap().len() > tail);
         fs::remove_dir(dir.join("image.next")).unwrap();
 
-        let (mut s, reopened) = LogStore::reopen_volume(&dir, &domain, 1).unwrap();
+        let (mut s, reopened) = LogStore::reopen_volume(&dir, &domain, 1, [1; 32]).unwrap();
         assert_eq!(identity, reopened);
         assert_eq!(s.get_log_state().await.unwrap().last_log_id, Some(id(1, 1)));
         s.blocking_append([E {
@@ -463,7 +494,7 @@ mod tests {
         log.seek(SeekFrom::Start(tail + 4)).unwrap();
         log.write_all(&[0; 32]).unwrap();
         log.sync_all().unwrap();
-        assert!(LogStore::reopen_volume(&dir, &domain, 1).is_err());
+        assert!(LogStore::reopen_volume(&dir, &domain, 1, [1; 32]).is_err());
     }
 
     #[tokio::test]

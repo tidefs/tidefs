@@ -21,15 +21,22 @@ const ZERO: [u8; ALIGN] = [0; ALIGN];
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct VolumeJournal {
+    pub id: [u8; 32],
+    pub roster: [u8; 32],
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Boundary {
     pub domain: Domain,
     pub node: u64,
     /// A filesystem voter must match this exact member enrollment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filesystem_journal: Option<[u8; 32]>,
-    /// Identity sealed into this voter slot's canonical volume binding.
+    /// Local binding identity and the fixed authenticated consensus roster.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub volume_journal: Option<[u8; 32]>,
+    pub volume_journal: Option<VolumeJournal>,
     pub vote: Option<Vote<u64>>,
     pub committed: Option<Id>,
     pub end: u64,
@@ -72,8 +79,9 @@ impl Boundary {
         if let Some(identity) = self.filesystem_journal {
             h.update(&identity);
         }
-        if let Some(identity) = self.volume_journal {
-            h.update(&identity);
+        if let Some(journal) = &self.volume_journal {
+            h.update(&journal.id);
+            h.update(&journal.roster);
         }
         h
     }

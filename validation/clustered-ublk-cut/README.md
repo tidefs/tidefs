@@ -73,6 +73,14 @@ state, re-run the same `--create` invocation with the same media and state
 path. If it reports that the journal already contains Raft state, restart
 without `--create` using the original journal, media, and seed report.
 
+Keep the original slot order, pinned voter leaves, and member incarnations.
+Those three identities are sealed in each block voter journal. A voter that
+reopens with different identities refuses before starting Raft. Fresh voters
+enrolled with conflicting rosters cannot count each other's messages, even
+if they pin some of the same peers. Addresses and certificate server names
+are routes to those pins, not membership changes. Changing a leaf or member
+incarnation is not a supported replacement procedure.
+
 A bound copy with a missing or different journal cannot serve or create a
 replacement journal. Stop and recover the original pair; do not restore an
 earlier journal or copy the bound media from another slot. A stage directory

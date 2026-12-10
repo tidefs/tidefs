@@ -17,6 +17,30 @@ Proof. intros N [A _] [B _] P E. subst k. apply P. apply (proj1 (NoDup_nth_error
  - apply nth_error_Some; rewrite A; discriminate.
  - now rewrite A, B.
 Qed.
+(* The digest is modeled as exact equality of the ordered voter identities.
+   A route is only a way to reach a pin: rebuilding a transport after restart
+   may change addresses without creating a different membership. *)
+Record voter_identity := VoterIdentity { leaf_pin:nat; member_incarnation:nat }.
+Definition roster := list voter_identity.
+Definition reopen_roster (persisted configured:roster) := persisted = configured.
+Definition dispatch_from (persisted presented:roster) (slot leaf generation:nat) :=
+  persisted = presented /\
+  nth_error persisted slot = Some (VoterIdentity leaf generation).
+
+Theorem changed_roster_cannot_reopen persisted configured :
+  persisted <> configured -> ~ reopen_roster persisted configured.
+Proof. unfold reopen_roster. auto. Qed.
+
+Theorem shared_pin_cannot_cross_rosters persisted presented slot leaf generation :
+  persisted <> presented ->
+  ~ dispatch_from persisted presented slot leaf generation.
+Proof. unfold dispatch_from. intuition. Qed.
+
+Theorem dispatched_peer_is_exact_durable_identity persisted configured remote slot leaf generation :
+  reopen_roster persisted configured -> dispatch_from configured remote slot leaf generation ->
+  dispatch_from persisted remote slot leaf generation.
+Proof. unfold reopen_roster. intros -> H. exact H. Qed.
+
 (* Optional partial match is qualified against the actual (term,index) IDs of
    this append, never merely a reported numeric index. *)
 Definition logid := (nat*nat)%type.

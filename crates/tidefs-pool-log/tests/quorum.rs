@@ -43,6 +43,13 @@ struct Link {
     to: u64,
     refuse_probe: bool,
 }
+impl tidefs_pool_log::transport::CanonicalNetwork for Factory {
+    fn roster_for(&self, _: &Domain, slot: u64) -> io::Result<[u8; 32]> {
+        assert_eq!(self.me, slot);
+        Ok([1; 32])
+    }
+}
+
 impl RaftNetworkFactory<Types> for Factory {
     type Network = Link;
     async fn new_client(&mut self, target: u64, _: &BasicNode) -> Link {

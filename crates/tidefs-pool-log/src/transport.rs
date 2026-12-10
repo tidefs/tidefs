@@ -107,8 +107,27 @@ pub struct Peer {
     pub incarnation: NonZeroU64,
     pub leaf: CertificateDer<'static>,
 }
+/// A canonical block transport supplies the fixed roster of the connections
+/// on which it counts votes. The socket implementation derives this directly
+/// from the TLS pins and member incarnations, never from a caller's digest.
+pub trait CanonicalNetwork: RaftNetworkFactory<Types> {
+    fn roster_for(&self, domain: &Domain, slot: u64) -> io::Result<[u8; 32]>;
+}
+
+fn roster_digest(peers: &[Peer; 3]) -> [u8; 32] {
+    let mut h = blake3::Hasher::new_derive_key("TideFS fixed block voter roster");
+    for (i, p) in peers.iter().enumerate() {
+        h.update(&(i as u64 + 1).to_le_bytes());
+        h.update(&p.incarnation.get().to_le_bytes());
+        h.update(blake3::hash(p.leaf.as_ref()).as_bytes());
+    }
+    *h.finalize().as_bytes()
+}
+
 struct Inner {
     domain: Domain,
+    roster: Option<[u8; 32]>,
+    wire_root: [u8; 32],
     me: Sender,
     peers: [Peer; 3],
     accept: TlsAcceptor,
@@ -162,8 +181,12 @@ impl VoterNet {
         };
         let accept = crate::tls::server(&[ALPN], roots.clone(), chain.clone(), key.clone_key())?;
         let connect = crate::tls::client(ALPN, roots, chain, key)?;
+        let roster = domain.canonical_volume().then(|| roster_digest(&peers));
+        let wire_root = wire::peer_root(&domain, roster);
         Ok(Self(Arc::new(Inner {
             domain,
+            roster,
+            wire_root,
             me,
             peers,
             accept,
@@ -178,7 +201,7 @@ impl VoterNet {
     /// Aborting this future also aborts its connection workers. An already
     /// submitted append may still finish; disconnect does not roll it back.
     pub async fn serve(&self, l: TcpListener, v: Voter) -> io::Result<()> {
-        if !v.matches(self.0.me.id, &self.0.domain) {
+        if !v.matches_peer_transport(self.0.me.id, &self.0.domain, self.0.roster) {
             return Err(denied());
         }
         let mut work = JoinSet::new();
@@ -226,7 +249,7 @@ impl VoterNet {
         let mut previous_round = 0;
         loop {
             timeout(CALL_LIMIT, async {
-                let (stamp, body) = wire::read(&mut tls, d, from, None).await?;
+                let (stamp, body) = wire::read(&mut tls, d, &self.0.wire_root, from, None).await?;
                 if stamp.round <= previous_round {
                     return Err(wire::bad());
                 }
@@ -244,6 +267,7 @@ impl VoterNet {
                 wire::write(
                     &mut tls,
                     d,
+                    &self.0.wire_root,
                     self.0.me,
                     Stamp {
                         kind: stamp.kind + 1,
@@ -259,6 +283,16 @@ impl VoterNet {
         }
     }
 }
+impl CanonicalNetwork for VoterNet {
+    fn roster_for(&self, domain: &Domain, slot: u64) -> io::Result<[u8; 32]> {
+        let n = &self.0;
+        if &n.domain != domain || n.me.id != slot {
+            return Err(denied());
+        }
+        n.roster.ok_or_else(denied)
+    }
+}
+
 pub struct Link {
     net: VoterNet,
     to: u64,
@@ -312,10 +346,11 @@ impl Link {
                 }
                 tls
             };
-            wire::write(&mut tls, &n.domain, n.me, st, &body).await?;
+            wire::write(&mut tls, &n.domain, &n.wire_root, n.me, st, &body).await?;
             let (_, reply) = wire::read(
                 &mut tls,
                 &n.domain,
+                &n.wire_root,
                 Sender {
                     id: self.to,
                     incarnation: p.incarnation.get(),

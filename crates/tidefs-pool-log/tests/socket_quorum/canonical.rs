@@ -97,18 +97,14 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
                 listeners.push(TcpListener::bind("127.0.0.1:0").await.unwrap());
                 holder_service.push(TcpListener::bind("127.0.0.1:0").await.unwrap());
             }
-            let (pi, hi) = if create {
-                (Nz::MIN, Nz::new(4).unwrap())
-            } else {
-                (Nz::new(2).unwrap(), Nz::new(5).unwrap())
-            };
+            let hi = Nz::new(if create { 4 } else { 5 }).unwrap();
             let peer = |l: &TcpListener, key: usize, incarnation| Peer {
                 addr: l.local_addr().unwrap(),
                 name: "localhost".try_into().unwrap(),
                 incarnation,
                 leaf: creds[key].cert.clone(),
             };
-            let peers = std::array::from_fn(|i| peer(&listeners[i], i, pi));
+            let peers = std::array::from_fn(|i| peer(&listeners[i], i, Nz::MIN));
             let services = std::array::from_fn(|i| peer(&holder_service[i], 6 + i, hi));
             let mut nodes = BTreeMap::new();
             let mut tasks = Vec::new();

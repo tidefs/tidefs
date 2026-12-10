@@ -104,6 +104,58 @@ async fn leader(nodes: &BTreeMap<u64, Voter>) -> u64 {
 // These tests introduce deliberate voter failures. Isolate election experiments
 // from each other's scheduling load; the fixtures do not qualify loaded-host timing.
 static ELECTION_EXPERIMENT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[tokio::test]
+async fn shared_pins_cannot_exchange_consensus_messages_across_block_rosters() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, member) = canonical::seed(dir.path(), [63; 16]);
+    let (roots, creds, _) = credentials();
+    let listeners = [
+        TcpListener::bind("127.0.0.1:0").await.unwrap(),
+        TcpListener::bind("127.0.0.1:0").await.unwrap(),
+        TcpListener::bind("127.0.0.1:0").await.unwrap(),
+    ];
+    let peers = std::array::from_fn(|i| Peer {
+        addr: listeners[i].local_addr().unwrap(),
+        name: "localhost".try_into().unwrap(),
+        incarnation: Nz::MIN,
+        leaf: creds[i].cert.clone(),
+    });
+    let net = |slot: usize, roster| {
+        VoterNet::new(
+            d.clone(), slot as u64 + 1, roster, roots.clone(),
+            vec![creds[slot].cert.clone()], creds[slot].key.clone_key(),
+        ).unwrap()
+    };
+    let receiver = net(1, peers.clone());
+    let voter = Voter::open_canonical(
+        &dir.path().join("voter"), d.clone(), 2, receiver.clone(),
+        canonical::owner(dir.path(), &member), "vol".to_owned(), true,
+    ).await.unwrap();
+    let [_, listener, _] = listeners;
+    let serving = voter.clone();
+    let serve = tokio::spawn(async move { receiver.serve(listener, serving).await });
+    let opt = || RPCOption::new(Duration::from_secs(2));
+
+    // Both endpoints still trust and pin each other; only the third slot
+    // disagrees. Neither an election request nor an append may reach Raft.
+    let mut conflicting = peers.clone();
+    conflicting[2].leaf = creds[3].cert.clone();
+    let mut sender = net(0, conflicting);
+    let mut link = sender.new_client(2, &BasicNode::default()).await;
+    assert!(link.vote(VoteRequest::new(Vote::new(11, 1), None), opt()).await.is_err());
+    assert!(link.append_entries(AppendEntriesRequest {
+        vote: Vote::new_committed(11, 1), prev_log_id: None, entries: vec![], leader_commit: None,
+    }, opt()).await.is_err());
+    assert_eq!(voter.metrics().current_term, 0);
+
+    let mut sender = net(0, peers);
+    let mut link = sender.new_client(2, &BasicNode::default()).await;
+    assert!(link.vote(VoteRequest::new(Vote::new(11, 1), None), opt()).await.is_ok());
+    serve.abort();
+    voter.stop().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn only_enrolled_socket_peers_can_elect_and_preserve_a_reservation() {
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
