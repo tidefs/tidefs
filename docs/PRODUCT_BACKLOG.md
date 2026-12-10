@@ -3106,10 +3106,19 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, detached first-chunk receipt consumption:**
-Check whether the mounted first-chunk route can carry exact verified leaf
-identity into manifest construction without a second member-body read.
-Preserve strict user reads, conflicting-key refusal and root selection.
+**Detached first-chunk receipt consumption, private candidate:** the Linux
+runtime `7b0b04837` passed the exact applied leaf receipt and current raw
+identity to the manifest builder instead of submitting the leaf again.
+The paired mounted fixture, with the same host service, counted two full
+additional reads of the 64 KiB leaf in the previous binary (`414f141fa`)
+and none through `fsync` in the candidate. The original stable write
+readback was unchanged. After read-only reopen, the direct read fetched
+the member leaf and returned exact bytes; changing one member byte made a
+subsequent direct read return `EIO`. Seven candidate mounted rows, the
+paired control, and six integration tests passed. Fixture `36de6357a`.
+This removes redundant I/O from the aligned, first-chunk trial only. It
+does not qualify synchronous manifest or root I/O, buffered writes, or
+performance against OpenZFS. Keep the runtime off `master`.
 
 **Detached frame revalidation, private candidate:** `53c09c18b` separates
 frame completion from member submission. The mounted owner checks the

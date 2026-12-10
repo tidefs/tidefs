@@ -1852,6 +1852,18 @@ implementation or the kernel transport. The trial still assembles the
 filesystem chunk in ingress, uses per-job copies before the sealed handoff,
 and does not implement the registered-slot or demand-scaling design.
 
+Consume the newly applied first-chunk receipt directly when constructing
+its manifest. Bind the prepared chunk to the receipt's scoped key, encoded
+length and digests, and compare the exact installed locator and receipt
+identity with the current Pool index. If that identity has moved, use the
+strict existing path. The stable body and receipt readbacks still run;
+only redundant publication reads are avoided. User reads and recovery
+still verify the payload normally. The existing
+[RetainedEntryEvidence.v](../../proofs/local-root/RetainedEntryEvidence.v)
+model requires the full reference and the current birth to agree; it does
+not model the disk or digest implementation. Neither the receipt nor the
+manifest selects the inode version by itself.
+
 On the local Linux import path, pass the provider a shared lock on the
 exact admitted import record. Takeover and clean export require the
 conflicting exclusive lock. The provider must retain that open file
