@@ -63,4 +63,12 @@ Section Write.
   Theorem changed_second_receipt_requires_guarded_layout image version birth payload_ok loaded fresh :
     seal_predecessor image version birth (false && payload_ok)%bool loaded fresh = fresh.
   Proof. apply unread_write_layout_takes_guarded_read. Qed.
+
+  Theorem chunk_receipt_must_match_manifest image birth generation length checked loaded fresh :
+    generation = false \/ length = false ->
+    seal_predecessor image true birth (generation && length && checked)%bool loaded fresh = fresh.
+  Proof.
+    intros [Mismatch | Mismatch]; rewrite Mismatch;
+      destruct generation; apply unread_write_layout_takes_guarded_read.
+  Qed.
 End Write.
