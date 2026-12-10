@@ -159,6 +159,7 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-receipt-barriers', 'detached-file-receipt-barriers-control',
                     'detached-file-receipt-barriers-cut', 'detached-file-receipt-barriers-child',
                     'detached-file-receipt-barriers-provider-loss',
+                    'detached-file-receipt-input-budget-child',
                     'detached-file-receipt-saturation', 'detached-file-receipt-saturation-child',
                     'detached-file-receipt-saturation-cut', 'detached-file-receipt-saturation-control',
                     'detached-file-receipt-saturation-provider-loss',
@@ -192,7 +193,8 @@ receipt_media_cut = {'detached-file-receipt-prefix-cut': 'prefix',
 manifest_hold = scenario.startswith('detached-file-receipt-manifest-hold')
 manifest_hold_control = scenario.endswith('-manifest-hold-control')
 receipt_hold = scenario.startswith('detached-file-receipt')
-body_saturation = scenario.startswith('detached-file-receipt-saturation')
+input_budget = scenario == 'detached-file-receipt-input-budget-child'
+body_saturation = scenario.startswith('detached-file-receipt-saturation') or input_budget
 saturation_control = scenario == 'detached-file-receipt-saturation-control'
 saturation_provider_loss = scenario == 'detached-file-receipt-saturation-provider-loss'
 file_barriers = scenario.startswith('detached-file-receipt-barriers')
@@ -295,6 +297,8 @@ class Pool:
             mount_env['TIDEFS_FUSE_OP_DIAGNOSTICS'] = '1'
             if (file_barriers or body_saturation) and not barriers_control:
                 mount_env['TIDEFS_TEST_DEFER_FILE_BARRIERS'] = '1'
+        if input_budget:
+            mount_env['TIDEFS_TEST_DETACHED_INPUT_SLOTS'] = '3'
         if detached_file:
             mount_env['TIDEFS_CONTENT_CHUNK_SIZE'] = '65536'
         with self.log.open('ab') as log:
@@ -801,6 +805,50 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     assert not select([held.stdout, second.stdout], [], [], .1)[0], 'receipt wait acknowledged a write'
                     assert other.stat().st_size == 0 and first.stat().st_size == 0
                     live_queued, canceled, overflow = (parked_writers if body_saturation else (None, None, None))
+                    if input_budget:
+                        # Two live payloads on different datasets plus one
+                        # parked input exhaust this Pool's three-chunk cap.
+                        parked = live_queued
+                        parked.stdin.write(b'g')
+                        parked.stdin.flush()
+                        count = lambda: a.log.read_bytes().count(b'fuse write parked')
+                        until(lambda: count() == 1, parked)
+                        canceled.stdin.write(b'g')
+                        canceled.stdin.flush()
+                        assert select([canceled.stdout], [], [], 4)[0]
+                        assert canceled.stdout.readline() == b'error 11\n'
+                        assert b'detached input byte limit refused len=65536' in a.log.read_bytes()
+                        assert count() == 1
+                        parked.send_signal(signal.SIGUSR1)
+                        assert select([parked.stdout], [], [], 4)[0]
+                        assert parked.stdout.readline() == b'error 4\n'
+                        for actor in [parked, canceled]:
+                            actor.stdin.write(b'c')
+                            actor.stdin.flush()
+                            assert actor.communicate(timeout=6)[0] == b'' and actor.returncode == 0
+                        retry = direct_writer(parked_paths[1], row / 'queued-data-1')
+                        retry.stdin.write(b'g')
+                        retry.stdin.flush()
+                        until(lambda: count() == 2, retry)
+                        with a.member.open('rb') as member, mmap.mmap(member.fileno(), 0, access=mmap.ACCESS_READ) as media:
+                            assert all(media.find(data[:64]) < 0 for data in parked_payloads)
+                        release.write(b'g')
+                        for actor in [held, second, retry]:
+                            assert select([actor.stdout], [], [], 8)[0] and actor.stdout.readline() == b'write\n'
+                        for actor in [held, second, retry]:
+                            actor.stdin.write(b's')
+                            actor.stdin.flush()
+                            out, err = actor.communicate(timeout=10)
+                            assert actor.returncode == 0 and out == b'sync\n', (out, err)
+                        a.export()
+                        a.start('--read-only')
+                        until(lambda: mounted(other_dir), a.owner)
+                        a.exact()
+                        assert first.read_bytes() == held_payload and other.read_bytes() == other_payload
+                        assert [path.read_bytes() for path in parked_paths] == [b'', parked_payloads[1], b'']
+                        a.export()
+                        print(f'{scenario}: refused before copy, canceled parked input, retried and reopened exactly')
+                        raise SystemExit(0)
                     if body_saturation:
                         def parked_count():
                             return a.log.read_bytes().count(b'fuse write parked')
