@@ -5977,6 +5977,16 @@ cut the held Pool recovered its predecessor, and the peer's acknowledged
 bytes reopened exactly. This is the native control, not host-wide sharing.
 See the [current call stacks and hold](../validation/performance/hosted-singleton/NATIVE-BODY-WAIT.md).
 
+**Hosted singleton stable body barrier, private candidate:** on a single
+shared provider, a second ordinary writer installed and verified its body
+on the held mount. One cut selected only that second file. A peer Pool
+synced through the same provider; with one write worker, both new writes
+waited while the peer read lane returned exact data. Takeover refused
+while the provider held the first body. This qualifies the [causal test on
+the older private runtime](../validation/performance/hosted-singleton/HOSTED-BODY-WAIT.md),
+not the current mounted carrier or matched performance. Port the detached
+body contract without replacing current allocation and root recovery.
+
 **Current singleton FUSE prepublication:** combined preparation used
 fewer owner member sync calls than forcing the split. Most combined
 commits took the protected route: the single-prefix prepare fit but
