@@ -12055,6 +12055,26 @@ owner-loss checks in both profiles but still left short files on copy two.
 Keep both private experiments off `master` and keep the repeated-copy gate
 open.
 
+A bounded mixed-size source exposed the publication demand independently
+of the write size. In both FUSE profiles on a 256 MiB singleton, the pinned
+script exited zero, but copying an existing 378-byte file successfully
+truncated it and then got `ENOSPC` on the first write. The Pool priced
+about 140,000 bytes for the closure. The selected windows had 67,195 bytes
+left in strict mode and 26,597 bytes in writeback, with room for the new
+inventory rows. The batch included a 122,404-byte frame; a separate trace
+identified the 122,180-byte payload as an inline transaction manifest, not
+file data. Pass two retained only 40 of the 191 previously exact files in
+each profile. These are private instrumented runs, not a released fix or
+cold recovery evidence.
+
+Use the complete framed publication, including that manifest and the
+accounting suffix, as the handoff input even for a sub-grain write. Do not
+provision from the write length or record birth alone. Inventory selection
+can keep the same record birth while changing the placement window, so the
+mounted owner must replan on the selected layout and recheck the complete
+closure against the next checkpoint's reserved staging. The existing
+allocator and mounted ownership split is unchanged.
+
 The subsequent bounded relocation candidate (`c0dc17ef`, VM branch
 `session3/refill-dec9-adjacent`) completed all six copies and recovered exact
 bytes and metadata after owner kill once in each FUSE profile. The same
