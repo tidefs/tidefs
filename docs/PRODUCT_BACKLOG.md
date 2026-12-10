@@ -2250,6 +2250,13 @@ repeated the mounted error checks and both exact read passes. The
 16,384-file stock comparison and the aligned file-sync comparison
 both remain short of the OpenZFS target.
 
+**Taken — session eight, one strict barrier for a new pending reclaim row.**
+Check whether the existing strict Store barrier can also cover one fresh,
+non-authorizing reclaim row on the default single-member mount. Keep the
+placement receipt, scan tail, member sync and exact row readback. Leave
+replacement evidence, removals, selector changes and other carriers on the
+existing path. Exercise the file fsync boundary and failures before shipping.
+
 **Reuse the verified selector barrier for ordinary singleton roots.**
 After the root and its dependencies are written, the Pool reuses the second
 selector sync only if this publication selected the receipt at the current
