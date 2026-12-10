@@ -998,6 +998,7 @@ fn validate_clustered_lease(
 }
 
 fn map_pool_runtime_error(error: tidefs_pool_runtime::PoolRuntimeError) -> BackendError {
+    use tidefs_local_object_store::StoreError;
     use tidefs_pool_runtime::PoolRuntimeError;
     match error {
         PoolRuntimeError::Bounds => BackendError::OutOfBounds,
@@ -1006,9 +1007,19 @@ fn map_pool_runtime_error(error: tidefs_pool_runtime::PoolRuntimeError) -> Backe
             BackendError::AlreadyExported
         }
         PoolRuntimeError::PhysicalNoSpace { .. } => BackendError::NoSpace,
-        PoolRuntimeError::Store(tidefs_local_object_store::StoreError::NoSpace) => {
-            BackendError::NoSpace
-        }
+        PoolRuntimeError::Store(StoreError::NoSpace) => BackendError::NoSpace,
+        // These failures come from the stored volume or its backing objects,
+        // not from the sector range supplied by the kernel.
+        error @ (PoolRuntimeError::CorruptRoot(_)
+        | PoolRuntimeError::MissingRoot(_)
+        | PoolRuntimeError::InvalidVolume(_)
+        | PoolRuntimeError::Store(
+            StoreError::CorruptHeader { .. }
+            | StoreError::ChecksumMismatch { .. }
+            | StoreError::ProductionIntegrityMismatch { .. }
+            | StoreError::ContentAddressMismatch { .. }
+            | StoreError::ObjectChecksumMismatch { .. },
+        )) => BackendError::Io(std::io::Error::other(error)),
         PoolRuntimeError::ExternalMutationAuthorityExpired { .. } => {
             BackendError::ClusterAuthorityExpired
         }
@@ -1161,6 +1172,21 @@ mod ublk_io_backend_tests {
         UBLK_IO_OP_DISCARD, UBLK_IO_OP_FLUSH, UBLK_IO_OP_READ, UBLK_IO_OP_WRITE,
         UBLK_IO_OP_WRITE_ZEROES,
     };
+
+    #[test]
+    fn named_volume_corruption_is_backing_io_not_an_invalid_range() {
+        use tidefs_pool_runtime::PoolRuntimeError;
+        let error = map_pool_runtime_error(PoolRuntimeError::CorruptRoot("missing payload"));
+        let BackendError::Io(error) = error else {
+            panic!("expected backing I/O error, got {error}");
+        };
+        assert_eq!(error.raw_os_error(), None);
+        assert!(error.to_string().contains("missing payload"));
+        assert!(matches!(map_pool_runtime_error(PoolRuntimeError::Bounds), BackendError::OutOfBounds));
+        assert!(matches!(map_pool_runtime_error(PoolRuntimeError::Store(
+            tidefs_local_object_store::StoreError::NoSpace,
+        )), BackendError::NoSpace));
+    }
 
     fn test_backend() -> (tempfile::TempDir, UblkIoFileImageBackend) {
         let dir = tempfile::tempdir().expect("tempdir");
