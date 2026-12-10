@@ -9680,6 +9680,10 @@ two chunks. Preserve strict readback, dirty credit, and root selection.
 This does not change standalone buffered close, startup scans, or the
 raw-singleton receipt readback path.
 
+**Taken — snajpagent, mounted read observation windows:** privately exercise
+bounded off-path observation of ordinary read-only FUSE reads, rejection of
+late completions, and owner-incarnation changes. No cache or routing changes.
+
 The [adaptive feedback design](design/foreground-storage-redesign.md#require-fresh-demand-after-a-change)
 requires two consecutive fresh demand windows before an optional read
 grant or tier move. Acceptance consumes both windows. Pressure, cooldown,
