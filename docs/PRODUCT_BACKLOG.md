@@ -13252,6 +13252,13 @@ and use cold admission and deliberate damage to verify the boundary.
 | Diagnostic module SHA-256 | `b5f8550a892ba0fcf28855f9868ab1889cd454c0c76b1d00194404fa3bc6f64f` |
 | Metering, comparison, and instrumentation manifest SHA-256 | `c2833926343756e87c651a0d0fdbfea6dea8561adc66cd5cf14155cf5f1be771` |
 
+**Taken — release integration (b851), native block 4 KiB digest acceleration.**
+Try computing the four independent BLAKE3 chunk chaining values together
+on eligible x86-64 kernel workers. Keep the same digest, scalar fallback,
+canonical format, durable barriers and independent inspections. Compare
+an exact build to scalar on the same host, then verify both CPU paths and
+retained/post-seal corruption. No ordinary Pool or VFS feature scope.
+
 ### M3/M7: reduce scalar kernel digest work during verification
 
 Do not land the fixed-round scalar BLAKE3 prototype. The proof checked
