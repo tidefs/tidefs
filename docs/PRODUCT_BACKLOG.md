@@ -19413,6 +19413,15 @@ Preview and exact timing log SHA-256:
 `dd5d9e83b429a5ab8fbf452e8f11e659f8be22b4589141e21292b1f1ce44e317`,
 `091a393a04b9d94c8aa0a3f9f33c2e5dafb4df69936c9679d1916ec9b524b736`.
 
+**Taken — session six, one strict-prepare barrier for the pending mirror row.**
+Keep the predecessor's receiptless row outside the combined root prefix.
+On the unchanged, healthy direct mirror, test whether the same member's
+existing strict prepare can seal this one new row without a second sync.
+Require exact row and prefix readback on both members before either
+selector moves. Exercise cuts, faults on each member, mixed FUSE/ublk and
+matched timing. This does not claim reclaim folding, selector or layout
+changes, or the earlier combined-prefix candidate below.
+
 **Not shipped — append the pending predecessor row with the mirror root.**
 The `b7de814c3` preview saved a write and flush per member per request:
 3,200 to 2,880 backing writes and 1,920 to 1,600 flushes per 160 syncs;
