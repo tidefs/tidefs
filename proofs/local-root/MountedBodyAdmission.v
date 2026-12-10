@@ -66,3 +66,21 @@ Proof.
   eapply Nat.le_trans; [now apply B | now apply Nat.mul_le_mono_r].
 Qed.
 Print Assumptions detached_node_byte_bound.
+
+(* The incoming borrow is not owned. Reserve and copy are one modeled
+   transition; reconciliation borrows the same charged copy. *)
+Definition acquire_input (cap used size : nat) : option nat :=
+  if used + size <=? cap then Some (used + size) else None.
+
+Theorem no_input_copy_beyond_credit cap used size next :
+  acquire_input cap used size = Some next ->
+  next = used + size /\ next <= cap.
+Proof.
+  unfold acquire_input. destruct (used + size <=? cap) eqn:E;
+    intro H; inversion H; subst. now apply Nat.leb_le in E.
+Qed.
+
+Theorem canceled_input_returns_exact_charge cap used size next :
+  acquire_input cap used size = Some next -> next - size = used.
+Proof. intro H. apply no_input_copy_beyond_credit in H as [-> _]. lia. Qed.
+Print Assumptions canceled_input_returns_exact_charge.
