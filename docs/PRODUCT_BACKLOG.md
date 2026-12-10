@@ -6020,6 +6020,11 @@ result](../validation/performance/hosted-singleton/CURRENT-BODY-RANGE.md).
 The next port needs exact body allocation readmission from selected and
 retained roots, not an automatic capacity split.
 
+**Taken — snajpagent, detached singleton body readmission:** verify
+an exact live and retained body census selected through the current Pool
+root before reusing a range. Use existing receipt generation authority;
+leave mounted mapping, snapshot formats, and Pool admission unchanged.
+
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
 A pre-opened writer waited in the kernel privilege check and a fresh open
