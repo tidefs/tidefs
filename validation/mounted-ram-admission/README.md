@@ -99,6 +99,16 @@ that the denied mount retains no charged inode state, a rename over a
 negative lookup leaves an open file readable, and the renamed file
 remains readable after export and reopen.
 
+Add `--siblings` to test the payload limit in one live Pool owner. The
+runner warms a file in a child dataset, then reads 170 files of 96 KiB
+and one file of 80 KiB in the root dataset. The changed charge shows
+the root replaced one of its own entries instead of bypassing retention
+or exceeding 16 MiB. The child retains its 64 KiB charge. Unmounting
+the child releases only its charge; a read-only remount reads the same
+bytes and charges them to the same dataset. The Pool keeps its one host
+slot until export. This checks retained daemon payload, not latency or
+the kernel page cache.
+
 ## Compare retention under a synced writer
 
 Run `compare.py` in the same private mount namespace and tmpfs as `run.py`:

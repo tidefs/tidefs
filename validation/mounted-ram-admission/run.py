@@ -15,6 +15,7 @@ import stat
 import subprocess as sp
 import tempfile
 import time
+from uuid import UUID
 
 
 RUNTIME = Path('/run/tidefs')
@@ -360,8 +361,106 @@ def name_budget(cli, scratch):
             'name replies did not charge their retained inode weight', before, positive, both)
 
 
-def main(cli, scratch, replacement_expected, attributes=False, names=False):
+def sibling_budget(cli, scratch):
+    pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-siblings-', dir=scratch)) / 'pool', b's')
+    print('fixture:', pool.row, flush=True)
+    target = pool.name + '/quiet'
+    quiet = pool.mnt / 'quiet'
+    quiet_data = b'q' * (64 << 10)
+    # Reach the byte limit before the daemon's 256-entry limit.
+    size = 96 << 10
+    limit = PAYLOAD_LIMIT // 2
+    count = limit // size
+    # This file needs an eviction. Its different size distinguishes a
+    # successful replacement from a read that bypassed retention.
+    final_size = 80 << 10
+    assert 0 < limit - count * size < final_size < size
+    after_replace = (count - 1) * size + final_size
+    paths = [pool.mnt / f'noisy-{i}' for i in range(count + 1)]
+
+    def contents(i):
+        return bytes((i + 1,)) * (final_size if i == count else size)
+
+    def retained(expected):
+        # A concurrent mount or background turn can decline a status probe.
+        # Retry only that typed refusal, not failed I/O or wrong accounting.
+        for _ in range(40):
+            reply = sp.run([pool.cli, 'pool', 'status', pool.name, '--json'],
+                           env=pool.env, text=True, capture_output=True, timeout=5)
+            status = json.loads(reply.stdout)
+            if reply.returncode == 0:
+                break
+            assert status.get('kind') == 'owner_busy' and status.get('retryable') is True, status
+            time.sleep(.025)
+        else:
+            raise AssertionError(('status remained busy', status))
+        assert status['mounted_cache_host_admission'] == 'reserved', status
+        data = status['mounted_read_cache']
+        assert data['limit_bytes'] == PAYLOAD_LIMIT and data['dataset_limit_bytes'] == limit, data
+        rows = {row['dataset_id']: row['retained_bytes'] for row in data['datasets']}
+        assert rows == expected and data['retained_bytes'] == sum(expected.values()), (expected, data)
+
+    with ExitStack() as cleanup:
+        cleanup.callback(pool.close)
+        policy = configure('one')
+        with pool.member.open('xb') as f:
+            f.truncate(256 << 20)
+        pool.ctl('pool', 'create', pool.name, '--file-devices', '--no-mount', '--devices', pool.member)
+        pool.mount('seed', '--options', 'noatime')
+        created = json.loads(pool.ctl('dataset', 'create', 'filesystem', target, '--json'))
+        # Create renders the catalog UUID; the governor renders its raw bytes.
+        dataset = UUID(created['id']).hex
+        assert dataset != ROOT and created['mountpoint'] == str(quiet) and mounted(quiet), created
+        with (quiet / 'keep').open('xb') as f:
+            assert f.write(quiet_data) == len(quiet_data)
+            f.flush()
+            os.fsync(f.fileno())
+        for i, path in enumerate(paths):
+            data = contents(i)
+            assert path.write_bytes(data) == len(data)
+        sp.run(['sync', '-f', pool.mnt], check=True, timeout=120)
+        pool.export()
+
+        pool.mount('pressure', '--options', 'noatime')
+        # Import restores the child at its recorded mountpoint.
+        assert mounted(quiet)
+        retained({})
+        with ExitStack() as noisy:
+            with (quiet / 'keep').open('rb', buffering=0) as hot:
+                assert hot.read(len(quiet_data)) == quiet_data
+                retained({dataset: len(quiet_data)})
+                for i, path in enumerate(paths):
+                    fd = noisy.enter_context(path.open('rb', buffering=0))
+                    data = contents(i)
+                    assert fd.read(len(data)) == data, i
+                    if i in (0, count - 1):
+                        retained({ROOT: (i + 1) * size, dataset: len(quiet_data)})
+                retained({ROOT: after_replace, dataset: len(quiet_data)})
+                os.posix_fadvise(hot.fileno(), 0, len(quiet_data), os.POSIX_FADV_DONTNEED)
+                assert os.pread(hot.fileno(), len(quiet_data), 0) == quiet_data
+                retained({ROOT: after_replace, dataset: len(quiet_data)})
+
+            pool.ctl('fs', 'umount', target)
+            assert not mounted(quiet) and mounted(pool.mnt)
+            assert_locked(policy / 'slot-0', True)
+            retained({ROOT: after_replace})
+            pool.ctl('fs', 'mount', target, quiet, '--read-only')
+            assert mounted(quiet)
+            retained({ROOT: after_replace})
+            with (quiet / 'keep').open('rb', buffering=0) as reopened:
+                assert reopened.read(len(quiet_data)) == quiet_data
+                retained({ROOT: after_replace, dataset: len(quiet_data)})
+        pool.export()
+        assert_locked(policy / 'slot-0', False)
+    print(f'{count + 1} exact reads: noisy payload {count * size} -> {after_replace} bytes; '
+          f'sibling kept {len(quiet_data)} bytes and released them on unmount', flush=True)
+
+
+def main(cli, scratch, replacement_expected, attributes=False, names=False, siblings=False):
     require_private_runtime()
+    if siblings:
+        sibling_budget(cli, scratch)
+        return
     if names:
         name_budget(cli, scratch)
         return
@@ -533,6 +632,8 @@ if __name__ == '__main__':
                       help='verify that expiring attribute replies releases their inode weight')
     mode.add_argument('--names', action='store_true',
                       help='verify positive and negative name accounting, bypass, and rename')
+    mode.add_argument('--siblings', action='store_true',
+                      help='verify payload isolation across two datasets in one live Pool')
     args = parser.parse_args()
     main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
-         args.replacement, args.attributes, args.names)
+         args.replacement, args.attributes, args.names, args.siblings)
