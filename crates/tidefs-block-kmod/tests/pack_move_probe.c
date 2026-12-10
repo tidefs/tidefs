@@ -2,6 +2,7 @@
 /* Private guest helper: hold a direct block FD and a single allocation probe
  * FD across the job. No raw device writes; scratch files must not exist. */
 #define _GNU_SOURCE
+#include <endian.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/fiemap.h>
@@ -88,6 +89,23 @@ static int read_until(int fd, const char *path) {
   }
   return -1;
 }
+static int wait_first_move(int fd) {
+  unsigned char status[72];
+  for (int n = 0; n < 30000; n++) {
+    uint64_t epoch, publishes;
+    int32_t error;
+    if (!verify(fd) || ioctl(fd, _IOR(0x7f, 0x20, status), status) < 0 ||
+        memcmp(status, "TFSPMOV1", 8) || status[52] > 1)
+      return -1;
+    memcpy(&epoch, status + 24, sizeof(epoch));
+    memcpy(&publishes, status + 40, sizeof(publishes));
+    memcpy(&error, status + 48, sizeof(error));
+    if (le64toh(epoch) == 4 && !status[52])
+      return le64toh(publishes) == 1 && !error ? n + 1 : -1;
+    usleep(100);
+  }
+  return -1;
+}
 int main(int argc, char **argv) {
   CHECK(getenv("TIDEFS_PRIVATE_KMOD_GUEST") &&
         !strcmp(getenv("TIDEFS_PRIVATE_KMOD_GUEST"), "1"));
@@ -130,18 +148,9 @@ int main(int argc, char **argv) {
   puts("KMOD-PRESSURE: 16384-byte allocation refused before handoff");
   fflush(stdout);
   CHECK(marker("/tmp/native-move-ready") == 0);
-  int reads = read_until(volume, "/tmp/native-move-published");
+  int reads = wait_first_move(volume);
   CHECK(reads > 0);
-  int ok = 0;
-  for (int n = 0; n < 1000; n++) {
-    if (fallocate(probe, 0, 0, sizeof(data)) == 0) {
-      ok = 1;
-      break;
-    }
-    CHECK(errno == ENOSPC);
-    usleep(10000);
-  }
-  CHECK(ok);
+  CHECK(fallocate(probe, 0, 0, sizeof(data)) == 0);
   off_t end = sizeof(data);
   while (end < 1024 * 1024 && fallocate(probe, 0, end, 4096) == 0)
     end += 4096;
