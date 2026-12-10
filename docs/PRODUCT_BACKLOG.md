@@ -478,11 +478,30 @@ owner recovers the acknowledged live and snapshot bytes. The transition adds
 exact pair reads before selector overwrite; it adds no layout bit or durable
 wait. `RawCheckpointActivation.v` checks the paired-witness rule.
 
-**Taken — session 926a, standalone idle retirement retry.** Check whether
-an isolated read error before planning stops the ordinary named ublk idle
-retirement worker. Restore bounded retry only for unfenced read-side I/O
-failures; preserve the Pool checkpoint gate and write-pressure admission.
-Use the original attachment, then cold-check live and snapshot bytes.
+**A transient receipt read no longer stops standalone idle retirement.**
+The old ordinary named ublk owner stopped the background worker after one
+`EIO` reading a historical receipt header. The fixed worker retries up to
+three consecutive read-side failures on its existing 50 ms tick. It stops
+on other errors or a publication fence and does not change write-pressure
+admission, selector ordering, or disk format.
+
+The Linux `7.0.0-44-generic` regression held the original descriptor idle
+after the fault. The fixed owner advanced the raw span from epoch 1 to 2
+without a foreground request. The same descriptor then completed 4,096
+synced overwrites total and allocated a previously unwritten block on the
+16 MiB member. A separate boot after `SIGKILL` of QEMU verified the live
+pages, new block, guard, and snapshot. The no-fault reuse control passed.
+Separate inventory-selector write failure and final span-selector loss
+still fenced writes and recovered the prior acknowledged data.
+
+Runtime `c592abb49780` and regression `6c91d6920155` match the tested
+non-backlog source tree `ebaef7ddc8f7`. Exact CLI SHA-256:
+`5da8ce38d7cd70af68dbee596ee88fa217b47a46e6834bc727e7dae5a03ea1b0`.
+Retry log SHA-256:
+`7a04a0e4908927433a572e81408a0335b580a47e759f31e45a7b12fcc484ed6a`.
+Five activation and 33 raw checkpoint tests passed on this revision.
+This verifies idle recovery on one local member, not physical power loss
+or OpenZFS timing.
 
 **A raw span transition verifies both new selectors before allowing writes.**
 On ordinary named Linux ublk, the old release build completed a write and
