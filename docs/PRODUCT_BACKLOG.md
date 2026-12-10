@@ -525,6 +525,13 @@ new cut/recovery log SHA-256
 `c66aeb6c9f830685db46f1fa775f2b8590d4e2c8e3481a4e8f3d2d4151b7c269`.
 This is not physical power-cut or performance qualification.
 
+**Taken — session three, live selected raw span metadata fence.**
+On ordinary named ublk, a completed online predecessor read that shows
+damage to the selected descriptor or inventory must fence the shared
+writer. A read error without mismatch evidence must remain retryable.
+This does not change cold selector repair, the selector executor, or
+which checkpoint is selected on import.
+
 **Taken — session 926a, cold raw span repair sync witness.** On ordinary
 named Linux ublk, test loss of the original span witness during the sync
 of its replacement mate. Keep the existing selector layout and barriers.
