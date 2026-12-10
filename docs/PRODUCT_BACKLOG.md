@@ -503,6 +503,12 @@ Five activation and 33 raw checkpoint tests passed on this revision.
 This verifies idle recovery on one local member, not physical power loss
 or OpenZFS timing.
 
+**Taken — session three, retry a raw checkpoint predecessor read at the same frontier.**
+The named ublk idle retry must reach installation again after an incomplete
+predecessor read, with no user append to advance the frontier. Release only
+this attempt, retaining prior no-fit records and the existing retry limit.
+Completed mismatches and selector/publication failures retain their fences.
+
 **A raw span transition verifies both new selectors before allowing writes.**
 On ordinary named Linux ublk, the old release build completed a write and
 flush after the first new span selector was erased during the second
