@@ -4487,6 +4487,10 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
+**Taken — snajpagent, signed rebake canonical root sizing:** avoid encoding
+an unchanged-size Pool composition just to size the protected append.
+Keep the staged root reread and canonical publication order unchanged.
+
 The prepared successor design keeps one immutable encoded input and a
 private owner continuation through selector verification and Runtime seal.
 `PreparedSuccessorBoundary.v` checks exact terminal collection and delayed
