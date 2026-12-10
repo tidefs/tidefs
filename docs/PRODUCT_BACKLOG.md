@@ -12231,12 +12231,48 @@ setup from the hot path, and does not qualify performance or physical loss.
 | Device mapper cold recovery | `8b0672ffb0a82edbe3a79328a0c23497bca344d3f4a2a840f01a9d53f54bb35a` |
 | Matched diagnostic rerun | `20ce4408a2b5602be478b35e4d2929ee8e163dfee2615f4a862b61e8b6f76379` |
 
-**Taken — release integration (b851), install a transferred package into an empty store.**
-Build the default package and both pinned native modules from one revision.
-Install their closure into an independent offline Nix store, then run the
-mounted rename and ublk flush crash gate and the same-member native handoffs
-from the imported artifacts. This does not own raw Pool performance,
-physical cuts, or carrier behavior changes.
+### M7 prerequisite: install the runtime closure into an empty offline store
+
+The default package, both native modules and pinned Linux 7.0 kernel at
+`tidefs/tidefs@6eeceeea5` pulled 141 store paths (6,497,536,808 NAR bytes).
+The 1,634,042,673-byte compressed export exhausted receiver scratch during
+import. The references were compiler source locations in read-only ELF
+data, not linked file dependencies. In the native modules these locations
+also pulled in the kernel development output and its toolchains.
+
+The packaging fix keeps file/line diagnostics and changes only the
+known source prefixes without changing their width. It refuses to modify
+an unexpected occurrence; Nix separately forbids references to those
+build roots. The closed `DiagnosticPaths.v` lemmas check width and untouched
+regions and model refusal; they do not prove the ELF classifier. Concrete
+negative checks refused a malformed ELF, a lookalike outside `.rodata`,
+and a build-root reference to an unapproved path inside `.rodata`.
+
+The [transfer gate](../validation/offline-transfer/README.md) passed on
+the reconciled build from `23684239bd69e7b124d4b658f8f199431c505038`:
+28 paths, 218,181,304 NAR bytes and a 69,409,413-byte compressed export.
+The offline receiver matched the complete producer manifest, verified each
+NAR from its own empty-start store, and installed all four roots into one
+profile. Using only those runtime artifacts, the nested VMs recovered the
+mounted rename and ublk flush after two cuts, refused damaged file data,
+reopened the FUSE member across native VFS publication and back to FUSE,
+and recovered an acknowledged native write with an index expansion and a
+zeroed row via cold ublk. The native block and ublk checks both read all
+2,048 blocks, including the holes.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Compressed Nix export | `c099388f3f84d6870156b6f26f889779de9609b001d0f7d32a5f8d3b0a9d968e` |
+| Installed CLI | `facbcfd661460343ad70561689f055cde9516e555ba209ef6044f17e4259be2f` |
+| Pinned native VFS module | `b45834d5a3961e960d6088bd55507d5a7975df8ed9fc694951eb237d7b812230` |
+| Pinned native block module | `7ad74461dac0edcdc4bd508c9346a0c32d206997e48d3104ae9468b3696bdad2` |
+| Verified evidence manifest | `464d03ea17fff38cad94ba92fd30c8405127a1219cb399f09e125bc73abe55e2` |
+
+Evidence is in `offline-transfer.Zzfy6B` in the b851 staging workspace.
+The isolated receiver was on the same host and the temporary export was
+not retained. This is not a signed release, a second-operator result,
+ordinary named native admission, guest or cluster validation, physical
+power loss, or FPGA acceptance.
 
 ### M2: install and cut-test the mounted snapshot admission candidate
 
