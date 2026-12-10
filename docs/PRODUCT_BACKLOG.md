@@ -12964,12 +12964,7 @@ writing zeroes to remove existing rows.
 | Native module SHA-256 | `3a8bf7a831ab41cddbbf25ac60ef957aaa9b9c7eeffe7ccf13cdebbc154d92c0` |
 | Installed promotion, cut, fault and comparison evidence SHA-256 | `cc318fedbf64e32c5d3d3383dd0cc15e18cdb06befa2709856aa5c27818836c0` |
 
-**Taken — release integration (b851), replayable native block zero-write removal.**
-Use an ordinary aligned zero write on the native replayable block device,
-not discard or write-zeroes offload. Reproduce the refusal on allocated
-chunks, then test canonical row removal, pruning, shrinking or flattening
-of the index, and exact cold ublk recovery of acknowledged zeroes. Keep
-this within the existing append-only native replayable profile.
+### M3: native replayable zero writes remove sparse rows
 
 The exact install from `tidefs/tidefs@f8c02c563` and its same-source
 Ubuntu `7.0.0-44-generic` module reproduced the refusal on an indexed
@@ -12984,6 +12979,38 @@ acknowledged, so this is not a cut or recovery pass.
 | Installed CLI SHA-256 | `63e287cda5a2c7f4c770f4a4c8ccab485c1b7e4b0ed86accf87a5f732f9ccab0` |
 | Native module SHA-256 | `147767179f5eb27821879efb4aef9570962c2ad6b19ddd9e0bf7975fabcaab07` |
 | Reproducer evidence manifest SHA-256 | `33d281af266e9557a157f115208cd28bf733b53a2365106366525b4692a11f49` |
+
+Ordinary zero writes now remove an authenticated chunk when replay
+leaves its entire payload zero. A checkpoint prunes empty branches and
+uses the minimal radix height or flat encoding. The pre-receipt bound
+still charges the original indexed paths and dirty chunks; retained
+chunks keep their exact data references. The receipt and selector
+formats do not change. Coq 8.20.1 checked
+[NativeZeroIntent](../proofs/local-root/NativeZeroIntent.v), which models
+row removal, retained occupancy, and the checkpoint frame bound. All
+11 focused Rust tests passed.
+
+The exact default install from `tidefs/tidefs@ee80cc50ff093ec3a974f3b1a93f7ec1f565fc54`
+and the same-source `7.0.0-44-generic` module checkpointed and reopened a
+shorter radix tree after removing the isolated high chunk, then repeated
+that check for the flat map with ten surviving writes. After one more
+acknowledged zero write and a QEMU SIGKILL, cold ublk replay matched all
+2,048 blocks. The forced promotion test, all three flat ext4 cuts,
+injected checkpoint and flush faults, and all 12 matched overwrite
+readbacks also passed.
+
+Cut throughput was 7.048 vs. 9.969 MiB/s (TideFS vs. OpenZFS), with p95
+0.342 vs. 0.454 ms. Clean checkpoints took 19.949 vs. 6.673 ms. This
+fix does not close the performance or physical power-cut gate, nor does
+it cover discard, write-zeroes offload, indexed height growth, or
+ordinary native Pool import.
+
+| Exact artifact | Identity |
+| --- | --- |
+| Installed workspace NAR | `sha256-nBRmmnSR+CtL/CMQwNCMLTni8AtxEUoePLzV7yTfiwA=` |
+| Installed CLI SHA-256 | `15cf3e782e4badd58e5276827fdb6df7fa3b4609979e74268db093475228af39` |
+| Native module SHA-256 | `9a3f5bc77b16750c65ad90100d0464b3f2b55b214f6b3a64b098bc962714843d` |
+| Installed zero-write, cut, fault and comparison evidence SHA-256 | `f70ed7b6d898f671f61254feb2c3895a58e61c18cab8d204cc42633b0fbc5d35` |
 
 ### M3/M7: reduce scalar kernel digest work during verification
 
