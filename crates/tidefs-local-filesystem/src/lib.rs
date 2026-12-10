@@ -4351,9 +4351,17 @@ impl PoolDatasetOwner {
     ///
     /// Callers that mutate the catalog via [`dataset_catalog_mut`] must
     /// call this before returning to ensure crash recovery can reload
-    /// the catalog state.
+    /// the catalog state. This does not select uncommitted filesystem state.
     pub fn persist_dataset_catalog(&mut self) -> Result<()> {
         self.ensure_mutation_allowed("persist dataset catalog")?;
+        self.store.publish_metadata().map_err(FileSystemError::from)
+    }
+
+    /// Advance the authenticated filesystem root after relocating its
+    /// referenced objects. Device lifecycle callers have already quiesced
+    /// ordinary mutations and checked the exact successor receipts.
+    fn republish_filesystem_root_for_device_reconciliation(&mut self) -> Result<()> {
+        self.ensure_mutation_allowed("republish reconciled filesystem root")?;
         let current_root = self.selected_committed_root_summary()?;
         let transaction_id =
             next_mounted_commit_transaction_id(self.filesystem.state.generation, &current_root)?;

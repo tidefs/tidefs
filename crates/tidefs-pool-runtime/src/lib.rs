@@ -1465,7 +1465,10 @@ impl PoolRuntime {
     /// complete candidate composition validates. Failed publication leaves
     /// the live in-memory composition unchanged.
     pub fn publish_metadata(&mut self) -> Result<()> {
-        self.publish_metadata_with_roots(&[])
+        let (next, _) = self.next_metadata_with_roots_and_reclaim(&[], None)?;
+        self.publish_administrative_root(next)?;
+        self.pending_metadata = None;
+        Ok(())
     }
 
     /// Publish the staged catalog and the supplied semantic roots as
