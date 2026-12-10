@@ -9493,9 +9493,25 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, mounted checkpoint phase attribution:** measure FUSE
-callback, Pool owner hold, and member I/O on the same serial and eight-file
-sync workload. Private tracing only; no executor, parity, or barrier changes.
+The mounted checkpoint trace on `tidefs/tidefs@22b25c5de` put 96–99% of
+file-sync callback time under the Pool owner and 0.15–2.02% in acquisition.
+The callbacks did not overlap. In two serial runs, 32 file-sync callbacks
+issued 3,474 and 3,478 member barriers while holding the owner. In two
+eight-file fan-in runs, both issued 510 barriers while holding the owner.
+Each concurrent round had one long callback; the remaining callbacks did
+not have to repeat that work. The union of traced member reads, writes and
+barriers occupied 32–36% of owner-held wall time. The post-sync raw checkpoint
+service occupied less than 0.5%. The rest is not a CPU measurement: it
+includes untraced work, scheduling, and tracing overhead.
+
+All four 8 MiB runs reopened read-only and verified every byte. Keep the
+ready-write drain; first split work within the long owner-held publication,
+rather than adding another waiter queue or tuning raw checkpoint service.
+Attribute preparation, validation and publication separately before
+choosing a change. Heavy syscall tracing and 34–36% guest CPU steal make
+these diagnostic counts and intervals, not a timing-gate result. No runtime
+change. Summary SHA-256:
+`1a9d44eb3665cd44b4260efa3de038130add872e18554940b957cb23d6eb8c9c`.
 
 The mounted checkpoint refresh on `tidefs/tidefs@22b25c5de` again found
 that staging eight files before concurrent `fsync` shortened TideFS's
