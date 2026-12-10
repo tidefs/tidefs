@@ -9377,7 +9377,7 @@ impl LocalObjectStore {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn begin_dependency_drain(&mut self) -> Result<DependencyDrainStart> {
+    pub(crate) fn begin_dependency_drain(&mut self, phase: &str) -> Result<DependencyDrainStart> {
         let Some(host) = self.host_io() else { return Ok(DependencyDrainStart::Unsupported); };
         if !self.supports_raw_retirement() || !self.raw_selectors_need_no_barrier_work()
             || self.fault_injection_config.is_some() || self.prepublication_tail_verification_deferred
@@ -9406,7 +9406,7 @@ impl LocalObjectStore {
         let write = host.begin_member_sync(&self.current_file)
             .map_err(|source| io_error("post dependency drain barrier", &self.root, source))?;
         if std::env::var_os("TIDEFS_FUSE_OP_DIAGNOSTICS").is_some() {
-            eprintln!("tidefs-diagnostic: dependency drain member barrier queued");
+            eprintln!("tidefs-diagnostic: {phase} member barrier queued");
         }
         Ok(DependencyDrainStart::Pending(PendingDependencyDrain {
             ticket, write, prepared, member: span.identity(), predecessor, path: self.root.clone(),

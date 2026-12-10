@@ -1972,6 +1972,17 @@ pub enum SharedCheckpointOutcome {
     Pending(PendingSharedCheckpoint),
 }
 
+/// The final inode sync's exact hosted member barrier, before its Store tail.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub struct PendingFinalMemberSync(crate::store::PendingDependencyDrain);
+
+#[cfg(target_os = "linux")]
+impl PendingFinalMemberSync {
+    pub fn readiness(&self, out: &mut Vec<i32>) { self.0.readiness(out); }
+    pub fn poll(&mut self) -> Result<bool> { self.0.poll() }
+}
+
 /// Result of the ordinary dependency path, which always attempts a root.
 pub enum CanonicalCheckpointOutcome {
     /// Root was selected; whether the owner still owes the final Pool barrier.
@@ -10103,7 +10114,7 @@ impl Pool {
             self.ensure_writable("seal canonical root dependencies")?;
             self.validate_receipt_generation_high_water()?;
             *root_write_started = true;
-            match self.devices[0].store_mut().begin_dependency_drain()? {
+            match self.devices[0].store_mut().begin_dependency_drain("dependency drain")? {
                 DependencyDrainStart::Pending(drain) => return Ok(CanonicalCheckpointOutcome::Pending(
                     PendingSharedCheckpoint(PendingCanonicalPhase::Dependencies { drain, plan }),
                 )),
@@ -12105,6 +12116,38 @@ impl Pool {
             device.sync_all()?;
         }
         Ok(())
+    }
+
+    /// Keep the ordinary full Store sync for any roster/geometry that cannot
+    /// give the existing member handoff an exact append exclusion.
+    #[cfg(target_os = "linux")]
+    pub fn begin_final_member_sync(&mut self) -> Result<Option<PendingFinalMemberSync>> {
+        self.ensure_writable("begin final inode member sync")?;
+        self.validate_receipt_generation_high_water()?;
+        if self.has_single_raw_checkpoint_inventory()
+            && self.has_complete_raw_canonical_roster(IoClass::Data, Self::canonical_root_key(), &[0])
+            && self.devices[0].status().state == DeviceState::Online
+        {
+            use crate::store::DependencyDrainStart;
+            match self.devices[0].store_mut().begin_dependency_drain("final inode")? {
+                DependencyDrainStart::Pending(drain) => return Ok(Some(PendingFinalMemberSync(drain))),
+                DependencyDrainStart::Complete => return Ok(None),
+                DependencyDrainStart::Unsupported => (),
+            }
+        }
+        self.sync_all()?;
+        Ok(None)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn finish_final_member_sync(&mut self, pending: PendingFinalMemberSync) -> Result<()> {
+        self.ensure_writable_authority("accept final inode member sync")?;
+        if !self.has_single_raw_checkpoint_inventory()
+            || !self.has_complete_raw_canonical_roster(IoClass::Data, Self::canonical_root_key(), &[0])
+        {
+            return Err(StoreError::InvalidOptions { reason: "final member sync lost its raw singleton roster" });
+        }
+        self.devices[0].store_mut().finish_dependency_drain(pending.0)
     }
 
     /// Lightweight data-only flush across all pool devices.

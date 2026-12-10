@@ -577,6 +577,22 @@ impl PendingMetadataPublication {
     }
 }
 
+/// A selected generation still owes its final Store sync and live reply.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub struct PendingFinalInodeSync {
+    generation: u64,
+    member: tidefs_local_object_store::pool::PendingFinalMemberSync,
+}
+
+#[cfg(target_os = "linux")]
+impl PendingFinalInodeSync {
+    pub fn readiness(&self, out: &mut Vec<i32>) { self.member.readiness(out); }
+    pub fn poll(&mut self) -> Result<bool> {
+        self.member.poll().map_err(PoolRuntimeError::PublicationOutcomeUncertain)
+    }
+}
+
 /// Neutral owner shared by filesystem and volume dataset engines.
 #[derive(Debug)]
 pub struct PoolRuntime {
@@ -1562,6 +1578,47 @@ impl PoolRuntime {
         self.finish_root_publication(next, encoded_len, true)?;
         self.apply_parity_worker_policy();
         Ok(None)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn begin_final_inode_sync(&mut self) -> Result<Option<PendingFinalInodeSync>> {
+        self.ensure_writable_owner("begin final inode sync")?;
+        match self.pool.begin_final_member_sync() {
+            Ok(Some(member)) => {
+                self.metadata_publication_in_flight = true;
+                Ok(Some(PendingFinalInodeSync { member, generation: self.root.generation }))
+            }
+            Ok(None) => Ok(None),
+            Err(error) => {
+                self.fence_final_inode_sync();
+                Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn finish_final_inode_sync(&mut self, pending: PendingFinalInodeSync) -> Result<()> {
+        let result = if self.metadata_publication_in_flight && self.root.generation == pending.generation
+            && !self.publication_requires_reopen && self.pending_metadata.is_none()
+            && self.external_mutation_deadline.is_none()
+        {
+            self.pool.finish_final_member_sync(pending.member)
+        } else {
+            Err(StoreError::InvalidOptions { reason: "final inode sync lost its selected Pool generation" })
+        };
+        match result {
+            Ok(()) => { self.metadata_publication_in_flight = false; Ok(()) }
+            Err(error) => {
+                self.fence_final_inode_sync();
+                Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn fence_final_inode_sync(&mut self) {
+        self.metadata_publication_in_flight = false;
+        self.publication_requires_reopen = true;
     }
 
     /// Publish only filesystem maintenance state, without selecting staged

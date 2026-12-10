@@ -2148,58 +2148,81 @@ struct PendingFilesystemCommit {
 }
 
 #[cfg(target_os = "linux")]
+enum MountedSyncPhase {
+    Select(PendingFilesystemCommit),
+    Final { sync: tidefs_pool_runtime::PendingFinalInodeSync, inode: InodeId, started: Instant },
+}
+
+#[cfg(target_os = "linux")]
 struct PendingMountedSync {
     owner: SharedPoolDatasetOwner,
-    commit: Option<PendingFilesystemCommit>,
+    phase: Option<MountedSyncPhase>,
 }
 
 #[cfg(target_os = "linux")]
 impl tidefs_vfs_engine::DeferredFileSync for PendingMountedSync {
     fn readiness(&self, out: &mut Vec<i32>) {
-        if let Some(commit) = &self.commit {
-            commit.pool.readiness(out);
+        match &self.phase {
+            Some(MountedSyncPhase::Select(commit)) => commit.pool.readiness(out),
+            Some(MountedSyncPhase::Final { sync, .. }) => sync.readiness(out),
+            None => (),
         }
     }
 
     fn poll(&mut self) -> std::task::Poll<std::result::Result<(), Errno>> {
         use std::task::Poll::{Pending, Ready};
-        let commit = self.commit.as_mut().expect("mounted sync polled after completion");
-        match commit.pool.poll() {
+        let phase = self.phase.as_mut().expect("mounted sync polled after completion");
+        let polled = match phase {
+            MountedSyncPhase::Select(commit) => commit.pool.poll(),
+            MountedSyncPhase::Final { sync, .. } => sync.poll(),
+        };
+        match polled {
             Ok(false) => return Pending,
             Err(error) => {
-                self.commit.take();
-                // The live Pool also remains fenced by loss of the member ticket.
-                self.owner.lock_selected().arm_mutation_reopen_fence();
+                let mut owner = self.owner.lock_selected();
+                if matches!(self.phase.take(), Some(MountedSyncPhase::Final { .. })) {
+                    owner.store.fence_final_inode_sync();
+                }
+                owner.arm_mutation_reopen_fence();
                 return Ready(Err(vfs_engine_impl::map_errno(&FileSystemError::from(error))));
             }
             Ok(true) => (),
         }
-        let PendingFilesystemCommit { pool, publication, had_intent_log_entries, sync } = self.commit.take().unwrap();
+        let phase = self.phase.take().unwrap();
         let outcome = self.owner.scoped_file_change(false, |owner| {
             let result = (|| {
-                if let Some(pool) = owner.store.complete_metadata_publication(pool)? {
-                    return Ok(Some(PendingFilesystemCommit { pool, publication, had_intent_log_entries, sync }));
+                match phase {
+                    MountedSyncPhase::Select(commit) => {
+                        let PendingFilesystemCommit { pool, publication, had_intent_log_entries, sync } = commit;
+                        if let Some(pool) = owner.store.complete_metadata_publication(pool)? {
+                            return Ok(Some(MountedSyncPhase::Select(PendingFilesystemCommit { pool, publication, had_intent_log_entries, sync })));
+                        }
+                        owner.accept_committed_filesystem(publication)?;
+                        owner.finish_commit_tail(had_intent_log_entries, false)?;
+                        let (inode, started) = sync.expect("mounted inode sync captured its reply");
+                        if std::env::var_os("TIDEFS_TEST_DEFER_FINAL_MEMBER_SYNC").is_some() {
+                            if let Some(sync) = owner.store.begin_final_inode_sync()? {
+                                return Ok(Some(MountedSyncPhase::Final { sync, inode, started }));
+                            }
+                            owner.record_inode_sync_outcome(inode, started, Ok(()))?;
+                        } else {
+                            owner.finish_inode_sync(inode, started)?;
+                        }
+                    }
+                    MountedSyncPhase::Final { sync, inode, started } => {
+                        let done = owner.store.finish_final_inode_sync(sync).map_err(FileSystemError::from);
+                        owner.record_inode_sync_outcome(inode, started, done)?;
+                    }
                 }
-                owner.accept_committed_filesystem(publication)?;
-                owner.finish_commit_tail(had_intent_log_entries, false)?;
-                let (inode, started) = sync.expect("mounted inode sync captured its reply");
-                owner.finish_inode_sync(inode, started)?;
+                owner.serve_raw_file_checkpoint();
                 Ok(None)
             })();
-            if result.is_err() {
-                owner.arm_mutation_reopen_fence();
-            }
+            if result.is_err() { owner.arm_mutation_reopen_fence(); }
             result
         });
         match outcome {
-            Ok(Some(commit)) => {
-                self.commit = Some(commit);
-                Pending
-            }
-            Ok(None) => {
-                self.owner.borrow_mut().serve_raw_file_checkpoint();
-                Ready(Ok(()))
-            }
+            Ok(Some(phase)) => { self.phase = Some(phase); Pending }
+            Ok(None) => Ready(Ok(())),
             Err(error) => Ready(Err(vfs_engine_impl::map_errno(&error))),
         }
     }
@@ -3209,7 +3232,7 @@ impl SharedPoolDatasetOwner {
         let commit = self.scoped_file_change_locked(owner, false, preserve_view, |owner| {
             owner.prepare_inode_sync(inode, true)
         })?;
-        Ok(commit.map(|commit| Box::new(PendingMountedSync { owner: self.clone(), commit: Some(commit) }) as _))
+        Ok(commit.map(|commit| Box::new(PendingMountedSync { owner: self.clone(), phase: Some(MountedSyncPhase::Select(commit)) }) as _))
     }
 
     fn sync_open_handle(&self, inode: InodeId, datasync: bool) -> Result<()> {
@@ -17273,6 +17296,10 @@ impl PoolDatasetOwner {
         if trace {
             eprintln!("tidefs-tail: after final inode sync ino={} ok={} frontier={:?}", inode_id.get(), result.is_ok(), self.store.pool().raw_member_next_records().values().collect::<Vec<_>>());
         }
+        self.record_inode_sync_outcome(inode_id, started, result)
+    }
+
+    fn record_inode_sync_outcome(&mut self, inode_id: InodeId, started: Instant, result: Result<()>) -> Result<()> {
         self.filesystem
             .fsync_stats
             .fsync_do_commit_fallback_count
