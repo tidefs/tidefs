@@ -607,14 +607,64 @@ not to a newer build or another carrier. No row qualifies a release yet.
 | --- | --- | --- |
 | Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), [sparse reopen after owner loss and offline snapshot rollback](#combined-installed-sparse-restore), one-member corruption repair on a mirror, [mounted quota refusal](#installed-filesystem-quota-and-nonvoting-block-learner), and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. [Secondary mount read-only checks on `b278c297`](#installed-four-carrier-recovery-cases). | Close the matched FUSE performance gaps. On [`87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c), `generic/001` took 7.84× as long as ext4 RAID1 (limit 1.25×), and the [fixed source-tree slice on `58c3fd46`](#the-mirrored-archive-gap-remains-on-the-named-volume-build) took 20.35× as long as OpenZFS. The [near-full FUSE refill](#mounted-admission-after-replay-split) still refuses the first 128 KiB replacement in both profiles. [Ordinary named virtiofs handoff](#ordinary-local-virtiofs-handoff) is unimplemented on the tested install; the passing pinned-worker reset is not a substitute. |
 | Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. [Read-only authority, cold span repair and mapped recovery](#local-and-clustered-recovery-on-the-same-installed-package) passed together on `eb03515e`. [Recreated clones, direct cross-leaf edits, and damaged-copy scrub](#one-installed-package-for-named-volumes-fuse-and-mirror-readmission) passed on `58c3fd46`. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the [combined `2927043d` build](#local-block-volume-and-shared-transaction-owner). [Guest handback and late receipt loss on `b278c297`](#installed-four-carrier-recovery-cases). [Selector-loss recovery and optional directory contention](#installed-selector-reader-and-capacity-cases). | The [matched ublk run on `87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c) reopened exactly but reached 39.79% of zvol throughput at 1.86× its p95 latency. [Shared prepare on `9c7a236f5`](#shared-prepare-for-mirrored-ublk) passed clean, crash, error and mixed FUSE/ublk recovery and cut backing flushes from 2,560 to 1,920 per 160 overwrites versus `da3fdeb72`. In the exact matched run it reached 50.42 vs 283.88 ops/s at 25.86 vs 5.93 ms p95. An [independent two-member loop comparison](#independent-local-mirror-sync-replay) also missed both targets. Retest after reducing durable write cost. |
-| Clustered mounted filesystem | [Installed `b278c297`](#installed-four-carrier-recovery-cases) refused minority read, write, and sync, and recovered the exact selected edits on all three original members after cold and warm lost-reply cuts. [Mounted capacity refusal and smaller-voter catch-up](#installed-selector-reader-and-capacity-cases). | Repeat capacity, replay, and fencing across the supported roster on the accepted build. The [overwrite diagnostic](#clustered-fuse-overwrite-openzfs-reference) is well below its OpenZFS reference; repeat with equivalent durability and topology for acceptance. |
-| Clustered block volume | [Installed `eb03515e`](#local-and-clustered-recovery-on-the-same-installed-package) used the deployment-based ublk reader to recover every block in the 8- and 1,024-block runs after all voters restarted. [Installed `b278c297`](#installed-four-carrier-recovery-cases) distinguished a lone voter’s unconfirmed attachment from committed busy and repeated the same-descriptor writer failover and the 1,024-block RXE recovery. [Direct Linux writer and voter-hosted RXE reader failover](#installed-direct-linux-ublk-failover) passed on `18577b24`. The [maintenance hold and exact resume](#integrated-filesystem-block-and-administration-checks) passed independently on `d3473f85`. The [nonvoting learner](#installed-filesystem-quota-and-nonvoting-block-learner) passed on `3034212a`. [Same-attempt RXE reader retry](#installed-selector-reader-and-capacity-cases). | Repeat sustained I/O and leader/route-loss tests on the accepted build. These runs do not explain every earlier healthy `EIO`. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
+| Clustered mounted filesystem | [Installed `b278c297`](#installed-four-carrier-recovery-cases) refused minority read, write, and sync, and recovered the exact selected edits on all three original members after cold and warm lost-reply cuts. [Mounted capacity refusal and smaller-voter catch-up](#installed-selector-reader-and-capacity-cases). | Repeat capacity, replay, and fencing across the supported roster on the accepted build. The [combined `9021ffb4` run](#integrated-recovery-pass-and-open-transport-cases) did not establish the warm connection at the reply cut. The [overwrite diagnostic](#clustered-fuse-overwrite-openzfs-reference) is well below its OpenZFS reference; repeat with equivalent durability and topology for acceptance. |
+| Clustered block volume | [Installed `eb03515e`](#local-and-clustered-recovery-on-the-same-installed-package) used the deployment-based ublk reader to recover every block in the 8- and 1,024-block runs after all voters restarted. [Installed `b278c297`](#installed-four-carrier-recovery-cases) distinguished a lone voter’s unconfirmed attachment from committed busy and repeated the same-descriptor writer failover and the 1,024-block RXE recovery. [Direct Linux writer and voter-hosted RXE reader failover](#installed-direct-linux-ublk-failover) passed on `18577b24`. The [maintenance hold and exact resume](#integrated-filesystem-block-and-administration-checks) passed independently on `d3473f85`. The [nonvoting learner](#installed-filesystem-quota-and-nonvoting-block-learner) passed on `3034212a`. [Same-attempt RXE reader retry](#installed-selector-reader-and-capacity-cases). | Repeat sustained I/O and leader/route-loss tests on the accepted build. The [combined `9021ffb4` run](#integrated-recovery-pass-and-open-transport-cases) reproduced a cold RXE `EIO` after all voters restarted. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
 
 Across all rows, record installation, administration, data and error behavior,
 recovery cuts, and the applicable [performance results](TEST_SIGNAL_POLICY.md#performance-acceptance)
 for the final shipped revision. Name the cut: owner termination, VM loss, and
 physical power loss are distinct. A refusal test does not qualify support for
 the refused operation. The detailed runs below identify the tested revisions.
+
+<a id="integrated-recovery-pass-and-open-transport-cases"></a>
+
+### Integrated recovery passed locally; clustered transport remains open
+
+The default Nix install from `tidefs/tidefs@9021ffb4b690175428e7d3bb50d0439c05b38235`
+passed these independent checks on Linux `7.0.0-44-generic`:
+
+- **Local FUSE:** A clean commit selected the successor. A cut before
+  the first selector kept the predecessor; a cut before the second
+  recovered the successor. Erasing the first copy during the final
+  sync returned `EIO` and fenced the old owner, but a fresh mount read
+  the exact successor and guard.
+- **Local block:** After an injected idle retirement read error, one
+  open ublk device completed 4,096 synced overwrites. The live volume
+  and its snapshot reopened byte-exact after a VM cut. Both mixed
+  FUSE/ublk write orders recovered after the first mirror member selected.
+  A damaged lagging prepare and a missing standalone target refused
+  without changing the members. The valid target reopened and advanced.
+  The named guest returned `EIO` on a late selector failure and a fresh
+  Linux ublk read recovered the exact 8 MiB disk. The mixed test here
+  checks recovery, not the execution of the parallel prepare worker.
+- **Clustered block:** The sealed operator and live writer saw the same
+  grant. A minority reported `unknown`, not an empty grant list. After
+  restart, the confirmed hold showed no live grants and a distinct
+  writer resumed exact I/O. Separately, a writer synced and read back
+  all 1,024 blocks, but the cold RXE reader stopped after the three
+  original voter VMs restarted. Its Linux ublk device returned `EIO`
+  at sector 20080 after a connection reset. The reader did not report
+  wrong bytes. The cut does not identify which phase reset the connection.
+  This is an integrated reproduction for the existing session-nine
+  transport/readcheck work, not a closed gate.
+- **Clustered FUSE:** The warm reply-cut run stopped because the fixture
+  could not establish that the dropped edit reply used the already
+  authenticated connection. It did not qualify same-connection cut
+  recovery on this install.
+
+The promoted-voter rebuild arm did not reach a VM because its runner
+could not find `strace`. That setup error is not evidence about rebuild.
+The seven Rocq modules checked their modeled transitions separately from
+these Linux observations; neither check establishes physical power-loss
+behavior or performance acceptance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `c8c0a8f288f6cce0bdb50ff6d8fc153c89852a38178918489df6684e6f8573e0` |
+| Combined run | `89a9062437d3272a34f8df53a12edbc703172f272d3a0373dab162dc9f0ffeb9` |
+| Cold RXE console | `b9af887e21f7dd746cc9bcaa604b5fcafbcb74a80810998e069d99a31595dc0c` |
+| Cold RXE TCP switch trace | `c35d68e104cea7b9bcfc18044ed6f4d9905c7edf6c4f3394ceb92b0333d53265` |
+| Warm FUSE run | `e103a9501548e0426332424545b7f1f1c661ec486d97714fa668fc20c8a08492` |
 
 <a id="installed-four-carrier-recovery-cases"></a>
 
