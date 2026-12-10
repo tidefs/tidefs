@@ -11539,18 +11539,8 @@ impl LocalObjectStore {
         data_end: u64,
         location: ObjectLocation,
     ) -> Result<DecodedStoredRecord> {
-        let tail = Self::read_raw_record_tail(file, path, data_end, location)?;
-        let mut framing = io::Cursor::new(tail.bytes);
-        let decoded = decode_stored_record_after_header(
-            &mut framing,
-            path,
-            location.segment_id,
-            location.record_offset,
-            data_end,
-            tail.header_bytes,
-        )?;
-        validate_location_header(location, decoded.header)?;
-        Ok(decoded)
+        Self::read_raw_record_tail(file, path, data_end, location)?
+            .into_verified_record(path, location)
     }
 
     fn read_raw_record_tail(
@@ -12603,6 +12593,20 @@ struct RawRecordTail {
 }
 
 impl RawRecordTail {
+    fn into_verified_record(
+        mut self,
+        path: &Path,
+        location: ObjectLocation,
+    ) -> Result<DecodedStoredRecord> {
+        let len = self.verify(path, location)?.0.len();
+        self.bytes.truncate(len);
+        Ok(DecodedStoredRecord {
+            header: self.header,
+            range: self.range,
+            payload: self.bytes,
+        })
+    }
+
     fn verify(
         &self,
         path: &Path,
