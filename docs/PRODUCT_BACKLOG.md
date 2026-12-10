@@ -17664,13 +17664,22 @@ before any append. Installed candidate `d33b27055`, CLI SHA-256
 `968ca46c01f4f639f5ff784670e20e078e8c02f1e9643207cb09f62d4138fcf6`.
 This does not change membership, drain a holder, or prove a physical fence.
 
-**Taken — session nine, block replacement catch-up:** enroll one replacement
-candidate with the block operator credential and bring up its separately
-bound journal and member on a new Linux kernel. The existing Raft voter set
-must still make every quorum decision; the candidate is not a voter or
-holder service. Confirm the exact applied data closure before reporting the
-candidate ready. Covers the canonical block deployment, pool log, and
-installed ublk runner, not FUSE, promotion, or physical fencing.
+**Landed — session nine, block replacement catch-up:** `cluster volume-learner`
+admits one verified consensus certificate and exact route through the sealed
+operator and original three voters. The candidate runs with a separate
+journal and member, but cannot vote or serve holders. Readiness reports an
+applied term, index and root for the exact maintenance hold, not permission
+to promote. There is no FUSE change or physical fencing.
+
+The installed Linux `--block-learner` gate used 11 distinct boots. Voters
+did not dial before admission. A different same-CA leaf with the same name
+could not confirm; neither one voter plus the learner nor a stale hold
+could confirm. After all voters and the learner restarted, the exact
+admission, hold and root still matched. A distinct writer recovered both
+original blocks and wrote and verified a third. Socket tests rejected bad
+identities and DER before any append; the Rocq checks cover the unchanged
+quorum, exact admission and applied closure. Installed candidate `32f764985`,
+CLI SHA-256 `df2e50b15314cdc27ced29c955e1bce85678a49547ecfe0283d4044cc80e7e5b`.
 
 **Taken — release integration agent:** qualify the first quorum-backed
 canonical FUSE mutation and readback. Use the same logical filesystem
