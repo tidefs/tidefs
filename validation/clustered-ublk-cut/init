@@ -179,12 +179,12 @@ create|seed-interrupt|reopen|reopen-minority|source|reject-roster|reordered-rost
             rc=0
             (voter --rebuild-member 0000000000000000000000000000000000000000000000000000000000000000) >/refusal 2>&1 || rc=$?
             [ "$rc" = 1 ] && grep -Fq 'does not match the recorded journal ID' /refusal || { cat /refusal; fail 'wrong rebuild journal ID'; }
-            mv /state/private/voter /state/private/held || fail 'hold journal aside'
+            busybox mv /state/private/voter /state/private/held || fail 'hold journal aside'
             rc=0
             (voter --rebuild-member "$journal") >/refusal 2>&1 || rc=$?
             [ "$rc" = 1 ] && grep -Fq 'No such file or directory' /refusal || { cat /refusal; fail 'rebuild without journal'; }
             [ ! -e /state/private/voter ] || fail 'rebuild created replacement journal'
-            mv /state/private/held /state/private/voter || fail 'restore original journal path'
+            busybox mv /state/private/held /state/private/voter || fail 'restore original journal path'
             busybox sha256sum -c /member.before || fail 'refusal changed the seed'
             echo 'CUT-REBUILD-REFUSALS'
             rc=0
