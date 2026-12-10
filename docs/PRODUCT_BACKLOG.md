@@ -1471,6 +1471,14 @@ full-manifest work and serialized create path instead.
 QA log SHA-256:
 `48714e12a347cb94425c186ba7d12ad41f25025420654204e534914b59adb9f1`.
 
+**Taken — session three, mounted grouped-intent root verification.** Reuse
+an authenticated anchor for memory-only grouped create and setattr intent
+admission while the exact live raw receipt and selected root still agree.
+Durable boundaries must reread the selected root; unsupported carriers
+stay strict. Own the filesystem grouped-intent caller and raw intent-log
+admission decision, not Pool placement or cold recovery. Compare installed
+create/close time and exact reopen on the wide-directory workload.
+
 **Completed — validate staged manifest pages without a second copy.**
 Mounted publication checks the selected staged and predecessor pages in
 order against the exact logical bytes used to sign the root. The same
