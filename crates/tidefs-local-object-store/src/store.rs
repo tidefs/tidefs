@@ -15864,7 +15864,7 @@ mod block_device_open_tests {
         let image = scratch.join("member");
         File::options().write(true).create_new(true).open(&image).unwrap().set_len(64 << 20).unwrap();
         let id = block_test_identity();
-        let options = StoreOptions::test_fast();
+        let options = block_options(4 << 20);
         let open = || LocalObjectStore::open_block_device_writable_existing(&image, options.clone(), id).unwrap();
         LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
         let mut writer = open();
