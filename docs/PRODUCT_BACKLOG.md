@@ -16688,6 +16688,13 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
+**Taken — session six, remove the duplicate read of the prepared singleton root.**
+Use the exact indexed root bytes from the existing post-barrier read of the
+bounded shared checkpoint, before either selector changes. Keep the receipt
+birth and parent check, independent post-selection verification, flushes,
+and all receipt and span predecessor checks. This covers the named ublk
+shared prepare, not receipt selection, physical reuse, or per-dataset intent.
+
 **Named volume writeback reuses the selected Pool root size.** `d035ab196`
 shares the serial filesystem rebake sizing rule when the dataset and
 member-frontier row counts do not change. Changed row counts still need
