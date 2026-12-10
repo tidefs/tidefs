@@ -490,7 +490,9 @@ def raw_span_cold_repair(opts):
         image.seek(274432)
         image.write(bytes(88))
     healthy = opts.artifacts / 'one-copy.raw'
+    sync_loss = opts.artifacts / 'sync-loss.raw'
     shutil.copyfile(disk, healthy)
+    shutil.copyfile(disk, sync_loss)
     boot(opts, 'volume-fence-span-repair-lost', disk,
          cut_when=('M2:ublk-span-repair-survivor-erased', 'M2:ublk-span-repair-lost-checked'),
          forbid=('M2:ublk-span-repair-recreated-witness',))
@@ -501,6 +503,17 @@ def raw_span_cold_repair(opts):
     with disk.open('rb') as image:
         if hashlib.file_digest(image, 'sha256').digest() != before_refusal:
             raise RuntimeError('cold refusal changed the member')
+    boot(opts, 'volume-fence-span-repair-sync-loss', sync_loss,
+         cut_when=('M2:ublk-span-repair-survivor-lost-at-sync ',
+                   'M2:ublk-span-repair-sync-loss-checked'))
+    with sync_loss.open('rb') as image:
+        image.seek(274432)
+        repaired = image.read(88)
+        image.seek(278528)
+        if repaired != before or image.read(88) != bytes(88):
+            raise RuntimeError('span repair sync loss changed the final witness')
+    boot(opts, 'volume-fence-witness-cold-span', sync_loss,
+         expect=('M2:ublk-receipt-witness-live-exact', 'M2:ublk-receipt-witness-snapshot-exact'))
     boot(opts, 'volume-fence-span-repair-one', healthy,
          cut_when=('M2:ublk-span-repair-one-copy-exact', 'M2:ublk-span-repair-one-checked'))
     boot(opts, 'volume-fence-witness-cold-span-repaired', healthy,

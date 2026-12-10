@@ -250,6 +250,10 @@ static _Thread_local off64_t lose_first_offset;
 static _Thread_local unsigned char lose_first_expected[88];
 static _Thread_local size_t lose_first_len;
 
+// Cold span repair: after the missing mate is durable, erase and sync the
+// original survivor. The repair must verify the final pair before returning.
+static _Thread_local int lose_repair_survivor;
+
 
 int fsync(int fd)
 {
@@ -378,6 +382,21 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
 {
     ssize_t (*real)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
     if (!real) _exit(33);
+    int span_repair = 0;
+    if (count == 88 && (offset == 274432 || offset == 278528) &&
+        !memcmp(buf, "TFRAWSEL", 8) && !access("/lose-span-repair-survivor", F_OK)) {
+        ssize_t (*get)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
+        struct stat target, opened;
+        unsigned char before[88], survivor[88], erased[88] = {0};
+        off64_t other = 274432 + ((offset - 274432) ^ 4096);
+        if (!get || stat("/dev/vda", &target) || fstat(fd, &opened) ||
+            !S_ISBLK(opened.st_mode)) _exit(91);
+        if (opened.st_rdev == target.st_rdev &&
+            get(fd, before, sizeof before, offset) == sizeof before &&
+            get(fd, survivor, sizeof survivor, other) == sizeof survivor &&
+            !memcmp(before, erased, sizeof before) && !memcmp(survivor, buf, count))
+            span_repair = 1;
+    }
     if (count == 80 && (offset == 282624 || offset == 286720) &&
         !access("/replace-inventory-receipt-selector", F_OK)) {
         struct stat target, opened;
@@ -464,6 +483,14 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
             final_generation = generation;
         }
     }
+    if (span_repair && n == (ssize_t)count) {
+        if (unlink("/lose-span-repair-survivor")) _exit(92);
+        lose_repair_survivor = 1;
+        lose_first_fd = fd;
+        lose_first_offset = 274432 + ((offset - 274432) ^ 4096);
+        lose_first_len = count;
+        memcpy(lose_first_expected, buf, count);
+    }
     int span = count == 88 && (offset == 274432 || offset == 278528) &&
                !memcmp(buf, "TFRAWSEL", 8);
     int receipt = count == 80 && (offset == 282624 || offset == 286720);
@@ -503,14 +530,17 @@ int fdatasync(int fd)
         lose_first_fd = -1;
         if (!get || !put || get(fd, observed, len, lose_first_offset) != (ssize_t)len ||
             memcmp(observed, lose_first_expected, len) ||
+            (lose_repair_survivor && real(fd)) ||
             put(fd, erased, len, lose_first_offset) != (ssize_t)len || real(fd) ||
             get(fd, observed, len, lose_first_offset) != (ssize_t)len ||
             memcmp(observed, erased, len) ||
             get(fd, observed, len, second) != (ssize_t)len ||
             memcmp(observed, lose_first_expected, len)) _exit(90);
-        mark(span ? "ublk-span-first-copy-lost-at-final-sync" :
+        mark(lose_repair_survivor ? "ublk-span-repair-survivor-lost-at-sync" :
+             span ? "ublk-span-first-copy-lost-at-final-sync" :
              "ublk-receipt-first-copy-lost-at-final-sync", lose_first_offset,
              le64_at(lose_first_expected + (span ? 8 : 0)));
+        lose_repair_survivor = 0;
         return 0;
     }
     if (fd >= 0 && fd == final_fd) {

@@ -346,6 +346,11 @@ refuse to attach without changing the image. An independent one-copy control
 repairs and accepts a new durable write on that same attachment; a fresh boot
 checks the new write, existing live data, and retained snapshot.
 
+The same arm loses the original survivor during the repair mate's sync. The
+live owner must fence before acknowledging a mutation and leave the newly
+repaired mate intact. After an independent VM cut, the repaired copy must
+recover the previously acknowledged live and snapshot bytes.
+
 Use `--raw-receipt-final-witness` with `--ordinary-ublk-fence` to erase the
 first newly selected receipt copy during the second selecting sync. Both
 copies had named the successor; the sync persists the second copy and the
