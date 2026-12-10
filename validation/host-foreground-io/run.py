@@ -487,7 +487,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                 with first.open('rb') as previous:
                     assert previous.read() == b''
                 def direct_writer(path, payload, *flags):
-                    handoff = ['before-sync'] if receipt_hold or frame_compute or leaf_receipt else []
+                    handoff = ['before-sync'] if receipt_hold or frame_compute or leaf_receipt or single_write_worker else []
                     if buffered:
                         handoff.append('buffered')
                     proc = sp.Popen([sys.executable, __file__, 'direct-writer', path, payload, *handoff, *flags],
@@ -1018,7 +1018,25 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     a.export()
                     print(f'{scenario}: body progress and predecessor reads while the receipt held the frontier')
                     raise SystemExit(0)
-                if scenario.endswith('-control'):
+                if single_write_worker:
+                    assert not select([held.stdout, second.stdout], [], [], 1.5)[0]
+                    assert not sibling.exists(), 'one worker let B reach the member while A held'
+                    assert held.poll() is None and second.poll() is None
+                    release.write(b'g')
+                    # Wait for both WRITE completions before testing the
+                    # quiescent control; either fsync can race the other's
+                    # live receipt frontier if submitted immediately here.
+                    for writer in (held, second):
+                        assert select([writer.stdout], [], [], 8)[0] and writer.stdout.readline() == b'write\n'
+                    for writer in (second, held):
+                        writer.stdin.write(b's')
+                        writer.stdin.flush()
+                        out, err = writer.communicate(timeout=10)
+                        assert writer.returncode == 0 and out == b'sync\n', (out, err)
+                    assert sibling.exists()
+                    print(f'{scenario}: one write worker stopped B before member I/O; both completed after release',
+                          flush=True)
+                elif scenario.endswith('-control'):
                     try:
                         second.communicate(timeout=1.5)
                     except sp.TimeoutExpired:
@@ -1101,6 +1119,12 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         refusal = a.log.read_bytes()[log_start:].decode()
                         assert 'still has delegated member I/O in flight' in refusal, refusal
                         release.write(b'g')
+                        if buffered_body:
+                            # The provider may still install A after its
+                            # owner dies. Require that installation before
+                            # checking that recovery nevertheless ignores A.
+                            with a.member.open('rb', buffering=0) as member:
+                                until(lambda: tag in os.pread(member.fileno(), length, start), worker)
                         time.sleep(.25)
                     else:
                         release.write(b'g')
