@@ -4027,8 +4027,8 @@ impl PoolVolume {
         Ok(())
     }
 
-    /// Plan against already authenticated private maps before Pool entry.
-    /// Any fresh leaf still needs to be authenticated under the owner.
+    /// Plan against private leaves or a known empty map before Pool entry.
+    /// A fresh leaf in a committed map still needs live authentication.
     pub fn plan_mounted_write<'volume, 'data>(
         &'volume mut self,
         start_block: u64,
@@ -4072,8 +4072,10 @@ impl PoolVolume {
         let second = count - first;
         let ranges = [(index, start, 0, first), (index + 1, 0, first, second)];
         let ranges = &ranges[..1 + usize::from(second != 0)];
+        let vacant = volume_ranges::DirtyLeaf::default();
         let planned: Vec<_> = ranges.iter().filter_map(|&(index, start, consumed, count)| {
-            let leaf = self.dirty_ranges.get(&index)?;
+            let leaf = self.dirty_ranges.get(&index)
+                .or_else(|| self.root.map_root.is_none().then_some(&vacant))?;
             let changes = plan_volume_leaf_changes(leaf, start, count, |i| {
                 data((consumed + i) * BLOCK)
             });
@@ -6708,10 +6710,10 @@ mod tests {
             b.read_blocks(&pool, blocks - 2, 2).unwrap(),
             [vec![0; 4096], vec![3; 4096]].concat()
         );
-        // The fresh leaf can still make a partially planned write fail admission.
+        // Planning both leaves of an empty map cannot bypass combined admission.
         let crossing = [4; 8192];
         let mixed = b.plan_mounted_write(blocks - 1, ClassifiedVolumeWrite::classify(&crossing));
-        assert_eq!(mixed.planned.as_ref().map(Vec::len), Some(1));
+        assert_eq!(mixed.planned.as_ref().map(Vec::len), Some(2));
         assert!(matches!(
             mixed.write_releasing_owner(&pool, |guard| *guard),
             Err(PoolRuntimeError::PhysicalNoSpace { .. })
@@ -6760,6 +6762,39 @@ mod tests {
         let b = pool.open_volume("beta").unwrap();
         assert_eq!(b.read_blocks(&pool, 0, 1).unwrap(), vec![0; 4096]);
         assert_eq!(b.read_blocks(&pool, blocks - 1, 2).unwrap(), vec![4; 8192]);
+    }
+
+    #[test]
+    fn planned_mounted_first_write_reuses_empty_leaf_without_bypassing_admission() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 7);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        let start = u64::from(BLOCKS) - 1;
+        let bytes = [[3; BLOCK], [4; BLOCK]].concat();
+        let vacant = volume.plan_mounted_zero(start, 2);
+        assert_eq!(vacant.planned.as_ref().map(Vec::len), Some(2));
+        vacant.write_releasing_owner(&pool, |guard| *guard).unwrap();
+        assert!(volume.dirty_ranges.is_empty());
+        assert_eq!(pool.pending_payload.total(), 0);
+
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = runtime(other_dir.path());
+        let plan = volume.plan_mounted_write(start, ClassifiedVolumeWrite::classify(&bytes));
+        assert_eq!(plan.planned.as_ref().map(Vec::len), Some(2));
+        assert!(matches!(plan.write_releasing_owner(&other, |guard| *guard),
+            Err(PoolRuntimeError::StaleVolumeHandle(_))));
+        assert_eq!(other.pending_payload.total(), 0);
+        assert!(volume.dirty_ranges.is_empty());
+        volume.plan_mounted_write(start, ClassifiedVolumeWrite::classify(&bytes))
+            .write_releasing_owner(&pool, |guard| *guard).unwrap();
+        assert_eq!(volume.read_blocks(&pool, start, 2).unwrap(), bytes);
+        volume.flush(&mut pool).unwrap();
+        assert!(volume.plan_mounted_write(start, ClassifiedVolumeWrite::classify(&bytes)).planned.is_none());
+        drop(volume);
+        let pool = reopen(pool);
+        assert_eq!(pool.open_volume("vol").unwrap().read_blocks(&pool, start, 2).unwrap(), bytes);
     }
 
     #[test]

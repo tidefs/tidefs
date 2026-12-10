@@ -375,6 +375,7 @@ def scenario(cli, work, mode):
     copy = mode.startswith('copy-')
     scan = mode.startswith('scan-')
     plan = mode.startswith('plan-')
+    plan_empty = mode.startswith('plan-empty-')
     plan_cross = mode.startswith('plan-cross-')
     plan_wide = mode.startswith('plan-wide-')
     wide_kind = mode if mode in PLAN_WIDE_WRITES else 'plan-wide'
@@ -548,7 +549,7 @@ def scenario(cli, work, mode):
             for disk in disks.values():
                 fd = os.open(disk, os.O_RDWR | os.O_DIRECT)
                 try:
-                    if not first_map:
+                    if not first_map and not plan_empty:
                         block_io(fd, 0, PREFIX, write=True)
                     if flat_rewrite:
                         block_io(fd, BOUNDARY, SECOND_PAYLOAD[:BLOCK], write=True)
@@ -653,7 +654,7 @@ def scenario(cli, work, mode):
                     else:
                         kind = 'plan-cross'
                 else:
-                    kind = 'plan-fresh' if mode == 'plan-fresh' else 'plan-dirty'
+                    kind = 'plan-fresh' if mode == 'plan-fresh' or plan_empty else 'plan-dirty'
                 block = start(kind, disks['volume'])
             elif scan:
                 maximum = Path('/sys/block') / disks['volume'].name / 'queue/max_sectors_kb'
@@ -832,7 +833,7 @@ def scenario(cli, work, mode):
                         if fragmented:
                             block_io(fd, fragment_start, fragments)
                     else:
-                        prefix = bytes(BLOCK) if first_map else PREFIX
+                        prefix = bytes(BLOCK) if first_map or plan_empty else PREFIX
                         block_io(fd, 0, prefix + bytes(BLOCK) + payload + bytes(BLOCK))
                 finally:
                     os.close(fd)
@@ -932,6 +933,7 @@ if __name__ == '__main__':
                                              'flush-discard-mixed-payload-over',
                                              'copy-serial', 'copy-overlap',
                                              'plan-serial', 'plan-overlap', 'plan-fresh', 'plan-plain',
+                                             'plan-empty-serial', 'plan-empty-overlap', 'plan-empty-plain',
                                              'plan-cross-serial', 'plan-cross-overlap',
                                              'plan-cross-fresh', 'plan-cross-plain',
                                              'plan-cross-fresh-overlap', 'plan-cross-fresh-plain',

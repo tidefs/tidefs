@@ -188,6 +188,25 @@ Theorem private_write_refusal_preserves_image_and_grant live image prior p :
   live = false \/ reserve prior (quote p) = None ->
   admit_private_write live image prior p = (image, prior, false).
 Proof. unfold admit_private_write. intros [-> | H]; [reflexivity | now destruct live; rewrite ?H]. Qed.
+
+(* An absent map proves a fresh leaf has neither committed spans nor
+   staged edits. A present map alone cannot prove that. *)
+Definition fresh_leaf_plan (vacant : Image) (committed_map : option Image) request :=
+  match committed_map with
+  | None => Some (plan vacant request)
+  | Some _ => None
+  end.
+
+Theorem empty_map_plan_matches_guarded lookup vacant root request ready live prior :
+  lookup None = vacant ->
+  fresh_leaf_plan vacant root request = Some ready ->
+  root = None /\
+  admit_private_write live vacant prior ready =
+  admit_private_write live vacant prior (plan (lookup root) request).
+Proof.
+  intros H. destruct root; simpl; [discriminate |].
+  intros Eq. injection Eq as <-. now rewrite H.
+Qed.
 End PreparedWrite.
 
 (* The export fixes both private leaves. Admission quotes the combined

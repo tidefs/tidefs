@@ -69,6 +69,12 @@ baseline and completes on the candidate. A fresh-leaf write still waits.
 `plan-plain` repeats the overwrite without instrumentation. The fixture
 checks the overwrite and zeroes before block flush and after reopen.
 
+With `instrument.py SOURCE plan`, use `plan-empty-serial` on the baseline
+and `plan-empty-overlap` on the candidate. A bounded first write has no
+committed volume map to authenticate, so FUSE can sync during planning.
+`plan-fresh` starts with a committed leaf and must still wait. Run
+`plan-empty-plain` without the gate to check the write and holes on reopen.
+
 With the same gate, use `plan-cross-serial` on the baseline and
 `plan-cross-overlap` on the candidate. A 64 KiB overwrite crosses a leaf
 boundary with pending writes on both sides. `plan-cross-plain` checks the
