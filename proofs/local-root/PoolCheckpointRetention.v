@@ -243,3 +243,31 @@ Proof.
 Qed.
 
 Print Assumptions mirror_recovery_requires_successors_exact_parent.
+
+(* A selected inventory can omit a previously verified immutable pair. The
+   peer can still advertise that placement lifetime. Accept that exception
+   only for the same lifetime and only when both local slots are absent. *)
+Definition accepts_omission selected payload receipt exact_peer
+    (witness : option nat) candidate : bool :=
+  selected && negb payload && negb receipt && exact_peer &&
+  match witness with
+  | Some observed => Nat.eqb observed candidate
+  | None => false
+  end.
+
+Theorem admitted_omission_is_exact selected payload receipt exact_peer witness candidate :
+  accepts_omission selected payload receipt exact_peer witness candidate = true ->
+  selected = true /\ payload = false /\ receipt = false /\
+  exact_peer = true /\ witness = Some candidate.
+Proof.
+  destruct selected, payload, receipt, exact_peer, witness; simpl; try discriminate.
+  intros E. apply Nat.eqb_eq in E. now subst.
+Qed.
+
+Theorem peer_visibility_bounds_carried_omissions {Lifetime : Type}
+    (visible_on_peer : Lifetime -> bool) witnesses lifetime :
+  In lifetime (filter visible_on_peer witnesses) -> visible_on_peer lifetime = true.
+Proof. now rewrite filter_In; intros [_ H]. Qed.
+
+Print Assumptions admitted_omission_is_exact.
+Print Assumptions peer_visibility_bounds_carried_omissions.
