@@ -539,16 +539,11 @@ fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, 
     assert_eq!(fs.detached_file_image_size(inode), Some(prepared_bytes));
     let initial = fs.prepare_initial_detached_manifest(inode).unwrap();
     let initial = initial.and_then(|read| read.read().unwrap());
-    let tail_append = match extents {
-        [(start, len)] => short_tail_append(grain, size as u64, bytes.len() as u64, *start as u64, *len).is_some(),
-        _ => false,
-    };
-    let retains_manifest = bytes.len() == size || tail_append;
-    assert_eq!(initial.is_some(), retains_manifest);
+    assert!(initial.is_some());
     let mut image = fs.pin_detached_file(inode, initial).unwrap().unwrap();
     assert_eq!(image.base_size, size as u64);
     let prepared = image.encode().unwrap().unwrap();
-    assert_eq!(prepared.retained_manifest.is_some(), retains_manifest);
+    assert!(prepared.retained_manifest.is_some());
     assert!(fs.detached_file_image_is_current(inode, &image));
 
     let &(start, len) = extents.last().unwrap();

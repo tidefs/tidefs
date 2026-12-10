@@ -77,4 +77,8 @@ Section Write.
     (image = true -> version = true -> birth = true -> checked = true -> loaded = fresh) ->
     seal_predecessor image version birth checked loaded fresh = fresh.
   Proof. apply retained_write_layout_matches_a_fresh_read. Qed.
+
+  Theorem aligned_growth_cannot_inherit_a_different_base image birth checked loaded fresh :
+    seal_predecessor image false birth checked loaded fresh = fresh.
+  Proof. destruct image; reflexivity. Qed.
 End Write.
