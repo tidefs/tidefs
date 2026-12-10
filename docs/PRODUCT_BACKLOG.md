@@ -11264,6 +11264,10 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, writable open during hosted EC appends:**
+register an existing-file handle during a reserved append without
+admitting truncation or weakening the recovery fence. Rerun four clients.
+
 **Hosted EC foreground comparison:** the private candidate returned
 `EAGAIN` from ordinary writable `open` in all three four-client runs.
 The same binary without the host provider completed all three. The
