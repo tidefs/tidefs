@@ -14091,6 +14091,23 @@ zero bytes on its second fill in both FUSE profiles. Neither the wider
 byte-granular relocation nor a separate aggregate reserve prevented the
 third-fill shorts on the workspace branch. Keep those experiments unmerged.
 
+**Taken — session three, receipt-backed raw extent reuse.** The installed
+`f9f9aafc0` control still refused the first 128 KiB replacement after a
+successful truncate on separate 256 MiB Strict and Writeback FUSE mounts.
+Each first fill wrote 257,687,552 bytes and 61 complete files. Test a raw
+member handoff that keeps the existing Pool receipt and exact protection
+checks but allows a released whole body extent to be reused without a new
+full-member inventory for each replacement. Keep physical body identity
+separate from replay position. Replay must process ordered references and
+retirements without opening superseded bodies; a referenced body that is
+missing or changed must fail validation. Do not spend a range reachable
+from the selected or retained roots, or from a still-active reader or
+writer. Keep the existing control reserve and fit the whole publication.
+Session five retains the mounted request, quota, and retry policy. This
+claim does not cover named-volume planning, replica repair, or a new
+product mode. Gate on repeated full copies and exact mounted and cold
+readback, including a retained guard and the release and reuse cuts.
+
 **Taken — session five, mounted `generic/077` space reuse:** finish both
 copy passes on the full 256 MiB carrier, including the first replacement
 write after truncate releases space. Preserve the inode, ACL and unrelated
