@@ -1541,11 +1541,30 @@ and after clean export and read-only reopen. Failed seeks at EOF returned
 checks passed, including on the debug build at `f8732bcbd` with immutable
 extent-map retention. This does not qualify FIEMAP or hardware power loss.
 
-**Taken — live-packs delivery agent, local retirement header with an S3 mirror.**
-Check the exact held local inode on a live standalone ublk attachment.
-A transient header read must not stop retirement just because S3 mirroring
-is configured. Keep the existing identity checks, retry bounds, physical
-quota accounting and remote object policy. This does not claim S3 deletion.
+**Local pack retirement retries a header read with S3 mirroring enabled.**
+The Linux follow worker keeps the exact local inode queued on an incomplete
+header read. Retrying does not authorize unlink: the original inode, link
+count, size and complete header still have to match. S3 does not participate
+in that decision. `PackRetire.interrupted_header_keeps_candidate_queued`
+and `retry_still_requires_exact_header` check these inspection rules.
+
+On Linux `7.0.0-44-generic` with VersityGW `1.12.0`, the old ublk worker
+stopped after one injected `EIO` on the held local inode. The fixed worker
+backed off across three failed reads, then read the complete header and
+unlinked that inode. The extra test descriptor kept the ext4 project quota
+full until it closed. The same ublk descriptor then used the replacement
+pack under the unchanged 16 KiB limit, with no second write or attach.
+Both old and new S3 objects remained exact. After owner `SIGKILL`, separate
+attaches with the gateway stopped recovered exact live and snapshot bytes.
+The local-only retry passed, and the corrupt-header control refused unlink
+and issued no retirement credit. This does not authorize S3 deletion or make
+S3 authoritative.
+
+Tested source `c1098beaef6f`, CLI SHA-256
+`c1e361a31a337b1395762026cc2fedf67d2f2dfc347d83f2098a2017d71cd09a`.
+Control and fixed log SHA-256:
+`a1de8908c6e4025cf5a3518d54718f2a21031fd83cb5bbca706ac9db2320bb2f` and
+`ca1d83dd510c2fd88379a1c6deb44914ccf31f3064e0579daabc6d1f32102c79`.
 
 **Real S3 gateway outage and repair on an open ublk device.** With
 VersityGW 1.12.0 stopped, a synced overwrite installed two new local
