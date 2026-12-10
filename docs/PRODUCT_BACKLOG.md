@@ -15841,6 +15841,13 @@ regressions with exact cold file, guard and snapshot readback. The Rocq
 model checks the gate decision, not the Rust or member I/O. This is not
 near-full refill or a physical power-cut result.
 
+**Taken — session three, transient mounted checkpoint replay read.**
+Exercise a single `EIO` in the exact online predecessor framing read on
+ordinary FUSE over a Linux loop member. Retry just that positioned read
+before any staging; preserve the mutation fence for successful but
+invalid evidence and keep selector and publication attempts unchanged.
+This does not change standalone idle retirement or mounted admission.
+
 **Completed — funded partial raw deletion (`3f2de55ae`).** A plain raw
 singleton now completes the longest verified prefix that fits its existing
 handoff and retirement records. The remainder stays queued. With exactly
