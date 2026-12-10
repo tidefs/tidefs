@@ -378,16 +378,57 @@ checks non-overlapping child intervals, unchanged sibling references,
 and read-credit subtraction. It assumes authenticated parent slots and
 correct prices; it does not prove a disk decoder or the Pool selector.
 
-**Is this good enough?** Fixed radix paths make the scope of each edit
-clear, but a short fixture does not establish a good layout for full
-reclaim keys. Do not copy its depth or turn leaf overflow into an
-ordinary refusal for otherwise admitted debt. Bound a production leaf
-split and its parent growth, and charge encoded bytes before each read,
-not only node count. A cheap host needs small reads and writes even
-when keys cluster. A wide Pool needs bounded grants per route without
-global reserialization. Compare the resulting bytes and selection rate
-under sustained pressure before choosing the layout; an exact cold
-reopen is not a throughput or tail-latency result.
+#### Bound split growth with occupancy
+
+Prefer an immutable ordered B+ path for the first full-key trial.
+Compressed radix paths remove runs without branches, but not a chain
+that branches at successive bits of a 256-bit key. A tight radix
+depth based on evenly distributed keys is not an admission bound.
+Occupancy gives the B+ path a bound that does not depend on key
+distribution. It also lets a worker keep exact references to untouched
+siblings instead of serializing them again.
+
+Try at most 32 rows per leaf and 24 children per branch, with non-root
+minima of 16 rows and 12 children. Split an overflowing leaf into 16
+and 17 rows, or an overflowing branch into 12 and 13 children. Insert
+the two resulting references in place of the old one; if the root
+splits, publish a new root above the pair. For a path of `H` old
+levels, one insertion can emit at most `2H + 1` nodes. This bounds
+insertion and replacement, not deletion or rebalancing for retirement.
+
+Bind each child reference to its expected level, lower key, encoded
+length and content digest. Use the next child's lower key (or the
+parent's upper bound) as the exclusive upper bound. An insert below
+the current minimum follows the leftmost path and updates the minima
+on that path. The cold reader checks occupancy, order, and bounds.
+Keep encoded reads, decoded scratch, and framed member reads as
+separate charges. The fixture charged just the exact selected node
+body length before its strict read; a production grant must also
+charge framing, receipts and the cost of the selected carrier.
+
+A root with `H >= 2` levels must own at least `32 × 12^(H-2)` distinct
+keys. Charge the base key count plus a conservative upper bound on
+all frozen, active and granted additions before admission; duplicates
+can overcharge but must not undercharge. For example, an admitted
+population capped at 262,144 keys cannot reach six levels, whose
+minimum is 663,552. Do not use the example as a default. Match the cap
+to the Pool's legal window and charge a split at the maximum admitted
+height; a previously admitted row must not fail just because its leaf
+is full. [ReclaimFoldSplit.v](../../proofs/local-root/ReclaimFoldSplit.v)
+checks that split slices retain the ordered input, derives the height
+bound from occupancy, and checks the output-node count. It assumes
+valid ranges, exact row counts and a path-only editor.
+
+**Is this good enough?** A 16 MiB Linux raw-member fixture updated a
+768-row tree whose keys shared the first 30 bytes. One insertion split
+the leaf and root, reading two node bodies (2,934 bytes) and staging
+five nodes. The nodes and selecting record cost 7,552 framed bytes,
+including their receipts but not sync or allocator holds. Cold reopen
+checked both root choices and the unchanged sibling birth. This makes
+the split bound concrete for a cheap member, independent of hash
+dispersion. It does not show that repeated turns leave enough physical
+space to reuse, or that many pools share device queues well. Keep the
+bounded trial local before claiming wide checkpoint or Ceph progress.
 
 For a mounted trial, hold a fold after it authenticates a frozen
 prefix. Append a newer value for the same key and debt for a different

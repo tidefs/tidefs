@@ -6899,9 +6899,15 @@ cold reader, not the mounted filesystem. No runtime change or power-loss
 claim. Run log SHA-256:
 `9c5aeb78c36ebf774837efdf3cbf39e2302494d2485b8441717f43b013f1b6bd`.
 
-**Taken — snajpagent, full-width reclaim split bound.** Compare ordered
-layouts and test a bounded leaf-to-root split with the existing raw
-Pool publisher. No mounted writer, selector, or format migration.
+**Full-width reclaim split fixture.** On a disposable 16 MiB raw member,
+the `e4aeaa34d` Pool publisher selected an insertion into a 768-row tree
+of 32-byte keys. The full leaf and root split after two node reads and
+five changed-node writes. A one-byte-short body grant and a two-level
+limit refused before append. Cold reopen checked all rows on both sides
+of selection and the original birth of an untouched sibling. The
+fixture is not a production codec or mounted test. No runtime change.
+Run log SHA-256:
+`8afc92160854f23e591ab536d4a4395614c0857771f0cc19446b5d805e0c7fe3`.
 
 **Shipped reclaim recovery baseline.** On Linux FUSE, after 64
 acknowledged overwrites and owner loss, the unmodified shared-prepare
