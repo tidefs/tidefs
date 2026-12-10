@@ -8402,12 +8402,23 @@ edit took 0.04 s. The copy requests totaled 37.13 s, with 36.21 s inside
 content cloning and no entry into the streamed-copy batch path. Request
 totals are not CPU time. The trace ran separately from the benchmark.
 
-**Taken — session four, mounted whole-file copy:** identify the remaining
-cost in the VFS content-clone path and verify any change against the same
-copy row and recovery contract. The 48.92 s remaining in reclaim still
-needs the shared work owned by session three; these two costs require
-separate changes. Trace summary SHA-256:
+**Taken — session four, mounted whole-file copy:** isolate the cost of the
+Pool's immutable leaf-and-manifest batch seal, then verify any change with
+the same copy row and recovery contract. This is separate from reclaim
+work owned by session three. The original trace summary SHA-256 was
 `1ceb95deb10224e2b4414206576fd85ee079db5c9128a5f101aaa5d945a213bb`.
+
+The default install from `tidefs/tidefs@cfa6b9f0` completed the pinned
+`generic/001` row, its independent copy witness, and clean export. On two
+1 GiB loop members, the loss-free trace joined all 1,807 successful FUSE
+copy requests to the whole-file clone. The Pool sealed 1,792 batches in
+10.109 s total. The 15 serial fallbacks took 1.335 s, including 80 leaf
+writes and 15 manifest writes. Source planning and destination extent
+readback took 0.203 and 0.236 s respectively. The full copy requests took
+14.275 s in aggregate (p95 22.748 ms). This is phase attribution, not an
+untraced comparison or `syncfs` acceptance: Linux `7.0.0-44-generic`
+does not forward that call to FUSE. Trace summary SHA-256:
+`42f4a5afd01af0be4e7d79151ab261a2cac4549f982c28df3694c41faf37fd0b`.
 
 A second loss-free trace used the same QA binary (`tidefs/tidefs@7206a3c5`)
 on the older Linux `7.0.0-44-generic`, so it is not a `syncfs` or timed
@@ -19674,6 +19685,24 @@ establish a consistent speedup, parity, or physical power-loss behavior.
 | Paired run log SHA-256 | `558832a94979ec3723656be2a5f2f46d305ed617960d30c06d54cc26745f1bb1` |
 | Mixed cut log SHA-256 | `9841eefed26357d6c2ea1633538636b983d527436685c6322372b068c19a8084` |
 | Held-credit log SHA-256 | `a065823bcdd0c2ab6a9af84450fd08a75fa4f668c10fbc10fb324f0fbabf7d5b` |
+
+An independent default install from `tidefs/tidefs@cfa6b9f0383f3a6eed41049f8f8b009389945e2c`
+produced the same CLI digest. It reproduced both VM cuts, both fenced
+member sync failures, the mixed selection in both write orders, and the
+held-credit recovery. A separate host-loop bracket rotated the installed
+build, its `tidefs/tidefs@b1ef6ffb` control, and OpenZFS through three runs
+each (two 1 GiB members, 160 direct 4 KiB QD1 writes with `fdatasync`).
+All nine runs exported and reopened the exact 64 MiB image. Median
+writes/s and median trial p95 were 89.997 and 15.699 ms for TideFS,
+84.555 and 16.840 ms for the TideFS control, and 454.924 and 3.941 ms
+for OpenZFS. TideFS reduced backing flushes from 1,920 to 1,600 and
+writes from 3,200 to 2,880, with the same 17,696 sectors. It reached
+19.8% of OpenZFS throughput at 3.98× its p95 latency. This bracket does
+not replace the nested KVM measurements or pass the OpenZFS gate.
+Timing summary SHA-256:
+`f07fda1ebf35e15ffc9597082e6f2b8ec54a6f7c10395dc22cf57636b93f9982`.
+Recovery and timing log SHA-256:
+`edebc1c9067190fe9b95ec82c4b6e696fe47afa08d08860f8c8fcc36cd6d3498`.
 
 | Preview artifact | Exact identity |
 | --- | --- |
