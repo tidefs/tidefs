@@ -4304,6 +4304,13 @@ The run does not isolate a handoff cost or qualify a default change. Keep
 existing lanes and repeat on less contended capacity before promoting a
 shared codec pool.
 
+**Taken — release integration (b851), split mirror repair receipts.**
+Cut the installed supervised FUSE owner after the first replacement receipt
+sync. Confirm the second member still has the predecessor. Require read-only
+refusal with unchanged members, writable convergence without a payload
+rewrite, and exact live and retained data after export and fresh import.
+This covers neither physical power cuts nor worker scheduling.
+
 **Installed mirror repair interrupted before receipt publication.** The
 [process-cut fixture](../validation/mounted-repair-workers) passed on the
 offline `.#default` package from `tidefs/tidefs@a7e96acf3`, Linux
