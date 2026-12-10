@@ -207,6 +207,26 @@ Proof.
   intros H. destruct root; simpl; [discriminate |].
   intros Eq. injection Eq as <-. now rewrite H.
 Qed.
+
+(* A single-leaf capture gives the planner its exact guarded source. The
+   source can describe a hole but must still belong to the live predecessor. *)
+Definition admit_captured_write (live same_source : bool) image prior p :=
+  admit_private_write (live && same_source) image prior p.
+
+Theorem captured_leaf_plan_matches_guarded live image prior source request :
+  source = image ->
+  admit_captured_write live true image prior (plan source request) =
+  admit_private_write live image prior (plan image request).
+Proof. intros ->. unfold admit_captured_write. now rewrite andb_true_r. Qed.
+
+Theorem captured_leaf_refusal_preserves_image_and_grant live same_source image prior p :
+  same_source = false \/ live = false \/ reserve prior (quote p) = None ->
+  admit_captured_write live same_source image prior p = (image, prior, false).
+Proof.
+  unfold admit_captured_write. intros [-> | [-> | H]];
+    apply private_write_refusal_preserves_image_and_grant;
+    [left; now rewrite andb_false_r | now left | now right].
+Qed.
 End PreparedWrite.
 
 (* The export fixes both private leaves. Admission quotes the combined

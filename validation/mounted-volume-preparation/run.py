@@ -376,6 +376,7 @@ def scenario(cli, work, mode):
     scan = mode.startswith('scan-')
     plan = mode.startswith('plan-')
     plan_empty = mode.startswith('plan-empty-')
+    plan_committed = mode.startswith('plan-committed-')
     plan_cross = mode.startswith('plan-cross-')
     plan_wide = mode.startswith('plan-wide-')
     wide_kind = mode if mode in PLAN_WIDE_WRITES else 'plan-wide'
@@ -580,7 +581,7 @@ def scenario(cli, work, mode):
                         block_io(fd, BOUNDARY + len(leaf_gap), SPAN, write=True)
                     elif block_read:
                         block_io(fd, 2 * BLOCK, SPAN, write=True)
-                    if scan:
+                    if scan or plan_committed:
                         # The scan turns this committed block and its adjacent hole into zeros.
                         block_io(fd, 2 * BLOCK, PREFIX, write=True)
                     os.fsync(fd)
@@ -654,7 +655,8 @@ def scenario(cli, work, mode):
                     else:
                         kind = 'plan-cross'
                 else:
-                    kind = 'plan-fresh' if mode == 'plan-fresh' or plan_empty else 'plan-dirty'
+                    fresh = mode == 'plan-fresh' or plan_empty or plan_committed
+                    kind = 'plan-fresh' if fresh else 'plan-dirty'
                 block = start(kind, disks['volume'])
             elif scan:
                 maximum = Path('/sys/block') / disks['volume'].name / 'queue/max_sectors_kb'
@@ -934,6 +936,7 @@ if __name__ == '__main__':
                                              'copy-serial', 'copy-overlap',
                                              'plan-serial', 'plan-overlap', 'plan-fresh', 'plan-plain',
                                              'plan-empty-serial', 'plan-empty-overlap', 'plan-empty-plain',
+                                             'plan-committed-serial', 'plan-committed-overlap', 'plan-committed-plain',
                                              'plan-cross-serial', 'plan-cross-overlap',
                                              'plan-cross-fresh', 'plan-cross-plain',
                                              'plan-cross-fresh-overlap', 'plan-cross-fresh-plain',

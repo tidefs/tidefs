@@ -65,15 +65,20 @@ requires ten map nodes instead of nine and must still wait. Run
 For `plan-serial`, `plan-overlap`, and `plan-fresh`, run `instrument.py
 SOURCE plan` before building. The gate holds the private leaf scan during
 a positioned overwrite of an already staged range. FUSE sync waits on the
-baseline and completes on the candidate. A fresh-leaf write still waits.
+baseline and completes on the candidate. `plan-fresh` was the guarded
+control before committed fresh-leaf planning was detached.
 `plan-plain` repeats the overwrite without instrumentation. The fixture
 checks the overwrite and zeroes before block flush and after reopen.
 
 With `instrument.py SOURCE plan`, use `plan-empty-serial` on the baseline
 and `plan-empty-overlap` on the candidate. A bounded first write has no
 committed volume map to authenticate, so FUSE can sync during planning.
-`plan-fresh` starts with a committed leaf and must still wait. Run
-`plan-empty-plain` without the gate to check the write and holes on reopen.
+Run `plan-empty-plain` without the gate to check the write and holes on reopen.
+
+With the same gate, use `plan-committed-serial` and `plan-committed-overlap`
+for the first edit to one committed leaf. `plan-cross-clean` still waits
+when both leaves require authentication. `plan-committed-plain` checks
+the retained prefix, exact update, and holes on reopen.
 
 With the same gate, use `plan-cross-serial` on the baseline and
 `plan-cross-overlap` on the candidate. A 64 KiB overwrite crosses a leaf
