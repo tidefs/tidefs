@@ -876,6 +876,8 @@ def main():
                    help='run --ordinary-ublk-reuse with two direct raw members')
     p.add_argument('--reuse-mirror-cut', action='store_true',
                    help='cut after the first mirror inventory and verify acknowledged writes')
+    p.add_argument('--reuse-mirror-readmission', action='store_true',
+                   help='run mounted device readmission directly after a standalone mirror inventory cut')
     retry = p.add_mutually_exclusive_group()
     retry.add_argument('--raw-retirement-read-retry', action='store_true',
                        help='with --ordinary-ublk-reuse, fail one historical receipt read')
@@ -975,6 +977,7 @@ def main():
     if (opts.raw_retirement_read_retry or opts.raw_predecessor_read_retry or
             opts.raw_omission_read_retry) and not opts.ordinary_ublk_reuse:
         p.error('raw read retry requires --ordinary-ublk-reuse')
+    opts.reuse_mirror_cut |= opts.reuse_mirror_readmission
     opts.reuse_mirror |= opts.reuse_mirror_cut
     if opts.reuse_mirror and (not opts.ordinary_ublk_reuse or opts.raw_retirement_read_retry
                               or opts.raw_predecessor_read_retry):
@@ -1065,6 +1068,14 @@ def main():
             if chosen[0] != int(fields['generation']) or chosen[1] == 0 or chosen[0] <= old[0] or old[1] != 0:
                 raise RuntimeError(f'not a mixed inventory cut: {epochs}')
             print(f'M2-host: independent inventory epochs at cut {epochs}', flush=True)
+            if opts.reuse_mirror_readmission:
+                boot(opts, 'volume-fence-reuse-mirror-readmission', disks[0], members=disks[1:],
+                     expect=('M2:mirror-readmission-complete', 'M2:mirror-readmission-exported'))
+                boot(opts, 'volume-fence-reuse-mirror-cold', disks[0], members=disks[1:],
+                     extra_cmdline=f'tidefs_reuse_count={int(fields["offset"])}',
+                     expect=('M2:standalone-reuse-live-cold-exact',
+                             'M2:standalone-reuse-snapshot-cold-exact'))
+                return
             boot(opts, 'volume-fence-reuse-mirror-resume', disks[0], members=disks[1:],
                  extra_cmdline=f'tidefs_reuse_count={int(fields["offset"])}',
                  cut_when=('M2:mirror-reuse-result 4096 exact',),
