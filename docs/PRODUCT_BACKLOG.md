@@ -18430,6 +18430,28 @@ five owns the exact mounted charge and its revalidation after the first
 publication, including the accounting suffix. Keep the current reserve
 until the corresponding banks are actually selected and verified.
 
+**Private paired refill — keep the following publication out of body
+placement.** `45cf58a39` holds the following append, inventory and copy
+destinations when the first selector is installed. It keeps those bytes
+out of detached-body placement even when their old occupants retire.
+Another selection or reopen drops this volatile hold. The following
+checkpoint still checks its quote, actual frontier and canonical receipt.
+No format or reserve changed.
+
+On 32 MiB Linux loop, the regression in `820e83b43` placed a detached
+384 KiB frame before the following selection and recovered that frame,
+both appends and held records on read-only reopen. Without the exclusion,
+the frame used the following inventory address and selection refused.
+The paired Pool receipt check also passed on a fresh loop. Six paired,
+three extent and 32 raw checkpoint tests and release all-targets checking
+passed. Rocq checked interval exclusion and release arithmetic, not the
+Rust path or device I/O. This is a carrier test of the collision fix, not
+an alternating-bank or mounted refill result. Integrate with the exact
+mounted publication charge and selected workspace before claiming the
+six-copy gate. Local handoff (base `491738e52`):
+`~/tidefs-session-handoffs/refill-exclude-following-820e83b43.bundle`,
+SHA-256 `b8edb91a927143c8d3dc3ea2cacbfb45e77fd3a6d01c6a1159e4440096268abe`.
+
 **Private allocator increment — exactly released raw bodies.** On top of
 `d96f6853a`, `491738e52` rebuilds the free complement on first use after
 replay or checkpoint, then debits whole ranges without scanning retained
