@@ -236,6 +236,40 @@ impl VolumePackPlan {
         self.cut.root
     }
 
+    fn reuse_source<'a>(&self, v: &'a AttachedVolume) -> Option<&'a PackedVolume> {
+        v.packed.as_ref().filter(|old| {
+            Arc::ptr_eq(&old.store, &self.destination)
+                && old.cut.owner == self.cut.owner
+                && old.cut.pool == self.cut.pool
+                && old.cut.id == self.cut.id
+        })
+    }
+
+    // A row match only identifies a candidate, not an accepted receipt.
+    fn reusable_width(&self, old: &PackedVolume, start: usize, limit: usize) -> Option<usize> {
+        let (q, p) = self.rows.get(start)?;
+        let first = old.rows.get(q).filter(|r| r.slot() == 0 && r.frame == p.frame)?;
+        let count = first.pack_frames();
+        if count == 0 || count > limit.min(self.rows.len() - start) {
+            return None;
+        }
+        self.rows[start..start + count].iter().enumerate().all(|(i, (q, p))| {
+            old.rows.get(q).is_some_and(|r| r.frame == p.frame && first.adjacent_at(r, i as u32))
+        }).then_some(count)
+    }
+
+    pub(crate) fn local_stage_limit(&self, v: &AttachedVolume, target: PackTarget, limit: usize) -> usize {
+        let start = self.done.len();
+        let bound = limit.min(target.frames());
+        let count = bound.min(self.rows.len() - start);
+        let Some(old) = self.reuse_source(v) else {
+            return count;
+        };
+        // Never skip the current row, even if its own reuse check failed.
+        // Leave the later candidate to be verified when it becomes current.
+        (1..count).find(|&at| self.reusable_width(old, start + at, bound).is_some()).unwrap_or(count)
+    }
+
     // Capture only pinned receipts from the same owner and store. The worker
     // checks the complete on-disk object outside the owner lock before accept.
     pub(crate) fn offer_reuse(
@@ -245,41 +279,17 @@ impl VolumePackPlan {
         limit: usize,
     ) -> Result<Option<PackReuse>, Error> {
         self.cut.check(v)?;
-        let Some(old) = &v.packed else {
+        let Some(old) = self.reuse_source(v) else {
             return Ok(None);
         };
         let start = self.done.len();
-        if self.reuse_attempted == Some(start)
-            || !Arc::ptr_eq(&old.store, &self.destination)
-            || old.cut.owner != self.cut.owner
-            || old.cut.pool != self.cut.pool
-            || old.cut.id != self.cut.id
-        {
+        if self.reuse_attempted == Some(start) {
             return Ok(None);
         }
-        let Some(first) = self.rows.get(start).and_then(|(q, p)| {
-            old.rows.get(q).filter(|r| r.slot() == 0 && r.frame == p.frame)
-        }) else {
+        let Some(count) = self.reusable_width(old, start, target.frames().min(limit)) else {
             return Ok(None);
         };
-        let count = first.pack_frames();
-        if count == 0 || count > (self.rows.len() - start).min(target.frames()).min(limit) {
-            return Ok(None);
-        }
-        // Stop at the held pack's end, even if a fresh batch would include
-        // more rows. Readback still checks the on-disk count and every frame.
-        let rows = &self.rows[start..start + count];
-        let mut places = Vec::with_capacity(count);
-        for (i, (q, p)) in rows.iter().enumerate() {
-            let Some(r) = old
-                .rows
-                .get(q)
-                .filter(|r| r.frame == p.frame && first.adjacent_at(r, i as u32))
-            else {
-                return Ok(None);
-            };
-            places.push(r.clone());
-        }
+        let places = self.rows[start..start + count].iter().map(|(q, _)| old.rows[q].clone()).collect();
         self.reuse_attempted = Some(start);
         Ok(Some(PackReuse(PackReceipt {
             cut: self.cut.clone(),
