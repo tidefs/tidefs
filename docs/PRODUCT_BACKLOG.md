@@ -4235,11 +4235,33 @@ The run does not isolate a handoff cost or qualify a default change. Keep
 existing lanes and repeat on less contended capacity before promoting a
 shared codec pool.
 
-**Taken — release integration (b851), supervised mirrored repair.**
-Run the installed `pool repair` workflow through foreground `pool import`.
-Require healthy refusal, nonwriting detection of a damaged copy, explicit
-repair and exact cold read-only recovery. Excludes worker tuning and
-physical interruption.
+**Installed supervised mirror repair.** The offline baseline at
+`tidefs/tidefs@d5888fbc8` rejected repair before it could inspect a healthy
+mirror imported with only the writable root mounted. Repair now shares
+removal and replacement's sole-writable-root admission. It retains the
+explicit `read-only-owner` refusal; rebuild keeps its separate gate.
+
+The offline package archived at `tidefs/tidefs@fcaaad094` passed the
+supervised repair fixture on Linux `7.0.0-44-generic`. Healthy repair
+refused without changing either member. After one payload byte was
+changed on the second member, scrub detected the damage and left both
+member hashes unchanged. Explicit repair selected the clean first member,
+advanced the receipt, reconciled the live and retained snapshot manifests,
+and passed its post-repair scrub. A fresh read-only import returned all
+1 MiB exactly and passed Pool and snapshot scrub; repair on that import
+returned the typed refusal and left both members unchanged. The live
+removal regression check also passed on this package.
+
+Coq 8.18 checked all four admission statements without assumptions. The
+fixture did not observe verification worker threads on this package;
+it does not qualify worker admission, interrupted repair, or physical
+power loss. CLI SHA-256
+`9520737aff8fe5da783844fac948d3245b68fa501feec300e7ce362e9bda496b`,
+NAR hash `sha256-9NTAnNqFT9n8UdsokuScNMrX0xmWzmBnIWZHuRAYX4M=`,
+and evidence manifest SHA-256
+`9a8d783a39b0916a415293285be87d581fbc49d3c6cbb1fc7c5766ed88f609b2`.
+Guest staging directory `mounted-repair-reopen.lcSpS2` retains logs, not
+member files.
 
 Live `pool repair` uses the scrub/repair lane to compare two exact raw
 mirror payloads when both records can be leased and each is 64–256 KiB.
