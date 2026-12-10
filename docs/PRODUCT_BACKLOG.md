@@ -2169,6 +2169,10 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
+**Taken — detached first FUSE manifest receipt verification (snajpagent):**
+pin the exact singleton predecessor and receipt locations under the owner,
+verify both outside it, and keep the strict guarded fallback.
+
 **Detached FUSE manifest verification for a bounded short-tail append:**
 on one raw member, root fsync completed during either held manifest read
 for a bounded unaligned append. On `62c070f03` both reads blocked it. The
