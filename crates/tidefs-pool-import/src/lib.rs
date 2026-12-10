@@ -335,13 +335,14 @@ pub struct ImportedPool {
 /// during activation so mounted callers can perform the matching export and
 /// lock release without reconstructing ownership from an `ACTIVE` label.
 #[derive(Debug)]
-#[must_use = "a successful pool import must remain owned until it is explicitly exported"]
+#[must_use = "keep the import owner until explicit shutdown or recovery"]
 pub struct PoolImportOwner {
     imported: ImportedPool,
     device_paths: Vec<PathBuf>,
     lock_dir: PathBuf,
     labels: OwnedLabels,
     import_record: File,
+    persistent_carrier: bool,
 }
 
 #[derive(Debug)]
@@ -446,6 +447,19 @@ impl PoolImportOwner {
             // labels before writing. Do not assemble the paths twice.
             export_pool_labels(current_device_paths, pool_uuid, false)?;
         }
+        release_import_lock(&self.lock_dir, &pool_uuid)
+    }
+
+    /// Relinquish this exact local claim without changing member labels.
+    /// Call only after all serving and local member activity has stopped.
+    /// The next importer must run ordinary Pool recovery. A carrier that
+    /// can outlive its owner must instead follow its own recovery protocol.
+    pub fn release_for_recovery(self) -> Result<(), ImportError> {
+        let pool_uuid = self.imported.config.pool_uuid;
+        if self.persistent_carrier {
+            return Err(ImportError::CarrierRecoveryRequired { pool_uuid });
+        }
+        self.lock_for_export()?;
         release_import_lock(&self.lock_dir, &pool_uuid)
     }
 
@@ -692,6 +706,7 @@ fn pool_import_owned_inner(
     }
     let mut admission =
         PoolImport::new(config, lock_dir, encryption_key, None).with_label_offsets(label_offsets);
+    let persistent_carrier = !matches!(&claim, ImportClaim::Ordinary);
     let (stats, import_record) =
         admission.admit_owned(read_only, claim, filesystem_mount, defer_label_activation)?;
     let imported = ImportedPool {
@@ -714,6 +729,7 @@ fn pool_import_owned_inner(
         lock_dir: lock_dir.to_path_buf(),
         labels,
         import_record,
+        persistent_carrier,
     })
 }
 
@@ -5515,6 +5531,63 @@ mod tests {
         assert!(!lock.exists());
         let exported = fs::read(&member).unwrap();
         assert_eq!(tidefs_types_pool_label_core::decode_label(&exported).unwrap().pool_state, PoolState::Exported);
+    }
+
+    #[test]
+    fn terminal_recovery_release_preserves_active_labels() {
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member");
+        let lock_dir = dir.path().join("locks");
+        let uuid = [0xAB; 16];
+        write_test_label_for_device(
+            &mut File::create(&member).unwrap(), uuid, [1; 16],
+            "terminal_handoff", 0, 1, PoolState::Exported,
+        );
+        let devices = std::slice::from_ref(&member);
+        let mut owner = pool_import_owned_for_block_service(devices, &lock_dir, uuid).unwrap();
+        owner.activate_admitted_labels().unwrap();
+        let lock = lock_dir.join(hex_uuid(&uuid));
+        let active = fs::read(&member).unwrap();
+        owner.release_for_recovery().unwrap();
+        assert!(!lock.exists());
+        assert_eq!(fs::read(&member).unwrap(), active);
+        pool_import_owned_for_carrier(devices, &lock_dir, uuid, None)
+            .unwrap()
+            .export()
+            .unwrap();
+    }
+
+    #[test]
+    fn terminal_recovery_release_refuses_persistent_carrier_and_delegated_io() {
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member");
+        let lock_dir = dir.path().join("locks");
+        let uuid = [0xAC; 16];
+        write_test_label_for_device(
+            &mut File::create(&member).unwrap(), uuid, [1; 16],
+            "terminal_exclusion", 0, 1, PoolState::Exported,
+        );
+        let devices = std::slice::from_ref(&member);
+        let lock = lock_dir.join(hex_uuid(&uuid));
+        let before = fs::read(&member).unwrap();
+        let owner = pool_import_owned_for_block_service(devices, &lock_dir, uuid).unwrap();
+        let retained = owner.retain_member_io().unwrap();
+        assert!(matches!(
+            owner.release_for_recovery(),
+            Err(ImportError::MemberIoInFlight { pool_uuid }) if pool_uuid == uuid
+        ));
+        assert!(lock.exists());
+        assert_eq!(fs::read(&member).unwrap(), before);
+        drop(retained);
+        // Clear this test's still-live claim to test the separate refusal.
+        release_import_lock(&lock_dir, &uuid).unwrap();
+        let carrier = pool_import_owned_for_carrier(devices, &lock_dir, uuid, None).unwrap();
+        assert!(matches!(
+            carrier.release_for_recovery(),
+            Err(ImportError::CarrierRecoveryRequired { pool_uuid }) if pool_uuid == uuid
+        ));
+        assert!(lock.exists());
+        assert_eq!(fs::read(&member).unwrap(), before);
     }
 
     #[test]

@@ -5,7 +5,9 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import secrets
+import select
 import subprocess as sp
 import tempfile
 from contextlib import contextmanager
@@ -15,6 +17,13 @@ import runpy
 HERE = Path(__file__).resolve().parent
 HELPERS = runpy.run_path(str(HERE / 'reset.py'))
 child, until, lines, qmp_reset = (HELPERS[n] for n in ('child', 'until', 'lines', 'qmp_reset'))
+DISABLE, STOP, STOP_REPLY, REBIND = (HELPERS[n] for n in (
+    'QUEUE_ENABLE_REQUEST', 'STOP_REQUEST', 'STOP_REPLY', 'NEW_RING'))
+HOLD = 'guest-block hold-member-write'
+RELEASE = 'guest-block release-member-write'
+FLUSH = 'named block: write and Linux flush completed'
+SUCCESSOR = 'named block: reset read exact; successor data completed'
+BARRIER = 'named block: failed stable write returned EIO'
 BLOCK = 4096
 
 
@@ -76,6 +85,8 @@ def run(opts, scratch):
                 '-append', f'console=ttyS0 rdinit=/init panic=-1 loglevel=3 tidefs_probe={mode}',
                 '-chardev', f'socket,id=tide,path={sock}', '-device',
                 'vhost-user-blk-pci,chardev=tide,num-queues=1,queue-size=128,disable-legacy=on']
+        if opts.inflight:
+            qemu += ['-trace', 'enable=vhost_user_write', '-trace', 'enable=vhost_user_read']
         return ([*qemu, '-qmp', f'unix:{qmp},server=on,wait=off'] if qmp
                 else [*qemu, '-no-reboot'])
 
@@ -84,26 +95,81 @@ def run(opts, scratch):
 
     def vm(label, readonly):
         sock, other = scratch / 'block.sock', scratch / 'other.sock'
-        control = None if readonly else scratch / 'qmp'
+        failure = not readonly and opts.failed_barrier
+        held = not readonly and opts.inflight
+        control = None if readonly or failure else scratch / 'qmp'
+        owner_env = env.copy()
+        if failure or held:
+            shim = scratch / 'hold-write.so'
+            sp.run(['cc', '-shared', '-fPIC', '-Wextra', '-Wall', '-Werror',
+                    HERE / 'hold-write.c', '-ldl', '-o', shim], check=True)
+            owner_env.update(LD_PRELOAD=str(shim), TIDEFS_TEST_GUEST_MEMBER=str(member),
+                             TIDEFS_TEST_GUEST_NAMED='1')
+            if held:
+                gate = scratch / 'hold'
+                os.mkfifo(gate, 0o600)
+                owner_env['TIDEFS_TEST_GUEST_WRITE_GATE'] = str(gate)
+            if failure:
+                owner_env['TIDEFS_TEST_GUEST_FAIL_PAYLOAD_SYNC'] = '1'
+        owner_log = dest / (label + '.log')
         console = dest / (label + '.console')
-        with child(serve(ds, sock), dest / (label + '.log'), env=env) as owner:
+        with child(serve(ds, sock), owner_log, env=owner_env) as owner:
             until(sock.is_socket, owner)
             conflict = ctl(*serve(ds, other)[1:], expected=1)
             assert 'already imported' in conflict.stderr.lower() and not other.exists(), conflict
-            with child(boot(sock, 'named-ro' if readonly else 'named-rw', control), console) as guest:
+            mode = ('named-ro' if readonly else 'named-failed-barrier' if failure
+                    else 'named-inflight' if held else 'named-rw')
+            with child(boot(sock, mode, control), console) as guest:
                 if readonly:
                     assert guest.wait(timeout=45) == 0
                     assert 'named block: readonly and exact' in lines(console)
                     assert 'guest-block probe exit=0' in lines(console)
+                elif failure:
+                    assert guest.wait(timeout=30) == 0
+                    events = [line for line in lines(console) if line.startswith('named block:')]
+                    assert events == [FLUSH, BARRIER], events
+                    assert 'guest-block probe exit=0' in lines(console), console
                 else:
-                    until(lambda: 'named block: write and Linux flush completed' in lines(console),
-                          guest, owner)
-                    with qmp_reset(control, dest / 'reset.log', None) as quit_vm:
-                        until(lambda: 'named block: reset read exact; successor data completed'
-                              in lines(console), guest, owner)
+                    until(lambda: FLUSH in lines(console), guest, owner)
+                    release = None
+                    if held:
+                        until(lambda: HOLD in lines(owner_log), guest, owner)
+                        before_reset = len(lines(console))
+
+                        def release(qmp, log):
+                            until(lambda: DISABLE in lines(console)[before_reset:], guest, owner)
+                            while_held = lines(console)[before_reset:]
+                            if (STOP_REPLY in while_held or REBIND in while_held
+                                    or select.select([qmp], [], [], 0.1)[0]):
+                                raise RuntimeError('reset or rebind progressed with the old write held')
+                            print('old queue disabled while the named write was held', file=log, flush=True)
+                            with os.fdopen(os.open(gate, os.O_WRONLY | os.O_NONBLOCK), 'wb') as f:
+                                f.write(b'x')
+
+                    with qmp_reset(control, dest / 'reset.log', release) as quit_vm:
+                        until(lambda: SUCCESSOR in lines(console), guest, owner)
+                        history = lines(console)
+                        events = [line for line in history if line.startswith('named block:')]
+                        assert events == [FLUSH, SUCCESSOR], events
+                        if held:
+                            stop = history.index(STOP, before_reset)
+                            reply = history.index(STOP_REPLY, stop + 1)
+                            rebind = history.index(REBIND, reply + 1)
+                            assert history.index(REBIND, before_reset) == rebind < history.index(SUCCESSOR)
+                            assert lines(owner_log) == [HOLD, RELEASE], owner_log
                         quit_vm()
                         assert guest.wait(timeout=15) == 0
-            assert owner.wait(timeout=15) == 0 and not sock.exists()
+            assert owner.wait(timeout=15) == (1 if failure else 0) and not sock.exists()
+            if failure:
+                observations = lines(owner_log)
+                assert sum(line.startswith('guest-block named payload offset=') for line in observations) == 1, observations
+                fail_markers = [line for line in observations
+                                if re.fullmatch(r'guest-block fail-member-f(?:data)?sync-after-payload', line)]
+                assert len(fail_markers) == 1, observations
+                assert any('canonical write barrier failed; Pool requires recovery' in line for line in observations), observations
+                status = json.loads(ctl('pool', 'status', pool, '--json', *devices, expected=1).stdout)
+                assert status['state'] == 'ACTIVE' and status['owner_required'] is True, status
+                (dest / 'owner-lost.json').write_text(json.dumps(status, indent=2) + '\n')
 
     ctl('pool', 'create', pool, '--no-mount', '--file-devices', *devices)
     ctl('filesystem', 'create', pool + '/parent', '--no-mount', *devices)
@@ -115,7 +181,8 @@ def run(opts, scratch):
     bad = scratch / 'invalid.sock'
     refused = ctl(*serve(pool + '/absent', bad)[1:], expected=1)
     assert 'dataset not found in catalog' in refused.stderr and not bad.exists() and digest() == before, refused
-    for label, kind, name in (('direct', 'volume', ds), ('inherited', 'filesystem', pool + '/parent')):
+    modes = (('direct', 'volume', ds), ('inherited', 'filesystem', pool + '/parent'))
+    for label, kind, name in (() if opts.inflight or opts.failed_barrier else modes):
         ctl(kind, 'set', name, 'access.readonly=on', *devices)
         before = digest()
         vm(label, True)
@@ -124,15 +191,26 @@ def run(opts, scratch):
         print('NAMED-GUEST-READONLY', label, flush=True)
     vm('writer', False)
     with ublk('host-reopen') as dev, dev.open('rb', buffering=0) as f:
-        for n, expected in enumerate((0, ord('A'), ord('B'), ord('C'), 0)):
-            assert os.pread(f.fileno(), BLOCK, n * BLOCK) == bytes([expected]) * BLOCK, n
-    print('NAMED-GUEST-RESET-AND-UBLK-HANDBACK-PASS', flush=True)
+        expected = bytearray(8 << 20)
+        for n, byte in ((1, ord('A')), (2, ord('B')), (3, 0 if opts.failed_barrier else ord('C')),
+                        (4, 0xcb if opts.inflight else 0)):
+            expected[n * BLOCK:(n + 1) * BLOCK] = bytes([byte]) * BLOCK
+        got = hashlib.sha256(f.read(len(expected))).hexdigest()
+        want = hashlib.sha256(expected).hexdigest()
+        assert got == want, (got, want)
+        (dest / 'reopened.sha256').write_text(got + '\n')
+    print('NAMED-GUEST-BARRIER-EIO-AND-RECOVERY-PASS' if opts.failed_barrier else
+          'NAMED-GUEST-INFLIGHT-RESET-AND-UBLK-HANDBACK-PASS' if opts.inflight else
+          'NAMED-GUEST-RESET-AND-UBLK-HANDBACK-PASS', flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('cli', 'kernel', 'busybox', 'artifacts'):
         parser.add_argument(arg, type=Path)
+    faults = parser.add_mutually_exclusive_group()
+    faults.add_argument('--inflight', action='store_true', help='reset while the second write is held')
+    faults.add_argument('--failed-barrier', action='store_true', help='fail the member sync after writing the second payload')
     opts = parser.parse_args()
     opts.artifacts.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(dir='/dev/shm', prefix='tfg-') as name:

@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
-/* Pause the second guest write before its payload or after its primary sync. */
+/* Pause the guest write, or fail the first sync after its payload was written. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,7 +11,8 @@
 #include <unistd.h>
 
 /* after-commit is used only for the append-only virtiofs member. */
-static int phase, member_fd;
+enum { INITIAL, TRACK_ROOT, PRIMARY_WRITTEN, DONE, TRACK_MEMBER_SYNC };
+static _Thread_local int phase, member_fd;
 
 static void hold(const char *fifo, const char *marker)
 {
@@ -31,7 +33,10 @@ ssize_t pwrite64(int fd, const void *buf, size_t n, off64_t off)
         _exit(80);
     const char *path = getenv("TIDEFS_TEST_GUEST_MEMBER");
     const char *fifo = getenv("TIDEFS_TEST_GUEST_WRITE_GATE");
-    if (!phase && path && fifo && n == 4096) {
+    const int failure = getenv("TIDEFS_TEST_GUEST_FAIL_PAYLOAD_SYNC") != NULL;
+    const int named = failure || getenv("TIDEFS_TEST_GUEST_NAMED") != NULL;
+    if (phase == INITIAL && path && (fifo || failure) &&
+        (named ? n >= 64 : n == 4096)) {
         unsigned char cookie[64];
         memset(cookie, 0xcb, sizeof(cookie));
         struct stat target, dest;
@@ -39,18 +44,46 @@ ssize_t pwrite64(int fd, const void *buf, size_t n, off64_t off)
             fstat(fd, &dest) == 0 && target.st_dev == dest.st_dev && target.st_ino == dest.st_ino) {
             member_fd = fd;
             if (getenv("TIDEFS_TEST_GUEST_HOLD_AFTER_COMMIT")) {
-                phase = 1;
+                phase = TRACK_ROOT;
+            } else if (failure) {
+                phase = TRACK_MEMBER_SYNC;
             } else {
-                phase = 3;
+                phase = DONE;
                 hold(fifo, "guest-block hold-member-write");
             }
         }
     }
     ssize_t written = real(fd, buf, n, off);
-    if (phase == 1 && fd == member_fd && (off == 4096 || off == 8192) &&
+    if (phase == TRACK_MEMBER_SYNC && fd == member_fd) {
+        if (written != (ssize_t)n)
+            _exit(85);
+        if (dprintf(STDERR_FILENO, "guest-block named payload offset=%lld bytes=%zu\n",
+                    (long long)off, n) < 0)
+            _exit(84);
+    }
+    if (phase == TRACK_ROOT && fd == member_fd && (off == 4096 || off == 8192) &&
         n == 4096 && written == 4096 && !memcmp(buf, "TIDEROOT", 8))
-        phase = 2;
+        phase = PRIMARY_WRITTEN;
     return written;
+}
+
+static int fail_payload_sync(int fd, const char *barrier)
+{
+    if (phase != TRACK_MEMBER_SYNC || fd != member_fd)
+        return 0;
+    phase = DONE;
+    if (dprintf(STDERR_FILENO, "guest-block fail-member-%s-after-payload\n", barrier) < 0)
+        _exit(86);
+    errno = EIO;
+    return 1;
+}
+
+int fdatasync(int fd)
+{
+    int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
+    if (!real)
+        _exit(80);
+    return fail_payload_sync(fd, "fdatasync") ? -1 : real(fd);
 }
 
 int fsync(int fd)
@@ -58,9 +91,11 @@ int fsync(int fd)
     int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
     if (!real)
         _exit(80);
+    if (fail_payload_sync(fd, "fsync"))
+        return -1;
     int rc = real(fd);
-    if (rc == 0 && phase == 2 && fd == member_fd) {
-        phase = 3;
+    if (rc == 0 && phase == PRIMARY_WRITTEN && fd == member_fd) {
+        phase = DONE;
         hold(getenv("TIDEFS_TEST_GUEST_WRITE_GATE"), "guest-virtiofs hold-after-primary-sync");
     }
     return rc;

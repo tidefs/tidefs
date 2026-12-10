@@ -156,9 +156,15 @@ pub(super) fn run(raw_target: &str, devices: &[PathBuf], socket: PathBuf) -> Res
         result.map_err(|e| format!("serve guest block: {e}"))
     })();
     // The ring, mapping, socket, volume pin and Pool runtime are gone before
-    // export. A failed barrier leaves the former owner for ordinary recovery.
+    // export. After a failed barrier drop only the process's claim. No
+    // clean labels or further writes: the next importer must recover.
     if withhold_export {
-        return served;
+        return match owner.release_for_recovery() {
+            Ok(()) => served,
+            Err(error) => served.map_err(|served_error| {
+                format!("{served_error}; additionally failed to release Pool claim: {error}")
+            }),
+        };
     }
     let exported = owner.export();
     match (served, exported) {

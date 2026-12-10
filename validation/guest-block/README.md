@@ -258,3 +258,17 @@ the Pool. This is not a physical power-cut test.
 ```sh
 python3 -I validation/guest-block/named.py "$CLI" "$KERNEL" "$BUSYBOX" "$ARTIFACTS"
 ```
+
+Use a new artifact directory for each fault case:
+
+- `--inflight` pauses the second write at its member payload, then resets the
+  guest. The old queue must not acknowledge stop or allow a replacement queue
+  while the write is held. The replacement queue and cold ublk readback must
+  see the drained write, even though the old guest never received its result.
+- `--failed-barrier` returns `EIO` at the first member sync after writing the
+  second payload. Linux must receive `EIO` on the direct write itself. The
+  guest owner stops and leaves the labels active; a fresh named ublk attach
+  must recover the first acknowledged page, not the failed second write.
+
+The fault cases use a test-only shim and a dynamically linked CLI. The reset
+case also uses QEMU's `vhost_user_write` and `vhost_user_read` trace events.

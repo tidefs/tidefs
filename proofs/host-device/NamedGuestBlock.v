@@ -32,8 +32,33 @@ Proof. destruct published; reflexivity. Qed.
 Theorem release_requires_stopped_transport : release_owner false = false.
 Proof. reflexivity. Qed.
 
+(* Terminal failure is not a clean export. Only the exact local owner may
+   drop its claim, once transport and delegated member work are gone. A
+   persistent carrier must use its own recovery protocol. The new importer
+   must still authenticate and recover the physical state. *)
+Definition release_for_recovery failed stopped exact drained persistent :=
+  failed && stopped && exact && drained && negb persistent.
+Definition export_cleanly failed stopped := negb failed && stopped.
+Definition recovered_owner released recovered := released && recovered.
+
+Theorem failed_barrier_never_marks_clean stopped :
+  export_cleanly true stopped = false.
+Proof. reflexivity. Qed.
+
+Theorem failed_barrier_handoff_requires_exact_drained_userspace_owner stopped exact drained persistent :
+  release_for_recovery true stopped exact drained persistent = true ->
+  stopped = true /\ exact = true /\ drained = true /\ persistent = false.
+Proof. destruct stopped, exact, drained, persistent; simpl; intuition discriminate. Qed.
+
+Theorem released_claim_does_not_skip_recovery released :
+  recovered_owner released false = false.
+Proof. destruct released; reflexivity. Qed.
+
 Print Assumptions publication_requires_named_custody.
 Print Assumptions read_only_blocks_store.
 Print Assumptions acknowledged_write_is_stable.
 Print Assumptions uncertain_store_stops_later_requests.
 Print Assumptions release_requires_stopped_transport.
+Print Assumptions failed_barrier_never_marks_clean.
+Print Assumptions failed_barrier_handoff_requires_exact_drained_userspace_owner.
+Print Assumptions released_claim_does_not_skip_recovery.

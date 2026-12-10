@@ -97,7 +97,7 @@ cluster-write|cluster-receipt|cluster-reopen|cluster-after-ublk|cluster-minority
         echo 'cluster guest: fresh attachment verified both blocks and hole'
     fi
     exit 0;;
-named-rw|named-ro)
+named-rw|named-ro|named-inflight|named-failed-barrier)
     /bin/reset-probe "$tidefs_probe"
     exit 0;;
 reset|reset-inflight)
