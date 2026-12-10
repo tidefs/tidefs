@@ -548,6 +548,35 @@ impl FileReservations {
     }
 }
 
+/// Result of an exact filesystem metadata publication attempt.
+pub enum MetadataPublication {
+    Complete,
+    #[cfg(target_os = "linux")]
+    Pending(PendingMetadataPublication),
+}
+
+/// The Pool candidate is not live until the same owner accepts the exact
+/// member completion. Only the selector pair runs without that owner.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub struct PendingMetadataPublication {
+    member: tidefs_local_object_store::pool::PendingSharedCheckpoint,
+    predecessor_generation: u64,
+    next: CanonicalPoolRoot,
+    encoded_len: usize,
+}
+
+#[cfg(target_os = "linux")]
+impl PendingMetadataPublication {
+    pub fn readiness(&self, out: &mut Vec<i32>) {
+        self.member.readiness(out);
+    }
+
+    pub fn poll(&mut self) -> Result<bool> {
+        self.member.poll().map_err(PoolRuntimeError::PublicationOutcomeUncertain)
+    }
+}
+
 /// Neutral owner shared by filesystem and volume dataset engines.
 #[derive(Debug)]
 pub struct PoolRuntime {
@@ -555,6 +584,8 @@ pub struct PoolRuntime {
     root: CanonicalPoolRoot,
     pending_metadata: Option<PoolMetadataCandidate>,
     publication_requires_reopen: bool,
+    #[cfg(target_os = "linux")]
+    metadata_publication_in_flight: bool,
     #[cfg(feature = "root-sync-fault")]
     next_root_sync_failure: Option<std::io::Error>,
     external_mutation_deadline: Option<ExternalMutationDeadline>,
@@ -601,6 +632,8 @@ impl PoolRuntime {
             root,
             pending_metadata: None,
             publication_requires_reopen: false,
+            #[cfg(target_os = "linux")]
+            metadata_publication_in_flight: false,
             #[cfg(feature = "root-sync-fault")]
             next_root_sync_failure: None,
             external_mutation_deadline: None,
@@ -1368,6 +1401,22 @@ impl PoolRuntime {
         reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
         protected_transaction: Option<&[(ObjectKey, Vec<u8>)]>,
     ) -> Result<()> {
+        match self.prepare_metadata_with_roots_and_reclaim(updates, reclaim, protected_transaction, false)? {
+            MetadataPublication::Complete => Ok(()),
+            #[cfg(target_os = "linux")]
+            MetadataPublication::Pending(_) => unreachable!("serial caller does not defer"),
+        }
+    }
+
+    /// Permit a qualified shared prepare to return without waiting for the
+    /// selector I/O. Protected snapshot and non-singleton paths stay serial.
+    pub fn prepare_metadata_with_roots_and_reclaim(
+        &mut self,
+        updates: &[DatasetRootUpdate<'_>],
+        reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
+        protected_transaction: Option<&[(ObjectKey, Vec<u8>)]>,
+        defer_selector: bool,
+    ) -> Result<MetadataPublication> {
         self.ensure_publishable()?;
         let candidate = self
             .pending_metadata
@@ -1432,13 +1481,68 @@ impl PoolRuntime {
             self.validate_root_publication(&next)?;
             self.publish_root_with_required_dependencies(next, &encoded_updates, Some(protected))?;
         } else {
-            self.publish_with_dependencies(
-                next,
-                &encoded_updates,
-                has_reclaim || updates.iter().any(|update| update.kind == DatasetRootKind::Filesystem),
-            )?;
+            let filesystem = updates.iter().any(|update| update.kind == DatasetRootKind::Filesystem);
+            let raw = has_reclaim || filesystem;
+            #[cfg(target_os = "linux")]
+            if defer_selector && filesystem && self.pending_metadata.is_none()
+                && self.external_mutation_deadline.is_none()
+            {
+                use tidefs_local_object_store::pool::SharedCheckpointOutcome::*;
+                self.validate_root_publication(&next)?;
+                next.member_next_records = self.pool.raw_member_next_records();
+                let encoded_len = encode_pool_root(&next).len();
+                let mut started = false;
+                match self.pool.prepare_shared_checkpoint(
+                    &encoded_updates, encoded_len, &mut started, &mut || {}, true, |frontiers| {
+                        next.member_next_records = frontiers;
+                        encode_pool_root(&next)
+                    },
+                ) {
+                    Ok(Pending(member)) => {
+                        self.metadata_publication_in_flight = true;
+                        return Ok(MetadataPublication::Pending(PendingMetadataPublication {
+                            member, predecessor_generation: self.root.generation, next, encoded_len,
+                        }));
+                    }
+                    Ok(Complete) => {
+                        self.finish_root_publication(next, encoded_len, true)?;
+                        self.apply_parity_worker_policy();
+                        return Ok(MetadataPublication::Complete);
+                    }
+                    Ok(Unmoved) => (),
+                    Err(error) if started => {
+                        self.publication_requires_reopen = true;
+                        return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = defer_selector;
+            self.publish_with_dependencies(next, &encoded_updates, raw)?;
         }
         self.pending_metadata = None;
+        self.apply_parity_worker_policy();
+        Ok(MetadataPublication::Complete)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn complete_metadata_publication(&mut self, pending: PendingMetadataPublication) -> Result<()> {
+        let PendingMetadataPublication { member, predecessor_generation, next, encoded_len } = pending;
+        let result = (|| {
+            if !self.metadata_publication_in_flight || self.root.generation != predecessor_generation
+                || self.pending_metadata.is_some() || self.external_mutation_deadline.is_some()
+            {
+                return Err(StoreError::InvalidOptions { reason: "shared checkpoint lost its exact Pool owner" });
+            }
+            self.pool.complete_shared_checkpoint(member)
+        })();
+        self.metadata_publication_in_flight = false;
+        if let Err(error) = result {
+            self.publication_requires_reopen = true;
+            return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
+        }
+        self.finish_root_publication(next, encoded_len, true)?;
         self.apply_parity_worker_policy();
         Ok(())
     }
@@ -2827,6 +2931,17 @@ impl PoolRuntime {
     }
 
     fn ensure_publishable(&self) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if self.metadata_publication_in_flight {
+            if self.publication_requires_reopen() {
+                return Err(PoolRuntimeError::PublicationRequiresReopen);
+            }
+            return Err(StoreError::Io {
+                operation: "another canonical Pool publication is pending",
+                path: self.pool.raw_primary_store().root().to_owned(),
+                source: std::io::Error::from(std::io::ErrorKind::WouldBlock),
+            }.into());
+        }
         self.ensure_writable_owner("canonical Pool publication")
     }
 

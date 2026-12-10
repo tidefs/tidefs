@@ -8266,7 +8266,7 @@ impl LocalObjectStore {
             && record.payload == payload).then_some(loc.sequence))
     }
 
-    pub(crate) fn verify_raw_canonical_prepare(&self, sequence: u64, payload: &[u8]) -> Result<(ObjectLocation, raw_receipt_selection::ReceiptBirth)> {
+    fn verify_raw_canonical_prepare(&self, sequence: u64, payload: &[u8]) -> Result<(ObjectLocation, raw_receipt_selection::ReceiptBirth)> {
         self.ensure_writable("select prepared canonical receipt")?;
         if self.prepublication_tail_verification_deferred {
             return Err(StoreError::InvalidOptions {
