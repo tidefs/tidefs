@@ -1013,10 +1013,19 @@ impl<'a> MountedContentReadAuthority<'a> {
                 return Ok(None);
             }
             let Some(right) = find_chunk_in_manifest(&layout, index + 1).filter(|r| !r.is_hole()) else {
+                let len = content_chunk_len(grain, layout.file_size, index + 1)? as usize;
                 if find_chunk_in_manifest(&layout, index).is_none_or(ContentChunkRef::is_hole) {
+                    // Neither chunk has bytes to read. Only a verified
+                    // manifest can authorize both holes.
+                    if let Some((metadata, manifest)) = manifest() {
+                        if let Some(read) = self.pool.prepare_member_reads_with_metadata(&[], metadata)? {
+                            return Ok(Some(CapturedChunkPredecessors::LeasedHolesWithManifest {
+                                index, len: grain as usize, right_len: Some(len), read, manifest,
+                            }));
+                        }
+                    }
                     return Ok(None);
                 }
-                let len = content_chunk_len(grain, layout.file_size, index + 1)? as usize;
                 if let Some((metadata, manifest)) = manifest() {
                     if let Some(plan) = self.capture_chunk_with_manifest(
                         &layout, inode, index, Some((index + 1, len)), metadata, manifest,
@@ -1072,8 +1081,8 @@ impl<'a> MountedContentReadAuthority<'a> {
             let len = content_chunk_len(grain, layout.file_size, index)?;
             if find_chunk_in_manifest(&layout, index).is_none_or(ContentChunkRef::is_hole) {
                 if let Some(read) = self.pool.prepare_member_reads_with_metadata(&[], metadata)? {
-                    return Ok(Some(CapturedChunkPredecessors::LeasedHoleWithManifest {
-                        index, len: len as usize, read, manifest,
+                    return Ok(Some(CapturedChunkPredecessors::LeasedHolesWithManifest {
+                        index, len: len as usize, right_len: None, read, manifest,
                     }));
                 }
             } else if let Some(plan) = self.capture_chunk_with_manifest(
@@ -2837,9 +2846,10 @@ struct ChunkPredecessorProof {
 
 pub(crate) enum CapturedChunkPredecessors {
     One(CapturedChunkPredecessor),
-    LeasedHoleWithManifest {
+    LeasedHolesWithManifest {
         index: u64,
         len: usize,
+        right_len: Option<usize>,
         read: PreparedMemberReads,
         manifest: PatchManifestRead,
     },
@@ -2862,10 +2872,11 @@ impl CapturedChunkPredecessors {
     pub(crate) fn resolve(self) -> Result<Option<(CapturedChunkPredecessor, Option<CapturedChunkPredecessor>, Option<RetainedPatchManifest>)>> {
         match self {
             Self::One(chunk) => Ok(Some((chunk, None, None))),
-            Self::LeasedHoleWithManifest { index, len, read, manifest } => {
+            Self::LeasedHolesWithManifest { index, len, right_len, read, manifest } => {
                 let Some(payloads) = read.read(None) else { return Ok(None); };
                 let Ok([bytes]) = <[_; 1]>::try_from(payloads) else { return Ok(None); };
-                Ok(Some((CapturedChunkPredecessor::Hole { index, len }, None, Some(manifest.verify_layout(&bytes?)?))))
+                let right = right_len.map(|len| CapturedChunkPredecessor::Hole { index: index + 1, len });
+                Ok(Some((CapturedChunkPredecessor::Hole { index, len }, right, Some(manifest.verify_layout(&bytes?)?))))
             }
             Self::LeasedOneWithManifest { reference, birth, read, manifest, hole } => {
                 let Some(payloads) = read.read(None) else { return Ok(None); };
@@ -3941,7 +3952,6 @@ pub(crate) fn write_mounted_content_with_patch_batch(
                         partial_chunk_crossing(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
                             == Some(first.index)
                             && right.index == first.index + 1
-                            && (first.materialized.is_some() || right.materialized.is_some())
                             && matches_live(first) && matches_live(right)
                     } else {
                         short_tail_append(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
