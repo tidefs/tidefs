@@ -10538,9 +10538,18 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, EC prepare readback continuation:** own the
-posted member group and its readiness separately from the mutable Pool;
-collect the full terminal group before validating it on the owner.
+**EC prepare readback continuation, private candidate:** `e0c1bccb8`
+owns the posted member reads, pins, and scratch outside the mutable
+Pool borrow. It polls every socket for terminal status, then checks the
+Pool topology epoch and each Store batch before installing evidence.
+The existing receipt checks and root selector run afterward.
+
+Two Linux FUSE `2+1` runs held a member while a sibling returned EOF.
+`fsync` remained pending until release, then returned `EIO`; reopen
+recovered the exact predecessors. Two held success runs reopened all
+983,137 bytes. EOF without a hold and owner-kill import custody also
+passed (`3693f3da9`). The mounted caller still waits inline, and the
+runtime stays off master. This does not qualify same-mount progress.
 
 **EC prepare readback fan-out, private candidate:** `ff8ae5376` posts
 up to four member reads for an eligible data batch (8 MiB of prefixes

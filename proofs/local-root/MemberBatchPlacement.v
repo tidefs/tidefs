@@ -110,3 +110,13 @@ Theorem one_incomplete_member_prevents_readback prefix suffix :
   all_readback_ready (prefix ++ false :: suffix) = false.
 Proof. unfold all_readback_ready. rewrite forallb_app. simpl. now rewrite andb_false_r. Qed.
 Print Assumptions one_incomplete_member_prevents_readback.
+
+(* None is still pending; Some false is terminal failure. A failed
+   sibling cannot release the remaining pending member or install bytes. *)
+Definition all_readback_terminal (results : list (option bool)) :=
+  forallb (fun result => match result with Some _ => true | None => false end) results.
+
+Theorem one_pending_member_retains_group before after :
+  all_readback_terminal (before ++ None :: after) = false.
+Proof. unfold all_readback_terminal. rewrite forallb_app. simpl. now rewrite andb_false_r. Qed.
+Print Assumptions one_pending_member_retains_group.
