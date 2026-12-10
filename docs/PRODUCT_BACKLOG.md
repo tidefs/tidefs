@@ -18864,6 +18864,14 @@ gate stays open. Preview CLI SHA-256:
 paired log `5790cccabe591ec40037911a5b99e4b284f307e96fa9ec00476db183922fe68b`.
 Exact integrated rerun is still pending.
 
+**Taken — session four, independent concurrent prepare witness.** The
+existing Linux mixed FUSE/ublk cut fixture keeps both members' syncs in
+thread-local state, so it cannot verify the joined prepare on the public
+build. Record successful same-batch member syncs across threads and test
+both mixed write orders on the exact build with serial selection. This is
+test-fixture work only; session six retains selector scheduling and its
+validation.
+
 **Taken — session six, overlap direct mirror receipt selection.** On the
 bounded shared ublk checkpoint after both prepared prefixes verify, test
 running the existing two-copy selector sequence independently per member.
