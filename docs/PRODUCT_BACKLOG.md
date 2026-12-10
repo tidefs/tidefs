@@ -13390,11 +13390,37 @@ selecting the next bottleneck. Do not remove protection from the test.
 | Candidate module SHA-256 | `6a8023ac9b3611d243650072e6ce650e81e139450387119cac86a6e4fee5160c` |
 | Build, proof, comparison and fault manifest SHA-256 | `efcd0f3bb4bb8ef9dccb74bb1c4e66f8e4d910f071ca6e4f0f6c31dad73fdd5d` |
 
-**Taken — release integration (b851), native and zvol checkpoint boundary timing.**
-Record the checkpoint-command and backing sync times separately in the
-matched replayable comparison while retaining the combined time, lower
-I/O counts, and independent cold readback. Validation-only change; no
-alteration to either carrier or its persistence boundaries.
+### M3/M7: the native checkpoint command, not the backing sync, accounts for the gap
+
+The clean comparator now reports command and backing sync times separately.
+Both operations still run in order; the total spans both and retains backing
+I/O counts. Each of three paired replayable runs cold-verified all 2,048
+blocks on both carriers. The native module also reopened at the exact
+reported digest without recovery. The append-only control measured only
+its backing sync, as intended. All six replayable VM-cut runs passed exact
+cold readback; native throughput was 6.879 vs. 9.684 MiB/s on OpenZFS.
+
+| Replayable phase (ms) | TideFS median | TideFS trials | OpenZFS median | OpenZFS trials |
+| --- | ---: | --- | ---: | --- |
+| Command | 29.925 | 29.925, 31.995, 17.661 | 4.422 | 4.192, 4.478, 4.422 |
+| Follow-up ext4 sync | 1.704 | 1.704, 2.363, 1.697 | 1.529 | 1.448, 1.583, 1.529 |
+| Combined | 31.629 | 31.629, 34.358, 19.357 | 5.951 | 5.641, 6.060, 5.951 |
+
+The native command varied substantially. These trials locate the gap but
+do not replace the earlier uninstrumented performance baseline. Backing
+write and flush counts were stable (TideFS 256 sectors and four flushes;
+OpenZFS 80 sectors and two flushes). Keep the backing sync in the test.
+Next split command wall time into CLI launch, ioctl and worker, then
+separate CPU time from blocked time inside the slow samples. Native
+performance and physical recovery remain open.
+
+| Exact artifact | Identity |
+| --- | --- |
+| Tested source | `tidefs/tidefs@91809315b9384df572386654759917da1eca85d1` |
+| Workspace NAR | `sha256-9j+VARda9+z0x2/Ziyh4VbLiOl6j3Qa1UVR++v2TDf8=` |
+| CLI SHA-256 | `c2bb22d45aaf7ca9826618a8d387e733e331e863f227e84e273ff0ead1b4918b` |
+| `7.0.0-44-generic` module SHA-256 | `07905fdce198bce9e9e352564dc1d9d58783f2f97efe0b168f6cc38f6776d11d` |
+| Comparison and build manifest SHA-256 | `49b67969f749321415146a4fa78d995cd8d3d6bf98c635985c51274da9273b53` |
 
 ### M3/M7: reduce scalar kernel digest work during verification
 
