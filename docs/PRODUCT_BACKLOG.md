@@ -4064,6 +4064,10 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
+**Taken — snajpagent, raw inventory control quote:** price the existing
+inventory transition from staged metadata through the selector pair and
+separate it from replay and repair. Design and trace only; no runtime change.
+
 The [raw relocation copy budget](design/foreground-storage-redesign.md#charge-relocation-copies-separately-from-the-checkpoint)
 derives copy bytes and the largest serial record-tail buffer from the
 existing plan. Using the Store implementation in `tidefs/tidefs@2b9b6cc6c`,
