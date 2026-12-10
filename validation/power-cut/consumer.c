@@ -483,7 +483,14 @@ int main(int argc, char **argv)
         owner_loss(argv[2], 1, 1);
     else if (strncmp(argv[1], "volume-sibling-", 15) == 0 && argc == 4)
         volume_sibling(argv[1], argv[2], argv[3]);
-    else if (strcmp(argv[1], "volume-fence-held-verify") == 0 && argc == 3)
+    else if (strcmp(argv[1], "volume-fence-signal-held") == 0 && argc == 3) {
+        int flags = fcntl(9, F_GETFL);
+        CHECK(flags >= 0 && fcntl(9, F_SETFL, flags | O_DIRECT) == 0);
+        _Alignas(FRAME) unsigned char page[FRAME];
+        fence_pages(9, 0x57);
+        memset(page, 0x71, sizeof(page));
+        CHECK(pwrite(9, page, FRAME, 0) == FRAME && fsync(9) == 0);
+    } else if (strcmp(argv[1], "volume-fence-held-verify") == 0 && argc == 3)
         fence_pages(9, 0x57);
     else if (strncmp(argv[1], "volume-reuse-", 13) == 0 && argc == 3)
         volume_reuse(argv[1], argv[2]);

@@ -15,7 +15,7 @@ if [ "$phase" = inject ] || [ "$phase" = fuse-inject ]; then
     export LD_PRELOAD=/checkpoint-cut.so
 fi
 attach() {
-    tidefsctl block attach "$volume" --devices /dev/vda --queue-depth 8 >/owner.log 2>&1 & owner=$!
+    tidefsctl block attach "$volume" --devices /dev/vda --queue-depth 8 "$@" >/owner.log 2>&1 & owner=$!
     unset LD_PRELOAD
     tries=0
     until $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /owner.log 2>/dev/null && [ -b /dev/ublkb0 ]; do
@@ -114,22 +114,49 @@ inventory-inject)
     while :; do $bb sleep 30; done
     ;;
 inventory-recover)
-    attach
+    attach --drain-deadline-secs 1
     wait_for_inventory_status
     m2-consumer volume-fence-recover /dev/ublkb0
     check_pool_access ReadWrite
     # Signal the process, not just its main thread. All recovery workers
     # must leave TERM for the shutdown waiter.
+    exec 9<>/dev/ublkb0
+    sequence=$($bb cat /sys/class/block/ublkb0/diskseq)
     kill -TERM "$owner"
+    tries=0
+    until $bb grep -Eq 'waiting for Linux block openers|shutdown signal received, draining I/O loop' /owner.log; do
+        kill -0 "$owner"
+        tries=$((tries+1)); [ "$tries" -lt 100 ]; $bb sleep 0.05
+    done
+    # Keep it open longer than the drain deadline: the deadline must not
+    # start until the kernel has stopped the device.
+    $bb sleep 1.5
+    $bb cat /owner.log
+    kill -0 "$owner"
+    [ "$($bb cat /sys/class/block/ublkb0/diskseq)" = "$sequence" ]
+    $bb grep -Fq 'waiting for Linux block openers' /owner.log
+    wait_for_inventory_status
+    check_pool_access ReadWrite
+    if $bb timeout 8 tidefsctl pool export "$pool" 9>&- > /busy-signal-export.log 2>&1; then
+        echo M2:standalone-signal-busy-export-admitted
+        exit 1
+    fi
+    $bb grep -q 'Device or resource busy' /busy-signal-export.log
+    $bb timeout 8 m2-consumer volume-fence-signal-held /dev/ublkb0
+    echo M2:standalone-signal-busy-live
+    exec 9>&-
     wait "$owner"
     $bb grep -Fxq 'tidefsctl block attach: received signal 15, initiating graceful shutdown' /owner.log
     [ ! -e /dev/ublkb0 ] && [ ! -e /dev/ublkc0 ]
     tidefsctl pool status "$pool" --devices /dev/vda --json > /status-exported.out
     $bb grep -Eq '"state"[[:space:]]*:[[:space:]]*"EXPORTED"' /status-exported.out
     echo M2:standalone-signal-drained
+    exit 0
+    ;;
+inventory-verify)
     attach
     wait_for_inventory_status
-    m2-consumer volume-fence-verify /dev/ublkb0
+    m2-consumer volume-fence-verify-after-refusal /dev/ublkb0
     check_pool_access ReadWrite
     $bb timeout 12 tidefsctl pool export "$pool"
     wait "$owner"

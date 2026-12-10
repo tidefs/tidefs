@@ -380,7 +380,10 @@ def ordinary_ublk_fence(opts):
         boot(opts, 'volume-fence-inventory-inject', disk,
              cut_when=('M2:raw-inventory-selector-injected ', 'M2:raw-inventory-fence-refused'))
         boot(opts, 'volume-fence-inventory-recover', disk,
-             expect=('M2:standalone-signal-drained', 'M2:raw-inventory-fence-reopened'))
+             expect=('M2:standalone-signal-busy-live', 'M2:standalone-signal-drained'),
+             forbid=('M2:standalone-signal-busy-export-admitted',))
+        boot(opts, 'volume-fence-inventory-verify', disk,
+             expect=('M2:raw-inventory-fence-reopened',))
         return
     disk = opts.artifacts / 'singleton.raw'
     with disk.open('xb') as image:
