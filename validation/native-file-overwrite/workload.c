@@ -54,18 +54,10 @@ static void diskstats(const char *label)
     printf("NFW:lower-%s %s", label, line);
 }
 
-/* Time only the create command, including its durable initialization. */
-static int create(char **cmd)
+static int run(char **cmd)
 {
     int status;
-    uint64_t start;
-    pid_t pid;
-
-    diskstats("setup-before");
-    if (fflush(stdout))
-        return 1;
-    start = now();
-    pid = fork();
+    pid_t pid = fork();
     if (pid < 0)
         return 1;
     if (pid == 0) {
@@ -73,10 +65,24 @@ static int create(char **cmd)
         perror(cmd[0]);
         _exit(127);
     }
-    if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status))
+    return waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status);
+}
+
+static int timed(const char *label, char **cmd)
+{
+    char tag[32];
+    uint64_t start;
+
+    snprintf(tag, sizeof(tag), "%s-before", label);
+    diskstats(tag);
+    if (fflush(stdout))
         return 1;
-    printf("NFW:setup-ns=%llu\n", (unsigned long long)(now() - start));
-    diskstats("setup-after");
+    start = now();
+    if (run(cmd))
+        return 1;
+    printf("NFW:%s-ns=%llu\n", label, (unsigned long long)(now() - start));
+    snprintf(tag, sizeof(tag), "%s-after", label);
+    diskstats(tag);
     return 0;
 }
 
@@ -88,8 +94,10 @@ int main(int argc, char **argv)
     int fd[FILES], dir, seed, verify;
 
     if (argc >= 3 && !strcmp(argv[1], "create"))
-        return create(argv + 2);
-    if (argc != 3)
+        return timed("setup", argv + 2);
+    if (argc >= 3 && !strcmp(argv[1], "prepare"))
+        return timed("prepare", argv + 2);
+    if (argc < 3 || (argc > 3 && strcmp(argv[1], "overwrite")))
         return 2;
     seed = !strcmp(argv[1], "seed");
     verify = !strcmp(argv[1], "verify");
@@ -131,6 +139,16 @@ int main(int argc, char **argv)
         }
         elapsed = now() - start;
         diskstats("after");
+        if (argc > 3) {
+            uint64_t drain_start = now(), drained;
+            if (run(argv + 3))
+                return 1;
+            drained = now();
+            diskstats("drained");
+            printf("NFW:drain-ns=%llu whole-ns=%llu\n",
+                   (unsigned long long)(drained - drain_start),
+                   (unsigned long long)(drained - start));
+        }
         qsort(durations, WRITES, sizeof(durations[0]), cmp);
         printf("NFW:elapsed-ns=%llu p95-ns=%llu writes=%u bytes=%u\n",
                (unsigned long long)elapsed,

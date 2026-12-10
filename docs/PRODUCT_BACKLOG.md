@@ -12013,13 +12013,44 @@ VM cut; a boot without either built-in ublk or the module correctly fails
 before exercising the volume. A positive run on the pinned kernel remains
 outstanding.
 
-**Taken — release integration (b851), native VFS overwrite and drain on the installed package.**
-Use alternating matched OpenZFS runs, including the final durability drain,
-with the existing immediate-loss gate as a separate control. Compare sparse
-native media with a bounded prefix of already written append capacity;
-account for setup I/O and verify exact cold bytes. Scope is the canonical
-native VFS comparison and backing allocation diagnostic, not FUSE speed,
-ordinary native Pool support, or admission changes.
+### M3/M7: separate sparse allocation from native VFS overwrite and drain
+
+The [installed comparison](../validation/native-file-overwrite/README.md)
+at `tidefs/tidefs@19fb07d2b` reused the same Linux `7.0.0-44-generic`
+kernel, KVM limits, cache policy, and 96 acknowledged file overwrites for
+all arms. The prefix control wrote and synced the first 8 MiB of the
+closed 64 MiB scratch member after seeding. The full member hash was
+unchanged, and ext4 allocated 16,408 sectors. Each arm ran three times
+at each cut point with rotated order. All 18 fresh boots after the cuts
+returned the expected bytes and lengths.
+
+| Arm | Immediate cut MiB/s | Immediate p95 ms | With drain MiB/s | File p95 ms in drain runs | With drain, sectors / flushes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sparse TideFS | 2.5003 | 1.6201 | 2.2813 | 1.6628 | 9,288 / 386 |
+| Prepared prefix | 3.3412 | 1.2162 | 3.0140 | 1.2481 | 5,448 / 290 |
+| OpenZFS | 5.2123 | 0.7530 | 4.3473 | 0.7357 | 6,744 / 197 |
+
+Numbers are medians. Before the drain, the prefix saved 3,840 sectors
+and 96 flushes out of 384 in every native run. The prefix setup itself
+cost 16,432 sectors and two flushes; including its timed write and sync
+lowered the median combined rate to 2.6941 MiB/s. It does not include
+copying the prefix into RAM or verifying the member hash. OpenZFS spent
+11.110 ms in its median drain and still led on both throughput and p95.
+Timing spread exceeded 5% in some arms, but even the fastest prepared
+batch plus drain was slower than the slowest corresponding OpenZFS run.
+Keep the prefix as a diagnostic only. Removing first-write allocation is
+not enough; the prepared native arm still writes and syncs data, backup
+and primary in separate stages. Any publication change must preserve the
+existing corruption and interrupted-recovery rules and be measured separately.
+
+The Nix-installed CLI SHA-256 was
+`1e4a8b7b02d215f0485aadabefc125981f1daf716d5d6028c54a836ed5fd4c95`, and
+the same-source Ubuntu native module SHA-256 was
+`2447655f48c8d08a78323e703da2d957e4e26b9759a57c88d77a52c14a610919`.
+Verified evidence manifest SHA-256:
+`37e40463ea936f5617aeb30446696014895a84e80187e15a52abca108574fafa`
+(`native-vfs-drain.cP7ayK`). This was a bounded canonical member, not the
+ordinary named Pool path, timed xfstests, or physical power loss.
 
 ### M3/M7: current native VFS durable overwrite performance
 
