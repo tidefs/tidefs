@@ -25,9 +25,13 @@ replayable=
 checkpoint_digest=
 submit=measure
 shape_refusal=
+without_tail=
+flat_refusal=
 for arg in $($bb cat /proc/cmdline); do case "$arg" in
     tidefs_m3b=*) mode=${arg#*=};;
     tidefs_m3b_replayable=1) replayable=--replayable;;
+    tidefs_m3b_without_tail=1) without_tail=1;;
+    tidefs_m3b_flat_refusal=1) flat_refusal=1;;
     tidefs_m3b_shape_refusal=1) shape_refusal=1;;
     tidefs_m3b_aio=1) submit=measure-aio;;
     tidefs_m3b_digest=*) checkpoint_digest=${arg#*=};;
@@ -270,8 +274,12 @@ if [ "$mode" = native-ext4-cut ] || [ "$mode" = native-rw ] || [ "$mode" = nativ
     if [ "$mode" = native-ext4-cut ]; then
         mkfs.ext4 -q -F -b 4096 -O has_journal -J size=4 -E nodiscard,lazy_itable_init=0,lazy_journal_init=0 /dev/ublkb0 4096
         # Make the map indexed without pre-populating ext4 free data blocks.
-        $bb dd if=/dev/urandom of=/dev/ublkb0 bs=4096 seek=5120 count=64 conv=notrunc,fsync
-        echo M3B:ublk-indexed-tail-beyond-inner-ext4
+        if [ -z "$without_tail" ]; then
+            $bb dd if=/dev/urandom of=/dev/ublkb0 bs=4096 seek=5120 count=64 conv=notrunc,fsync
+            echo M3B:ublk-indexed-tail-beyond-inner-ext4
+        else
+            echo M3B:ublk-no-extra-index-seeding
+        fi
         $bb mount -t ext4 -o rw /dev/ublkb0 /mnt
         ext4-files seed /mnt
         $bb umount /mnt
@@ -295,6 +303,11 @@ if [ "$mode" = native-ext4-cut ] || [ "$mode" = native-rw ] || [ "$mode" = nativ
         [ "$before_native" -gt 0 ]
     fi
     spec="${pool}/${member}/${dataset}/${old}"
+    if [ -n "$flat_refusal" ]; then
+        expect_refusal 'Operation not supported' canonical_member_fd=9 canonical_writable=1 "canonical_spec=$spec"
+        echo M3B:native-refused-flat-replayable-admission
+        exit 0
+    fi
     $bb insmod /block.ko canonical_member_fd=9 canonical_writable=1 "canonical_spec=$spec"
     exec 9<&-
     [ "$($bb cat /sys/class/block/tidefs/ro)" = 0 ]

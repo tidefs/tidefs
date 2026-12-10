@@ -117,6 +117,10 @@ def main():
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
     mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut'))
     p.add_argument('--ext4-tools', type=Path, help='directory containing mkfs.ext4 and e2fsck')
+    p.add_argument('--without-index-seeding', action='store_true',
+                   help='do not write outside the inner ext4 filesystem to force a radix index')
+    p.add_argument('--expect-native-flat-refusal', action='store_true',
+                   help='require refusal of a pre-fix flat replayable native handoff')
     p.add_argument('--expect-native-shape-refusal', action='store_true',
                    help='reproduce the native ext4 fsync refusal instead of accepting the gate')
     p.add_argument('--dmsetup', type=lambda s: Path(s).resolve())
@@ -135,6 +139,12 @@ def main():
     if fault != bool(opts.dmsetup) or fault != bool(opts.dm_flakey):
         p.error('supply --dmsetup and --dm-flakey exactly when testing a native I/O fault profile')
     ext4 = 'native-ext4-cut' in (opts.profile or ())
+    if opts.without_index_seeding and not ext4:
+        p.error('--without-index-seeding requires --profile native-ext4-cut')
+    if opts.expect_native_flat_refusal and not opts.without_index_seeding:
+        p.error('--expect-native-flat-refusal requires --without-index-seeding')
+    if opts.expect_native_shape_refusal and opts.without_index_seeding:
+        p.error('--expect-native-shape-refusal requires an indexed fixture')
     if opts.expect_native_shape_refusal and not ext4:
         p.error('--expect-native-shape-refusal requires --profile native-ext4-cut')
     if ext4 != bool(opts.ext4_tools):
@@ -229,7 +239,7 @@ def exercise(opts, dst, profile):
         boot(opts, dst, disk, 'compare-zvol-clean-reopen')
     if profile == 'native-cut':
         boot(opts, dst, disk, 'ublk-recovery')
-    if profile == 'native-ext4-cut' and not opts.expect_native_shape_refusal:
+    if profile == 'native-ext4-cut' and not (opts.expect_native_shape_refusal or opts.expect_native_flat_refusal):
         boot(opts, dst, disk, 'native-ext4-recovery')
     if profile == 'native-checkpoint-error-cut':
         boot(opts, dst, disk, 'native-checkpoint-error-recovery')
@@ -248,19 +258,23 @@ def boot(opts, dst, disk, profile, expected_root=None):
             '-monitor', 'none', '-serial', 'stdio', '-no-reboot', '-kernel', opts.kernel,
             '-initrd', opts.boot_image, '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 tidefs_m3b={profile}'
             + (' tidefs_m3b_replayable=1' if opts.replayable else '')
+            + (' tidefs_m3b_without_tail=1' if opts.without_index_seeding and profile == 'native-ext4-cut' else '')
+            + (' tidefs_m3b_flat_refusal=1' if opts.expect_native_flat_refusal and profile == 'native-ext4-cut' else '')
             + (' tidefs_m3b_shape_refusal=1' if opts.expect_native_shape_refusal and profile == 'native-ext4-cut' else '')
             + (' tidefs_m3b_aio=1' if opts.aio_dsync else '')
             + (f' tidefs_m3b_digest={expected_root}' if expected_root else ''),
             '-drive', f'if=none,id=member,format=raw,file={disk},cache=none',
             '-device', 'virtio-blk-pci,drive=member,serial=tidefs-m3b-test']
-    cut = profile.endswith('-cut') and not (profile == 'native-ext4-cut' and opts.expect_native_shape_refusal)
+    cut = profile.endswith('-cut') and not (profile == 'native-ext4-cut' and (
+        opts.expect_native_shape_refusal or opts.expect_native_flat_refusal))
     if cut:
         ack = {
             'compare-zvol-cut': b'M3B:zvol-write-flush-acked',
             'native-ext4-cut': b'M3B:native-ext4-rename-synced',
             'native-checkpoint-error-cut': b'M3B:native-checkpoint-failed-and-fenced',
         }.get(profile, b'M3B:native-write-flush-acked')
-        cut_at_ack(argv, console, ack, checkpoint_error=profile == 'native-checkpoint-error-cut')
+        event = b'M3B-host: SIGKILL QEMU after ext4 file and directory fsync' if profile == 'native-ext4-cut' else None
+        cut_at_ack(argv, console, ack, checkpoint_error=profile == 'native-checkpoint-error-cut', event_label=event)
     else:
         with console.open('xb') as log:
             sp.run(argv, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, timeout=100, check=True)
@@ -315,14 +329,18 @@ def boot(opts, dst, disk, profile, expected_root=None):
             if sum(re.fullmatch(pattern, line) is not None for line in lines) != 1:
                 raise SystemExit(f'checkpoint did not complete exactly once; see {console}')
     if profile == 'native-ext4-cut':
-        markers = ['M3B:ublk-indexed-tail-beyond-inner-ext4', 'M3B:ext4-seed-files-exact',
-                   'M3B:ublk-ext4-unmounted-and-detached',
-                   'M3B:native-writer-excludes-alternate-name', 'M3B:native-replayable-volume']
-        if opts.expect_native_shape_refusal:
-            markers += ['M3B:native-ext4-refused-allocation', 'M3B:exit=0']
+        seed_marker = ('M3B:ublk-no-extra-index-seeding' if opts.without_index_seeding
+                       else 'M3B:ublk-indexed-tail-beyond-inner-ext4')
+        markers = [seed_marker, 'M3B:ext4-seed-files-exact', 'M3B:ublk-ext4-unmounted-and-detached']
+        if opts.expect_native_flat_refusal:
+            markers += ['M3B:native-refused-flat-replayable-admission', 'M3B:exit=0']
         else:
-            markers += ['M3B:ext4-replace-files-exact', 'M3B:native-ext4-rename-synced',
-                        'M3B-host: SIGKILL QEMU after block flush']
+            markers += ['M3B:native-writer-excludes-alternate-name', 'M3B:native-replayable-volume']
+            if opts.expect_native_shape_refusal:
+                markers += ['M3B:native-ext4-refused-allocation', 'M3B:exit=0']
+            else:
+                markers += ['M3B:ext4-replace-files-exact', 'M3B:native-ext4-rename-synced',
+                            'M3B-host: SIGKILL QEMU after ext4 file and directory fsync']
     if profile == 'native-ext4-recovery':
         markers = ['M3B:ext4-journaled-volume-remounted', 'M3B:ext4-fsck-clean',
                    'M3B:ext4-verify-files-exact', 'M3B:exit=0']

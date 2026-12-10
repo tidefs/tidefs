@@ -12789,6 +12789,20 @@ needed by that handoff within the existing redo window and the same
 canonical encoding. Test the real mounted cut and cold ublk recovery.
 This does not cover ordinary Pool import or the raw selector path.
 
+The exact install from `tidefs/tidefs@b4f03e220` and its same-source
+Ubuntu `7.0.0-44-generic` module reproduced a second refusal: ublk seeded
+and cleanly detached journaled ext4 without any tail writes, then native
+admission returned `EOPNOTSUPP` and registered no device. The ordinary
+run never reached an acknowledgment for the scheduled cut. The negative
+control required the native refusal; it is not acceptance.
+
+| Exact artifact | Identity |
+| --- | --- |
+| Installed workspace NAR | `sha256-s+dMhpfjp8VmpUDCdNgcoicqsC04sF7fG6QCw7hXeEc=` |
+| Installed CLI SHA-256 | `b333bdbb1d1aeee7715bea6e3aac0dc23bf53802f640f9f79895dafcc9c0020b` |
+| Native module SHA-256 | `500c0d2ac5878684ddd5be93121e6cc7d9b59c8b56dceb0c21ed69b54c0f3a97` |
+| Reproducer evidence manifest SHA-256 | `dcb50d55525780b1935b9320daf923d574f11af2b205d3ab5cfec5d0e7357f7d` |
+
 ### M3/M7: reduce scalar kernel digest work during verification
 
 Do not land the fixed-round scalar BLAKE3 prototype. The proof checked

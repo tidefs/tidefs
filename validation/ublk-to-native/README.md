@@ -114,3 +114,9 @@ to reproduce the old failure. This mode requires both `EOPNOTSUPP` at
 ext4 file `fsync` and a matching native write refusal in the kernel log.
 It does not pass the mounted cut gate. Keep the fixture sparse;
 pre-filling its free blocks would hide the failure.
+
+To leave the initial ext4 map flat, add `--without-index-seeding`. To
+reproduce the old native admission failure, include
+`--expect-native-flat-refusal` with that flag. This negative control
+requires `EOPNOTSUPP` and no registered native disk. It neither cuts at
+an acknowledgment nor counts as a recovery pass.
