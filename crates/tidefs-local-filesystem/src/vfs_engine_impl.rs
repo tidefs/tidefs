@@ -13536,15 +13536,23 @@ mod tests {
         engine.release(&fh).unwrap();
 
         let fs = engine.fs.borrow();
-        let intent = fs
+        let log_entry = fs
             .intent_log
             .pending_entries()
             .iter()
-            .find_map(|entry| match &entry.entry_kind {
-                IntentLogEntryKind::NamespaceCreateIntent(intent) => Some(intent),
-                _ => None,
+            .find(|entry| {
+                matches!(
+                    entry.entry_kind,
+                    IntentLogEntryKind::NamespaceCreateIntent(_)
+                )
             })
             .expect("regular create should leave a namespace create intent");
+        let IntentLogEntryKind::NamespaceCreateIntent(intent) = &log_entry.entry_kind else {
+            unreachable!("selected create intent");
+        };
+        let parent = fs.get_inode_by_id(root).expect("live parent inode");
+        assert_eq!(log_entry.timestamp_ns, parent.posix_time.mtime_ns as u64);
+        assert_eq!(log_entry.timestamp_ns, parent.posix_time.ctime_ns as u64);
         assert_eq!(intent.parent_inode_id, root);
         assert_eq!(intent.entry.name, b"regular");
         assert_eq!(intent.entry.inode_id, attr.inode_id);

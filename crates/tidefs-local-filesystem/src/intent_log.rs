@@ -5315,6 +5315,7 @@ mod tests {
     fn replay_namespace_create_intent_restores_files_and_special_nodes_with_rdev() {
         let (mut store, _dir) = test_store();
         let mut state = minimal_state();
+        let initial_parent = state.inodes.get(&ROOT_INODE_ID).unwrap().clone();
         let cases = [
             ("file", NodeKind::File, S_IFREG | 0o644, 0),
             ("fifo", NodeKind::Fifo, S_IFIFO | 0o644, 0),
@@ -5330,11 +5331,12 @@ mod tests {
                 entry: namespace_entry(name, &inode),
                 inode: inode.clone(),
             };
+            let time = initial_parent.posix_time.mtime_ns.max(0) + idx as i64 + 1;
             let entry = IntentLogEntry {
                 entry_id: 100 + idx as u64,
                 entry_kind: IntentLogEntryKind::NamespaceCreateIntent(intent),
                 root_anchor: anchor_for_tx(2),
-                timestamp_ns: 0,
+                timestamp_ns: time as u64,
             };
 
             replay_entry(&entry, &mut state, &mut store).expect("replay create");
@@ -5354,6 +5356,28 @@ mod tests {
                 state.inodes.get(&ROOT_INODE_ID).expect("root inode").size,
                 root_dir.len() as u64,
                 "replayed create must preserve the directory size invariant for {name}"
+            );
+            let parent = &state.inodes[&ROOT_INODE_ID];
+            assert_eq!(parent.posix_time.mtime_ns, time);
+            assert_eq!(parent.posix_time.ctime_ns, time);
+            assert_eq!(
+                parent.posix_time.atime_ns,
+                initial_parent.posix_time.atime_ns
+            );
+            assert_eq!(
+                parent.posix_time.btime_ns,
+                initial_parent.posix_time.btime_ns
+            );
+            assert_eq!(parent.dir_rev, initial_parent.dir_rev + idx as u64 + 1);
+            assert_eq!(parent.metadata_version, inode.generation.get());
+            assert_eq!(parent.data_version, inode.generation.get());
+            assert_eq!(
+                state.change_streams[&ROOT_INODE_ID][&parent.dir_rev],
+                crate::DirChangeRecord::Add {
+                    name: name.as_bytes().to_vec(),
+                    inode_id: inode.inode_id,
+                    facets: inode.facets,
+                },
             );
             assert!(state.known_inode_ids.contains(&inode.inode_id));
             assert!(state.dirty_inodes.contains(&inode.inode_id));
@@ -5393,8 +5417,20 @@ mod tests {
         evolved.subtree_rev = 2;
         Arc::make_mut(&mut state.inodes).insert(inode_id, evolved.clone());
 
+        let parent = Arc::make_mut(&mut state.inodes)
+            .get_mut(&ROOT_INODE_ID)
+            .unwrap();
+        parent.dir_rev += 1;
+        parent.posix_time.mtime_ns = 29;
+        parent.posix_time.ctime_ns = 30;
+        parent.metadata_version = 31;
+        let evolved_parent = parent.clone();
+        let changes = state.change_streams[&ROOT_INODE_ID].clone();
+
         replay_entry(&entry, &mut state, &mut store).expect("replay after write and setattr");
         assert_eq!(state.inodes.get(&inode_id), Some(&evolved));
+        assert_eq!(state.inodes.get(&ROOT_INODE_ID), Some(&evolved_parent));
+        assert_eq!(state.change_streams[&ROOT_INODE_ID], changes);
 
         let root_dir = Arc::make_mut(&mut state.directories)
             .get_mut(&ROOT_INODE_ID)
