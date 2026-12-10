@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Sustained warm exact reads through a standalone named volume and a zvol."""
 import argparse
+from collections import Counter
 import contextlib
 import hashlib
 import importlib.util
@@ -9,7 +10,7 @@ import mmap
 import os
 from pathlib import Path
 import random
-from collections import Counter
+import re
 import statistics
 import time
 
@@ -26,6 +27,8 @@ MEMBER = 256 << 20
 REQUEST = 4096
 SAMPLES = 65536
 ORDERS = (('zvol', 'named'), ('named', 'zvol'), ('zvol', 'named'))
+# strace -yy adds a block major:minor annotation inside the fd's path.
+BLOCK_PREAD = re.compile(r'^pread64\(\d+<([^<>]+)<block \d+:\d+>>, .*?, (\d+), (\d+)\)\s+= (\d+)$')
 
 
 def command(*args):
@@ -95,7 +98,7 @@ def trace_reads(attach, device, work, data):
         for at, start, end in intervals:
             if not start <= stamp <= end:
                 continue
-            match = block.PREAD.fullmatch(syscall)
+            match = BLOCK_PREAD.fullmatch(syscall) or block.PREAD.fullmatch(syscall)
             assert match, line
             path, requested, _, received = match.groups()
             if path == device:
