@@ -60,3 +60,29 @@ separate preparation time and lower I/O cover the prefix write and sync,
 not the fixture's copying into RAM or hashing for verification. The `whole
 plus preparation` estimate adds that write-and-sync time back to the batch
 and drain, not pool creation or verifier work.
+
+### Attribute latency in a diagnostic module
+
+Build the regular native module and CLI from the same unmodified source.
+To build a second module for profiling, run `python3 profile-module.py
+<source-root>` (using the script in this directory) and apply its output
+with `patch -p1` to a separate copy of the exact source. The script refuses
+unmatched instrumentation sites. Do not install the profiling module as a
+product module.
+
+Pass `--prefix-control --profile-vfs <profiled-module>` in addition to the
+regular module path. The runner interleaves three unmodified controls with
+instrumented sparse and prefix arms. Each cold recovery uses the regular
+initramfs rather than the profiling image. In each profiled run the guest
+collects worker timings in tracefs, and dumps the trace to the console
+only after the timed writes and file sync calls. Run `python3 phases.py
+<artifacts>` to validate all write rows and aggregate the timed portion.
+
+The three lower `vfs_fsync` intervals are data, backup descriptor, and
+primary descriptor, in that order. They are wall times, not exclusive
+physical disk service. Worker CPU overlaps measured intervals and must
+not be added to them. The other-worker residual includes graph checks
+and any time not assigned to a lower call. The outside-worker residual
+includes the application, VFS, and the separate file `fsync`; queue and
+wake times are broken out. Use the unmodified controls and the previous
+`--drain` comparison for throughput conclusions, not the trace alone.

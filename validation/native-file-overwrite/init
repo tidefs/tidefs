@@ -136,6 +136,16 @@ case "$cmdline" in
     *) exit 2 ;;
 esac
 case "$cmdline" in
+    *' tidefs_nfw_profile=1 '*)
+        t=/sys/kernel/tracing
+        $bb mount -t tracefs tracefs "$t"
+        echo 0 > "$t/tracing_on"
+        echo 128 > "$t/buffer_size_kb"
+        echo > "$t/trace"
+        echo 1 > "$t/tracing_on"
+        ;;
+esac
+case "$cmdline" in
     *' tidefs_nfw_drain=1 '*)
         case "$cmdline" in
             *' tidefs_nfw=zfs-cut '*)
@@ -147,7 +157,16 @@ case "$cmdline" in
         esac
         echo NFW:overwrite-drained
         ;;
-    *) workload overwrite /mnt; echo NFW:overwrite-fsynced ;;
+    *)
+        workload overwrite /mnt
+        case "$cmdline" in
+            *' tidefs_nfw_profile=1 '*)
+                echo 0 > "$t/tracing_on"
+                $bb cat "$t/trace"
+                ;;
+        esac
+        echo NFW:overwrite-fsynced
+        ;;
 esac
 # Keep the measured guest alive with the filesystem attached. The host
 # cuts the VM here; neither mode lets a clean export hide a bad result.
