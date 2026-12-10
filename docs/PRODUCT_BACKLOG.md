@@ -1142,13 +1142,23 @@ This was an owner cut, not physical power loss or a new OpenZFS comparison.
 The manifest is still traversed, encoded and authenticated as a whole;
 this saves media writes, not whole-tree CPU work.
 
-**Taken — session three, first namespace sync after cold reopen:** stop
-rewriting already selected inode and directory records on the first mounted
-`fsyncdir`. Reuse the exact namespace object keys bound to the recovered
-filesystem, not guessed transaction IDs. Verify on a wide directory with a
-writeable reopen, a new durable name and an independent cold readback. This
-does not claim device-lifecycle receipt repair, block recovery, or Pool
-publication scheduling.
+Cold filesystem recovery now carries the exact inode and directory object
+keys already validated against the selected root. The first mounted sync
+can reuse them only when the current signed predecessor still admits the
+role and checksum. Intent replay installs only the metadata writes that
+its own publication sealed. The Rocq model checks key provenance and
+reuse conditions, not recovery I/O or Rust refinement.
+
+On one Linux loop member, both the `0e702b5ec` baseline and integrated
+`2b04d648b` recovered after owner loss, mounted writable, then created one
+empty file and synced its parent. At 150,000 wide names, 8,192 side names,
+and 1 GiB, the first create plus `fsyncdir` fell from 11.631 s to 0.413 s
+(0.414 s on the earlier candidate `bdfab3cc0`). 512-byte member sectors
+written fell from 294,512 to 2,440; flushes rose from 17 to 22. Both builds
+lost the owner immediately after that sync and reopened read-only with all
+158,193 names and the 1 GiB exact. Writable reopen before the update
+remained about 16 s. This checks two owner cuts, not physical power loss
+or a new OpenZFS comparison.
 
 `READDIRPLUS` needs
 an ordering boundary before it can leave ingress. Unrelated directory
