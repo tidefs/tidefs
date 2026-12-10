@@ -4756,10 +4756,38 @@ and orderly export, not device loss, degraded writes or power loss.
 NAR `sha256-06Tblq3So0ltH9i6TefbcSf6i5qTHoYOQyVTL8sojRU=`,
 evidence SHA-256 `0cd709f84d5a9021a350003c62e008e65a42a4d877baa25bb1bd28d3d1cc035f`.
 
-**Taken — release integration (b851), interrupted destroy label zeroing.**
-Cut optional label zeroing on disposable members after terminal publication.
-Verify import stays refused and that restart does not lose member identity or
-redirect writes to unrelated media. No decommissioning or physical-power claim.
+**Installed recovery from interrupted Pool label zeroing.** The installed
+`tidefs/tidefs@601acd9ce` baseline lost all discovery labels after a process
+cut at the first primary zeroing sync. Import stayed closed without writes,
+but the exact UUID and both original members could no longer complete destroy.
+Baseline evidence manifest SHA-256:
+`cef90390706295063f8cf083300e83bce18a9065f8a8e5d2fc1b4a90211ef892`.
+
+The offline `.#default` install from exact
+`tidefs/tidefs@50979f352024f166e8fc1ba95a99f1d06a917401` on Linux
+`7.0.0-44-generic` resumed after a synced prefix of the first primary label
+area and after the entire first primary area was zeroed. The second primary
+still held its tombstone in both cuts. Import refused in read-only and
+writable modes without changes. Retry with the exact UUID, name, complete
+roster, and `--zero-superblock` completed after removal of the dead PID
+record. Wrong name or UUID, a missing or duplicate member, unrelated media,
+and retry without the zeroing flag could not write. The successful retry
+changed only the label areas and their reserved 32-byte retirement witness;
+repeating it left both entire members unchanged. The earlier tombstone-cut,
+ordinary destroy-admission and overlapping-loop regression histories passed
+on the same package. All three `DestroyZeroingRecovery` properties passed
+Coq 8.18 and `coqchk` with no added assumptions.
+
+| Tested artifact | Digest |
+| --- | --- |
+| Source archive | `3c2a3648308f491c9081a2cea03e1def494c0f0f5ab137a419a7065d8d152a84` |
+| `tidefsctl` | `c58004d179c06b1a85f76efd0c32a5fb04984d6fdaa3078724fd3376193301e5` |
+| Workspace NAR | `sha256-nhtWXL7+859bbiTtgbIotodPq2HYyfEt1svVtgo8d6k=` |
+| Evidence manifest | `155fe3e4fa1ba893fbbdc591749d7264c9d625383991b7ab60c2855f796754e1` |
+
+Only run records and exact source references were retained. This verifies
+controlled process cuts, not physical power loss, clustered destruction, or
+media sanitization.
 
 **Installed recovery from interrupted offline Pool destroy.** On the
 installed baseline `tidefs/tidefs@70b537c59`, a process cut after the second
