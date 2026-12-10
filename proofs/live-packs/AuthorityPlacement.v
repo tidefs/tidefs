@@ -129,8 +129,26 @@ Proof. unfold resume_unlink; destruct (_ && synced); discriminate. Qed.
 Print Assumptions complete_pending_unlink.
 Print Assumptions pending_retry_does_not_restore_named_entry.
 
-(* A stage is not a placement. A failed promotion retains cleanup custody
-   only for an inode created by this writer. The stage and final names are
+(* The anonymous inode must have linked and matched the reopened file
+   before a failed preparation can confer same-writer cleanup custody.
+   Inherited stages can follow the same sealing path, without custody. *)
+Definition failed_preparation_custody own_link exact verified synced promotion :=
+  own_link && exact && negb (verified && synced && promotion).
+
+Theorem failed_prepare_sync_keeps_exact_own_custody promotion :
+  failed_preparation_custody true true true false promotion = true.
+Proof. reflexivity. Qed.
+
+Theorem failed_preparation_has_no_inherited_custody exact verified synced promotion :
+  failed_preparation_custody false exact verified synced promotion = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions failed_prepare_sync_keeps_exact_own_custody.
+Print Assumptions failed_preparation_has_no_inherited_custody.
+
+(* A stage is not a placement. Failed promotion or preparation retains
+   cleanup custody only for an inode created by
+   this writer. The stage and final names are
    disjoint under exclusive custody; the current retained walk must still
    show the destination slot is unused. *)
 Definition clear_stage owned stale_or_pending local unmarked destination_absent exact synced :=

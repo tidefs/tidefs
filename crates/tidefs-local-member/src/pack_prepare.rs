@@ -13,17 +13,12 @@ enum Part {
     Link,
 }
 
-pub(super) fn stage(
+pub(super) fn link_stage(
     dir: &File,
     name: &str,
-    id: MemberIdentity,
+    header: &[u8; FRAME_BYTES],
     frames: &[(FrameRef, [u8; FRAME_BYTES])],
 ) -> Result<(File, bool), Error> {
-    if frames.is_empty() || frames.len() > crate::pack_header::BANK_FRAMES {
-        return Err(Error::InvalidPackTarget);
-    }
-    let count = frames.len() as u64;
-    let header = crate::pack_header::encode(id.pool, id.member, frames)?;
     let open = || {
         openat(
             dir,
@@ -33,8 +28,8 @@ pub(super) fn stage(
         )
         .map(File::from)
     };
-    let (ro, created) = match open() {
-        Ok(f) => (f, false),
+    match open() {
+        Ok(f) => Ok((f, false)),
         Err(rustix::io::Errno::NOENT) => {
             // No named partial file, even if the process dies during either write.
             let w = File::from(
@@ -53,7 +48,7 @@ pub(super) fn stage(
                             w.write_all_at(bytes, (1 + i as u64) * BLOCK)?;
                         }
                     }
-                    Part::Header => w.write_all_at(&header, 0)?,
+                    Part::Header => w.write_all_at(header, 0)?,
                     Part::Sync => w.sync_all()?,
                     // The pinned proc fd bridge works without CAP_DAC_READ_SEARCH.
                     // linkat does not replace a name even if another inode exists.
@@ -73,23 +68,31 @@ pub(super) fn stage(
             if (a.dev(), a.ino()) != (b.dev(), b.ino()) {
                 return Err(Error::InvalidPack);
             }
-            (ro, true)
+            Ok((ro, true))
         }
-        Err(e) => return Err(io::Error::from(e).into()),
-    };
+        Err(e) => Err(io::Error::from(e).into()),
+    }
+}
+
+pub(super) fn seal_stage(
+    dir: &File,
+    ro: &File,
+    header: &[u8; FRAME_BYTES],
+    frames: &[(FrameRef, [u8; FRAME_BYTES])],
+) -> Result<(), Error> {
     let m = ro.metadata()?;
     if !m.is_file()
         || m.nlink() != 1
         || m.uid() != rustix::process::geteuid().as_raw()
         || m.mode() & 0o077 != 0
-        || m.len() != (count + 1) * BLOCK
+        || m.len() != (frames.len() as u64 + 1) * BLOCK
     {
         return Err(Error::InvalidPack);
     }
     let verify_contents = || -> Result<(), Error> {
         let mut got = [0; FRAME_BYTES];
         ro.read_exact_at(&mut got, 0)?;
-        if got != header {
+        if &got != header {
             return Err(Error::InvalidPack);
         }
         for (i, (_, bytes)) in frames.iter().enumerate() {
@@ -100,17 +103,17 @@ pub(super) fn stage(
         }
         Ok(())
     };
-    if !tidefs_linux_fsverity::enforced(&ro)? {
+    if !tidefs_linux_fsverity::enforced(ro)? {
         // A crash after linking can leave a complete but unsealed stage. Never
         // write/truncate it or seal a partial, foreign, or different candidate.
         verify_contents()?;
-        tidefs_linux_fsverity::enable(&ro)?;
+        tidefs_linux_fsverity::enable(ro)?;
     }
-    if !tidefs_linux_fsverity::enforced(&ro)? {
+    if !tidefs_linux_fsverity::enforced(ro)? {
         return Err(Error::InvalidPack);
     }
     verify_contents()?;
     ro.sync_all()?;
     dir.sync_all()?;
-    Ok((ro, created))
+    Ok(())
 }

@@ -61,11 +61,16 @@ impl AuthorityPack {
         for i in 0..count {
             let published = match Self::named(&dir, &name(count, i)) {
                 Ok(inode) => {
-                    let e = Self::inspect(inode, id, count)?;
+                    let pages = Self::inspect_pages(&inode, id, count)?;
                     if writer {
-                        e.inode.sync_all()?;
+                        inode.sync_all()?;
                     }
-                    Some(e)
+                    Some(Entry {
+                        inode,
+                        pages,
+                        may_retire: false,
+                        unlinked: false,
+                    })
                 }
                 // A single pack must exist on reader admission. Banks can have empty slots;
                 // a referenced missing slot still fails during the retained walk.
@@ -121,9 +126,9 @@ impl AuthorityPack {
         self.dir.sync_all()?;
         Ok(())
     }
-    fn inspect(inode: File, id: MemberIdentity, slots: u8) -> Result<Entry, Error> {
+    fn inspect_pages(inode: &File, id: MemberIdentity, slots: u8) -> Result<Vec<[u8; 32]>, Error> {
         let m = inode.metadata()?;
-        if !m.is_file() || m.nlink() != 1 || !enforced(&inode)? {
+        if !m.is_file() || m.nlink() != 1 || !enforced(inode)? {
             return Err(Error::InvalidPack);
         }
         let mut h = [0; FRAME_BYTES];
@@ -160,12 +165,7 @@ impl AuthorityPack {
             }
             pages
         };
-        Ok(Entry {
-            inode,
-            may_retire: false,
-            unlinked: false,
-            pages,
-        })
+        Ok(pages)
     }
     pub(super) fn read(&self, ordinal: u64, r: &FrameRef) -> Result<[u8; FRAME_BYTES], Error> {
         let slots = self.slots.lock().map_err(|_| Error::WriterFenced)?;
@@ -277,43 +277,55 @@ impl AuthorityPack {
                         return Err(Error::InvalidPack);
                     }
                 }
-                let (ro, created) = crate::pack_prepare::stage(&self.dir, &stage, self.id, frames)?;
-                let mut e = Self::inspect(ro, self.id, count)?;
-                // Recheck the stage name against the sealed, held inode. The
-                // directory must stay under exclusive operator custody.
-                let named = Self::named(&self.dir, &stage)?;
-                if !same_inode(&e.inode, &named)? {
-                    return Err(Error::InvalidPack);
-                }
-                let owned = match &slot.staged {
-                    Some(owned) => {
-                        if !same_inode(&owned.inode, &e.inode)? {
+                let header = crate::pack_header::encode(self.id.pool, self.id.member, frames)?;
+                let (inode, created) =
+                    crate::pack_prepare::link_stage(&self.dir, &stage, &header, frames)?;
+                let promoted = (|| -> Result<_, Error> {
+                    if let Some(owned) = &slot.staged {
+                        if !same_inode(&owned.inode, &inode)? {
                             return Err(Error::InvalidPack);
                         }
-                        true
                     }
-                    None => created,
+                    crate::pack_prepare::seal_stage(&self.dir, &inode, &header, frames)?;
+                    let pages = Self::inspect_pages(&inode, self.id, count)?;
+                    // The directory must stay under exclusive operator custody.
+                    if !same_inode(&inode, &Self::named(&self.dir, &stage)?)? {
+                        return Err(Error::InvalidPack);
+                    }
+                    rustix::fs::renameat_with(
+                        &self.dir,
+                        stage.as_str(),
+                        &self.dir,
+                        name.as_str(),
+                        rustix::fs::RenameFlags::NOREPLACE,
+                    )
+                    .map_err(io::Error::from)?;
+                    Ok(pages)
+                })();
+                let pages = match promoted {
+                    Ok(pages) => pages,
+                    Err(error) => {
+                        // The opened inode matched our own successful link.
+                        // Losing a later preparation barrier does not lose custody.
+                        if created {
+                            slot.staged = Some(OwnedStage {
+                                inode,
+                                cut,
+                                unlinked: false,
+                            });
+                        }
+                        return Err(error);
+                    }
                 };
-                if let Err(error) = rustix::fs::renameat_with(
-                    &self.dir,
-                    stage.as_str(),
-                    &self.dir,
-                    name.as_str(),
-                    rustix::fs::RenameFlags::NOREPLACE,
-                ) {
-                    if created {
-                        slot.staged = Some(OwnedStage {
-                            inode: e.inode,
-                            cut,
-                            unlinked: false,
-                        });
-                    }
-                    return Err(io::Error::from(error).into());
-                }
-                // A verified inherited stage is usable, but not ours to retire.
-                e.may_retire = recycle && owned;
+                // An inherited stage can be promoted if verified, but not retired.
+                let may_retire = recycle && (created || slot.staged.is_some());
                 slot.staged = None;
-                slot.published = Some(e);
+                slot.published = Some(Entry {
+                    inode,
+                    pages,
+                    may_retire,
+                    unlinked: false,
+                });
             }
         }
         let entry = slot.published.as_ref().ok_or(Error::InvalidPack)?;
