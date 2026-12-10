@@ -17601,6 +17601,14 @@ The reduction in backing work does not close the OpenZFS performance gate.
 | Exact landed shared FUSE and ublk gates | `70158d731dd5d82d84e8bd1159b85d54cefefd6f0b1a35bc4962d1e41ba93ebe` |
 | Preview paired comparison | `8eac74c1b9f2766ac509e0aed7b397f9b48b02c0358ef7afc996a278c1b24bc7` |
 
+**Taken — session six, reuse exact mirror dependency barriers.** Check
+whether both completed raw dependency seals can replace the immediately
+following Pool dependency drain for a bounded named ublk write. Require
+both frontiers to match and no pending Store or selector work; otherwise
+keep the full drain. Verify clean and interrupted selection, member-sync
+failure, low-space admission and the count through ordinary Linux ublk.
+Do not change the root publisher, receipt selectors, or raw reuse.
+
 **Taken — session six:** reproduce and reduce the cost of a flush-acknowledged
 4 KiB overwrite on ordinary named ublk. Compare both throughput and p95 on
 the same QA host and media, and verify exact data after reopen. Keep the
