@@ -17031,6 +17031,14 @@ then wrote and read a third. The installed CLI SHA-256 was
 This does not restore a lost or stale journal, replace voter credentials,
 change grants or membership, or change FUSE.
 
+**Taken — session nine, block maintenance admission:** commit a maintenance
+hold in the existing block reservation log, under an explicitly enrolled
+operator credential distinct from holders and voters. Enter only when no
+grant or queued writer remains; reject new acquisitions while held. Resume
+only against the exact committed hold. Confirm state through a fresh quorum
+and verify contention, minority, and restart on the installed Linux carrier.
+This does not change Raft membership, drain a holder, or prove a fence.
+
 **Taken — release integration agent:** qualify the first quorum-backed
 canonical FUSE mutation and readback. Use the same logical filesystem
 transaction and canonical member as the local carrier. Scope the first
