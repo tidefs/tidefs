@@ -204,3 +204,33 @@ Proof. split; reflexivity. Qed.
 
 Print Assumptions mirror_verified_volume_requires_two_exact_targets.
 Print Assumptions mirror_survivor_does_not_hide_copy_failure.
+
+(* The singleton scrub checks each captured object against both its graph
+   digest and exact placement authority. Ordinary reads may recover those
+   bytes without the receipt; scrub does not change that policy or write. *)
+Definition singleton_object_ok (same_epoch exact_receipt exact_payload : bool) : bool :=
+  same_epoch && exact_receipt && exact_payload.
+
+Theorem singleton_verified_volume_requires_receipted_target reachable observe captured reported :
+  complete_volume_scrub reachable
+    (fun root object => let '(epoch, receipt, payload) := observe root object in
+      singleton_object_ok epoch receipt payload) captured = Verified reported ->
+  reported = captured /\ forall object,
+    In object (reachable captured) -> observe captured object = (true, true, true).
+Proof.
+  intro VerifiedWalk.
+  apply verified_volume_snapshot_requires_all_captured_objects in VerifiedWalk.
+  destruct VerifiedWalk as [Same Every]. split; [exact Same|].
+  intros object Present. specialize (Every object Present).
+  destruct (observe captured object) as [[epoch receipt] payload].
+  unfold singleton_object_ok in Every.
+  repeat rewrite andb_true_iff in Every.
+  destruct Every as [[Epoch Receipt] Payload]. now subst.
+Qed.
+
+Theorem singleton_readable_bytes_do_not_hide_missing_receipt :
+  singleton_object_ok true false true = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions singleton_verified_volume_requires_receipted_target.
+Print Assumptions singleton_readable_bytes_do_not_hide_missing_receipt.
