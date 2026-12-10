@@ -6249,6 +6249,30 @@ durable and charging the same work through reopen and pressure. No release
 code changed. Summary SHA-256:
 `ed617dc147d845f056f42c6d7ab9b12b13ebd2a1f37e634dbdc6493dd6627ec7`.
 
+**Faster FUSE export does not close the foreground gap.** On the same
+Linux guest and mixed workload, release `tidefs/tidefs@01fa56488` and
+OpenZFS each ran three alternating trials. All six read-only reopens
+verified the final bytes. TideFS median batch plus export fell from
+21.50 seconds in the earlier run to 11.74 seconds in this rerun. The
+foreground rate remained 13.14 operations/s versus 49.01 on OpenZFS;
+write plus `fsync` p95 was 367.60 versus 146.35 ms. Export alone took
+2.05 versus 0.43 seconds. The rebake gate remains unmet. Run log SHA-256:
+`c7e77297649ab241992e65b354faa84383b26ef1aa584c7011feef08ec1eb30f`.
+
+Separately, two syscall traces of the same TideFS binary found a median
+499–507 member reads inside each application `fsync` window, alongside
+five `fdatasync` calls and one `fsync`. About one third of the reads
+repeated an offset and length in the same window. Tracing changed elapsed
+times, so these counts do not measure untraced media cost. Repeated
+addresses alone do not prove that a read is redundant. Trace summary
+SHA-256: `c809ccda07ad8bb23f072dd3f9145253b1c940d8f1dba5802686ece12f57d4e2`.
+
+**Taken — snajpagent, FUSE reclaim-page verification fanout:** identify
+how much of the file-sync work comes from verifying the selected reclaim
+index and its pages. Keep the existing selected-root and receipt checks;
+leave overwrite acknowledgement, replay split, and idle retirement to
+their existing owners.
+
 **The mounted path that rebake would share misses the OpenZFS gate.**
 Release `tidefs/tidefs@acb41b073` and OpenZFS ran the same 64 pairs of a
 128 KiB positioned read and a separate file's 4 KiB overwrite plus
