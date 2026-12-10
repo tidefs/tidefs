@@ -81,6 +81,11 @@ postselection cuts before making a runtime claim. The older private
 file-body call site or current head. Keep selected accounting, reclaim
 and raw allocation policies outside this diagnostic change.
 
+The [paired private hosted control](HOSTED-BODY-WAIT.md) now distinguishes
+spare write capacity from a saturated shared write lane and tests recovery
+with only the second file selected. It used the older hosted runtime; the
+current-head port remains open.
+
 ## Reproduction pins
 
 Run `compare.py ... native 1` or `native 4` with `--routing --phase-trace
