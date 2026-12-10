@@ -17200,6 +17200,14 @@ before any append. Installed candidate `d33b27055`, CLI SHA-256
 `968ca46c01f4f639f5ff784670e20e078e8c02f1e9643207cb09f62d4138fcf6`.
 This does not change membership, drain a holder, or prove a physical fence.
 
+**Taken — session nine, block replacement catch-up:** enroll one replacement
+candidate with the block operator credential and bring up its separately
+bound journal and member on a new Linux kernel. The existing Raft voter set
+must still make every quorum decision; the candidate is not a voter or
+holder service. Confirm the exact applied data closure before reporting the
+candidate ready. Covers the canonical block deployment, pool log, and
+installed ublk runner, not FUSE, promotion, or physical fencing.
+
 **Taken — release integration agent:** qualify the first quorum-backed
 canonical FUSE mutation and readback. Use the same logical filesystem
 transaction and canonical member as the local carrier. Scope the first
