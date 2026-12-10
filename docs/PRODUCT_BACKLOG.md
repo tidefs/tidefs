@@ -5660,10 +5660,14 @@ receipt; dirty close and provider-loss fencing stayed on their existing
 paths. The matched sample reduced close latency but remained well
 behind OpenZFS. See the [clean close controls and timing](../validation/performance/hosted-singleton/CLEAN-FLUSH.md).
 
-**Taken — snajpagent, streaming ingest preparation cost.** Attribute
-16 MiB single-file ingest to encoding, immutable content append and
-readback, and the remaining file `fsync`. No checkpoint continuation,
-scheduler, or runtime changes.
+**Streaming ingest spends owner CPU in the append path.** In three
+instrumented 16 MiB FUSE runs, the file encoder used workers, while
+Pool append consistently used 123–126 ms of owner-thread CPU. All three
+reopened exactly. The append phase includes framing, coalescing and I/O;
+this does not isolate a particular hash or copy. Split those costs
+before changing preparation, and retain the post-barrier read and
+selector. See the [phase measurements](../validation/performance/hosted-singleton/DIRECT-INGEST.md#where-the-owner-spends-time).
+No runtime change or performance acceptance.
 
 **Direct ingest already writes the final payloads once.** In two traced
 FUSE owner cuts after `fsync`, each of 128 streamed chunks had exactly
