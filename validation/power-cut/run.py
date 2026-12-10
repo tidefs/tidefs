@@ -69,6 +69,8 @@ def stage(opts, dst):
                 (out / 'mixed-receipt').write_text(opts.mixed_receipt)
             if opts.require_mirror_batch:
                 (out / 'require-mirror-batch').touch()
+            if opts.mirror_prepare_workers is not None:
+                (out / 'mirror-prepare-workers').write_text(str(opts.mirror_prepare_workers) + '\n')
             if opts.mixed_erasure:
                 (out / 'mixed-erasure').write_text(opts.mixed_erasure)
             injector = 'checkpoint-cut'
@@ -108,7 +110,7 @@ def stage(opts, dst):
             '-o', out / 'bin/m2-consumer')
         if injector:
             run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-shared', '-fPIC',
-                here / f'{injector}.c', '-o', out / f'{injector}.so', '-ldl')
+                here / f'{injector}.c', '-o', out / f'{injector}.so', '-ldl', '-pthread')
         if opts.ordinary_ublk_status:
             run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-shared', '-fPIC',
                 here.parent / 'local-read-progress/stall.c', '-o', out / 'stall.so', '-ldl')
@@ -670,6 +672,12 @@ def mixed_mirror(opts):
             'select': 'M2:mixed-first-member-selected ',
         }[opts.mixed_receipt]
         witness = ('M2:mixed-mirror-both-pairs-synced ',) if opts.require_mirror_batch else ()
+        if opts.mirror_prepare_workers == 0:
+            witness += ('M2:mixed-mirror-one-prepare-thread ',)
+        elif opts.mirror_prepare_workers == 1 and order == 'volume-first':
+            # This order reaches the bounded shared ublk checkpoint.
+            # The FUSE-first path can finish both prepares inline.
+            witness += ('M2:mixed-mirror-two-prepare-threads ',)
         lines = boot(opts, 'mixed-interrupt:' + order, a, members=roster[1:],
                      cut_when=('M2:mixed-sync-issued', *witness, marker),
                      forbid=('M2:mixed-unexpected-ack',))
@@ -835,6 +843,8 @@ def main():
                    help='cut before any selector or after the first selector becomes durable')
     p.add_argument('--require-mirror-batch', action='store_true',
                    help='require both canonical pairs to be appended in one write each and synced before selection')
+    p.add_argument('--mirror-prepare-workers', type=int, choices=(0, 1),
+                   help='with --require-mirror-batch, check the inline path (0) or the separate ublk prepare worker (1)')
     p.add_argument('--standalone-target-probe', action='store_true',
                    help='refuse a missing standalone volume before repairing an interrupted Pool decision')
     erasure = p.add_mutually_exclusive_group()
@@ -850,6 +860,8 @@ def main():
         p.error('--raw-retirement-read-retry requires --ordinary-ublk-reuse')
     if opts.require_mirror_batch and not (opts.mixed_mirror and opts.mixed_receipt and not opts.mixed_erasure):
         p.error('--require-mirror-batch requires a replicated --mixed-mirror with --mixed-receipt')
+    if opts.mirror_prepare_workers is not None and not opts.require_mirror_batch:
+        p.error('--mirror-prepare-workers requires --require-mirror-batch')
     if opts.raw_receipt_final_witness and (not opts.ordinary_ublk_fence or opts.raw_span_cold_repair
                                            or opts.raw_span_mate_fence or opts.raw_inventory_fence
                                            or opts.standalone_export):

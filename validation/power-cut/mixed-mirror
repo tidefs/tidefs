@@ -110,7 +110,12 @@ if [ "$mode" = interrupt ]; then
     export LD_PRELOAD=/checkpoint-cut.so
 fi
 mount_owner() {
-    tidefsctl pool import "$pool" --foreground --mountpoint /mnt --devices "$@" >/owner.log 2>&1 & owner=$!
+    if [ "$mode" = interrupt ] && [ -f /mirror-prepare-workers ]; then
+        set -- --active-worker-limit "$($bb cat /mirror-prepare-workers)" --devices "$@"
+    else
+        set -- --devices "$@"
+    fi
+    tidefsctl pool import "$pool" --foreground --mountpoint /mnt "$@" >/owner.log 2>&1 & owner=$!
 }
 attach() {
     i=0
