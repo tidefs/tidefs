@@ -229,12 +229,12 @@ recover-return)
     echo 'CUT-RETURN-REPLAY-DONE'
     poweroff -f
     ;;
-write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-successor|probe|probe-busy|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-retire|write-successor|probe|probe-busy|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     writer() { exec tidefsctl block attach-writer --deployment /deployment.toml \
         --holder "$writer_holder" --private-key /cert/writer.key \
-        --state-dir /state/private --socket "$socket" "$@"; }
+        --state-dir "${writer_state:-/state/private}" --socket "$socket" "$@"; }
     if [ "$mode" = probe ] || [ "$mode" = probe-busy ]; then
         if (writer) >/probe.log 2>&1; then
             fail 'probe unexpectedly granted a writer'
@@ -818,10 +818,21 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         consumer write-one "$socket" "$count" || { cat /holder.log; fail 'successor write or flush'; }
     elif [ "$mode" = write-leader-cut ]; then
         consumer writer-leader-cut /dev/ublkb0 </dev/ttyS0 || { cat /holder.log; fail 'direct I/O across writer leader cut'; }
-    elif [ "$mode" = write ] || [ "$mode" = write-return-crash ]; then
+    elif [ "$mode" = write ] || [ "$mode" = write-return-crash ] || [ "$mode" = write-retire ]; then
         consumer write "$socket" "$count" || { cat /holder.log; fail 'managed ublk write or flush'; }
     fi
     consumer read "$socket" "$count" || { cat /holder.log; fail 'managed ublk readback'; }
+    if [ "$mode" = write-retire ]; then
+        retire() { tidefsctl cluster volume-retire-holder --deployment /deployment.toml \
+            --holder "$1" --private-key /cert/writer.key; }
+        rc=0
+        retire 22222222222222222222222222222222 >/retire.log 2>&1 || rc=$?
+        [ "$rc" = 1 ] && grep -Fq 'private key does not match' /retire.log || { cat /retire.log; fail 'wrong key did not refuse'; }
+        rc=0
+        retire "$writer_holder" >/retire.log 2>&1 || rc=$?
+        cat /retire.log
+        [ "$rc" = 3 ] && grep -Fq 'retirement refused:' /retire.log && [ -b /dev/ublkb0 ] || fail 'live grant did not block retirement'
+    fi
     kill -TERM "$pid" || fail 'send clean stop'
     if [ "$mode" = write-return-crash ]; then
         if wait "$pid"; then cat /holder.log; fail 'return unexpectedly confirmed'; fi
@@ -837,6 +848,39 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
     cat /holder.log
     grep -q ' grant returned at committed index' /holder.log || fail 'unacknowledged return'
     [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'stale holder endpoint or disk'
+    if [ "$mode" = write-retire ]; then
+        echo 'CUT-RETIRE-RETURNED'
+        IFS= read -r action </dev/ttyS0 && [ "$action" = RETIRE-MINORITY ] || fail 'missing minority retirement command'
+        rc=0
+        retire "$writer_holder" >/retire.log 2>&1 || rc=$?
+        cat /retire.log
+        [ "$rc" = 2 ] && grep -Fq 'retirement unconfirmed:' /retire.log || fail 'minority confirmed retirement'
+        echo 'CUT-RETIRE-MINORITY-UNKNOWN'
+        IFS= read -r action </dev/ttyS0 && [ "$action" = RETIRE-MAJORITY ] || fail 'missing majority retirement command'
+        i=0
+        until tidefsctl cluster volume-status --deployment /deployment.toml --holder "$writer_holder" \
+            --private-key /cert/writer.key >/status.log 2>&1; do
+            i=$((i+1)); [ "$i" -lt 12 ] || { cat /status.log; fail 'no majority before retirement'; }
+            sleep 1
+        done
+        retire "$writer_holder" >/retire.log 2>&1 || { cat /retire.log; fail 'retirement not confirmed'; }
+        cat /retire.log
+        sed 's/ (voter [123])$//' /retire.log >/receipt
+        echo 'CUT-RETIRE-CONFIRMED'
+        IFS= read -r action </dev/ttyS0 && [ "$action" = RETIRE-RETRY ] || fail 'missing retirement retry'
+        retire "$writer_holder" >/retire.log 2>&1 || { cat /retire.log; fail 'no retirement after restart'; }
+        cat /retire.log
+        sed 's/ (voter [123])$//' /retire.log >/retry
+        busybox cmp /receipt /retry || fail 'retirement index changed'
+        writer_state=/state/retired
+        mkdir -m 700 "$writer_state"
+        rc=0
+        (writer) >/refused.log 2>&1 || rc=$?
+        cat /refused.log
+        [ "$rc" = 1 ] && grep -Fq 'writer activation is stale; no device attached' /refused.log || fail 'retired key did not refuse acquisition'
+        [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'retired key opened an endpoint or disk'
+        echo 'CUT-RETIRE-REPLAYED'
+    fi
     printf 'CUT-HOLDER-DONE %s\n' "$mode"
     poweroff -f
     ;;

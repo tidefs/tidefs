@@ -374,7 +374,8 @@ class Lab:
                                     'read-fragment-cut', 'write-leader-cut', 'read-source-kill', 'read-connect-cut',
                                     'read-source-return', 'read-reply-cut', 'read-fragment-recall',
                                     'handoff-fragment', 'read-same-dataset-ram', 'write-recall', 'write-successor')
-            serial_input |= successor_probe or mode in ('write-return-crash', 'recover-return', 'write-planned-recall')
+            serial_input |= successor_probe or mode in (
+                'write-return-crash', 'recover-return', 'write-planned-recall', 'write-retire')
             p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if serial_input else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
         if p.stdin:
@@ -465,7 +466,8 @@ class Lab:
     def observe_successor_write(self, slot, dest, tcp):
         src, dst, _, payload = tcp
         successor = 5 if (self.opts.writer_handoff or self.opts.return_recovery or
-                          self.opts.planned_recall or self.opts.roster_drift) else 8 if self.opts.issue_cut else 7
+                          self.opts.planned_recall or self.opts.roster_drift or
+                          self.opts.holder_retirement) else 8 if self.opts.issue_cut else 7
         if slot == successor and dest <= 3 and dst == 19202 and offers_alpn(payload, b'tidefs-write/1'):
             self.successor_write_calls.add((dest, src))
 
@@ -647,7 +649,7 @@ class Lab:
                             if self.opts.minority_write or self.opts.writer_leader_cut:
                                 self.observe_write_call(slot, dest, tcp)
                             if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.planned_recall or
-                                self.opts.roster_drift or self.opts.issue_cut or self.opts.handoff or self.opts.source_return or self.opts.idle_reader_return or
+                                self.opts.roster_drift or self.opts.holder_retirement or self.opts.issue_cut or self.opts.handoff or self.opts.source_return or self.opts.idle_reader_return or
                                     self.opts.minority_read or self.opts.source_reply_cut or self.opts.sink_ready_cut or
                                     self.opts.fragment_recall):
                                 self.observe_successor_write(slot, dest, tcp)
@@ -768,6 +770,42 @@ def writer_handoff(lab, elected):
     require(lab.has(4, 'CUT-OLD-WRITER-RETURNED'), 'old writer did not retire and commit return')
     check_successor(lab, 5, 'write-successor', lab.opts.blocks)
     print('PASS: successor waited for live writer retirement and committed return before exact I/O', flush=True)
+
+
+def holder_retirement(lab, votes, elected):
+    lab.spawn(4, 'write-retire')
+    lab.wait('exact original writes and clean return', lambda: lab.has(4, 'CUT-RETIRE-RETURNED'), 120, holders=(4,))
+    require(lab.has(4, 'CUT-EXACT read 2 '), 'no exact original data')
+
+    def command(action):
+        serial = lab.vm[4].stdin
+        serial.write((action + '\n').encode())
+        serial.flush()
+
+    lab.isolated_voters.update(set(votes) - {elected})
+    command('RETIRE-MINORITY')
+    lab.wait('minority cannot confirm retirement',
+             lambda: lab.has(4, 'CUT-RETIRE-MINORITY-UNKNOWN'), 30, holders=(4,))
+    require(all(lab.dropped_isolated[elected, other] for other in lab.isolated_voters),
+            'no voter traffic withheld during minority retirement')
+    lab.isolated_voters.clear()
+    command('RETIRE-MAJORITY')
+    lab.wait('retirement confirmed', lambda: lab.has(4, 'CUT-RETIRE-CONFIRMED'), 80, holders=(4,))
+    for slot in votes:
+        lab.take_down(slot, cut=True)
+    for slot in votes:
+        lab.spawn(slot, 'reopen')
+    lab.wait('fresh majority after voter restart', lambda: all(lab.has(s, 'holder service on') for s in votes) and
+             any(lab.has(s, 'confirmed a fresh majority') for s in votes), 90)
+    command('RETIRE-RETRY')
+    lab.wait('original holder cannot acquire from a new local state path',
+             lambda: 4 not in lab.vm, 90, holders=(4,))
+    require(lab.has(4, 'CUT-RETIRE-REPLAYED'), 'missing exact retirement receipt or acquisition refusal')
+    lab.spawn(5, 'write-after-recovery')
+    lab.wait('other writer reads the old bytes, writes and returns', lambda: 5 not in lab.vm, 120, holders=(5,))
+    check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
+    require(len(lab.boot_ids) == 8, 'missing independent kernel restart')
+    print('PASS: retired exact holder remained denied across voter restart; other holder recovered exact blocks', flush=True)
 
 
 def roster_drift(lab, votes):
@@ -921,6 +959,9 @@ def run(opts, tmp):
         require(all(lab.has(s, 'CUT-SEED-INSTALLED') for s in votes),
                 'each voter must install and reopen its seed before enrollment')
         original_leader = leader()
+        if opts.holder_retirement:
+            holder_retirement(lab, votes, original_leader)
+            return
         if opts.roster_drift:
             roster_drift(lab, votes)
             return
@@ -1630,6 +1671,8 @@ def main():
                         help='request an exact writer recall with the CLI before a successor queues')
     parser.add_argument('--roster-drift', action='store_true',
                         help='refuse altered holder role and service incarnation on an enrolled voter')
+    parser.add_argument('--holder-retirement', action='store_true',
+                        help='retire a drained holder, restart all voters and reject the retired identity')
     parser.add_argument('--issue-cut', action='store_true', help='drop the queued writer reply after both RXE grants return')
     parser.add_argument('--reader-control-cut', action='store_true', help='also restore reader-to-voter control on the same warm attachment')
     parser.add_argument('--read-probe-cut', action='store_true', help='interrupt voter confirmation during a warm ublk read')
@@ -1778,14 +1821,15 @@ def main():
                        if type(value) is bool and value and name != 'seed_install_interrupt'}
         require(not conflicting and not opts.rxe_root and opts.reader_host_ram == 'none',
                 '--seed-install-interrupt is a separate provisioning check')
-    if opts.return_recovery or opts.roster_drift:
-        selected = 'roster_drift' if opts.roster_drift else 'return_recovery'
+    if opts.return_recovery or opts.roster_drift or opts.holder_retirement:
+        selected = ('holder_retirement' if opts.holder_retirement else
+                    'roster_drift' if opts.roster_drift else 'return_recovery')
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name != selected}
         require(opts.blocks == 2 and not conflicting and not opts.rxe_root and
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 f'--{selected.replace("_", "-")} requires --blocks 2 without other scenarios or RXE')
-    opts.guests = (1 if opts.seed_install_interrupt else 5 if opts.minority_write or opts.writer_handoff or opts.return_recovery or opts.planned_recall or opts.roster_drift else 8 if opts.issue_cut else
+    opts.guests = (1 if opts.seed_install_interrupt else 5 if opts.minority_write or opts.writer_handoff or opts.return_recovery or opts.planned_recall or opts.roster_drift or opts.holder_retirement else 8 if opts.issue_cut else
                    7 if opts.same_dataset_peer_ram or opts.idle_reader_return or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
