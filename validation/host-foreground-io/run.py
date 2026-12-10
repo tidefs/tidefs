@@ -822,10 +822,6 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         parked.send_signal(signal.SIGUSR1)
                         assert select([parked.stdout], [], [], 4)[0]
                         assert parked.stdout.readline() == b'error 4\n'
-                        for actor in [parked, canceled]:
-                            actor.stdin.write(b'c')
-                            actor.stdin.flush()
-                            assert actor.communicate(timeout=6)[0] == b'' and actor.returncode == 0
                         retry = direct_writer(parked_paths[1], row / 'queued-data-1')
                         retry.stdin.write(b'g')
                         retry.stdin.flush()
@@ -833,6 +829,10 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         with a.member.open('rb') as member, mmap.mmap(member.fileno(), 0, access=mmap.ACCESS_READ) as media:
                             assert all(media.find(data[:64]) < 0 for data in parked_payloads)
                         release.write(b'g')
+                        for actor in [parked, canceled]:
+                            actor.stdin.write(b'c')
+                            actor.stdin.flush()
+                            assert actor.communicate(timeout=6)[0] == b'' and actor.returncode == 0
                         for actor in [held, second, retry]:
                             assert select([actor.stdout], [], [], 8)[0] and actor.stdout.readline() == b'write\n'
                         for actor in [held, second, retry]:
