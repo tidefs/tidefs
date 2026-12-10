@@ -153,7 +153,8 @@ fn detached_partial_hole_overwrite_keeps_zero_hole_and_rejects_stale_patch() {
     let offset = grain + grain / 4;
     for mut patch in [vec![0; grain / 2], vec![0x52; grain / 2]] {
         fs.write_file_by_inode(inode, offset as u64, &patch).unwrap();
-        let mut image = fs.pin_detached_file(inode, None).unwrap().unwrap();
+        let initial = fs.prepare_initial_detached_manifest(inode).unwrap().unwrap();
+        let mut image = fs.pin_detached_file(inode, initial.read().unwrap()).unwrap().unwrap();
         assert!(matches!(image.predecessors, Some(CapturedChunkPredecessors::One(CapturedChunkPredecessor::Hole { index: 1, .. }))));
         let mut prepared = image.encode().unwrap().unwrap();
         let zero = patch[0] == 0;

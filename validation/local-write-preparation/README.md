@@ -99,7 +99,8 @@ does the same for two materialized chunks. Use `serial --extents
 overwrite-interior-wide` for the guarded rewrite spanning three chunks.
 With `overwrite-interior-crossing`, add `--manifest-gate` to pause the
 second read of the same predecessor manifest instead of a chunk read.
-Use `--manifest-gate first` to pause the initial manifest read instead.
+Use `--manifest-gate first` to pause the initial manifest read instead,
+including for `overwrite-interior-chunk`.
 Reopen checks the whole file, including the untouched bytes on both sides.
 
 Use the encoder gate with `--extents overwrite-interior-hole` to patch a
