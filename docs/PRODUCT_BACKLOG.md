@@ -15692,13 +15692,21 @@ read eight exact blocks over software RXE. Both the ublk and guest paths
 refused minority I/O, and the recovered majority retained the old grant.
 The bundle is not a membership change.
 
-**Taken — session nine, block reader deployment:** make `block
-attach-reader` consume the same verified deployment and exact enrolled
-reader role as the existing block voter and writer paths. Remove the
-reader's duplicated voter roster and genesis from its active callers.
-Retain an explicit private RDMA route and preserve device/cache drain,
-fencing rules, and FUSE configuration. Qualify on the installed Linux
-carrier, including rejection before device admission and restart.
+`block attach-reader` uses the same deployment as the voter and writers
+(`c2bdd227f`). Its private route does not provide voter or holder identity.
+The installed CLI refused foreign identities before opening a device.
+After all three Linux voter kernels restarted, a separate reader returned
+eight exact blocks over software RXE. With no source grant, the reader
+exposed no device and drained cleanly. The same-dataset owner, bypass
+reader, and successor returned exact data, reused the host cache after
+retirement, and released their grants before a writer proceeded.
+
+**Taken — session nine, block frame-source deployment:** make the
+voter-hosted RDMA frame source use its voter's already validated public
+deployment. Remove the duplicate roster and genesis and validate the
+local source credential and distinct enrolled sink before media or sockets
+open. Migrate the active Linux block replay without changing the pool-log
+wire protocol, lease or drain semantics, or the separate FUSE carrier.
 
 **Taken — release integration agent:** qualify the first quorum-backed
 canonical FUSE mutation and readback. Use the same logical filesystem
