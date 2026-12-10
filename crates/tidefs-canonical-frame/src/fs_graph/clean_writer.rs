@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Restricted writable takeover on the same retained graph as native reads.
 //! No repair, reuse, or dirty-suffix recovery occurs here. Native replayable
-//! publication starts only from a clean indexed volume under exclusive custody.
+//! publication starts only from a clean volume under exclusive custody.
 use super::{
     inspect_member, member_label, root_wire, GraphError, Inspection, Node, Record, Request, Sector,
     Tree, View, Volume, Workspace, BLOCK, CHUNK, LABEL_AREA_BYTES, RADIX, VOLUME_SECTORS,
@@ -164,7 +164,8 @@ fn prepare_admission(
     )?;
     let index = super::top(manifest)?;
     if index.is_none()
-        && (before.replayable || volume.capacity() > Tree::Volume.limit() as u64 * CHUNK)
+        && !before.replayable
+        && volume.capacity() > Tree::Volume.limit() as u64 * CHUNK
     {
         return Err(GraphError::UnsupportedProfile.into());
     }
@@ -521,7 +522,14 @@ impl<P: ExclusiveMember> CleanWriter<P> {
                 insert: false,
                 hash: &hash,
             }
-            .rewrite(index, Some(volume.manifest), work.map, scratch, &mut batch)?;
+            .rewrite(
+                index,
+                true,
+                Some(volume.manifest),
+                work.map,
+                scratch,
+                &mut batch,
+            )?;
             if replaced != edits.iter().flatten().count() {
                 return Err(GraphError::InvalidGraph.into());
             }
@@ -895,6 +903,7 @@ impl<H: Fn(&[u8]) -> [u8; 32]> IndexEdit<'_, H> {
     fn rewrite(
         &self,
         node: Node,
+        manifest: bool,
         old: Option<leaf_wire::Edge>,
         pages: &mut [Sector],
         scratch: &mut Sector,
@@ -947,7 +956,7 @@ impl<H: Fn(&[u8]) -> [u8; 32]> IndexEdit<'_, H> {
                         |g| child.page_key(self.volume.id, g),
                         |_, _| false,
                     ))?;
-                    Some(self.rewrite(child, Some(prior), rest, scratch, batch)?)
+                    Some(self.rewrite(child, false, Some(prior), rest, scratch, batch)?)
                 } else {
                     None
                 }
@@ -979,7 +988,7 @@ impl<H: Fn(&[u8]) -> [u8; 32]> IndexEdit<'_, H> {
                     return Err(GraphError::InvalidGraph);
                 }
                 let (edge, n) = if let Some(child) = child {
-                    self.rewrite(child, None, rest, scratch, batch)?
+                    self.rewrite(child, false, None, rest, scratch, batch)?
                 } else {
                     (*edit, 1)
                 };
@@ -996,7 +1005,7 @@ impl<H: Fn(&[u8]) -> [u8; 32]> IndexEdit<'_, H> {
             return Err(GraphError::InvalidGraph);
         }
         page[..header].copy_from_slice(&row_err(tree.header(count))?);
-        let key = if old == Some(self.volume.manifest) {
+        let key = if manifest {
             volume_wire::key(self.volume.id, Kind::Metadata, 0, self.g)
         } else {
             node.page_key(self.volume.id, self.g)
