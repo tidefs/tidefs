@@ -10280,10 +10280,20 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, EC prepare readback evidence:** separate physical
-range readback and record verification from mutable Store authority.
-Retain synchronous installation, exact receipt checks and existing
-publication order. Test short readback through ordinary FUSE.
+**EC prepare readback evidence, private candidate:** `0184a290d`
+separates the exact member-range read and record verification from
+mutable Store authority. The caller still installs the result inline
+and checks live receipt authority in the same order. No worker or
+publication change.
+
+On Linux FUSE `2+1`, the clean control synced and recovered all
+983,137 payload bytes. In two fault runs, all three first-prepare member
+syncs succeeded, then a positioned read of the exact written range
+returned injected EOF. `fsync` returned `EIO` and both read-only reopens
+found the guard and exact predecessor files (`ea4c6c4bb`). Four focused
+Store tests and the existing `MemberBatchPlacement` model passed. This
+isolates verification inputs; it does not yet release the owner, pin
+the range against reuse during a handoff, or qualify performance.
 
 **Held EC content prepare:** private Linux FUSE fixture `d0eb6bb81`
 held a real member sync during the first file's data prepare, not the
