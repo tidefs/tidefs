@@ -1384,6 +1384,23 @@ recovered the slice exactly twice. Leave admission policy unchanged.
 Trace summary SHA-256:
 `7c5a46b40436d0515fa3d8f0b60f942286b164630297556fd35a601e336ccee2`.
 
+**Taken — session eight, final barrier after ordinary singleton root selection.**
+On the default local raw singleton, reuse the just-completed canonical
+selector barrier only when the exact selected receipt birth is still at the
+append frontier and the full Store barrier has no other work. Keep both
+selector syncs and their readback, the dependency barrier, the final
+filesystem sync, and all fallback and reopen fences. This does not change
+named-volume shared checkpoint admission, retirement, or FUSE close.
+
+On installed `e95f03c5`, 135 ordinary root publications on the serial
+128-file Linux source slice each ran one full member `fsync` after selection
+without an observed intervening member write. These calls took 0.20 s of the
+4.20 s traced write-and-sync phase. After the owner kill, both passes matched
+135 paths and 631,857 bytes. The trace identifies the next barrier to check;
+it does not prove that the Store has no work or that this closes the OpenZFS
+gap. Summary SHA-256:
+`d3c94a16ead575a1e871ab3a437b74b4867506b601ab1e971aef74c1aa8316e9`.
+
 **A raw block member still flushes on serial closes.** Using the same
 installed `0eed6c4b` on the same guest and the same 8,192-file archive
 window, we alternated fresh ext4 file members with a dedicated virtual
