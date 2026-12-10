@@ -10642,9 +10642,21 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, resumable filesystem preflush:** apply an owned
-EC readback only to the same buffered file image. Keep the mounted
-filesystem owner available during provider readback.
+**Mounted EC preflush overlap, private candidate:** `f28d74bf0`
+returns the Linux FUSE dispatcher to ingress while the host provider
+reads back an eligible bounded new-file batch. The dirty buffer remains
+readable. Completion must match the inode version and pinned extents
+before retiring that buffer; the existing owner still selects the root.
+
+Two disposable FUSE `2+1` runs completed a cold 4 KiB direct read and
+a buffered overwrite of another inode while the first `fsync` was held
+at provider readback. The inline control completed neither before release.
+After release, the new files and the overwritten file reopened byte-exact
+(`3cc0844d7`). A sibling EOF returned `EIO` only after the remaining read
+drained, and owner death still fenced reimport; both recovered the exact
+predecessor. Runtime stays off master. Initial staging and final publication
+still run inline; overlapping sync, same-inode mutation, saturation and
+cross-Pool service bounds are not qualified by these runs.
 
 **Resumable EC data batch, private candidate:** `07ceb7572` returns
 an owned transaction for eligible immutable leaf-and-parent Data batches.

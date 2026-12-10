@@ -132,3 +132,10 @@ Theorem no_stale_data_batch_return terminal same_pool exact_receipts :
   terminal = true /\ same_pool = true /\ exact_receipts = true.
 Proof. unfold data_batch_may_return. now rewrite !andb_true_iff, and_assoc. Qed.
 Print Assumptions no_stale_data_batch_return.
+
+Definition may_retire_buffer (same_image readback_ok : bool) := same_image && readback_ok.
+
+Theorem replaced_buffer_is_never_retired readback_ok :
+  may_retire_buffer false readback_ok = false.
+Proof. reflexivity. Qed.
+Print Assumptions replaced_buffer_is_never_retired.
