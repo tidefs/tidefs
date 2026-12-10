@@ -405,33 +405,34 @@ log SHA-256 respectively:
 `3221b1c7ed1781c05372c7046b9d6d2863d745d169f58d034741725ea5a20cad`,
 `539620e7b63652e06691474033e3c392667978dc24ecccbf58fd7b9e14f7902b`.
 
-**Taken — session six, safe-stop admission for ordinary named ublk.**
-The named local attachment must not be published on a kernel that cannot
-exclude openers during graceful stop. Refuse missing `TRY_STOP_DEV` before
-standalone Pool activation or creation of a mounted/sibling disk, and cover
-this refusal on the installed public commands. Keep emergency fencing, the
-clustered carrier, and the standalone crash-recovery format unchanged.
+<a id="installed-named-ublk-safe-stop"></a>
+**Ordinary named ublk requires opener-safe stop.** The default Nix install
+from `0f8d1e90447600933c5dbea795159d987e721a29` (CLI SHA-256
+`c45b5a42353a437244a490f2c5139aea4f44d19b9ec5cf7d62318b0f8a5a2237`)
+refused standalone attach and attach through read-only and writable FUSE
+owners on Linux `6.18.24`, which has no `TRY_STOP_DEV`. The standalone pool
+stayed exported and byte-identical with no device, slot, or recovery record.
+Both FUSE owners could still export; a new guest read the synced files exactly.
+The prior installed `d035ab196` exposed a real disk in the same refusal gate.
+The older guest used Nixpkgs `01fbdeef22b76df85ea168fbfe1bfd9e63681b30` with its
+unmodified matching ublk, virtio and FUSE modules staged in the initrd.
 
-**Mounted ublk stays usable after the attach client exits.** The installed
-`05542b580` control began draining when the foreground attach client was
-killed, even though another process still held the block device open.
-`5089f0955` uses the queue's existing safe-stop request for client loss.
-[The checked stop model](../proofs/host-device/ServeSignal.v) requires a
-successful kernel stop before draining this request. It assumes that
-`TRY_STOP_DEV` excludes openers on success.
+On Linux `7.0.0-44-generic`, the same install recovered interrupted launches
+before slot creation and after kernel start but before publication. It preserved
+writes and sync on the open original descriptor and sibling I/O during signal
+shutdown. In the mixed drain, both member sync and FUSE unmount errors reached
+the caller, the pool remained ACTIVE, and a fresh guest recovered the exact
+bytes and exported cleanly. The [checked model](../proofs/host-device/ServeSignal.v)
+requires capability admission before recording custody and on the serving
+control descriptor. It assumes Linux reports that capability accurately and
+excludes openers atomically. No clustered or emergency policy changed.
+[Installed gate](../validation/power-cut/README.md) run SHA-256:
+`b7e4337248e67ac796ed52c80d3057980bf44b4069bcd5c4d34c438056863640`.
 
-The default Nix install from `d15fa9fb896ad1251e3bbc310f4bb27b5760675f`
-(CLI SHA-256 `0c064d5b21500d3c52915e65e313d1971e207f7a2bb16ba4f7acc5c3747f89bc`)
-passed [busy export and client loss](../validation/power-cut/README.md#fuse-owned-pool-refuse-export-with-a-delegated-ublk-attachment)
-on Linux `7.0.0-44-generic`. The disk kept its sequence, accepted direct
-write and sync on the original descriptor, and let the FUSE file sync.
-After the last block opener closed, the disk and slot disappeared, the Pool
-exported cleanly, and a fresh guest returned both new pages and all untouched
-bytes exactly. The standalone sibling recovery and busy signal check also
-passed. Kernels without safe stop still require manual quiescence. Pool-driven
-shutdown and write barriers are unchanged. Gate log SHA-256 (mounted, standalone):
-`fb474e1ad99daf01cb96004c59e5ccb5dd5228ffe6bc9c8a5f56e520078f103d`,
-`70cf1a9a6a5adf8d613d4008ba88445f833209da3be052746e7cf7729975b2fb`.
+The full FUSE daemon unit suite still has 39 failures. The same 39 test names
+failed in the pre-change control (`c4f5a5873` plus compile-only `3aec41625`);
+all 43 focused live-owner tests passed. The carrier gates above do not resolve
+or excuse the existing unit-suite failures.
 
 **Taken — session six, scrub the committed root of a named local volume.**
 Expose read-only verification of the currently committed named block volume
@@ -16274,8 +16275,9 @@ Recovery and close-error log SHA-256 respectively:
 The installed `d96360d00` control removed the disk after `SIGTERM` even with
 an open block descriptor. `c5d0e7fb1` sends the signal request through the
 existing `TRY_STOP_DEV` worker and starts drain only after Linux stops the
-disk. Ordinary `pool export` still returns `EBUSY`. Kernels without safe stop
-still require the operator to close all block users before signaling.
+disk. Ordinary `pool export` still returns `EBUSY`. The build in this earlier
+trial still required manual quiescence on kernels without safe stop; the later
+[admission gate](#installed-named-ublk-safe-stop) refuses them before attach.
 
 The exact default Nix install from `de4914ab84e60e555e0088a9c809fc3c056df78f`
 (CLI SHA-256 `52eeb3a4e9f032cc2360c53ca10286cee1bab77dda7cd23cff8a35f4c49e7b80`)
