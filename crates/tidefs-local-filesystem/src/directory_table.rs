@@ -492,6 +492,33 @@ mod tests {
     }
 
     #[test]
+    fn retained_leaf_shares_unchanged_rows_but_not_replaced_rows() {
+        let mut dir = DirectoryTable::new();
+        for entry in (229..238).map(row) {
+            dir.insert(entry.name.clone(), entry);
+        }
+        assert!(matches!(dir.view, View::Indexed(_)));
+        let retained = dir.clone();
+        let neighbor = row(229).name;
+        let mut replacement = row(230);
+        let old = replacement.clone();
+        replacement.inode_id = InodeId::new(1_000);
+        assert_eq!(
+            dir.insert(replacement.name.clone(), replacement.clone()),
+            Some(old.clone())
+        );
+        assert!(std::ptr::eq(
+            dir.get(&neighbor).unwrap(),
+            retained.get(&neighbor).unwrap()
+        ));
+        assert_eq!(dir.get(&old.name), Some(&replacement));
+        assert_eq!(retained.get(&old.name), Some(&old));
+        assert_eq!(dir.remove(&old.name), Some(replacement));
+        assert_eq!(dir.get(&old.name), None);
+        assert_eq!(retained.get(&old.name), Some(&old));
+    }
+
+    #[test]
     fn counted_windows_match_sorted_map_across_retained_random_edits() {
         const N: usize = 4093;
         let mut dir = DirectoryTable::new();
