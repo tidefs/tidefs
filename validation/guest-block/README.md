@@ -272,3 +272,31 @@ Use a new artifact directory for each fault case:
 
 The fault cases use a test-only shim and a dynamically linked CLI. The reset
 case also uses QEMU's `vhost_user_write` and `vhost_user_read` trace events.
+
+## Matched OpenZFS comparison for the ordinary guest volume
+
+Run in a disposable Linux host as root, with KVM, loop devices, and OpenZFS
+loaded. Use a private ext4 test directory with at least 192 MiB free, a
+separate empty log directory, and a private `/run/tidefs`. Provide a QEMU
+build with both the `vhost-user-blk-pci` frontend and the `vhost-user-blk`
+QMP block export. Provide OpenZFS `zfs` and `zpool` in the same `sbin`
+directory, `../lib/udev/zvol_id`, and normal `/dev/zd*` creation. If using
+unpacked distribution packages, set their runtime library path first.
+
+```sh
+python3 -I -u validation/guest-block/measure.py \
+  "$CLI" "$KERNEL" "$BUSYBOX" "$MEDIA_DIR" "$LOG_DIR" "$ZFS_SBIN"
+```
+
+The comparison alternates three runs on each backend. Each run creates a
+fresh singleton Pool on a disposable 192 MiB loop member, plus an 8 MiB
+volume. In the same single-vCPU Linux guest, the probe seeds and reads a
+256-page working set, then times 4,096 direct 4 KiB operations at queue
+depth one: 3,072 reads, 1,024 random overwrites, and 256 `fsync` calls
+(one after each group of 16 operations). Both carriers must submit all 256
+Linux device flushes. OpenZFS uses `sync=always` to match TideFS's durable
+write completion. The runner reports per-operation latency separately and
+includes the barriers in batch throughput. After orderly export and reopen,
+a fresh guest compares all bytes, including holes, to the expected image.
+This is a small warm-working-set comparison, not a power-cut test or a
+substitute for release qualification on persistent physical storage.

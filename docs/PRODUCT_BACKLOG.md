@@ -48,11 +48,37 @@ is still below its OpenZFS target; no performance waiver or M4 exit is claimed.
 | Named FUSE and pinned reset manifest SHA-256 | `ccb5a1c0ac9b4e06047e5d36a123ce664a02f101c6309ea954355058555a94b1` |
 | Ordinary GUID refusal manifest SHA-256 | `1561757ca9e7afdf42feb3c93beaac1be3f3b09211295e723eeb1310478ec79e` |
 
-**Taken — release integration (b851), ordinary guest block versus OpenZFS.**
-Compare the installed named local volume and an OpenZFS zvol using one
-vhost-user-blk queue in the same Linux guest and matching durable 4 KiB
-operations. Check completion and cold byte recovery, and alternate at least
-three timed runs per side. This does not claim the host ublk or native gate.
+**M4/M7: ordinary guest block misses the OpenZFS performance target.**
+The exact default Nix install from `tidefs/tidefs@53151381d74f70b582998d980da15046121edcc2` and an
+OpenZFS zvol alternated three runs each through one vhost-user-blk queue on
+Linux `7.0.0-44-generic`, QEMU `8.2.2`, and singleton 192 MiB loop members
+on the same ext4 fixture. OpenZFS module `2.4.1-1ubuntu5.1` used 4 KiB
+volblocks, `sync=always`, checksums on, and compression off. Both guests
+issued 256 device flushes in each timed batch. All six fresh guest reopens
+verified every byte of the 8 MiB volume, including holes.
+
+| Median across three runs | TideFS | OpenZFS | TideFS / OpenZFS |
+| --- | ---: | ---: | ---: |
+| Data ops/s, including flush time | 2,181 | 6,020 | 0.362× |
+| Data p95 | 1,245 µs | 398 µs | 3.13× |
+| Write p95 | 2,246 µs | 427 µs | 5.26× |
+| Read p95 | 217 µs | 114 µs | 1.92× |
+| Flush p95 | 180 µs | 120 µs | 1.50× |
+
+Throughput runs: 2,216, 2,181, 2,151
+vs. 6,020, 6,273, 5,979 ops/s.
+See the [matched runner](../validation/guest-block/README.md#matched-openzfs-comparison-for-the-ordinary-guest-volume).
+The first follow-up is to attribute time inside durable write completion,
+without dropping any publication guarantee. This warm small-volume result
+does not qualify another carrier or physical power-loss behavior.
+
+| Artifact | Exact identity |
+| --- | --- |
+| Source archive SHA-256 | `c9c5d440c86352faee7ed1b203dce665b9ea4549d6857d17a8839bd96709ba97` |
+| Nix NAR hash | `sha256-0XBtc179x6uWG6625lyhr6CbeJkIUBKEPooL/g1LXew=` |
+| Installed CLI SHA-256 | `71f347e8efeb11b559293f5fb90e9edf3d26ef7d46322e9f5383afa17b740432` |
+| Evidence manifest SHA-256 | `19a860eb99bd517806d705583b20b1e1db359e8717dea271a9b5c4f7e7064728` |
+| Six-run result SHA-256 | `4e92647a506c289aa507e84f1d07fabe8719b4891335c3ed4ec4502f981a3167` |
 
 **M4: recover an ordinary named guest block volume after a failed barrier.**
 On installed `tidefs/tidefs@d68ad499c8e177bf50e50e86d9273dd0cba76110`, Linux received `EIO` after the
