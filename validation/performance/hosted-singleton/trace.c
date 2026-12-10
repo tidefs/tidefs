@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <linux/fuse.h>
 #include <link.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,6 +62,39 @@ static void stack_capture(struct sync_stack *row) {
     if (!row->count) _exit(195);
 }
 
+/* A disposable causal fixture may hold exactly one member fsync before
+ * entering libc. Match both executable PCs, not the ordinal of a sync. */
+static const char *hold_arm, *hold_entered, *hold_release;
+static uint64_t hold_path_pc, hold_sync_pc;
+static atomic_bool held;
+
+static uint64_t hold_pc(const char *variable) {
+    const char *text = getenv(variable);
+    if (!text || !*text) _exit(196);
+    char *end;
+    errno = 0;
+    uint64_t pc = strtoull(text, &end, 16);
+    if (errno || *end || !pc) _exit(196);
+    return pc;
+}
+
+static void hold_before_sync(const struct sync_stack *row) {
+    int path = 0, sync = 0;
+    for (uint32_t i = 0; i < row->count; ++i) {
+        path |= row->pc[i] == hold_path_pc;
+        sync |= row->pc[i] == hold_sync_pc;
+    }
+    if (!path || !sync || access(hold_arm, F_OK) || atomic_exchange(&held, 1)) return;
+    int fd = open(hold_entered, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0 || close(fd)) _exit(196);
+    struct timespec step = {.tv_nsec = 10000000};
+    for (int i = 0; i < 3000; ++i) {
+        if (!access(hold_release, F_OK)) return;
+        nanosleep(&step, NULL);
+    }
+    _exit(196);
+}
+
 static struct stat member, fuse;
 static ssize_t (*real_read)(int, void *, size_t);
 static ssize_t (*real_writev)(int, const struct iovec *, int);
@@ -90,6 +124,14 @@ __attribute__((constructor)) static void init(void) {
         if (backtrace(warmup, 2) < 1) _exit(195);
         stack_sink = open(stack_path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
         if (stack_sink < 0) _exit(192);
+    }
+    hold_arm = getenv("TIDEFS_QA_SYNC_HOLD_ARM");
+    if (hold_arm) {
+        hold_entered = getenv("TIDEFS_QA_SYNC_HOLD_ENTERED");
+        hold_release = getenv("TIDEFS_QA_SYNC_HOLD_RELEASE");
+        if (stack_sink < 0 || !hold_entered || !hold_release) _exit(196);
+        hold_path_pc = hold_pc("TIDEFS_QA_SYNC_HOLD_PATH_PC");
+        hold_sync_pc = hold_pc("TIDEFS_QA_SYNC_HOLD_SYNC_PC");
     }
 }
 
@@ -153,6 +195,7 @@ ssize_t writev(int fd, const struct iovec *iov, int count) {
     if (stack_trace_) { \
         stack_ = (struct sync_stack){.kind = (kind_)}; \
         stack_capture(&stack_); \
+        if ((kind_) == FSYNC && hold_arm) hold_before_sync(&stack_); \
     } \
     uint64_t start_ = trace_ ? now() : 0; \
     errno = saved_; \
