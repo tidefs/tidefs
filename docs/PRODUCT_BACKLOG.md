@@ -14800,6 +14800,25 @@ append. Session three retains raw placement and protection; session five
 retains mounted admission and retry policy. This does not propose reducing
 the raw reserve or increasing retry attempts at one frontier.
 
+**No valid whole-frame window at two captured truncate cuts.** In both
+FUSE modes the foreground truncate reached the raw planner with verified
+root protection and eligible retirement candidates. Both paired and
+unpaired plans refused. A range-only check of the paired first window
+excluded every aligned location at these two captured cuts, even ignoring
+the scan stop and destination alignment. In strict mode, aggregate staging
+bytes sufficed but no location left enough destinations for the displaced
+whole frames. In writeback mode, every possible first window overlapped a
+frame larger than any free destination outside the inventory workspace.
+This rules out a larger search for those captured cuts under the same
+whole-frame and reserve rules, not all other layouts or algorithms.
+
+The observed truncate reserve alone still did not finish either copy.
+The next mounted test needs separately funded control and exact reuse of
+released bodies without requiring a new contiguous payload window. Raw
+placement and receipt validation remain with session three. No runtime fix
+or cold recovery result. Range check SHA-256:
+`2f43f9b9ee0549113e11a709b86b9ef4cf5728821d85a613bf4e04923090daa5`.
+
 A guarded foreground retry on the existing allocator settled the truncate
 but still refused the first aligned 128 KiB write in both 256 MiB loop-backed
 FUSE profiles. The checkpoint considered all 15 obsolete pairs. Its largest
