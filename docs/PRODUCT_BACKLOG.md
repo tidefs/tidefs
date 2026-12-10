@@ -10710,6 +10710,10 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, cross-Pool EC readback capacity:** compare one
+and two provider read workers with two supervised FUSE Pools and an
+actual held member read. Check exact cold reopen on both Pools.
+
 **Overlapping mounted file sync, private candidate:** `ad8a3f42b`
 queues file syncs arriving behind posted EC preflush instead of taking
 the inline path. The queue retains at most 32 replies per adapter;
