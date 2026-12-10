@@ -2407,6 +2407,10 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
+**Taken — detached one-sided chunk overwrite edges (snajpagent):** admit a
+bounded same-size FUSE overwrite of one existing chunk's prefix or suffix
+to the existing detached predecessor lease. Preserve the guarded fallback.
+
 **Detached regrowth manifest reads:** bounded FUSE writes can verify a stored
 zero-length predecessor manifest under a lease. An absent or unreadable
 manifest still goes through the guarded lookup. On Linux root fsync completed
