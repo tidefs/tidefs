@@ -2494,6 +2494,13 @@ directory fsyncs took 209.58 s; owner-cut and clean reopen took
 34,582 paths, including eight symlink targets and 239,782,833 file bytes.
 This verifies the shipped commit on the slice, not the full archive.
 
+**Taken — session three, wide singleton Pool-open receipt scans:** lower
+startup latency by batching exact raw reads of current receipts within
+one non-mutating inventory scan. Keep the three separate open phases,
+key and generation checks, error order, and strict frame verification;
+measure the wide Linux FUSE fixture and check damaged authority. This
+is not raw framing replay, live receipt publication or device lifecycle.
+
 **Not shipped — reading raw split tails into the final buffer.** A Linux
 `preadv` candidate (`7bb7202`) removed one heap allocation and one payload
 copy from each nonempty split-tail read. It preserved the small-window path,
