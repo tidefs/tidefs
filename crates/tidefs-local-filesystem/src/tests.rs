@@ -202,11 +202,10 @@ fn detached_hole_crossing_keeps_zero_hole_and_rejects_stale_patch() {
     assert_eq!(fs.detached_file_image_size(inode), Some((2 * grain) as u64));
     let mut stale = fs.pin_detached_file(inode, None).unwrap().unwrap();
     assert!(matches!(stale.predecessors,
-        Some(CapturedChunkPredecessors::Mixed(CapturedChunkPredecessor::Hole { index: 1, .. },
-              CapturedChunkPredecessor::Materialized { payload: PredecessorChunkPayload::Leased(_), .. }))));
+        Some(CapturedChunkPredecessors::LeasedOneWithManifest { hole: Some((1, _)), .. })));
     // Busy lease: do not capture a second image or read the body under the owner.
     assert!(fs.pin_detached_file(inode, None).unwrap().is_none());
-    assert!(stale.encode().unwrap().is_some());
+    assert!(stale.encode().unwrap().unwrap().retained_manifest.is_some());
     patch[grain / 2..grain / 2 + 4096].fill(0x63);
     fs.write_file_by_inode(inode, (2 * grain) as u64, &patch[grain / 2..grain / 2 + 4096]).unwrap();
     assert!(!fs.detached_file_image_is_current(inode, &stale));
@@ -246,12 +245,9 @@ fn detached_data_to_hole_keeps_zero_suffix_and_rejects_stale_patch() {
     fs.write_file_by_inode(inode, offset as u64, &patch).unwrap();
     let mut stale = fs.pin_detached_file(inode, None).unwrap().unwrap();
     assert!(matches!(stale.predecessors,
-        Some(CapturedChunkPredecessors::Mixed(
-            CapturedChunkPredecessor::Materialized { payload: PredecessorChunkPayload::Leased(_), .. },
-            CapturedChunkPredecessor::Hole { index: 2, .. },
-        ))));
+        Some(CapturedChunkPredecessors::LeasedOneWithManifest { hole: Some((2, _)), .. })));
     assert!(fs.pin_detached_file(inode, None).unwrap().is_none());
-    assert!(stale.encode().unwrap().is_some());
+    assert!(stale.encode().unwrap().unwrap().retained_manifest.is_some());
     patch[..4096].fill(0x63);
     fs.write_file_by_inode(inode, offset as u64, &patch[..4096]).unwrap();
     assert!(!fs.detached_file_image_is_current(inode, &stale));

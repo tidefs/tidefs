@@ -111,6 +111,8 @@ For a patch that crosses from a hole into data, use the member read gate with
 `--extents overwrite-interior-hole-crossing`: `serial` on the baseline and
 `overlap` on the candidate. `overwrite-data-to-hole` reverses the order;
 its `-zero` variant checks that the zero suffix leaves the hole unmapped.
+Use `--manifest-gate second` to hold the second manifest read for either
+ordering instead of holding the chunk read.
 
 `--extents extend-sparse` writes 64 KiB at
 2 MiB after a chunk-aligned EOF. Use `serial` on the baseline and `overlap`
