@@ -161,14 +161,19 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
         _exit(185);
     }
     const char *selector = getenv("TIDEFS_TEST_STALL_SELECTOR_COPY");
-    if (selector && count == 80 && (offset == 282624 || offset == 286720) &&
-        arm_file && !access(arm_file, F_OK) && matches_member(fd, getenv("TIDEFS_TEST_STALL_MEMBER"))) {
-        static unsigned copies;
-        if (++copies == (unsigned)atoi(selector)) stall_member(fd, offset, count);
-    }
+    const int selector_write = selector && count == 80 && (offset == 282624 || offset == 286720) &&
+        arm_file && !access(arm_file, F_OK) && matches_member(fd, getenv("TIDEFS_TEST_STALL_MEMBER"));
+    static unsigned copies;
+    if (selector_write && ++copies == (unsigned)atoi(selector)) stall_member(fd, offset, count);
     if (tag ? match != NULL : count >= 4096)
         stall_member(fd, offset, count);
     ssize_t n = real(fd, buf, count, offset);
+    if (selector_write && copies == 2 && n == 80 && getenv("TIDEFS_TEST_LOSE_FIRST_SELECTOR")) {
+        static const char zero[80];
+        off64_t first = offset == 282624 ? 286720 : 282624;
+        if (real(fd, zero, sizeof zero, first) != sizeof zero) _exit(199);
+        fputs("QA_HOST_LOST_FIRST_SELECTOR\n", stderr);
+    }
     const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
     const char *done = getenv("TIDEFS_TEST_OBSERVE_WRITE_DONE");
     const char *observe_tag = getenv("TIDEFS_TEST_OBSERVE_WRITE_TAG");

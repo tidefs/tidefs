@@ -59,6 +59,20 @@ if sys.argv[1] == 'direct-writer':
         print('write', flush=True)
         if 'before-sync' in sys.argv[4:]:
             assert sys.stdin.buffer.read(1) == b's'
+        if 'sync-error' in sys.argv[4:]:
+            for _ in range(2):
+                try:
+                    os.fsync(fd)
+                except OSError as err:
+                    assert err.errno == errno.EIO, err
+                else:
+                    raise AssertionError('failed selector acknowledged')
+            print('sync error and fenced retry', flush=True)
+            try:
+                os.close(fd)
+            except OSError as err:
+                assert err.errno == errno.EIO, err
+            raise SystemExit(0)
         os.fsync(fd)
         print('sync', flush=True)
     os.close(fd)
@@ -168,7 +182,7 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-frame-cross-pool', 'detached-file-frame-provider-loss',
                     'detached-file-frame-owner-loss', 'detached-file-frame-predecessor',
                     'detached-file-host-selector-release', 'detached-file-host-selector-first-cut',
-                    'detached-file-host-selector-second-cut',
+                    'detached-file-host-selector-second-cut', 'detached-file-host-selector-lose-first',
                     'detached-file-selector-release', 'detached-file-selector-first-cut',
                     'detached-file-selector-second-cut',
                     'detached-file-buffered-body', 'detached-file-buffered-body-cut',
@@ -178,6 +192,7 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-leaf', 'detached-file-leaf-control', 'detached-file-leaf-corrupt')
 detached_file = scenario.startswith('detached-file')
 host_selector = scenario.startswith('detached-file-host-selector')
+selector_loss = scenario.endswith('-selector-lose-first')
 selector_hold = host_selector or scenario.startswith('detached-file-selector')
 buffered_body = scenario.startswith('detached-file-buffered-body')
 buffered = selector_hold or buffered_body or scenario.startswith('detached-file-receipt-buffered')
@@ -460,7 +475,9 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                                TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / ('b' if buffered_cross_pool else 'a') / 'member'))
         if host_selector:
             service_env.update(TIDEFS_TEST_STALL_WRITE_TAG='not-the-record-in-this-fixture',
-                               TIDEFS_TEST_STALL_SELECTOR_COPY='2' if scenario.endswith('-second-cut') else '1')
+                               TIDEFS_TEST_STALL_SELECTOR_COPY='2' if scenario.endswith('-second-cut') or selector_loss else '1')
+            if selector_loss:
+                service_env['TIDEFS_TEST_LOSE_FIRST_SELECTOR'] = '1'
         if manifest_hold:
             service_env['TIDEFS_TEST_STALL_WRITE_TAG'] = 'VFSCMAN2'
         if receipt_media_cut:
@@ -547,7 +564,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                             barrier_rows.append((proc, path, op))
                         else:
                             extra_barriers.append(proc)
-                held = direct_writer(first, row / 'held-data')
+                held = direct_writer(first, row / 'held-data', *(['sync-error'] if selector_loss else []))
                 if leaf_receipt:
                     arm.touch()
                     held.stdin.write(b'g')
@@ -634,7 +651,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     slot = int(offset == 286720)
                     current = choices()
                     assert current[slot] == prior[slot]
-                    changed = int(scenario.endswith('-second-cut'))
+                    changed = int(scenario.endswith('-second-cut') or selector_loss)
                     assert sum(before != after for before, after in zip(prior, current)) == changed
                     if changed:
                         old_generation = int.from_bytes(prior[slot][:8], 'little')
@@ -655,7 +672,23 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     assert not arrived(second, 16, b_inode), 'B reached the owner while A held the selector'
                     assert not sibling.exists(), 'B reached the member while A held the selector'
                     assert choices() == current
-                    if scenario.endswith('-cut'):
+                    if selector_loss:
+                        # B cannot be allowed to introduce any subsequent
+                        # choice before checking fault recovery on A.
+                        second.kill()
+                        assert second.wait(timeout=5) == -signal.SIGKILL
+                        release.write(b'g')
+                        out, err = held.communicate(timeout=10)
+                        assert held.returncode == 0 and out == b'sync error and fenced retry\n', (out, err)
+                        damaged = choices()
+                        assert damaged[1 - slot] == bytes(80) and damaged[slot] == current[1 - slot]
+                        assert not sibling.exists()
+                        a.kill()
+                        a.start('--read-only')
+                        a.exact()
+                        assert first.read_bytes() == held_payload and other.read_bytes() == b''
+                        print(f'{scenario}: exact successor from the surviving copy; sync and retry both failed', flush=True)
+                    elif scenario.endswith('-cut'):
                         a.kill()
                         assert held.wait(timeout=5) != 0 and second.wait(timeout=5) != 0
                         if host_selector:
