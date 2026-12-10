@@ -71,4 +71,10 @@ Section Write.
     intros [Mismatch | Mismatch]; rewrite Mismatch;
       destruct generation; apply unread_write_layout_takes_guarded_read.
   Qed.
+  (* Full replacement chunks use only the request bytes. A detached manifest
+     supplies the inherited layout only while its separate witness is current. *)
+  Theorem aligned_replacement_keeps_guarded_layout image version birth checked loaded fresh :
+    (image = true -> version = true -> birth = true -> checked = true -> loaded = fresh) ->
+    seal_predecessor image version birth checked loaded fresh = fresh.
+  Proof. apply retained_write_layout_matches_a_fresh_read. Qed.
 End Write.

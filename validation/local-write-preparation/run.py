@@ -590,9 +590,10 @@ if __name__ == "__main__":
             if args.manifest_gate == "chunk-receipt" and args.extents != "overwrite-interior-crossing":
                 parser.error("--manifest-gate chunk-receipt requires overwrite-interior-crossing")
             if not args.member_read_gate or args.mode not in ("serial", "overlap") or args.extents not in (
-                *INTERIOR_OVERWRITES, *INTERIOR_HOLES, "append-unaligned-crossing", "append-unaligned-wide", *SPARSE_APPENDS,
+                *INTERIOR_OVERWRITES, *INTERIOR_HOLES, "overwrite-chunk", "overwrite-disjoint",
+                "append-unaligned-crossing", "append-unaligned-wide", *SPARSE_APPENDS,
             ):
-                parser.error("--manifest-gate requires --member-read-gate, serial or overlap, and an interior overwrite or unaligned append")
+                parser.error("--manifest-gate requires --member-read-gate, serial or overlap, and a supported overwrite or unaligned append")
         elif args.member_read_gate and (args.mode not in ("serial", "overlap")
                                        or args.extents not in ("append-unaligned-crossing", "append-unaligned-wide", *INTERIOR_MEMBER_READS)):
             parser.error("--member-read-gate requires serial or overlap with a supported append or interior overwrite")

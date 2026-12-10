@@ -307,6 +307,43 @@ fn detached_two_materialized_chunks_use_one_lease_and_reject_a_stale_image() {
 }
 
 #[test]
+#[cfg(not(feature = "policy-observation"))]
+fn detached_aligned_overwrite_retains_only_a_current_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member.img");
+    fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let mut fs = LocalFileSystem::open_with_block_devices(
+        dir.path(), &[member], StoreOptions::default(), RootAuthenticationKey::demo_key(),
+    ).unwrap();
+    let inode = fs.create_file("/file", 0o600).unwrap().inode_id;
+    let grain = content_chunk_size() as usize;
+    let mut expected = vec![0x31; 3 * grain];
+    fs.write_file_by_inode(inode, 0, &expected).unwrap();
+    fs.sync_inode(inode).unwrap();
+
+    let patch = vec![0x52; grain];
+    fs.write_file_by_inode(inode, grain as u64, &patch).unwrap();
+    let initial = fs.prepare_initial_detached_manifest(inode).unwrap().unwrap().read().unwrap();
+    let mut image = fs.pin_detached_file(inode, initial).unwrap().unwrap();
+    assert!(image.predecessors.is_none());
+    let prepared = image.encode().unwrap().unwrap();
+    assert!(prepared.retained_manifest.is_some());
+    assert!(fs.detached_file_image_is_current(inode, &image));
+
+    let inner = vec![0x63; 4096];
+    fs.write_file_by_inode(inode, grain as u64, &inner).unwrap();
+    assert!(!fs.detached_file_image_is_current(inode, &image));
+    let mut fresh = fs.pin_detached_file(inode, None).unwrap().unwrap();
+    let prepared = fresh.encode().unwrap().unwrap();
+    assert!(prepared.retained_manifest.is_none());
+    fs.flush_write_buffer_with_prepared(inode, Some(prepared)).unwrap();
+    fs.sync_inode(inode).unwrap();
+    expected[grain..2 * grain].copy_from_slice(&patch);
+    expected[grain..grain + inner.len()].copy_from_slice(&inner);
+    assert_eq!(fs.read_file("/file").unwrap(), expected);
+}
+
+#[test]
 fn detached_disjoint_overwrite_is_rejected_after_an_overlapping_write() {
     let chunk = content_chunk_size() as usize;
     check_detached_overwrite_is_rejected_after_an_overlapping_write(
@@ -506,11 +543,12 @@ fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, 
         [(start, len)] => short_tail_append(grain, size as u64, bytes.len() as u64, *start as u64, *len).is_some(),
         _ => false,
     };
-    assert_eq!(initial.is_some(), partial.is_some() || tail_append);
+    let retains_manifest = bytes.len() == size || tail_append;
+    assert_eq!(initial.is_some(), retains_manifest);
     let mut image = fs.pin_detached_file(inode, initial).unwrap().unwrap();
     assert_eq!(image.base_size, size as u64);
     let prepared = image.encode().unwrap().unwrap();
-    assert_eq!(prepared.retained_manifest.is_some(), partial.is_some() || tail_append);
+    assert_eq!(prepared.retained_manifest.is_some(), retains_manifest);
     assert!(fs.detached_file_image_is_current(inode, &image));
 
     let &(start, len) = extents.last().unwrap();
