@@ -16,14 +16,14 @@ HERE = Path(__file__).resolve().parent
 COUNTERS = {'read_sectors': 2, 'write_sectors': 6, 'flushes': 15}
 
 
-def stage(opts, dst, system_runtime):
+def stage(opts, dst, system_runtime, module):
     runtime = runpy.run_path(str(HERE.parent / 'power-cut' / 'run.py'))['elf_runtime_paths']
     with tempfile.TemporaryDirectory(prefix='initrd-', dir=dst) as tmp:
         out = Path(tmp)
         for name in ('bin', 'dev', 'proc', 'sys', 'work', 'mnt', 'etc'):
             (out / name).mkdir()
         for src, name in ((opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'),
-                          (opts.vfs, 'vfs.ko'), (opts.spl, 'spl.ko'), (opts.zfs, 'zfs.ko'),
+                          (module, 'vfs.ko'), (opts.spl, 'spl.ko'), (opts.zfs, 'zfs.ko'),
                           (HERE / 'init', 'init')):
             shutil.copyfile(src, out / name)
             (out / name).chmod(0o755)
@@ -57,11 +57,15 @@ def stage(opts, dst, system_runtime):
 
 
 def guest(opts, disk, phase):
+    profile = phase.startswith('profile-') and phase.endswith('-cut')
+    phase = phase.removeprefix('profile-')
+    image = (opts.artifacts / '.profile-image' if profile else opts.artifacts) / 'boot.cpio.gz'
     return ['qemu-system-x86_64', '-machine', 'q35,accel=kvm', '-cpu', 'host', '-smp', '2',
             '-m', '768', '-no-user-config', '-nodefaults', '-display', 'none', '-nic', 'none',
             '-monitor', 'none', '-serial', 'stdio', '-no-reboot', '-kernel', opts.kernel,
-            '-initrd', opts.artifacts / 'boot.cpio.gz',
-            '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 tidefs_nfw={phase} tidefs_nfw_drain={int(opts.drain)}',
+            '-initrd', image,
+            '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 tidefs_nfw={phase} tidefs_nfw_drain={int(opts.drain)} '
+                          f'tidefs_nfw_profile={int(profile)}',
             '-drive', f'if=none,id=member,format=raw,file={disk},cache=none',
             '-device', 'virtio-blk-pci,drive=member,serial=tidefs-nfw-scratch']
 
@@ -119,6 +123,7 @@ def sample(opts, dst, arm, cut_at_ack):
     cut_at_ack(guest(opts, disk, arm + '-cut'), cut, marker,
                event_label=b'NFW-host: SIGKILL QEMU after ' + marker.removeprefix(b'NFW:'))
     log = lines(cut)
+    arm = arm.removeprefix('profile-')
     if any(line.startswith('NFW:exit=') for line in log):
         raise RuntimeError('guest exited instead of being cut')
     if log.count('NFW:prewritten-member-byte-identical') != (arm == 'prewritten'):
@@ -169,13 +174,21 @@ def main():
     modes.add_argument('--prefix-control', action='store_true',
                         help='compare sparse and prefix-prepared TideFS to OpenZFS')
     parser.add_argument('--drain', action='store_true', help='include the final stable drain before the VM cut')
+    parser.add_argument('--profile-vfs', type=lambda s: Path(s).resolve(),
+                        help='add a diagnostic instrumented module to the three-arm prefix comparison')
     opts = parser.parse_args()
+    if opts.profile_vfs and (not opts.prefix_control or opts.drain):
+        parser.error('--profile-vfs requires --prefix-control without --drain')
     if ',' in str(opts.artifacts):
         parser.error('QEMU disk path cannot contain a comma')
     os.umask(0o077)
     opts.artifacts.mkdir()
     helpers = runpy.run_path(str(HERE.parent / 'ublk-to-native' / 'run.py'))
-    stage(opts, opts.artifacts, helpers['system_runtime'])
+    stage(opts, opts.artifacts, helpers['system_runtime'], opts.vfs)
+    if opts.profile_vfs:
+        profile = opts.artifacts / '.profile-image'
+        profile.mkdir()
+        stage(opts, profile, helpers['system_runtime'], opts.profile_vfs)
     if opts.zero_failure:
         zero_failure(opts, helpers['cut_at_ack'])
         save_digests(opts, sorted(opts.artifacts.glob('*.console')))
@@ -183,10 +196,13 @@ def main():
     arms = ('tidefs', 'prewritten') if opts.prewritten_control else (
         ('tidefs', 'zero-create', 'zfs') if opts.zero_create else
         ('tidefs', 'prefix', 'zfs') if opts.prefix_control else ('tidefs', 'zfs'))
+    if opts.profile_vfs:
+        arms = ('tidefs', 'profile-tidefs', 'zfs', 'prefix', 'profile-prefix')
     samples = {arm: [] for arm in arms}
     drained = {arm: [] for arm in arms}
     for i in range(1, 4):
-        order = arms[i-1:] + arms[:i-1] if opts.prefix_control else arms
+        start = (i - 1) * (2 if opts.profile_vfs else 1) if opts.prefix_control else 0
+        order = arms[start:] + arms[:start]
         for arm in order:
             dst = opts.artifacts / f'{i}-{arm}'
             dst.mkdir()
@@ -218,6 +234,8 @@ def main():
 def save_digests(opts, consoles):
     inputs = [opts.cli, opts.kernel, opts.vfs, opts.spl, opts.zfs, opts.busybox,
               *consoles, opts.artifacts / 'boot.cpio.gz']
+    if opts.profile_vfs:
+        inputs.extend((opts.profile_vfs, opts.artifacts / '.profile-image' / 'boot.cpio.gz'))
     with (opts.artifacts / 'sha256.txt').open('x') as out:
         for path in inputs:
             with path.open('rb') as src:

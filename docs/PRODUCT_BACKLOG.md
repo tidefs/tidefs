@@ -12114,12 +12114,43 @@ VM cut; a boot without either built-in ublk or the module correctly fails
 before exercising the volume. A positive run on the pinned kernel remains
 outstanding.
 
-**Taken — release integration (b851), native VFS write publication attribution.**
-On the locked native VFS overwrite fixture, measure the data, backup and
-primary lower file sync calls inside the kernel worker, plus worker CPU,
-lower reads/writes, and time outside the worker. Compare sparse and prepared
-ext4 with the same control and reference; retain exact cold recovery. Do
-not change the publication ordering or introduce a new admission mode.
+### M3/M7: native VFS publication latency attribution
+
+On `tidefs/tidefs@d17f45871`, the [installed overwrite fixture](../validation/native-file-overwrite/README.md)
+interleaved unmodified sparse and prefix-prepared TideFS, OpenZFS, and
+both native profiles instrumented at the lower-call and worker boundaries.
+All 15 cuts after file acknowledgement cold-recovered exact bytes and
+lengths with the unmodified recovery image. No runtime change landed.
+
+| Arm | Elapsed | Worker | Worker CPU | Data sync | Backup sync | Primary sync | Other worker time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sparse | 147.383 | 145.513 | 67.218 | 48.388 | 13.993 | 12.801 | 62.231 |
+| Prepared prefix | 111.163 | 109.290 | 63.173 | 14.959 | 13.555 | 12.734 | 61.676 |
+
+Times are median milliseconds for a batch of 96 timed overwrites. Each
+native batch performed 9,696 lower reads and 672 writes, including the
+separate exact receipts. Lower read elapsed was 5.493 ms (sparse) or
+4.874 ms (prefix), with no backing read sectors. Queue and wake each cost
+under 0.4 ms per median batch; only about 1.2 ms fell outside the worker
+and its handoff. CPU time overlaps the measured calls. The remaining
+worker time includes verification; it is not a measurement of hashing alone.
+
+The unmodified controls again missed the overwrite target: sparse
+2.4517 MiB/s and 1.6871 ms p95, prepared 3.2321 MiB/s and 1.2620 ms p95,
+OpenZFS 5.4152 MiB/s and 0.7428 ms p95. Several spreads exceeded 5%; no
+parity claim. The profiled read/write/flush counters matched the unmodified
+arm for every run. Do not remove the two descriptor barriers or move work
+out of the workqueue based on this trace. The next verification candidate
+must preserve fresh media observation after each publication, including
+refusal of changed bytes, and must save enough CPU to matter.
+
+CLI SHA-256 `93aec3a8f50a6affb361d2d9b2b4103bea79a37a328f481d3438795f67acdb76`;
+unmodified module `abaf038fe03819190ad3944aba7e1ed15d32afe4db8bb1522b04b7e9a4dd62e2`;
+profiled module `9fb79aef8fb048a6380aa8462abcb72930354ee0ce8cfdfbb019fdcd62eab1bb`.
+Verified manifest SHA-256
+`39e3d723d08f9ddaf35c58b9f2e8bf656f3329b7ddeda9a49605fdaf99f384a9`
+(`native-vfs-phases.dglLEV`). This is a bounded canonical member, not the
+ordinary named Pool path, timed xfstests, or physical power-loss acceptance.
 
 ### M3/M7: separate sparse allocation from native VFS overwrite and drain
 
