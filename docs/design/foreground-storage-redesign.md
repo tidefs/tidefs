@@ -688,11 +688,16 @@ change write admission, wait under the Pool owner, or weaken `fsync`.
 Always releasing the large allocation removed about 96 MiB of idle
 append capacity across three mounted Pools, but forced a busy Pool to
 rebuild that allocation for every batch. See the [retention comparison](../../validation/performance/hosted-singleton/DIRECT-INGEST.md#release-oversized-idle-scratch).
-First test exact sizing from the admitted frame and tail lengths: it
-can reduce live memory even on a host without a cache. Then compare a
-shared cache only if repeated checkpoint-sized batches need it. Measure
-retained and live capacity, allocation churn, and sync tails at equal
-guarantees. Neither experiment closes the matched OpenZFS gate.
+Size live scratch from the existing plan. On the plain raw singleton,
+the payload debit, already-priced receipt records, and one successor
+header predicted the full content append in the [sizing trial](../../validation/performance/hosted-singleton/DIRECT-INGEST.md#size-the-buffer-from-the-placement-plan).
+Do not size from total member credit spent: the generation extension
+and later barrier writes are outside this buffer. Keep checked size
+arithmetic before the first write and do not infer exact lengths on
+transformed or multi-member paths. Test the current carrier and its
+failure paths before adopting the reservation. Compare a shared idle
+cache only if repeated batches need it. Neither experiment closes
+the matched OpenZFS gate.
 
 ### Authenticate an exact extent with one payload hash
 

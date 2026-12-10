@@ -5802,9 +5802,12 @@ receipt; dirty close and provider-loss fencing stayed on their existing
 paths. The matched sample reduced close latency but remained well
 behind OpenZFS. See the [clean close controls and timing](../validation/performance/hosted-singleton/CLEAN-FLUSH.md).
 
-**Taken — snajpagent, size the plain direct-ingest append buffer.**
-Validate the existing Data placement ledger as a scratch size for the
-ordinary raw singleton path. No checkpoint, admission, or selector change.
+**The plain direct-ingest plan sized append scratch exactly in QA.**
+A private FUSE build reserved 16,880,609 bytes from the existing payload
+and receipt prices plus one tail, rather than growing to 33,647,616
+bytes. All six cold reopens verified the expected bytes, including the
+predecessors after four failed `fsync`s. See the [sizing trial](../validation/performance/hosted-singleton/DIRECT-INGEST.md#size-the-buffer-from-the-placement-plan).
+No release runtime or timing claim.
 
 **Releasing empty ingest scratch trades retention for allocation.** A
 private build released about 96 MiB of oversized idle append capacity

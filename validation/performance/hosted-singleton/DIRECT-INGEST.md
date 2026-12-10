@@ -320,3 +320,43 @@ available; it does not qualify an idle cache or a throughput claim.
 | Instrumented CLI | `5c4505fd6cd0faa708171a6bf1a4f0e9573aaf6f44609db58a33241d8f97c384` |
 | Fixture | `c56f11a2fe4b8c00e5e32116977e70e49cb5c392b247378a6d86f91310683b66` |
 | Two-arm log | `14ec25bad57074952ed38d4f2bf53d063d47937de8acce69da30630d98923e98` |
+
+## Size the buffer from the placement plan
+
+The private build used the plain raw singleton Data plan to reserve the
+append buffer once. It took the payload debit from the existing member
+credit before and after placement, added the receipt bytes already
+priced by the planner, and added one successor header. The generation
+extension and the later sync writes did not enter this size. The probe
+checked the conversion to `usize` and reserved before the generation
+extension. Reservation did not certify an append or affect the later
+tail check, barrier, read, and verification.
+
+| 16 MiB content batch | Grow on append and lend | Reserve once and lend |
+| --- | ---: | ---: |
+| Planned and observed append length | 16,880,609 bytes | 16,880,609 bytes |
+| Append allocation before the readback loan | 33,647,616 bytes | 16,880,609 bytes |
+| Both allocations after the intervening 256 KiB batch and the second large batch | 33,912,227 bytes | 17,145,220 bytes |
+
+The runner checked the plan against all 16 large readback ranges in
+six fresh file-backed singleton runs. The reserved arm reused its
+exact allocation on the second large batch. The table measures `Vec`
+capacity, not RSS, and does not include unrelated scratch. This trial
+did not enable oversized-buffer release, measure allocation latency,
+or test failure to reserve memory.
+
+Both clean arms reopened byte-exact. Three fault runs with exact sizing
+and one separate-buffer control returned `EIO` from `fsync`, cleared
+the readback state, and reopened the exact earlier files and predecessor
+after an owner kill. Candidate faults were injected `EIO`, a real 4 KiB
+read followed by simulated EOF, and a flipped read-buffer byte rejected
+by the normal integrity check. These were not device errors or power
+cuts. The historical instrumented path does not qualify the current
+installed path, transformed or multi-member placement, or checkpoint
+publication. No runtime change or matched timing result.
+
+| Sizing test artifact | SHA-256 |
+| --- | --- |
+| Instrumented CLI | `951dba9c328fde4ae405d5c60adcaa80cea601c9d6401d44aec16785b2411a16` |
+| Fixture | `52d5bb6fe67c927cc8a029b73967a9f5adfc8d3513aedcb104329e5625d9f656` |
+| Six-run log | `1250c73fb79d65edbf70ec3e2606ed779b1fa545fb136ea5c0c13927243af433` |
