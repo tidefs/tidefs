@@ -15740,6 +15740,14 @@ Handoff: `~/tidefs-session-handoffs/raw-control-branch-ea99afa88.bundle`
 (base `4df4cbe7d`, SHA-256
 `e12f3202f1591ce6b3bef6a3bd91e9a4e9edfb0137512c2464c0c5af9516da4a`).
 
+Session three is extending the private branch to the ordinary immutable
+Pool Data batch on a healthy raw singleton. Put both payloads and their
+non-selecting placement receipts in the branch; keep generation reservation,
+canonical root, selecting receipt and selector in the established path.
+Require exact credit and a selected released gap before staging. Verify
+this through ordinary batch publication, root selection and cold Pool
+open. Mounted admission and the signed closure remain with session five.
+
 **Not shipped — raw replay split at ordinary file flush.** The private
 commit hook `d31739e32` reached the Store only at setup and again with
 7,821,791 (Strict) or 7,821,775 (Writeback) append bytes left, already below
