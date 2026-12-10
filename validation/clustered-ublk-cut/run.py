@@ -139,6 +139,14 @@ def stage(opts, report, tmp):
     cli_runtime = paths(opts.cli)
     for lib in cli_runtime:
         stage_runtime(lib)
+    if opts.seed_install_interrupt:
+        tool = shutil.which('strace')
+        require(tool is not None, '--seed-install-interrupt requires strace')
+        tracer = Path(tool).resolve()
+        shutil.copyfile(tracer, base / 'bin/strace')
+        (base / 'bin/strace').chmod(0o755)
+        for lib in paths(tracer):
+            stage_runtime(lib)
     if opts.reader_host_ram.startswith('fuse-'):
         tool = shutil.which('fusermount3')
         require(tool is not None, 'mixed host RAM requires fusermount3')
@@ -357,7 +365,7 @@ class Lab:
                 require(path.stat().st_ino == self.disks[path], 'test disk replaced')
                 args += ['-drive', f'if=none,id=d{i},file={path},format=raw,cache=none',
                          '-device', f'virtio-blk-pci,drive=d{i},serial=cut-{i}']
-            if mode == 'create':
+            if mode in ('create', 'seed-interrupt'):
                 args += ['-drive', f'if=none,id=seed,file={self.tmp / "seed.img"},format=raw,readonly=on',
                          '-device', 'virtio-blk-pci,drive=seed,serial=cut-seed']
             serial_input = mode in ('source', 'read-cut', 'read-leader-cut', 'read-minority',
@@ -828,6 +836,13 @@ def same_dataset_peer_ram(lab, source):
 def run(opts, tmp):
     with ExitStack() as stack:
         lab = Lab(opts, tmp, stack)
+        if opts.seed_install_interrupt:
+            lab.spawn(1, 'seed-interrupt')
+            lab.wait('interrupted seed and refusal to reuse it', lambda: 1 not in lab.vm, 90, holders=(1,))
+            require(lab.has(1, 'CUT-SEED-INTERRUPTED') and len(lab.boot_ids) == 1,
+                    'no verified interruption and refusal through the installed CLI')
+            print('PASS: killed seed installer before payload sync; no discoverable Pool and retry refused', flush=True)
+            return
         votes = (1, 2, 3)
         leader = lambda: next((s for s in votes if s in lab.vm and lab.has(s, 'confirmed a fresh majority')), None)
         for s in votes:
@@ -1507,6 +1522,8 @@ def main():
     parser.add_argument('--blocks', type=int, default=1024, choices=range(1, 1025), metavar='1..1024')
     parser.add_argument('--member-mib', type=int, default=1536, metavar='96..2048',
                         help='capacity of each voter member (not the exported volume)')
+    parser.add_argument('--seed-install-interrupt', action='store_true',
+                        help='kill the installed seed CLI before its payload sync on a disposable disk')
     parser.add_argument('--rxe-root', type=Path, help='guest tree with matching RXE modules, provider and userspace tools')
     parser.add_argument('--rxe-cut', action='store_true', help='drop only RoCEv2 during the recovery guest’s cold read')
     parser.add_argument('--withdraw', action='store_true', help='also time out a queued writer after the RXE cut')
@@ -1673,7 +1690,12 @@ def main():
                        if type(value) is bool and value and name != 'writer_handoff'}
         require(opts.blocks == 2 and not conflicting and opts.reader_host_ram == 'none' and
                 opts.reader_cache_frames is None, '--writer-handoff requires --blocks 2 without other scenarios')
-    opts.guests = (5 if opts.minority_write or opts.writer_handoff else 8 if opts.issue_cut else
+    if opts.seed_install_interrupt:
+        conflicting = {name for name, value in vars(opts).items()
+                       if type(value) is bool and value and name != 'seed_install_interrupt'}
+        require(not conflicting and not opts.rxe_root and opts.reader_host_ram == 'none',
+                '--seed-install-interrupt is a separate provisioning check')
+    opts.guests = (1 if opts.seed_install_interrupt else 5 if opts.minority_write or opts.writer_handoff else 8 if opts.issue_cut else
                    7 if opts.same_dataset_peer_ram or opts.idle_reader_return or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')

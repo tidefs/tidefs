@@ -103,12 +103,35 @@ if [ "$mode" = source ] || [ "$source" != 0 ]; then
     ibv_devinfo -d rxe0 | grep PORT_ACTIVE || fail 'RXE provider inactive'
 fi
 case "$mode" in
-create|reopen|reopen-minority|source)
+create|seed-interrupt|reopen|reopen-minority|source)
     [ -b /dev/vdb ] || fail pool-disk
-    if [ "$mode" = create ]; then
+    if [ "$mode" = create ] || [ "$mode" = seed-interrupt ]; then
         [ -b /dev/vdc ] || fail offline-seed-disk
         install_seed() { tidefsctl cluster volume-install-seed tidecutseed/test --source /dev/vdc \
             --seed-report "$1" --target-device /dev/vdb; }
+        if [ "$mode" = seed-interrupt ]; then
+            # The first fsync makes the zero labels stable; the second
+            # follows the payload writes. Kill before they are published.
+            status=0
+            strace -o /seed-cut.trace -e trace=fsync -e inject=fsync:signal=SIGKILL:when=2 \
+                tidefsctl cluster volume-install-seed tidecutseed/test --source /dev/vdc \
+                --seed-report /seed-report.json --target-device /dev/vdb > /seed-cut.out 2>&1 || status=$?
+            cat /seed-cut.trace
+            if [ "$status" != 137 ] || ! grep -Fq 'killed by SIGKILL' /seed-cut.trace; then
+                cat /seed-cut.out
+                fail 'did not kill the installer at the payload sync'
+            fi
+            if tidefsctl cluster volume-seed tidecutseed/test --devices /dev/vdb >/refusal 2>&1; then
+                fail 'partial seed was discoverable'
+            fi
+            if install_seed /seed-report.json >/refusal 2>&1 ||
+                ! grep -Fq 'target is not entirely blank' /refusal; then
+                cat /refusal
+                fail 'installer reused a partial seed'
+            fi
+            echo 'CUT-SEED-INTERRUPTED'
+            poweroff -f
+        fi
         if [ "$slot" = 1 ]; then
             busybox sed 's/67108864/67112960/' /seed-report.json > /wrong-seed.json || fail wrong-report
             if install_seed /wrong-seed.json >/refusal 2>&1 ||

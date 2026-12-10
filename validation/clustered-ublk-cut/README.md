@@ -41,6 +41,11 @@ A passing console ends with `PASS: 1024 exact blocks after all three voter
 machines restarted`. Do not count a Cargo-built CLI as installed-package
 evidence; pass the actual package output without stripping or modifying it.
 
+Run the same command with `--seed-install-interrupt --blocks 1 --member-mib
+192` to check interrupted provisioning on one disposable Linux voter. This
+scenario requires `strace`. It kills the installed installer at the payload
+sync, then requires seed discovery and a retry on the nonblank disk to fail.
+
 ## Prepare the initial voter media
 
 Generate a distinct private key on each host for every role it runs. The
