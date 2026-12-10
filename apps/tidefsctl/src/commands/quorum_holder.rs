@@ -119,6 +119,39 @@ pub(super) async fn acquire(
     }
 }
 
+/// Keep one claimed reader identity and one acquisition sequence across
+/// transient election and transport failures. Busy and stale are decisions.
+pub(super) async fn acquire_reader(
+    client: &Client,
+    holder: &Holder,
+    stop: &AtomicBool,
+) -> io::Result<(u64, GrantOffer)> {
+    const LIMIT: Duration = Duration::from_secs(12);
+    const POLL: Duration = Duration::from_millis(100);
+    match timeout(LIMIT, async {
+        loop {
+            if stop.load(Ordering::Acquire) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "reader grant unconfirmed after interrupt; no device attached",
+                ));
+            }
+            match acquire(client, holder, Access::Read, 1).await {
+                Err(e) if routing_error(&e) => sleep(POLL).await,
+                decision => return decision,
+            }
+        }
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "reader grant unconfirmed; no device attached; check quorum and reservation status before retrying with another holder",
+        )),
+    }
+}
+
 pub(super) async fn return_grant(
     client: &Client,
     h: &Holder,

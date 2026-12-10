@@ -18,6 +18,7 @@ set -- "$@" exhausted_routes_are_unconfirmed lost_routes_do_not_mask_a_decision 
 set -- "$@" learner_cannot_complete_minority learner_egress_needs_committed_exact_identity \
   learner_admission_cannot_replace_the_first invalid_learner_leaf_cannot_admit \
   learner_ready_requires_identical_applied_closure
+set -- "$@" exact_reader_retry_cannot_issue exact_busy_reader_retry_stays_busy
 printf 'Require Import Holder CountedHolder StageDrain PeerFrame PairLookup CachePublish PeerCache BlockCacheRead CanonicalBlockWitness FrameDemand Reservations TryAcquire InFlightOffer CommittedWrite PoolApply WriterRead WriteHistory QuorumCut CommittedPrefix WriterWait CrashReplay QueueRecall VoterReply ReturnWire ReleaseReceipt RecallWorker SplitIngress AlignedBlock DeviceDrain FilesystemApply FilesystemSeed FilesystemBinding FilesystemStart FilesystemCursor FilesystemIngress FilesystemRead FilesystemEditStream FilesystemMount GuestFilesystem VolumeEnrollment.\n' > Audit.v
 for t in "$@" recalled_or_unmapped_refuses_reply drop_waits_for_turn return_requires_no_mapping_or_pending_edit no_late_reply_after_drop retain_at_most_limit zero_limit_retains_nothing reader_cache_blocks_return_after_device_drain bypass_stages_no_fill staged_fill_is_verified_miss no_allocation_after_closed_gate admitted_fill_fits_before_allocation; do
   printf 'Print Assumptions %s.\n' "$t" >> Audit.v

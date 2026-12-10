@@ -67,3 +67,19 @@ Proof.
   - intros H. right. now apply IH.
   - intros [= ->]. now left.
 Qed.
+
+(* An unknown reply is not a new activation. When the exact reader attempt
+   already ran, retries retain the result's table and sequence even as other
+   holders arrive or leave. In particular a decided Busy never issues later. *)
+Theorem exact_reader_retry_cannot_issue b who n saved queued :
+  table (attempt b who (Hist n Read saved) n Read queued) = b /\
+  ledger (attempt b who (Hist n Read saved) n Read queued) = Hist n Read saved.
+Proof. pose proof (old_attempt_never_issues b who (Hist n Read saved) n Read queued (Nat.le_refl n)); tauto. Qed.
+
+Theorem exact_busy_reader_retry_stays_busy b who n queued :
+  reply (attempt b who (Hist n Read None) n Read queued) = Busy.
+Proof.
+  unfold attempt, cached; simpl.
+  assert (E : (n =? S n) = false) by (apply Nat.eqb_neq; lia).
+  now rewrite E, Nat.eqb_refl.
+Qed.

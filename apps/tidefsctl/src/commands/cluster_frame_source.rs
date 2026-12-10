@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! A single admitted peer source on the voter that already owns the Pool.
 use crate::commands::quorum_holder::{
-    acquire, check_address, paired_gids, return_grant, route, Owner,
+    acquire_reader, check_address, paired_gids, return_grant, route, Owner,
 };
 use std::{
     io,
@@ -12,7 +12,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tidefs_delegation_rpc::{Access, Scope};
+use tidefs_delegation_rpc::Scope;
 use tidefs_pool_log::{
     write_rpc::{CanonicalFrameSource, FrameSourceError, RecallPoll},
     Voter,
@@ -103,32 +103,7 @@ impl Prepared {
             ..
         } = binding;
         let (client, holder) = owner.start()?;
-        // A newly bootstrapped or reopened voter may not yet see an election.
-        // Repeat only the same attempt on interrupted routes. A complete Busy
-        // is terminal for this activation, not permission to change sequence.
-        let started = Instant::now();
-        let (mut slot, offer) = loop {
-            if stop.load(Ordering::Acquire) {
-                return Ok(());
-            }
-            match rt.block_on(acquire(&client, &holder, Access::Read, 1)) {
-                Ok(o) => break o,
-                Err(e)
-                    if started.elapsed() < WAIT
-                        && matches!(
-                            e.kind(),
-                            io::ErrorKind::ConnectionRefused
-                                | io::ErrorKind::ConnectionReset
-                                | io::ErrorKind::UnexpectedEof
-                                | io::ErrorKind::TimedOut
-                                | io::ErrorKind::NotConnected
-                        ) =>
-                {
-                    std::thread::sleep(POLL)
-                }
-                Err(e) => return Err(e),
-            }
-        };
+        let (mut slot, offer) = rt.block_on(acquire_reader(&client, &holder, stop))?;
         eprintln!(
             "cluster frame source: grant {} on {}",
             offer.serial,

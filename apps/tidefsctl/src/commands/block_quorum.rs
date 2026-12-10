@@ -2,7 +2,7 @@
 //! The holder never imports Pool media. Its sole consumer endpoint owns a
 //! verified direct ublk descriptor, and a clean device close alone is not a return.
 use super::super::quorum_holder::{
-    acquire, paired_gids, return_grant, routing_error, wait_for_handoff,
+    acquire, acquire_reader, paired_gids, return_grant, routing_error, wait_for_handoff,
 };
 use crate::commands::cluster::quorum::{block_deployment::HolderArgs, read_der};
 use serde::Deserialize;
@@ -163,9 +163,7 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
         .map_err(io::Error::other)?;
     let result = (|| {
         let (client, holder) = owner.start()?;
-        let (first, offer) = rt
-            .block_on(acquire(&client, &holder, Access::Read, 1))
-            .map_err(attachment_acquisition_error)?;
+        let (first, offer) = rt.block_on(acquire_reader(&client, &holder, &stop))?;
         // The device pin can retire after kernel and provider drain, but a
         // return must not let another holder spend this cache allowance yet.
         let (residency, _) = holder
