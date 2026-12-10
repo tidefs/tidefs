@@ -84,6 +84,19 @@ Proof. apply checked_pack_read_exact. Qed.
 Theorem span_within_pack count start width slot :
   start + width <= count -> start <= slot < start + width -> body_slot count slot = true.
 Proof. unfold body_slot. rewrite Nat.ltb_lt. lia. Qed.
+(* A follow refresh may keep an existing object only as a complete pack.
+   Rows are the verified equalities to the newly selected ordered references. *)
+Definition reuse_complete same_inode header_ok first count (rows : list bool) :=
+  same_inode && header_ok && (first =? 0) && (count =? List.length rows) && forallb id rows.
+
+Theorem reuse_complete_exact same_inode header_ok first count rows :
+  reuse_complete same_inode header_ok first count rows = true ->
+  same_inode = true /\ header_ok = true /\ first = 0 /\
+  count = List.length rows /\ Forall (fun row => row = true) rows.
+Proof.
+  unfold reuse_complete. rewrite !andb_true_iff, !Nat.eqb_eq, forallb_forall.
+  rewrite Forall_forall. simpl. tauto.
+Qed.
 Local Open Scope string_scope.
 Definition rustcheck c := match c with Owner=>"same"|Root=>"exact"|Volume=>"self.id == v.id" end.
 Definition cut_guard := concat " && " (map rustcheck required).

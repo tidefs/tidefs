@@ -207,13 +207,40 @@ impl CopyService {
             }
         }
         let plan = self.plan.as_mut().ok_or(Error::StalePackCopy)?;
-        let batch = {
+        let (reuse, batch) = {
             let mut o = shared.lock().map_err(|_| Error::WriterFenced)?;
             if self.stop.load(Ordering::Acquire) {
                 return Err(Error::WriterFenced);
             }
-            plan.stage(&mut o, self.target, limit, None)?
+            let reuse = if self.follow && self.mirror.is_none() {
+                plan.offer_reuse(&o, self.target, limit)?
+            } else {
+                None
+            };
+            let batch = if reuse.is_none() {
+                plan.stage(&mut o, self.target, limit, None)?
+            } else {
+                None
+            };
+            (reuse, batch)
         };
+        if let Some(reuse) = reuse {
+            let count = reuse.frames() as u64;
+            r.items_consumed = count;
+            r.bytes_consumed = (count + 1) * BLOCK;
+            r.has_more = true;
+            if let Ok(receipt) = reuse.verify(&self.store) {
+                let o = shared.lock().map_err(|_| Error::WriterFenced)?;
+                if self.stop.load(Ordering::Acquire) {
+                    return Err(Error::WriterFenced);
+                }
+                plan.accept(&o, receipt)?;
+                r.processed = count;
+            }
+            // On an unusable copy, the next tick stages the member at
+            // this same position. Budget the failed verification alone.
+            return Ok(r);
+        }
         if let Some(b) = batch {
             let count = b.len() as u64;
             let receipt = match b.seal() {
