@@ -949,14 +949,16 @@ in one allocation still use the guarded path.
 overwrite or tombstone after verifying both pinned allocations outside the
 Pool lock. In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
 FUSE synced during the held member read with an edit on either side of the
-boundary. On `120ec57bf` and with two edits it waited. The block read did
-not reply early, and direct readback and reopen verified exact bytes.
-A second edit, an edit in the gap, or a fully masked slice still uses the
-guarded path.
+boundary. On `120ec57bf` it waited. The block read did not reply early,
+and direct readback and reopen verified exact bytes.
 
-**Taken — mounted ublk cross-leaf reads with one edit per leaf (snajpagent):**
-overlay one pending block on each of two pinned allocations. Preserve the
-guarded path for multiple edits on one side or a fully masked slice.
+**Mounted ublk cross-leaf reads with one edit per leaf:** a left tombstone
+and a right overwrite can be applied after both pinned allocations verify.
+In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+FUSE synced during the held member read; on `785481765` and with two edits
+on one side it waited. No read replied early. Direct reads and reopen
+verified exact bytes. Multiple edits on one side, edits in the gap, and
+fully masked slices still use the guarded path.
 
 **Mounted ublk reads disjoint from pending edits:** in the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
