@@ -13012,6 +13012,13 @@ ordinary native Pool import.
 | Native module SHA-256 | `9a3f5bc77b16750c65ad90100d0464b3f2b55b214f6b3a64b098bc962714843d` |
 | Installed zero-write, cut, fault and comparison evidence SHA-256 | `f70ed7b6d898f671f61254feb2c3895a58e61c18cab8d204cc42633b0fbc5d35` |
 
+**Taken — release integration (b851), ordinary named Pool native block admission.**
+Use an exact install to create, seed, close, and reopen an ordinary named
+Pool volume through ublk. Then exercise the installed native block control
+surface with that same member, without canonical fixtures or a legacy
+export. This is a deployment-gap test, not changes to raw Pool authority,
+ublk receipt handling, or FUSE/selector performance.
+
 ### M3/M7: reduce scalar kernel digest work during verification
 
 Do not land the fixed-round scalar BLAKE3 prototype. The proof checked
