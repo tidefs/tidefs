@@ -7,7 +7,7 @@
 //! cache authority table is at `docs/cache-authority-model.md`.
 //!
 use crate::directory_table::DirectoryTable;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 #[cfg(test)]
 use std::collections::BTreeMap;
 
@@ -238,11 +238,65 @@ impl Residents {
 }
 
 #[derive(Debug)]
+struct Ghosts {
+    entries: VecDeque<(InodeId, u64)>,
+    // Historical resident weight, not a governor charge.
+    weight: u64,
+}
+
+impl Ghosts {
+    const fn new() -> Self {
+        Self {
+            entries: VecDeque::new(),
+            weight: 0,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn remember(&mut self, inode: InodeId, weight: u64) {
+        self.entries.push_front((inode, weight));
+        self.weight += weight;
+    }
+
+    fn pop_oldest(&mut self) {
+        if let Some((_, weight)) = self.entries.pop_back() {
+            self.weight -= weight;
+        }
+    }
+
+    fn take_hit(&mut self, inode: InodeId) -> bool {
+        let Some(index) = self.entries.iter().position(|(id, _)| *id == inode) else {
+            return false;
+        };
+        self.weight -= self.entries.remove(index).expect("located ghost").1;
+        true
+    }
+
+    fn forget(&mut self, inode: InodeId) {
+        self.entries.retain(|(id, weight)| {
+            if *id != inode {
+                return true;
+            }
+            self.weight -= *weight;
+            false
+        });
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.weight = 0;
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct InodeCache {
     policy: InodeCachePolicy,
     resident: Residents,
-    b1: Vec<(InodeId, u64)>,
-    b2: Vec<(InodeId, u64)>,
+    b1: Ghosts,
+    b2: Ghosts,
     adaptive_p: u64,
     resident_bytes: u64,
     hits: u64,
@@ -300,8 +354,8 @@ impl InodeCache {
         Self {
             policy,
             resident: Residents::default(),
-            b1: Vec::new(),
-            b2: Vec::new(),
+            b1: Ghosts::new(),
+            b2: Ghosts::new(),
             adaptive_p: 0,
             resident_bytes: 0,
             hits: 0,
@@ -394,21 +448,12 @@ impl InodeCache {
         self.resident_bytes
     }
 
-    fn ghost_weight_b1(&self) -> u64 {
-        self.b1.iter().map(|(_, w)| w).sum()
-    }
-
-    fn ghost_weight_b2(&self) -> u64 {
-        self.b2.iter().map(|(_, w)| w).sum()
-    }
-
     fn total_ghost_weight(&self) -> u64 {
-        self.ghost_weight_b1() + self.ghost_weight_b2()
+        self.b1.weight + self.b2.weight
     }
 
     fn adapt_p_up(&mut self) {
-        let wb1 = self.ghost_weight_b1();
-        let wb2 = self.ghost_weight_b2();
+        let (wb1, wb2) = (self.b1.weight, self.b2.weight);
         let delta = if wb1 >= wb2 && wb2 > 0 {
             (wb2 / wb1).max(1)
         } else {
@@ -418,8 +463,7 @@ impl InodeCache {
     }
 
     fn adapt_p_down(&mut self) {
-        let wb1 = self.ghost_weight_b1();
-        let wb2 = self.ghost_weight_b2();
+        let (wb1, wb2) = (self.b1.weight, self.b2.weight);
         let delta = if wb2 >= wb1 && wb1 > 0 {
             (wb1 / wb2).max(1)
         } else {
@@ -432,9 +476,9 @@ impl InodeCache {
         let limit = 2 * self.weight_capacity();
         while self.total_resident_weight() + self.total_ghost_weight() > limit {
             if self.b1.len() >= self.b2.len() {
-                self.b1.pop();
+                self.b1.pop_oldest();
             } else {
-                self.b2.pop();
+                self.b2.pop_oldest();
             }
         }
     }
@@ -443,9 +487,9 @@ impl InodeCache {
         let limit = 2 * self.entry_capacity();
         while self.total_ghosts() > limit {
             if self.b1.len() >= self.b2.len() {
-                self.b1.pop();
+                self.b1.pop_oldest();
             } else {
-                self.b2.pop();
+                self.b2.pop_oldest();
             }
         }
     }
@@ -494,11 +538,11 @@ impl InodeCache {
             match lane {
                 ResidentLane::T1 => {
                     self.evictions_from_t1 = self.evictions_from_t1.saturating_add(1);
-                    self.b1.insert(0, (inode, len));
+                    self.b1.remember(inode, len);
                 }
                 ResidentLane::T2 => {
                     self.evictions_from_t2 = self.evictions_from_t2.saturating_add(1);
-                    self.b2.insert(0, (inode, len));
+                    self.b2.remember(inode, len);
                 }
             }
             self.resident_bytes = self.resident_bytes.saturating_sub(len);
@@ -526,14 +570,12 @@ impl InodeCache {
             return Some(&self.resident.entry(slot).cached);
         }
 
-        if let Some(idx) = self.b1.iter().position(|(k, _w)| *k == inode_id) {
-            self.b1.remove(idx);
+        if self.b1.take_hit(inode_id) {
             self.b1_hits = self.b1_hits.saturating_add(1);
             self.adapt_p_up();
             self.enforce_ghost_cap();
         }
-        if let Some(idx) = self.b2.iter().position(|(k, _w)| *k == inode_id) {
-            self.b2.remove(idx);
+        if self.b2.take_hit(inode_id) {
             self.b2_hits = self.b2_hits.saturating_add(1);
             self.adapt_p_down();
             self.enforce_ghost_cap();
@@ -608,8 +650,8 @@ impl InodeCache {
             self.release_budget(weight);
             return;
         }
-        self.b1.retain(|(k, _w)| *k != inode_id);
-        self.b2.retain(|(k, _w)| *k != inode_id);
+        self.b1.forget(inode_id);
+        self.b2.forget(inode_id);
     }
 
     pub(crate) fn invalidate(&mut self, inode_id: InodeId) {
@@ -779,6 +821,41 @@ mod tests {
     }
 
     #[test]
+    fn ghost_weight_tracks_ordered_inserts_removals_and_clear() {
+        let mut ghosts = Ghosts::new();
+        let mut rows = Vec::new();
+        for i in 0..512 {
+            let id = InodeId::new(i % 23 + 1);
+            let weight = i + 128;
+            match i % 7 {
+                0..=3 => {
+                    ghosts.remember(id, weight);
+                    rows.insert(0, (id, weight));
+                }
+                4 => {
+                    ghosts.pop_oldest();
+                    rows.pop();
+                }
+                5 => {
+                    let old = rows.iter().position(|(key, _)| *key == id);
+                    assert_eq!(ghosts.take_hit(id), old.is_some());
+                    if let Some(index) = old {
+                        rows.remove(index);
+                    }
+                }
+                _ => {
+                    ghosts.forget(id);
+                    rows.retain(|(key, _)| *key != id);
+                }
+            }
+            assert!(ghosts.entries.iter().eq(&rows));
+            assert_eq!(ghosts.weight, rows.iter().map(|(_, weight)| weight).sum::<u64>());
+        }
+        ghosts.clear();
+        assert_eq!((ghosts.len(), ghosts.weight), (0, 0));
+    }
+
+    #[test]
     fn governor_charges_inode_entries_to_inode_state() {
         let governor = inode_governor();
         let mut cache = InodeCache::new(policy());
@@ -944,7 +1021,7 @@ mod tests {
         // Evict k1 by inserting k3.
         cache.insert(k3, cached(3));
         assert!(
-            cache.b1.iter().any(|(k, _w)| *k == k1),
+            cache.b1.entries.iter().any(|(k, _w)| *k == k1),
             "k1 should be in B1"
         );
 

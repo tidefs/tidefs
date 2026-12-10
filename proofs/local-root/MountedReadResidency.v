@@ -66,3 +66,39 @@ Theorem zero_payload_limit_keeps_reply_without_fill {A E} (answer : A + E) :
 Proof. destruct answer; reflexivity. Qed.
 
 Print Assumptions zero_payload_limit_keeps_reply_without_fill.
+
+(* The remembered weight of an evicted inode guides ARC, but does not
+   charge the governor. Cache its sum without changing the order or the
+   heuristic's inputs. Rust keeps exact totals for these bounded lanes. *)
+Section GhostWeight.
+  Definition ghost_sum (weights : list nat) := fold_right Nat.add 0 weights.
+
+  Theorem ghost_push_exact xs total w :
+    total = ghost_sum xs -> w + total = ghost_sum (w :: xs).
+  Proof. now intros ->. Qed.
+
+  Theorem ghost_remove_exact before w after total :
+    total = ghost_sum (before ++ w :: after) ->
+    total - w = ghost_sum (before ++ after).
+  Proof.
+    intros ->. assert (Sum : ghost_sum (before ++ w :: after) = w + ghost_sum (before ++ after)).
+    { induction before as [|n rest IH]; simpl in *; lia. }
+    lia.
+  Qed.
+
+  Theorem ghost_filter_exact (keep : nat -> bool) xs total :
+    total = ghost_sum xs ->
+    total - ghost_sum (filter (fun w => negb (keep w)) xs) =
+      ghost_sum (filter keep xs).
+  Proof.
+    intros ->. assert (Split : ghost_sum xs = ghost_sum (filter keep xs) +
+      ghost_sum (filter (fun w => negb (keep w)) xs)).
+    { induction xs as [|w rest IH]; simpl; [reflexivity|].
+      destruct (keep w); simpl; lia. }
+    lia.
+  Qed.
+End GhostWeight.
+
+Print Assumptions ghost_push_exact.
+Print Assumptions ghost_remove_exact.
+Print Assumptions ghost_filter_exact.
