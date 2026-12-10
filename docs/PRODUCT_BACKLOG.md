@@ -1427,9 +1427,13 @@ across two committed leaves. On `13ad48177` and for the 260 KiB control,
 it waited. No block write replied early. Reopen verified the exact writes
 and holes; capacity refusal left both leaves and sibling claims unchanged.
 
-**Taken — mounted ublk committed discard and write-zeroes planning (snajpagent):**
-capture fresh leaves for bounded zero/discard callbacks and plan outside the
-Pool lock; preserve tombstones, combined admission, and oversized fallback.
+**Discard and write-zeroes planning across committed leaves on mounted ublk:**
+authenticate fresh leaves under the Pool lock and plan the edit outside it.
+In both 256 KiB callbacks, FUSE synced during held planning before the
+block request replied. It waited on `089f8b855` and for the 260 KiB discard
+control. Direct reads and reopen verified the cleared range and retained
+neighbors. Holes need no tombstone, and live admission still rechecks the
+exact predecessor and reserves capacity before applying either edit.
 
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
