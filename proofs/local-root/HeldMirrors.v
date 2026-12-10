@@ -32,6 +32,14 @@ Proof. unfold chain;rewrite andb_true_iff,tip_exact,prior_exact;tauto. Qed.
 Theorem missing_prior held tip prior r : In r prior -> (p r=None \/ b r=None) -> chain held tip prior=false.
 Proof. intros I M;destruct (chain held tip prior) eqn:C;auto;apply chain_exact in C as (_&_&C);destruct (C r I) as (v&P&B&_);intuition congruence. Qed.
 End Scan.
+
+(* The adapter compares complete freshly read sectors within the same parity
+   and uses the same deterministic decoder, including its error result. *)
+Theorem equal_sector_pair {Sector Result : Type} (decode : Sector -> Result)
+    primary backup : primary = backup ->
+    (decode primary, decode primary) = (decode primary, decode backup).
+Proof. now intros ->. Qed.
+
 (* The caller has exclusive custody and no in-flight or uncertain work.
    Only a plain local software volume may reuse its already stable writes. *)
 Definition needs_sync_with {A:Type} (any : A -> A -> A) volume_other clocked external :=

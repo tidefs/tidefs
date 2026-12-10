@@ -13,6 +13,7 @@ mod redo;
 pub(super) use redo::{read_repair, Seal, MAX_ROWS as REDO_MAX_ROWS};
 
 type Sector = [u8; FRAME_BYTES];
+type RootSide = [u8; 2 * FRAME_BYTES];
 
 pub use tidefs_canonical_frame::root_wire::PoolTree;
 use tidefs_canonical_frame::root_wire::ROLES;
@@ -538,18 +539,65 @@ impl MemberReader {
         if self.layout.format == super::MemberFormat::Replayable {
             return redo::scan(self, minimum);
         }
-        // The two parity slots on each side are adjacent. Take the fast
-        // path only if both complete reads succeed. A short read or I/O
+        let mut primary = [0; 2 * FRAME_BYTES];
+        let mut backup = [0; 2 * FRAME_BYTES];
+        let combined = self.read_root_sides(&mut primary, &mut backup);
+        self.scan_append_roots(minimum, combined.then_some((&primary, &backup)))
+    }
+
+    pub(super) fn confirm_live_pack_tip(&self, held: RecoveredRoot) -> Result<(), Error> {
+        let minimum = held.stamp.generation.get();
+        if self.layout.format != super::MemberFormat::AppendOnly {
+            return self.retained_roots(minimum)?.held_tip(held);
+        }
+        let mut primary = [0; 2 * FRAME_BYTES];
+        let mut backup = [0; 2 * FRAME_BYTES];
+        let combined = self.read_root_sides(&mut primary, &mut backup);
+        if combined && primary == backup {
+            let decode_at = |parity: usize| {
+                let slot = parity * FRAME_BYTES;
+                decode(
+                    primary[slot..slot + FRAME_BYTES].try_into().unwrap(),
+                    self.identity,
+                    self.layout,
+                    parity as u64,
+                )
+            };
+            if let (Ok(Slot::Valid(even)), Ok(Slot::Valid(odd))) = (decode_at(0), decode_at(1)) {
+                // Both parity pairs are mirrors. These are all the retained
+                // candidates, in generation order, just as in the full scan.
+                let records = if even.generation() < odd.generation() {
+                    [even, odd]
+                } else {
+                    [odd, even]
+                };
+                if matches!(select_root_chain(&records, minimum), Ok(tip) if tip.root == held) {
+                    return Ok(());
+                }
+            }
+        }
+        // Keep the scanner's failure semantics without rereading a complete
+        // observation or trusting an incomplete side.
+        self.scan_append_roots(minimum, combined.then_some((&primary, &backup)))?
+            .held_tip(held)
+    }
+
+    fn read_root_sides(&self, primary: &mut RootSide, backup: &mut RootSide) -> bool {
+        // The two parity slots on each side are adjacent. A short read or I/O
         // error must still go through the original exact, pair-ordered path.
-        const SIDE_BYTES: usize = 2 * FRAME_BYTES;
         const _: () = assert!(slot_offset(1) == slot_offset(0) + BLOCK);
-        let mut primary_side = [0; SIDE_BYTES];
-        let mut backup_side = [0; SIDE_BYTES];
-        let combined = matches!(self.file.read_at(&mut primary_side, slot_offset(0)), Ok(SIDE_BYTES))
+        matches!(self.file.read_at(primary, slot_offset(0)), Ok(n) if n == primary.len())
             && matches!(
-                self.file.read_at(&mut backup_side, self.layout.backup() + slot_offset(0)),
-                Ok(SIDE_BYTES)
-            );
+                self.file.read_at(backup, self.layout.backup() + slot_offset(0)),
+                Ok(n) if n == backup.len()
+            )
+    }
+
+    fn scan_append_roots(
+        &self,
+        minimum: u64,
+        sides: Option<(&RootSide, &RootSide)>,
+    ) -> Result<RetainedRoots, Error> {
         let mut records = Vec::with_capacity(4);
         let mut mirrors = [None; 2];
         let mut repair_plan = Ok(0);
@@ -566,7 +614,7 @@ impl MemberReader {
                 self.file.read_exact_at(&mut s, offset)?;
                 decode_sector(&s)
             };
-            let (primary, backup) = if combined {
+            let (primary, backup) = if let Some((primary_side, backup_side)) = sides {
                 let sector = index * FRAME_BYTES..(index + 1) * FRAME_BYTES;
                 (
                     decode_sector(primary_side[sector.clone()].try_into().unwrap())?,
@@ -599,16 +647,7 @@ impl MemberReader {
             }
         }
         records.sort_by_key(|r| r.root.stamp.generation);
-        let tip = *root_history::select_chain(&records, minimum, Record::generation, Record::linked)
-            .map_err(|error| match error {
-                ChainError::Unpublished => Error::NoPublishedRoot,
-                ChainError::Ambiguous => Error::AmbiguousRoots,
-                ChainError::Broken(previous, current) => Error::BrokenRootLink {
-                    previous,
-                    current,
-                },
-                ChainError::BelowFloor => Error::RootBelowFloor,
-            })?;
+        let tip = *select_root_chain(&records, minimum)?;
         Ok(RetainedRoots {
             repair_plan,
             tip,
@@ -620,9 +659,53 @@ impl MemberReader {
     }
 }
 
+fn select_root_chain(records: &[Record], minimum: u64) -> Result<&Record, Error> {
+    root_history::select_chain(records, minimum, Record::generation, Record::linked)
+        .map_err(|error| match error {
+            ChainError::Unpublished => Error::NoPublishedRoot,
+            ChainError::Ambiguous => Error::AmbiguousRoots,
+            ChainError::Broken(previous, current) => Error::BrokenRootLink {
+                previous,
+                current,
+            },
+            ChainError::BelowFloor => Error::RootBelowFloor,
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_pack_tip_matches_full_scan_for_fresh_pairs_and_damage() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = MemberIdentity { pool: [1; 16], member: [2; 16] };
+        let vol = DatasetId([3; 16]);
+        let size = 2 * crate::LABEL_AREA_BYTES + 32 * BLOCK;
+        let mut pool = crate::LocalPool::create_new(&path, id, size).unwrap();
+        pool.create_volume(vol, 8192).unwrap();
+        pool.write_volume(vol, 0, b"accepted").unwrap();
+        drop(pool);
+
+        let reader = MemberReader::open(&path, id).unwrap();
+        let held = reader.recover_root(0).unwrap();
+        assert!(reader.confirm_live_pack_tip(held).is_ok());
+
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        let primary = slot_offset(held.stamp.generation.get() % 2);
+        let backup = size - crate::LABEL_AREA_BYTES + primary;
+        let mut sector = [0; FRAME_BYTES];
+        reader.file.read_exact_at(&mut sector, backup).unwrap();
+        sector[CHECKSUM] ^= 1;
+        file.write_all_at(&sector, backup).unwrap();
+        assert!(matches!(reader.confirm_live_pack_tip(held), Err(Error::AmbiguousRoots)));
+        file.write_all_at(&sector, primary).unwrap();
+        assert!(matches!(
+            reader.confirm_live_pack_tip(held),
+            Err(Error::UnwitnessedRootPair { observed: RootPair { primary: RootCopy::Damaged, backup: RootCopy::Damaged }, .. })
+        ));
+    }
 
     #[test]
     fn one_barrier_for_both_descriptor_overwrites_permits_unrecoverable_cuts() {
