@@ -525,12 +525,23 @@ new cut/recovery log SHA-256
 `c66aeb6c9f830685db46f1fa775f2b8590d4e2c8e3481a4e8f3d2d4151b7c269`.
 This is not physical power-cut or performance qualification.
 
-**Taken — session three, live selected raw span metadata fence.**
-On ordinary named ublk, a completed online predecessor read that shows
-damage to the selected descriptor or inventory must fence the shared
-writer. A read error without mismatch evidence must remain retryable.
-This does not change cold selector repair, the selector executor, or
-which checkpoint is selected on import.
+**Completed — live selected raw span metadata fence.** `a19bd39df`
+fences the Store and Pool writer when a completed online predecessor read
+shows invalid selected span metadata. An incomplete read still returns its
+I/O error without feeding the integrity fence. The disk format and cold
+selection rules are unchanged.
+
+The `79944e49d` Linux ublk regression changed one selected inventory byte
+before staging. The exact negative control still acknowledged a flush and
+4 KiB write; the fix reported `ReopenRequired` and returned `EIO` for both
+on the original attachment. Selected-descriptor damage also fenced the
+writer. Both arms killed the guest, found both selectors unchanged, and
+refused cold attach without changing the member. Restoring the test byte
+recovered both guards, and a new durable write was verified on the next
+boot. This does not claim repair of missing metadata or physical power-loss
+qualification. All 39 focused Store checks passed. Rocq checked the fence
+decision given the read result, not Rust or I/O. Integrated run log SHA-256:
+`94c7ecc16b14718ace2f7177db002f7674f55b29d948e8b70a388fdf41abd258`.
 
 **Taken — session 926a, cold raw receipt repair sync witness.** On
 ordinary named Linux ublk, check loss of the original receipt selector
