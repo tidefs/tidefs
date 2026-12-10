@@ -215,3 +215,27 @@ Proof. intros H. inversion H; simpl; intuition discriminate. Qed.
 Theorem seed_install_selected_label_implies_exact_payload s e d a b :
   install_step s e d a b -> backup_label b || primary_label b = true -> verified_payload b = true.
 Proof. intros H. now inversion H. Qed.
+
+(* The public bundle stages the report and exact copied pins off-path.
+   Validation sees the same relative files that the operator will distribute.
+   Only the final no-replace operation can publish a bundle. *)
+Record deployment_bundle := DeploymentBundle {
+  deployment_root : nat;
+  deployment_pins : list nat
+}.
+
+Definition publish_deployment (existing : option deployment_bundle)
+    (report_root : nat) (copied_pins : list nat) (validated : bool) :=
+  match existing, validated with
+  | None, true => Some (DeploymentBundle report_root copied_pins)
+  | _, _ => existing
+  end.
+
+Theorem deployment_generation_preserves_named_bundle old root pins checked :
+  publish_deployment (Some old) root pins checked = Some old.
+Proof. now destruct checked. Qed.
+
+Theorem deployment_generation_publishes_only_validated_inputs root pins checked bundle :
+  publish_deployment None root pins checked = Some bundle ->
+  checked = true /\ deployment_root bundle = root /\ deployment_pins bundle = pins.
+Proof. destruct checked; [intros H; now inversion H|discriminate]. Qed.
