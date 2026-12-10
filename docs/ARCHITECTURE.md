@@ -275,13 +275,16 @@ another, not raw ublk control commands from an administrator.
 Normal `tidefsctl pool export` asks the standalone ublk queue to stop its
 own disk with Linux `TRY_STOP_DEV`. The queue continues serving until Linux
 decides. If the disk is open, export returns busy and leaves the owner and
-disk live. On those kernels, `SIGINT` or `SIGTERM` keeps serving and retries
-the safe stop until openers close. The drain deadline starts after Linux
-stops the disk. If the kernel rejects the stop for a reason other than busy,
-the owner reports the error and keeps the disk live. On kernels without
-`TRY_STOP_DEV`, normal export refuses; close all block users before
-signaling the foreground owner. A clean stop still needs the final backend
-flush, device deletion, and Pool release.
+disk live. On those kernels, `SIGINT` or `SIGTERM` keeps the original disk
+serving and retries the safe stop while Linux reports busy. A permanent
+stop error leaves that disk live and is reported to the operator. Once
+the original stops, the owner closes new attachment admission and requests
+a safe stop on every sibling. Each sibling keeps serving until its own
+kernel stop succeeds, including if its foreground attach client disconnects.
+This is not an atomic stop across multiple disks. The drain deadline starts
+only after the corresponding disk stops. On kernels without `TRY_STOP_DEV`,
+normal export refuses; close all block users before signaling the foreground
+owner. Every carrier must flush and close cleanly before Pool release.
 
 Standalone process-crash recovery uses the same operator path. Before
 serving I/O, a standalone owner publishes a boot-local record binding the Pool

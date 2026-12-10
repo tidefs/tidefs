@@ -467,8 +467,12 @@ With no FUSE mount, attach two volumes to one local owner. Check that a
 normal export refusal preserves both live disks and further synced writes.
 Kill only the owner. Recover the original disk, require a different sibling
 incarnation, and verify that a direct write through the old sibling's open
-descriptor fails without changing either volume. Check both volumes after a
-controlled stop and again in a fresh guest. This is not a power-cut test.
+descriptor fails without changing either volume. On a kernel with
+`TRY_STOP_DEV`, hold the replacement sibling open and signal the original
+owner. Verify that the sibling retains its disk sequence and can sync a
+direct write through the held descriptor. Then close it and require both
+foreground commands to report a clean stop. Reopen both volumes in a fresh
+guest and check the exact acknowledged bytes. This is not a power-cut test.
 
 Use `--ordinary-ublk-siblings close-error` to fail a sibling worker's final
 member sync. Both foreground commands must report the error, and the Pool
