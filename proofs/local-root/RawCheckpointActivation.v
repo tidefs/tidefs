@@ -67,6 +67,17 @@ Proof. simpl. now rewrite Nat.eqb_refl. Qed.
 Print Assumptions span_repair_without_exact_survivor_leaves_pair.
 Print Assumptions span_repair_with_exact_survivor_restores_only_mate.
 
+(* The earlier exact survivor authorized only the mate write. Repair
+   completion instead uses both observations after the mate's sync. *)
+Definition clear_span_repair survivor_at_sync repaired_at_sync :=
+  andb survivor_at_sync repaired_at_sync.
+
+Theorem span_repair_completion_requires_both_final_witnesses survivor repaired :
+  clear_span_repair survivor repaired = true <-> survivor = true /\ repaired = true.
+Proof. destruct survivor, repaired; simpl; intuition discriminate. Qed.
+
+Print Assumptions span_repair_completion_requires_both_final_witnesses.
+
 (* Old records can intersect the selected future window. Only the inventory
    is staged early. The member writer cannot enter that window until both
    selector copies confirm selection. The new epoch makes its initial bytes

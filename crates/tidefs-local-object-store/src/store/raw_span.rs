@@ -359,6 +359,9 @@ impl Active {
                 return Err(invalid(CHECKPOINT_PREDECESSOR_CHANGED));
             }
             write_selector(file, path, self.selection, self.id, offset, RawPositionedIo::Recovery)?;
+            // The repair sync can expose loss of the original witness.
+            // Do not admit appends until both copies verify after that sync.
+            verify_written_selector(file, path, survivor, &expected, RawPositionedIo::SingleAttempt)?;
             self.repair_copy = None;
         }
         Ok(())
