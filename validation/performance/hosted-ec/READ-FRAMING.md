@@ -56,3 +56,6 @@ a regression. The runtime remains private.
 | Candidate hold | `4a19ade8d422a9fc569576a5be03bdf7d0d133a434b48872e655006ddab3c43e` |
 | Header damage | `d5895044e1e44da8dfe75777b65f1e74153dacb0fd6ebbcd56ab303e5ee6c7ef` |
 | Ordinary comparison | `65f0dc9233e13042b5cb017d6f5182d262463e1cbd3bf2022618ba314e14d71f` |
+
+The [receipt follow-up](READ-RECEIPTS.md) moves the completion reread
+onto the same lane. Initial receipt selection remains unchanged.

@@ -12867,10 +12867,10 @@ The runtime remains private. This validates overlap for a committed file
 beside a new-file append on direct 2+1 members, not concurrent allocator
 ownership, degraded EC reads or matched OpenZFS performance.
 
-**Taken — snajpagent, hosted completion receipt rereads:** fetch the
-already-selected exact receipt copy with the hosted file payload rather
-than blocking FUSE completion. Keep initial strict selection and verify
-receipt failures, sibling progress, and cold reopen.
+**Hosted completion receipt rereads, private candidate:** fetch the pinned
+copy alongside its payload on the host read lane. Holding the reread no
+longer blocked unrelated reads on the same mount. Damage returned `EIO`;
+both Pools reopened byte-exact. See the [matched hold and fault checks](../validation/performance/hosted-ec/READ-RECEIPTS.md).
 
 **Hosted read framing, private candidate:** read the pinned raw record
 header with its payload through the host read lane. Holding that header
