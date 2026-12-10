@@ -204,6 +204,8 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-mounted-selector-drain-accepted-cut',
                     'detached-file-mounted-selector-drain-first-cut',
                     'detached-file-mounted-selector-drain-second-cut',
+                    'detached-file-mounted-selector-drain-final-cut',
+                    'detached-file-mounted-selector-drain-final-release',
                     'detached-file-mounted-selector-drain-provider-loss',
                     'detached-file-mounted-selector-prepare-cut',
                     'detached-file-mounted-selector-release', 'detached-file-mounted-selector-first-cut',
@@ -221,11 +223,13 @@ detached_file = scenario.startswith('detached-file')
 mounted_selector = scenario.startswith('detached-file-mounted-selector')
 dependency_drain = '-selector-drain-' in scenario
 accepted_cut = scenario.endswith('-drain-accepted-cut')
+final_hold = '-drain-final-' in scenario
+owner_hold = accepted_cut or final_hold
 drain_copy_cut = dependency_drain and scenario.endswith(('-first-cut', '-second-cut'))
-drain_provider_hold = dependency_drain and not (accepted_cut or drain_copy_cut)
+drain_provider_hold = dependency_drain and not (owner_hold or drain_copy_cut)
 prepare_hold = '-selector-prepare-' in scenario
 checkpoint_prepare = prepare_hold or dependency_drain
-late_open = '-selector-open' in scenario or (checkpoint_prepare and not accepted_cut)
+late_open = '-selector-open' in scenario or (checkpoint_prepare and not owner_hold)
 queued_selector = '-selector-queued' in scenario or scenario.endswith('-selector-open-loss')
 queued_loss = queued_selector and scenario.endswith('-loss')
 prepare_loss = checkpoint_prepare and scenario.endswith('-provider-loss')
@@ -379,6 +383,9 @@ class Pool:
                 mount_env['TIDEFS_TEST_DEFER_DEPENDENCY_DRAIN'] = '1'
             if accepted_cut:
                 mount_env['TIDEFS_TEST_ACCEPTED_DRAIN_GATE'] = str(gate)
+            if final_hold:
+                mount_env.update(TIDEFS_TEST_FINAL_INODE_SYNC_GATE=str(gate),
+                                 TIDEFS_TEST_TRACE_FILESYSTEM_TAIL='1')
         if host_selector:
             mount_env.pop('TIDEFS_TEST_STALL_SELECTOR_COPY', None)
         if input_budget:
@@ -799,20 +806,32 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
 
                     prior = choices()
                     assert prior[0] == prior[1] and any(prior[0])
+                    log_start_at = a.log.stat().st_size
                     arm.touch()
-                    if accepted_cut:
+                    if owner_hold:
                         gate.with_suffix('.arm').touch()
                     held.stdin.write(b's')
                     held.stdin.flush()
                     if accepted_cut:
                         until(lambda: 'exact dependency drain accepted before Store tail' in a.log.read_text(), held)
                         offset, width = (0, 0)
+                    elif final_hold:
+                        until(lambda: f'final inode sync held ino={a_inode}' in a.log.read_text(), held)
+                        offset, width = (0, 0)
                     else:
                         until(lambda: ready.is_file() and ready.stat().st_size != 0, held)
                         offset, width = map(int, ready.read_text().split())
                     assert arrived(held, 20, a_inode)  # FUSE_FSYNC
                     current = choices()
-                    if accepted_cut or drain_provider_hold:
+                    if final_hold:
+                        assert (row / 'selector-start').exists()
+                        assert current[0] == current[1] and current[0] != prior[0]
+                        assert int.from_bytes(current[0][:8], 'little') == int.from_bytes(prior[0][:8], 'little') + 1
+                        phases = a.log.read_bytes()[log_start_at:].decode()
+                        assert 'dependency drain member barrier queued' in phases and 'raw checkpoint prepare queued' in phases
+                        assert 'tidefs-tail: selected frontier=' in phases
+                        print('A has two successor selector copies but no final inode sync or reply', flush=True)
+                    elif accepted_cut or drain_provider_hold:
                         assert (offset, width) == (0, 0) and current == prior
                         until(lambda: 'dependency drain member barrier queued' in a.log.read_text(), held)
                         assert not (row / 'selector-start').exists()
@@ -828,10 +847,11 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                             assert 'raw checkpoint prepare queued' in log
                             assert (row / 'selector-start').exists()
                     slot = int(offset == 286720)
-                    assert current[slot] == prior[slot]
-                    changed = int(scenario.endswith('-second-cut') or selector_loss)
+                    if not final_hold:
+                        assert current[slot] == prior[slot]
+                    changed = 2 if final_hold else int(scenario.endswith('-second-cut') or selector_loss)
                     assert sum(before != after for before, after in zip(prior, current)) == changed
-                    if changed:
+                    if changed == 1:
                         old_generation = int.from_bytes(prior[slot][:8], 'little')
                         assert int.from_bytes(current[1 - slot][:8], 'little') == old_generation + 1
                     def check_open(path, mode, result):
@@ -850,7 +870,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     if not selector_loss:
                         second.stdin.write(b'g')
                         second.stdin.flush()
-                        if mounted_selector and not accepted_cut:
+                        if mounted_selector and not owner_hold:
                             until(lambda: arrived(second, 16, b_inode), second)
                             try:
                                 until(lambda: sibling.exists() and f'body stable before selector completion ino={b_inode}' in a.log.read_text(), second)
@@ -882,12 +902,17 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     out, err = peer_writer.communicate(timeout=6)
                     assert peer_writer.returncode == 0 and out == b'sync\n', (out, err)
                     assert not select([held.stdout, second.stdout], [], [], .6)[0]
-                    if not mounted_selector or selector_loss or accepted_cut:
+                    if not mounted_selector or selector_loss or owner_hold:
                         assert not arrived(second, 16, b_inode), 'B reached the owner while A held the selector'
                         assert not sibling.exists(), 'B reached the member while A held the selector'
                     assert choices() == current
                     if prepare_hold or drain_provider_hold or accepted_cut:
                         assert not (row / 'selector-start').exists()
+                    if final_hold:
+                        print('\n'.join(line for line in a.log.read_bytes()[log_start_at:].decode().splitlines()
+                                        if 'tidefs-tail:' in line), flush=True)
+                        # Allow B's eventual sync through the original path.
+                        gate.with_suffix('.arm').unlink()
                     if prepare_loss:
                         worker.kill()
                         assert worker.wait(timeout=5) == -signal.SIGKILL
@@ -986,7 +1011,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     elif scenario.endswith('-cut'):
                         a.kill()
                         assert held.wait(timeout=5) != 0 and second.wait(timeout=5) != 0
-                        if host_selector and not accepted_cut:
+                        if host_selector and not owner_hold:
                             log_start = a.log.stat().st_size
                             a.start('--read-only', wait=False)
                             assert a.owner.wait(timeout=5) != 0 and not mounted(a.mount)
@@ -1012,6 +1037,10 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         assert held.returncode == 0 and out == b'sync\n', (out, err)
                         if checkpoint_prepare:
                             assert (row / 'selector-start').exists()
+                        if final_hold:
+                            assert arrived(second, 16, b_inode)
+                            print(next(line for line in a.log.read_bytes()[log_start_at:].decode().splitlines()
+                                       if f'after final inode sync ino={a_inode} ' in line), flush=True)
                         assert select([second.stdout], [], [], 6)[0] and second.stdout.readline() == b'write\n'
                         assert arrived(second, 16, b_inode) and sibling.exists()
                         second.stdin.write(b's')
@@ -1026,14 +1055,14 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         a.exact()
                         assert first.read_bytes() == held_payload and other.read_bytes() == other_payload
                     a.export()
-                    if accepted_cut or not (queued_loss or (host_selector and scenario.endswith('-cut'))):
+                    if owner_hold or not (queued_loss or (host_selector and scenario.endswith('-cut'))):
                         peer.export()
                     peer.start('--read-only')
                     peer.exact()
                     assert peer_path.read_bytes() == other_payload
                     peer.export()
-                    actor = 'mount owner accepted dependency barrier before Store tail' if accepted_cut else ('shared write worker' if host_selector else 'mount owner')
-                    progress = '' if selector_loss else ('B body stable without B reply; ' if mounted_selector and not accepted_cut else
+                    actor = 'mount owner before final inode sync' if final_hold else 'mount owner accepted dependency barrier before Store tail' if accepted_cut else ('shared write worker' if host_selector else 'mount owner')
+                    progress = '' if selector_loss else ('B body stable without B reply; ' if mounted_selector and not owner_hold else
                         'no B FUSE ingress, member write or reply during hold; ')
                     print(f'{scenario}: {actor}, {changed} new selector copies during hold; {progress}'
                           'peer wrote and fsynced; both pools reopened exactly', flush=True)
