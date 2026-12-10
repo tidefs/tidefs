@@ -6673,10 +6673,11 @@ trial reduced requests, but still verified the whole selected queue on
 every commit. Matched run log SHA-256:
 `78f92b749ed9ac9962b5930927c4690891e984b2c7710e939f04241cb64bc6bc`.
 
-**Taken — snajpagent, reclaim freeze and fold contract.** Check the
-ordered debt overlay, bounded batch admission, and recovery refusal in
-the design model. This does not claim the mounted overwrite receipt,
-raw allocator, selector, or any change to the shipped recovery path.
+**Reclaim freeze and fold contract, design only.**
+[The reclaim design](design/foreground-storage-redesign.md#keep-reclaim-debt-in-the-selected-commit)
+and `ReclaimDebtFold.v` check ordered replacement, bounded admission,
+concurrent additions during a fold, and selected-state refusal. The
+mounted writer, allocator, selector, and shipped recovery are unchanged.
 
 On a fresh matched Linux rerun after shared prepare (`tidefs/tidefs@e4aeaa34d`),
 TideFS still missed the foreground gate: 25.84 operations/s versus 91.21
