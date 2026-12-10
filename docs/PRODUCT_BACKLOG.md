@@ -1944,6 +1944,16 @@ does not show that the kernel can skip it safely.
 | Aligned per-file sync run log | `555dbd8ad5e5d5792bd646beb23668df7082d7e40d45e0f1d6f2f41d392860b6` |
 | Stock FUSE request attribution | `a52faeb49e607469cf309887208dc4c2533c969c78ecb9817f56f77ff503e2c4` |
 
+**Taken — session eight, seal the same raw prefix only once.** On the
+ordinary local raw-singleton filesystem checkpoint, reuse the just-completed
+immutable dependency barrier for the initial member sync in the Store drain
+only when the same member's raw frontier and selector state still match and
+no intervening authority work needs it. Keep the Store transaction drain,
+commit anchor, readback, both selector syncs, and failure handling. The
+installed 128-file trace found 124 of these follow-on sync calls with no
+intervening writes. This excludes hosted EC, mirrored checkpoints, and
+changes to overwrite, reclaim, or accounting formats.
+
 **Reuse the verified selector barrier for ordinary singleton roots.**
 After the root and its dependencies are written, the Pool reuses the second
 selector sync only if this publication selected the receipt at the current
