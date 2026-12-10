@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! The holder never imports Pool media. Its sole consumer endpoint owns a
 //! verified direct ublk descriptor, and a clean device close alone is not a return.
-use super::super::quorum_holder::{acquire, return_grant, wait_for_handoff, paired_gids};
+use super::super::quorum_holder::{
+    acquire, paired_gids, return_grant, routing_error, wait_for_handoff,
+};
 use crate::commands::cluster::quorum::{block_deployment::HolderArgs, read_der};
 use serde::Deserialize;
 use std::{
@@ -15,6 +17,18 @@ use tidefs_block_volume_adapter_daemon::{
 };
 use tidefs_delegation_rpc::{Access, GrantOffer, Holder};
 use tidefs_pool_log::write_rpc::Client;
+
+fn attachment_acquisition_error(error: io::Error) -> io::Error {
+    // The existing route pass exhausted transport routes, but an earlier
+    // request might have committed. Report no local attachment, not no grant.
+    if routing_error(&error) {
+        return io::Error::new(
+            error.kind(),
+            "grant unconfirmed; no device attached; check voter reachability and majority health",
+        );
+    }
+    error
+}
 
 pub(super) fn attach(writer: HolderArgs, handoff: Option<u64>) -> Result<(), String> {
     launch_writer(
@@ -58,7 +72,9 @@ fn launch_writer<S>(
         let result = (|| {
             let (client, holder) = owner.start()?;
             let (id, offer) = match handoff {
-                None => rt.block_on(acquire(&client, &holder, Access::Write, 1))?,
+                None => rt
+                    .block_on(acquire(&client, &holder, Access::Write, 1))
+                    .map_err(attachment_acquisition_error)?,
                 Some(seconds) => rt.block_on(wait_for_handoff(
                     &client,
                     &holder,
@@ -147,7 +163,9 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
         .map_err(io::Error::other)?;
     let result = (|| {
         let (client, holder) = owner.start()?;
-        let (first, offer) = rt.block_on(acquire(&client, &holder, Access::Read, 1))?;
+        let (first, offer) = rt
+            .block_on(acquire(&client, &holder, Access::Read, 1))
+            .map_err(attachment_acquisition_error)?;
         // The device pin can retire after kernel and provider drain, but a
         // return must not let another holder spend this cache allowance yet.
         let (residency, _) = holder

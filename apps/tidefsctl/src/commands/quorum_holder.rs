@@ -195,7 +195,7 @@ pub(super) async fn return_serial(
     result.map_err(|e| io::Error::new(e.kind(), format!("grant {grant}: {stage} unconfirmed: {e}")))
 }
 
-fn routing_error(e: &io::Error) -> bool {
+pub(super) fn routing_error(e: &io::Error) -> bool {
     use io::ErrorKind::*;
     matches!(
         e.kind(),

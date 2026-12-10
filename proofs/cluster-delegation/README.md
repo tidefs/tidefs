@@ -196,6 +196,10 @@ An old number cannot create a reservation, and a successful retry needs the
 same serial in an open row. The non-queuing acquisition preserves writer
 exclusion. The model assumes a correctly authenticated scope and an ordered
 committed log; it does not prove enrollment, TLS or leader election.
+The operator-facing acquisition also treats exhausted routes as unconfirmed:
+transport loss does not mask an authenticated decision or a terminal error,
+and only a validated reply supplies a decision. A lost reply says nothing
+about whether the voter committed the attempt.
 
 `WriterRead.v` separates the authority's read from its later publication at the
 holder. `refused_calls_preserve_writer` checks that any number of pre-admission

@@ -1,6 +1,7 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import List PeanoNat Bool Lia.
 Require Import Holder Reservations.
+Import ListNotations.
 (* One authenticated scope/leaf; hist is the latest consumed attempt and its
    immutable intention/outcome. The table changes independently through recall,
    return and other holders' requests. A receipt alone is not current authority. *)
@@ -31,3 +32,38 @@ Theorem try_respects_exclusion b who h n m queued : safe (rows b) ->
  safe (rows (table (attempt b who h n m queued))).
 Proof. intro H. unfold attempt. destruct (_ =? _); [|exact H]. destruct queued; [exact H|].
  pose proof (safe_step b (Acquire who m) H) as K. simpl in K. destruct (acquire b who m) as [[b' t]|]; assumption. Qed.
+
+(* The operator-facing acquisition probes reuse one attempt. A route may be
+   lost without a decision, even if a voter accepted the request. The
+   transport error identifies no grant (nor does it prove one is absent).
+   A decisive answer here is an already validated reply from the voter RPC. *)
+Inductive route_observation := LostRoute (cause:nat) | TerminalError (cause:nat)
+                            | Validated (decision:answer).
+Inductive acquisition := Unconfirmed | Fatal (cause:nat) | Confirmed (decision:answer).
+Fixpoint observe_acquisition observations :=
+  match observations with
+  | [] => Unconfirmed
+  | LostRoute _ :: rest => observe_acquisition rest
+  | TerminalError cause :: _ => Fatal cause
+  | Validated decision :: _ => Confirmed decision
+  end.
+
+Theorem exhausted_routes_are_unconfirmed causes :
+  observe_acquisition (map LostRoute causes) = Unconfirmed.
+Proof. induction causes; simpl; auto. Qed.
+
+Theorem lost_routes_do_not_mask_a_decision causes result tail :
+  observe_acquisition (map LostRoute causes ++ Validated result :: tail) = Confirmed result.
+Proof. induction causes; simpl; auto. Qed.
+
+Theorem lost_routes_do_not_mask_a_terminal_error causes error tail :
+  observe_acquisition (map LostRoute causes ++ TerminalError error :: tail) = Fatal error.
+Proof. induction causes; simpl; auto. Qed.
+
+Theorem confirmed_acquisition_has_validated_reply observations result :
+  observe_acquisition observations = Confirmed result -> In (Validated result) observations.
+Proof.
+  induction observations as [|[cause|cause|decision] rest IH]; simpl; try discriminate.
+  - intros H. right. now apply IH.
+  - intros [= ->]. now left.
+Qed.
