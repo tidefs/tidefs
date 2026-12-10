@@ -65,11 +65,45 @@ impl Choice {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Selection {
     id: BlockStoreIdentity,
     choice: Choice,
     repair_slot: Option<usize>,
+}
+
+/// A candidate receipt transition has no authority to alter the live choice.
+struct Activation {
+    predecessor: Selection,
+    receipt: Option<ReceiptBirth>,
+}
+
+/// Constructed only after both ordered copies and the final first-copy check.
+struct VerifiedActivation {
+    predecessor: Selection,
+    next: Choice,
+}
+
+impl Activation {
+    fn execute(self, file: &File, path: &Path) -> Result<VerifiedActivation> {
+        self.predecessor.verify_checkpoint_predecessor(file, path)?;
+        self.execute_after_predecessor_check(file, path)
+    }
+
+    fn execute_after_predecessor_check(self, file: &File, path: &Path) -> Result<VerifiedActivation> {
+        let predecessor = self.predecessor;
+        let generation = predecessor.choice.generation.checked_add(1)
+            .ok_or_else(|| invalid("raw receipt selector generation exhausted"))?;
+        let next = Choice { generation, receipt: self.receipt };
+        let bytes = next.encode(predecessor.id);
+        let first = (generation & 1) as usize;
+        Selection::write_copy(file, path, first, &bytes)?;
+        Selection::write_copy(file, path, first ^ 1, &bytes)?;
+        // The second barrier can expose loss of the first copy. Do not
+        // accept a transition that has lost either independent witness.
+        Selection::verify_written_copy(file, path, first, &bytes)?;
+        Ok(VerifiedActivation { predecessor, next })
+    }
 }
 
 impl Selection {
@@ -178,44 +212,43 @@ impl Selection {
             // writer must still see the exact surviving choice before it
             // can reconstruct the mate or begin a new selection.
             self.verify_predecessor(file, path, Some(slot))?;
-            self.write_copy(file, path, slot, self.choice)?;
+            Self::write_copy(file, path, slot, &self.choice.encode(self.id))?;
             self.repair_slot = None;
         }
         Ok(())
     }
 
     pub fn activate(&mut self, file: &File, path: &Path, receipt: Option<ReceiptBirth>) -> Result<()> {
-        if self.needs_repair() {
+        let repaired = self.needs_repair();
+        if repaired {
             self.repair(file, path)?;
-        } else {
-            // Normally both predecessor copies must match. Otherwise the
-            // first selecting write could destroy its last surviving copy.
-            self.verify_checkpoint_predecessor(file, path)?;
         }
-        let generation = self.choice.generation.checked_add(1)
-            .ok_or_else(|| invalid("raw receipt selector generation exhausted"))?;
-        let next = Choice { generation, receipt };
-        let first = (generation & 1) as usize;
-        self.write_copy(file, path, first, next)?;
-        self.write_copy(file, path, first ^ 1, next)?;
-        // The second copy was just verified. Check the first again after
-        // the second sync so a lost first copy cannot leave an acknowledged
-        // checkpoint with only one witness. On error, leave recovery to import.
-        self.verify_written_copy(file, path, first, &next.encode(self.id))?;
-        self.choice = next;
+        let activation = Activation { predecessor: *self, receipt };
+        let verified = if repaired {
+            // Repair already checked the survivor and verified its mate.
+            activation.execute_after_predecessor_check(file, path)?
+        } else {
+            activation.execute(file, path)?
+        };
+        self.accept(verified)
+    }
+
+    fn accept(&mut self, verified: VerifiedActivation) -> Result<()> {
+        if *self != verified.predecessor {
+            return Err(invalid(CHECKPOINT_RECEIPT_SELECTION_CHANGED));
+        }
+        self.choice = verified.next;
         Ok(())
     }
 
-    fn write_copy(&self, file: &File, path: &Path, slot: usize, choice: Choice) -> Result<()> {
-        let bytes = choice.encode(self.id);
-        file.write_all_at(&bytes, SLOTS[slot])
+    fn write_copy(file: &File, path: &Path, slot: usize, bytes: &[u8; LEN]) -> Result<()> {
+        file.write_all_at(bytes, SLOTS[slot])
             .and_then(|()| file.sync_data())
             .map_err(|source| io_error("publish raw receipt selector", path, source))?;
-        self.verify_written_copy(file, path, slot, &bytes)
+        Self::verify_written_copy(file, path, slot, bytes)
     }
 
     fn verify_written_copy(
-        &self,
         file: &File,
         path: &Path,
         slot: usize,
@@ -248,16 +281,14 @@ mod tests {
         let id = BlockStoreIdentity { pool_guid: [0x56; 16], device_guid: [0x78; 16] };
         let receipt = ReceiptBirth { sequence: 24, digest: [0x24; 32] };
         Selection::initialize(file, path, id).unwrap();
-        let selection = Selection::recover(file, path, id).unwrap();
         let next = Choice { generation: 1, receipt: Some(receipt) };
         let first = (next.generation & 1) as usize;
-        selection.write_copy(file, path, first, next).unwrap();
-        selection.write_copy(file, path, first ^ 1, next).unwrap();
+        Selection::write_copy(file, path, first, &next.encode(id)).unwrap();
+        Selection::write_copy(file, path, first ^ 1, &next.encode(id)).unwrap();
         file.write_all_at(&[0; LEN], SLOTS[first]).unwrap();
         file.sync_data().unwrap();
 
-        assert!(selection
-            .verify_written_copy(file, path, first, &next.encode(id))
+        assert!(Selection::verify_written_copy(file, path, first, &next.encode(id))
             .is_err());
         assert_eq!(Selection::recover(file, path, id).unwrap().receipt(), Some(receipt));
     }
@@ -281,7 +312,7 @@ mod tests {
         erase(0);
         assert_eq!(restore().receipt(), Some(old));
         restore().repair(file, path).unwrap();
-        restore().write_copy(file, path, 0, Choice { generation: 2, receipt: Some(new) }).unwrap();
+        Selection::write_copy(file, path, 0, &Choice { generation: 2, receipt: Some(new) }.encode(id)).unwrap();
         assert_eq!(restore().receipt(), Some(new));
         erase(1);
         assert_eq!(restore().receipt(), Some(new));
