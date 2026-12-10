@@ -7113,10 +7113,16 @@ paged detached worker, namespace/content validation, or selection. No
 runtime change. Run log SHA-256:
 `c95e5b88688275119628ccde608cfd2cab70d6bf41c4f0f3c698c9449bf10fc6`.
 
-**Taken — snajpagent, rebake reuse across Pool publications.** Separate
-immutable payload evidence from transaction-bound signed validation and
-test the authority boundary when another dataset publishes. No mounted
-enablement, selector change, or manifest format change.
+**Rebake reuse across Pool publications:** a private Linux raw-member
+test kept exact source and destination placements across a sibling
+dataset publication. The old capture refused before append. A fresh
+capture selected a different typed candidate without restaging the
+128 KiB destination, and cold reopen verified both roots and the exact
+destination receipt and bytes. Rewriting the same destination bytes
+changed its placement identity. The test used opaque typed roots: it
+checks the Pool boundary, not a signed filesystem retry, custody under
+reclaim, or saved wall time. No runtime change. Run log SHA-256:
+`6509d403ab3ef1a1ab16042280576b1ae1fd0db8540ac11278da9b8bd5559492`.
 
 **Mounted rebake slot handoff, private Linux FUSE trial:** after signed
 validation, the fixture reissued the staged destination's identical receipt
