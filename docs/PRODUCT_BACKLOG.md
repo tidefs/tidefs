@@ -11402,6 +11402,10 @@ The held-append tests and all three unchanged four-client runs verified
 exact data after reopen. This fixes request admission, not performance;
 see the [rerun](../validation/performance/hosted-ec/RESULT.md#writable-open-follow-up).
 
+**Taken — snajpagent, hosted EC commit batching:** share the hosted
+append and readback for eligible queued file versions before the owner
+selects a root. Keep the FIFO order and do not weaken sync or replay.
+
 **Hosted EC sync attribution:** on the byte-exact four-client workload,
 final `fsync` accounted for 7.69–11.52 s; waiting for hosted writes
 accounted for 0.08–0.12 s. The same sixteen writes selected five or nine
