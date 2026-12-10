@@ -34,7 +34,10 @@ These are owner-process exits, not power cuts or degraded-media tests.
 Early and selected cuts used `f5af8b63c7b5c1ebbe66e12256e5c61a8055881f`;
 staged cuts and the decoder check used `3f6325c07a7e566488ac602c8f7dc7d389750540`.
 
-## Replay disproves readiness
+## Replay disproved readiness in the first prototype
+
+See the [follow-up replay evidence](INTENT-REPLAY-LEDGER.md) for the private
+range-accounting change and its remaining gates.
 
 An existing Linux subprocess fixture commits an 18-byte file, persists an
 intent that grows it to 22 bytes, and exits before publishing that intent in

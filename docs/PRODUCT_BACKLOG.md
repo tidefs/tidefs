@@ -12213,9 +12213,10 @@ The held-append tests and all three unchanged four-client runs verified
 exact data after reopen. This fixes request admission, not performance;
 see the [rerun](../validation/performance/hosted-ec/RESULT.md#writable-open-follow-up).
 
-**Taken — snajpagent, intent replay ledger:** account for covered range
-transitions when replay publishes a filesystem root on isolated media.
-Prove exact replay without double-charging the live path.
+**Intent replay ledger, private candidate:** exact write growth, overlap,
+reservation conversion, and receipted truncation on the Linux Pool replay
+path. Ordinary mounted controls passed; mounted replay and a media transition
+remain unqualified. See the [replay evidence](../validation/performance/hosted-ec/INTENT-REPLAY-LEDGER.md).
 
 **Selected filesystem ledger, private candidate:** checked counters in
 the authenticated superblock recovered with exact file bytes before and
