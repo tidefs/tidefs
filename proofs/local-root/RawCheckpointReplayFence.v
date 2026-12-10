@@ -44,3 +44,27 @@ Proof. discriminate. Qed.
 
 Print Assumptions completed_read_is_not_replaced.
 Print Assumptions an_interrupted_retry_cannot_provide_data.
+
+(* Only a used append run has a known zero stop. Cold callers and the
+   untouched selected run do not establish that online comparison. *)
+Definition stop_observation (used : bool) (observed : replay) : replay :=
+  if used then observed else Exact.
+Definition stop_writer_open (online used was_open : bool) (observed : replay) : bool :=
+  if online then writer_open was_open (inspect (stop_observation used observed)) else was_open.
+
+Theorem confirmed_online_stop_mismatch_requires_reopen : forall was_open,
+  inspect (stop_observation true Diverged) = Reopen /\
+  stop_writer_open true true was_open Diverged = false.
+Proof. now split. Qed.
+
+Theorem missing_stop_observation_does_not_fence : forall online was_open,
+  stop_writer_open online true was_open ReadFailed = was_open.
+Proof. now destruct online. Qed.
+
+Theorem uninspected_stop_does_not_change_live_guard : forall online was_open observed,
+  stop_writer_open online false was_open observed = was_open.
+Proof. now destruct online. Qed.
+
+Print Assumptions confirmed_online_stop_mismatch_requires_reopen.
+Print Assumptions missing_stop_observation_does_not_fence.
+Print Assumptions uninspected_stop_does_not_change_live_guard.

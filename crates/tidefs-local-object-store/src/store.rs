@@ -166,6 +166,8 @@ impl RawPositionedIo {
     }
 }
 
+const RAW_TAIL_TERMINATOR_CHANGED: &str = "block-device compaction tail terminator verification failed";
+
 const CHECKPOINT_RECEIPT_LOCATION_CHANGED: &str =
     "raw checkpoint predecessor receipt location changed";
 
@@ -10147,7 +10149,14 @@ impl LocalObjectStore {
             RawPositionedIo::Recovery
         };
         if !empty {
-            self.verify_block_device_tail_terminator_with_read(self.current_offset, predecessor_read)?;
+            self.verify_block_device_tail_terminator_with_read(self.current_offset, predecessor_read)
+                .inspect_err(|error| {
+                    if online && matches!(error, StoreError::InvalidOptions {
+                        reason: RAW_TAIL_TERMINATOR_CHANGED,
+                    }) {
+                        self.fence_raw_checkpoint_predecessor();
+                    }
+                })?;
         }
         // In an untouched checkpoint window the old header may be stale,
         // not zero. Replay below verifies that it cannot belong to this epoch.
@@ -11326,7 +11335,7 @@ impl LocalObjectStore {
             })?;
         if terminator != [0_u8; RECORD_HEADER_LEN] {
             return Err(StoreError::InvalidOptions {
-                reason: "block-device compaction tail terminator verification failed",
+                reason: RAW_TAIL_TERMINATOR_CHANGED,
             });
         }
         Ok(())
@@ -16640,6 +16649,15 @@ mod block_device_open_tests {
 
     #[test]
     fn raw_checkpoint_fences_a_divergent_replayed_prefix() {
+        raw_checkpoint_divergence_case(false);
+    }
+
+    #[test]
+    fn raw_checkpoint_fences_a_changed_stop_before_staging() {
+        raw_checkpoint_divergence_case(true);
+    }
+
+    fn raw_checkpoint_divergence_case(change_stop: bool) {
         let dir = tempdir().unwrap();
         let mut image = dir.path().join("member.img");
         File::create(&image).unwrap().set_len(64 << 20).unwrap();
@@ -16670,17 +16688,27 @@ mod block_device_open_tests {
         let selected = store.raw_span.unwrap();
         let frontier = (store.current_offset, store.next_sequence);
         let media = OpenOptions::new().read(true).write(true).open(&image).unwrap();
+        let corrupt_at = if change_stop { frontier.0 } else { selected.start };
         let mut header = [0; RECORD_HEADER_LEN];
-        media.read_exact_at(&mut header, selected.start).unwrap();
-        assert!(decode_header(&header, 0, selected.start).is_ok());
-        media.write_all_at(&[0; RECORD_HEADER_LEN], selected.start).unwrap();
+        media.read_exact_at(&mut header, corrupt_at).unwrap();
+        let (replacement, expected_error) = if change_stop {
+            assert_eq!(header, [0; RECORD_HEADER_LEN]);
+            // Corrupt only the stop: every byte in the selected prefix is intact.
+            let mut changed = header;
+            changed[RECORD_HEADER_LEN - 1] = 0xff;
+            (changed, RAW_TAIL_TERMINATOR_CHANGED)
+        } else {
+            assert!(decode_header(&header, 0, selected.start).is_ok());
+            ([0; RECORD_HEADER_LEN], "durable raw prefix does not match checkpoint inventory")
+        };
+        media.write_all_at(&replacement, corrupt_at).unwrap();
         media.sync_data().unwrap();
         assert!(matches!(store.checkpoint_raw_online(), Err(StoreError::InvalidOptions {
-            reason: "durable raw prefix does not match checkpoint inventory",
-        })));
+            reason,
+        }) if reason == expected_error));
+        assert!(gate.transition_requires_reopen(), "a completed predecessor mismatch must fence the Store");
         let successor = ObjectKey::from_name(b"append after divergent raw prefix");
         assert!(store.put_direct(successor, b"must not append").is_err());
-        assert!(gate.transition_requires_reopen());
         assert_eq!((store.current_offset, store.next_sequence), frontier);
         for offset in [raw_span::SELECTOR, raw_span::SELECTOR + raw_span::ALIGN] {
             let mut observed = selected.selector_bytes();
@@ -16689,7 +16717,7 @@ mod block_device_open_tests {
         }
 
         // The fixture restores exactly what it damaged; reopen is not repair.
-        media.write_all_at(&header, selected.start).unwrap();
+        media.write_all_at(&header, corrupt_at).unwrap();
         media.sync_data().unwrap();
         assert!(store.put_direct(successor, b"still fenced").is_err());
         drop(store);
