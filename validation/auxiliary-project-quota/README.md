@@ -92,6 +92,22 @@ a write or a quota change. Both members reopened with exact bytes.
 This verifies an aggregate limit configured in ext4, not a TideFS
 quota, a latency guarantee, or a physical NVMe result.
 
+## Attach with a busy auxiliary directory
+
+Append `busy-directory` to give two canonical ublk volumes the same
+auxiliary directory. When the first owns its lock, the second attaches
+without an auxiliary worker if you requested local `--pack-follow`
+without S3. The second keeps serving member data for the life of that
+attachment, even after the first releases the lock. A fresh attachment
+can then create and read packs normally.
+
+On Linux `7.0.0-44-generic`, the control `tidefs/tidefs@0842ae0af` refused
+the second attach with `MemberBusy`. With `tidefs/tidefs@c2cfa135b`, the
+second device read, wrote, and synced exact data while the first kept
+reading its original pack. One-shot copying, S3 mirroring, and a missing
+directory still refused attachment. Both members reopened with exact
+bytes. This does not qualify an authoritative pack tier or physical NVMe.
+
 ## Fill the shared filesystem
 
 Append `full` to exhaust the disposable ext4 tier without exceeding either
