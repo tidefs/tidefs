@@ -974,6 +974,10 @@ write in the gap. On `0af618bdd` and with a three-block gap it waited. No
 read replied early. Direct reads and reopen verified exact bytes. Three-block
 gaps, fully masked slices, and multiple edits on one side remain guarded.
 
+**Taken — mounted ublk reads fully covered by pending edits (snajpagent):**
+serve a bounded same-leaf read from its live export without entering the Pool
+owner. An uncovered block continues through the existing authenticated path.
+
 **Mounted ublk reads disjoint from pending edits:** in the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
 FUSE synced during a held member read that stopped immediately before a
