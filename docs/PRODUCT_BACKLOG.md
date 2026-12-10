@@ -73,10 +73,10 @@ not to a newer build or another carrier. No row qualifies a release yet.
 
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
-| Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), [sparse reopen after owner loss and offline snapshot rollback](#combined-installed-sparse-restore), one-member corruption repair on a mirror, and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. | Close the matched FUSE performance gaps. On [`87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c), `generic/001` took 7.84× as long as ext4 RAID1 (limit 1.25×), and the fixed source-tree slice took 19.97× as long as OpenZFS. The six-pass near-full FUSE test still fails on pass two in strict and writeback mode. Repeat reuse and recovery on the accepted build. |
+| Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), [sparse reopen after owner loss and offline snapshot rollback](#combined-installed-sparse-restore), one-member corruption repair on a mirror, [mounted quota refusal](#installed-filesystem-quota-and-nonvoting-block-learner), and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. | Close the matched FUSE performance gaps. On [`87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c), `generic/001` took 7.84× as long as ext4 RAID1 (limit 1.25×), and the fixed source-tree slice took 19.97× as long as OpenZFS. The six-pass near-full FUSE test still fails on pass two in strict and writeback mode. Repeat reuse and recovery on the accepted build. |
 | Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the [combined `2927043d` build](#local-block-volume-and-shared-transaction-owner). | The [matched ublk run on `87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c) reopened exactly but reached 39.79% of zvol throughput at 1.86× its p95 latency. Retest after reducing durable write cost. |
 | Clustered mounted filesystem | [Installed `fa69cacc`](#m5-installed-deployment-generator-and-clustered-recovery) rejected minority read, write and sync; after both lost-reply cuts, all three original members reopened with the exact selected edits. | Bound capacity refusal, replay, and fencing across the supported roster; repeat on the accepted build. The mounted rename improvement is not matched OpenZFS acceptance. |
-| Clustered block volume | [Installed `fa69cacc`](#m5-installed-deployment-generator-and-clustered-recovery) used the deployment-based ublk reader to recover every block in the 8- and 1,024-block runs after all voters restarted. A lone voter refused a fresh reader. [Direct Linux writer and voter-hosted RXE reader failover](#installed-direct-linux-ublk-failover) passed on `18577b24`. The [maintenance hold and exact resume](#integrated-filesystem-block-and-administration-checks) passed independently on `d3473f85`. | Repeat sustained I/O and leader/route-loss tests on the accepted build. These runs do not explain every earlier healthy `EIO`. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
+| Clustered block volume | [Installed `fa69cacc`](#m5-installed-deployment-generator-and-clustered-recovery) used the deployment-based ublk reader to recover every block in the 8- and 1,024-block runs after all voters restarted. A lone voter refused a fresh reader. [Direct Linux writer and voter-hosted RXE reader failover](#installed-direct-linux-ublk-failover) passed on `18577b24`. The [maintenance hold and exact resume](#integrated-filesystem-block-and-administration-checks) passed independently on `d3473f85`. The [nonvoting learner](#installed-filesystem-quota-and-nonvoting-block-learner) passed on `3034212a`. | Repeat sustained I/O and leader/route-loss tests on the accepted build. These runs do not explain every earlier healthy `EIO`. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
 
 Across all rows, record installation, administration, data and error behavior,
 recovery cuts, and the applicable [performance results](TEST_SIGNAL_POLICY.md#performance-acceptance)
@@ -184,6 +184,51 @@ the effect of inode packing, block-map changes, or any single source change.
 | Archive comparison | `d027e2ed24b229803c986931cf5999c757755a22aa6a0c65a3d81004568a17df` |
 | Named block comparison | `1471d2a6a863f21bb44aa893b278eb88a50b57942b488acc94f3d87e2778fd1e` |
 | `generic/001` comparison | `1d52bb8426694d3003f12ec2689bb563eda5ff12ae278c2a9094f5bc28b51521` |
+
+### Installed filesystem quota and nonvoting block learner
+
+The default Nix install from `3034212aba40967e2edc74b302cfe4c29c922bef`
+passed both checks on Linux `7.0.0-44-generic`:
+
+- [Mounted quota](../validation/local-fuse-quota/run.py) distinguished
+  `EDQUOT` for reservation and write from `ENOSPC` on the unlimited
+  sibling sharing the same Pool. After export and reopen, accepted bytes
+  matched and the limited dataset still returned `EDQUOT`.
+- [Nonvoting block learner](../validation/clustered-ublk-cut/run.py)
+  refused admission and readiness without an original quorum, and refused
+  a same-name learner with the wrong leaf identity. The correctly admitted
+  learner remained nonvoting and could not serve a holder after restart
+  with the original voters. A separate successor read both original blocks,
+  then wrote, synced, and verified a third using Linux ublk. The KVM guests
+  shared one host. This does not qualify voter replacement, physical fault
+  domains, or sustained block performance.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Installed `tidefsctl` | `4c096e1a65f36404ac4c7088067ff61ef6072173805ad22f0d44c0e1c72589ab` |
+| Mounted quota | `041da6c2aaaa08b2fcd1b7f1eec8f793dfc45a70514ae164af9c76d86072b3e5` |
+| Block learner | `d97cb1d1c9b8cb5cbe9eea2b9008c7c1f80f6b72651e0e7ca5d31a633bb8b995` |
+| Block learner switch trace | `7fd48efd67b58a2aa3d00bfe5f1cdc01c57c1a51d9dd994c2df1f8e6d98a6931` |
+
+### Where the mirrored FUSE copy chain spends time
+
+A separate stock-kernel trace of the installed `87f53f6c` binary used the
+same `generic/001` body and passed the independent exact copy check. The
+instrumented row took 54.819 s. All 200 renames and all 1,807 copy requests
+succeeded. Rename requests accounted for 26.769 s, including 10.396 s in
+root persistence and 10.124 s in reclaim; the final scoped sync accounted
+for just 0.705 s. Copy requests accounted for another 14.909 s. The trace
+paired every rename with its own publication and final sync, with no
+missing probe records or overlapping rename requests. Two requests that
+finish in order still need independent durable evidence; this trace does
+not justify dropping the final sync or shortening reclaim protection.
+
+Use the stock trace to pick the next experiment, not to evaluate the
+performance gate: Linux did not forward `SYNCFS` on this boot. The matched
+alternate-kernel result above is still a miss. Trace SHA-256:
+`fd08e6b5b58e60c25d6f3be552a8527e03899b22c74fa78965988a73a1292740`.
+Attribution SHA-256:
+`77d3fc7a69be603ec5a0255e7602768cb856b4442831ea9ce82673ab91812d8d`.
 
 ### Installed support bundle
 
