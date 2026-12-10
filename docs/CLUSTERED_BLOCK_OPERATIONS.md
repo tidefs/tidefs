@@ -1,0 +1,47 @@
+# Operate a clustered Linux block volume
+
+This guide covers the canonical volume opened through `tidefsctl` and
+Linux ublk. It does not cover clustered FUSE or local block exports.
+
+## Provision and start
+
+Follow [initial voter provisioning](../validation/clustered-ublk-cut/README.md#prepare-the-initial-voter-media)
+to issue host-owned credentials, verify an exported seed, and generate
+the public deployment bundle. Use your own keys, addresses, and dedicated
+blank member disks. You do not need the test runner or its credentials.
+If seed installation is interrupted, do not enroll the partially written
+disk. Verify the source and use a blank target.
+
+Keep the original seed and its verification report, the complete public
+deployment bundle, and each voter's recorded journal ID. Keep the actual
+journals and private keys separate from the member disks they protect.
+Keep each holder's persistent state and key on its own host. If you plan
+to [hold acquisitions for maintenance](../validation/clustered-ublk-cut/README.md#hold-block-acquisition-for-planned-maintenance),
+enroll a separate operator credential when you generate the deployment.
+
+Once voters have opened their members, check
+[committed reservations](../validation/clustered-ublk-cut/README.md#check-committed-reservations)
+before investigating a blocked attachment. Use the
+[writer attachment](../validation/clustered-ublk-cut/README.md#attach-the-initial-writer)
+or [reader attachment](../validation/clustered-ublk-cut/README.md#read-the-recovered-volume-through-rxe)
+procedure for the device. Read-only attachment requires a working RDMA
+route; it does not fall back to TCP for cold payloads.
+
+## Recover without changing authority
+
+Use the evidence you still have to choose the recovery procedure.
+
+| Situation | What to do |
+| --- | --- |
+| Voter restarted and its member, journal, and keys survived | Reopen the same slot with the same media, journal, and keys. Do not start a new journal or pass `--create` if the journal already contains Raft state. |
+| Stopped original voter lost only its member disk | Follow [offline member rebuild](../validation/clustered-ublk-cut/README.md#rebuild-a-stopped-voters-member-disk). Use the verified seed and that slot's surviving journal, recorded journal ID, and original keys. Rebuild only the member, then restart and verify fresh quorum status. |
+| Status is `unknown` or attachment reports `grant unconfirmed` | Restore voter connectivity and check the deployment identities. An unknown result is neither an empty grant list nor evidence that a request did not commit. Do not reset holder state or attempt to replace the grant. |
+| An existing holder still owns a grant | [Request exact recall](../validation/clustered-ublk-cut/README.md#request-recall-of-a-live-block-grant) or use [orderly writer handoff](../validation/clustered-ublk-cut/README.md#request-an-orderly-writer-handoff). Close users of the old device and wait for the committed return. A recall receipt alone does not confirm drain or return. |
+| The holder drained but could not confirm return | [Recover the exact return](../validation/clustered-ublk-cut/README.md#recover-a-drained-block-grant-return) on the original holder with its key, state, and grant serial. This requires the valid saved checkpoint. |
+| The slot's journal was lost along with its member, or the journal no longer matches | Do not use member rebuild to replace the journal. Keep the remaining copies and check whether a live quorum is still available. |
+| No quorum can be restored, or a holder cannot prove drain | Preserve the remaining journals, member disks, and holder state. Do not reinitialize them, infer a return from process exit, or treat a disappeared device as a fence. The CLI has no force-release or lost-quorum recovery operation for this volume. |
+
+A confirmed status describes a committed position. Even an empty grant
+list does not authorize an attachment; the attachment still needs its own
+grant. A maintenance hold blocks new acquisition. It does not drain an
+existing holder or prove that a machine or RDMA endpoint is fenced.

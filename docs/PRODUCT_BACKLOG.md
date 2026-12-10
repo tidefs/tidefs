@@ -19512,12 +19512,11 @@ an interrupted rebuild on the installed Linux CLI. Covers `cluster
 volume-learner`, canonical block replay, and the ublk validation runner. Does
 not restore a lost journal, change membership, or release a holder grant.
 
-**Taken — session nine, clustered block operator recovery guide:** make the
-installed CLI procedures discoverable and distinguish the evidence required
-for safe restart, grant return, member rebuild, and refusal when authority
-cannot be confirmed. Cover the canonical Linux block path in the docs index
-and a short operator guide, without duplicating the command recipes or adding
-a force operation. No FUSE or release-support claim.
+**Landed — clustered block operator recovery guide.** The docs index links
+to the provisioning and recovery procedures for the installed Linux block
+CLI. The guide distinguishes restart, member-only rebuild, and exact grant
+return from cases where the operator must preserve state and stop. No FUSE
+or force-release operation was added.
 
 **Taken — release integration agent:** qualify the first quorum-backed
 canonical FUSE mutation and readback. Use the same logical filesystem
