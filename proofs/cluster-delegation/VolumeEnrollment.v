@@ -239,3 +239,34 @@ Theorem deployment_generation_publishes_only_validated_inputs root pins checked 
   publish_deployment None root pins checked = Some bundle ->
   checked = true /\ deployment_root bundle = root /\ deployment_pins bundle = pins.
 Proof. destruct checked; [intros H; now inversion H|discriminate]. Qed.
+
+(* The reader and its source must be distinct read rows of the one validated
+   deployment. A private endpoint selects a route, not a domain, voter set,
+   source incarnation, or quorum grant. Here a row carries its pin and incarnation. *)
+Definition reader_projection (read_row : nat -> option (nat * nat))
+    (domain : nat) (services : list nat) reader source key :=
+  match read_row reader, read_row source with
+  | Some (pin, _), Some (_, epoch) =>
+      if (pin =? key) && negb (reader =? source)
+      then Some (domain, services, epoch) else None
+  | _, _ => None
+  end.
+
+Theorem reader_projection_uses_exact_read_rows rows domain services reader source key result route epoch :
+  reader_projection rows domain services reader source key = Some (result, route, epoch) ->
+  result = domain /\ route = services /\ reader <> source /\
+  exists own_epoch source_pin,
+    rows reader = Some (key, own_epoch) /\ rows source = Some (source_pin, epoch).
+Proof.
+  unfold reader_projection.
+  destruct (rows reader) as [[p re]|]; [|discriminate].
+  destruct (rows source) as [[sp se]|]; [|discriminate].
+  destruct ((p =? key) && negb (reader =? source)) eqn:C; [|discriminate].
+  intros H; inversion H; subst. apply andb_true_iff in C as [P D].
+  apply Nat.eqb_eq in P; subst p. apply negb_true_iff in D. apply Nat.eqb_neq in D.
+  repeat split; try assumption. now exists re, sp.
+Qed.
+
+Theorem reader_projection_needs_a_committed_grant rows domain services reader source key :
+  writer_may_serve (reader_projection rows domain services reader source key) false = false.
+Proof. unfold writer_may_serve. now destruct (reader_projection rows domain services reader source key). Qed.
