@@ -1212,6 +1212,31 @@ payload limit with 5,874,130,944 bytes still reported available. OpenZFS 2.4.1
 with `sync=standard` completed 200,000 entries and verified the files and data
 after clean import. This was not a matched power cut.
 
+A matched whole-guest cut now covers 200,000 wide names, 8,192 side
+names and 2 GiB. Three serial QEMU/KVM arms used Linux 7.0.0-44, two vCPUs,
+2 GiB RAM and fresh 8 GiB raw images with identical partition geometry and
+`cache=none`. The same client called `fsync` on each 64 MiB payload file,
+every 2,048 directory creates and the mount root. At the final sync marker
+QEMU was killed; a fresh writable import verified all names and bytes then
+exported. Both OpenZFS 2.4.1 arms (`sync=standard`, 128 KiB records,
+compression and dedup off, 512 MiB ARC limit) and the TideFS foreground
+strict FUSE candidate (`a398b131`, not on `master`) passed recovery.
+
+| Measured step | OpenZFS before / after | TideFS |
+| --- | ---: | ---: |
+| Write and sync 2 GiB | 3.12 / 3.03 s | 36.46 s |
+| Create and sync 208,192 names | 6.44 / 6.36 s | 110.29 s |
+| Fresh guest launch to writable mount | 5.79 / 6.91 s | 41.81 s |
+| List and verify 200,000 names | 87 / 68 ms | 470 ms |
+| Side lookup p95 during listing | 32 / 27 µs | 220 µs |
+| Read and verify 2 GiB | 1.36 / 1.36 s | 13.02 s |
+
+This is a performance failure for this workload, not a physical power-loss
+result or a measurement of the retirement patch's effect. Within TideFS,
+create/close accounted for 62.19 s and directory sync 48.10 s. Removing
+one reclaim pass alone cannot close the gap. Combined QA log SHA-256:
+`fc53661fd798487a493126135c180322ec65aa2d309701d3ca5a47a060803e48`.
+
 The mounted RAM directory now uses sorted inline rows up to a 1 KiB encoded
 body, then byte-bounded leaves under a counted, copy-on-write tree. It returns
 to inline at 512 bytes so repeated boundary edits do not switch formats.
