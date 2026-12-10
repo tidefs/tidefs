@@ -202,3 +202,10 @@ Theorem replaced_hosted_file_never_replies_old exact generation clean :
   may_reply_hosted_file exact generation false clean = false.
 Proof. now destruct exact, generation. Qed.
 Print Assumptions replaced_hosted_file_never_replies_old.
+
+Definition may_reply_hosted_ec (first second assembled : bool) := first && second && assembled.
+
+Theorem unverified_hosted_ec_shard_prevents_reply first assembled :
+  may_reply_hosted_ec first false assembled = false.
+Proof. now destruct first. Qed.
+Print Assumptions unverified_hosted_ec_shard_prevents_reply.

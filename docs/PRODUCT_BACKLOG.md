@@ -11186,9 +11186,24 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, ordinary hosted EC reads:** serve clean,
-receipt-bound 2+1 file data through the host read lane. Test same-mount
-progress, shard verification, and exact cold reopen.
+**Ordinary hosted EC reads, private candidate:** `7776cef2a` routes
+clean file chunks on healthy, direct 2+1 Pools through the host read lane.
+The Pool checks the exact placement receipt on all three members, pins
+both data shards before posting, then verifies each shard and the assembled
+chunk. It does not read parity payloads or repair from the foreground path.
+
+Two disposable Linux runs observed both data shards and a same-mount
+buffered sibling read completing before the held shard was released. The
+prior candidate bypassed the lane. Corruption confined to the second data
+shard returned `EIO` on a direct read; the clean retry and cold reopen
+were exact. Singleton rewrite and hosted write queue controls also passed
+(`832fbecb9`).
+
+The runtime remains private. These tests cover the read-only, healthy 2+1
+carrier. On unsupported placement the existing path remains in use; a
+failure after posting is returned rather than silently retried. Writable
+EC overlap, degraded-read semantics and matched OpenZFS performance
+remain unqualified.
 
 **Writable singleton hosted reads, private candidate:** `a5c489449`
 returns to FUSE ingress while the provider reads immutable records. Before
