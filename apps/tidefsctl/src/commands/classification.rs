@@ -949,6 +949,13 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         routing: RoutingSemantics::NoLivePoolState,
         summary: "replay a checkpointed block holder return without reopening admission",
     },
+    #[cfg(all(feature = "cluster", feature = "block-volume", target_os = "linux"))]
+    CommandSurface {
+        path: "cluster volume-recall",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::NoLivePoolState,
+        summary: "request an exact block grant recall without confirming drain or return",
+    },
     #[cfg(all(feature = "cluster", target_os = "linux"))]
     CommandSurface {
         path: "cluster volume-create-deployment",

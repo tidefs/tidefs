@@ -71,6 +71,10 @@ pub enum ClusterCommand {
     #[cfg(feature = "block-volume")]
     VolumeRecoverReturn(quorum::block_deployment::RecoverReturnArgs),
 
+    /// Request recall of one block grant using that holder's credential
+    #[cfg(feature = "block-volume")]
+    VolumeRecall(quorum::block_deployment::RecallArgs),
+
     /// Create a verified, public deployment bundle for three initial block voters
     #[cfg(target_os = "linux")]
     VolumeCreateDeployment(quorum::block_deployment::create::Args),
@@ -269,6 +273,15 @@ pub fn handle_cluster(cmd: ClusterCommand) {
             Ok(false) => process::exit(2),
             Err(e) => {
                 eprintln!("cluster volume-recover-return: {e}");
+                process::exit(1);
+            }
+        },
+        #[cfg(feature = "block-volume")]
+        ClusterCommand::VolumeRecall(args) => match quorum::block_deployment::recall(args) {
+            Ok(true) => (),
+            Ok(false) => process::exit(2),
+            Err(e) => {
+                eprintln!("cluster volume-recall: {e}");
                 process::exit(1);
             }
         },

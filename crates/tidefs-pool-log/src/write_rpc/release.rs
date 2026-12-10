@@ -179,6 +179,19 @@ impl Client {
     pub async fn poll_recall(&self, id: u64, h: &Holder, grant: Nz) -> io::Result<RecallPoll> {
         self.recall_call(id, h, grant, false).await
     }
+
+    /// Ask quorum to recall this credential's exact block grant. The index
+    /// names the recall, not a drain or return. Does not touch the holder gate.
+    pub async fn request_block_recall(&self, id: u64, scope: Scope, grant: Nz) -> io::Result<Nz> {
+        if !self.domain.canonical_volume() {
+            return Err(denied());
+        }
+        self.recall_round(id, scope, grant, true)
+            .await?
+            .map(|r| r.correlation)
+            .ok_or_else(bad)
+    }
+
     async fn recall_call(
         &self,
         id: u64,
@@ -186,15 +199,35 @@ impl Client {
         grant: Nz,
         voluntary: bool,
     ) -> io::Result<RecallPoll> {
+        let (scope, leaf) = h.principal();
+        if leaf != &self.leaf {
+            return Err(denied());
+        }
+        let Some(recall) = self.recall_round(id, scope, grant, voluntary).await? else {
+            return Ok(RecallPoll::NoRecall);
+        };
+        h.recall(&recall)
+            .map(|permit| match permit {
+                Some(p) => RecallPoll::Ready(p),
+                None => RecallPoll::Draining,
+            })
+            .map_err(|_| denied())
+    }
+
+    async fn recall_round(
+        &self,
+        id: u64,
+        scope: Scope,
+        grant: Nz,
+        voluntary: bool,
+    ) -> io::Result<Option<Recall>> {
         let (call, reply_kind) = if voluntary {
             (ASK, ROUND)
         } else {
             (POLL, POLLED)
         };
         let p = self.recall_peer(id)?;
-        let (scope, leaf) = h.principal();
-        if (scope.pool, scope.dataset, leaf) != (self.domain.pool, self.domain.dataset, &self.leaf)
-        {
+        if (scope.pool, scope.dataset) != (self.domain.pool, self.domain.dataset) {
             return Err(denied());
         }
         let _credit = self.recall_credit()?;
@@ -234,23 +267,18 @@ impl Client {
                 return Err(bad());
             }
             if !voluntary && b[32..].iter().all(|&x| x == 0) {
-                return Ok(RecallPoll::NoRecall);
+                return Ok(None);
             }
             if nz(&b, 40)? != Nz::MIN {
                 return Err(bad());
             }
-            h.recall(&Recall {
+            Ok(Some(Recall {
                 scope,
                 grant,
                 term: nz(&b, 32)?,
                 config: Nz::MIN,
                 correlation: nz(&b, 48)?,
-            })
-            .map(|permit| match permit {
-                Some(p) => RecallPoll::Ready(p),
-                None => RecallPoll::Draining,
-            })
-            .map_err(|_| denied())
+            }))
         })
         .await
         .map_err(|_| io::ErrorKind::TimedOut)?

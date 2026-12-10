@@ -114,6 +114,16 @@ pub struct StatusArgs {
 
 #[cfg(feature = "block-volume")]
 #[derive(clap::Args, Debug)]
+pub struct RecallArgs {
+    #[command(flatten)]
+    identity: HolderIdentityArgs,
+    /// Exact live grant serial belonging to this credential
+    #[arg(long)]
+    grant: std::num::NonZeroU64,
+}
+
+#[cfg(feature = "block-volume")]
+#[derive(clap::Args, Debug)]
 pub struct RecoverReturnArgs {
     #[command(flatten)]
     identity: HolderIdentityArgs,
@@ -644,6 +654,34 @@ pub(in crate::commands::cluster) fn status(args: StatusArgs) -> io::Result<bool>
         println!("Reservation status only; not device liveness or fencing evidence.");
     }
     Ok(true)
+}
+
+#[cfg(feature = "block-volume")]
+pub(in crate::commands::cluster) fn recall(args: RecallArgs) -> io::Result<bool> {
+    use crate::commands::quorum_holder::route;
+
+    let _local = crate::commands::authz::require_local_only("cluster volume-recall");
+    let deploy = validate(&args.identity.deployment)?;
+    let enrollment = deploy.enrolled(&args.identity.holder)?;
+    let HolderIdentity { scope, chain, key } = deploy.holder_identity(enrollment, &args.identity.private_key)?;
+    let client = Client::new(deploy.domain, deploy.services, deploy.roots, chain, key)?;
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(route(1, async |slot| client.request_block_recall(slot, scope, args.grant).await));
+    let holder = canonical_hex(scope.holder);
+    let inc = scope.incarnation;
+    let grant = args.grant;
+    match result {
+        Ok((slot, index)) => {
+            println!("recall confirmed: holder {holder} incarnation {inc} grant {grant} marked at index {index} (voter {slot}); return and fencing not confirmed");
+            Ok(true)
+        }
+        Err(e) => {
+            eprintln!("recall unconfirmed: holder {holder} incarnation {inc} grant {grant}: {e}; verify status and holder drain before handoff");
+            Ok(false)
+        }
+    }
 }
 
 #[cfg(feature = "block-volume")]
