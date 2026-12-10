@@ -237,6 +237,37 @@ static int span_generation(int raw, uint64_t *generation)
     return *generation != 0;
 }
 
+static void wait_for_inventory_retry(int raw, uint64_t before)
+{
+    uint64_t after = 0;
+    for (unsigned wait = 0; wait < 300; ++wait) {
+        if (span_generation(raw, &after) && after > before) break;
+        usleep(10000);
+    }
+    if (after <= before) {
+        puts("M2:ublk-idle-retirement-no-retry");
+        exit(1);
+    }
+    printf("M2:ublk-idle-retirement-retried before=%llu after=%llu\n",
+           (unsigned long long)before, (unsigned long long)after);
+}
+
+static void verify_idle_checkpoint_retry(int raw)
+{
+    unsigned long long before, birth;
+    FILE *observed = fopen("/checkpoint-predecessor-observed", "r");
+    CHECK(observed && fscanf(observed, "%llu %llu", &before, &birth) == 2);
+    CHECK(fclose(observed) == 0 && birth > 0);
+    wait_for_inventory_retry(raw, before);
+    unsigned char first[80], second[80];
+    uint64_t selected;
+    CHECK(pread(raw, first, sizeof first, 282624) == sizeof first);
+    CHECK(pread(raw, second, sizeof second, 286720) == sizeof second);
+    memcpy(&selected, first + 8, sizeof selected);
+    CHECK(!memcmp(first, second, sizeof first) && le64toh(selected) == birth);
+    printf("M2:ublk-idle-checkpoint-unchanged-receipt birth=%llu\n", birth);
+}
+
 /* Keep the same direct descriptor open from the first overwrite through the
  * host crash marker. Use distinct nonzero pages so reuse can't pass on holes. */
 static void volume_reuse(const char *phase, const char *path, const char *member)
@@ -245,7 +276,8 @@ static void volume_reuse(const char *phase, const char *path, const char *member
     const off_t base = 1 << 20, fresh = 2 << 20, guard = 4 << 20;
     int seed = !strcmp(phase, "volume-reuse-seed");
     int churn = !strcmp(phase, "volume-reuse-churn");
-    int retry = !strcmp(phase, "volume-reuse-retry");
+    int predecessor_retry = !strcmp(phase, "volume-reuse-retry-predecessor");
+    int retry = predecessor_retry || !strcmp(phase, "volume-reuse-retry");
     int snapshot = !strcmp(phase, "volume-reuse-snapshot");
     churn |= retry;
     CHECK(seed || churn || snapshot || !strcmp(phase, "volume-reuse-verify"));
@@ -270,33 +302,43 @@ static void volume_reuse(const char *phase, const char *path, const char *member
             state ^= state << 17;
             page[i] = (unsigned char)state;
         }
-        if (pwrite(fd, page, FRAME, base + ((write - 1) % PAGES) * FRAME) != FRAME || fdatasync(fd)) {
+        if (predecessor_retry && !injected && write == 1) {
+            int arm = open("/fail-idle-checkpoint-predecessor-once", O_WRONLY | O_CREAT | O_EXCL, 0600);
+            CHECK(arm >= 0 && close(arm) == 0);
+        }
+        ssize_t written = pwrite(fd, page, FRAME, base + ((write - 1) % PAGES) * FRAME);
+        int write_errno = errno;
+        if (predecessor_retry && !injected && !access("/checkpoint-predecessor-observed", F_OK)) {
+            // No further user I/O until the idle worker advances the raw
+            // selection. The selecting Pool receipt must remain unchanged.
+            verify_idle_checkpoint_retry(raw);
+            injected = 1;
+            if (written == -1) {
+                // The armed write may discover the injected read failure
+                // before credit is granted. Retry only that marked request.
+                CHECK(write_errno == EIO || write_errno == EINVAL);
+                --write;
+                continue;
+            }
+        }
+        if (written != FRAME || fdatasync(fd)) {
             fprintf(stderr, "overwrite %u: %s\n", write, strerror(errno));
             exit(1);
         }
-        if (retry && !injected && write >= 512 && write < NEW_AT) {
-            uint64_t before = 0, after = 0;
+        if (retry && !predecessor_retry && !injected && write >= 512 && write < NEW_AT) {
+            uint64_t before = 0;
             CHECK(span_generation(raw, &before));
-            int arm = open("/fail-idle-retirement-read-once",
-                           O_WRONLY | O_CREAT | O_EXCL, 0600);
+            const char *fault = "/fail-idle-retirement-read-once";
+            int arm = open(fault, O_WRONLY | O_CREAT | O_EXCL, 0600);
             CHECK(arm >= 0 && close(arm) == 0);
-            for (unsigned wait = 0; wait < 8 && !access("/fail-idle-retirement-read-once", F_OK); ++wait)
+            for (unsigned wait = 0; wait < 8 && !access(fault, F_OK); ++wait)
                 usleep(10000);
-            if (access("/fail-idle-retirement-read-once", F_OK)) {
+            if (access(fault, F_OK)) {
                 CHECK(errno == ENOENT);
                 injected = 1;
-                for (unsigned wait = 0; wait < 300; ++wait) {
-                    if (span_generation(raw, &after) && after > before) break;
-                    usleep(10000);
-                }
-                if (after <= before) {
-                    puts("M2:ublk-idle-retirement-no-retry");
-                    exit(1);
-                }
-                printf("M2:ublk-idle-retirement-retried before=%llu after=%llu\n",
-                       (unsigned long long)before, (unsigned long long)after);
+                wait_for_inventory_retry(raw, before);
             } else {
-                CHECK(unlink("/fail-idle-retirement-read-once") == 0);
+                CHECK(unlink(fault) == 0);
             }
         }
         if (write == NEW_AT) {

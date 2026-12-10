@@ -16367,6 +16367,37 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_checkpoint_incomplete_read_keeps_prior_attempts_at_the_same_frontier() {
+        let dir = tempdir().unwrap();
+        let image = dir.path().join("member.img");
+        File::create(&image).unwrap().set_len(64 << 20).unwrap();
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let mut store = LocalObjectStore::open_block_device_writable_existing(
+            &image, block_options(48 << 20), id,
+        ).unwrap();
+        let obsolete = ObjectKey::from_name(b"released before the incomplete read");
+        store.put(obsolete, &vec![0xb2; 40 << 20]).unwrap();
+        store.delete_and_retire_raw_current(obsolete).unwrap();
+        store.sync_strict_pool_authority().unwrap();
+
+        let ordinary = store.begin_raw_online_checkpoint(None).unwrap();
+        assert!(!store.raw_online_checkpoint_due());
+        store.refund_unread_raw_checkpoint_attempt(ordinary);
+        assert!(store.raw_online_checkpoint_due());
+
+        let _no_fit = store.begin_raw_online_checkpoint(None).unwrap();
+        let first = Some([1; 32]);
+        let second = Some([2; 32]);
+        let _no_fit = store.begin_raw_online_checkpoint(first).unwrap();
+        let interrupted = store.begin_raw_online_checkpoint(second).unwrap();
+        store.refund_unread_raw_checkpoint_attempt(interrupted);
+        assert!(!store.raw_online_checkpoint_due());
+        assert!(store.begin_raw_online_checkpoint(first).is_none());
+        assert!(store.begin_raw_online_checkpoint(second).is_some());
+    }
+
+    #[test]
     fn raw_checkpoint_retries_after_closing_a_batch_without_appends() {
         let dir = tempdir().unwrap();
         let mut image = dir.path().join("member.img");
