@@ -14831,13 +14831,21 @@ writer also survived leader loss, verified two exact blocks and a hole
 after rebind and reattach, and refused a minority write. Physical RDMA
 and administrative grant recovery remain unqualified.
 
-**Taken — session nine, live block reservation status:** query an
-authenticated block quorum from the shared deployment without starting a
-holder or changing reservations. Report the applied position and committed
-grants, or explicitly report unknown when a current majority cannot
-confirm. Do not equate reported grants with local device liveness or use
-status as fencing evidence. Preserve FUSE, read-frame routes, membership
-and recovery behavior.
+`b0b8fe2a6` adds `cluster volume-status`. An enrolled writer can query
+reservations against the sealed roster without opening holder state or
+changing a grant. The installed package at `b5273ab82` passed the four
+focused tests, including wrong-roster refusal and confirmed empty vs.
+active status. A lone Linux voter returned `unknown`; a restarted
+majority reported the original writer after minority I/O failed. Exact
+readback over software RXE passed after a full voter restart. Status is
+not device liveness or fencing evidence.
+
+**Taken — session nine, canonical block seed installation:** install a
+verified, offline, single-member block seed onto an explicitly selected
+blank Linux device under exclusive custody. Verify the destination before
+enrollment; do not copy bound media or create a voter journal. Keep the
+filesystem seed workflow and raw relocation ownership unchanged. Qualify
+refusal and interrupted installation before claiming the operator path.
 
 **Taken — release integration agent:** qualify the first quorum-backed
 canonical FUSE mutation and readback. Use the same logical filesystem
