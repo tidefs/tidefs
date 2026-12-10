@@ -163,6 +163,7 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-receipt-saturation-cut', 'detached-file-receipt-saturation-control',
                     'detached-file-receipt-saturation-provider-loss',
                     'detached-file-frame', 'detached-file-frame-single',
+                    'detached-file-node-credit', 'detached-file-node-credit-control',
                     'detached-file-frame-cross-pool', 'detached-file-frame-provider-loss',
                     'detached-file-frame-owner-loss', 'detached-file-frame-predecessor',
                     'detached-file-receipt-buffered', 'detached-file-receipt-buffered-cut',
@@ -175,7 +176,9 @@ buffered_cross_pool = buffered and scenario.endswith('-cross-pool')
 leaf_receipt = scenario.startswith('detached-file-leaf')
 leaf_control = scenario == 'detached-file-leaf-control'
 leaf_corrupt = scenario == 'detached-file-leaf-corrupt'
-frame_compute = scenario.startswith('detached-file-frame')
+node_credit = scenario.startswith('detached-file-node-credit')
+node_control = node_credit and scenario.endswith('-control')
+frame_compute = scenario.startswith('detached-file-frame') or node_credit
 frame_cross_pool = scenario.endswith('-frame-cross-pool')
 frame_single = scenario.endswith('-frame-single')
 frame_provider_loss = scenario.endswith('-frame-provider-loss')
@@ -207,6 +210,13 @@ assert sp.check_output(['findmnt', '-rn', '-M', runtime, '-o', 'FSTYPE'],
                        text=True).strip() == 'tmpfs'
 directory = runtime / 'foreground-io'
 directory.mkdir(mode=0o700)
+if node_credit and not node_control:
+    slots = directory / 'body-slots'
+    slots.mkdir(mode=0o700)
+    for name, value in [('limit', b'1\n'), ('slot-0', b'')]:
+        fd = os.open(slots / name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.write(fd, value)
+        os.close(fd)
 env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
 env.pop('LD_PRELOAD', None)
 guard = random.Random(37).randbytes(256 << 10)
@@ -418,6 +428,11 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                                TIDEFS_TEST_STALL_FRAME='1',
                                TIDEFS_TEST_STALL_MEMBER='/memfd:tidefs-frame-input (deleted)',
                                TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / ('b' if frame_cross_pool else 'a') / 'member'))
+        if node_credit:
+            service_env.pop('TIDEFS_TEST_STALL_FRAME')
+            service_env.update(TIDEFS_TEST_STALL_WORKER='tidefs-write-',
+                               TIDEFS_TEST_STALL_MEMBER=str(row / 'a/member'),
+                               TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / 'b/member'))
         if buffered:
             service_env.update(TIDEFS_TEST_STALL_WRITE_TAG=(tag.decode() if buffered_control else 'TFSPRC3' if receipt_media_cut else 'VFSCMAN2'),
                                TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / ('b' if buffered_cross_pool else 'a') / 'member'))
@@ -437,7 +452,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
             until(lambda: (directory / 'write').exists() and (directory / 'read').exists(), worker)
             if frame_compute:
                 until(lambda: (directory / 'frame').is_socket(), worker)
-            for path in ([row / 'a'] if mirror or (detached_file and not (frame_cross_pool or buffered_cross_pool)) else [row / 'a', row / 'b']):
+            for path in ([row / 'a'] if mirror or (detached_file and not (frame_cross_pool or buffered_cross_pool or node_credit)) else [row / 'a', row / 'b']):
                 pool = Pool(path, mirrored=mirror)
                 pools.append(pool)
                 pool.start()
@@ -445,7 +460,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
             if detached_file:
                 a = pools[0]
                 child = scenario.endswith('-child')
-                other_dir = (pools[1].mount if frame_cross_pool or buffered_cross_pool else a.mount / 'child' if child else a.mount)
+                other_dir = (pools[1].mount if frame_cross_pool or buffered_cross_pool or node_credit else a.mount / 'child' if child else a.mount)
                 if child:
                     result = sp.run([cli, 'dataset', 'create', 'filesystem', a.name + '/child'], env=env,
                                     capture_output=True, timeout=15)
@@ -623,6 +638,46 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     barrier_clients = [p for p in barrier_clients if p != interrupted] + [replacement]
                 second.stdin.write(b'g')
                 second.stdin.flush()
+                if node_credit:
+                    b = pools[1]
+                    def no_progress():
+                        assert not select([second.stdout], [], [], .45)[0]
+                        assert not sibling.exists(), 'another Pool reused the held node credit'
+                    if not node_control:
+                        no_progress()
+                    else:
+                        until(lambda: sibling.is_file() and sibling.stat().st_size != 0, second)
+                    b.exact()
+                    a.kill()
+                    if not node_control:
+                        no_progress()
+                        attempt = os.open(slots / 'slot-0', os.O_RDONLY)
+                        import fcntl
+                        try:
+                            try:
+                                fcntl.flock(attempt, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            except BlockingIOError:
+                                pass
+                            else:
+                                raise AssertionError('provider did not keep the original credit after owner death')
+                        finally:
+                            os.close(attempt)
+                    release.write(b'g')
+                    until(lambda: sibling.is_file() and sibling.stat().st_size != 0, second)
+                    assert select([second.stdout], [], [], 6)[0] and second.stdout.readline() == b'write\n'
+                    second.stdin.write(b's')
+                    second.stdin.flush()
+                    out, err = second.communicate(timeout=10)
+                    assert second.returncode == 0 and out == b'sync\n', (out, err)
+                    b.export()
+                    for pool in pools:
+                        pool.start('--read-only')
+                        pool.exact()
+                    assert first.read_bytes() == b'' and other.read_bytes() == other_payload
+                    for pool in pools:
+                        pool.export()
+                    print(f'{scenario}: exact recovery; predecessor and independent selected file')
+                    raise SystemExit(0)
                 if frame_compute:
                     assert tuple(map(int, ready.read_text().split())) == (0, len(held_payload) + 44)
                     reader = sp.run([sys.executable, __file__, 'actor', a.mount / 'guard', 'direct'],
