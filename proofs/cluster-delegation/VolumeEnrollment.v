@@ -148,6 +148,27 @@ Theorem conflicting_block_holder_rosters_cannot_share_vote_domain a b :
   forall durable, same_block_epoch durable a -> ~ same_block_epoch durable b.
 Proof. unfold same_block_epoch. intros N d A B. rewrite <- A, <- B in N. auto. Qed.
 
+(* Startup holds the local Pool claim while comparing the read-only member
+   binding with the locked journal. Even label activation requires that gate. *)
+Definition may_activate_member (exact_roster : bool) (binding : option nat)
+    (log : journal) (create : bool) :=
+  exact_roster &&
+  match binding with
+  | Some sealed => (sealed =? key log) && (negb create || pristine log)
+  | None => create && pristine log
+  end.
+
+Theorem wrong_roster_cannot_activate_member binding log create :
+  may_activate_member false binding log create = false.
+Proof. reflexivity. Qed.
+
+Theorem foreign_journal_cannot_activate_member roster sealed log create :
+  sealed <> key log -> may_activate_member roster (Some sealed) log create = false.
+Proof.
+  intros Different. apply Nat.eqb_neq in Different.
+  unfold may_activate_member. rewrite Different. apply andb_false_r.
+Qed.
+
 (* Both writer carriers consume a projection of the validated deployment.
    Local arguments select one writer and supply its matching key; they do not
    supply a second domain or roster. Preparing a client is not a grant. *)
