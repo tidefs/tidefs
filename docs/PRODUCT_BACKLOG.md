@@ -245,7 +245,7 @@ not to a newer build or another carrier. No row qualifies a release yet.
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
 | Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), [sparse reopen after owner loss and offline snapshot rollback](#combined-installed-sparse-restore), one-member corruption repair on a mirror, [mounted quota refusal](#installed-filesystem-quota-and-nonvoting-block-learner), and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. | Close the matched FUSE performance gaps. On [`87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c), `generic/001` took 7.84× as long as ext4 RAID1 (limit 1.25×), and the [fixed source-tree slice on `58c3fd46`](#the-mirrored-archive-gap-remains-on-the-named-volume-build) took 20.35× as long as OpenZFS. The six-pass near-full FUSE test still fails on pass two in strict and writeback mode. Repeat reuse and recovery on the accepted build. |
-| Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. [Read-only authority, cold span repair and mapped recovery](#local-and-clustered-recovery-on-the-same-installed-package) passed together on `eb03515e`. [Recreated clones, direct cross-leaf edits, and damaged-copy scrub](#one-installed-package-for-named-volumes-fuse-and-mirror-readmission) passed on `58c3fd46`. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the [combined `2927043d` build](#local-block-volume-and-shared-transaction-owner). | The [matched ublk run on `87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c) reopened exactly but reached 39.79% of zvol throughput at 1.86× its p95 latency. Retest after reducing durable write cost. |
+| Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. [Read-only authority, cold span repair and mapped recovery](#local-and-clustered-recovery-on-the-same-installed-package) passed together on `eb03515e`. [Recreated clones, direct cross-leaf edits, and damaged-copy scrub](#one-installed-package-for-named-volumes-fuse-and-mirror-readmission) passed on `58c3fd46`. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the [combined `2927043d` build](#local-block-volume-and-shared-transaction-owner). | The [matched ublk run on `87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c) reopened exactly but reached 39.79% of zvol throughput at 1.86× its p95 latency. [Verified batching on `da3fdeb72`](#verified-batching-for-ordinary-mirrored-ublk-dependencies) cuts two-copy backing flushes by 56%, but its matched preview is still well behind the equivalent zvol. Retest the accepted revision after reducing durable write cost. |
 | Clustered mounted filesystem | [Installed `eb03515e`](#local-and-clustered-recovery-on-the-same-installed-package) rejected minority read, write and sync; after both lost-reply cuts, all three original members reopened with the exact selected edits. | Bound capacity refusal, replay, and fencing across the supported roster; repeat on the accepted build. The mounted rename improvement is not matched OpenZFS acceptance. |
 | Clustered block volume | [Installed `eb03515e`](#local-and-clustered-recovery-on-the-same-installed-package) used the deployment-based ublk reader to recover every block in the 8- and 1,024-block runs after all voters restarted. A lone voter refused a fresh attachment. [Direct Linux writer and voter-hosted RXE reader failover](#installed-direct-linux-ublk-failover) passed on `18577b24`. The [maintenance hold and exact resume](#integrated-filesystem-block-and-administration-checks) passed independently on `d3473f85`. The [nonvoting learner](#installed-filesystem-quota-and-nonvoting-block-learner) passed on `3034212a`. | Repeat sustained I/O and leader/route-loss tests on the accepted build. These runs do not explain every earlier healthy `EIO`. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
 
@@ -17512,12 +17512,72 @@ updated pages and the independent guard exact. This shows lower write
 amplification, not OpenZFS-class durability performance. Comparison
 log SHA-256: `3eb463bd2dbb268115c5f50e96b6700b8c120a89a0a67ad2cd4aee7268de04e6`.
 
-**Taken — session six, ordinary named ublk mirrored dependencies.** Check
-whether one verified Data batch can replace per-object barriers during an
-ordinary raw two-copy volume flush. Keep dependency readback, both selecting
-copies, error propagation, admission and exact cold recovery. Scope is the
-named volume's immutable dependencies, not receipt-selector ownership, raw
-extent reuse, FUSE close, or clustered apply.
+### Verified batching for ordinary mirrored ublk dependencies
+
+`tidefs/tidefs@da3fdeb72` seals the small immutable graph for a named
+volume flush as one verified Data batch on a healthy two-copy raw mirror.
+The Pool checks the dependency bytes and receipts on both members. The
+existing publisher still selects the new root and waits for the final
+barrier separately. Larger batches, degraded layouts and clustered
+apply do not use this path. Coq checks that acknowledgement requires
+all dependency receipts and root selection, and that failed dependencies
+withhold selection; this does not prove that Linux or the devices honor
+successful syncs.
+
+The default Nix install on Linux `7.0.0-44-generic` retired its ublk
+carrier on clean stop, left the Pool exported and reopened exact bytes.
+After a nested KVM cut following the second member's dependency seal but
+before selection, cold reopen recovered the previously synced 64 MiB image.
+In a separate run the second member's dependency sync returned `EIO`;
+both the consumer's flush and its retry returned `EIO`. The guest killed
+the actual owner, and a fresh guest recovered the same previously synced
+image, including holes and a tail guard. The QA host and media stayed up.
+
+The same installation passed the shared FUSE/ublk mirror receipt gate in
+both flush orders: both root/receipt pairs synced before selection, the
+runner cut the VM after only the first member selected the root, and cold
+recovery preserved exact acknowledged data. A damaged prepared target
+refused selection; standalone attach also refused a missing target and
+recovered with the intact target. Under mirrored catalog pressure, rename
+refused without writing either member. The original held FUSE write still
+synced after ublk refused a new write. The catalog and both carriers reopened
+exactly after export. Reproduce these shared gates with the existing
+[power-cut runner](../validation/power-cut/README.md):
+
+```sh
+python3 validation/power-cut/run.py "$cli" "$kernel" "$busybox" "$ublk" "$selected" \
+  --mixed-mirror --mixed-receipt select --require-mirror-batch --standalone-target-probe
+python3 validation/power-cut/run.py "$cli" "$kernel" "$busybox" "$ublk" "$pressure" \
+  --mixed-pressure-mirror --mixed-hold-pressure catalog
+```
+
+The standalone comparison used two fresh 1 GiB virtio raw members per arm
+(`cache=none`), a 64 MiB volume, and 160 queue-depth-one direct 4 KiB
+writes to 32 repeating addresses, each followed by `fdatasync`. OpenZFS
+2.4.1 used a mirror, 4 KiB volblocks, `ashift=12`, `sync=standard` and
+compression off. All nine arms reopened and checked every page. The three
+triples ran control/candidate/zvol, zvol/candidate/control, then
+candidate/control/zvol. These are measurements of the preview, not of a
+shipped package or independent physical failure domains.
+
+| Installed arm | Runs: ops/s / p95 ms | Median ops/s / p95 ms | Flushes across both members |
+| --- | --- | --- | ---: |
+| TideFS control `eb03515ec` | 1.849 / 918.630; 18.764 / 66.452; 6.292 / 517.963 | 6.292 / 517.963 | 5,760 |
+| TideFS preview `ac87829fb` | 4.296 / 432.698; 22.714 / 62.556; 25.748 / 51.947 | 22.714 / 62.556 | 2,560 |
+| OpenZFS 2.4.1 zvol | 91.925 / 25.755; 132.352 / 11.107; 184.817 / 8.163 | 132.352 / 11.107 | 324 |
+
+The exact landed build independently repeated 2,560 flushes, with 20,272
+sectors written across both members versus 38,784 on the control. Its
+single timing is not a matched comparison. Preview timings varied widely;
+the preview reached 17.2% of zvol throughput at 5.63× its p95 latency.
+The reduction in backing work does not close the OpenZFS performance gate.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Exact landed CLI | `8252bedcf3e28efbab1006ddedb733bb235f6f2503ce8577ec346761a3833404` |
+| Exact landed standalone install and carrier run | `5218dc92b6089affb61e87b1fa5afc8985ab967a676c394e62b7f64d15b4630c` |
+| Exact landed shared FUSE and ublk gates | `70158d731dd5d82d84e8bd1159b85d54cefefd6f0b1a35bc4962d1e41ba93ebe` |
+| Preview paired comparison | `8eac74c1b9f2766ac509e0aed7b397f9b48b02c0358ef7afc996a278c1b24bc7` |
 
 **Taken — session six:** reproduce and reduce the cost of a flush-acknowledged
 4 KiB overwrite on ordinary named ublk. Compare both throughput and p95 on
