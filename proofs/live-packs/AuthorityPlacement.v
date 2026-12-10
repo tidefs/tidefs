@@ -129,20 +129,25 @@ Proof. unfold resume_unlink; destruct (_ && synced); discriminate. Qed.
 Print Assumptions complete_pending_unlink.
 Print Assumptions pending_retry_does_not_restore_named_entry.
 
-(* The anonymous inode must have linked and matched the reopened file
-   before a failed preparation can confer same-writer cleanup custody.
-   Inherited stages can follow the same sealing path, without custody. *)
-Definition failed_preparation_custody own_link exact verified synced promotion :=
-  own_link && exact && negb (verified && synced && promotion).
+(* A successful link confers custody of the held create-time inode before
+   any name readback. This is not permission to publish or unlink. A failed
+   or unreadable link cannot establish custody; inherited stages never do. *)
+Definition failed_preparation_custody own_link pinned exact verified synced promotion :=
+  own_link && pinned && negb (exact && verified && synced && promotion).
+
+Theorem failed_stage_identity_keeps_original_custody verified synced promotion :
+  failed_preparation_custody true true false verified synced promotion = true.
+Proof. reflexivity. Qed.
 
 Theorem failed_prepare_sync_keeps_exact_own_custody promotion :
-  failed_preparation_custody true true true false promotion = true.
+  failed_preparation_custody true true true true false promotion = true.
 Proof. reflexivity. Qed.
 
-Theorem failed_preparation_has_no_inherited_custody exact verified synced promotion :
-  failed_preparation_custody false exact verified synced promotion = false.
+Theorem failed_preparation_has_no_inherited_custody pinned exact verified synced promotion :
+  failed_preparation_custody false pinned exact verified synced promotion = false.
 Proof. reflexivity. Qed.
 
+Print Assumptions failed_stage_identity_keeps_original_custody.
 Print Assumptions failed_prepare_sync_keeps_exact_own_custody.
 Print Assumptions failed_preparation_has_no_inherited_custody.
 
