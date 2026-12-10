@@ -10242,10 +10242,23 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, held EC content prepare:** locate the ordinary
-same-mount dispatch dependency at the actual ready-content member sync.
-Use a separate Pool as a control and check the predecessor across a cut.
-No change to the singleton final barrier or the root selector.
+**Held EC content prepare:** private Linux FUSE fixture `d0eb6bb81`
+held a real member sync during the first file's data prepare, not the
+later grouped drain or final root barrier. On four runs, an aligned
+`O_DIRECT` read and a buffered overwrite on two different files of the
+same mount waited in `request_wait_answer`. Neither request had been
+read from `/dev/fuse`. A separate Pool completed its exact direct read
+and synced a new write during the hold. This is a carrier control, not
+a test of shared host executors.
+
+In both release runs the same-mount requests reached `/dev/fuse` after
+release; the read returned exact bytes and the overwrite survived sync
+and reopen. In both cut runs, killing the owner before the held sync
+preserved the guard and exact predecessor files; the second Pool's
+acknowledged bytes survived. No product runtime changed. The next
+handoff must return to FUSE before the wait and release Pool ownership:
+passing only the sync to a worker while the dispatcher waits would
+fail the same test. Keep strict readback and root selection separate.
 
 **Paired ready-content phase attribution:** `da17aacd9` changed only
 one- versus two-chunk group eligibility between the arms of a single

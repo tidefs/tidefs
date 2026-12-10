@@ -174,6 +174,19 @@ and its reserved completion slot:
    verify other ranges while the selector is in flight. Do not acknowledge
    a sync ticket until its exact commit and dependency floor are durable.
 
+For the ordinary EC data prepare, detach at the caller as well as at the
+member syscall. The existing inline FUSE callback did not read an
+unrelated `READ` or `WRITE` from `/dev/fuse` while a real prepare sync
+was held. Sending that sync to a worker and joining it in the callback
+cannot fix this. The continuation must keep the staged member ranges,
+exact expected receipts, owner generation and completion credit, without
+retaining live Pool access during the barrier and readback. On return,
+verify the exact ranges and authority used by that batch before letting
+its sync depend on a root selection. A short read, failed barrier, stale
+owner, or lost provider cannot certify prepared data or acknowledge the
+sync. An independent request must reach the same mount during either
+hold; verify media progress separately from a buffered write reply.
+
 Order overlapping writes, EOF/append, namespace mutations, snapshot cuts,
 allocation reuse, and root succession where those dependencies actually
 exist. Keep same-directory operations under bounded conflict admission;
