@@ -21,8 +21,11 @@ cuts.add_argument('--cut-before-receipt', action='store_true',
                   help='kill the owner after the repaired target sync and before receipt publication')
 cuts.add_argument('--cut-after-first-receipt-sync', action='store_true',
                   help='kill the owner after syncing exactly one replacement receipt copy')
+cuts.add_argument('--cut-during-recovery', action='store_true',
+                  help='cut first with split receipts, then cut import as it syncs the missing copy')
 args = parser.parse_args()
-cut_requested = args.cut_before_receipt or args.cut_after_first_receipt_sync
+cut_after_sync = args.cut_after_first_receipt_sync or args.cut_during_recovery
+cut_requested = args.cut_before_receipt or cut_after_sync
 if cut_requested and args.expected_threads is not None:
     parser.error('worker sampling requires an uninterrupted repair')
 ctl = args.binary.resolve(strict=True)
@@ -51,7 +54,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-repair-wave-') as scratch:
         owner_env = dict(env, LD_PRELOAD=str(library), TIDEFS_REPAIR_ARM=str(arm),
                          TIDEFS_REPAIR_READY=str(ready), TIDEFS_REPAIR_FIRST_MEMBER=str(members[0]),
                          TIDEFS_REPAIR_SECOND_MEMBER=str(members[1]))
-        if args.cut_after_first_receipt_sync:
+        if cut_after_sync:
             owner_env['TIDEFS_REPAIR_CUT_AFTER_SYNC'] = '1'
 
     def cli(*row, code=0):
@@ -62,11 +65,14 @@ with tempfile.TemporaryDirectory(prefix='tidefs-repair-wave-') as scratch:
     def mounted():
         return sp.run(['findmnt','-rn','-M',mount],stdout=sp.DEVNULL,timeout=8).returncode == 0
 
-    def mount_pool(*flags, refusal=None):
+    def start_import(*flags, import_env):
         global child
         with log.open('wb') as out:
             child = sp.Popen([ctl, 'pool', 'import', name, '--foreground', '--mountpoint', mount, *flags, '--devices', *members],
-                              stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, env=owner_env)
+                              stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, env=import_env)
+
+    def mount_pool(*flags, refusal=None, import_env=env):
+        start_import(*flags, import_env=import_env)
         if refusal:
             assert child.wait(timeout=15) != 0 and not mounted()
             assert refusal in log.read_text(), log.read_text()
@@ -81,6 +87,23 @@ with tempfile.TemporaryDirectory(prefix='tidefs-repair-wave-') as scratch:
                     pass
             time.sleep(.025)
         raise AssertionError(log.read_text())
+
+    def wait_for_receipt_cut(client=None):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and child.poll() is None and (client is None or client.poll() is None):
+            if ready.exists():
+                generation = ready.read_bytes()
+                if len(generation) == 8:
+                    return int.from_bytes(generation, 'little')
+            time.sleep(.025)
+        detail = client.communicate(timeout=3) if client is not None and client.poll() is not None else ()
+        raise AssertionError(('owner did not reach the receipt cut', detail))
+
+    def kill_owner():
+        child.kill()
+        assert child.wait(timeout=10) == -signal.SIGKILL
+        arm.unlink()
+        ready.unlink()
 
     def export_pool():
         cli('pool','export',name)
@@ -143,7 +166,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-repair-wave-') as scratch:
 
     try:
         cli('pool','create',name,'--file-devices','--no-mount','--redundancy','replicated=2','--devices',*members)
-        mount_pool()
+        mount_pool(import_env=owner_env)
         filename = mount / 'content'
         with filename.open('xb') as f:
             assert f.write(payload) == len(payload)
@@ -176,28 +199,14 @@ with tempfile.TemporaryDirectory(prefix='tidefs-repair-wave-') as scratch:
             arm.write_bytes(target[1])
             repair_client = sp.Popen([ctl, 'pool', 'repair', name, '--json'], env=env,
                                      stdout=sp.PIPE, stderr=sp.PIPE)
-            deadline = time.monotonic() + 15
-            generation = b''
-            while repair_client.poll() is None and child.poll() is None and time.monotonic() < deadline:
-                if ready.exists():
-                    generation = ready.read_bytes()
-                    if len(generation) == 8:
-                        break
-                time.sleep(.025)
-            if len(generation) != 8:
-                detail = repair_client.communicate(timeout=3) if repair_client.poll() is not None else ()
-                raise AssertionError(('repair did not reach the receipt write', detail))
-            cut['attempted_receipt_generation'] = int.from_bytes(generation, 'little')
-            replacement = cut['attempted_receipt_generation']
+            replacement = wait_for_receipt_cut(repair_client)
+            cut['attempted_receipt_generation'] = replacement
             assert replacement > max(map(receipt_generation, before[0]))
-            child.kill()
-            assert child.wait(timeout=10) == -signal.SIGKILL
+            kill_owner()
             repair_client.communicate(timeout=10)
             assert repair_client.returncode != 0, 'interrupted repair acknowledged'
             assert mounted()
             sp.run(['umount', mount], check=True, timeout=10)
-            arm.unlink()
-            owner_env = env
             repaired_target = payload_record(members[1])
             assert repaired_target[1] == target[1] and repaired_target[0] != target[0]
             assert payload_record(members[0]) == source
@@ -209,12 +218,39 @@ with tempfile.TemporaryDirectory(prefix='tidefs-repair-wave-') as scratch:
                 assert intermediate[i][:-1] == before[i]
                 assert receipt_generation(intermediate[i][-1]) == replacement
                 advanced.append(i)
-            assert len(advanced) == int(args.cut_after_first_receipt_sync), advanced
+            assert len(advanced) == int(cut_after_sync), advanced
             cut['replacement_copies_before_recovery'] = advanced
             cut['predecessor_receipt_generation'] = receipt_generation(before[0][-1])
-            pending = media_hashes()
-            mount_pool('--read-only', refusal='read-only open refuses an unfinished replicated repair transition')
-            assert media_hashes() == pending
+            def check_nonwriting_refusal():
+                pending = media_hashes()
+                mount_pool('--read-only', refusal='read-only open refuses an unfinished replicated repair transition')
+                assert media_hashes() == pending
+
+            check_nonwriting_refusal()
+            expected_record = intermediate[advanced[0]][-1] if advanced else None
+            if args.cut_during_recovery:
+                missing = 1 - advanced[0]
+                recovery_env = dict(owner_env, TIDEFS_REPAIR_FIRST_MEMBER=str(members[missing]))
+                del recovery_env['TIDEFS_REPAIR_SECOND_MEMBER']
+                arm.write_bytes(target[1])
+                start_import(import_env=recovery_env)
+                assert wait_for_receipt_cut() == replacement
+                assert not mounted(), 'recovery published a mount before convergence'
+                kill_owner()
+                assert not mounted()
+                converged = [receipt_records(member, target[1]) for member in members]
+                for i, prefix in enumerate(intermediate):
+                    assert converged[i][:len(prefix)] == prefix
+                    appended = converged[i][len(prefix):]
+                    if i == missing:
+                        assert appended == [expected_record]
+                    else:
+                        assert appended in ([], [expected_record])
+                assert payload_record(members[0]) == source
+                assert payload_record(members[1]) == repaired_target
+                assert [rows[-1] for rows in converged] == [expected_record, expected_record]
+                cut['replacement_copies_after_recovery_cut'] = [0, 1]
+                check_nonwriting_refusal()
             mount_pool()
             assert filename.read_bytes() == payload and payload_record(members[1]) == repaired_target
             assert payload_record(members[0]) == source
@@ -223,17 +259,19 @@ with tempfile.TemporaryDirectory(prefix='tidefs-repair-wave-') as scratch:
             after = [receipt_records(member, target[1]) for member in members]
             # Import can republish the identical receipt to a member that
             # already has it. Do not equate physical births with generations.
-            expected_record = intermediate[advanced[0]][-1] if advanced else after[0][-1]
-            for i in range(len(members)):
-                prefix = intermediate[i]
-                assert after[i][:len(prefix)] == prefix
-                appended = after[i][len(prefix):]
-                if i in advanced:
-                    assert appended in ([], [expected_record])
-                else:
-                    assert appended == [expected_record]
-                assert after[i][-1] == expected_record
-            assert receipt_generation(expected_record) == replacement
+            if args.cut_during_recovery:
+                assert after == converged, 'import republished already converged receipts'
+            else:
+                expected_record = expected_record or after[0][-1]
+                for i, prefix in enumerate(intermediate):
+                    assert after[i][:len(prefix)] == prefix
+                    appended = after[i][len(prefix):]
+                    if i in advanced:
+                        assert appended in ([], [expected_record])
+                    else:
+                        assert appended == [expected_record]
+                    assert after[i][-1] == expected_record
+                assert receipt_generation(expected_record) == replacement
             cut['reused_repaired_target_offset'] = repaired_target[0]
             elapsed = (time.monotonic() - start) * 1000
             labels = threads()

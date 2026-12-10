@@ -35,3 +35,9 @@ The observer stops on the original successful sync of the first ordinary
 receipt append; unlike a canonical root receipt, this record has no separate
 selector. The fixture checks that exactly one copy advanced before recovery
 and that writable import converges both copies on that same generation.
+
+To cut twice, use `--cut-during-recovery`. The first cut leaves one advanced
+receipt. The second cuts writable import after the missing copy syncs, before
+publishing a mount. At both boundaries, read-only import must refuse without
+changing either member. The final writable import must preserve both receipts
+and payloads while finishing manifest reconciliation.
