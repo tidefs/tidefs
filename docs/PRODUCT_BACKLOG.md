@@ -256,6 +256,30 @@ alternate-kernel result above is still a miss. Trace SHA-256:
 Attribution SHA-256:
 `77d3fc7a69be603ec5a0255e7602768cb856b4442831ea9ce82673ab91812d8d`.
 
+Two further traces of the same installed binary ran the same workload
+and passed the exact copy check. In the 50.833 s trace, 1,792 paired
+copy-placement barriers took 7.208 s in total. Running each pair in
+parallel could save at most 3.091 s at the measured hold times, even
+before scheduling overhead. That is not enough to bring the matched
+result near its limit. Keep the existing barrier, exact readback, and
+error order; do not add a separate execution lane on this evidence.
+Trace SHA-256:
+`55511957e853930359237581a443af65c626aa1dccac15a2ce0962e2e7517fea`.
+
+The 129.480 s trace distinguishes the reclaim write before selection from
+later cleanup. In the 200 rename commits, pre-root reclaim persistence
+took 8.114 s and space accounting after selection took 6.511 s. Another
+10.271 s of reclaim-row persistence was inside the 22.255 s of cleanup;
+do not count it twice. The typed-root reads within root publication took
+only 0.023 s. Host pressure varied, so these elapsed times locate work but
+do not measure a speedup or qualify the matched gate. The shared reclaim
+owner should preserve the last selected root's reachability and every
+unfinished obligation across a cut. Space accounting is a separate path:
+cold import reads the persisted counters and the SpaceBook, then takes
+reservation authority from the selected root. Do not elide the writes
+without preserving all three inputs. Attribution SHA-256:
+`428154df5c3a887e3ad2e20fb0e568240c56bfa2121c9dc09797769d1573e348`.
+
 ### Installed support bundle
 
 The default sandboxed Nix install from `tidefs/tidefs@04696f7d` produced
