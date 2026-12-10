@@ -344,7 +344,7 @@ impl CopyService {
                     return Ok(r);
                 }
                 Err(error @ Error::LinkedPackSync(_))
-                    if cfg!(target_os = "linux") && self.follow && self.mirror.is_none()
+                    if cfg!(target_os = "linux") && self.follow
                         && matches!(&error, Error::LinkedPackSync(e)
                             if e.raw_os_error() == Some(libc::EIO)) =>
                 {

@@ -98,19 +98,19 @@ Theorem prepare_receipt_requires_sync_and_check owned synced checked n :
   owned = true /\ synced = true /\ checked = true.
 Proof. destruct owned, synced, checked; simpl; intuition discriminate. Qed.
 
-(* A Linux local follow pass can retry a directory EIO after its own
+(* A Linux follow pass, including one with a mirror, can retry a directory EIO after its own
    successful link. Sync failed before readback, so the existing pin
    supplies only retirement custody. Stage is reached later from an idle
    queue; a missing or conflicting entry cannot authorize another stage. *)
-Definition failed_link_sync_retry linux local_follow owned directory_eio :=
-  linux && local_follow && owned && directory_eio.
+Definition failed_link_sync_retry linux follow (_mirrored : bool) owned directory_eio :=
+  linux && follow && owned && directory_eio.
 
 Theorem failed_link_sync_only_queues_owned_unreadable_pack
-    linux local_follow owned directory_eio :
-  failed_link_sync_retry linux local_follow owned directory_eio = true ->
-  linux = true /\ local_follow = true /\ directory_eio = true /\
+    linux follow mirrored owned directory_eio :
+  failed_link_sync_retry linux follow mirrored owned directory_eio = true ->
+  linux = true /\ follow = true /\ directory_eio = true /\
   prepare_end owned false false = Some Queued.
-Proof. destruct linux, local_follow, owned, directory_eio; simpl; intuition discriminate. Qed.
+Proof. destruct linux, follow, owned, directory_eio; simpl; intuition discriminate. Qed.
 Print Assumptions failed_link_sync_only_queues_owned_unreadable_pack.
 
 (* Only the Linux anonymous phase can classify a capacity refusal.
