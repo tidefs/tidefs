@@ -532,12 +532,25 @@ writer. A read error without mismatch evidence must remain retryable.
 This does not change cold selector repair, the selector executor, or
 which checkpoint is selected on import.
 
-**Taken — session 926a, cold raw span repair sync witness.** On ordinary
-named Linux ublk, test loss of the original span witness during the sync
-of its replacement mate. Keep the existing selector layout and barriers.
-Check same-descriptor fencing, bootstrap from the repaired witness in a
-separate boot, and the healthy live-reuse control. Does not change receipt
-selection, selector scheduling, or offline repair authority.
+**Cold raw span repair verifies both copies after the repair sync.**
+The old ordinary named ublk owner acknowledged a write and flush after
+its original authenticated selector was erased during the mate's sync.
+The repair now rereads that original copy after verifying the repaired
+mate. If either copy fails, the existing Pool fence requires reopen. This
+adds one positioned read on repair only, with no new barrier or format.
+
+Runtime `71d500f60745` and regression `bafe0a8eb4d0` were tested from the
+same build and carrier sources in `2c6d24be2ccd`. On Linux ublk, the
+original descriptor's flush returned `EIO` and later mutations were
+fenced. `SIGKILL` of QEMU left the repaired mate intact and the former
+survivor erased. A separate boot recovered the prior acknowledged live
+and snapshot bytes exactly. The healthy one-copy repair, cold refusal
+without a surviving copy, final-pair transition fence, and 4,096-write
+live reuse controls also passed. Rocq checked repair completion and 38
+focused Store tests passed. This is not a physical power or timing result.
+CLI SHA-256 `3c15190798946ce7aeadba08bae5dd3c01bea89d5eb3ad3dfc5948541a9c4a26`.
+Repair log SHA-256
+`2c75b7b6fca07b632999aada728452ce81367c042e0236bba335bdbe0f10a2f6`.
 
 **Cold raw span selector repair rechecks its survivor.** The ordinary named
 ublk owner previously retained authority from cold recovery: after one selector
