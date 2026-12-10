@@ -4120,6 +4120,10 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
+**Taken — snajpagent, raw checkpoint receipt location check:** compare the
+replayed canonical receipt with the exact location held by the online owner
+before opening the body. Keep cold recovery and relocation geometry unchanged.
+
 Online raw checkpoints with a selected inventory now require both span
 selectors to match the live owner's expected selection after normal repair.
 A mismatch fences mutation before descriptor, replay, or copy I/O. On fresh
