@@ -3232,6 +3232,37 @@ OpenZFS comparison or a physical power-loss check.
 Paired log SHA-256:
 `7fa3d94b10cef91e4f25c1df932b66d59606e741ec6b01842c1136bd52a63fbc`.
 
+**Wide namespace remains slower with matched guest loss.**
+The build containing `403c26e54` used `noatime` in Strict foreground FUSE.
+The OpenZFS 2.4.1 controls used `atime=off`, `sync=standard`, 128 KiB
+records, compression and dedup off, and a 512 MiB ARC limit. All three
+serial arms used two-vCPU, 2 GiB Linux 7.0.0-44 guests and fresh 8 GiB raw
+images with identical partitions and `cache=none`. The same client
+synced each 64 MiB payload file, every 2,048 directory creates and the
+mount root. QEMU was killed at the final sync marker. A fresh writable
+import in each arm verified all 208,192 names and 1 GiB of exact data.
+The 2 GiB repeat did not run within the host's scratch margin.
+
+| Measured step | OpenZFS before / after | TideFS Strict |
+| --- | ---: | ---: |
+| Write and sync 1 GiB | 1.07 / 1.05 s | 19.50 s |
+| Create and sync 208,192 names | 6.26 / 6.49 s | 70.45 s |
+| Fresh guest launch to writable mount | 5.72 / 6.91 s | 8.06 s |
+| Read and verify 1 GiB | 0.80 / 0.71 s | 5.81 s |
+
+Create and close accounted for 57.56 s, versus 12.89 s in directory sync.
+The smaller same-host loop runs also stayed behind OpenZFS: 108,192
+creates and syncs took 18.60–18.83 s in Strict, 13.92–14.29 s in
+Writeback and 3.05–3.09 s in OpenZFS. Those runs agreed on exact names
+and 128 MiB of data, but compared TideFS owner kills with OpenZFS clean
+exports. Do not use that smaller comparison for durability acceptance.
+Neither result is a physical power-loss check.
+
+Whole-guest log SHA-256:
+`0a451eb01e4b15d4a482b1c6043b7d6d894b863aeb9f1731ebb3b84f50d17c64`.
+Same-host loop log SHA-256:
+`bec0232e0c7d43c3244ea042e0348ec1486fbb88767d5b68d5d8534cc810e27d`.
+
 **Not shipped — wide-directory predecessor retirement pass.** The private
 candidate uses the old row positions already found during authenticated
 successor validation to avoid a second lookup per predecessor key. It
