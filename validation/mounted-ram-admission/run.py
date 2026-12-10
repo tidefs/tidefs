@@ -293,8 +293,70 @@ def attribute_budget(cli, scratch):
         assert pruned < filled, ('expired attributes did not release their inode weight', filled, pruned)
 
 
-def main(cli, scratch, replacement_expected, attributes=False):
+def name_budget(cli, scratch):
+    work = Path(tempfile.mkdtemp(prefix='mounted-names-', dir=scratch))
+    print('fixture:', work, flush=True)
+    # Both names resolve to the already-read payload inode. The long name
+    # distinguishes a charged name from a second ARC entry for that inode.
+    alias = 'alias-' + 'x' * 180
+    absent = 'absent-' + 'y' * 180
+    with ExitStack() as stack:
+        a, b = Pool(cli, work / 'admitted', b'a'), Pool(cli, work / 'bypassed', b'b')
+        for pool in (a, b):
+            stack.callback(pool.close)
+            pool.seed()
+            pool.mount('seed-alias')
+            os.link(pool.file, pool.mnt / alias)
+            pool.export()
+        policy = configure('one')
+        options = ('--coherency', 'nearline', '--options', 'noatime')
+        a.mount('reserved', *options)
+        b.mount('bypassed', *options)
+
+        def weight(pool, admission):
+            status = json.loads(pool.ctl('pool', 'status', pool.name, '--json'))
+            assert status['mounted_cache_host_admission'] == admission, status
+            data = status['mounted_inode_cache']
+            assert data['retained_bytes'] <= data['dataset_limit_bytes'], data
+            return data['retained_bytes']
+
+        with ExitStack() as reads:
+            first = a.read(reads, 'reserved')
+            neighbor = b.read(reads, 'bypassed')
+            before = weight(a, 'reserved')
+            assert (a.mnt / alias).stat().st_ino == os.fstat(first.fileno()).st_ino
+            positive = weight(a, 'reserved')
+            assert not (a.mnt / absent).exists()
+            both = weight(a, 'reserved')
+            assert (b.mnt / alias).stat().st_ino == os.fstat(neighbor.fileno()).st_ino
+            assert not (b.mnt / absent).exists()
+            assert weight(b, 'bypassed') == 0
+
+            # Rename over the negative name while keeping the original
+            # payload descriptor. Neither optional reply owns that handle.
+            os.rename(a.mnt / alias, a.mnt / absent)
+            assert not (a.mnt / alias).exists()
+            assert (a.mnt / absent).stat().st_ino == os.fstat(first.fileno()).st_ino
+            assert os.pread(first.fileno(), len(a.payload), 0) == a.payload
+            assert os.pread(neighbor.fileno(), len(b.payload), 0) == b.payload
+
+        a.export()
+        assert_locked(policy / 'slot-0', False)
+        b.export()
+        for pool, name in [(a, absent), (b, alias)]:
+            pool.mount('reopen', '--read-only')
+            assert (pool.mnt / name).read_bytes() == pool.payload
+            pool.export()
+        print(json.dumps(dict(before=before, positive=positive, both=both)), flush=True)
+        assert positive >= before + 2 * len(alias) and both >= positive + len(absent), (
+            'name replies did not charge their retained inode weight', before, positive, both)
+
+
+def main(cli, scratch, replacement_expected, attributes=False, names=False):
     require_private_runtime()
+    if names:
+        name_budget(cli, scratch)
+        return
     if attributes:
         attribute_budget(cli, scratch)
         return
@@ -461,5 +523,8 @@ if __name__ == '__main__':
                         help='test for the selected eviction victim on a live mount')
     mode.add_argument('--attributes', action='store_true',
                       help='verify that expiring attribute replies releases their inode weight')
+    mode.add_argument('--names', action='store_true',
+                      help='verify positive and negative name accounting, bypass, and rename')
     args = parser.parse_args()
-    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.replacement, args.attributes)
+    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
+         args.replacement, args.attributes, args.names)

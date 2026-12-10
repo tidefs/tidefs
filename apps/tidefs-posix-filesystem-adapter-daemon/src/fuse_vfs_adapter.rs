@@ -35975,6 +35975,33 @@ mod tests {
     // ── Negative lookup cache integration tests ────────────────────────
 
     #[test]
+    fn negative_cache_expires_and_returns_only_its_dataset_weight() {
+        let governor = Governor::mounted_read_cache();
+        let dataset = [1; 16].into();
+        let neighbor = [2; 16].into();
+        let ttl = Duration::from_millis(250);
+        let weight = NegativeLookupCache::weight(b"one");
+        let existing = governor.partition_limit(dataset, InodeState) - weight;
+        governor.admit_for_partition(dataset, InodeState, existing).unwrap();
+        governor.admit_for_partition(neighbor, InodeState, 17).unwrap();
+        let mut cache = NegativeLookupCache::new(2, ttl);
+        cache.set_inode_budget(governor.clone(), dataset);
+        cache.insert(1, b"one", 0);
+        cache.insert(1, b"one", 1);
+        cache.insert(1, b"two", 1);
+        assert_eq!(cache.len(), 1);
+        assert!(cache.check(1, b"one", 1));
+        assert!(!cache.check(1, b"two", 1));
+        assert!(!cache.check(1, b"one", ttl.as_nanos() as u64 + 1));
+        assert_eq!(governor.partition_pressure_state(dataset, InodeState).used, existing);
+        cache.insert(1, b"two", ttl.as_nanos() as u64 + 1);
+        assert_eq!(cache.len(), 1);
+        drop(cache);
+        assert_eq!(governor.partition_pressure_state(dataset, InodeState).used, existing);
+        assert_eq!(governor.partition_pressure_state(neighbor, InodeState).used, 17);
+    }
+
+    #[test]
     fn negative_cache_avoids_engine_lookup_on_repeat_miss() {
         let fixture = adapter_fixture();
         let ctx = root_ctx();

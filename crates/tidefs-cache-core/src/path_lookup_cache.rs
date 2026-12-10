@@ -683,6 +683,32 @@ mod tests {
         assert_eq!(governor.category_used(BudgetCategory::MetaCache), 0);
     }
 
+    #[test]
+    fn inode_budget_rejects_a_second_name_and_returns_only_its_own_weight() {
+        let governor = Governor::mounted_read_cache();
+        let dataset = [1; 16].into();
+        let neighbor = [2; 16].into();
+        let category = BudgetCategory::InodeState;
+        let weight = TestCache::positive_budget_bytes(&PathLookupKey::new(1, b"one"));
+        let inode = governor.partition_limit(dataset, category) - weight;
+        governor.admit_for_partition(dataset, category, inode).unwrap();
+        governor.admit_for_partition(neighbor, category, 17).unwrap();
+        let mut cache = new_cache(2);
+        cache.set_inode_budget(governor.clone(), dataset);
+        cache.insert(1, b"one", 3, 5, "first".into());
+        cache.insert(1, b"one", 3, 6, "refresh".into());
+        cache.insert(1, b"two", 4, 5, "denied".into());
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.get(1, b"one").unwrap().generation, 6);
+        assert_eq!(governor.partition_pressure_state(dataset, category).used, inode + weight);
+        cache.invalidate_child(1, b"one");
+        cache.insert(1, b"two", 4, 5, "after invalidate".into());
+        assert_eq!(cache.get(1, b"two").unwrap().ino, 4);
+        drop(cache);
+        assert_eq!(governor.partition_pressure_state(dataset, category).used, inode);
+        assert_eq!(governor.partition_pressure_state(neighbor, category).used, 17);
+    }
+
     // ── Positive cache tests (existing) ─────────────────────────────────
 
     #[test]
