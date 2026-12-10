@@ -216,7 +216,7 @@ impl Reservations {
         if let Some(d) = self.prior_attempt(c, mode, seq) {
             return d;
         }
-        let blocked = self.waiting.is_some()
+        let blocked = self.maintenance.hold.is_some() || self.waiting.is_some()
             || self.rows.len() >= MAX_HOLDERS
             || self.rows.iter().any(|r| {
                 r.client.scope.holder == c.scope.holder
@@ -237,6 +237,70 @@ impl Reservations {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maintenance_orders_admission_and_retries_against_the_durable_revision() {
+        let pool = [1; 16];
+        let dataset = [2; 16];
+        let mut table = Reservations::from_genesis(pool, dataset);
+        let client = |id| EnrolledHolder {
+            scope: Scope { pool, dataset, holder: [id; 16], incarnation: Nz::MIN },
+            leaf: vec![id].into(),
+        };
+        let reader = client(7);
+        let writer = client(8);
+        let enter = table.hold_volume(0);
+        let read = table.try_acquire(reader.clone(), Access::Read, Nz::MIN).unwrap();
+        let QueuePlan::Propose(queue) = table.queue_writer(&writer, Nz::MIN).unwrap() else {
+            panic!("expected a queue proposal")
+        };
+        assert!(ReservationCommand::valid_payload(pool, dataset, true, &enter.log_payload()));
+        assert!(!ReservationCommand::valid_payload(pool, dataset, false, &enter.log_payload()));
+
+        let mut history = Vec::new();
+        let mut commit = |t: &mut Reservations, c: &ReservationCommand| {
+            let pos = LogPosition {
+                index: Nz::new(history.len() as u64 + 1).unwrap(), term: Nz::MIN, config: Nz::MIN,
+            };
+            let bytes = c.log_payload();
+            let d = t.apply_committed_payload(pos, [3; 32], &bytes).unwrap();
+            history.push((pos, bytes));
+            d
+        };
+        assert_eq!(commit(&mut table, &enter), Decision::MaintenanceHeld(Nz::MIN));
+        assert_eq!(commit(&mut table, &read), Decision::Busy);
+        assert_eq!(commit(&mut table, &queue), Decision::Busy);
+        assert_eq!(commit(&mut table, &enter), Decision::MaintenanceHeld(Nz::MIN));
+        let wrong = table.resume_volume(Nz::new(4).unwrap());
+        assert_eq!(commit(&mut table, &wrong), Decision::Stale);
+        let resume = table.resume_volume(Nz::MIN);
+        let Decision::MaintenanceResumed(revision) = commit(&mut table, &resume) else {
+            panic!("exact resume refused")
+        };
+        assert_eq!(commit(&mut table, &resume), Decision::MaintenanceResumed(revision));
+        assert_eq!(commit(&mut table, &enter), Decision::Stale);
+        assert_eq!(commit(&mut table, &queue), Decision::Busy, "a previously refused attempt is not retried as new");
+        let read = table.try_acquire(reader, Access::Read, Nz::new(2).unwrap()).unwrap();
+        assert!(matches!(commit(&mut table, &read), Decision::Offered(_)));
+        let enter = table.hold_volume(revision.get());
+        assert_eq!(commit(&mut table, &enter), Decision::Busy);
+        let QueuePlan::Propose(queue) = table.queue_writer(&writer, Nz::new(2).unwrap()).unwrap() else {
+            panic!("expected a fresh queue proposal")
+        };
+        assert!(matches!(commit(&mut table, &queue), Decision::Waiting(_)));
+        assert_eq!(commit(&mut table, &enter), Decision::Busy);
+
+        let mut replayed = Reservations::from_genesis(pool, dataset);
+        for (pos, bytes) in history {
+            replayed.apply_committed_payload(pos, [3; 32], &bytes).unwrap();
+            if pos.index.get() == 5 {
+                assert_eq!(replayed.maintenance().hold, Some(Nz::MIN));
+                assert_eq!(replayed.blockers().count(), 0);
+            }
+        }
+        assert_eq!(replayed.maintenance(), MaintenanceState { revision: revision.get(), hold: None });
+        assert_eq!(replayed.blockers().count(), 1);
+    }
 
     #[test]
     fn retirement_orders_against_live_grants_and_writer_tickets() {

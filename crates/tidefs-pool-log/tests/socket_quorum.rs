@@ -123,7 +123,7 @@ async fn shared_pins_cannot_exchange_consensus_messages_across_block_rosters() {
     });
     let services = std::array::from_fn(|i| Peer { leaf: creds[6 + i].cert.clone(), ..peers[i].clone() });
     let net = |slot: usize, peers, services, holders| {
-        let roster = BlockRoster::new(d.clone(), peers, services, holders).unwrap();
+        let roster = BlockRoster::new(d.clone(), peers, services, holders, None).unwrap();
         VoterNet::for_block(
             &roster, slot as u64 + 1, roots.clone(),
             vec![creds[slot].cert.clone()], creds[slot].key.clone_key(),
@@ -834,7 +834,7 @@ async fn canonical_write_retry_recall_and_full_replay_keep_exact_bytes_and_resul
                 ingress.push(l);
             }
             let write_peers: [Peer; 3] = write_peers.try_into().ok().unwrap();
-            let roster = BlockRoster::new(d.clone(), peers, write_peers.clone(), roster()).unwrap();
+            let roster = BlockRoster::new(d.clone(), peers, write_peers.clone(), roster(), None).unwrap();
             let mut services = BTreeMap::new();
             for (i, (l, listener)) in ls.into_iter().zip(ingress).enumerate() {
                 let id = i as u64 + 1;

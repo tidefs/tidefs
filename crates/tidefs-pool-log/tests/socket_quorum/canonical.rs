@@ -117,6 +117,7 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
                         maximum: if i == 0 { Access::Write } else { Access::Read },
                     })
                     .collect(),
+                None,
             ).unwrap();
             let mut nodes = BTreeMap::new();
             let mut tasks = Vec::new();

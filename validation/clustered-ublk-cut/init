@@ -268,12 +268,20 @@ recover-return)
     echo 'CUT-RETURN-REPLAY-DONE'
     poweroff -f
     ;;
-write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-retire|write-successor|probe|probe-busy|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-retire|write-maintenance|write-successor|probe|probe-busy|probe-maintenance|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     writer() { exec tidefsctl block attach-writer --deployment /deployment.toml \
         --holder "$writer_holder" --private-key /cert/writer.key \
         --state-dir "${writer_state:-/state/private}" --socket "$socket" "$@"; }
+    if [ "$mode" = probe-maintenance ]; then
+        if (writer) >/probe.log 2>&1; then fail 'maintenance granted a writer'; fi
+        cat /probe.log
+        grep -Fxq 'tidefsctl block attach-writer: writer grant busy; no device attached' /probe.log || fail 'missing held refusal'
+        [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'maintenance probe opened a device or socket'
+        echo 'CUT-MAINTENANCE-DENIED'
+        poweroff -f
+    fi
     if [ "$mode" = probe ] || [ "$mode" = probe-busy ]; then
         if (writer) >/probe.log 2>&1; then
             fail 'probe unexpectedly granted a writer'
@@ -874,7 +882,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         consumer write-one "$socket" "$count" || { cat /holder.log; fail 'successor write or flush'; }
     elif [ "$mode" = write-leader-cut ]; then
         consumer writer-leader-cut /dev/ublkb0 </dev/ttyS0 || { cat /holder.log; fail 'direct I/O across writer leader cut'; }
-    elif [ "$mode" = write ] || [ "$mode" = write-return-crash ] || [ "$mode" = write-retire ]; then
+    elif [ "$mode" = write ] || [ "$mode" = write-return-crash ] || [ "$mode" = write-retire ] || [ "$mode" = write-maintenance ]; then
         consumer write "$socket" "$count" || { cat /holder.log; fail 'managed ublk write or flush'; }
     fi
     consumer read "$socket" "$count" || { cat /holder.log; fail 'managed ublk readback'; }
@@ -888,6 +896,20 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         retire "$writer_holder" >/retire.log 2>&1 || rc=$?
         cat /retire.log
         [ "$rc" = 3 ] && grep -Fq 'retirement refused:' /retire.log && [ -b /dev/ublkb0 ] || fail 'live grant did not block retirement'
+    fi
+    if [ "$mode" = write-maintenance ]; then
+        maintenance() { tidefsctl cluster volume-maintenance --deployment /deployment.toml \
+            --private-key /cert/operator.key "$@"; }
+        rc=0
+        tidefsctl cluster volume-maintenance --deployment /deployment.toml --private-key /cert/writer.key \
+            enter --revision 0 >/maintenance.log 2>&1 || rc=$?
+        cat /maintenance.log
+        [ "$rc" = 1 ] && grep -Fq 'private key does not match' /maintenance.log || fail 'writer key accepted as operator'
+        rc=0
+        maintenance enter --revision 0 >/maintenance.log 2>&1 || rc=$?
+        cat /maintenance.log
+        [ "$rc" = 3 ] && grep -Fq 'active grant or queued writer' /maintenance.log && [ -b /dev/ublkb0 ] || fail 'live grant did not block maintenance'
+        consumer read "$socket" "$count" || fail 'maintenance affected the live writer'
     fi
     kill -TERM "$pid" || fail 'send clean stop'
     if [ "$mode" = write-return-crash ]; then
@@ -936,6 +958,54 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         [ "$rc" = 1 ] && grep -Fq 'writer activation is stale; no device attached' /refused.log || fail 'retired key did not refuse acquisition'
         [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'retired key opened an endpoint or disk'
         echo 'CUT-RETIRE-REPLAYED'
+    fi
+    if [ "$mode" = write-maintenance ]; then
+        echo 'CUT-MAINTENANCE-RETURNED'
+        IFS= read -r action </dev/ttyS0 && [ "$action" = MAINTENANCE-MINORITY ] || fail 'missing minority command'
+        rc=0
+        maintenance status >/maintenance.log 2>&1 || rc=$?
+        cat /maintenance.log
+        [ "$rc" = 2 ] || fail 'minority confirmed status'
+        rc=0
+        maintenance enter --revision 0 >/maintenance.log 2>&1 || rc=$?
+        cat /maintenance.log
+        [ "$rc" = 2 ] || fail 'minority confirmed enter'
+        echo 'CUT-MAINTENANCE-MINORITY'
+        IFS= read -r action </dev/ttyS0 && [ "$action" = MAINTENANCE-ENTER ] || fail 'missing enter command'
+        i=0
+        until maintenance status >/maintenance.log 2>&1; do
+            i=$((i+1)); [ "$i" -lt 12 ] || { cat /maintenance.log; fail 'no majority before maintenance'; }
+            sleep 1
+        done
+        cat /maintenance.log
+        grep -Fq 'revision=0 hold=none ' /maintenance.log || fail 'minority changed maintenance'
+        maintenance enter --revision 0 >/maintenance.log 2>&1 || { cat /maintenance.log; fail 'no quorum hold'; }
+        cat /maintenance.log
+        hold=$(sed -n 's/^maintenance held: hold=\([0-9][0-9]*\) voter=[123]$/\1/p' /maintenance.log)
+        [ -n "$hold" ] || fail 'missing hold ID'
+        echo 'CUT-MAINTENANCE-ENTERED'
+        IFS= read -r action </dev/ttyS0 && [ "$action" = MAINTENANCE-RESUME ] || fail 'missing resume command'
+        maintenance status >/maintenance.log 2>&1 || { cat /maintenance.log; fail 'no status after restart'; }
+        cat /maintenance.log
+        grep -Fq "revision=0 hold=$hold " /maintenance.log || fail 'restart lost hold'
+        maintenance enter --revision 0 >/maintenance.log 2>&1 || { cat /maintenance.log; fail 'no original hold receipt'; }
+        grep -Fq "hold=$hold " /maintenance.log || fail 'enter retry changed hold'
+        rc=0
+        maintenance resume --hold "$((hold+1))" >/maintenance.log 2>&1 || rc=$?
+        cat /maintenance.log
+        [ "$rc" = 3 ] && grep -Fq 'stale revision or hold' /maintenance.log || fail 'wrong hold resumed'
+        maintenance resume --hold "$hold" >/maintenance.log 2>&1 || { cat /maintenance.log; fail 'no exact resume'; }
+        cat /maintenance.log
+        revision=$(sed -n 's/^maintenance resumed: revision=\([0-9][0-9]*\) voter=[123]$/\1/p' /maintenance.log)
+        [ -n "$revision" ] && [ "$revision" -gt "$hold" ] || fail 'missing resume revision'
+        maintenance resume --hold "$hold" >/maintenance.log 2>&1 || { cat /maintenance.log; fail 'no original resume receipt'; }
+        grep -Fq "revision=$revision " /maintenance.log || fail 'resume retry changed revision'
+        rc=0
+        maintenance enter --revision 0 >/maintenance.log 2>&1 || rc=$?
+        cat /maintenance.log
+        [ "$rc" = 3 ] && grep -Fq 'stale revision or hold' /maintenance.log || fail 'old enter reopened hold'
+        maintenance status >/maintenance.log 2>&1 && grep -Fq "revision=$revision hold=none " /maintenance.log || fail 'exact resume not visible'
+        echo 'CUT-MAINTENANCE-RESUMED'
     fi
     printf 'CUT-HOLDER-DONE %s\n' "$mode"
     poweroff -f

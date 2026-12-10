@@ -124,7 +124,7 @@ impl Group {
                 maximum: Access::Write,
             })
             .collect::<Vec<_>>();
-        let roster = BlockRoster::new(d.clone(), np, dp.clone(), enrollment).unwrap();
+        let roster = BlockRoster::new(d.clone(), np, dp.clone(), enrollment, None).unwrap();
         let mut voters = vec![];
         for (i, ((n, l), r)) in net.into_iter().zip(data).zip(recalls).enumerate() {
             let id = i as u64 + 1;

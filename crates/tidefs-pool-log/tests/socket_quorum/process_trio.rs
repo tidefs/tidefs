@@ -354,7 +354,7 @@ fn fixture_services(
             },
             maximum: Access::Write,
         },
-    ])
+    ], None)
     .unwrap();
     let svc = Server::for_block(&roster, id as u64, roots.clone(), vec![service_leaf], service_key).unwrap();
     let net = VoterNet::for_block(&roster, id as u64, roots, vec![local], key).unwrap();
