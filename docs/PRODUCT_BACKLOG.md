@@ -7212,6 +7212,13 @@ This still does not qualify virtiofs or the pinned release package.
 
 ### M3: exact-package native handoff gate
 
+**Taken — release integration (b851), native mount syscall cutover.**
+Run the exact packaged CLI and native VFS module on the pinned kernel
+against the replacement mount probe. Verify the same FUSE member opens
+without the retired command, then test acknowledged native overwrite and
+an interrupted native takeover. Scope: the existing handoff fixture and
+custody gates, not operator lifecycle or an expanded native profile.
+
 **Taken — release integration agent:** make the same-member FUSE/native VFS
 and native block/ublk handoff fixtures runnable against the pinned Nix
 outputs. Keep the module-backed development checks; the pinned kernel has
