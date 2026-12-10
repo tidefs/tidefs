@@ -160,6 +160,34 @@ Paced-run log SHA-256:
 - 600 ms: `26c1650f05729cc3c2fadc39d7c3c4dfcb2b28be1e250714ad87eb18351a742b`
 - 1,200 ms: `bc0216f6bf828747588aae92551ad09b691d2a491d893ee8693e9c89ec02ba36`
 
+### Isolate payload retention
+
+A private build from `tidefs/tidefs@622977df6` bypassed only the FUSE
+adapter's clean payload cache in one arm. Both arms reserved the reader's
+host slot and retained inode metadata. The independent writer bypassed
+retention in both arms. The test read the same 64 KiB file, verified that
+its Linux file pages were absent before each read, and recovered the
+writer's exact final synced bytes after owner kill and reopen.
+
+Three untraced pairs used 1,200 ms writer slots. No writer missed a slot.
+Read service p95 fell in two pairs; both read and writer offered p95 fell
+in one pair. Adding the first fill and reader export to combined offered
+wait, the bypass and retention times were 7.73 and 9.12 s, 5.27 and 4.91 s,
+and 5.83 and 4.42 s. Export measures the whole reader shutdown, not cache
+eviction alone. An initial run stopped on a retryable `owner_busy` status
+check and is not included. The rerun allowed bounded retries only for
+status checks outside the timed workload and needed none.
+
+A separate traced pair used 600 ms writer slots and counted 420 member
+positioned reads with bypass and 100 with retention during the repeat
+wave. These are syscalls, not media reads. Guest CPU steal ranged from
+16–28% in the untraced pairs. The results show less member-read work with
+inode retention held fixed, but do not establish reliable payback or
+qualify a policy change.
+
+Result log SHA-256:
+`80017454f1294e94a7945a1d57510a93be800bae266c9d525c422bf5890e4e2b`.
+
 ## Verify shared admission with a managed block reader
 
 Use the [clustered ublk runner](../clustered-ublk-cut/README.md) with an

@@ -5779,9 +5779,13 @@ only two. Each writer recovered its exact final synced bytes after owner
 kill. This measures whole-policy admission versus bypass, not a pure
 payload-cache effect, media reads, or OpenZFS/Ceph parity. No runtime change.
 
-**Taken — snajpagent, FUSE payload-only retention comparison:** keep inode
-retention and admission fixed, and isolate the existing clean payload route
-against a synced writer. Private switch only; no runtime or policy change.
+The [FUSE payload-only comparison](../validation/mounted-ram-admission/README.md#isolate-payload-retention)
+held the inode cache and host admission fixed. Retaining payload cut member
+positioned reads from 420 to 100 in a separate trace. Combined wait including
+fill and reader export fell in two of three untraced pairs, but read and
+writer offered-to-completion p95 both improved in only one pair. This
+isolates less member-read work, not dependable payback. Keep the existing
+policy; no runtime change.
 
 The [paced FUSE follow-up](../validation/mounted-ram-admission/README.md#repeat-at-lower-offered-load)
 completed all writes within their slots in three 1,200 ms pairs. Retention
