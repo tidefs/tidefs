@@ -14154,9 +14154,14 @@ exactly after VM loss. CLI SHA-256:
 log SHA-256: `84175b5d645685d5cc03e32559b079aefefbf90418c6eeec20986c79c39d0e9a`.
 This is not native or clustered reuse, S3 tiering, or durable-write parity.
 
-**Taken — snajpagent, one receipt read per named retirement walk:** reuse
-already verified canonical receipt bytes for placement decoding. Keep
-nomination limits, validation order, and physical selection unchanged.
+Named retirement now decodes placement from the verified receipt frame
+instead of rereading it. In two walks on a fresh 4 MiB Linux loop member,
+the candidate made one fewer 493-byte read per walk. Every other traced
+member operation matched the control. Both excluded unselected prepares,
+preserved named history while a pin held it, and retired the pair after
+release. Nomination limits and selector publication are unchanged. This
+measures positioned transfers, not latency. Trace and test report SHA-256:
+`739afe88b4cce31edf84377155747fd2a2836e049b5424c19c1659b47a9d1b5f`.
 
 **Standalone idle admission remains unqualified.** On a release build of
 `5a6246b1a`, three alternating pairs ran 160 direct 4 KiB QD1 overwrites

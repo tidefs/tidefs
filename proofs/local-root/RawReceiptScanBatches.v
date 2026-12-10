@@ -76,3 +76,26 @@ Qed.
 End Inventory.
 
 Print Assumptions batches_preserve_exact_inventory_and_first_error.
+
+(* Given one verified ancestry walk on immutable bytes, projection before
+   reversing produces the same chronological candidates as a stable reread.
+   No projection reaches the consumer if the ancestry read is refused. *)
+Section AncestryProjection.
+  Context {Frame Placement Error : Type}.
+  Variable project : Frame -> Placement.
+  Definition candidates (walk : list Frame + Error) : list Placement + Error :=
+    match walk with
+    | inl frames => inl (rev (map project frames))
+    | inr error => inr error
+    end.
+
+  Theorem projected_ancestry_preserves_chronology walk :
+    candidates walk =
+      match walk with
+      | inl frames => inl (map project (rev frames))
+      | inr error => inr error
+      end.
+  Proof. destruct walk; simpl; auto. now rewrite map_rev. Qed.
+End AncestryProjection.
+
+Print Assumptions projected_ancestry_preserves_chronology.

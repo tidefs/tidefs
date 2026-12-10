@@ -6465,44 +6465,63 @@ impl LocalObjectStore {
     /// Stop at a reclaimed or corrupt ancestor rather than interpreting an
     /// unrelated receipt as evidence. Ordinary receipts keep existing rules.
     pub(crate) fn receipt_evidence_locations(&self, key: ObjectKey) -> Result<Vec<ObjectLocation>> {
-        let Some(selection) = self.raw_receipt_selection
-            .filter(|_| key == crate::pool::canonical_root_receipt_key()) else {
+        if self.raw_receipt_selection.is_none() || key != crate::pool::canonical_root_receipt_key() {
             return Ok(self.version_locations_of(key));
+        }
+        self.map_raw_receipt_evidence(|location, _| location)
+    }
+
+    /// Reduce checked canonical frames without rereading them or retaining
+    /// their payload buffers. Projection is infallible: a consumer can defer
+    /// interpreting its result until the entire ancestry walk has finished.
+    pub(crate) fn map_raw_receipt_evidence<T>(
+        &self,
+        mut project: impl FnMut(ObjectLocation, &[u8]) -> T,
+    ) -> Result<Vec<T>> {
+        let Some(chosen) = self.raw_receipt_selection.and_then(|s| s.receipt()) else {
+            return Ok(Vec::new());
         };
-        let Some(chosen) = selection.receipt() else { return Ok(Vec::new()); };
-        let history = self.history.get(&key).map_or(&[][..], Vec::as_slice);
+        let history = self.version_locations(crate::pool::canonical_root_receipt_key());
         let mut sequence = chosen.sequence;
-        let mut locations = Vec::new();
+        let mut projected = Vec::new();
+        let mut saw_chosen = false;
         while sequence != 0 {
             let Ok(i) = history.binary_search_by_key(&sequence, |location| location.sequence) else {
                 break;
             };
             let location = history[i];
-            let (decoded, observed) = match Self::raw_receipt_birth(
-                &self.current_file, &self.root, self.capacity_bytes(), location,
-            ) {
-                Ok(read) => read,
+            let mut read = || {
+                let frame = Self::read_raw_record_tail_with_read(
+                    &self.current_file, &self.root, self.capacity_bytes(), location,
+                    RawPositionedIo::Recovery,
+                )?;
+                let (payload, _) = frame.verify(&self.root, location)?;
+                let observed = Self::verified_raw_receipt_birth(frame.header, payload)?;
+                if sequence == chosen.sequence && observed != chosen {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "selected raw canonical receipt digest differs",
+                    });
+                }
+                if !self.retired_raw_births.contains(&sequence) {
+                    projected.push(project(location, payload));
+                    saw_chosen |= sequence == chosen.sequence;
+                }
+                Ok(frame.header.raw_receipt_parent.expect("verified raw receipt link"))
+            };
+            sequence = match read() {
+                Ok(parent) => parent,
                 Err(error) if sequence == chosen.sequence => return Err(error),
                 Err(error @ StoreError::Io { .. }) => return Err(error),
                 Err(_) => break,
             };
-            if sequence == chosen.sequence && observed != chosen {
-                return Err(StoreError::InvalidOptions {
-                    reason: "selected raw canonical receipt digest differs",
-                });
-            }
-            if !self.retired_raw_births.contains(&sequence) {
-                locations.push(location);
-            }
-            sequence = decoded.header.raw_receipt_parent.expect("verified raw receipt link");
         }
-        if locations.first().map(|location| location.sequence) != Some(chosen.sequence) {
+        if !saw_chosen {
             return Err(StoreError::InvalidOptions {
                 reason: "selected raw canonical receipt birth is absent or retired",
             });
         }
-        locations.reverse();
-        Ok(locations)
+        projected.reverse();
+        Ok(projected)
     }
 
     /// Read a specific put-record location returned by [`LocalObjectStore::version_locations_of`].
@@ -11486,7 +11505,7 @@ impl LocalObjectStore {
         Ok(())
     }
 
-    fn validate_indexed_payload_offset(location: ObjectLocation) -> Result<()> {
+    pub(crate) fn validate_indexed_payload_offset(location: ObjectLocation) -> Result<()> {
         let expected_payload_offset = checked_record_offset(
             location.record_offset,
             RECORD_HEADER_LEN_U64,

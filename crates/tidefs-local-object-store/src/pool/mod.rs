@@ -14914,41 +14914,58 @@ impl Pool {
         // A durable but unselected prepare can lie between two activated
         // receipts. Only the authenticated selection chain may nominate a
         // former root for retirement, not the physical history order.
-        let receipts = store.receipt_evidence_locations(projection.receipt)?;
         let current = store.location_of(projection.receipt);
+        let receipts = store.map_raw_receipt_evidence(|location, bytes| {
+            // Record decode/placement refusals without returning them yet.
+            // The ancestry walk still checks all its frames first, and the
+            // caller receives historical evidence in chronological order.
+            let placement = (|| {
+                if Some(location) == current {
+                    return Ok(None);
+                }
+                LocalObjectStore::validate_indexed_payload_offset(location)?;
+                let Some(receipt) = PlacementReceipt::decode(bytes) else {
+                    return Ok(None);
+                };
+                let [target] = receipt.targets.as_slice() else {
+                    return Ok(None);
+                };
+                if receipt.object_key != projection.root
+                    || receipt.policy != self.properties.redundancy_policy
+                    || receipt.epoch != projection.epoch
+                    || self.resolve_receipt_target(target) != Some(0)
+                    || target.stored_digest != receipt.payload_digest
+                {
+                    return Ok(None);
+                }
+                let checked = validate_strict_receipt_structure(&receipt)
+                    .and_then(|()| self.ensure_receipt_replay_authority(&receipt));
+                Ok(Some((receipt.generation, receipt.payload_len, receipt.payload_digest, checked)))
+            })();
+            (location, placement)
+        })?;
         let mut previous = 0;
-        for copy in receipts {
+        for (copy, placement) in receipts {
             if Some(copy) == current {
                 break;
             }
-            let raw = store.get_at_location(copy)?;
-            let Some(receipt) = PlacementReceipt::decode(&raw) else {
+            let Some((generation, payload_len, payload_digest, checked)) = placement? else {
                 return Ok(None);
             };
-            let [target] = receipt.targets.as_slice() else {
-                return Ok(None);
-            };
-            if receipt.object_key != projection.root
-                || receipt.policy != self.properties.redundancy_policy
-                || receipt.epoch != projection.epoch
-                || !(previous < receipt.generation && receipt.generation < projection.generation)
-                || self.resolve_receipt_target(target) != Some(0)
-                || target.stored_digest != receipt.payload_digest
-            {
+            if !(previous < generation && generation < projection.generation) {
                 return Ok(None);
             }
-            validate_strict_receipt_structure(&receipt)?;
-            self.ensure_receipt_replay_authority(&receipt)?;
+            checked?;
             let before = payloads.partition_point(|record| record.sequence < copy.sequence);
             let Some(payload) = before.checked_sub(1).map(|i| payloads[i]) else {
                 return Ok(None);
             };
             let bytes = store.get_at_location(payload)?;
-            if bytes.len() as u64 != receipt.payload_len || digest32(&bytes) != receipt.payload_digest {
+            if bytes.len() as u64 != payload_len || digest32(&bytes) != payload_digest {
                 return Ok(None);
             }
             visit(self, &bytes)?;
-            previous = receipt.generation;
+            previous = generation;
         }
         Ok(Some(RawNamedRetirement { pool: self, canonical: projection }))
     }
@@ -30312,8 +30329,16 @@ mod tests {
     #[test]
     fn raw_named_retirement_keeps_the_receipt_chain_when_a_pair_cannot_retire() {
         let dir = tempfile::tempdir().unwrap();
-        let config = single_regular_file_pool_config(dir.path());
-        create_regular_file_device_with_size(&config.devices[0].path, 4 << 20);
+        let mut config = regular_file_pool_config(dir.path(), "named-retirement", 4 << 20);
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_NAMED_RETIREMENT_MEMBER") {
+            use std::os::unix::fs::FileTypeExt;
+            let path = PathBuf::from(path);
+            assert!(path.metadata().unwrap().file_type().is_block_device());
+            config.devices[0].path = path.clone();
+            config.devices[0].kind = DeviceKind::Block { path };
+            config.devices[0].backing = DeviceBacking::BlockDevice;
+        }
         let properties = PoolProperties::default();
         let options = StoreOptions::default();
         let root = Pool::canonical_root_key();
