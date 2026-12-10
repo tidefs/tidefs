@@ -217,6 +217,8 @@
             inherit (pkgs) lib pkg-config;
             inherit (pkgs) fuse3 rdma-core;
             rustPlatform = rustPlatform;
+            inherit (pkgs) python3;
+            rustDiagnosticRoot = rustToolchain;
             src = tidefsWorkspaceSrc;
             cargoLock = {
               lockFile = ./Cargo.lock;
