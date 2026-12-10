@@ -939,7 +939,7 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
                 .block_on(async {
                     let listener = TcpListener::bind(candidate.address).await?;
                     let pool_id = deploy.domain.pool;
-                    let mut owner = tidefs_pool_import::pool_import_owned_for_block_voter(&devices, Path::new(IMPORT_DIR), pool_id)
+                    let mut owner = tidefs_pool_import::pool_import_owned_for_block_service(&devices, Path::new(IMPORT_DIR), pool_id)
                         .map_err(|e| configuration_error("claim learner Pool", e))?;
                     let result = async {
                         let v = Voter::open_canonical(&state_dir, deploy.domain, 4, net.clone(), |read_only| {
@@ -1043,7 +1043,7 @@ pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
                 None
             };
             let pool_id = domain.pool;
-            let mut owner = tidefs_pool_import::pool_import_owned_for_block_voter(
+            let mut owner = tidefs_pool_import::pool_import_owned_for_block_service(
                 &args.devices, Path::new(IMPORT_DIR), pool_id,
             )
             .map_err(|e| configuration_error("claim voter Pool", e))?;

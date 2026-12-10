@@ -268,7 +268,20 @@ pub fn stable_request(
     flush: bool,
     backend: &mut dyn StableIo,
 ) -> Reply {
-    if r.kind == 1 {
+    mediated_request(r, capacity, serial, flush, true, backend)
+}
+
+/// The read-only path never enters the backend's mutation callbacks, even
+/// when the peer posts a write despite negotiation. Flush is then a no-op.
+pub fn mediated_request(
+    r: Request,
+    capacity: u64,
+    serial: [u8; 20],
+    flush: bool,
+    writable: bool,
+    backend: &mut dyn StableIo,
+) -> Reply {
+    if r.kind == 1 && writable {
         let Action::Read(at, _) = include!("write_address.inc") else {
             return Reply::IoError;
         };
@@ -284,7 +297,7 @@ pub fn stable_request(
         capacity,
         flush,
     );
-    if let Action::Empty = action {
+    if writable && matches!(action, Action::Empty) {
         let result = backend.flush();
         return include!("stable_reply.inc");
     }

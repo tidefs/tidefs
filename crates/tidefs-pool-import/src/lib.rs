@@ -613,9 +613,9 @@ pub fn pool_import_owned_for_filesystem_mount(
     )
 }
 
-/// Hold ordinary Pool custody without activating its labels. A block voter
-/// admits its read-only member and locked journal before activating labels.
-pub fn pool_import_owned_for_block_voter(
+/// Hold ordinary Pool custody without activating its labels. A block service
+/// admits its volume and any journal before activating labels.
+pub fn pool_import_owned_for_block_service(
     device_paths: &[PathBuf],
     lock_dir: &Path,
     expected_pool: [u8; 16],

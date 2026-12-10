@@ -19,6 +19,9 @@ mod pack_move;
 #[path = "block_reclaim.rs"]
 mod reclaim;
 mod recovery;
+#[cfg(all(target_os = "linux", target_endian = "little"))]
+#[path = "block_guest.rs"]
+mod guest;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::AtomicBool;
@@ -127,6 +130,18 @@ pub enum BlockCommand {
         writer: super::cluster::quorum::block_deployment::HolderArgs,
     },
 
+    /// Serve an ordinary local Pool volume to one vhost-user-blk peer.
+    #[cfg(all(target_os = "linux", target_endian = "little"))]
+    Guest {
+        /// Named volume in POOL/VOLUME form.
+        target: String,
+        /// Full roster of member devices of a Pool with no live owner.
+        #[arg(long, required = true, value_name = "DEVICE", num_args = 1..)]
+        devices: Vec<PathBuf>,
+        /// Fresh absolute socket path in a private directory.
+        #[arg(long)]
+        socket: PathBuf,
+    },
     /// Serve one read-only canonical volume to one local vhost-user-blk VMM.
     #[cfg(all(target_os = "linux", target_endian = "little"))]
     GuestReadOnly {
@@ -291,6 +306,18 @@ pub fn handle_block(cmd: BlockCommand) {
                 drain_deadline_secs,
             ) {
                 eprintln!("tidefsctl block attach: {err}");
+                process::exit(1);
+            }
+        }
+        #[cfg(all(target_os = "linux", target_endian = "little"))]
+        BlockCommand::Guest {
+            target,
+            devices,
+            socket,
+        } => {
+            let _guard = super::authz::require_local_only("block guest");
+            if let Err(e) = guest::run(&target, &devices, socket) {
+                eprintln!("tidefsctl block guest: {e}");
                 process::exit(1);
             }
         }

@@ -20,7 +20,7 @@ use std::{
 };
 use tidefs_guest_ring::with_mapping;
 pub use tidefs_guest_volume::StableIo;
-use tidefs_guest_volume::{stable_request, volume_serial, ReadOnlyExport, StableExport};
+use tidefs_guest_volume::{mediated_request, volume_serial, ReadOnlyExport, StableExport};
 use tidefs_local_member::{DatasetId, MemberIdentity, RootExpectation};
 type Result<T> = io::Result<T>;
 fn bad(s: &'static str) -> io::Error {
@@ -161,11 +161,24 @@ pub fn serve_block_writer(
     io: &mut dyn StableIo,
     stop: &AtomicBool,
 ) -> Result<()> {
+    serve_block_volume(socket, id, bytes, true, io, stop)
+}
+
+/// Serve a pinned backend with a fixed access mode for the entire session.
+/// The trusted caller holds storage custody until the transport returns.
+pub fn serve_block_volume(
+    socket: &Path,
+    id: ([u8; 16], DatasetId),
+    bytes: u64,
+    writable: bool,
+    io: &mut dyn StableIo,
+    stop: &AtomicBool,
+) -> Result<()> {
     require(socket.is_absolute(), "expected an absolute socket path")?;
     private_dir(socket)?;
     require(
-        bytes > 0 && bytes % 4096 == 0,
-        "expected aligned nonempty block volume",
+        tidefs_local_member::linux_block_sectors(bytes).is_some(),
+        "expected representable aligned nonempty block volume",
     )?;
     let (listen, _cleanup) = reserve_socket(socket)?;
     while !stopping(Some(stop)) {
@@ -185,6 +198,7 @@ pub fn serve_block_writer(
                     bytes,
                     serial: volume_serial(id.0, id.1),
                     flush: false,
+                    writable,
                 },
                 Some(stop),
             );
@@ -230,6 +244,7 @@ enum Disk<'a> {
         bytes: u64,
         serial: [u8; 20],
         flush: bool,
+        writable: bool,
     },
 }
 impl Disk<'_> {
@@ -256,7 +271,10 @@ impl Disk<'_> {
                 bytes,
                 serial,
                 flush,
-            } => ring.serve_one(|r| Ok(stable_request(r, *bytes, *serial, *flush, *io))),
+                writable,
+            } => ring.serve_one(|r| {
+                Ok(mediated_request(r, *bytes, *serial, *flush, *writable, *io))
+            }),
         }
     }
 }
@@ -300,7 +318,12 @@ fn run(socket: UnixStream, disk: Disk<'_>) -> Result<()> {
     run_with(socket, disk, None)
 }
 fn run_with(mut socket: UnixStream, mut disk: Disk<'_>, stop: Option<&AtomicBool>) -> Result<()> {
-    let mut s = setup::Setup::new(!matches!(disk, Disk::Pinned(_)));
+    let writable = match &disk {
+        Disk::Pinned(_) => false,
+        Disk::Writer(_) => true,
+        Disk::Mediated { writable, .. } => *writable,
+    };
+    let mut s = setup::Setup::new(writable);
     s.single_block = matches!(disk, Disk::Mediated { .. });
     loop {
         if stopping(stop) {

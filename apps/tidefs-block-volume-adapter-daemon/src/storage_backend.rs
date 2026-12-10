@@ -449,6 +449,11 @@ pub struct PoolVolumeBackend {
 }
 
 impl PoolVolumeBackend {
+    /// Canonical identity of the attached named volume, not its pathname.
+    pub fn dataset_id(&self) -> [u8; 16] {
+        *self.volume.dataset_id().as_bytes()
+    }
+
     pub fn open_standalone(
         runtime: tidefs_pool_runtime::PoolRuntime,
         path: &str,
