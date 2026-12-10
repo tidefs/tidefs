@@ -7099,6 +7099,11 @@ paged detached worker, namespace/content validation, or selection. No
 runtime change. Run log SHA-256:
 `c95e5b88688275119628ccde608cfd2cab70d6bf41c4f0f3c698c9449bf10fc6`.
 
+**Taken — snajpagent, rebake reuse across Pool publications.** Separate
+immutable payload evidence from transaction-bound signed validation and
+test the authority boundary when another dataset publishes. No mounted
+enablement, selector change, or manifest format change.
+
 **Mounted rebake slot handoff, private Linux FUSE trial:** after signed
 validation, the fixture reissued the staged destination's identical receipt
 without changing its payload, logical receipt, or canonical root. Two
