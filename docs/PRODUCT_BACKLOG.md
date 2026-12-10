@@ -11384,9 +11384,12 @@ The held-append tests and all three unchanged four-client runs verified
 exact data after reopen. This fixes request admission, not performance;
 see the [rerun](../validation/performance/hosted-ec/RESULT.md#writable-open-follow-up).
 
-**Taken — snajpagent, hosted EC sync attribution:** measure where
-the unchanged four-client FUSE workload spends time between dispatch,
-member barriers, and ordered publication. Keep the result diagnostic.
+**Hosted EC sync attribution:** on the byte-exact four-client workload,
+final `fsync` accounted for 7.69–11.52 s; waiting for hosted writes
+accounted for 0.08–0.12 s. The same sixteen writes selected five or nine
+roots. Make bounded commit coalescing explicit before treating provider
+capacity as the limiting factor. The [trace breakdown and cut tests](../validation/performance/hosted-ec/SYNC-ATTRIBUTION.md)
+separate this diagnostic from OpenZFS qualification.
 
 **Hosted EC foreground comparison:** the private candidate returned
 `EAGAIN` from ordinary writable `open` in all three four-client runs.
