@@ -13,7 +13,7 @@ from seed import DATA, require
 HERE = Path(__file__).resolve().parent
 
 
-def run(opts, argv, cut, restore, successor):
+def run(opts, argv, cut, restore, successor, lost_reply=None):
     reset = runpy.run_path(str(HERE.parent / 'guest-virtiofs/reset.py'))
     with tempfile.TemporaryDirectory(prefix='tfs-cluster-fs.', dir='/tmp') as tmp, reset['guest_ram']() as ram:
         work = Path(tmp)
@@ -65,6 +65,19 @@ def run(opts, argv, cut, restore, successor):
                             vm.stdin.flush()
 
                         wait('committed', vm, wt)
+                        if lost_reply is not None:
+                            arm, verify = lost_reply
+                            arm()
+                            send('drop-reply')
+                            wait('unknown-edit', vm, wt)
+                            vm.kill()
+                            vm.wait(timeout=8)
+                            require(wt.wait(timeout=15) != 0 and 'writer returned' not in log.read_text()
+                                    and 'operation would block' in log.read_text().lower(),
+                                    'worker did not refuse return of an unresolved edit')
+                            verify()
+                            return
+
                         cut()
                         send('minority')
                         wait('minority-refused', vm, wt)

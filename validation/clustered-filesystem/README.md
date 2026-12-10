@@ -125,6 +125,13 @@ majority. After recovery, it checks exact bytes, unmounts and stops the
 VM. A second authenticated holder then verifies the committed name and
 bytes through host FUSE. This is not a voter-machine or power-loss test.
 
+Run again in a fresh output directory with `--virtiofs-lost-reply` in
+place of `--virtiofs`. In this run the relay withholds the edit reply
+without terminating TLS. The guest must report `EIO`; the test stops
+QEMU and restarts the voters. It verifies one committed edit, no return,
+and refusal of the successor's mount with the exact old reservation.
+This case does not exercise recovering that unresolved attachment.
+
 ## Dedicated Linux block members
 
 `cluster filesystem-seed`, `cluster filesystem-enroll`, and `cluster voter`

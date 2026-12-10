@@ -13969,11 +13969,26 @@ in-flight turn and grant-return ordering under its synchronous-turn model.
 | Rust suite | `6bae3208f43b76820c0d6e52fde1aaa473f9d8a751bc477ac61c388641bcc953` |
 | Delegation and virtiofs proof suites | `43cef49345f07fa79630e8c19d1eb43342b101115a498f3673cae7ac50363ed4` |
 
-**Taken — release integration (b851), validate clustered virtiofs custody.**
-Use an exact install for the mounted gate, then exercise a real lost
-edit reply and reset. Verify that a successor cannot write while the old
-holder's edit is unresolved. A clean guest exit is not evidence that an
-authenticated recall or permanently lost owner can be handed back.
+The sandboxed offline install from `bfe05fd67f8ec11a6b4e33a3c271ff7a7d50f0a1`
+passed the mounted clean handback and lost-reply tests using the same CLI
+for provisioning, voters, guest worker, and FUSE successor. In the
+lost-reply run, all voters applied one edit; the guest received `EIO` and
+stopped without syncing the uncertain result. After all voters restarted,
+the successor was refused with the exact old holder, incarnation, and
+grant at applied index 8. The successor's `Busy` attempt did not change
+any member bytes. This proves refusal on that cut, not safe retirement
+of a lost holder or takeover after an authenticated recall.
+
+| Installed artifact or run | SHA-256 |
+| --- | --- |
+| Source archive | `c4b5bad1a3ecbb5c2532bca81200176becbbeb8872dce2250a047883fae80d34` |
+| Nix build output record | `3a38ee16aef9135c3599400e96918bb433deb1fc7b52bc1bdb9aa97a64c1b6af` |
+| Installed CLI | `338ef59d89713578e5bc73e5ce30e9bec3e97c978f17ef4b776eeaa5c2a3637a` |
+| Mounted clean handback | `7a97102a02b4e439635cb74dc588500a4a6b1194de05fd9bc3e8fb5a72ef02f9` |
+| Mounted lost reply and cold refusal | `09fc95881fb664d08c6c88eb053bba827765488b79108d001d153539975b7946` |
+| Both mounted runs' inputs | `9814349a7f4440a8103311c267e1d186156437fb54da8c04ad005a6aa06719c7` |
+| Clean run artifacts | `24601dbdeea1c42fa375f164680eb883aeafe8367643ebb7a25cc479ccd68a2d` |
+| Lost-reply artifacts | `e0f41d9a750f587210d3272e15e47e59edf4899f8f122ca15e994b2ba83b3de2` |
 
 The guest queue now separates storage I/O from bounded writes to guest
 RAM and the used ring. A backend can gate those stores on current

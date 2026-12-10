@@ -33,6 +33,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('cli', type=lambda path: Path(path).resolve(strict=True))
     p.add_argument('work', type=lambda path: Path(path).resolve())
+    p.add_argument('--virtiofs-lost-reply', action='store_true', help='lose an edit reply, reset the guest and verify custody')
     p.add_argument('--virtiofs', action='store_true', help='attach a real ARM64 guest and hand back to host FUSE')
     for name in ('guest-kernel', 'guest-busybox', 'guest-module'):
         p.add_argument('--' + name, type=lambda path: Path(path).resolve(strict=True))
@@ -52,6 +53,7 @@ def main():
     p.add_argument('--reclaim-follower', action='store_true',
                    help='run overwrite, cold catch-up and failover on a smaller reclaimable voter')
     args = p.parse_args()
+    args.virtiofs |= args.virtiofs_lost_reply
     if args.virtiofs and (args.mounted or args.reply_cut or args.observe_stream or args.overwrite
                           or args.resize or args.rename_preflight or args.measure_overwrite
                           or args.exhaust_overwrite or args.exhaust_reply_cut or args.reclaim_follower
@@ -223,7 +225,7 @@ def main():
     cutting = Event()
     dropped = Queue()
     streams = ObservationStreams() if args.observe_stream else None
-    port = 17670 if args.reply_cut or args.exhaust_reply_cut or streams is not None else 17660
+    port = 17670 if args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or streams is not None else 17660
     def fail_with(err, action, failure):
         try:
             action()
@@ -243,10 +245,13 @@ def main():
                         '--service-name', 's1', 's2', 's3', '--service-incarnation', '1', '1', '1',
                         '--service-certificate', *[certificate(f's{slot}.der') for slot in SLOTS]]
 
-    def start_mount(number):
+    def mount_cmd(number):
         target = args.work / f'cluster-mount-{number}'
         target.mkdir(exist_ok=True)
-        argv = ['cluster', 'filesystem-mount', target, *holder_options(number)]
+        return target, ['cluster', 'filesystem-mount', target, *holder_options(number)]
+
+    def start_mount(number):
+        target, argv = mount_cmd(number)
         log = args.work / f'holder-{number}.log'
         with log.open('wb') as out:
             proc = sp.Popen([args.cli, *argv], stdout=out, stderr=out)
@@ -265,7 +270,7 @@ def main():
     stack = ExitStack()
     directory = ExitStack()
     try:
-        if args.reply_cut or args.exhaust_reply_cut or streams is not None:
+        if args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or streams is not None:
             stack.enter_context(relays(SLOTS, helpers['offers_alpn'], cutting, dropped, streams))
         floor = max(boundary(i)['committed']['index'] for i in SLOTS)
         if args.reclaim_follower:
@@ -302,7 +307,49 @@ def main():
                 sp.run(['umount', mount], timeout=10, check=True)
                 require(client.wait(timeout=15) == 0, f'second holder handback failed: {log.read_text()}')
 
-            guest(args, ['cluster', 'filesystem-guest', *holder_options(1)], cut, restore, successor)
+            previous = 0
+            members = {}
+
+            def arm_lost_reply():
+                nonlocal previous
+                previous = max(boundary(i)['committed']['index'] for i in SLOTS)
+                wait_for(lambda: all(boundary(i)['committed']['index'] == previous for i in SLOTS),
+                         'before-cut applied indices did not settle')
+                members.update({i: fingerprint(seeded[i][1][0]) for i in SLOTS})
+                cutting.set()
+
+            def verify_lost_reply():
+                wait_for(lambda: all(boundary(i)['committed']['index'] == previous + 1 for i in SLOTS),
+                         'expected one edit and no return after guest reset')
+                wait_for(lambda: not dropped.empty(), 'no protected reply discarded')
+                with dropped.mutex:
+                    exchanges = list(dropped.queue)
+                require(any(n > 68 for _, n in exchanges), f'no protected edit reply: {exchanges}')
+                selected = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
+                require(all(selected[i] != members[i] for i in SLOTS), 'edit missing on a member')
+                cutting.clear()
+                stop()
+                restore()
+                floor = max(boundary(i)['committed']['index'] for i in SLOTS)
+                wait_for(lambda: all(boundary(i)['committed']['index'] == floor for i in SLOTS),
+                         'cold voters did not settle')
+                target, argv = mount_cmd(2)
+                refused = lab.run(*argv, check=False)
+                witness = (f'outstanding reservations at applied index {floor + 1}:'
+                           f' holder={"aa" * 16} incarnation=1 grant=1 mode=write recall-requested=false;')
+                require(refused.returncode == 1 and not target.is_mount()
+                        and witness.encode() in refused.stderr,
+                        f'cold successor did not name the blocked reservation: {refused.stderr!r}')
+                wait_for(lambda: all(boundary(i)['committed']['index'] == floor + 1 for i in SLOTS),
+                         'successor attempt committed something besides Busy')
+                require(all(fingerprint(seeded[i][1][0]) == selected[i] for i in SLOTS),
+                        'successor refusal changed a sealed member')
+                print(witness, flush=True)
+                print(f'cluster virtiofs: committed edit reply lost {exchanges}; VM stopped, successor fenced',
+                      flush=True)
+
+            lost = (arm_lost_reply, verify_lost_reply) if args.virtiofs_lost_reply else None
+            guest(args, ['cluster', 'filesystem-guest', *holder_options(1)], cut, restore, successor, lost)
             return
         mount, client, log = start_mount(1)
         mounted.append((mount, client, log))

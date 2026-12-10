@@ -44,7 +44,20 @@ int main(void)
     check(!fstatat(dir, "renamed", &renamed, 0) && renamed.st_size == 640);
     check(fstatat(dir, "source", &renamed, 0) == -1 && errno == ENOENT);
     contents(fd);
-    checkpoint("clustered-virtiofs:committed", "minority\n");
+    char action[32];
+    puts("clustered-virtiofs:committed");
+    check(!fflush(stdout));
+    check(fgets(action, sizeof(action), stdin));
+    if (!strcmp(action, "drop-reply\n")) {
+        check(pwrite(fd, "Q", 1, 0) == -1 && errno == EIO);
+        puts("clustered-virtiofs:unknown-edit");
+        check(!fflush(stdout));
+        /* Hold the file and mount until the supervisor kills QEMU. Do not
+           ask fsync to settle the pending edit. */
+        while (fgets(action, sizeof(action), stdin)) { }
+        return 2;
+    }
+    check(!strcmp(action, "minority\n"));
     check(pread(fd, &byte, 1, 0) == -1 && errno == EIO);
     /* Do not issue an ambiguous edit here. A separate lost-reply gate must
        prove that the attachment with an unknown write cannot hand back. */
