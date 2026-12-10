@@ -10259,6 +10259,12 @@ stale copy and keeps only the attempted root bypassed. At the same 16 KiB
 limit, the control refused both roots; the fix installed the successor.
 The sibling kept its pack and both volumes reopened exact. No quota policy change.
 
+**Taken — Pool cache delivery, canonical local auxiliary refresh:** avoid
+rewriting a complete unchanged pack on a follow update. Preserve exact
+receipt and inode checks, admit no prefix or unknown file, and leave the
+mirrored and authoritative pack paths unchanged. Validate on direct ublk
+under an existing ext4 project limit with a live sibling.
+
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
 provides identity, type and length; header and frame verification are
