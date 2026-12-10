@@ -95,3 +95,14 @@ worker retries the refused root on the same device without a new write.
 The sibling stays cached and both authoritative volumes reopen with exact
 bytes. This tests link
 failure handling, not whether a real full filesystem fails at that step.
+
+## Mirror a complete view after capacity returns
+
+Append `mirror-capacity` to the same command. A signed loopback receiver
+counts conditional PUTs. At 16 KiB, the first pack fits and the second does
+not. Two observed prefix retirements must produce no PUT. Raising the
+project limit to 40 KiB lets the same root seal and mirror exactly two whole
+objects without a new client write or attachment. Both packs must serve
+direct reads, the sibling stays cached, and fresh read-only attaches verify
+the exact member data. This does not test remote garbage collection or an
+external gateway.

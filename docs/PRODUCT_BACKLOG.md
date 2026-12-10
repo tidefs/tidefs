@@ -12975,11 +12975,17 @@ with exact data. Denying the worker's capability change stopped copying
 without stopping authoritative block I/O. TideFS still does not provision
 or attest the external quota.
 
-**Taken — session 926a, auxiliary S3 mirror during local capacity retry.**
-A follow retry must not allocate another remote object for a locally sealed
-prefix of the same view that cannot finish sealing under tier pressure.
-Keep bounded work, exact readback, and local member fallback on the same
-canonical ublk device. Scope: auxiliary pack worker and its pressure gate.
+**Defer auxiliary S3 uploads until the local view is sealed.** On real
+Linux ublk with a 16 KiB ext4 project limit, the previous worker created
+two signed remote objects while failing to seal the second local pack on
+two attempts. The worker now does not issue a PUT for an incomplete local
+view. Raising the quota to 40 KiB allowed the same committed view to finish
+without a write or reattach. Exactly two remote objects matched the local
+packs, both were read through the original ublk descriptor, and a live
+sibling and separate read-only reopens returned exact bytes. Initial uploads
+advance one pinned pack per tick; exact remote readback and bounded retry
+remain in force. This does not collect old remote objects, qualify a remote
+authoritative tier, or improve ordinary durable-write performance.
 
 **Recover auxiliary follow packs after capacity returns.** The worker
 retries anonymous `ENOSPC` or `EDQUOT` for the same committed root with
