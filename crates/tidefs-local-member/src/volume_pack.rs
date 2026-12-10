@@ -183,7 +183,7 @@ impl AttachedVolume {
             None
         }
     }
-    pub(crate) fn take_stale_pack_after_quota_refusal(
+    pub(crate) fn take_stale_pack_after_capacity_refusal(
         &mut self,
         store: &Arc<PackDirectory>,
     ) -> Result<Option<PackedVolume>, Error> {

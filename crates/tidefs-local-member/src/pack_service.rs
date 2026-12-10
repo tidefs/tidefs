@@ -34,6 +34,7 @@ pub struct PackProgress {
     pub retired_bytes: u64,
     pub refused_retirements: u64,
     pub quota_bypasses: u64,
+    pub space_bypasses: u64,
     pub detach_retirement_error: Option<String>,
     pub stale_passes: u64,
     pub installed: bool,
@@ -145,7 +146,7 @@ struct CopyService {
     repairs: Repairs,
     follow: bool,
     plan: Option<VolumePackPlan>,
-    quota_refused_root: Option<RootStamp>,
+    capacity_refused_root: Option<RootStamp>,
     target: PackTarget,
     stop: Arc<AtomicBool>,
     progress: Arc<Mutex<PackProgress>>,
@@ -195,7 +196,7 @@ impl CopyService {
                     return Err(Error::WriterFenced);
                 }
                 let current = o.pack_current_root()?;
-                if self.quota_refused_root == Some(current) {
+                if self.capacity_refused_root == Some(current) {
                     return Ok(r);
                 }
                 if o.packed_root() == Some(current) {
@@ -244,9 +245,9 @@ impl CopyService {
         if let Some(b) = batch {
             let count = b.len() as u64;
             let receipt = match b.seal() {
-                Err(error @ Error::AnonymousPackQuota(_)) if self.follow => {
+                Err(Error::AnonymousPackCapacity(cause)) if self.follow => {
                     let refused = plan.stamp();
-                    self.quota_refused_root = Some(refused);
+                    self.capacity_refused_root = Some(refused);
                     self.plan = None;
                     self.repairs.clear();
                     // A publication can advance while seal runs outside the
@@ -254,14 +255,18 @@ impl CopyService {
                     let old = shared
                         .lock()
                         .map_err(|_| Error::WriterFenced)?
-                        .take_stale_pack_after_quota_refusal(&self.store)?;
+                        .take_stale_pack_after_capacity_refusal(&self.store)?;
                     // Release the owner's reference outside its lock. Only
                     // the last pin can enqueue, and the kernel still owns
                     // allocation accounting after exact retirement.
                     drop(old);
                     let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
-                    p.quota_bypasses += 1;
-                    p.error = Some(error.to_string());
+                    if cause.raw_os_error() == Some(libc::ENOSPC) {
+                        p.space_bypasses += 1;
+                    } else {
+                        p.quota_bypasses += 1;
+                    }
+                    p.error = Some(Error::AnonymousPackCapacity(cause).to_string());
                     r.items_consumed = count;
                     r.bytes_consumed = (3 * count + 2) * BLOCK;
                     return Ok(r);
@@ -302,7 +307,7 @@ impl CopyService {
             let mut copy = self.plan.take().ok_or(Error::StalePackCopy)?.finish(&o)?;
             copy.set_read_mirror(self.mirror.as_ref().filter(|m| m.read_fallback).cloned());
             o.install_pack_copy(copy)?;
-            self.quota_refused_root = None;
+            self.capacity_refused_root = None;
             let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
             p.installed = true;
             p.error = None;
@@ -391,7 +396,7 @@ impl PackWorker {
         let svc = CopyService {
             owner: Arc::downgrade(owner),
             plan: Some(plan),
-            quota_refused_root: None,
+            capacity_refused_root: None,
             store,
             mirror,
             repairs: Repairs::default(),

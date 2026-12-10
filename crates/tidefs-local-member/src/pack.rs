@@ -73,8 +73,10 @@ pub struct PackDirectory {
 fn prepare_error(error: io::Error) -> Error {
     // Only the Linux temporary file is anonymous. A failure at or after
     // link must retain the existing terminal/custody behavior.
-    if cfg!(target_os = "linux") && error.raw_os_error() == Some(libc::EDQUOT) {
-        return Error::AnonymousPackQuota(error);
+    if cfg!(target_os = "linux")
+        && matches!(error.raw_os_error(), Some(libc::EDQUOT | libc::ENOSPC))
+    {
+        return Error::AnonymousPackCapacity(error);
     }
     error.into()
 }
