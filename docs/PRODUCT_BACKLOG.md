@@ -6685,6 +6685,11 @@ and `ReclaimDebtFold.v` check ordered replacement, bounded admission,
 concurrent additions during a fold, and selected-state refusal. The
 mounted writer, allocator, selector, and shipped recovery are unchanged.
 
+**Taken — snajpagent, reclaim fold progress admission (design only).**
+Check aggregate replay limits and reserve the next bounded fold turn
+without spending held foreground space. This does not claim the mounted
+overwrite receipt, raw placement, selector, or retirement implementation.
+
 **Shipped reclaim recovery baseline.** On Linux FUSE, after 64
 acknowledged overwrites and owner loss, the unmodified shared-prepare
 build (`tidefs/tidefs@e4aeaa34d`) reopened with the exact updated file
