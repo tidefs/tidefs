@@ -18336,17 +18336,28 @@ publication credit and body placement together at the third frontier, then
 recheck both after each selection. The two-file recovery result is not a
 pass for the pinned row or the six-copy harness.
 
-**Taken — session three, incremental released-body allocation.** Reuse the
-existing exact released-range Pool pilot without scanning all retained
-history for each admission. Derive writable ranges at replay, exclude the
-control run and both selector choices, and debit whole frames during a
-bounded admission. Return abandoned reservations only after the writer is
-finished; return selected addresses only after the existing exact durable
-retirement. Test repeated release and reuse, no-fit before writes, retained
-ranges and writable/cold reopen on a real member. This owns byte placement,
-not the selected mapping/allocation encoding, receipts, or mounted demand.
-Do not change the recovery reserve or ship the private replay format from
-this experiment on its own.
+**Private allocator increment — exactly released raw bodies.** On top of
+`d96f6853a`, `491738e52` rebuilds the free complement on first use after
+replay or checkpoint, then debits whole ranges without scanning retained
+history. Quotes restore speculative debits, and release credits the address
+only after the existing exact durable retirement and release. A failed
+media attempt still fences; reopen resolves it.
+
+The 64 MiB Linux loop test reused one exact body address eight more times
+through ordinary Pool batch publication, including after writable reopen.
+It refused a no-fit second debit without changing the next quote or spending
+a birth or receipt generation, then recovered the last replacement, the
+receipt-bound parent, canonical predecessor and guard on read-only reopen.
+The focused extent and 31 raw checkpoint tests and release all-targets check
+passed. Rocq checked interval arithmetic and the disposition rule, not Rust
+or block I/O. No format, control reserve or mounted admission changed.
+
+Keep this off `master` until the bounded mapping/allocation owner can use it
+with the real mounted publication. It removes the repeated allocation scan;
+it does not fund control records at the third refill. Local handoff:
+`~/tidefs-session-handoffs/incremental-body-allocation-491738e52.bundle`
+(base `d96f6853a`, SHA-256
+`9b7f7f6aa06022389c82ffd4b280183223e7b5ae05e5dd1057006a77830ab784`).
 
 **Taken — session three, paired placement for mounted refill:** build a
 bounded raw allocator search for two complete framed demands. The second
