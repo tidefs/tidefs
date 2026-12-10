@@ -155,3 +155,74 @@ Proof. destruct first, mate; cbn; intuition discriminate. Qed.
 
 Print Assumptions only_exact_live_receipt_pair_allows_install.
 Print Assumptions any_different_live_receipt_copy_fences.
+
+(* On a complete mirror, each inventory selects addresses only on its own
+   member. Mixed inventory epochs do not select a different Pool receipt.
+   Assume exact roster/receipt comparison, authentication of the nominated
+   ancestry, and a complete protection set under one owner. These facts are
+   established outside the model. Media must retain the old inventory until
+   its replacement is selected and retain all projected records thereafter. *)
+Section MirrorNamedCheckpoint.
+Context {Record : Type}.
+Variable mandatory : Record -> bool.
+Variable nominated : Record -> bool.
+
+Definition mirror_admitted owner complete_roster exact_a exact_b ancestry complete_views :=
+  owner && complete_roster && exact_a && exact_b && ancestry && complete_views.
+
+Definition mirror_projection admitted selected (records : list Record) :=
+  retained (admitted && selected) (fun r => mandatory r || negb (nominated r)) records.
+
+Theorem mirror_release_requires_roster_and_member_selection
+    owner roster exact_a exact_b ancestry views selected records r :
+  In r records ->
+  ~ In r (mirror_projection (mirror_admitted owner roster exact_a exact_b ancestry views)
+                            selected records) ->
+  owner = true /\ roster = true /\ exact_a = true /\ exact_b = true /\
+  ancestry = true /\ views = true /\ selected = true /\
+  mandatory r = false /\ nominated r = true.
+Proof.
+  unfold mirror_projection, mirror_admitted, retained.
+  intros H Hmissing. repeat rewrite andb_true_iff || rewrite andb_false_r in *.
+  destruct owner, roster, exact_a, exact_b, ancestry, views, selected; simpl in *;
+    try contradiction.
+  destruct (mandatory r) eqn:M, (nominated r) eqn:N; cbn in *; try tauto;
+    exfalso; apply Hmissing; apply filter_In; now rewrite M, N.
+Qed.
+
+Theorem mirror_cut_keeps_protected_on_both_members admitted a_selected b_selected a b r :
+  mandatory r = true -> In r a -> In r b ->
+  In r (mirror_projection admitted a_selected a) /\
+  In r (mirror_projection admitted b_selected b).
+Proof.
+  intros H A B. split.
+  - unfold mirror_projection. apply exact_hold_never_omitted; [|exact A].
+    now rewrite H.
+  - unfold mirror_projection. apply exact_hold_never_omitted; [|exact B].
+    now rewrite H.
+Qed.
+
+Theorem mirror_cut_keeps_unselected_members_entire_inventory admitted selected a b :
+  (mirror_projection admitted selected a, mirror_projection admitted false b) =
+  (mirror_projection admitted selected a, b).
+Proof. unfold mirror_projection. now rewrite andb_false_r. Qed.
+End MirrorNamedCheckpoint.
+
+(* A surviving ancestry chain is still evidence after the other member
+   selects a pruned inventory. Use both observations, never a guess about
+   which member switched first. No staged but unselected prepare nominates. *)
+Definition mirror_nominated (ancestor_a ancestor_b : bool) := ancestor_a || ancestor_b.
+
+Theorem surviving_mirror_ancestry_is_not_lost a b :
+  a = true \/ b = true -> mirror_nominated a b = true.
+Proof. unfold mirror_nominated. now rewrite orb_true_iff. Qed.
+
+Theorem mirror_does_not_nominate_without_a_selected_ancestor a b :
+  a = false -> b = false -> mirror_nominated a b = false.
+Proof. now intros -> ->. Qed.
+
+Print Assumptions mirror_release_requires_roster_and_member_selection.
+Print Assumptions mirror_cut_keeps_protected_on_both_members.
+Print Assumptions mirror_cut_keeps_unselected_members_entire_inventory.
+Print Assumptions surviving_mirror_ancestry_is_not_lost.
+Print Assumptions mirror_does_not_nominate_without_a_selected_ancestor.
