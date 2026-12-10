@@ -7715,6 +7715,12 @@ slot after its owner exported and the policy was restored. The check is
 shared with managed clustered readers, but this run did not exercise that
 carrier or coordinate separate policies across mount namespaces.
 
+**Taken — Pool cache delivery:** charge ordinary FUSE attribute replies to
+the existing per-dataset inode RAM allowance. Bypass that cache when
+admission is denied, reclaim expired entries, and verify exact metadata
+and release on the mounted carrier. Do not change coherency TTLs or the
+host policy format.
+
 Shared RAM admission now rejects a separately mounted `/run/tidefs`.
 On Linux, the control retained bytes against a second roster while the
 original FUSE owner held its slot. Both a new FUSE owner and a managed
