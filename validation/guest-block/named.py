@@ -95,7 +95,8 @@ def run(opts, scratch):
 
     def vm(label, readonly):
         sock, other = scratch / 'block.sock', scratch / 'other.sock'
-        failure = not readonly and opts.failed_barrier
+        late = not readonly and opts.failed_selector
+        failure = not readonly and (opts.failed_barrier or late)
         held = not readonly and opts.inflight
         control = None if readonly or failure else scratch / 'qmp'
         owner_env = env.copy()
@@ -109,7 +110,9 @@ def run(opts, scratch):
                 gate = scratch / 'hold'
                 os.mkfifo(gate, 0o600)
                 owner_env['TIDEFS_TEST_GUEST_WRITE_GATE'] = str(gate)
-            if failure:
+            if late:
+                owner_env['TIDEFS_TEST_GUEST_FAIL_SECOND_RECEIPT'] = '1'
+            elif failure:
                 owner_env['TIDEFS_TEST_GUEST_FAIL_PAYLOAD_SYNC'] = '1'
         owner_log = dest / (label + '.log')
         console = dest / (label + '.console')
@@ -162,10 +165,23 @@ def run(opts, scratch):
             assert owner.wait(timeout=15) == (1 if failure else 0) and not sock.exists()
             if failure:
                 observations = lines(owner_log)
-                assert sum(line.startswith('guest-block named payload offset=') for line in observations) == 1, observations
-                fail_markers = [line for line in observations
-                                if re.fullmatch(r'guest-block fail-member-f(?:data)?sync-after-payload', line)]
-                assert len(fail_markers) == 1, observations
+                if late:
+                    first, second = [line for line in observations if line.startswith('guest-block ')]
+                    synced = re.fullmatch(r'guest-block synced-first-receipt offset=(\d+) generation=(\d+)', first)
+                    failed = re.fullmatch(r'guest-block fail-second-receipt offset=(\d+) generation=(\d+)', second)
+                    assert synced and failed, observations
+                    a, b = int(synced[1]), int(failed[1])
+                    assert {a, b} == {282624, 286720} and synced[2] == failed[2], observations
+                    with member.open('rb', buffering=0) as f:
+                        copies = [os.pread(f.fileno(), 80, offset) for offset in (a, b)]
+                    generations = [int.from_bytes(copy[:8], 'little') for copy in copies]
+                    assert generations == [int(synced[2]), int(synced[2]) - 1], generations
+                    (dest / 'receipt-generations.json').write_text(json.dumps(generations) + '\n')
+                else:
+                    assert sum(line.startswith('guest-block named payload offset=') for line in observations) == 1, observations
+                    fail_markers = [line for line in observations
+                                    if re.fullmatch(r'guest-block fail-member-f(?:data)?sync-after-payload', line)]
+                    assert len(fail_markers) == 1, observations
                 assert any('canonical write barrier failed; Pool requires recovery' in line for line in observations), observations
                 status = json.loads(ctl('pool', 'status', pool, '--json', *devices, expected=1).stdout)
                 assert status['state'] == 'ACTIVE' and status['owner_required'] is True, status
@@ -182,7 +198,7 @@ def run(opts, scratch):
     refused = ctl(*serve(pool + '/absent', bad)[1:], expected=1)
     assert 'dataset not found in catalog' in refused.stderr and not bad.exists() and digest() == before, refused
     modes = (('direct', 'volume', ds), ('inherited', 'filesystem', pool + '/parent'))
-    for label, kind, name in (() if opts.inflight or opts.failed_barrier else modes):
+    for label, kind, name in (() if opts.inflight or opts.failed_barrier or opts.failed_selector else modes):
         ctl(kind, 'set', name, 'access.readonly=on', *devices)
         before = digest()
         vm(label, True)
@@ -192,14 +208,15 @@ def run(opts, scratch):
     vm('writer', False)
     with ublk('host-reopen') as dev, dev.open('rb', buffering=0) as f:
         expected = bytearray(8 << 20)
-        for n, byte in ((1, ord('A')), (2, ord('B')), (3, 0 if opts.failed_barrier else ord('C')),
-                        (4, 0xcb if opts.inflight else 0)):
+        for n, byte in ((1, ord('A')), (2, ord('B')), (3, 0 if opts.failed_barrier or opts.failed_selector else ord('C')),
+                        (4, 0xcb if opts.inflight or opts.failed_selector else 0)):
             expected[n * BLOCK:(n + 1) * BLOCK] = bytes([byte]) * BLOCK
         got = hashlib.sha256(f.read(len(expected))).hexdigest()
         want = hashlib.sha256(expected).hexdigest()
         assert got == want, (got, want)
         (dest / 'reopened.sha256').write_text(got + '\n')
-    print('NAMED-GUEST-BARRIER-EIO-AND-RECOVERY-PASS' if opts.failed_barrier else
+    print('NAMED-GUEST-SELECTOR-EIO-AND-SUCCESSOR-RECOVERY-PASS' if opts.failed_selector else
+          'NAMED-GUEST-BARRIER-EIO-AND-RECOVERY-PASS' if opts.failed_barrier else
           'NAMED-GUEST-INFLIGHT-RESET-AND-UBLK-HANDBACK-PASS' if opts.inflight else
           'NAMED-GUEST-RESET-AND-UBLK-HANDBACK-PASS', flush=True)
 
@@ -211,6 +228,8 @@ def main():
     faults = parser.add_mutually_exclusive_group()
     faults.add_argument('--inflight', action='store_true', help='reset while the second write is held')
     faults.add_argument('--failed-barrier', action='store_true', help='fail the member sync after writing the second payload')
+    faults.add_argument('--failed-selector', action='store_true',
+                        help='fail the second receipt selector write after the first selector is durable')
     opts = parser.parse_args()
     opts.artifacts.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(dir='/dev/shm', prefix='tfg-') as name:

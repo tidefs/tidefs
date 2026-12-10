@@ -48,11 +48,25 @@ is still below its OpenZFS target; no performance waiver or M4 exit is claimed.
 | Named FUSE and pinned reset manifest SHA-256 | `ccb5a1c0ac9b4e06047e5d36a123ce664a02f101c6309ea954355058555a94b1` |
 | Ordinary GUID refusal manifest SHA-256 | `1561757ca9e7afdf42feb3c93beaac1be3f3b09211295e723eeb1310478ec79e` |
 
-**Taken — release integration (b851), ordinary guest receipt-selector failure.**
-After the first selecting receipt is durable, fail before the second copy
-changes. Require guest write EIO, owner relinquishment and exact cold ublk
-recovery of the selected successor. Scope: guest receipt publication, not
-the raw span selector or the ordinary ublk fault work.
+**M4: a failed guest write can leave a selected successor.** The installed
+`tidefs/tidefs@22f93c2cef97852e07f6ed9f46a54c37111df81d` passed `named.py --failed-selector`
+on Linux `7.0.0-44-generic` and QEMU `8.2.2`. The first receipt selector
+completed its real member sync and readback. The fixture then rejected the
+second selector write before it changed the member. Linux received `EIO`
+on the direct guest write, the owner stopped, and the two on-disk selector
+copies still showed generations 5 and 4. A fresh named ublk attach recovered
+the selected write and verified every byte of the 8 MiB disk. The earlier
+prepare-barrier failure still recovered the predecessor; normal reset and
+both read-only modes still passed. No runtime or format changed. This is a
+syscall failure on disposable media, not a physical power cut.
+
+| Artifact | Exact identity |
+| --- | --- |
+| Source archive SHA-256 | `ff9e2fa5d2c656d1c1419f7465c87c00804e3ddebec6eaaa1dff149d32bb33d2` |
+| Nix NAR hash | `sha256-ANM9gRlytWcuXAHeMUpnmHNZIrcswaAIYoSguOTLM/o=` |
+| Installed CLI SHA-256 | `ae658c84ff35ee932ac211f5d7418e659a8d2f49ab0a44e6d01244eef678ef72` |
+| Accepted evidence manifest SHA-256 | `ef419c4ce2cefd7db10423a8d730aeadc78d8a8021bf2e500411242e58977769` |
+| Late-failure cold readback SHA-256 | `c8422b47dc6cca633ccbd3786a2f01bf245861574a928339b99cb42d9a613d9e` |
 
 **M4/M7: three ordered member syncs dominate guest write I/O.**
 On the same installed `tidefs/tidefs@53151381d74f70b582998d980da15046121edcc2` binary as the

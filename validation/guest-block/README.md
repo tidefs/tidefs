@@ -269,6 +269,11 @@ Use a new artifact directory for each fault case:
   second payload. Linux must receive `EIO` on the direct write itself. The
   guest owner stops and leaves the labels active; a fresh named ublk attach
   must recover the first acknowledged page, not the failed second write.
+- `--failed-selector` fails the second receipt selector write before it
+  changes the member, after a real sync and readback of the first new copy.
+  Linux must receive `EIO` and the guest owner must stop. The original copies
+  must show the successor and predecessor generations, and a fresh named
+  ublk attach must recover the exact selected successor despite the error.
 
 The fault cases use a test-only shim and a dynamically linked CLI. The reset
 case also uses QEMU's `vhost_user_write` and `vhost_user_read` trace events.

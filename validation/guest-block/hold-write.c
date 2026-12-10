@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
-/* Pause the guest write, or fail the first sync after its payload was written. */
+/* Pause or fail a named guest write at an exact member operation. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -11,8 +11,22 @@
 #include <unistd.h>
 
 /* after-commit is used only for the append-only virtiofs member. */
-enum { INITIAL, TRACK_ROOT, PRIMARY_WRITTEN, DONE, TRACK_MEMBER_SYNC };
+enum { INITIAL, TRACK_ROOT, PRIMARY_WRITTEN, DONE, TRACK_MEMBER_SYNC,
+       TRACK_RECEIPT, FIRST_RECEIPT_WRITTEN, FIRST_RECEIPT_SYNCED };
 static _Thread_local int phase, member_fd;
+static _Thread_local unsigned char selected[80];
+static _Thread_local off64_t first_slot;
+/* The two fixed raw receipt slots, not the raw inventory/span selectors. */
+#define RECEIPT_SLOT0 282624
+#define RECEIPT_SLOT1 286720
+
+static unsigned long long le64(const unsigned char *p)
+{
+    unsigned long long n = 0;
+    for (unsigned i = 0; i != 8; ++i)
+        n |= (unsigned long long)p[i] << (8 * i);
+    return n;
+}
 
 static void hold(const char *fifo, const char *marker)
 {
@@ -34,8 +48,9 @@ ssize_t pwrite64(int fd, const void *buf, size_t n, off64_t off)
     const char *path = getenv("TIDEFS_TEST_GUEST_MEMBER");
     const char *fifo = getenv("TIDEFS_TEST_GUEST_WRITE_GATE");
     const int failure = getenv("TIDEFS_TEST_GUEST_FAIL_PAYLOAD_SYNC") != NULL;
-    const int named = failure || getenv("TIDEFS_TEST_GUEST_NAMED") != NULL;
-    if (phase == INITIAL && path && (fifo || failure) &&
+    const int late = getenv("TIDEFS_TEST_GUEST_FAIL_SECOND_RECEIPT") != NULL;
+    const int named = late || failure || getenv("TIDEFS_TEST_GUEST_NAMED") != NULL;
+    if (phase == INITIAL && path && (fifo || failure || late) &&
         (named ? n >= 64 : n == 4096)) {
         unsigned char cookie[64];
         memset(cookie, 0xcb, sizeof(cookie));
@@ -45,12 +60,46 @@ ssize_t pwrite64(int fd, const void *buf, size_t n, off64_t off)
             member_fd = fd;
             if (getenv("TIDEFS_TEST_GUEST_HOLD_AFTER_COMMIT")) {
                 phase = TRACK_ROOT;
+            } else if (late) {
+                phase = TRACK_RECEIPT;
             } else if (failure) {
                 phase = TRACK_MEMBER_SYNC;
             } else {
                 phase = DONE;
                 hold(fifo, "guest-block hold-member-write");
             }
+        }
+    }
+    if (fd == member_fd && n == sizeof selected &&
+        (off == RECEIPT_SLOT0 || off == RECEIPT_SLOT1)) {
+        const unsigned char *bytes = buf;
+        if (phase == TRACK_RECEIPT) {
+            unsigned long long generation = le64(bytes);
+            if (!generation || !le64(bytes + 8) ||
+                off != ((generation & 1) ? RECEIPT_SLOT1 : RECEIPT_SLOT0))
+                _exit(87);
+            ssize_t written = real(fd, buf, n, off);
+            if (written != (ssize_t)n)
+                _exit(88);
+            memcpy(selected, bytes, n);
+            first_slot = off;
+            phase = FIRST_RECEIPT_WRITTEN;
+            return written;
+        }
+        if (phase == FIRST_RECEIPT_SYNCED) {
+            unsigned char before[80];
+            ssize_t (*get)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
+            if (off == first_slot || memcmp(bytes, selected, n) || !get ||
+                get(fd, before, n, off) != (ssize_t)n ||
+                le64(before) + 1 != le64(selected))
+                _exit(89);
+            phase = DONE;
+            if (dprintf(STDERR_FILENO,
+                        "guest-block fail-second-receipt offset=%lld generation=%llu\n",
+                        (long long)off, le64(selected)) < 0)
+                _exit(90);
+            errno = EIO;
+            return -1;
         }
     }
     ssize_t written = real(fd, buf, n, off);
@@ -83,7 +132,22 @@ int fdatasync(int fd)
     int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
     if (!real)
         _exit(80);
-    return fail_payload_sync(fd, "fdatasync") ? -1 : real(fd);
+    if (fail_payload_sync(fd, "fdatasync"))
+        return -1;
+    int rc = real(fd);
+    if (rc == 0 && phase == FIRST_RECEIPT_WRITTEN && fd == member_fd) {
+        unsigned char observed[80];
+        ssize_t (*get)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
+        if (!get || get(fd, observed, sizeof observed, first_slot) != sizeof observed ||
+            memcmp(observed, selected, sizeof observed))
+            _exit(91);
+        phase = FIRST_RECEIPT_SYNCED;
+        if (dprintf(STDERR_FILENO,
+                    "guest-block synced-first-receipt offset=%lld generation=%llu\n",
+                    (long long)first_slot, le64(selected)) < 0)
+            _exit(92);
+    }
+    return rc;
 }
 
 int fsync(int fd)
