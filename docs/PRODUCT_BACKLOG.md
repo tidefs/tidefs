@@ -5884,11 +5884,6 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, existing raw singleton SpaceBook row:** test
-whether an already-synchronous replacement of one existing usage row can
-avoid opening an extra Store group. Preserve selected accounting,
-manifest creation, fallback, and prior open-group authority.
-
 **Current singleton FUSE prepublication:** combined preparation used
 fewer owner member sync calls than forcing the split. Most combined
 commits took the protected route: the single-prefix prepare fit but
@@ -5899,6 +5894,11 @@ The [opener trace](../validation/performance/hosted-singleton/CURRENT-PREPUBLICA
 pinned all 24 busy groups to the previous final inode sync's `SpaceBook`
 write. The protected dependency seal already covered the initial member
 sync in those cases; the Store still appended its transaction anchor.
+The [existing-row trial](../validation/performance/hosted-singleton/EXISTING-USAGE-ROW.md)
+made most prepares eligible for a single prefix, but four-client total
+member syncs did not fall in the paired trace. The three timed pairs
+were mixed and remained well behind OpenZFS. Keep the existing writer
+and the transaction guard.
 
 **Hosted singleton final inode member barrier, private candidate:**
 the shared write lane took the initial member `fsync` after selection.
