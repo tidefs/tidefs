@@ -15496,12 +15496,23 @@ and a damaged staged copy could not displace its predecessor. The CLI/FUSE
 regression recovered the live file, guard and snapshot after 128 synced
 1 MiB overwrites and owner kill. No new capacity or performance claim.
 
-**Taken — session three, fence a checkpoint on a divergent raw prefix.**
-If a completed online predecessor replay disagrees with the live index,
-retirement set, or append frontier, require reopen before more writes. A
-transient positioned-read error is still retryable. Verify both on a Linux
-loop member without changing selector order or geometry. Other owners retain
-ublk selector error reporting and shared mounted prepare.
+**Completed — fail closed on a divergent raw checkpoint prefix.**
+`8befb2c36` stops online selection and further mutation when completed
+predecessor replay disagrees with the live history, retirement set, index
+or append frontier. It retries one interrupted read at the same prefix
+offset before staging; selector reads, writes and ordering are unchanged.
+On ordinary Strict FUSE over a 64 MiB Linux loop member, an injected
+wrong prefix header made the live owner refuse a new mutation. After
+owner loss, read-only import recovered the acknowledged file, guard and
+snapshot exactly. With one injected `EINTR` at that read, the live owner
+instead completed all 128 synced overwrites and synced a new file, then
+recovered all those bytes and the snapshot after owner loss. The loop
+regression also checked that a divergent prefix changed neither selector
+nor the append frontier, and that restoring the test bytes did not clear
+the live fence. All 32 raw checkpoint tests passed. Rocq checked the
+comparison and one-retry rules, not Rust or I/O. This is not a power-cut
+result or a fix for near-full mounted refill. QA log SHA-256:
+`ce65ee4618515cc0919defe650f743468b97e41cad74d7430fb5f2a789a48602`.
 
 **Completed — funded partial raw deletion (`3f2de55ae`).** A plain raw
 singleton now completes the longest verified prefix that fits its existing
