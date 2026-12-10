@@ -12275,6 +12275,13 @@ These are short nested-VM samples, not release acceptance.
 Paired log SHA-256 `4cfb7c73070bb391e167c6df6656a1402cc860ab3241e5424ab171a7eea54858`.
 Clean, cut and fault log SHA-256 `9254367108ffb151594a3e38e09b8b0686859f22bc247924bd93de51c707c8f5`.
 
+**Taken — release integration (b851), native replayable checkpoint intent readback.**
+Try joining the reads of the two exact acknowledged intent prefixes when
+folding the existing native block replayable window. Retain byte equality
+for both copies of every intent, fence on any mismatch or I/O failure,
+and keep the existing staging, graph checks, and barriers. Compare paired
+clean and cut runs; do not extend ordinary Pool replay or receipt selection.
+
 ### M3/M7: reduce scalar kernel digest work during verification
 
 Do not land the fixed-round scalar BLAKE3 prototype. The proof checked
