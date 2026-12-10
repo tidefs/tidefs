@@ -2,15 +2,16 @@
 
 Run this test only on an authorized Linux QA host with permission to allocate
 loop devices and mount FUSE. It needs Python 3.11 or later, `losetup`,
-`blockdev`, `udevadm`, `findmnt`, `fusermount3`, a C compiler, and about 2 GiB of scratch
-space. Pass the installed `tidefsctl` and an empty directory you own with mode
-`0700`. Do not pass real devices.
+`blockdev`, `udevadm`, `findmnt`, `fusermount3`, a C compiler, and about 2 GiB
+of scratch space. Pass the installed `tidefsctl` and an empty directory you
+own with mode `0700`. Do not pass real devices.
 
 ```sh
 python3 -I validation/loop-lifecycle-overlap/run.py "$CLI" "$SCRATCH"
 ```
 
-The test uses disposable images and checks every loop mapping against the
+The test uses `pool import --foreground --mountpoint` for the owner and
+opens a fresh owner for each cold read. It checks every disposable loop mapping against the
 kernel's backing inode, offset, and capacity. The overlapping candidate's
 trailing label starts at the retained member's primary label even though the
 candidate's Store data range is blank. Mounted replacement must refuse overlap
@@ -26,6 +27,8 @@ and evidence unchanged. Restoring the disjoint mapping must allow the
 original replacement identity to complete. The test detaches its loops and
 leaves the backing images in scratch for diagnosis.
 
-Exit zero with `LOOP-LIFECYCLE-OVERLAP-PASS` is the acceptance result. This test
-does not certify independent failure domains, arbitrary stacked block
-mappings, or concurrent privileged reconfiguration of the backing media.
+Exit zero with `LOOP-LIFECYCLE-OVERLAP-PASS` is the acceptance result. To
+diagnose one row without requiring the others to pass, add `--case NAME`;
+`--help` lists the names. A passing row does not certify the full gate,
+independent failure domains, arbitrary stacked block mappings, or concurrent
+privileged reconfiguration of the backing media.

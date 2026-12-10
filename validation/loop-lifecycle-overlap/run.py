@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+import argparse
 import fcntl
 import hashlib
 import json
@@ -8,14 +9,23 @@ import secrets
 import signal
 import struct
 import subprocess as sp
-import sys
 import time
 from pathlib import Path
 
-if len(sys.argv) != 3:
-    raise SystemExit(f"usage: {sys.argv[0]} CLI SCRATCH")
-cli = Path(sys.argv[1]).resolve(strict=True)
-root = Path(sys.argv[2]).resolve(strict=True)
+CASES = {
+    f'{kind}-{alias}': (kind, alias)
+    for kind, alias in (
+        ('replace', 'survivor'), ('replace', 'predecessor'), ('rebuild', 'survivor'),
+        ('replace', 'adjacent'), ('rebuild', 'adjacent'), ('rebuild', 'resume'),
+    )
+}
+parser = argparse.ArgumentParser(description='Exercise device lifecycle on Linux loop media.')
+parser.add_argument('cli', type=Path, help='installed tidefsctl')
+parser.add_argument('scratch', type=Path, help='empty private directory owned by the caller')
+parser.add_argument('--case', choices=CASES, help='run only this case for diagnosis')
+args = parser.parse_args()
+cli = args.cli.resolve(strict=True)
+root = args.scratch.resolve(strict=True)
 if not root.is_dir() or root.stat().st_uid != os.geteuid() or root.stat().st_mode & 0o077 or any(root.iterdir()):
     raise SystemExit("scratch directory must be empty, private, and owned by the caller")
 
@@ -75,7 +85,8 @@ def test(kind, alias):
         assert owner is None and not os.path.ismount(mnt)
         log = row / (phase + '.log')
         with log.open('xb') as f:
-            owner = sp.Popen([cli, 'pool', 'mount', pool, mnt, *flags, '--devices', *paths],
+            owner = sp.Popen([cli, 'pool', 'import', pool, '--foreground', '--mountpoint', mnt,
+                              *flags, '--devices', *paths],
                              stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, env=owner_env)
         stop = time.monotonic() + 15
         while not os.path.ismount(mnt) and owner.poll() is None and time.monotonic() < stop:
@@ -215,7 +226,8 @@ def test(kind, alias):
         else:
             assert p.returncode != 0 and before == after, p
             result = json.loads(p.stdout)
-            assert result['status'] == 'refused' and result['topology_committed'] is False, result
+            assert result.get('status') == 'refused' and result.get('topology_committed') is False, (
+                'expected device admission refusal, not an owner or CLI error', result)
             protected = old if alias == 'predecessor' else survivor
             assert f'overlapping media ranges with {protected}' in result['message'], result
             assert roster() == (present_before, evidence)
@@ -261,7 +273,9 @@ def test(kind, alias):
     print(f'LOOP-LIFECYCLE-{case.upper()}-PASS', flush=True)
 
 
-for kind, alias in (('replace', 'survivor'), ('replace', 'predecessor'), ('rebuild', 'survivor'),
-                    ('replace', 'adjacent'), ('rebuild', 'adjacent'), ('rebuild', 'resume')):
-    test(kind, alias)
-print('LOOP-LIFECYCLE-OVERLAP-PASS', flush=True)
+if args.case:
+    test(*CASES[args.case])
+else:
+    for kind, alias in CASES.values():
+        test(kind, alias)
+    print('LOOP-LIFECYCLE-OVERLAP-PASS', flush=True)
