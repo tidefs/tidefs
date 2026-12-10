@@ -92,7 +92,7 @@ fuse-recover)
     echo M2:fuse-owner-status-reopened-exact
     exit 0
     ;;
-inventory-inject)
+inventory-inject|inventory-receipt-inject)
     # Expected block errors stay in dmesg, not inside console markers.
     $bb dmesg -n 1
     [ "$($bb cat /sys/block/vda/size)" = 32768 ] && [ ! -e /dev/vdb ]
@@ -102,7 +102,11 @@ inventory-inject)
     attach
     m2-consumer volume-fence-seed /dev/ublkb0
     check_pool_access ReadWrite
-    : > /fail-raw-inventory-selector
+    if [ "$phase" = inventory-receipt-inject ]; then
+        : > /replace-inventory-receipt-selector
+    else
+        : > /fail-raw-inventory-selector
+    fi
     m2-consumer volume-fence-inventory-churn /dev/ublkb0
     # Keep both observations even when the carrier fails the regression.
     status_rc=0; io_rc=0
@@ -112,6 +116,21 @@ inventory-inject)
     [ "$status_rc" = 0 ] && [ "$io_rc" = 0 ] || exit 1
     echo M2:raw-inventory-fence-refused
     while :; do $bb sleep 30; done
+    ;;
+inventory-receipt-recover|inventory-receipt-verify)
+    attach
+    action=volume-fence-recover
+    [ "$phase" != inventory-receipt-verify ] || action=volume-fence-verify
+    m2-consumer "$action" /dev/ublkb0
+    wait_for_inventory_status
+    $bb grep -Eq '"access"[[:space:]]*:[[:space:]]*"ReadWrite"' /status-access.out
+    $bb grep -Fq 'source:live-owner' /status-access.out
+    close_disk
+    [ ! -e /dev/ublkc0 ]
+    tidefsctl pool status "$pool" --devices /dev/vda --json > /status-exported.out
+    $bb grep -Eq '"state"[[:space:]]*:[[:space:]]*"EXPORTED"' /status-exported.out
+    echo "M2:raw-$phase-exact"
+    exit 0
     ;;
 inventory-recover)
     attach --drain-deadline-secs 1

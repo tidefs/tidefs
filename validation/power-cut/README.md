@@ -321,6 +321,15 @@ release both ublk nodes, and leave the Pool `EXPORTED`. A third boot verifies
 the last synced page and its guard and exports normally. This variant does not
 run the sibling-resize fault above.
 
+Also add `--raw-inventory-receipt-fence` to replace one canonical receipt
+selector with an authentic preceding copy at the live inventory predecessor
+read. The owner must report `ReopenRequired`; flush and write must return
+`EIO`. The host kills the guest, checks that the original inventory and
+unequal receipt choices survived, and runs two independent recovery boots:
+read the exact prior guards, sync a successor and cleanly detach; then read
+back the successor. This deliberately changes the test member, not the
+receipt payload.
+
 On the next boot the test kills just the standalone owner while a consumer
 keeps the Linux block device open. Ordinary FUSE mount must refuse rather
 than claim that Pool. Named attach must recover the same disk sequence and

@@ -460,8 +460,31 @@ def ordinary_ublk_fence(opts):
         disk = opts.artifacts / 'singleton.raw'
         with disk.open('xb') as image:
             image.truncate(16 << 20)
-        boot(opts, 'volume-fence-inventory-inject', disk,
-             cut_when=('M2:raw-inventory-selector-injected ', 'M2:raw-inventory-fence-refused'))
+        receipt = opts.raw_inventory_receipt_fence
+        mode = 'inventory-receipt-inject' if receipt else 'inventory-inject'
+        fault = 'receipt-copy-replaced' if receipt else 'selector-injected'
+        marker = f'M2:raw-inventory-{fault} '
+        seen = boot(opts, f'volume-fence-{mode}', disk,
+                    cut_when=(marker, 'M2:raw-inventory-fence-refused'),
+                    forbid=('M2:ublk-owner-fence-unexpected-success',))
+        if receipt:
+            epoch = int(next(line for line in seen if line.startswith(marker)).split('generation=')[1])
+            with disk.open('rb') as image:
+                for offset in (274432, 278528):
+                    image.seek(offset)
+                    magic, selected = struct.unpack('<8sQ', image.read(16))
+                    if (magic, selected) != (b'TFRAWSEL', epoch):
+                        raise RuntimeError('fenced owner selected a new inventory')
+                choices = []
+                for offset in (282624, 286720):
+                    image.seek(offset)
+                    choices.append(struct.unpack('<Q', image.read(8))[0])
+                if choices[0] + 1 != choices[1]:
+                    raise RuntimeError('live checkpoint repaired or rewrote the differing receipt copy')
+            for step in ('recover', 'verify'):
+                boot(opts, f'volume-fence-inventory-receipt-{step}', disk,
+                     expect=(f'M2:raw-inventory-receipt-{step}-exact',))
+            return
         boot(opts, 'volume-fence-inventory-recover', disk,
              expect=('M2:standalone-signal-busy-live', 'M2:standalone-signal-drained'),
              forbid=('M2:standalone-signal-busy-export-admitted',))
@@ -658,6 +681,8 @@ def main():
                        help='cut the first writable Pool mount before a catalog is selected')
     p.add_argument('--raw-inventory-fence', action='store_true',
                    help='with --ordinary-ublk-fence, inject a raw inventory selection error instead')
+    p.add_argument('--raw-inventory-receipt-fence', action='store_true',
+                   help='with --raw-inventory-fence, replace one canonical receipt selector instead')
     p.add_argument('--standalone-export', choices=('busy', 'unsupported', 'retired'),
                    help='also check standalone export refusal or recovery after a label-write failure')
     p.add_argument('--mixed-receipt', choices=('prepare', 'select'),
@@ -674,6 +699,8 @@ def main():
     opts = p.parse_args()
     if opts.require_mirror_batch and not (opts.mixed_mirror and opts.mixed_receipt and not opts.mixed_erasure):
         p.error('--require-mirror-batch requires a replicated --mixed-mirror with --mixed-receipt')
+    if opts.raw_inventory_receipt_fence and not opts.raw_inventory_fence:
+        p.error('--raw-inventory-receipt-fence requires --raw-inventory-fence')
     if opts.raw_inventory_fence and (not opts.ordinary_ublk_fence or opts.standalone_export):
         p.error('--raw-inventory-fence requires --ordinary-ublk-fence without --standalone-export')
     if opts.standalone_target_probe and not (

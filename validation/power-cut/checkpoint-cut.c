@@ -266,12 +266,48 @@ int fsync(int fd)
     return rc;
 }
 
+/* Replay the immediately preceding canonical receipt copy on the test member.
+ * Wait for a selected inventory to enter the live predecessor read. This
+ * leaves one exact current copy for a separate cold owner, without forging
+ * a selector or modifying a receipt body. */
 ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
 {
     static const char sentinel[] = "TideFS span base receipt a654";
     ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
     if (!real) _exit(43);
     ssize_t n = real(fd, buf, count, offset);
+    if (n == 88 && offset == 274432 &&
+        !memcmp(buf, "TFRAWSEL", 8) && !access("/replace-inventory-receipt-selector", F_OK) &&
+        !access("/inventory-prior-receipt-copy", F_OK)) {
+        struct stat target, opened;
+        if (stat("/dev/vda", &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode))
+            _exit(80);
+        if (target.st_rdev == opened.st_rdev) {
+            unsigned char span_mate[88], descriptor[80];
+            uint64_t tip = le64_at((unsigned char *)buf + 16);
+            if (real(fd, span_mate, sizeof span_mate, 278528) != sizeof span_mate ||
+                real(fd, descriptor, sizeof descriptor, tip) != sizeof descriptor) _exit(81);
+            // In an even generation the first selecting write reads back
+            // this same slot. Do not inject while the mate still names its
+            // predecessor. The live predecessor check reads a complete pair.
+            if (!memcmp(buf, span_mate, sizeof span_mate) && le64_at(descriptor + 72) &&
+                unlink("/replace-inventory-receipt-selector") == 0) {
+                ssize_t (*put)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
+                int (*sync)(int) = dlsym(RTLD_NEXT, "fdatasync");
+                unsigned char prior[80], current[80], mate[80], observed[80];
+                int saved = open("/inventory-prior-receipt-copy", O_RDONLY);
+                if (saved < 0 || read(saved, prior, sizeof prior) != sizeof prior || close(saved)) _exit(85);
+                if (!put || !sync || real(fd, current, sizeof current, 282624) != sizeof current ||
+                    real(fd, mate, sizeof mate, 286720) != sizeof mate ||
+                    memcmp(current, mate, sizeof current) ||
+                    le64_at(prior) + 1 != le64_at(current) ||
+                    put(fd, prior, sizeof current, 282624) != sizeof current ||
+                    sync(fd) || real(fd, observed, sizeof observed, 282624) != sizeof observed ||
+                    memcmp(observed, prior, sizeof observed)) _exit(82);
+                mark("raw-inventory-receipt-copy-replaced", offset, le64_at((unsigned char *)buf + 8));
+            }
+        }
+    }
     if (n >= 64 * 1024 && access("/count-span-raw", F_OK) == 0 &&
         memmem(buf, (size_t)n, sentinel, sizeof sentinel)) {
         struct stat target, opened;
@@ -288,6 +324,22 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
 {
     ssize_t (*real)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
     if (!real) _exit(33);
+    if (count == 80 && (offset == 282624 || offset == 286720) &&
+        !access("/replace-inventory-receipt-selector", F_OK)) {
+        struct stat target, opened;
+        uint64_t generation = le64_at(buf);
+        if (stat("/dev/vda", &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode))
+            _exit(83);
+        if (target.st_rdev == opened.st_rdev &&
+            offset == 282624 + (off64_t)(generation & 1) * 4096) {
+            ssize_t (*get)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
+            unsigned char prior[80];
+            if (!get || get(fd, prior, sizeof prior, offset) != sizeof prior ||
+                le64_at(prior) + 1 != generation) _exit(84);
+            int saved = open("/inventory-prior-receipt-copy", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            if (saved < 0 || write(saved, prior, sizeof prior) != sizeof prior || close(saved)) _exit(85);
+        }
+    }
     // Fail the first selecting write of a real inventory, not serial span
     // rotation or receipt selection. The staged descriptor is already durable.
     if (count == 88 && (offset == 274432 || offset == 278528) &&
