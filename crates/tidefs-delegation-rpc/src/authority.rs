@@ -251,7 +251,9 @@ impl Reservations {
         }
         self.reservation_snapshot()
     }
-    fn reservation_snapshot(&self) -> Option<WriterWait> {
+    /// Local applied projection only. A network caller must be authorized and
+    /// pass a current leader read barrier before using it as live status.
+    pub fn reservation_snapshot(&self) -> Option<WriterWait> {
         Some(WriterWait {
             applied_index: self.pos?.index,
             blockers: self

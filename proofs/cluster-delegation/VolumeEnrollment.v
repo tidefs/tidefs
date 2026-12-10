@@ -145,3 +145,43 @@ Definition writer_may_serve (projection : option (nat * list nat * nat)) committ
 Theorem writer_projection_is_not_a_grant d id local_key :
   writer_may_serve (writer_projection d id local_key) false = false.
 Proof. unfold writer_may_serve. now destruct (writer_projection d id local_key). Qed.
+
+(* The applied reservation table is read only after a leader read barrier.
+   A successful empty set is distinct from failure to confirm the quorum. *)
+Record reservation_view := ReservationView {
+  applied_position : nat;
+  active_grants : list nat
+}.
+
+Definition volume_status (exact_writer : bool) (expected sealed : nat)
+    (barrier : option nat) (view : reservation_view) : option reservation_view :=
+  match barrier with
+  | None => None
+  | Some minimum =>
+      if exact_writer && (expected =? sealed) && (minimum <=? applied_position view)
+      then Some view else None
+  end.
+
+Theorem volume_status_requires_current_quorum exact expected sealed barrier view answer :
+  volume_status exact expected sealed barrier view = Some answer ->
+  exact = true /\ expected = sealed /\
+  exists minimum, barrier = Some minimum /\ minimum <= applied_position answer /\ answer = view.
+Proof.
+  unfold volume_status. destruct barrier as [minimum|]; [|discriminate].
+  destruct (_ && _ && _) eqn:C; [|discriminate]. intros H; inversion H; subst view.
+  apply andb_true_iff in C as [C Hpos]. apply andb_true_iff in C as [Hwriter Hseal].
+  apply Nat.eqb_eq in Hseal. apply Nat.leb_le in Hpos.
+  split; [exact Hwriter|]. split; [exact Hseal|].
+  exists minimum. split; [reflexivity|]. split; [exact Hpos|reflexivity].
+Qed.
+
+Theorem volume_status_unknown_is_not_empty exact expected sealed position :
+  volume_status exact expected sealed None (ReservationView position nil) = None.
+Proof. reflexivity. Qed.
+
+Definition inspect_only exact expected sealed barrier view :=
+  (volume_status exact expected sealed barrier view, view).
+
+Theorem volume_status_never_releases_grants exact expected sealed barrier view :
+  snd (inspect_only exact expected sealed barrier view) = view.
+Proof. reflexivity. Qed.

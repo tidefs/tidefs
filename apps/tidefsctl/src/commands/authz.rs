@@ -199,6 +199,7 @@ const UNGUARDED_COMMANDS: &[&str] = &[
     "pool scrub",
     "kernel status",
     "cluster status",
+    "cluster volume-status",
     "device get",
     "device status",
     "diag",

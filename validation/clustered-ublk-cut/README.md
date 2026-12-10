@@ -167,6 +167,24 @@ into service. The earlier development format for bound block voters is not
 accepted; this workflow starts from a verified **unbound** seed, not from an
 old bound copy. Ordinary unbound Pool roots keep their existing format.
 
+## Check committed reservations
+
+Run the check with any enrolled writer's credential. It does not start a
+holder, allocate a device, or require access to a voter journal.
+
+```sh
+tidefsctl cluster volume-status --deployment /etc/tidefs/deployment.toml \
+  --holder "$WRITER_ID" --private-key /private/writer/private.key --json
+```
+
+Exit `0` reports `confirmed`, with the answering voter slot, applied
+index, and every committed grant, including grants under recall. An empty
+list means no grant at that applied index, not permission to attach.
+Exit `2` reports `unknown` with no grant list: check voter reachability,
+the deployment identities, and majority health. Exit `1` reports invalid
+local inputs or a local setup error. Status is not proof that a holder's
+device is live, stopped, or fenced. Never use it to release a grant.
+
 ## Attach the initial writer
 
 On the writer host, use the same public deployment used by the voters and

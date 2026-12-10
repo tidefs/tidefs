@@ -114,7 +114,9 @@ pub trait CanonicalNetwork: RaftNetworkFactory<Types> {
     fn roster_for(&self, domain: &Domain, slot: u64) -> io::Result<[u8; 32]>;
 }
 
-fn roster_digest(peers: &[Peer; 3]) -> [u8; 32] {
+/// Identity sealed in a canonical block journal. Use consensus peers in slot
+/// order, not holder-service routes. Changing only an address does not re-enroll.
+pub fn roster_digest(peers: &[Peer; 3]) -> [u8; 32] {
     let mut h = blake3::Hasher::new_derive_key("TideFS fixed block voter roster");
     for (i, p) in peers.iter().enumerate() {
         h.update(&(i as u64 + 1).to_le_bytes());

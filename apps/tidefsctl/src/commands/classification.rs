@@ -921,6 +921,13 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         routing: RoutingSemantics::OfflineDiscoveryOrImportInput,
         summary: "start or check a fixed-roster block voter from one shared deployment; check is not quorum status",
     },
+    #[cfg(feature = "cluster")]
+    CommandSurface {
+        path: "cluster volume-status",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::NoLivePoolState,
+        summary: "query authenticated block quorum reservations without opening local Pool or holder state",
+    },
     #[cfg(all(feature = "cluster", target_os = "linux"))]
     CommandSurface {
         path: "cluster volume-credentials init-ca",

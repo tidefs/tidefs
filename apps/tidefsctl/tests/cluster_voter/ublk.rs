@@ -163,9 +163,46 @@ fn installed_ublk_writer_handoff_and_committed_data() {
         assert!(!out.status.success() && stderr.contains(why), "{stderr}");
         assert!(!invalid_socket.exists() && ublk_slots().is_empty());
     }
+    let reservations = |file: &Path, expected_code: i32| {
+        // Use the incumbent's credential, with no holder state or socket.
+        let out = cli_command()
+            .args(["cluster", "volume-status", "--deployment"])
+            .arg(file)
+            .args(["--holder", &"19".repeat(16), "--private-key"])
+            .arg(work.join("key-7.der"))
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(expected_code),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let empty = reservations(&deployment, 0);
+    assert_eq!(empty["status"], "confirmed");
+    assert_eq!(empty["grants"], serde_json::json!([]));
+    assert!(ublk_slots().is_empty());
+    let drifted = work.join("drifted-status.toml");
+    fs::write(
+        &drifted,
+        text.replacen("incarnation = 1", "incarnation = 2", 1),
+    )
+    .unwrap();
+    let unknown = reservations(&drifted, 2);
+    assert_eq!(unknown["status"], "unknown");
+    assert!(unknown.get("grants").is_none());
     let (mut current, socket) = spawn(writer(1));
     wait(&mut current, "managed block endpoint serving");
     assert_eq!(ublk_slots().len(), 1);
+    let active = reservations(&deployment, 0);
+    assert_eq!(active["grants"].as_array().unwrap().len(), 1);
+    assert_eq!(active["grants"][0]["holder"], "19".repeat(16));
+    assert_eq!(active["grants"][0]["mode"], "write");
+    assert_eq!(active["grants"][0]["recall_requested"], false);
+    assert!(active["applied_index"].as_u64().unwrap() > empty["applied_index"].as_u64().unwrap());
     let (mut competing, busy_log, busy_socket) = writer(2);
     let status = competing
         .stderr(File::create(&busy_log).unwrap())
@@ -203,6 +240,10 @@ fn installed_ublk_writer_handoff_and_committed_data() {
     drop(nodes);
     let mut nodes: Vec<_> = (1..=3).map(|id| start(id, false)).collect();
     assert!(confirmed(&mut nodes, Duration::from_secs(22)).is_some());
+    assert_eq!(
+        reservations(&deployment, 0)["grants"],
+        serde_json::json!([])
+    );
     let (mut successor, next) = spawn(writer(3));
     wait(&mut successor, "managed block endpoint serving");
     let timed = Instant::now();

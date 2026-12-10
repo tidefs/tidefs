@@ -339,6 +339,23 @@ impl Machine {
     pub fn inspect<T>(&self, f: impl FnOnce(&Reservations) -> T) -> T {
         f(&self.0.lock().unwrap().table)
     }
+
+    pub(super) fn volume_reservation_status(
+        &self,
+    ) -> std::io::Result<tidefs_delegation_rpc::authority::WriterWait> {
+        use std::io::ErrorKind;
+        // Do not wait behind disk apply or expose the table if applying an
+        // entry advanced it but failed before advancing the applied cursor.
+        let s = self.0.try_lock().map_err(|_| ErrorKind::WouldBlock)?;
+        let view = s
+            .table
+            .reservation_snapshot()
+            .ok_or(ErrorKind::WouldBlock)?;
+        if s.last.map(|id| id.index) != Some(view.applied_index.get()) {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        Ok(view)
+    }
 }
 fn unsupported() -> ErrStore {
     failure(ErrorVerb::Read, "snapshots disabled; retain complete log")

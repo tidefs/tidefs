@@ -199,6 +199,17 @@ impl Voter {
         self.run_read_check(&self.read_checks.control).await
     }
 
+    pub(crate) async fn volume_reservation_status(
+        &self,
+        roster: [u8; 32],
+    ) -> io::Result<tidefs_delegation_rpc::authority::WriterWait> {
+        if !self.domain.canonical_volume() || self.roster != Some(roster) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.barrier().await?;
+        self.applied.volume_reservation_status()
+    }
+
     async fn data_barrier(&self) -> io::Result<()> {
         self.run_read_check(&self.read_checks.data).await
     }

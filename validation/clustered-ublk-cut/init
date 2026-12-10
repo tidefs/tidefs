@@ -144,6 +144,18 @@ write|write-leader-cut|write-minority|write-recall|write-successor|probe|probe-b
         ! grep -q 'managed block endpoint serving' /probe.log || fail 'probe served a writer'
         [ ! -S "$socket" ] || fail 'refused voter left a socket'
         [ ! -e /sys/class/block/ublkb0 ] || fail 'refused voter allocated a disk'
+        status_rc=0
+        tidefsctl cluster volume-status --deployment /deployment.toml --holder "$writer_holder" \
+            --private-key /cert/writer.key --json >/status.log 2>&1 || status_rc=$?
+        cat /status.log
+        if [ "$mode" = probe-busy ]; then
+            [ "$status_rc" = 0 ] && grep -Fq '"status":"confirmed"' /status.log || fail 'no confirmed status on recovered majority'
+            grep -Fq '"mode":"write"' /status.log || fail 'majority status lost the old writer grant'
+            ! grep -Fq "\"holder\":\"$writer_holder\"" /status.log || fail 'status granted the probe writer'
+        else
+            [ "$status_rc" = 2 ] && grep -Fq '"status":"unknown"' /status.log || fail 'lone voter reported authoritative status'
+            ! grep -Fq '"grants":' /status.log || fail 'lone voter reported a grant list'
+        fi
         if [ "$mode" = probe-busy ]; then echo 'CUT-WRITER-BUSY'; else echo 'CUT-LONE-REFUSED'; fi
         poweroff -f
     fi

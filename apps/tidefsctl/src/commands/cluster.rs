@@ -61,6 +61,9 @@ pub enum ClusterCommand {
     /// Check or serve a canonical block voter from the shared deployment file
     VolumeVoter(quorum::block_deployment::Args),
 
+    /// Report quorum-confirmed block reservations without taking a grant
+    VolumeStatus(quorum::block_deployment::StatusArgs),
+
     /// Create host-local keys and issue certificates for a block deployment
     #[cfg(target_os = "linux")]
     #[command(subcommand)]
@@ -236,6 +239,14 @@ pub fn handle_cluster(cmd: ClusterCommand) {
                 process::exit(1);
             }
         }
+        ClusterCommand::VolumeStatus(args) => match quorum::block_deployment::status(args) {
+            Ok(true) => (),
+            Ok(false) => process::exit(2),
+            Err(e) => {
+                eprintln!("cluster volume-status: {e}");
+                process::exit(1);
+            }
+        },
         #[cfg(target_os = "linux")]
         ClusterCommand::VolumeCredentials(cmd) => {
             if let Err(e) = quorum::volume_credentials::run(cmd) {

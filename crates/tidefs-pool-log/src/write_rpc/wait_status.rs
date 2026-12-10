@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Read-only inspection on the acquire stream. No call to propose, offer or return.
 use super::*;
-use tidefs_delegation_rpc::authority::{BlockingGrant, MAX_HOLDERS, WriterWait};
+use tidefs_delegation_rpc::{
+    authority::{BlockingGrant, WriterWait, MAX_HOLDERS},
+    Scope,
+};
 pub(super) const QUERY: u8 = 6;
 pub(super) const FILESYSTEM_BUSY_QUERY: u8 = 7;
+pub(super) const VOLUME_QUERY: u8 = 8;
+pub(super) fn query(opcode: u8) -> bool {
+    matches!(opcode, QUERY | FILESYSTEM_BUSY_QUERY | VOLUME_QUERY)
+}
 pub(super) const REPLY: u16 = 0x0312;
 const PREFIX: usize = 40; // request digest and applied index; zero index means no authorized snapshot
 const ROW: usize = 34; // holder, incarnation, serial, access, recall requested
@@ -66,6 +73,29 @@ fn decode(b: &[u8], ticket: Nz) -> io::Result<Option<WriterWait>> {
     }))
 }
 impl Client {
+    /// Return one live canonical block reservation view for an enrolled
+    /// writer, after confirming the expected voter roster and a fresh majority.
+    /// Uses the credential directly without starting a holder or consuming an attempt.
+    pub async fn volume_reservations(
+        &self,
+        id: u64,
+        scope: Scope,
+        roster: [u8; 32],
+    ) -> io::Result<WriterWait> {
+        if !self.domain.canonical_volume()
+            || (scope.pool, scope.dataset) != (self.domain.pool, self.domain.dataset)
+        {
+            return Err(bad());
+        }
+        decode(
+            &self
+                .acquire_exchange(id, scope, VOLUME_QUERY, Nz::MIN, Some(roster))
+                .await?,
+            Nz::MIN,
+        )?
+        .ok_or_else(|| io::Error::other("no applied reservation position"))
+    }
+
     /// Inspect committed reservations after a denied filesystem write attempt.
     /// A failed call is unknown; a successful snapshot grants no access.
     pub async fn filesystem_busy_reservations(
@@ -80,7 +110,7 @@ impl Client {
         let scope = self.holder_scope(h)?;
         decode(
             &self
-                .acquire_exchange(id, scope, FILESYSTEM_BUSY_QUERY, attempt)
+                .acquire_exchange(id, scope, FILESYSTEM_BUSY_QUERY, attempt, None)
                 .await?,
             Nz::MIN,
         )
@@ -96,7 +126,9 @@ impl Client {
     ) -> io::Result<Option<WriterWait>> {
         let scope = self.holder_scope(h)?;
         decode(
-            &self.acquire_exchange(id, scope, QUERY, ticket).await?,
+            &self
+                .acquire_exchange(id, scope, QUERY, ticket, None)
+                .await?,
             ticket,
         )
     }

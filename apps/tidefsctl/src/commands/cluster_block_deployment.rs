@@ -24,8 +24,8 @@ use std::{
 };
 use tidefs_delegation_rpc::{authority::EnrolledHolder, Access, Scope, VOLUME_BLOCK_BYTES};
 use tidefs_pool_log::{
-    transport::{Peer, VoterNet},
-    write_rpc::{Enrollment, Server},
+    transport::{roster_digest, Peer, VoterNet},
+    write_rpc::{Client, Enrollment, Server},
     Domain, Voter,
 };
 use tokio::net::TcpListener;
@@ -64,6 +64,18 @@ pub struct Args {
 #[cfg(feature = "block-volume")]
 #[derive(clap::Args, Debug)]
 pub struct WriterArgs {
+    #[command(flatten)]
+    identity: WriterIdentityArgs,
+    /// Existing absolute owner-only holder state directory
+    #[arg(long)]
+    state_dir: PathBuf,
+    /// Fresh local consumer socket under an owner-only directory
+    #[arg(long)]
+    socket: PathBuf,
+}
+
+#[derive(clap::Args, Debug)]
+struct WriterIdentityArgs {
     /// Shared public TOML deployment used by the voters
     #[arg(long)]
     deployment: PathBuf,
@@ -73,12 +85,15 @@ pub struct WriterArgs {
     /// Local writer PKCS#8 private key (DER, owner-only)
     #[arg(long)]
     private_key: PathBuf,
-    /// Existing absolute owner-only holder state directory
+}
+
+#[derive(clap::Args, Debug)]
+pub struct StatusArgs {
+    #[command(flatten)]
+    identity: WriterIdentityArgs,
+    /// Output as JSON, including when quorum confirmation fails
     #[arg(long)]
-    state_dir: PathBuf,
-    /// Fresh local consumer socket under an owner-only directory
-    #[arg(long)]
-    socket: PathBuf,
+    json: bool,
 }
 
 #[derive(Deserialize)]
@@ -378,30 +393,25 @@ impl Validated {
     }
 }
 
-#[cfg(feature = "block-volume")]
-impl WriterArgs {
-    pub(in crate::commands) fn prepare(
-        self,
-    ) -> io::Result<(crate::commands::quorum_holder::Owner, PathBuf)> {
-        use crate::commands::quorum_holder::Owner;
+struct WriterIdentity {
+    scope: Scope,
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+}
 
-        let Validated {
-            domain,
-            services,
-            roots,
-            holders,
-            ..
-        } = validate(&self.deployment)?;
-        let id = identity(&self.holder).map_err(bad)?;
-        let enrollment = holders
-            .into_iter()
+impl Validated {
+    fn writer(&self, args: &WriterIdentityArgs) -> io::Result<WriterIdentity> {
+        let id = identity(&args.holder).map_err(bad)?;
+        let enrollment = self
+            .holders
+            .iter()
             .find(|row| row.holder.scope.holder == id)
             .ok_or_else(|| bad("writer ID is absent from the deployment"))?;
         if enrollment.maximum != Access::Write {
             return Err(bad("the selected holder is not enrolled as a writer"));
         }
-        let private_key = key(&self.private_key)?;
-        let chain = vec![enrollment.holder.leaf];
+        let private_key = key(&args.private_key)?;
+        let chain = vec![enrollment.holder.leaf.clone()];
         let provider = rustls::crypto::ring::default_provider();
         rustls::sign::CertifiedKey::from_der(chain.clone(), private_key.clone_key(), &provider)
             .and_then(|cert| cert.keys_match())
@@ -411,18 +421,125 @@ impl WriterArgs {
                     e,
                 )
             })?;
-        let owner = Owner::prepare(
+        Ok(WriterIdentity {
+            scope: enrollment.holder.scope,
+            chain,
+            key: private_key,
+        })
+    }
+}
+
+#[cfg(feature = "block-volume")]
+impl WriterArgs {
+    pub(in crate::commands) fn prepare(
+        self,
+    ) -> io::Result<(crate::commands::quorum_holder::Owner, PathBuf)> {
+        use crate::commands::quorum_holder::Owner;
+        let deployment = validate(&self.identity.deployment)?;
+        let WriterIdentity { scope, chain, key } = deployment.writer(&self.identity)?;
+        let Validated {
             domain,
-            enrollment.holder.scope,
             services,
             roots,
-            chain,
-            private_key,
-            self.state_dir,
-        )
-        .map_err(|e| configuration_error("local writer identity or state", e))?;
+            ..
+        } = deployment;
+        let owner = Owner::prepare(domain, scope, services, roots, chain, key, self.state_dir)
+            .map_err(|e| configuration_error("local writer identity or state", e))?;
         Ok((owner, self.socket))
     }
+}
+
+pub(in crate::commands::cluster) fn status(args: StatusArgs) -> io::Result<bool> {
+    let deploy = validate(&args.identity.deployment)?;
+    let WriterIdentity { scope, chain, key } = deploy.writer(&args.identity)?;
+    let roster = roster_digest(&deploy.peers);
+    let client = Arc::new(Client::new(
+        deploy.domain,
+        deploy.services,
+        deploy.roots,
+        chain,
+        key,
+    )?);
+    let observed = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            // Probe independently so an unreachable route does not delay a healthy
+            // response. Never treat a negative transport result as an empty grant set.
+            let mut probes = tokio::task::JoinSet::new();
+            for slot in 1..=3 {
+                let client = Arc::clone(&client);
+                probes.spawn(async move {
+                    client
+                        .volume_reservations(slot, scope, roster)
+                        .await
+                        .map(|view| (slot, view))
+                });
+            }
+            while let Some(result) = probes.join_next().await {
+                if let Ok(Ok(view)) = result {
+                    return Some(view);
+                }
+            }
+            None
+        });
+    let pool = canonical_hex(scope.pool);
+    let dataset = canonical_hex(scope.dataset);
+    let Some((slot, view)) = observed else {
+        if args.json {
+            println!(
+                "{}",
+                serde_json::json!({"pool_id": pool, "dataset_id": dataset,
+                "status": "unknown", "reason": "no quorum-confirmed reservation view"})
+            );
+        } else {
+            eprintln!("Volume {pool}/{dataset}: unknown; no quorum-confirmed reservation view. Check voter reachability, deployment identities and majority health.");
+        }
+        return Ok(false);
+    };
+    let mode = |value| {
+        if value == Access::Write {
+            "write"
+        } else {
+            "read"
+        }
+    };
+    if args.json {
+        let grants: Vec<_> = view.blockers.iter().map(|g| serde_json::json!({
+            "holder": canonical_hex(g.holder), "incarnation": g.incarnation, "serial": g.serial,
+            "mode": mode(g.mode), "recall_requested": g.recall_requested,
+        })).collect();
+        println!(
+            "{}",
+            serde_json::json!({"pool_id": pool, "dataset_id": dataset,
+            "status": "confirmed", "source": "quorum", "voter_slot": slot,
+            "applied_index": view.applied_index, "grants": grants})
+        );
+    } else {
+        println!(
+            "Volume {pool}/{dataset}: quorum confirmed by voter {slot} at applied index {}",
+            view.applied_index
+        );
+        if view.blockers.is_empty() {
+            println!("No committed grants.");
+        }
+        for g in view.blockers {
+            println!(
+                "{} grant {}: holder {} incarnation {}, recall {}",
+                mode(g.mode),
+                g.serial,
+                canonical_hex(g.holder),
+                g.incarnation,
+                if g.recall_requested {
+                    "requested"
+                } else {
+                    "not requested"
+                }
+            );
+        }
+        println!("Reservation status only; not device liveness or fencing evidence.");
+    }
+    Ok(true)
 }
 
 pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {

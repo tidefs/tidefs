@@ -16,6 +16,7 @@ const CALL: u16 = 0x0305;
 const REPLY: u16 = 0x0306;
 const DOMAIN_OFFSET: usize = 41;
 const REQUEST: usize = DOMAIN_OFFSET + 32;
+const STATUS_REQUEST: usize = REQUEST + 32; // expected sealed consensus roster
 const RESULT: usize = 81;
 #[derive(Clone)]
 pub struct Enrollment {
@@ -108,7 +109,10 @@ impl Server {
         let mut h = [0; HEADER];
         s.read_exact(&mut h).await?;
         let round = nz(&h, 60)?;
-        let len = REQUEST;
+        let len = u32::from_le_bytes(h[16..20].try_into().unwrap()) as usize;
+        if len != REQUEST && len != STATUS_REQUEST {
+            return Err(bad());
+        }
         if h != header(
             scope.pool,
             scope.holder,
@@ -123,25 +127,40 @@ impl Server {
         if b[..16] != scope.dataset
             || n(&b, 16) != self.id
             || nz(&b, 24)? != self.inc
-            || b[DOMAIN_OFFSET..] != self.domain.wire_root()
+            || b[DOMAIN_OFFSET..REQUEST] != self.domain.wire_root()
         {
             return Err(bad());
         }
         let seq = nz(&b, 32)?;
         let hash = digest(&h, &b);
         let filesystem_status = b[40] == wait_status::FILESYSTEM_BUSY_QUERY;
-        if b[40] == wait_status::QUERY || filesystem_status {
+        let volume_status = b[40] == wait_status::VOLUME_QUERY;
+        if volume_status {
+            if len != STATUS_REQUEST || !self.domain.canonical_volume() || seq != Nz::MIN {
+                return Err(denied());
+            }
+        } else if len != REQUEST {
+            return Err(bad());
+        }
+        if wait_status::query(b[40]) {
             if e.maximum != Access::Write || (filesystem_status && !self.domain.filesystem) {
                 return Err(denied());
             }
-            v.barrier().await?;
-            let snapshot = v.inspect(|t| {
-                if filesystem_status {
-                    t.busy_writer_reservations(c, seq)
-                } else {
-                    t.writer_wait(c, seq)
-                }
-            });
+            let snapshot = if volume_status {
+                Some(
+                    v.volume_reservation_status(b[REQUEST..].try_into().unwrap())
+                        .await?,
+                )
+            } else {
+                v.barrier().await?;
+                v.inspect(|t| {
+                    if filesystem_status {
+                        t.busy_writer_reservations(c, seq)
+                    } else {
+                        t.writer_wait(c, seq)
+                    }
+                })
+            };
             let reply = wait_status::encode(hash, snapshot.as_ref());
             return send(
                 s,
@@ -267,7 +286,9 @@ impl Client {
     }
     async fn acquire_call(&self, id: u64, h: &Holder, op: Op, seq: Nz) -> io::Result<QueueResult> {
         let scope = self.holder_scope(h)?;
-        let b = self.acquire_exchange(id, scope, op.byte(), seq).await?;
+        let b = self
+            .acquire_exchange(id, scope, op.byte(), seq, None)
+            .await?;
         match b[32] {
             1 if !matches!(op, Op::Cancel | Op::Withdraw) => {
                 let o = GrantOffer {
@@ -306,6 +327,7 @@ impl Client {
         scope: tidefs_delegation_rpc::Scope,
         opcode: u8,
         operand: Nz,
+        roster: Option<[u8; 32]>,
     ) -> io::Result<Vec<u8>> {
         let p = &self.peers[index(id)?];
         let (_credit, round) = self.admission()?;
@@ -317,6 +339,7 @@ impl Client {
             }
             b.push(opcode);
             b.extend(self.domain.wire_root());
+            b.extend(roster.into_iter().flatten());
             let head = header(
                 scope.pool,
                 scope.holder,
@@ -330,10 +353,7 @@ impl Client {
             let mut head = [0; HEADER];
             s.read_exact(&mut head).await?;
             let len = u32::from_le_bytes(head[16..20].try_into().unwrap()) as usize;
-            let status = matches!(
-                opcode,
-                wait_status::QUERY | wait_status::FILESYSTEM_BUSY_QUERY
-            );
+            let status = wait_status::query(opcode);
             let kind = if status && wait_status::valid_len(len) {
                 wait_status::REPLY
             } else if !status && len == RESULT {
