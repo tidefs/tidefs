@@ -12,6 +12,11 @@ The [README product contract](../README.md#product-contract) defines the product
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
+**Taken — session 926a, native read-only pack-move completion.** Check
+whether Linux has dropped the previous sealed file before this existing
+job reports idle. Use the same open direct block and allocation descriptors
+under ext4 capacity pressure. No new placement, reclaim or import authority.
+
 ## Operator acceptance
 
 The table tracks evidence and remaining work for the four README modes. A
