@@ -18606,6 +18606,12 @@ CLI SHA-256 `e55fac2f66a9238041725cfb3ef6dab6d0cf004518b4ee15887c7d77526d7d7c`;
 exact and timing logs `b28eaaef463af93d9824307984de3b6254766c06cd0ddfc606bb255271135e9a`
 and `281bbd9d5e2bd660f12ea15532bed069ddbd11fc3ff07701f0c4c1295b56b185`.
 
+**Taken — session four, mixed mirror cut witness.** The volume-first
+shared prepare can place dependency and receipt pairs before the root.
+Update `validation/power-cut/checkpoint-cut.c` to recognize this exact
+prefix without weakening the two member-sync checks. Repeat both write
+orders and selector cuts; no production or mirror scheduling changes.
+
 **Taken — session six, overlap direct mirror member preparation.**
 On the bounded shared path in `9c7a236f5`, give the two independently
 funded direct Stores concurrent prepare and readback under one Pool owner.
