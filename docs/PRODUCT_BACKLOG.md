@@ -8812,9 +8812,12 @@ produced the documented owner-local or bypass behavior. This is a fixed
 reservation for participating local FUSE Pools, not a node RSS limit, block
 or clustered admission, or a performance result.
 
-**Taken — Pool cache delivery:** keep exact eviction-history weight totals
-for the mounted inode ARC without summing both history lists at each
-admission. Preserve victim selection, resident charges and recovery.
+The mounted inode ARC maintains each eviction-history weight as entries
+change. Admission no longer sums both lists, and adding a history entry
+no longer shifts the queue. The replacement inputs and resident budget
+charges are unchanged. Matched Linux FUSE runs returned all 93 extended
+attributes exactly and reported identical per-dataset charges through
+pressure, unmount and read-only reopen. No latency gain was measured.
 
 Ordinary mounted FUSE now gives its inode ARC a separate reservation in the
 same Pool governor as retained file payloads. `pool status --json` reports
