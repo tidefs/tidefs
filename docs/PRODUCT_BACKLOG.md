@@ -5766,6 +5766,10 @@ receipt; dirty close and provider-loss fencing stayed on their existing
 paths. The matched sample reduced close latency but remained well
 behind OpenZFS. See the [clean close controls and timing](../validation/performance/hosted-singleton/CLEAN-FLUSH.md).
 
+**Taken — snajpagent, bound idle direct-ingest scratch.** Compare releasing
+oversized empty scratch with the same live readback loan across independent
+mounted Pools. No change to write admission, receipts, or selectors.
+
 **Reused append scratch does not hide a failed readback.** A private
 FUSE build reused the allocation across two 16 MiB batches separated
 by a 256 KiB batch. Injected read errors, a short read, and a bad byte
