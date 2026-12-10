@@ -5520,6 +5520,10 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, clean hosted singleton FLUSH:** qualify a proven
+clean close without taking publication exclusion. Preserve dirty close,
+POSIX locks, recovery fencing and the existing durability boundary.
+
 **Hosted singleton WRITE and close attribution:** on the unchanged
 four-client workload, the close wait joined to FUSE `FLUSH`, not the
 later `RELEASE`. Fifteen of sixteen slow closes in the routed samples
