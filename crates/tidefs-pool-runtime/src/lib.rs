@@ -5403,6 +5403,94 @@ mod tests {
         id
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "uses the disposable provider and syscall hold fixture"]
+    fn hosted_shared_checkpoint_retains_exact_typed_root() {
+        use std::{io::Write, thread};
+
+        let scratch = PathBuf::from(std::env::var_os("QA_SHARED_SELECTOR").unwrap());
+        let arm = std::env::var("QA_SELECTOR_RESULT").unwrap();
+        let mut owner = runtime(&scratch);
+        owner.create_dataset_with_root(
+            "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(), DatasetFlags::NONE,
+            SyncGuarantee::Local, 1, b"predecessor",
+        ).unwrap();
+        let config = owner.pool.config().clone();
+        let mut options = StoreOptions::default();
+        let fence = OpenOptions::new().write(true).create_new(true).open(scratch.join("fence")).unwrap();
+        options.host_foreground_io = tidefs_local_object_store::host_foreground_io::Client::discover(
+            &scratch.join("service"), || Ok(fence),
+        ).unwrap();
+        assert!(options.host_foreground_io.is_some());
+        drop(owner);
+        let pool = Pool::open(config.clone(), PoolProperties::default(), &options).unwrap();
+        let mut owner = PoolRuntime::open(pool).unwrap();
+        let previous = owner.generation();
+        let exact_update = DatasetRootUpdate {
+            dataset_id: ROOT_DATASET_ID, kind: DatasetRootKind::Filesystem, semantic_generation: 2,
+            bytes: b"exact successor", unwritten_bytes: 0,
+        };
+        std::fs::File::create(scratch.join("armed")).unwrap();
+        let MetadataPublication::Pending(mut pending) = owner.prepare_metadata_with_roots_and_reclaim(
+            &[exact_update], None, None, true,
+        ).unwrap() else { panic!("exact singleton prepare did not return Pending"); };
+        let until = |check: &mut dyn FnMut() -> bool| {
+            let start = Instant::now();
+            while !check() {
+                assert!(start.elapsed() < Duration::from_secs(8), "provider did not progress");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until(&mut || std::fs::metadata(scratch.join("ready")).is_ok_and(|m| m.len() > 0));
+        assert_eq!(owner.generation(), previous);
+        assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), b"predecessor");
+        assert!(!owner.publication_requires_reopen());
+        assert!(matches!(owner.publish_metadata(), Err(PoolRuntimeError::Store(StoreError::Io { source, .. }))
+            if source.kind() == std::io::ErrorKind::WouldBlock));
+        let mut descriptors = Vec::new();
+        pending.readiness(&mut descriptors);
+        assert_eq!(descriptors.len(), 1);
+        assert!(!pending.poll().unwrap());
+        let frontier = owner.pool.raw_member_next_records();
+        OpenOptions::new().write(true).open(scratch.join("release")).unwrap().write_all(b"g").unwrap();
+        match arm.as_str() {
+            "apply" | "drop" => {
+                until(&mut || pending.poll().unwrap());
+                assert_eq!(owner.generation(), previous);
+                assert_eq!(owner.pool.raw_member_next_records(), frontier);
+                if arm == "apply" {
+                    owner.complete_metadata_publication(pending).unwrap();
+                    assert_eq!(owner.generation(), previous + 1);
+                    assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), b"exact successor");
+                } else {
+                    drop(pending);
+                    assert_eq!(owner.generation(), previous);
+                    assert!(owner.publication_requires_reopen());
+                    assert!(owner.publish_metadata().is_err());
+                }
+            }
+            "lose-first" => {
+                until(&mut || match pending.poll() {
+                    Err(PoolRuntimeError::PublicationOutcomeUncertain(_)) => true,
+                    Ok(false) => false,
+                    _ => panic!("damaged selector acknowledged"),
+                });
+                assert_eq!(owner.generation(), previous);
+                assert!(owner.publication_requires_reopen());
+                drop(pending);
+                assert!(owner.publish_metadata().is_err());
+            }
+            _ => panic!("unknown result arm"),
+        }
+        drop(owner);
+        let pool = Pool::open_read_only_existing(config, PoolProperties::default(), &StoreOptions::default()).unwrap();
+        let cold = PoolRuntime::open(pool).unwrap();
+        assert_eq!(cold.generation(), previous + 1);
+        assert_eq!(cold.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), b"exact successor");
+        eprintln!("pending shared checkpoint retained predecessor and recovered exact successor after {arm}");
+    }
+
     #[test]
     fn failed_clean_flush_closes_buffered_volume_admission() {
         use std::io::{Read, Seek, SeekFrom, Write};
