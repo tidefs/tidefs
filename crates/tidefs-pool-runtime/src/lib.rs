@@ -3539,9 +3539,9 @@ impl PoolVolume {
         Ok(LocalExportBlockRead::Complete(bytes))
     }
 
-    /// Select up to two committed payloads in an unedited range. A read may
-    /// cross one leaf boundary with one allocation on each side and at most
-    /// one hole block between them.
+    /// Select up to two committed payloads. A read may cross one leaf boundary
+    /// with one allocation on each side, at most one hole block between them,
+    /// and one edit that does not mask either complete slice.
     /// Up to three edits can replace blocks in a single allocation. A lone
     /// leading edit can also supply a block before an allocation in that leaf.
     /// Mapping I/O still runs under the owner; other shapes use read_blocks.
@@ -3590,8 +3590,7 @@ impl PoolVolume {
                 }
             }
         }
-        Ok(self.prepare_read_plan(runtime, offset, len)?
-            .map(|read| PreparedLocalVolumeRead { _volume: self, edit: None, read }))
+        self.prepare_read_plan(runtime, offset, len)
     }
 
     /// Keep a detached, clean one-block read and its exact root pin together.
@@ -3631,7 +3630,7 @@ impl PoolVolume {
         runtime: &PoolRuntime,
         offset: usize,
         len: usize,
-    ) -> Result<Option<VolumeReadPlan>> {
+    ) -> Result<Option<PreparedLocalVolumeRead<'_>>> {
         use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
         let within = offset % VOLUME_CHUNK_SIZE;
         if len == 0 || len > PAYLOAD_BLOCKS * BLOCK {
@@ -3640,11 +3639,18 @@ impl PoolVolume {
         let pool = runtime.pool();
         let chunk = (offset / VOLUME_CHUNK_SIZE) as u64;
         let first_len = len.min(VOLUME_CHUNK_SIZE - within);
-        let Some(spans) = self.unedited_read_spans(pool, chunk, within, first_len)? else {
+        let start = (within / BLOCK) as u16;
+        let left_limit = ((within + first_len) / BLOCK) as u16;
+        let mut left_edits = self.dirty_ranges.get(&chunk).into_iter()
+            .flat_map(|leaf| leaf.edits.range(start..left_limit));
+        let left_edit = left_edits.next();
+        if left_edits.next().is_some() || (first_len == len && left_edit.is_some()) {
             return Ok(None);
-        };
+        }
+        let Some(spans) = self.export_read_spans(pool, chunk)? else { return Ok(None); };
         if first_len == len {
-            return Self::prepare_read_spans(pool, &spans, within, len, true);
+            return Ok(Self::prepare_read_spans(pool, &spans, within, len, true)?
+                .map(|read| PreparedLocalVolumeRead { _volume: self, edit: None, read }));
         }
 
         let Some(left) = spans.last() else { return Ok(None); };
@@ -3657,9 +3663,13 @@ impl PoolVolume {
             return Ok(None);
         }
         let right_len = len - first_len;
-        let Some(next) = self.unedited_read_spans(pool, chunk + 1, 0, right_len)? else {
+        let mut right_edits = self.dirty_ranges.get(&(chunk + 1)).into_iter()
+            .flat_map(|leaf| leaf.edits.range(..(right_len / BLOCK) as u16));
+        let right_edit = right_edits.next();
+        if right_edits.next().is_some() || (left_edit.is_some() && right_edit.is_some()) {
             return Ok(None);
-        };
+        }
+        let Some(next) = self.export_read_spans(pool, chunk + 1)? else { return Ok(None); };
         let Some(right) = next.first() else { return Ok(None); };
         let right_start = usize::from(right.start) * BLOCK;
         let gap = left_gap + right_start;
@@ -3668,6 +3678,19 @@ impl PoolVolume {
         {
             return Ok(None);
         }
+        let edit = match (left_edit, right_edit) {
+            (Some((block, _)), None) if left_end - within == BLOCK
+                || usize::from(*block) * BLOCK >= left_end => return Ok(None),
+            (None, Some((block, _))) if right_len - right_start == BLOCK
+                || usize::from(*block) * BLOCK < right_start => return Ok(None),
+            (Some(edit), None) => Some(StagedReplacement::from_edit(start, edit)),
+            (None, Some(edit)) => {
+                let mut patch = StagedReplacement::from_edit(0, edit);
+                patch.offset += first_len;
+                Some(patch)
+            }
+            _ => None,
+        };
         let (Some(left_key), Some(right_key)) =
             (volume_span_read_binding(left), volume_span_read_binding(right))
         else {
@@ -3678,27 +3701,24 @@ impl PoolVolume {
         };
         let first = usize::from(left.offset) * BLOCK + within - usize::from(left.start) * BLOCK;
         let second = usize::from(right.offset) * BLOCK;
-        Ok(Some(VolumeReadPlan {
-            plan,
-            first: first..first + left_end - within,
-            second: Some((gap, second..second + right_len - right_start)),
+        Ok(Some(PreparedLocalVolumeRead {
+            _volume: self,
+            edit: edit.map(|first| StagedReadEdit::Replace { first, second: None, third: None }),
+            read: VolumeReadPlan {
+                plan,
+                first: first..first + left_end - within,
+                second: Some((gap, second..second + right_len - right_start)),
+            },
         }))
     }
 
-    fn unedited_read_spans(
+    fn export_read_spans(
         &self,
         pool: &Pool,
         chunk: u64,
-        start: usize,
-        len: usize,
     ) -> Result<Option<std::borrow::Cow<'_, [volume_ranges::Span]>>> {
         use std::borrow::Cow;
-        use volume_ranges::BLOCK;
         if let Some(dirty) = self.dirty_ranges.get(&chunk) {
-            let blocks = (start / BLOCK) as u16..((start + len) / BLOCK) as u16;
-            if dirty.edits.range(blocks).next().is_some() {
-                return Ok(None);
-            }
             // The guarded reader already uses this authenticated base. The
             // export borrow keeps its overlay fixed while the payload is read.
             return Ok(Some(Cow::Borrowed(&dirty.base)));
@@ -8301,8 +8321,12 @@ mod tests {
         volume.write_blocks(&pool, boundary + 1, &[5; BLOCK]).unwrap();
         let read = volume.prepare_local_export_read(&pool, boundary - 1, 2).unwrap().unwrap();
         assert_eq!(read.read().unwrap().unwrap(), [[2; BLOCK], [3; BLOCK]].concat());
-        assert!(volume.prepare_local_export_read(&pool, boundary - 1, 3).unwrap().is_none());
-        volume.write_blocks(&pool, boundary - 1, &[6; BLOCK]).unwrap();
+        let read = volume.prepare_local_export_read(&pool, boundary - 1, 3).unwrap().unwrap();
+        assert_eq!(read.read().unwrap().unwrap(), [[2; BLOCK], [3; BLOCK], [5; BLOCK]].concat());
+        volume.zero_blocks(&pool, boundary - 1, 1).unwrap();
+        let read = volume.prepare_local_export_read(&pool, boundary - 2, 3).unwrap().unwrap();
+        assert_eq!(read.read().unwrap().unwrap(), [[1; BLOCK], [0; BLOCK], [3; BLOCK]].concat());
+        assert!(volume.prepare_local_export_read(&pool, boundary - 2, 4).unwrap().is_none());
         assert!(volume.prepare_local_export_read(&pool, boundary - 1, 2).unwrap().is_none());
     }
 

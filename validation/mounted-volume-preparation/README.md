@@ -139,11 +139,17 @@ on the candidate. A direct read spans two allocations across a 1 MiB leaf
 boundary. Hold the second payload read; FUSE must sync before release only
 on the candidate. `block-read-leaves-gap` on the baseline and
 `block-read-leaves-gap-overlap` on the candidate leave the first block of
-the second leaf unallocated. The one-block gap now permits overlap, but
-`block-read-leaves-wide-gap` and `block-read-leaves-dirty` still wait.
+the second leaf unallocated. The one-block gap permits overlap, but
+`block-read-leaves-wide-gap` still waits.
 `block-read-leaves-plain` and `block-read-leaves-gap-plain` repeat the
 adjacent and one-block cases without the interposer. Check exact reads
 and reopen for each row.
+
+Use `block-read-leaves-dirty` on the baseline and
+`block-read-leaves-dirty-overlap` on the candidate for a pending overwrite
+on the right. `block-read-leaves-zero-overlap` tests a tombstone on the
+left. A second edit (`block-read-leaves-two-edits`) still makes FUSE wait.
+`block-read-leaves-dirty-plain` checks the overwrite without the interposer.
 
 Run `cold-clean-serial` on the baseline and `cold-clean-overlap` on the
 candidate. A block client flushes a volume with no pending edits; the child

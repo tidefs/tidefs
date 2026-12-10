@@ -228,3 +228,31 @@ Proof.
   rewrite AC, NAB, NBC, !Nat.eqb_refl. repeat split.
   intros i X Y Z. apply Nat.eqb_neq in X, Y, Z. now rewrite X, Y, Z.
 Qed.
+
+Definition read_cross_leaf_edit block gap offset edit left right :=
+  match left, right with
+  | Some a, Some b =>
+      if ((block <? length a) && (offset + block <=? length a)) ||
+         ((block <? length b) && (length a + gap <=? offset))
+      then read_with_staged_overlay block offset true edit
+             (read_volume_pair block gap (Some a) (Some b))
+      else None
+  | _, _ => None
+  end.
+
+Theorem cross_leaf_edit_requires_two_verified_slices_and_exact_patch
+    block gap offset edit left right bytes :
+  read_cross_leaf_edit block gap offset edit left right = Some bytes ->
+  exists a b, left = Some a /\ right = Some b /\ (gap = 0 \/ gap = block) /\
+    let base := a ++ repeat 0 gap ++ b in
+    length bytes = length base /\
+    bytes = firstn offset base ++ staged_read_bytes block edit ++ skipn (offset + block) base.
+Proof.
+  destruct left as [a|], right as [b|]; try discriminate.
+  unfold read_cross_leaf_edit.
+  destruct (_ || _); try discriminate.
+  intros H. apply staged_overlay_preserves_authenticated_bytes_outside_block in H.
+  destruct H as [base [Pair [_ [Len Bytes]]]].
+  apply volume_pair_returns_both_in_order in Pair as [x [y [Gap [X [Y Base]]]]].
+  inversion X; inversion Y; subst. exists x, y. repeat split; auto.
+Qed.
