@@ -5608,10 +5608,26 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
-**Taken — snajpagent, mixed FUSE drain attribution:** on the roomy
-singleton benchmark, separate file sync from deferred work and clean
-export. No append-pressure, overwrite-policy, or export implementation
-change.
+**Serial retirement dominates the mixed FUSE export.** On the same
+roomy singleton workload, two private instrumented release builds ran
+three mixed and three no-overwrite controls each. All twelve reopened
+read-only with exact bytes. In the mixed runs the filesystem was already
+mutation-quiescent when close began. Reclaim took 8.96–13.49 seconds and
+accounted for 89–96% of export time. The no-overwrite controls spent
+under 14 milliseconds on reclaim.
+
+In the three detailed runs, per-object deletion and handoff accounted for
+89–99% of reclaim time. The reachability walk took 71–397 milliseconds.
+The drain handed off 98–128 queue entries and left 330 queued; this was
+not a full physical reclaim. Within FUSE `fsync`, the final engine call
+took 74–79% of summed adapter time across the six mixed runs; the earlier
+flush accounted for almost all the rest. These are elapsed scopes, not
+CPU or media timings. Do not treat faster reachability checks or moving
+the same serial drain to a worker as a fix. Evaluate the existing bounded
+Pool batch for exact plain-object retirement, keeping unfinished entries
+durable and charging the same work through reopen and pressure. No release
+code changed. Summary SHA-256:
+`ed617dc147d845f056f42c6d7ab9b12b13ebd2a1f37e634dbdc6493dd6627ec7`.
 
 **The mounted path that rebake would share misses the OpenZFS gate.**
 Release `tidefs/tidefs@acb41b073` and OpenZFS ran the same 64 pairs of a
