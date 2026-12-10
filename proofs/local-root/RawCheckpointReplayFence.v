@@ -28,22 +28,29 @@ Print Assumptions divergent_prefix_stops_selection_and_mutation.
 Print Assumptions interrupted_read_does_not_change_the_writer.
 Print Assumptions old_fence_cannot_be_cleared_by_a_later_replay.
 
-(* Only a read interrupted before returning bytes gets the second attempt.
-   The same request supplies that result; selection is not part of this step. *)
-Inductive read_result := Data | Interrupted | Failed.
+(* Retry once on the same prefix request before staging. Only interruption
+   and a Linux device I/O error are eligible; a completed (even divergent)
+   observation, a short read, and publication I/O are not retried here. *)
+Inductive read_result := Data | Interrupted | DeviceError | Short | Failed.
 Definition prefix_read (first second : read_result) : read_result :=
-  match first with Interrupted => second | _ => first end.
+  match first with Interrupted | DeviceError => second | _ => first end.
 
 Theorem completed_read_is_not_replaced : forall second,
-  prefix_read Data second = Data /\ prefix_read Failed second = Failed.
+  prefix_read Data second = Data /\ prefix_read Short second = Short /\
+  prefix_read Failed second = Failed.
 Proof. now split. Qed.
 
-Theorem an_interrupted_retry_cannot_provide_data :
-  prefix_read Interrupted Interrupted <> Data.
-Proof. discriminate. Qed.
+Theorem one_read_retry_does_not_turn_repeated_failure_into_data :
+  prefix_read Interrupted Interrupted <> Data /\ prefix_read DeviceError DeviceError <> Data.
+Proof. split; discriminate. Qed.
+
+Theorem failed_read_may_recover_exact_or_divergent_evidence :
+  prefix_read DeviceError Data = Data /\ inspect Diverged = Reopen.
+Proof. now split. Qed.
 
 Print Assumptions completed_read_is_not_replaced.
-Print Assumptions an_interrupted_retry_cannot_provide_data.
+Print Assumptions one_read_retry_does_not_turn_repeated_failure_into_data.
+Print Assumptions failed_read_may_recover_exact_or_divergent_evidence.
 
 (* Only a used append run has a known zero stop. Cold callers and the
    untouched selected run do not establish that online comparison. *)
