@@ -24,6 +24,7 @@ pub(super) struct Reservation {
 
 const FLAGS: OFlags = OFlags::NOFOLLOW.union(OFlags::NONBLOCK).union(OFlags::CLOEXEC);
 const PEER_BYTES: u64 = 128 * 1024;
+pub(super) const RUNTIME_ANCHOR: &str = "/run";
 
 fn trusted(file: &File, regular: bool) -> io::Result<std::fs::Metadata> {
     let meta = file.metadata()?;
@@ -35,11 +36,11 @@ fn trusted(file: &File, regular: bool) -> io::Result<std::fs::Metadata> {
     Ok(meta)
 }
 
-fn policy_entry(policy: &File, name: &str, access: OFlags) -> io::Result<File> {
+fn same_mount(parent: &File, name: &str, access: OFlags) -> rustix::io::Result<File> {
     // A bind mount can alias a different lock inode on the very same
     // filesystem. Resolve from the locked directory without crossing mounts.
     Ok(File::from(openat2(
-        policy,
+        parent,
         name,
         FLAGS | access,
         Mode::empty(),
@@ -47,28 +48,28 @@ fn policy_entry(policy: &File, name: &str, access: OFlags) -> io::Result<File> {
     )?))
 }
 
-fn policy_and_slots(parent: &Path, access: OFlags) -> io::Result<Option<(File, File, Vec<File>)>> {
-    let flags = FLAGS | OFlags::RDONLY;
-    let parent = match open(parent, flags | OFlags::DIRECTORY, Mode::empty()) {
+fn policy_and_slots(anchor: &Path, access: OFlags) -> io::Result<Option<(File, File, Vec<File>)>> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY;
+    let anchor = match open(anchor, FLAGS | flags, Mode::empty()) {
         Ok(fd) => File::from(fd),
         Err(Errno::NOENT) => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    trusted(&parent, false)?;
-    let policy = match openat2(
-        &parent,
-        "cache-ram",
-        flags | OFlags::DIRECTORY,
-        Mode::empty(),
-        ResolveFlags::NO_XDEV,
-    ) {
-        Ok(fd) => File::from(fd),
+    trusted(&anchor, false)?;
+    let runtime = match same_mount(&anchor, "tidefs", flags) {
+        Ok(dir) => dir,
+        Err(Errno::NOENT) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    trusted(&runtime, false)?;
+    let policy = match same_mount(&runtime, "cache-ram", flags) {
+        Ok(dir) => dir,
         Err(Errno::NOENT) => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     trusted(&policy, false)?;
     flock(&policy, FlockOperation::NonBlockingLockShared)?;
-    let limit = policy_entry(&policy, "limit", access)?;
+    let limit = same_mount(&policy, "limit", access)?;
     let meta = trusted(&limit, true)?;
     if meta.len() > 15 || meta.nlink() != 1 {
         return Err(io::Error::other("expected a cache RAM limit of at most 15 bytes with one name"));
@@ -85,7 +86,7 @@ fn policy_and_slots(parent: &Path, access: OFlags) -> io::Result<Option<(File, F
     // Validate the entire roster even when the first slot is free.
     let mut slots = Vec::with_capacity(usize::from(count));
     for i in 0..count {
-        let slot = policy_entry(&policy, &format!("slot-{i}"), access)?;
+        let slot = same_mount(&policy, &format!("slot-{i}"), access)?;
         if trusted(&slot, true)?.nlink() != 1 {
             return Err(io::Error::other("cache RAM slot must have exactly one name"));
         }
@@ -94,8 +95,8 @@ fn policy_and_slots(parent: &Path, access: OFlags) -> io::Result<Option<(File, F
     Ok(Some((policy, limit, slots)))
 }
 
-pub(super) fn reserve(parent: &Path) -> io::Result<Admission> {
-    let Some((policy, _limit, slots)) = policy_and_slots(parent, OFlags::RDONLY)? else {
+pub(super) fn reserve(anchor: &Path) -> io::Result<Admission> {
+    let Some((policy, _limit, slots)) = policy_and_slots(anchor, OFlags::RDONLY)? else {
         return Ok(Admission::Unconfigured);
     };
     for slot in slots {
@@ -121,7 +122,7 @@ impl PeerReadReservation {
     /// Reserve a small part of a host slot and the exact dataset's allowance.
     #[must_use]
     pub fn on_host(pool: [u8; 16], dataset: [u8; 16]) -> Self {
-        match Self::open(Path::new("/run/tidefs"), pool, dataset) {
+        match Self::open(Path::new(RUNTIME_ANCHOR), pool, dataset) {
             Ok(admitted) => admitted,
             Err(error) => {
                 eprintln!("peer read cache: /run/tidefs/cache-ram: {error}; retention disabled");
@@ -148,8 +149,8 @@ impl PeerReadReservation {
         Self { state, _dataset: None }
     }
 
-    fn open(parent: &Path, pool: [u8; 16], dataset: [u8; 16]) -> io::Result<Self> {
-        let Some((policy, key, slots)) = policy_and_slots(parent, OFlags::RDWR)? else {
+    fn open(anchor: &Path, pool: [u8; 16], dataset: [u8; 16]) -> io::Result<Self> {
+        let Some((policy, key, slots)) = policy_and_slots(anchor, OFlags::RDWR)? else {
             return Ok(Self::without_slot(Admission::Unconfigured));
         };
         if slots.is_empty() {
@@ -208,8 +209,8 @@ mod tests {
     #[ignore = "requires root ownership of a disposable cache policy"]
     fn whole_pool_and_peer_cells_share_one_host_slot() {
         let parent = tempfile::tempdir().unwrap();
-        let dir = parent.path().join("cache-ram");
-        std::fs::create_dir(&dir).unwrap();
+        let dir = parent.path().join("tidefs/cache-ram");
+        std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("limit"), b"1\n").unwrap();
         File::create(dir.join("slot-0")).unwrap();
         let open_peer = |id: u16| {

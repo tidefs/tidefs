@@ -109,3 +109,19 @@ Proof.
   - symmetry; exact Parent.
   - split; assumption.
 Qed.
+
+(* Start at the host runtime mount. Failure to resolve the TideFS
+   directory on that mount is not evidence that the policy is absent. *)
+Definition usable_host_policy anchor runtime policy limit slots :=
+  andb (anchor =? runtime) (usable_policy runtime policy limit slots).
+
+Theorem accepted_host_policy_uses_anchor anchor runtime policy limit slots :
+  usable_host_policy anchor runtime policy limit slots = true ->
+  runtime = anchor /\ policy = anchor /\ limit = anchor /\ Forall (eq anchor) slots.
+Proof.
+  unfold usable_host_policy. rewrite Bool.andb_true_iff, Nat.eqb_eq.
+  intros [Runtime Policy]. subst runtime.
+  destruct (accepted_policy_stays_on_parent_mount _ _ _ _ Policy) as [P [L S]].
+  subst policy. auto.
+Qed.
+Print Assumptions accepted_host_policy_uses_anchor.

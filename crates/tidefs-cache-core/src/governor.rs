@@ -933,13 +933,13 @@ impl Governor {
     #[cfg(target_os = "linux")]
     #[must_use]
     pub fn mounted_read_cache_on_host() -> Self {
-        Self::mounted_read_cache_in(std::path::Path::new("/run/tidefs"))
+        Self::mounted_read_cache_in(std::path::Path::new(crate::mounted_ram::RUNTIME_ANCHOR))
     }
 
     #[cfg(target_os = "linux")]
-    fn mounted_read_cache_in(runtime: &std::path::Path) -> Self {
+    fn mounted_read_cache_in(anchor: &std::path::Path) -> Self {
         use crate::mounted_ram::Admission;
-        match crate::mounted_ram::reserve(runtime) {
+        match crate::mounted_ram::reserve(anchor) {
             Ok(Admission::Unconfigured) => Self::mounted_read_cache(),
             Ok(Admission::Full) => Self::mounted_read_cache_with_limit(0),
             Ok(Admission::Reserved(slot)) => {
@@ -950,7 +950,7 @@ impl Governor {
             Err(error) => {
                 eprintln!(
                     "mounted read cache: {}: {error}; retention disabled",
-                    runtime.join("cache-ram").display()
+                    anchor.join("tidefs/cache-ram").display()
                 );
                 Self::mounted_read_cache_with_limit(0)
             }
