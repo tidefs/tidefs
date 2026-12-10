@@ -5,6 +5,12 @@ use std::io;
 // cold scan only; strict verification and online replay read independently.
 const WINDOW_BYTES: usize = 16 * 1024;
 
+// If every adjacent payload is large we would copy almost a full window
+// for each exact pair, and never reach the next footer from that window.
+pub(super) fn dense_frame(frame_bytes: u64) -> bool {
+    frame_bytes <= WINDOW_BYTES as u64 / 4
+}
+
 pub(super) struct Window {
     bytes: Box<[u8]>,
     start: u64,

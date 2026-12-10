@@ -1730,11 +1730,11 @@ impl LocalObjectStore {
             if let Some(window) = &mut window {
                 window.clear();
             }
-            let mut read = |dest: &mut [u8], offset| {
+            let mut read = |dest: &mut [u8], offset, dense| {
                 let exact = |dest: &mut [u8], at| framing_read.read_at(file, dest, at);
-                match &mut window {
-                    Some(window) => window.read_at(offset, dest, range.end, exact),
-                    None => exact(dest, offset),
+                match (&mut window, dense) {
+                    (Some(window), true) => window.read_at(offset, dest, range.end, exact),
+                    _ => exact(dest, offset),
                 }
             };
             let mut next_header = None;
@@ -1743,7 +1743,7 @@ impl LocalObjectStore {
                     Some(header) => header,
                     None => {
                         let mut header = [0; RECORD_HEADER_LEN];
-                        read(&mut header, cursor).map_err(|source| {
+                        read(&mut header, cursor, true).map_err(|source| {
                             io_error("read raw member record header", path, source)
                         })?;
                         header
@@ -1777,6 +1777,8 @@ impl LocalObjectStore {
                     sequence: record.sequence,
                     payload_checksum: record.payload_checksum,
                 };
+                let dense = raw_framing_window::dense_frame(record_range.end_offset - cursor);
+                let mut read_tail = |dest: &mut [u8], offset| read(dest, offset, dense);
                 let framed = match record.kind {
                     RecordKind::Put if pool_bound => Self::verify_bound_raw_put_footer(
                         path,
@@ -1785,14 +1787,14 @@ impl LocalObjectStore {
                         record_range,
                         Some(range.end),
                         &mut next_header,
-                        &mut read,
+                        &mut read_tail,
                     ),
                     RecordKind::Put => Ok(()),
                     // A header is not a deletion: in particular, a torn
                     // reclaim tombstone must not clear an outstanding row.
                     RecordKind::Delete | RecordKind::Retire => {
                         Self::verify_raw_delete(
-                            path, location, record, header, record_range, &mut read,
+                            path, location, record, header, record_range, &mut read_tail,
                         )
                     }
                 };
