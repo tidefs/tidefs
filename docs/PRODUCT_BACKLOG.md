@@ -5748,17 +5748,16 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, busy singleton Store transaction attribution:**
-identify the operations opening the Store transaction before the current
-combined prepare, and verify what its exact commit tail persists. Keep
-Store anchor, filesystem accounting, reclaim and replay policy unchanged.
-
 **Current singleton FUSE prepublication:** combined preparation used
 fewer owner member sync calls than forcing the split. Most combined
 commits took the protected route: the single-prefix prepare fit but
 refused an open Store commit group and intent transaction. Do not
 relax that guard. OpenZFS remains ahead. See the [matched trace and
 next gate](../validation/performance/hosted-singleton/CURRENT-PREPUBLICATION.md).
+The [opener trace](../validation/performance/hosted-singleton/CURRENT-PREPUBLICATION.md#what-opens-the-next-store-group)
+pinned all 24 busy groups to the previous final inode sync's `SpaceBook`
+write. The protected dependency seal already covered the initial member
+sync in those cases; the Store still appended its transaction anchor.
 
 **Hosted singleton final inode member barrier, private candidate:**
 the shared write lane took the initial member `fsync` after selection.
