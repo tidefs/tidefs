@@ -9017,6 +9017,11 @@ slot after its owner exported and the policy was restored. The check is
 shared with managed clustered readers, but this run did not exercise that
 carrier or coordinate separate policies across mount namespaces.
 
+**Taken — Pool cache delivery:** check aggregate clean FUSE payload
+admission on three simultaneous datasets in one Pool. Fill the Pool
+ceiling with two datasets, then check uncached reads and reuse on the
+third mount after one unmounts. No change to admission or eviction policy.
+
 The mounted FUSE payload regression checks two datasets within one Pool
 owner. After 170 reads of 96 KiB, an 80 KiB read replaced a root-dataset
 entry without crossing its 16 MiB limit. The child retained its 64 KiB
