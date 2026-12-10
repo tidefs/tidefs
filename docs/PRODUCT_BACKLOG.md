@@ -5672,6 +5672,11 @@ receipt; dirty close and provider-loss fencing stayed on their existing
 paths. The matched sample reduced close latency but remained well
 behind OpenZFS. See the [clean close controls and timing](../validation/performance/hosted-singleton/CLEAN-FLUSH.md).
 
+**Taken — snajpagent, direct-ingest append scratch reuse.** Check whether
+the completed raw append can lend its allocation to fresh post-barrier
+readback. Measure retained capacity and live ingest; leave authority,
+barriers, and the checkpoint continuation unchanged.
+
 **One bounded gather fits the captured direct-ingest batch.** On two
 disposable copies of the 16 MiB streaming member, one vectored write
 used 257 descriptors and copied 103,393 non-body bytes. Exact range
