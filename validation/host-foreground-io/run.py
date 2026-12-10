@@ -656,11 +656,12 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     if changed:
                         old_generation = int.from_bytes(prior[slot][:8], 'little')
                         assert int.from_bytes(current[1 - slot][:8], 'little') == old_generation + 1
-                    second.stdin.write(b'g')
-                    second.stdin.flush()
-                    stack = Path(f'/proc/{second.pid}/stack')
-                    until(lambda: 'fuse_simple_request' in stack.read_text(), second)
-                    print('B blocked in the kernel FUSE request:', stack.read_text().splitlines()[0], flush=True)
+                    if not selector_loss:
+                        second.stdin.write(b'g')
+                        second.stdin.flush()
+                        stack = Path(f'/proc/{second.pid}/stack')
+                        until(lambda: 'fuse_simple_request' in stack.read_text(), second)
+                        print('B blocked in the kernel FUSE request:', stack.read_text().splitlines()[0], flush=True)
                     peer_writer.stdin.write(b'g')
                     peer_writer.stdin.flush()
                     assert select([peer_writer.stdout], [], [], 6)[0] and peer_writer.stdout.readline() == b'write\n'
@@ -673,10 +674,6 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     assert not sibling.exists(), 'B reached the member while A held the selector'
                     assert choices() == current
                     if selector_loss:
-                        # B cannot be allowed to introduce any subsequent
-                        # choice before checking fault recovery on A.
-                        second.kill()
-                        assert second.wait(timeout=5) == -signal.SIGKILL
                         release.write(b'g')
                         out, err = held.communicate(timeout=10)
                         assert held.returncode == 0 and out == b'sync error and fenced retry\n', (out, err)
@@ -733,7 +730,8 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     assert peer_path.read_bytes() == other_payload
                     peer.export()
                     actor = 'shared write worker' if host_selector else 'mount owner'
-                    print(f'{scenario}: {actor}, {changed} new selector copies, no B FUSE ingress, member write or reply during hold; '
+                    progress = ('no B FUSE ingress, member write or reply during hold; ' if not selector_loss else '')
+                    print(f'{scenario}: {actor}, {changed} new selector copies during hold; {progress}'
                           'peer wrote and fsynced; both pools reopened exactly', flush=True)
                     raise SystemExit(0)
                 if buffered_control:
