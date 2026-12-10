@@ -2752,14 +2752,14 @@ impl PoolRuntime {
                 encode_pool_root(&next)
             },
         );
-        if let Err(error) = result {
-            if !started {
-                return Err(error.into());
+        match result {
+            Ok(pool_barrier_complete) => self.finish_root_publication(next, len, pool_barrier_complete),
+            Err(error) if started => {
+                self.publication_requires_reopen = true;
+                Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
             }
-            self.publication_requires_reopen = true;
-            return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
+            Err(error) => Err(error.into()),
         }
-        self.finish_root_publication(next, len, false)
     }
 
     fn validate_root_publication(&self, next: &CanonicalPoolRoot) -> Result<()> {

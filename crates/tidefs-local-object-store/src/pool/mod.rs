@@ -9587,6 +9587,9 @@ impl Pool {
     /// the plan leave the supplied logical Data credit on every copy.
     /// `root_write_started` concerns the mutable root; immutable writes
     /// cannot select the successor on their own.
+    ///
+    /// The returned flag is true
+    /// only when this operation also completed the final Pool barrier.
     pub fn put_canonical_root_with_dependencies(
         &mut self,
         entries: &[(ObjectKey, &[u8])],
@@ -9594,7 +9597,31 @@ impl Pool {
         protected_data: Option<u64>,
         root_write_started: &mut bool,
         encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
+        let first_birth = self.put_canonical_root_after_dependencies(
+            entries, len, protected_data, root_write_started, encode,
+        )?;
+        // A successful ordinary publish strictly verifies the selected
+        // receipt. An older choice cannot cover this operation's barrier.
+        if first_birth.is_some_and(|birth| {
+            self.has_complete_raw_canonical_roster(IoClass::Data, Self::canonical_root_key(), &[0])
+                && self.devices[0].store().fresh_selector_covers_final_barrier(birth)
+        }) {
+            self.ensure_writable("complete canonical root barrier")?;
+            self.validate_receipt_generation_high_water()?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn put_canonical_root_after_dependencies(
+        &mut self,
+        entries: &[(ObjectKey, &[u8])],
+        len: usize,
+        protected_data: Option<u64>,
+        root_write_started: &mut bool,
+        encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+    ) -> Result<Option<u64>> {
         if protected_data.is_some()
             && !(self.has_single_raw_checkpoint_inventory() || self.has_complete_raw_protection_mirror())
         {
@@ -9640,6 +9667,7 @@ impl Pool {
         let placement = plan.placement.ok_or(StoreError::InvalidOptions {
             reason: "canonical root append plan lost its placement",
         })?;
+        let first_birth = self.direct_raw_dependency_frontier();
         *root_write_started = true;
         self.put_planned_pool_wide(
             IoClass::Data,
@@ -9650,7 +9678,7 @@ impl Pool {
             placement,
             ReceiptPublicationDurability::Immediate { reuse_evacuation_flush: false },
         )?;
-        Ok(())
+        Ok(first_birth)
     }
 
     /// Publish a replacement on a healthy raw singleton only if the exact
@@ -9673,7 +9701,7 @@ impl Pool {
             return Ok(false);
         }
         // Keep the Pool borrow through the existing validation, credit, and selection.
-        self.put_canonical_root_with_dependencies(
+        self.put_canonical_root_after_dependencies(
             &[], len, Some(protected_data), root_write_started, encode,
         )?;
         Ok(true)
@@ -29800,6 +29828,65 @@ mod tests {
                 .0,
             b"guard"
         );
+    }
+
+    #[test]
+    fn ordinary_raw_root_barrier_reuses_only_current_selector() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let root = Pool::canonical_root_key();
+        let leaf = ObjectKey::from_name(b"ordinary root dependency");
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        pool.put(IoClass::Data, root, b"old").unwrap();
+        pool.sync_all().unwrap();
+        let first_birth = pool.raw_primary_store().raw_member_next_record().unwrap();
+        assert!(!pool.raw_primary_store().fresh_selector_covers_final_barrier(first_birth));
+        let syncs = pool.raw_primary_store().full_sync_calls;
+        let mut started = false;
+        let sealed = pool.put_canonical_root_with_dependencies(
+            &[(leaf, b"exact leaf")], 3, None, &mut started, |_| b"new".to_vec(),
+        ).unwrap();
+        assert!(started && sealed);
+        assert_eq!(pool.raw_primary_store().full_sync_calls, syncs);
+        let prior = pool.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap();
+        assert_eq!(prior.0.as_slice(), b"new");
+
+        // A refusal after the prepared pair does not become a completed
+        // barrier and must not permit another mutation until reopen.
+        pool.fail_placement_receipt_verification_once = true;
+        started = false;
+        assert_invalid_options_reason_contains(
+            pool.put_canonical_root_with_dependencies(&[], 3, None, &mut started, |_| b"bad".to_vec()),
+            "test fault: placement receipt verification failed",
+        );
+        assert!(started);
+        assert!(pool.sync_all().is_err());
+        drop(pool);
+        let reopened = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(reopened.get_with_current_receipt(IoClass::Data, root).unwrap(), Some(prior));
+        assert_eq!(reopened.get(IoClass::Data, leaf).unwrap().as_deref(), Some(&b"exact leaf"[..]));
+    }
+
+    #[test]
+    fn ordinary_raw_root_barrier_keeps_mirror_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = two_regular_file_pool_config(dir.path());
+        let mut properties = PoolProperties::default();
+        properties.redundancy_policy = PoolRedundancyPolicy::replicated(2);
+        let options = StoreOptions::default();
+        let root = Pool::canonical_root_key();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        pool.put(IoClass::Data, root, b"old").unwrap();
+        pool.sync_all().unwrap();
+        let mut started = false;
+        assert!(!pool.put_canonical_root_with_dependencies(&[], 3, None, &mut started, |_| b"new".to_vec()).unwrap());
+        assert!(started);
+        pool.sync_all().unwrap();
+        drop(pool);
+        let reopened = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(reopened.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"new"[..]));
     }
 
     #[test]

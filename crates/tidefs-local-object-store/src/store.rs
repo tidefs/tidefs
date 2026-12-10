@@ -9362,6 +9362,14 @@ impl LocalObjectStore {
         })
     }
 
+    /// The caller holds the same member across a successful root publication.
+    /// A choice selected before that write cannot cover its final barrier.
+    pub(crate) fn fresh_selector_covers_final_barrier(&self, first_birth: u64) -> bool {
+        self.raw_receipt_selection.and_then(|choice| choice.receipt()).is_some_and(|birth| {
+            birth.sequence >= first_birth && self.selector_covers_final_barrier(birth.sequence)
+        })
+    }
+
     fn raw_selectors_need_no_barrier_work(&self) -> bool {
         self.prepublication_append_start.is_none()
             && self.raw_span.is_some_and(|span| !span.strict_barrier_has_work(self.current_offset))

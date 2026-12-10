@@ -1473,22 +1473,33 @@ recovered the slice exactly twice. Leave admission policy unchanged.
 Trace summary SHA-256:
 `7c5a46b40436d0515fa3d8f0b60f942286b164630297556fd35a601e336ccee2`.
 
-**Taken — session eight, final barrier after ordinary singleton root selection.**
-On the default local raw singleton, reuse the just-completed canonical
-selector barrier only when the exact selected receipt birth is still at the
-append frontier and the full Store barrier has no other work. Keep both
-selector syncs and their readback, the dependency barrier, the final
-filesystem sync, and all fallback and reopen fences. This does not change
-named-volume shared checkpoint admission, retirement, or FUSE close.
+**Reuse the verified selector barrier for ordinary singleton roots.**
+After the root and its dependencies are written, the Pool reuses the second
+selector sync only if this publication selected the receipt at the current
+append frontier and the Store has no pending work. Both selector syncs, both
+readbacks, and Pool authority checks stay in place. Mirrors and other
+fallback paths still run the full barrier. Named-volume shared checkpoints,
+serial rebake, and FUSE close keep their existing behavior.
 
-On installed `e95f03c5`, 135 ordinary root publications on the serial
-128-file Linux source slice each ran one full member `fsync` after selection
-without an observed intervening member write. These calls took 0.20 s of the
-4.20 s traced write-and-sync phase. After the owner kill, both passes matched
-135 paths and 631,857 bytes. The trace identifies the next barrier to check;
-it does not prove that the Store has no work or that this closes the OpenZFS
-gap. Summary SHA-256:
-`d3c94a16ead575a1e871ab3a437b74b4867506b601ab1e971aef74c1aa8316e9`.
+On the 128-file Linux source slice, member `fsync` calls fell from 671 to
+536. The trace locates all 135 removed calls after ordinary root selection.
+Both selector syncs per publication, all 2,247 `fdatasync` calls, and all
+member write counts and bytes were unchanged. Both variants recovered all
+135 paths and 631,857 bytes on both passes after the owner kill. These are
+syscall counts, not a timing gain or OpenZFS parity.
+
+The integrated build repeated the trace through foreground `pool import`.
+Forcing `EIO` on the second selector sync still failed the target file
+`fsync`, a subsequent directory `fsync`, and an unrelated create. Both reads
+on the fresh mount recovered the previously acknowledged file. A separate
+stock `tar` run recovered all 1,064 paths, 6,195,882 bytes, and one symlink
+after the acknowledged file and directory syncs and immediate owner kill.
+These checks cover owner loss, not power loss or the whole archive.
+[RawCommitAnchorSync.v](../proofs/local-root/RawCommitAnchorSync.v) checks
+reuse under the fresh-receipt and no-pending-work conditions, not member I/O.
+Trace summary SHA-256, before and integrated:
+`d3c94a16ead575a1e871ab3a437b74b4867506b601ab1e971aef74c1aa8316e9` /
+`c468ab87acd44271bc9379141d148d6f86ad8fd1c0457b09ea7ced6ee8ac1da0`.
 
 **A raw block member still flushes on serial closes.** Using the same
 installed `0eed6c4b` on the same guest and the same 8,192-file archive

@@ -71,3 +71,39 @@ Theorem failed_or_unsealed_tail_keeps_full_sync raw observed frontier :
   reuse_accounting_tail raw observed Buffered OneSyncedRecord = false /\
   reuse_accounting_tail raw observed Failed OneSyncedRecord = false.
 Proof. repeat split. Qed.
+
+(* The ordinary root publisher can reuse the verified selector barrier
+   only for the fresh receipt that this call selected. The dependency seal
+   and both selector writes, syncs and readbacks precede that result. The
+   Store still checks the exact frontier and pending work; Pool authority
+   checks are required on either completion path. This model assumes the
+   member sync semantics, and does not model files, digests, or the kernel. *)
+Definition finish_selected_root raw (birth selected observed : nat)
+    (work : accounting) verified authority :=
+  if verified && authority then
+    if raw && (selected =? birth) && (observed =? S birth) then
+      match work with Quiet => ReuseAnchor | _ => FullSync end
+    else FullSync
+  else Refuse.
+
+Theorem selector_reuse_requires_fresh_exact_birth raw birth selected observed work verified authority :
+  finish_selected_root raw birth selected observed work verified authority = ReuseAnchor <->
+    verified = true /\ authority = true /\ raw = true /\ selected = birth /\ observed = S birth /\ work = Quiet.
+Proof.
+  unfold finish_selected_root.
+  destruct (verified && authority) eqn:auth.
+  - apply andb_true_iff in auth as [Hv Ha].
+    destruct (raw && (selected =? birth) && (observed =? S birth)) eqn:exact.
+    + repeat rewrite andb_true_iff in exact.
+      repeat rewrite Nat.eqb_eq in exact.
+      destruct work; simpl; intuition congruence.
+    + split; [discriminate | intros (_ & _ & Hr & Hs & Hf & _)].
+      rewrite Hr, Hs, Hf, !Nat.eqb_refl in exact. discriminate.
+  - split; [discriminate | intros (Hv & Ha & _)].
+    rewrite Hv, Ha in auth. discriminate.
+Qed.
+
+Theorem failed_selector_or_authority_never_finishes raw birth selected observed work :
+  (forall authority, finish_selected_root raw birth selected observed work false authority = Refuse) /\
+  (forall verified, finish_selected_root raw birth selected observed work verified false = Refuse).
+Proof. split; intro bit; destruct bit; reflexivity. Qed.
