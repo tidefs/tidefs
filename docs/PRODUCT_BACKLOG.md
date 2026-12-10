@@ -4090,6 +4090,10 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
+**Taken — snajpagent, raw predecessor replay budget:** price a clean selected
+checkpoint from owner-held geometry and bound each replay read without a
+second scan. Do not change mandatory replay, raw allocation, or repair.
+
 The [raw inventory publication budget](design/foreground-storage-redesign.md#budget-publication-from-the-encoded-inventory)
 uses the encoded inventory length and fixed descriptor and selector sizes.
 In the existing Linux loop-device traces for `tidefs/tidefs@2b9b6cc6c`, the
