@@ -490,6 +490,23 @@ even after the first returns. A separately enrolled successor takes
 the released allowance after a voter change. The runner checks exact
 direct reads, voter responses, RXE traffic, and committed grant returns.
 
+Add `--peer-ram-timing` to measure one first read and two batches of
+16 repeat reads per attachment. Both devices read the same 4 KiB block
+using `O_DIRECT` at queue depth one. The second pair reverses the order.
+The runner reports each sample, the sum of read times, and the time from
+the owner's stop command to its confirmed grant return. Return time also
+includes control and teardown; it is not a cache eviction measurement.
+
+Two Linux `7.0.0-44-generic` runs with the optimized Cargo build
+`tidefs/tidefs@3c1d6297c` returned exact data in all timed reads. The
+reserved reader used no RXE payload on repeats; every bypass batch used
+RXE. Both still received voter responses. The 33 read times summed to
+1.86 and 3.88 seconds for the reserved reader and 33.18 and 31.98 seconds
+for the bypassed reader. The reserved reader's return took 1.91 and
+2.18 seconds. Both runs passed cache-slot reuse after a voter change and
+later writer progress. Different source routes and variable timing make
+this a diagnostic, not a cache-on/off comparison or Ceph qualification.
+
 Add `--cache-return-check` to `--handoff` to require cache teardown before
 the managed reader returns its grant. With `--failed-drain`, the same check
 requires the reader to stay short of that boundary and the queued writer

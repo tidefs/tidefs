@@ -8539,10 +8539,14 @@ test attempt timed out at source startup before any reader was attached.
 This is a live contention and election check, not a latency or availability
 estimate. The candidate runtime is not merged.
 
-**Taken — Pool cache delivery:** measure the existing same-host dataset
-reservation on two real clustered ublk readers. Count exact first and
-repeat reads, peer traffic, and committed reader return. Leave the
-ordered cluster cap and transport unchanged.
+The [same-host peer-cache timing probe](../validation/clustered-ublk-cut/README.md#read-the-recovered-volume-through-rxe)
+completed two runs of 33 exact 4 KiB reads per attachment. Both first
+reads used RXE; only the bypassed reader used RXE on repeat batches.
+The reserved reader's committed return took 1.91 and 2.18 seconds.
+Both runs reused the released host reservation after a voter change and
+verified a later writer. The readers had different source routes, so
+the timing difference does not isolate cache cost or qualify against Ceph.
+The ordered cluster cap and transport are unchanged.
 
 The ordered peer RAM candidate did not pass sustained direct-read timing.
 On the same Linux ublk attachment, three completed 32-probe hot batches
