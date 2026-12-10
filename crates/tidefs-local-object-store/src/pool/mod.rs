@@ -1972,6 +1972,7 @@ struct PreparedDependencyBatch {
     placements: Vec<(PlacementReceipt, IntegrityDigest64)>,
     // Set only by this operation's successful batch barrier and readback.
     direct_member_frontier: Option<u64>,
+    mirror_frontiers: Option<[u64; 2]>,
 }
 
 struct PreparedMemberRead {
@@ -8918,6 +8919,7 @@ impl Pool {
             return Ok(PreparedDependencyBatch {
                 placements: Vec::new(),
                 direct_member_frontier: None,
+                mirror_frontiers: None,
             });
         }
         if self.requires_receipt_authority_recovery() {
@@ -9257,10 +9259,13 @@ impl Pool {
         }
 
         let mut direct_member_frontier = None;
+        let mut mirror_frontiers = None;
         if !newly_staged.is_empty() && shared_root.is_none() {
             self.sync_prepublication_batch(&authority_indices)?;
             if authority_indices == [0] {
                 direct_member_frontier = self.direct_raw_dependency_frontier();
+            } else if class == IoClass::Data && authority_indices == [0, 1] {
+                mirror_frontiers = self.raw_mirror_dependency_frontiers();
             }
             let mut readback_error = None;
             for &idx in &authority_indices {
@@ -9342,6 +9347,7 @@ impl Pool {
         Ok(PreparedDependencyBatch {
             placements,
             direct_member_frontier,
+            mirror_frontiers,
         })
     }
 
@@ -9353,6 +9359,16 @@ impl Pool {
             return None;
         }
         device.store().raw_member_next_record()
+    }
+
+    fn raw_mirror_dependency_frontiers(&self) -> Option<[u64; 2]> {
+        if !self.has_complete_raw_protection_mirror() {
+            return None;
+        }
+        Some([
+            self.devices[0].store().raw_member_next_record()?,
+            self.devices[1].store().raw_member_next_record()?,
+        ])
     }
 
     fn finish_shared_checkpoint_barrier(&mut self, birth: u64, before_unscoped: &mut dyn FnMut()) -> Result<()> {
@@ -9380,12 +9396,21 @@ impl Pool {
             // Store can decide whether that work requires another barrier.
             return member.store_mut().sync_all_after_dependency_barrier(frontier);
         }
+        if batch.mirror_frontiers.is_some_and(|sealed| {
+            self.raw_mirror_dependency_frontiers() == Some(sealed)
+                && self.devices.iter().all(|member| member.store().full_sync_only_barriers_raw_member())
+        }) {
+            // Neither member has anything left to write or repair in this
+            // dependency drain. Root selection still has its own barriers.
+            self.ensure_writable("seal canonical root dependencies")?;
+            return self.validate_receipt_generation_high_water();
+        }
         self.sync_all()
     }
 
     /// Keep ordinary Data admission for immutable objects, then seal all
-    /// dependencies the next canonical root may name. The batch's own seal
-    /// can cover this step on one quiet direct member; elsewhere use the
+    /// dependencies the next canonical root may name. A fresh exact batch
+    /// can cover this step on quiet direct raw members; elsewhere use the
     /// full Pool barrier before taking the canonical member frontiers.
     pub fn prepare_canonical_root_dependencies(
         &mut self,
@@ -28908,6 +28933,57 @@ mod tests {
                     .map(|(bytes, _receipt)| bytes),
                 Some(payload.to_vec())
             );
+        }
+    }
+
+    #[test]
+    fn mirror_dependency_barriers_require_two_fresh_quiet_members() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = two_regular_file_pool_config(dir.path());
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(2),
+            ..Default::default()
+        };
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let first = (ObjectKey::from_name(b"mirror/barrier/first"), b"first payload".as_slice());
+        let second = (ObjectKey::from_name(b"mirror/barrier/second"), b"second payload".as_slice());
+        let third = (ObjectKey::from_name(b"mirror/barrier/third"), b"third payload".as_slice());
+        let counts = |pool: &Pool| pool.devices.iter()
+            .map(|member| member.store().full_sync_calls).collect::<Vec<_>>();
+        let before = counts(&pool);
+        assert!(pool.has_complete_raw_protection_mirror());
+        pool.prepare_canonical_root_dependencies(&[first]).unwrap();
+        assert_eq!(counts(&pool), before);
+        // Retry verifies the same receipts but does not produce fresh seals.
+        pool.prepare_canonical_root_dependencies(&[first]).unwrap();
+        assert_eq!(counts(&pool), vec![before[0] + 1, before[1] + 1]);
+
+        let batch = pool.put_prepublication_batch_and_dependent(IoClass::Data, &[second], None).unwrap();
+        assert_eq!(batch.mirror_frontiers, pool.raw_mirror_dependency_frontiers());
+        assert!(batch.mirror_frontiers.is_some());
+        // Both stores still have the same frontier, but the second member
+        // must persist its pending pin. Do not fast-path just the first one.
+        let pin = ReclaimObjectKey([0xa9; 32]);
+        pool.devices[1].store_mut().pin_snapshot_extent("mirror-pin", pin);
+        let pin_epoch = pool.devices[1].store().snapshot_extent_pin_set().epoch();
+        assert!(pin_epoch > 0);
+        pool.finish_canonical_root_dependencies(batch).unwrap();
+        assert_eq!(counts(&pool), vec![before[0] + 2, before[1] + 2]);
+
+        let batch = pool.put_prepublication_batch_and_dependent(IoClass::Data, &[third], None).unwrap();
+        pool.devices[1].put_prepublication(
+            ObjectKey::from_name(b"mirror/barrier/intervening"), b"fourth payload",
+        ).unwrap();
+        assert_ne!(batch.mirror_frontiers, pool.raw_mirror_dependency_frontiers());
+        pool.finish_canonical_root_dependencies(batch).unwrap();
+        assert_eq!(counts(&pool), vec![before[0] + 3, before[1] + 3]);
+        drop(pool);
+
+        let cold = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(cold.devices[1].store().snapshot_extent_pin_set().epoch(), pin_epoch);
+        for (key, payload) in [first, second, third] {
+            assert_eq!(cold.get_with_current_receipt(IoClass::Data, key).unwrap().unwrap().0, payload);
         }
     }
 
