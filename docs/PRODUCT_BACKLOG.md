@@ -10915,6 +10915,10 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, multi-chunk hosted file reads:** post several
+exact record ranges through one host request on the read-only FUSE
+carrier; check whole-range integrity and same-mount progress.
+
 **Same-mount hosted file reads, private candidate:** `4b60c9990`
 returns eligible read-only singleton mounts to FUSE ingress while a
 hosted read is pending. The posted single-chunk read pins its member
