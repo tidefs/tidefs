@@ -1948,6 +1948,14 @@ independent inodes for the foreground progress gate. Exercise a stale
 predecessor through a path that actually permits a concurrent change;
 a timeout before ingress is not a revalidation test.
 
+A configured detached-body slot must have a stable identity for the
+provider lifetime. Pin the original file at startup and verify the
+received descriptor against that set before frame computation or body
+I/O. A pathname replacement is not a new credit, and refusal must not
+return the old provider's live credit. Start a new policy only after the
+previous generation drains; the tested prototype does not implement a
+live policy handoff.
+
 From FUSE, keep incoming bytes borrowed until the Pool can charge
 an owned detached payload. Share that budget across attached datasets.
 Keep the same copy through reply reconciliation or fallback; cancellation

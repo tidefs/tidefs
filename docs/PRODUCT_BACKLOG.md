@@ -3322,9 +3322,23 @@ copies, not the kernel input buffer, clean cache, ordinary buffered
 writeback, or total node memory. No performance claim; the runtime
 remains private.
 
-**Taken — snajpagent, detached node slot identity:** make provider
-startup pin the detached-body credit set and reject replacement slots
-before member I/O. Preserve already admitted custody during refusal.
+**Detached node slot identity, private candidate:** `3cb59277e` pins
+the configured slot files at provider startup. Mounted admission
+checks the exact file identity before locking it; the frame and
+member workers check against the provider's pinned set. Replacing a
+slot name cannot add capacity to that running provider.
+
+On Linux FUSE, the previous build `19b44ef46` wrote a second Pool's
+body while the first Pool still held the only original slot. Two
+candidate runs refused that same replacement before member I/O. A
+separate submission carrying the replacement descriptor returned
+`ESTALE` without writing a frame. Restoring the original slot left
+its credit held after the first owner died; the second Pool could
+write and sync only after provider release. Both Pools reopened
+with the expected bytes (`bc1d4c7a2`). Existing one-slot, no-limit,
+and cross-Pool buffered progress cases also passed. This does not
+qualify provider replacement, policy reload, or a general foreground
+budget. The runtime remains private.
 
 **Detached body node credit, private candidate:** `ce73abaaf` uses a
 fixed shared set of file locks. The mounted detached write takes a slot

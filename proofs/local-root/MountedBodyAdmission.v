@@ -84,3 +84,17 @@ Theorem canceled_input_returns_exact_charge cap used size next :
   acquire_input cap used size = Some next -> next - size = used.
 Proof. intro H. apply no_input_copy_beyond_credit in H as [-> _]. lia. Qed.
 Print Assumptions canceled_input_returns_exact_charge.
+
+(* Names are not credit identities. The startup set holds open files, so
+   a replacement at a known path cannot inherit the original identity. *)
+Definition accepts_slot (pinned : list nat) (identity : nat) :=
+  existsb (Nat.eqb identity) pinned.
+
+Theorem unpinned_slot_cannot_authorize_body pinned identity :
+  ~ In identity pinned -> accepts_slot pinned identity = false.
+Proof.
+  intro H. unfold accepts_slot. destruct (existsb _ _) eqn:E; auto.
+  apply existsb_exists in E as (old & Hin & Heq).
+  apply Nat.eqb_eq in Heq. subst old. contradiction.
+Qed.
+Print Assumptions unpinned_slot_cannot_authorize_body.
