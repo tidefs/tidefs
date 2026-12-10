@@ -29,7 +29,8 @@ FULL = sys.argv[4:] == ['full']
 LINK_SPACE = sys.argv[4:] == ['link-space']
 MIRROR = sys.argv[4:] == ['mirror-capacity']
 RETIRE_SYNC = sys.argv[4:] == ['retire-sync']
-LINK_SYNC = sys.argv[4:] == ['link-sync']
+LINK_SYNC_S3 = sys.argv[4:] == ['link-sync-s3']
+LINK_SYNC = sys.argv[4:] == ['link-sync'] or LINK_SYNC_S3
 HEADER_REFUSAL = sys.argv[4:] == ['retire-header-refusal']
 HEADER_S3 = sys.argv[4:] == ['retire-header-s3']
 RETIRE_HEADER = sys.argv[4:] == ['retire-header'] or HEADER_REFUSAL or HEADER_S3
@@ -59,6 +60,11 @@ def quota(project):
     kib, used = map(int, raw.split())
     assert used <= 1024 * kib, (project, used, kib)
     return used
+
+
+def mirrored_bytes(path, expected):
+    until(path.is_file, lambda: f'no mirrored object {path.name}')
+    assert path.read_bytes() == expected, f'mirror differs for {path.name}'
 
 
 class Volume:
@@ -548,7 +554,7 @@ def follow_reuse_short(left, right):
         seq = left.diskseq, right.diskseq
         assert before.stat().st_size == 3 * BLOCK and quota(21) == 4 * BLOCK
         if remote is not None:
-            assert (remote / before.name).read_bytes() == before.read_bytes()
+            mirrored_bytes(remote / before.name, before.read_bytes())
         write(a, 0x78, tail)
         exact(a, 0x21)
         exact(a, 0x78, tail)
@@ -564,8 +570,8 @@ def follow_reuse_short(left, right):
             assert_pack_reads(new, a, 0x78, tail)
             if remote is not None:
                 kept = new.read_bytes()
+                mirrored_bytes(remote / new.name, kept)
                 assert {p.name for p in remote.glob('*.tpack')} == {before.name, new.name}
-                assert (remote / new.name).read_bytes() == kept
             if REUSE_BOUNDARY:
                 tail_inode = new.stat().st_ino
                 head_value = 0x63
@@ -591,9 +597,9 @@ def follow_reuse_short(left, right):
                 assert_pack_reads(replaced, a, head_value)
                 assert_pack_reads(new, a, 0x78, tail)
                 if remote is not None:
+                    mirrored_bytes(remote / replaced.name, replaced.read_bytes())
                     assert {p.name for p in remote.glob('*.tpack')} == {before.name, new.name, replaced.name}
                     assert (remote / new.name).read_bytes() == kept
-                    assert (remote / replaced.name).read_bytes() == replaced.read_bytes()
         except AssertionError as error:
             if SELECTIVE_S3:
                 raise
@@ -843,7 +849,7 @@ def retry_retirement_header(left, right):
             assert quota(left.project) == 4 * BLOCK
             if remote is not None:
                 original = old.read_bytes()
-                assert (remote / old.name).read_bytes() == original
+                mirrored_bytes(remote / old.name, original)
             (gate / 'old').symlink_to(old)
             with old.open('r+b' if HEADER_REFUSAL else 'rb') as pin:
                 before = os.fstat(pin.fileno())
@@ -881,7 +887,7 @@ def retry_retirement_header(left, right):
                 assert left.packs() == {successor} and quota(left.project) == 4 * BLOCK
                 if remote is not None:
                     assert (remote / old.name).read_bytes() == original
-                    assert (remote / successor.name).read_bytes() == successor.read_bytes()
+                    mirrored_bytes(remote / successor.name, successor.read_bytes())
                     print('PASS: S3 contains both exact objects after local physical quota reuse', flush=True)
                 print('PASS: exact header retry enabled new allocation on the original device', flush=True)
             assert (left.diskseq, right.diskseq) == (seq_a, seq_b)
@@ -910,7 +916,9 @@ def retry_failed_link_sync(left, right):
     with right.attached('link-sync', follow=True) as (b, _):
         sibling = installed(right, b, 0x32)
         seq_b = right.diskseq
-        with left.attached('link-sync', follow=True, crash=True, link_sync_gate=gate) as (a, log):
+        with versity_gateway(LINK_SYNC_S3) as (mirror, remote), left.attached(
+            'link-sync', follow=True, crash=True, link_sync_gate=gate, mirror=mirror,
+        ) as (a, log):
             seq_a = left.diskseq
             until((gate / 'entered').exists, log.read_text)
             failed, = left.packs()
@@ -921,16 +929,24 @@ def retry_failed_link_sync(left, right):
                 exact(a, 0x21)
                 write(a, 0x45)
                 exact(a, 0x45)
+                if remote is not None:
+                    assert not list(remote.glob('*.tpack'))
                 (gate / 'release').touch()
                 until(lambda: not failed.exists(),
                       lambda: f'failed link sync did not retire on the live attachment: {log.read_text()}')
                 assert os.fstat(pin.fileno()).st_nlink == 0
                 assert not left.packs() and quota(left.project) == 4 * BLOCK
+                if remote is not None:
+                    assert not list(remote.glob('*.tpack'))
                 exact(a, 0x45)
                 assert_pack_reads(sibling, b, 0x32)
             successor = installed(left, a, 0x45, failed)
             assert left.packs() == {successor} and quota(left.project) == 4 * BLOCK
             assert (left.diskseq, right.diskseq) == (seq_a, seq_b)
+            if remote is not None:
+                mirrored_bytes(remote / successor.name, successor.read_bytes())
+                assert list(remote.glob('*.tpack')) == [remote / successor.name]
+                print('PASS: no S3 object for the failed inode; exact replacement mirrored', flush=True)
             print('PASS: failed pack retired and replacement allocated on the same ublk', flush=True)
         assert left.packs() == {successor}, 'the owner must be killed, not drained'
         with left.attached('link-sync-live', readonly=True) as (a, _):
