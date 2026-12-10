@@ -175,6 +175,21 @@ The two sectors still read separately on the same pack. A damaged header
 or body must fall back to verified member bytes. A separate member-only
 reopen checks the same data. The test does not measure latency.
 
+## Rejected auxiliary pack headers
+
+Run the append-only trace with `--rejected-header-attempts 1` to check a
+damaged pack header in two 4 KiB requests: one starts at the pack's first
+slot, the other at a later slot. The test restores the header on the same
+attachment, then damages a body frame and checks that its neighbor still
+reads from the pack. A read-only reopen checks the authoritative member.
+
+On Linux `7.0.0-44-generic`, `tidefs/tidefs@706c8e714` issued one header
+read per damaged-header request. The control `tidefs/tidefs@c2cfa135b`
+issued two (`--rejected-header-attempts 2`). Both returned exact bytes,
+with two member frame reads per damaged header and one for the bad body
+frame. Clean and restored requests used the same pack I/O in both builds.
+This counts backing reads; it does not measure latency.
+
 ## Adjacent member root reads
 
 Add `--expect-root-pairs` to the append-only `--trace-reads` run to

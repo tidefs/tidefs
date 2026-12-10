@@ -401,6 +401,48 @@ def flat_map_allocations(cli, work, probe):
                          read_at=offsets[-1], last_flat_row=True)
 
 
+def rejected_headers(cli, work, expected_attempts):
+    member, packs, args, data = fixture(cli, work, False, 7 * BLOCK)
+    log, trace = work / 'header.log', work / 'header.trace'
+    intervals = []
+    with attach(args, log, packs, trace) as disk:
+        wait_for_packs(packs, log, 7 * BLOCK)
+        pack, = packs.glob('*.tpack')
+        with direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, BLOCK) as page, \
+                pack.open('r+b', buffering=0) as backing:
+            def read(at):
+                start = time.time_ns()
+                assert os.preadv(fd, [page], at) == BLOCK
+                intervals.append((start, time.time_ns()))
+                assert page[:] == data[at:at + BLOCK]
+
+            read(0)
+            for record, requests in ((0, (0, BLOCK)), (BLOCK + 64, (0,))):
+                byte = os.pread(backing.fileno(), 1, record)
+                try:
+                    assert os.pwrite(backing.fileno(), bytes([byte[0] ^ 1]), record) == 1
+                    for at in requests:
+                        read(at)
+                finally:
+                    assert os.pwrite(backing.fileno(), byte, record) == 1
+                read(0)
+    # Device discovery can add clean reads outside our measured intervals.
+    report = log.read_text()
+    counters = re.search(r'auxiliary pack reads=(\d+) fallbacks=(\d+) ', report)
+    assert counters and int(counters[1]) >= 7 and int(counters[2]) == 5, report
+    for label, counts, attempts, fallback in zip(
+            ('clean', 'rejected-first', 'rejected-later', 'restored-header', 'bad-frame', 'restored-frame'),
+            backing_counts(member, packs, trace, intervals, False),
+            (1, expected_attempts, expected_attempts, 1, 1, 1), (0, 2, 2, 0, 1, 0), strict=True):
+        print(json.dumps({'request': label, **counts}), flush=True)
+        assert counts['pack_first'] + counts['pack_header'] == attempts, counts
+        assert counts['arena'] == fallback, counts
+    with attach([*args, '--read-only'], work / 'header-member-reopen.log') as disk:
+        with direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, BLOCK) as page:
+            for at in (0, BLOCK):
+                assert os.preadv(fd, [page], at) == BLOCK and page[:] == data[at:at + BLOCK]
+
+
 def fail_first_pack_pair(cli, work, replayable, shim):
     _, packs, args, data = fixture(cli, work, replayable)
     log = work / 'first-pair.log'
@@ -550,6 +592,8 @@ if __name__ == '__main__':
     parser.add_argument('--short-root-read', type=Path, help='inject a short combined backup read with this shim')
     parser.add_argument('--fail-first-pack-pair', type=Path,
                         help='inject an I/O error on the combined pack header and first frame')
+    parser.add_argument('--rejected-header-attempts', choices=(1, 2), type=int,
+                        help='count header reads with a corrupt and subsequently restored pack')
     parser.add_argument('--expect-binding-pair', action='store_true', help='require one combined catalog and map root read')
     parser.add_argument('--short-binding-pair', type=Path, help='shorten only the packed arm binding read with this shim')
     parser.add_argument('--frame-alloc-probe', type=Path, help='trace mallocs of one frame payload on glibc')
@@ -558,6 +602,11 @@ if __name__ == '__main__':
                         help='interleave a second pinned pack build with this build and the zvol')
     parser.add_argument('--samples', type=int, help='exact reads per timed batch (256 to 65536)')
     opts = parser.parse_args()
+    if opts.rejected_header_attempts is not None and (not opts.trace_reads or any((
+            opts.replayable, opts.expect_combined, opts.expect_root_pairs, opts.expect_spans,
+            opts.fail_pack_span, opts.short_root_read, opts.fail_first_pack_pair,
+            opts.expect_binding_pair, opts.short_binding_pair, opts.frame_alloc_probe, opts.flat_map_alloc_probe))):
+        parser.error('--rejected-header-attempts requires a separate append-only --trace-reads run')
     if opts.samples is not None and (opts.trace_reads or not SAMPLES <= opts.samples <= 65536):
         parser.error('--samples requires a timing comparison and 256 to 65536 reads')
     if opts.flat_map_alloc_probe and (not opts.trace_reads or any((
@@ -603,7 +652,9 @@ if __name__ == '__main__':
         print('pack-before', opts.control[1], flush=True)
     work.mkdir(mode=0o700)
     print(opts.sha, command('uname', '-r'), 'replayable' if opts.replayable else 'append-only', flush=True)
-    if opts.flat_map_alloc_probe:
+    if opts.rejected_header_attempts is not None:
+        rejected_headers(cli, work, opts.rejected_header_attempts)
+    elif opts.flat_map_alloc_probe:
         flat_map_allocations(cli, work, opts.flat_map_alloc_probe)
     elif opts.fail_first_pack_pair:
         fail_first_pack_pair(cli, work, opts.replayable, opts.fail_first_pack_pair)

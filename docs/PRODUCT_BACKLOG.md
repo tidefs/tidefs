@@ -14919,9 +14919,14 @@ or body bytes. All four requests and the member-only reopen returned
 exact bytes. The intact path still used the combined read. This is not a
 latency or quota result.
 
-**Taken — Pool cache delivery:** avoid repeating a rejected auxiliary pack
-header check within one canonical ublk read. Preserve per-frame fallback,
-recheck on the next request, and compare live read counts with a control.
+Canonical ublk remembers a rejected auxiliary pack header only for the
+current request and only for that receipt. The
+[Linux trace](../validation/auxiliary-pack-zvol/README.md#rejected-auxiliary-pack-headers)
+showed one instead of two header reads for each damaged 4 KiB request.
+Member fallbacks returned exact data, and a fresh request used the
+restored header. Damage to one body frame still left its neighbor usable.
+The exact-sector retry on combined read failure also passed. This does
+not establish a latency or throughput improvement.
 
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
