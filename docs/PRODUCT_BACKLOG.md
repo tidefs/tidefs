@@ -14729,6 +14729,10 @@ or body bytes. All four requests and the member-only reopen returned
 exact bytes. The intact path still used the combined read. This is not a
 latency or quota result.
 
+**Taken — Pool cache delivery:** avoid repeating a rejected auxiliary pack
+header check within one canonical ublk read. Preserve per-frame fallback,
+recheck on the next request, and compare live read counts with a control.
+
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
 provides identity, type and length; header and frame verification are
