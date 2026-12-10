@@ -351,6 +351,13 @@ live owner must fence before acknowledging a mutation and leave the newly
 repaired mate intact. After an independent VM cut, the repaired copy must
 recover the previously acknowledged live and snapshot bytes.
 
+Use `--raw-receipt-cold-repair` with `--ordinary-ublk-fence` to lose the
+original receipt selector during the sync of its repaired mate. The repaired
+slot would be overwritten first by the next selection. The owner must fence
+on the original open device, leave the repaired witness intact, and recover
+exact live and snapshot data from it on a separate boot. A no-fault one-copy
+control must repair and acknowledge a new write, then recover it after a VM cut.
+
 Use `--raw-receipt-final-witness` with `--ordinary-ublk-fence` to erase the
 first newly selected receipt copy during the second selecting sync. Both
 copies had named the successor; the sync persists the second copy and the

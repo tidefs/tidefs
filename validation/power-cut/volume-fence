@@ -279,19 +279,21 @@ span-final-pair)
     echo M2:ublk-span-final-pair-fenced
     while :; do $bb sleep 60; done
     ;;
-span-repair-one|span-repair-lost|span-repair-sync-loss)
-    if [ "$phase" = span-repair-sync-loss ]; then
-        export LD_PRELOAD=/checkpoint-cut.so
-        touch /lose-span-repair-survivor
-    fi
+span-repair-one|span-repair-lost|span-repair-sync-loss|receipt-repair-one|receipt-repair-sync-loss)
+    case "$phase" in
+        *-repair-sync-loss)
+            export LD_PRELOAD=/checkpoint-cut.so
+            touch "/lose-${phase%%-*}-repair-survivor"
+            ;;
+    esac
     attach
     sequence=$($bb cat /sys/class/block/ublkb0/diskseq)
     $bb dmesg -n 3
     m2-consumer "volume-$phase" /dev/ublkb0 /dev/vda
     [ "$($bb cat /sys/class/block/ublkb0/diskseq)" = "$sequence" ]
     case "$phase" in
-        span-repair-one) check_pool_access ReadWrite;;
-        span-repair-lost|span-repair-sync-loss) check_pool_access ReopenRequired;;
+        *-repair-one) check_pool_access ReadWrite;;
+        span-repair-lost|*-repair-sync-loss) check_pool_access ReopenRequired;;
     esac
     echo "M2:ublk-$phase-checked"
     while :; do $bb sleep 60; done
@@ -308,7 +310,8 @@ span-repair-refuse)
 witness-cold-*)
     attach
     case "$phase" in
-        witness-cold-span-repaired) m2-consumer volume-span-repaired-page /dev/ublkb0;;
+        witness-cold-*-repaired) m2-consumer volume-span-repaired-page /dev/ublkb0;;
+        witness-cold-receipt-repair-hole) m2-consumer volume-receipt-repair-cold-hole /dev/ublkb0;;
         witness-cold-final-pair) m2-consumer volume-receipt-final-recovered /dev/ublkb0;;
     esac
     m2-consumer volume-sibling-check /dev/ublkb0 M

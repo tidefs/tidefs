@@ -598,7 +598,20 @@ Theorem settled_pair_admits_publication :
   may_overwrite_first false true true = true.
 Proof. reflexivity. Qed.
 
+(* The cold ticket authorizes a repair write, not publication. After the
+   repair sync, require the original and the repaired copy again before
+   either can be overwritten by a successor. *)
+Definition may_leave_receipt_repair survivor_after repaired_after :=
+  may_overwrite_first false survivor_after repaired_after.
+
+Theorem receipt_repair_cannot_authorize_selection_if_either_copy_is_lost
+    survivor_after repaired_after :
+  may_leave_receipt_repair survivor_after repaired_after = true <->
+  survivor_after = true /\ repaired_after = true.
+Proof. destruct survivor_after, repaired_after; simpl; intuition discriminate. Qed.
+
 Print Assumptions no_live_overwrite_after_losing_mate.
 Print Assumptions cold_repair_requires_exact_survivor.
 Print Assumptions settled_pair_admits_publication.
+Print Assumptions receipt_repair_cannot_authorize_selection_if_either_copy_is_lost.
 End LiveSelectorPredecessor.
