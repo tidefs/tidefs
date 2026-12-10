@@ -570,6 +570,7 @@ impl PoolVolumeBackend {
         let volume = lock_pool_runtime(&runtime)?
             .open_volume_export(path)
             .map_err(map_pool_runtime_error)?;
+        let read_only = read_only || volume.export_read_only();
         Self::from_open_volume(PoolVolumeOwner::Standalone(runtime), volume, read_only)
     }
 
@@ -598,6 +599,7 @@ impl PoolVolumeBackend {
             .pool_runtime()
             .open_volume_export(path)
             .map_err(map_pool_runtime_error)?;
+        let read_only = read_only || volume.export_read_only();
         Self::from_open_volume(PoolVolumeOwner::Mounted(owner), volume, read_only)
     }
 

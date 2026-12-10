@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use tidefs_dataset_catalog::{
     CatalogError, DatasetCatalog, DatasetFlags, DatasetId, DatasetType, SyncGuarantee,
 };
-use tidefs_dataset_properties::PropertySet;
+use tidefs_dataset_properties::{resolve_access_readonly_for_mount_authority, PropertySet};
 use tidefs_local_object_store::pool::{
     Pool, PoolConfig, PoolProperties, PoolRedundancyPolicy, PreparedMemberReads,
 };
@@ -237,29 +237,42 @@ pub struct PoolPhysicalCapacity {
 /// while a real carrier in this process holds its RAII pin.
 #[derive(Debug, Default)]
 struct ActiveVolumeExports {
-    dataset_ids: Mutex<BTreeSet<DatasetId>>,
+    paths: Mutex<BTreeMap<DatasetId, String>>,
 }
 
 impl ActiveVolumeExports {
-    fn pin(self: &Arc<Self>, dataset_id: DatasetId) -> Result<VolumeExportPin> {
+    fn pin(self: &Arc<Self>, dataset_id: DatasetId, path: &str, read_only: bool) -> Result<VolumeExportPin> {
         let mut active = self
-            .dataset_ids
+            .paths
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !active.insert(dataset_id) {
+        let std::collections::btree_map::Entry::Vacant(entry) = active.entry(dataset_id) else {
             return Err(PoolRuntimeError::VolumeAlreadyExported(dataset_id));
-        }
+        };
+        entry.insert(path.to_owned());
         Ok(VolumeExportPin {
             owner: Arc::clone(self),
             dataset_id,
+            read_only,
         })
     }
 
     fn contains(&self, dataset_id: DatasetId) -> bool {
-        self.dataset_ids
+        self.paths
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(&dataset_id)
+            .contains_key(&dataset_id)
+    }
+
+    fn under(&self, ancestor: &str) -> Option<DatasetId> {
+        self.paths
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find_map(|(&id, path)| {
+                (path == ancestor || path.strip_prefix(ancestor).is_some_and(|s| s.starts_with('/')))
+                    .then_some(id)
+            })
     }
 }
 
@@ -267,12 +280,13 @@ impl ActiveVolumeExports {
 struct VolumeExportPin {
     owner: Arc<ActiveVolumeExports>,
     dataset_id: DatasetId,
+    read_only: bool,
 }
 
 impl Drop for VolumeExportPin {
     fn drop(&mut self) {
         self.owner
-            .dataset_ids
+            .paths
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&self.dataset_id);
@@ -1737,16 +1751,7 @@ impl PoolRuntime {
             ));
         }
         let dataset_id = self.root.catalog.lookup(old_path)?;
-        let (_, _, dataset_type, _, _, _) =
-            self.root
-                .catalog
-                .get_by_id(&dataset_id)
-                .ok_or(PoolRuntimeError::CorruptRoot(
-                    "dataset rename lost catalog identity",
-                ))?;
-        if dataset_type == DatasetType::Volume {
-            self.ensure_volume_not_exported(dataset_id, "renaming the volume")?;
-        }
+        self.ensure_volume_export_lineage_inactive(old_path, "renaming its dataset or an ancestor")?;
         let mut next = self.root.clone();
         Arc::make_mut(&mut next.catalog).rename(old_path, new_path)?;
         next.generation = next_generation(next.generation)?;
@@ -2410,8 +2415,33 @@ impl PoolRuntime {
                 "replicated volume requires the voter quorum",
             ));
         }
-        volume.export_pin = Some(self.active_volume_exports.pin(volume.dataset_id)?);
+        // Open and resolve against the same committed catalog, under the Pool
+        // owner's lock or mounted borrow. A staged edit is not authority.
+        let read_only = volume_read_only_from_catalog(&self.root.catalog, path)?;
+        if let Some(pending) = &self.pending_metadata {
+            if pending.catalog.lookup(path).ok() != Some(volume.dataset_id)
+                || volume_read_only_from_catalog(&pending.catalog, path)? != read_only
+            {
+                return Err(PoolRuntimeError::InvalidVolume(
+                    "publish or discard pending access authority before attaching",
+                ));
+            }
+        }
+        volume.export_pin = Some(self.active_volume_exports.pin(volume.dataset_id, path, read_only)?);
         Ok(volume)
+    }
+
+    /// A named block device's mode is fixed until it detaches. Check under
+    /// the same owner borrow before editing its property or lineage.
+    pub fn ensure_volume_export_lineage_inactive(
+        &self,
+        path: &str,
+        operation: &'static str,
+    ) -> Result<()> {
+        if let Some(dataset_id) = self.active_volume_exports.under(path) {
+            return Err(PoolRuntimeError::VolumeExportActive { dataset_id, operation });
+        }
+        Ok(())
     }
 
     fn ensure_volume_not_exported(
@@ -3693,6 +3723,12 @@ impl PreparedLocalVolumeFlush<'_> {
 }
 
 impl PoolVolume {
+    /// Effective named-volume property pinned when the local export opened.
+    #[must_use]
+    pub fn export_read_only(&self) -> bool {
+        self.export_pin.as_ref().is_some_and(|pin| pin.read_only)
+    }
+
     #[must_use]
     pub fn dataset_id(&self) -> DatasetId {
         self.dataset_id
@@ -4776,6 +4812,20 @@ impl PoolVolume {
         }
         Ok(())
     }
+}
+
+fn volume_read_only_from_catalog(catalog: &DatasetCatalog, path: &str) -> Result<bool> {
+    let local = catalog.get_properties(path)?;
+    let mut ancestors = Vec::new();
+    let mut cursor = path;
+    while let Some((parent, _)) = cursor.rsplit_once('/') {
+        ancestors.push(catalog.get_properties(parent)?);
+        cursor = parent;
+    }
+    let refs: Vec<_> = ancestors.iter().collect();
+    let access = resolve_access_readonly_for_mount_authority(&local, &refs)
+        .map_err(|_| PoolRuntimeError::InvalidVolume("invalid access.readonly property"))?;
+    Ok(access.read_only)
 }
 
 fn next_generation(current: u64) -> Result<u64> {

@@ -777,6 +777,12 @@ fn run_ublk_data_queue_io_loop_impl(
                 "recover ublk device {reconnect_id}: capacity does not match canonical Pool volume"
             )));
         }
+        let disk_ro = block_sysfs::read_attribute::<u8>(&block_sysfs::directory(reconnect_id), "ro");
+        if !disk_ro.is_ok_and(|ro| ro == u8::from(backend.is_read_only())) {
+            return Err(AppError::new(format!(
+                "recover ublk device {reconnect_id}: read-only mode does not match canonical Pool volume"
+            )));
+        }
         if !UblkFeatureFlags(dev_info.flags).contains(TIDEFS_UBLK_ADD_DEV_REQUIRED_FEATURES) {
             return Err(AppError::new(format!(
                 "recover ublk device {reconnect_id}: missing recovery flags"

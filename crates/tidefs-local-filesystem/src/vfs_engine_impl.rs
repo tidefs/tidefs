@@ -2683,6 +2683,14 @@ impl VfsLocalFileSystem {
                 ),
             );
         }
+        if prop_name == tidefs_dataset_properties::ACCESS_READONLY_PROPERTY_NAME {
+            if let Err(err) = fs.pool_runtime().ensure_volume_export_lineage_inactive(
+                path,
+                "setting access.readonly on its dataset or an ancestor",
+            ) {
+                return live_admin_error(1, format!("{object_label} set: {err}"));
+            }
+        }
         let existing_props = fs
             .dataset_catalog()
             .get_properties(path)
