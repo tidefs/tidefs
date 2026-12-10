@@ -2931,7 +2931,11 @@ can nominate obsolete records only through the authenticated ancestry and only
 if their receipt names both current member GUIDs at their current indices.
 Receipt generations must increase and epochs cannot decrease along the chain.
 Only the exact current root authorizes the inventory change; older roots do not
-relax checks on the live graph or on the copies to be removed.
+relax checks on the live graph or on the copies to be removed. An older
+canonical reclaim row can be consumed only if its replacement matches a
+verified receipt in that member's selected ancestry, including the payload
+length and digest. The new inventory removes the row and its exact old birth
+together. A later topology epoch by itself does not authorize either removal.
 
 #### Admit standalone idle retirement without spending the pressure path
 
