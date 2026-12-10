@@ -164,7 +164,7 @@ def actor(kind, path, child_sync, sparse, shape):
     print("done", flush=True)
 
 
-def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, manifest_gate=False):
+def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, manifest_gate=None):
     with tempfile.TemporaryDirectory(prefix="tidefs-preparation-", dir=work) as row:
         row = Path(row)
         mnt = row / "mnt"
@@ -211,7 +211,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                         TIDEFS_TEST_STALL_RELEASE=str(row / "release"),
                     )
                     if manifest_gate:
-                        mounted_env["TIDEFS_TEST_STALL_MANIFEST"] = "1"
+                        mounted_env["TIDEFS_TEST_STALL_MANIFEST"] = manifest_gate
                 gate_chunk = {"shared-chunk": "1", "four": "2", "five": "2",
                               "overwrite-chunk": "1", "overwrite-chunk-zero": "1",
                               "overwrite-hole-zero": "2", "overwrite-tail": "2",
@@ -541,7 +541,8 @@ if __name__ == "__main__":
                                              "fifo-baseline", "fifo-ordered", "siblings-serial", "siblings-overlap"))
         parser.add_argument("--child-sync", choices=("close", "fsync", "fdatasync"), default="close")
         parser.add_argument("--member-read-gate", type=Path, help="use local-read-progress/stall.c's pread gate")
-        parser.add_argument("--manifest-gate", action="store_true", help="hold the second read of the predecessor manifest")
+        parser.add_argument("--manifest-gate", nargs="?", const="second", choices=("first", "second"),
+                            help="hold the first or second predecessor manifest read (default: second)")
         geometry = parser.add_mutually_exclusive_group()
         geometry.add_argument("--sparse", action="store_true", help="write one child extent after a leading hole")
         geometry.add_argument("--extents", choices=(*EXTENTS_KIB, *OVERWRITES, *APPENDS, *EXTENSIONS),
@@ -552,8 +553,8 @@ if __name__ == "__main__":
         if args.member_read_gate and (args.mode not in ("serial", "overlap")
                                       or args.extents not in ("append-unaligned-crossing", "append-unaligned-wide", *INTERIOR_MEMBER_READS)):
             parser.error("--member-read-gate requires serial or overlap with a supported append or interior overwrite")
-        if args.manifest_gate and (not args.member_read_gate or args.extents != "overwrite-interior-crossing"):
-            parser.error("--manifest-gate requires --member-read-gate with overwrite-interior-crossing")
+        if args.manifest_gate and (not args.member_read_gate or args.extents not in INTERIOR_OVERWRITES):
+            parser.error("--manifest-gate requires --member-read-gate with an interior overwrite")
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
                  args.child_sync, args.sparse, args.extents,
                  args.member_read_gate.resolve(strict=True) if args.member_read_gate else None, args.manifest_gate)

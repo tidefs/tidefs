@@ -104,7 +104,8 @@ ssize_t write(int fd, const void *buf, size_t count) {
 ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
     ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
     if (!real) _exit(195);
-    if (getenv("TIDEFS_TEST_STALL_MANIFEST")) {
+    const char *manifest = getenv("TIDEFS_TEST_STALL_MANIFEST");
+    if (manifest) {
         ssize_t result = real(fd, buf, count, offset);
         const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
         const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
@@ -115,11 +116,13 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
         if (result >= (ssize_t)(start + 8) && !memcmp(bytes + start, "VFSCMAN", 7)
             && (bytes[start + 7] == '1' || bytes[start + 7] == '2')
             && member && arm && !access(arm, F_OK) && exact_member(fd, member)) {
-            // Hold the second physical read of the same manifest after arm.
+            // Hold the requested physical read after arm. For the second
+            // read, require the same payload offset as the first.
             static _Atomic int64_t first = -1;
             int64_t seen = -1;
             int64_t payload = offset + start;
-            if (!atomic_compare_exchange_strong(&first, &seen, payload) && seen == payload
+            int initial = atomic_compare_exchange_strong(&first, &seen, payload);
+            if ((!strcmp(manifest, "first") ? initial : !initial && seen == payload)
                 && stall_member(fd, 0)) _exit(196);
         }
         return result;

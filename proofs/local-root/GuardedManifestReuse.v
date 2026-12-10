@@ -41,4 +41,14 @@ Section Write.
   Theorem unread_write_layout_takes_guarded_read image version birth loaded fresh :
     seal_predecessor image version birth false loaded fresh = fresh.
   Proof. destruct image, version, birth; reflexivity. Qed.
+
+  (* After the first read, the owner selects the current dirty extents anew.
+     That read supplies a layout only for the same base and live birth. *)
+  Definition select_write_base same_base same_birth (verified : option Layout) :=
+    if (same_base && same_birth)%bool then verified else None.
+
+  Theorem first_manifest_requires_verified_current_base base birth verified loaded :
+    select_write_base base birth verified = Some loaded ->
+    base = true /\ birth = true /\ verified = Some loaded.
+  Proof. destruct base, birth; cbn; intuition discriminate. Qed.
 End Write.
