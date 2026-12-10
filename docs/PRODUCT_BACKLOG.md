@@ -16511,6 +16511,12 @@ repeatable; the timing improvement is not. Log SHA-256:
 `516556f5480f0190424303574972192c1bc4985b144aa37c610ad04ce4084d54`.
 OpenZFS parity still requires more than the checkpoint flush reduction.
 
+**Taken — session 926a, live raw receipt selector before publication.**
+Exercise known on-media damage to the untouched mate on an ordinary named
+ublk write while the previous selection is still held by the writer.
+Refuse to overwrite the surviving selector when the current pair has lost
+its redundancy. Keep existing cold repair and barrier ordering.
+
 Do not put the two live selector copies behind one flush: a cut can tear
 both. Writing a disjoint pair avoids that cut, but must also invalidate
 both old copies durably before acknowledgement. Otherwise loss of both
