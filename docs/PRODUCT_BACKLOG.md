@@ -11654,6 +11654,19 @@ member geometry after a release, not just logical free-space accounting.
 Session five retains the mounted admission path; named-volume owners retain
 their reachability and queue policy.
 
+**Taken — session three, disjoint relocation staging for the ordinary raw
+member:** keep one selected append window and the existing checkpoint wire
+format. Try placing the inventory and whole verified relocation copies in
+separate predecessor-free extents. Do not spend append-window bytes as
+staging or move an exact held record. Leave selector I/O, predecessor fencing,
+and the mounted admission caller with their owners.
+
+With the companion using `pool import --foreground`, the Linux 256 MiB loop
+baseline `216fb93b6` wrote 257,687,552 bytes and 61 full files on copy one
+in both profiles. The first 128 KiB write after a synced truncate returned
+`ENOSPC`. The six-copy arms wrote zero bytes on copy two and stopped at
+the metadata assertion. None reached cold recovery.
+
 `8c829f320` makes the raw checkpoint mover try the actual remaining
 staging capacity before stopping at a preset copy budget. On a 32 MiB
 Linux loop member, `bc3191b80` moved a 384 KiB live record into a 508 KiB
