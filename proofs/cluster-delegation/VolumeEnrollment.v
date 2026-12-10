@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool PeanoNat.
+From Stdlib Require Import Bool List PeanoNat.
 
 (* One admitted volume seed and its local journal, held exclusively. [key]
    names the domain, slot and freshly generated journal identity. Publication
@@ -113,6 +113,40 @@ Theorem signed_leaf_cannot_replace_sealed_identity sealed leaf request role sign
   allowed_leaf request role signer = true ->
   sealed <> leaf -> accepts_enrolled_leaf sealed leaf = false.
 Proof. unfold accepts_enrolled_leaf. intros _. apply Nat.eqb_neq. Qed.
+
+(* Exact typed roster identity models a collision-free comparison of the
+   encoded pins, incarnations and roles. Lists here mean canonical slot and
+   holder order. Routes are deliberately not part of this authority. *)
+Record block_admission := BlockAdmission {
+  vote_pins : list (nat * nat);
+  service_pins : list (nat * nat);
+  holder_rows : list (nat * nat * bool * nat)
+}.
+Record routed_block := RoutedBlock { admitted : block_admission; routes : list nat }.
+Definition same_block_epoch (durable : block_admission) (local : routed_block) :=
+  durable = admitted local.
+Definition block_holder_allowed durable local row quorum :=
+  same_block_epoch durable local /\ List.In row (holder_rows (admitted local)) /\ quorum = true.
+
+Theorem block_holder_admission_requires_sealed_role durable local who inc write pin quorum :
+  block_holder_allowed durable local (who, inc, write, pin) quorum ->
+  List.In (who, inc, write, pin) (holder_rows durable) /\ quorum = true.
+Proof. intros (E & I & Q). unfold same_block_epoch in E. now rewrite E. Qed.
+
+Theorem changed_service_pin_cannot_match_sealed_block durable local :
+  service_pins durable <> service_pins (admitted local) ->
+  ~ same_block_epoch durable local.
+Proof. unfold same_block_epoch. intros N E. now rewrite E in N. Qed.
+
+Theorem block_route_change_preserves_admission durable pins before after row q :
+  block_holder_allowed durable (RoutedBlock pins before) row q <->
+  block_holder_allowed durable (RoutedBlock pins after) row q.
+Proof. reflexivity. Qed.
+
+Theorem conflicting_block_holder_rosters_cannot_share_vote_domain a b :
+  holder_rows (admitted a) <> holder_rows (admitted b) ->
+  forall durable, same_block_epoch durable a -> ~ same_block_epoch durable b.
+Proof. unfold same_block_epoch. intros N d A B. rewrite <- A, <- B in N. auto. Qed.
 
 (* Both writer carriers consume a projection of the validated deployment.
    Local arguments select one writer and supply its matching key; they do not
