@@ -737,7 +737,7 @@ def main():
         members = (dst / 'mirror-b.raw',) if opts.mixed_pressure_mirror else ()
         roster = 'M2:mixed-layout replicated=2 2' if members else 'M2:mixed-layout single 1'
         resize, held = opts.mixed_resize_pressure, opts.mixed_hold_pressure
-        markers = ('M2:mixed-resize-refused-without-writes',) if resize else ()
+        markers = ('M2:mixed-resize-detach-acked', 'M2:mixed-resize-refused-without-writes') if resize else ()
         if held:
             carrier = 'ublk' if held in ('ublk', 'filesystem-snapshot') else 'fuse'
             markers = ('M2:mixed-held-write-accepted', f'M2:mixed-held-write-synced {carrier} ')

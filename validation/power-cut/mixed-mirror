@@ -390,7 +390,18 @@ elif [ "$mode" = busy-export ]; then
 else
     m2-consumer "$mode" "$order"
 fi
-detach
+if [ "$mode" = pressure-resize ]; then
+    # The disk node can disappear before the live owner returns its
+    # reservation. Wait for the owner's acknowledged named detach.
+    $bb timeout 40 tidefsctl vol detach "$pool/v"
+    wait "$client"
+    [ ! -e "$disk" ]; [ ! -e "/sys/class/ublk-char/ublkc$id" ]
+    kill -0 "$owner"
+    $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo
+    echo M2:mixed-resize-detach-acked
+else
+    detach
+fi
 if [ "$mode" = pressure-hold-resize ] || [ "${catalog:-}" = resize ]; then
     attach spare
     [ "$($bb cat "/sys/block/ublkb$id/size")" = 16384 ]

@@ -357,8 +357,8 @@ in a fresh guest. This is a safe-refusal gate, not evidence that the Pool
 reused space or that the workload can run indefinitely.
 
 Run `--mixed-resize-pressure` to extend this gate with an offline-to-the-volume
-shrink under the same FUSE Pool owner. After ublk detaches, shrink the 8 MiB
-volume to 1 MiB plus one 4 KiB block. The request must refuse for lack of
+shrink under the same FUSE Pool owner. After the owner acknowledges
+`vol detach`, shrink the 8 MiB volume to 1 MiB plus one 4 KiB block. The request must refuse for lack of
 space without increasing the member's written-sector counter. The fresh
 attachment must still export precisely 8 MiB, with the old bytes and holes.
 Use `--ordinary-ublk-map` for successful resize, regrowth and rollback.
