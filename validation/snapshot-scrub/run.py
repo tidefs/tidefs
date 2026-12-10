@@ -50,14 +50,23 @@ def mount(phase, dataset, *opts):
     global owner
     assert owner is None and not mounted(mountpoint)
     log = work / (phase + ".log")
+    initial = ["--mountpoint", mountpoint] if dataset == pool else ["--no-mount"]
     with log.open("xb") as f:
-        owner = sp.Popen([cli, "pool", "mount", dataset, mountpoint, *opts, "--devices", member],
+        owner = sp.Popen([cli, "pool", "import", pool, "--foreground", *initial,
+                          *opts, "--devices", member],
                          env=env, stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT)
     deadline = time.monotonic() + 9
     while time.monotonic() < deadline and owner.poll() is None:
-        if mounted(mountpoint):
-            status = sp.run([cli, "device", "status", pool, "--json"], capture_output=True, env=env, timeout=5)
-            if status.returncode == 0:
+        status = sp.run([cli, "pool", "status", pool, "--json"], capture_output=True, env=env, timeout=5)
+        if status.returncode == 0:
+            report = json.loads(status.stdout)
+            if dataset == pool and mounted(mountpoint):
+                assert report["pid"] == owner.pid and report["mountpoint"] == str(mountpoint)
+                return
+            if dataset != pool and report["pid"] == owner.pid:
+                assert report["mountpoint"] is None and not mounted(mountpoint)
+                ctl("fs", "mount", dataset, mountpoint, *opts)
+                assert mounted(mountpoint)
                 return
         time.sleep(0.04)
     raise AssertionError(log.read_text())
@@ -151,15 +160,33 @@ try:
 
     mount("child", child)
     durable(file, child_data)
+    def refuse_unmounted_snapshot(target):
+        status = sp.run([cli, "snapshot", "create", target], env=env,
+                        text=True, capture_output=True, timeout=16)
+        assert status.returncode == 1 and "not mounted by this live owner" in status.stderr, status
+
+    refuse_unmounted_snapshot(f"{pool}@not-mounted")
     ctl("snapshot", "create", f"{child}@saved")
     verified_child = scrub(f"{child}@saved")
-    scrub(f"{pool}@saved", expected=1)
+    durable(file, b"new child bytes before rollback")
+    ctl("snapshot", "rollback", f"{child}@saved")
+    assert file.read_bytes() == child_data
+    ctl("snapshot", "create", f"{child}@temporary")
+    ctl("snapshot", "destroy", f"{child}@temporary")
+    scrub(f"{child}@temporary", expected=1)
+    ctl("fs", "umount", child)
+    assert not mounted(mountpoint)
+    refuse_unmounted_snapshot(f"{child}@not-mounted")
+    assert json.loads(ctl("pool", "status", pool, "--json"))["pid"] == owner.pid
+    # The headless owner still has the root engine, not a second FUSE mount.
+    root_from_headless = scrub(f"{pool}@saved")
+    assert root_from_headless["source_transaction_id"] > 0
     export()
 
     mount("readonly", pool, "--read-only")
     clean_status = check_status()
     verified_root = scrub(f"{pool}@saved")
-    assert verified_root["source_transaction_id"] > 0
+    assert verified_root == root_from_headless
     assert file.read_bytes() == new
     report = scrub(f"{pool}@missing", expected=1)
     assert "not found" in report["scan_error"].lower()

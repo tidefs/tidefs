@@ -249,7 +249,7 @@ MNT=/mnt/tidefs
 ROOT_BOOTSTRAP_OK=0
 ROOT_BOOTSTRAP_PID=""
 if [ "$POOL_CREATED" -eq 1 ] && [ "$FUSE_OK" -eq 1 ]; then
-    tidefsctl pool mount "$POOL_NAME" "$MNT" --devices "$DEV0" "$DEV1" > /tmp/root-bootstrap.log 2>&1 &
+    tidefsctl pool import "$POOL_NAME" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEV0" "$DEV1" > /tmp/root-bootstrap.log 2>&1 &
     ROOT_BOOTSTRAP_PID=$!
     ROOT_BOOTSTRAP_MOUNTED=0
     for _ in $(seq 1 45); do
@@ -288,7 +288,7 @@ echo "--- Phase 5: Dataset create/list while exported ---"
 DS_NAME="e2e_test_ds"
 DATASET_CREATED=0
 if [ "$ROOT_BOOTSTRAP_OK" -eq 1 ]; then
-    DCOUT=$(tidefsctl dataset create "$POOL_NAME/$DS_NAME" --type filesystem --devices "$DEV0" "$DEV1" 2>&1); RC=$?
+    DCOUT=$(tidefsctl fs create "$POOL_NAME/$DS_NAME" --no-mount --devices "$DEV0" "$DEV1" 2>&1); RC=$?
     echo "  create exit=$RC"
     echo "  $DCOUT"
     if [ "$RC" -eq 0 ]; then
@@ -308,6 +308,14 @@ else
 fi
 
 echo ""
+# Named filesystems attach only after this foreground Pool owner is reachable.
+mount_named_if_ready() {
+    ready_pid="$1"
+    tidefsctl pool status "$POOL_NAME" --json > /tmp/child-owner-status.json 2>/dev/null \
+        && grep -Eq "\"pid\"[[:space:]]*:[[:space:]]*$ready_pid([[:space:]]|,)" /tmp/child-owner-status.json \
+        && tidefsctl fs mount "$POOL_NAME/$DS_NAME" "$MNT"
+}
+
 echo "--- Phase 6: Owner-creating import, mount, status, and file operations ---"
 
 MOUNTED=0
@@ -315,12 +323,12 @@ IMPORT_OK=0
 DAEMON_PID=""
 
 if [ "$FUSE_OK" -eq 1 ] && [ "$DATASET_CREATED" -eq 1 ]; then
-    tidefsctl pool mount "$POOL_NAME" "$MNT" --dataset "$DS_NAME" --devices "$DEV0" "$DEV1" > /tmp/mount.log 2>&1 &
+    tidefsctl pool import "$POOL_NAME" --foreground --no-mount --devices "$DEV0" "$DEV1" > /tmp/mount.log 2>&1 &
     DAEMON_PID=$!
     echo "  daemon PID=$DAEMON_PID"
 
     for _ in $(seq 1 45); do
-        mountpoint -q "$MNT" 2>/dev/null && { MOUNTED=1; break; }
+        mount_named_if_ready "$DAEMON_PID" && { MOUNTED=1; break; }
         ! kill -0 "$DAEMON_PID" 2>/dev/null && break
         sleep 1
     done
@@ -398,7 +406,7 @@ fi
 
 ROOT_MOUNTED=0
 if [ "$FUSE_OK" -eq 1 ] && [ "$IMPORT_OK" -eq 1 ]; then
-    tidefsctl pool mount "$POOL_NAME" "$MNT" --devices "$DEV0" "$DEV1" > /tmp/root-mount.log 2>&1 &
+    tidefsctl pool import "$POOL_NAME" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEV0" "$DEV1" > /tmp/root-mount.log 2>&1 &
     ROOT_PID=$!
     for _ in $(seq 1 45); do
         mountpoint -q "$MNT" 2>/dev/null && { ROOT_MOUNTED=1; break; }
@@ -450,11 +458,11 @@ fi
 
 REIMPORT_OK=0
 if [ "$EXPORT_OK" -eq 1 ] && [ "$FUSE_OK" -eq 1 ]; then
-    tidefsctl pool mount "$POOL_NAME" "$MNT" --dataset "$DS_NAME" --devices "$DEV0" "$DEV1" > /tmp/remount.log 2>&1 &
+    tidefsctl pool import "$POOL_NAME" --foreground --no-mount --devices "$DEV0" "$DEV1" > /tmp/remount.log 2>&1 &
     RPID=$!
     REMOUNTED=0
     for _ in $(seq 1 45); do
-        mountpoint -q "$MNT" 2>/dev/null && { REMOUNTED=1; break; }
+        mount_named_if_ready "$RPID" && { REMOUNTED=1; break; }
         ! kill -0 "$RPID" 2>/dev/null && break
         sleep 1
     done

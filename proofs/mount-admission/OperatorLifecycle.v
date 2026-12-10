@@ -114,3 +114,10 @@ Theorem rebuild_import_keeps_read_only_single_survivor foreground mounted read_o
   may_request_rebuild_import foreground mounted read_only singleton = true ->
   read_only = true /\ singleton = true.
 Proof. now destruct foreground, mounted, read_only, singleton. Qed.
+
+Definition may_mutate_filesystem_snapshot exact_dataset exact_carrier carrier_live :=
+  andb exact_dataset (andb exact_carrier carrier_live).
+Theorem snapshot_mutation_requires_exact_live_carrier exact_dataset exact_carrier carrier_live :
+  may_mutate_filesystem_snapshot exact_dataset exact_carrier carrier_live = true ->
+  exact_dataset = true /\ exact_carrier = true /\ carrier_live = true.
+Proof. now destruct exact_dataset, exact_carrier, carrier_live. Qed.

@@ -328,6 +328,10 @@ impl FuseExportUnmount {
         Ok(Self { path, mount_id })
     }
 
+    fn is_visible(&self) -> bool {
+        Self::visible_mount_id(&self.path).is_ok_and(|id| id == self.mount_id)
+    }
+
     fn visible_mount_id(path: &Path) -> Result<u64, String> {
         let table = fs::read("/proc/self/mountinfo").map_err(|e| format!("read mountinfo: {e}"))?;
         Self::mount_id_from_table(path, &table)
@@ -1256,6 +1260,7 @@ fn dispatch_request(
             &request,
             admin,
             export_completion,
+            shutdown,
             #[cfg(feature = "block-volume")]
             block_export,
         ),
@@ -1553,20 +1558,58 @@ fn snapshot_mutation(
     request: &LivePoolAdminRequest,
     admin: &LiveOwnerAdmin,
     completion: &PoolExportCompletion,
+    shutdown: &AtomicBool,
     #[cfg(feature = "block-volume")] block_export: &SharedBlockExport,
 ) -> LivePoolAdminResponse {
-    let source_kind = match snapshot_source_kind(request, admin) {
+    let target = match required_request_arg_str(&request.args, "target") {
+        Ok(target) => target,
+        Err(error) => return live_admin_typed_error(error),
+    };
+    let source = match canonical_snapshot_source(target) {
+        Ok(source) => source,
+        Err(error) => return live_admin_typed_error(error),
+    };
+    #[cfg(target_os = "linux")]
+    if let Some(inventory) = &completion.state.secondary {
+        let Ok(mounts) = inventory.lock() else {
+            return LivePoolAdminResponse::error(1, "filesystem mount lock poisoned");
+        };
+        if shutdown.load(Ordering::Acquire) {
+            return LivePoolAdminResponse::error(1, "pool owner is shutting down");
+        }
+        let (source_id, primary_id) = {
+            let owner = mounts.primary.borrow();
+            (owner.dataset_catalog().lookup(source).ok(), owner.mounted_dataset_id())
+        };
+        if let Some(source_id) = source_id {
+            // Hold the registry lock across the mutation; checked carriers cannot
+            // be detached and replaced by another filesystem engine underneath it.
+            if let Some(mount) = mounts.mounts.iter().find(|m| m.dataset_id == *source_id.as_bytes()) {
+                if mount.session.guard.is_finished() || !mount.unmount.is_visible() {
+                    return filesystem_snapshot_unmounted(source);
+                }
+                return if request.command == LivePoolAdminCommand::SnapshotRollback {
+                    mount.dataset_replacement.rollback_snapshot(request)
+                } else {
+                    dispatch_to_filesystem_engine(&mount.engine, request)
+                };
+            }
+            if primary_id == *source_id.as_bytes() {
+                if !mounts.primary_mount.as_ref().is_some_and(FuseExportUnmount::is_visible) {
+                    return filesystem_snapshot_unmounted(source);
+                }
+                return primary_snapshot_mutation(request, admin);
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (completion, shutdown);
+    let source_kind = match snapshot_source_kind(source, admin) {
         Ok(source_kind) => source_kind,
         Err(response) => return response,
     };
     match source_kind {
-        SnapshotSourceKind::MountedFilesystem => {
-            if request.command == LivePoolAdminCommand::SnapshotRollback {
-                rollback_snapshot(request, admin, completion)
-            } else {
-                delegate_admin_request(request, admin)
-            }
-        }
+        SnapshotSourceKind::MountedFilesystem => primary_snapshot_mutation(request, admin),
         SnapshotSourceKind::Volume => {
             #[cfg(feature = "block-volume")]
             {
@@ -1596,12 +1639,9 @@ fn snapshot_mutation(
 }
 
 fn snapshot_source_kind(
-    request: &LivePoolAdminRequest,
+    source: &str,
     admin: &LiveOwnerAdmin,
 ) -> Result<SnapshotSourceKind, LivePoolAdminResponse> {
-    let target =
-        required_request_arg_str(&request.args, "target").map_err(live_admin_typed_error)?;
-    let source = canonical_snapshot_source(target).map_err(live_admin_typed_error)?;
     match admin {
         LiveOwnerAdmin::Fuse { pool_owner, .. } => {
             let owner = pool_owner.borrow();
@@ -1645,10 +1685,7 @@ fn snapshot_catalog_source_kind(
         {
             Ok(SnapshotSourceKind::MountedFilesystem)
         }
-        DatasetType::Filesystem => Err(LivePoolAdminResponse::error(
-            1,
-            format!("filesystem snapshot source '{source}' is not mounted by this live owner"),
-        )),
+        DatasetType::Filesystem => Err(filesystem_snapshot_unmounted(source)),
         DatasetType::Snapshot => Err(LivePoolAdminResponse::error(
             1,
             format!("snapshot source '{source}' is itself a snapshot, not a filesystem or volume"),
@@ -2182,25 +2219,20 @@ fn dispatch_to_filesystem_engine(
     }
 }
 
-fn rollback_snapshot(
+fn filesystem_snapshot_unmounted(source: &str) -> LivePoolAdminResponse {
+    LivePoolAdminResponse::error(
+        1,
+        format!("filesystem snapshot source '{source}' is not mounted by this live owner"),
+    )
+}
+
+fn primary_snapshot_mutation(
     request: &LivePoolAdminRequest,
     admin: &LiveOwnerAdmin,
-    completion: &PoolExportCompletion,
 ) -> LivePoolAdminResponse {
-    #[cfg(target_os = "linux")]
-    if let Some(mounts) = &completion.state.secondary {
-        let Ok(mounts) = mounts.lock() else {
-            return LivePoolAdminResponse::error(1, "filesystem mount lock poisoned");
-        };
-        if let Some(root) = mounts.mounts.iter().find(|mount| mount.primary_read_only.is_some()) {
-            if root.session.guard.is_finished() {
-                return LivePoolAdminResponse::error(1, "root filesystem is no longer mounted");
-            }
-            return root.dataset_replacement.rollback_snapshot(request);
-        }
+    if request.command != LivePoolAdminCommand::SnapshotRollback {
+        return delegate_admin_request(request, admin);
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = completion;
     match admin {
         LiveOwnerAdmin::Fuse {
             dataset_replacement,
