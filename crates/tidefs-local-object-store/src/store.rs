@@ -14829,6 +14829,39 @@ mod block_device_open_tests {
     use super::*;
     use tempfile::tempdir;
 
+    #[test]
+    fn raw_mirror_checkpoint_requires_exact_older_queue_replacement() {
+        let root = crate::pool::Pool::canonical_root_key();
+        let birth = ReclaimObjectKey([0x45; 32]);
+        let verified = DeadObjectReplacementReceipt::replicated(
+            ReclaimObjectKey::NONE, 1, 25, 2, 45, [0x17; 32],
+        );
+        let mut projection = RawPoolCheckpointProjection {
+            root,
+            receipt: crate::pool::canonical_root_receipt_key(),
+            pool_guid: [0x0c; 16],
+            epoch: 3,
+            generation: 30,
+            older_replacements: BTreeMap::new(),
+        };
+        let entry = DeadObjectEntry::new(birth, projection.pool_guid, 25, true, 25);
+        let exact = DeadObjectReplacementReceipt { object_key: birth, ..verified };
+        assert!(!projection.covers_retirement(entry.with_replacement_receipt(exact)));
+        projection.older_replacements.insert(25, verified);
+        assert!(projection.covers_retirement(entry.with_replacement_receipt(exact)));
+        for mismatch in [
+            DeadObjectReplacementReceipt { payload_digest: [0; 32], ..exact },
+            DeadObjectReplacementReceipt { payload_len: 46, ..exact },
+            DeadObjectReplacementReceipt { receipt_epoch: 2, ..exact },
+            DeadObjectReplacementReceipt { object_key: ReclaimObjectKey::NONE, ..exact },
+        ] {
+            assert!(!projection.covers_retirement(entry.with_replacement_receipt(mismatch)));
+        }
+        assert!(!projection.covers_retirement(DeadObjectEntry {
+            enqueued_at_txg: 24, ..entry
+        }.with_replacement_receipt(exact)));
+    }
+
     const BLOCK_IMAGE_BYTES: u64 = LocalObjectStore::minimum_block_device_capacity();
 
     fn block_test_identity() -> BlockStoreIdentity {
