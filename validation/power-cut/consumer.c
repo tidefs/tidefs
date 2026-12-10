@@ -276,7 +276,8 @@ static void volume_reuse(const char *phase, const char *path, const char *member
     const off_t base = 1 << 20, fresh = 2 << 20, guard = 4 << 20;
     int seed = !strcmp(phase, "volume-reuse-seed");
     int cut = !strcmp(phase, "volume-reuse-mirror-cut");
-    int mirror_churn = cut || !strcmp(phase, "volume-reuse-mirror-churn");
+    int resume = !strcmp(phase, "volume-reuse-mirror-resume");
+    int mirror_churn = cut || resume || !strcmp(phase, "volume-reuse-mirror-churn");
     int partial = !strcmp(phase, "volume-reuse-mirror-verify");
     int churn = mirror_churn || !strcmp(phase, "volume-reuse-churn");
     int predecessor_retry = !strcmp(phase, "volume-reuse-retry-predecessor");
@@ -284,13 +285,14 @@ static void volume_reuse(const char *phase, const char *path, const char *member
     int snapshot = !strcmp(phase, "volume-reuse-snapshot");
     churn |= retry;
     CHECK(seed || churn || snapshot || partial || !strcmp(phase, "volume-reuse-verify"));
-    unsigned completed = RUN;
-    if (partial) {
+    unsigned completed = RUN, first = 1;
+    if (partial || resume) {
         char *end;
         CHECK(member && *member);
         unsigned long parsed = strtoul(member, &end, 10);
         CHECK(!*end && parsed <= RUN);
-        completed = (unsigned)parsed;
+        if (resume) first = (unsigned)parsed + 1;
+        else completed = (unsigned)parsed;
     }
     int fd = open(path, (seed || churn ? O_RDWR : O_RDONLY) | O_DIRECT | O_NOFOLLOW);
     CHECK(fd >= 0);
@@ -300,12 +302,12 @@ static void volume_reuse(const char *phase, const char *path, const char *member
         CHECK(close(fd) == 0);
         return;
     }
-    CHECK(partial || retry == (member != NULL));
+    CHECK(partial || resume || retry == (member != NULL));
     int raw = retry ? open(member, O_RDONLY | O_NOFOLLOW) : -1;
     CHECK(!retry || raw >= 0);
     int injected = 0;
     _Alignas(FRAME) unsigned char page[FRAME];
-    for (unsigned write = 1; churn && write <= RUN; ++write) {
+    for (unsigned write = first; churn && write <= RUN; ++write) {
         uint64_t state = UINT64_C(0xbde3b9dd83575141) + write;
         for (size_t i = 0; i < FRAME; ++i) {
             state ^= state << 13;
