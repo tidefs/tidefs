@@ -9964,7 +9964,7 @@ impl LocalObjectStore {
         Some(RawCheckpointAttempt { frontier, previous, retirement })
     }
 
-    fn refund_unread_raw_checkpoint_attempt(&mut self, attempt: RawCheckpointAttempt) {
+    pub(crate) fn refund_unread_raw_checkpoint_attempt(&mut self, attempt: RawCheckpointAttempt) {
         let history = self.raw_checkpoint_attempt.as_mut().expect("begun checkpoint attempt");
         assert_eq!(history.frontier, attempt.frontier);
         if !attempt.previous {
