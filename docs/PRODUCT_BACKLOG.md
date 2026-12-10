@@ -10332,6 +10332,12 @@ assuming synchronous buffer custody and truthful copy counts. The carrier
 runs use valid Linux requests; they do not inject malformed kernel
 descriptors or establish a throughput improvement.
 
+**Taken — session six, report the local publication fence in Pool status.**
+After an uncertain publication, report that the active owner requires a
+reopen before mutation. Keep configured read-only and member health distinct
+from the fence. Scope: text and JSON live `pool status` for local FUSE and
+standalone ublk; no changes to publication, recovery, or device policy.
+
 Ordinary standalone `pool export` now refuses a busy Linux disk without
 interrupting it (`adaef719b`). The old installed `f3d769d86` began shutdown
 with an opener held, and the export command timed out. The default Nix CLI
