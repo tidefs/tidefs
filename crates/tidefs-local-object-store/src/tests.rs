@@ -24,6 +24,8 @@ fn temp_root(name: &str) -> PathBuf {
 
 const fn options() -> StoreOptions {
     StoreOptions {
+        #[cfg(target_os = "linux")]
+        host_foreground_io: None,
         verify_read_checksums: false,
         worker_budget: crate::worker_budget::WorkerBudget::unlimited(),
         reclaim_enabled: false,
@@ -1635,6 +1637,8 @@ fn store_options_max_object_bytes_is_positive() {
 #[test]
 fn store_options_max_object_bytes_shrinks_with_small_segment() {
     let opts = StoreOptions {
+        #[cfg(target_os = "linux")]
+        host_foreground_io: None,
         verify_read_checksums: false,
         worker_budget: crate::worker_budget::WorkerBudget::unlimited(),
         reclaim_enabled: false,
@@ -2677,6 +2681,8 @@ fn replica_quorum_write_all_healthy() {
     let r2 = primary.join("replica-r2");
 
     let opts = StoreOptions {
+        #[cfg(target_os = "linux")]
+        host_foreground_io: None,
         verify_read_checksums: false,
         worker_budget: crate::worker_budget::WorkerBudget::unlimited(),
         reclaim_enabled: false,
@@ -2721,6 +2727,8 @@ fn replica_quorum_fallback_read() {
     let r1 = primary.join("replica-r1");
 
     let opts = StoreOptions {
+        #[cfg(target_os = "linux")]
+        host_foreground_io: None,
         verify_read_checksums: false,
         worker_budget: crate::worker_budget::WorkerBudget::unlimited(),
         reclaim_enabled: false,
@@ -2757,6 +2765,8 @@ fn replica_delete_fans_out() {
     let r1 = primary.join("replica-r1");
 
     let opts = StoreOptions {
+        #[cfg(target_os = "linux")]
+        host_foreground_io: None,
         verify_read_checksums: false,
         worker_budget: crate::worker_budget::WorkerBudget::unlimited(),
         reclaim_enabled: false,
@@ -2792,6 +2802,8 @@ fn scrub_replicas_repairs_missing_data() {
     let r1 = primary.join("replica-r1");
 
     let opts = StoreOptions {
+        #[cfg(target_os = "linux")]
+        host_foreground_io: None,
         verify_read_checksums: false,
         worker_budget: crate::worker_budget::WorkerBudget::unlimited(),
         reclaim_enabled: false,
@@ -2902,6 +2914,8 @@ fn replica_sync_all_syncs_all_replicas() {
     let r1 = primary.join("replica-r1");
 
     let opts = StoreOptions {
+        #[cfg(target_os = "linux")]
+        host_foreground_io: None,
         verify_read_checksums: false,
         worker_budget: crate::worker_budget::WorkerBudget::unlimited(),
         reclaim_enabled: false,
@@ -2944,6 +2958,8 @@ fn temp_root_comp(name: &str) -> PathBuf {
 
 fn comp_options() -> StoreOptions {
     StoreOptions {
+        #[cfg(target_os = "linux")]
+        host_foreground_io: None,
         verify_read_checksums: false,
         worker_budget: crate::worker_budget::WorkerBudget::unlimited(),
         reclaim_enabled: false,
@@ -3754,6 +3770,8 @@ mod spacemap_integration {
         fs::write(&seg0, []).unwrap();
 
         let opts = StoreOptions {
+            #[cfg(target_os = "linux")]
+            host_foreground_io: None,
             verify_read_checksums: false,
             worker_budget: crate::worker_budget::WorkerBudget::unlimited(),
             reclaim_enabled: false,
@@ -5533,6 +5551,8 @@ fn free_segment_counter_alloc_saturates_at_zero() {
 
 fn throttle_options() -> StoreOptions {
     StoreOptions {
+        #[cfg(target_os = "linux")]
+        host_foreground_io: None,
         verify_read_checksums: false,
         worker_budget: crate::worker_budget::WorkerBudget::unlimited(),
         reclaim_enabled: false,

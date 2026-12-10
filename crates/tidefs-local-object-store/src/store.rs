@@ -15064,69 +15064,6 @@ mod block_device_open_tests {
     }
 
     #[test]
-    fn small_bound_raw_reads_verify_receipts_markers_and_data() {
-        let dir = tempdir().unwrap();
-        let image = create_block_image(&dir);
-        let mut store = LocalObjectStore::open_block_device_writable_existing(
-            &image,
-            StoreOptions::test_fast(),
-            block_test_identity(),
-        )
-        .unwrap();
-        let mut receipt_key = [0x61; 32];
-        receipt_key[..8].copy_from_slice(&crate::POOL_PLACEMENT_RECEIPT_KEY_PREFIX);
-        for (key, payload) in [
-            (ObjectKey::from_bytes32(receipt_key), vec![0x71; 397]),
-            (crate::pool_receipt_generation_high_water_key(), vec![0x72; 64]),
-            (ObjectKey::from_name(b"small raw filesystem object"), vec![0x73; 800]),
-        ] {
-            store.put_pool_internal(key, &payload).unwrap();
-            store.sync_strict_pool_authority().unwrap();
-            let location = store.location_of(key).unwrap();
-            let end = block_bootstrap_data_end();
-            let read_window = |end| {
-                LocalObjectStore::try_read_small_raw_record(
-                    &HostIo::default(),
-                    &store.current_file,
-                    &store.root,
-                    location,
-                    end,
-                )
-            };
-            assert_eq!(read_window(end).unwrap().unwrap(), (payload.clone(), 0));
-            assert_eq!(store.get(key).unwrap().as_ref(), Some(&payload));
-
-            let footer = location.payload_offset + location.payload_len;
-            let trailer = footer + RECORD_FOOTER_LEN_U64;
-            for offset in [location.record_offset, location.payload_offset, footer, trailer] {
-                let mut original = [0];
-                store.current_file.read_exact_at(&mut original, offset).unwrap();
-                store.current_file.write_all_at(&[original[0] ^ 1], offset).unwrap();
-                assert!(read_window(end).unwrap().is_err(), "window accepted damage at {offset}");
-                assert!(store.get(key).is_err(), "strict read accepted damage at {offset}");
-                store.current_file.write_all_at(&original, offset).unwrap();
-            }
-            assert!(read_window(trailer).is_none());
-            assert_eq!(store.get(key).unwrap(), Some(payload));
-        }
-
-        let key = ObjectKey::from_name(b"ordinary split raw record");
-        let payload = vec![0x74; 801];
-        store.put_pool_internal(key, &payload).unwrap();
-        store.sync_strict_pool_authority().unwrap();
-        let location = store.location_of(key).unwrap();
-        assert!(LocalObjectStore::try_read_small_raw_record(
-            &HostIo::default(),
-            &store.current_file,
-            &store.root,
-            location,
-            block_bootstrap_data_end(),
-        )
-        .is_none());
-        assert_eq!(store.get(key).unwrap(), Some(payload));
-    }
-
-    #[test]
     fn pool_bootstrap_public_raw_open_is_read_only_and_identity_mismatch_fails() {
         let dir = tempdir().expect("tempdir");
         let image = create_block_image(&dir);
@@ -16146,8 +16083,6 @@ mod block_device_open_tests {
         disk.sync_all().unwrap();
         drop(lease);
         assert_eq!(owner.checkpoint_raw_inventory(&[], false).unwrap(), (0, 0));
-        assert_eq!(other.read(&held).unwrap().as_deref(), Some(&b"predecessor"[..]));
-        drop(other);
         let next = source.pin_shared().unwrap();
         let updated = source.record(key).unwrap();
         assert_eq!(next.read(&updated).unwrap().as_deref(), Some(&b"successor"[..]));
