@@ -174,9 +174,21 @@ def main():
         exercise(opts, dst, profile)
 
 
+def checkpoint_sample(lines, split, source):
+    elapsed = [int(m[1]) for line in lines
+               if (m := re.fullmatch(r'M3B:checkpoint elapsed_ns=([1-9]\d*)', line))]
+    parts = [tuple(map(int, m.groups())) for line in lines
+             if (m := re.fullmatch(r'M3B:checkpoint-parts command_ns=([1-9]\d*) '
+                                    r'backing_sync_ns=([1-9]\d*)', line))]
+    if len(elapsed) != 1 or len(parts) != int(split) or (split and sum(parts[0]) != elapsed[0]):
+        raise SystemExit(f'incomplete or inconsistent checkpoint timings; see {source}')
+    return elapsed[0], parts[0] if split else None
+
+
 def compare_zvol(opts, dst):
     data = {'native': [], 'zvol': []}
     checkpoints = {'native': [], 'zvol': []}
+    parts = {'native': [], 'zvol': []}
     for trial in range(1, 4):
         for arm in ('native', 'zvol'):
             out = dst / f'{trial}-{arm}'
@@ -192,8 +204,10 @@ def compare_zvol(opts, dst):
             ns, p95 = map(int, match[0])
             data[arm].append((48 * 4096 * 1e9 / (ns * 2**20), p95 / 1e6))
             if opts.checkpoint_after_ack:
-                elapsed = re.search(r'^M3B:checkpoint elapsed_ns=(\d+)$', log, re.M)
-                checkpoints[arm].append(int(elapsed[1]) / 1e6)
+                elapsed, split = checkpoint_sample(log.splitlines(), arm == 'zvol' or opts.replayable, out)
+                checkpoints[arm].append(elapsed / 1e6)
+                if split is not None:
+                    parts[arm].append(tuple(t / 1e6 for t in split))
     for arm, trials in data.items():
         throughput, tail = map(statistics.median, zip(*trials))
         print(f'{arm}: median {throughput:.4f} MiB/s, p95 {tail:.3f} ms, trials {trials}')
@@ -203,6 +217,9 @@ def compare_zvol(opts, dst):
         if opts.checkpoint_after_ack:
             samples = checkpoints[arm]
             print(f'{arm}: median checkpoint {statistics.median(samples):.3f} ms, trials {samples}')
+            if parts[arm]:
+                for name, spans in zip(('command', 'backing sync'), zip(*parts[arm])):
+                    print(f'{arm}: median checkpoint {name} {statistics.median(spans):.3f} ms, trials {list(spans)}')
 
 
 
@@ -346,10 +363,10 @@ def boot(opts, dst, disk, profile, expected_root=None):
             root = roots[0]
             markers = ['M3B:native-replayable-volume', 'M3B:checkpoint-nonexclusive-refused',
                        f'M3B:clean-checkpoint-root={root}', 'M3B:exit=0']
-        for pattern in (r'M3B:checkpoint elapsed_ns=[1-9]\d*',
-                        r'M3B:checkpoint-lower sectors_read=\d+ sectors_written=\d+ flushes=\d+'):
-            if sum(re.fullmatch(pattern, line) is not None for line in lines) != 1:
-                raise SystemExit(f'checkpoint did not complete exactly once; see {console}')
+        checkpoint_sample(lines, profile == 'compare-zvol-checkpoint' or opts.replayable, console)
+        pattern = r'M3B:checkpoint-lower sectors_read=\d+ sectors_written=\d+ flushes=\d+'
+        if sum(re.fullmatch(pattern, line) is not None for line in lines) != 1:
+            raise SystemExit(f'checkpoint did not record lower I/O exactly once; see {console}')
     if profile == 'native-ext4-cut':
         seed_marker = ('M3B:ublk-no-extra-index-seeding' if opts.without_index_seeding
                        else 'M3B:ublk-indexed-tail-beyond-inner-ext4')

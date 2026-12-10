@@ -88,9 +88,8 @@ static void verify(int fd, unsigned blocks, unsigned char cross)
     }
 }
 
-static int checkpoint(char **cmd)
+static int run_command(char **cmd)
 {
-    uint64_t start = stamp();
     pid_t pid = fork();
     if (pid < 0) fail("checkpoint fork");
     if (pid == 0) {
@@ -101,8 +100,25 @@ static int checkpoint(char **cmd)
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) fail("checkpoint wait");
     }
-    if (!WIFEXITED(status) || WEXITSTATUS(status)) return 1;
-    printf("M3B:checkpoint elapsed_ns=%" PRIu64 "\n", stamp() - start);
+    return !WIFEXITED(status) || WEXITSTATUS(status);
+}
+
+static int checkpoint(char **cmd, int split)
+{
+    char *backing_sync[] = {"busybox", "sync", "-f", "/work", NULL};
+    uint64_t start = stamp();
+    if (run_command(cmd)) return 1;
+    uint64_t command = stamp();
+    if (split) {
+        if (run_command(backing_sync)) return 1;
+        uint64_t end = stamp();
+        /* Report only after both boundaries have succeeded. */
+        printf("M3B:checkpoint-parts command_ns=%" PRIu64 " backing_sync_ns=%" PRIu64 "\n",
+                command - start, end - command);
+        printf("M3B:checkpoint elapsed_ns=%" PRIu64 "\n", end - start);
+    } else {
+        printf("M3B:checkpoint elapsed_ns=%" PRIu64 "\n", command - start);
+    }
     return 0;
 }
 
@@ -213,7 +229,8 @@ int main(int argc, char **argv)
 {
     if (argc == 3 && !strncmp(argv[1], "zero-", 5)) return zero_shape(argv[1], argv[2]);
     if (argc == 3 && !strncmp(argv[1], "promotion-", 10)) return promotion(argv[1], argv[2]);
-    if (argc >= 3 && !strcmp(argv[1], "checkpoint")) return checkpoint(argv + 2);
+    if (argc >= 3 && !strcmp(argv[1], "checkpoint")) return checkpoint(argv + 2, 0);
+    if (argc >= 3 && !strcmp(argv[1], "checkpoint-sync")) return checkpoint(argv + 2, 1);
     if (argc == 3 && (!strcmp(argv[1], "reject-flush") || !strcmp(argv[1], "reject-read")))
         return expect_io_error(argv[1], argv[2]);
     if (argc == 3 && !strcmp(argv[1], "reject-nonexclusive-checkpoint")) {

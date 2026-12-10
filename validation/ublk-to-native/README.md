@@ -57,7 +57,10 @@ prefix ahead of the checkpoint; stop writers before running it and keep
 them stopped until unload. Normal block flushes do not fold the window.
 A fresh boot checks all 2,048 sectors on both replayable comparison
 arms; TideFS must reopen read-only through the native module at the digest
-of the clean checkpoint without running ublk recovery. Use the cut runs
+of the clean checkpoint without running ublk recovery. For each clean run,
+the comparator reports both the command and the subsequent backing sync,
+plus the elapsed time and lower I/O counts for the complete sequence. The
+append-only native arm has no separate command and reports only its sync. Use the cut runs
 for independent VM-loss evidence.
 
 For barrier attribution on the same large native workload, use

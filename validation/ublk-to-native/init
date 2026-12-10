@@ -241,7 +241,7 @@ if [ "${mode#compare-zvol-}" != "$mode" ]; then
     zpool sync "$zp"
     measure_lower write-cost indexed-cost "$submit" "$zvol" "$cost"
     if [ "${mode##*-}" = checkpoint ]; then
-        measure_lower checkpoint indexed-cost checkpoint /bin/sh -eu -c 'zpool sync tidefsbench; busybox sync -f /work'
+        measure_lower checkpoint indexed-cost checkpoint-sync zpool sync "$zp"
         indexed-cost verify "$zvol" "$cost"
         zpool export "$zp"
         $bb umount /work
@@ -495,8 +495,7 @@ if [ "$mode" = native-zero-cut ] || [ "$mode" = native-flat-promotion-cut ] || [
         if [ "${mode##*-}" = checkpoint ]; then
             if [ -n "$replayable" ]; then
                 indexed-cost reject-nonexclusive-checkpoint /dev/tidefs
-                measure_lower checkpoint indexed-cost checkpoint /bin/sh -eu -c \
-                    'tidefsctl block checkpoint-native; busybox sync -f /work'
+                measure_lower checkpoint indexed-cost checkpoint-sync tidefsctl block checkpoint-native
                 $bb rmmod tidefs_block_kmod
                 [ ! -e /sys/class/block/tidefs ]
                 # This is read-only and refuses pending intents. The host
