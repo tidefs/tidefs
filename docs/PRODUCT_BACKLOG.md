@@ -17174,13 +17174,17 @@ then wrote and read a third. The installed CLI SHA-256 was
 This does not restore a lost or stale journal, replace voter credentials,
 change grants or membership, or change FUSE.
 
-**Taken — session nine, block maintenance admission:** commit a maintenance
-hold in the existing block reservation log, under an explicitly enrolled
-operator credential distinct from holders and voters. Enter only when no
-grant or queued writer remains; reject new acquisitions while held. Resume
-only against the exact committed hold. Confirm state through a fresh quorum
-and verify contention, minority, and restart on the installed Linux carrier.
-This does not change Raft membership, drain a holder, or prove a fence.
+**Block maintenance admission (session nine):** the [operator hold](../validation/clustered-ublk-cut/README.md#hold-block-acquisition-for-planned-maintenance)
+commits in the existing reservation log. A separately enrolled credential
+can enter only with no grant or queued writer and resume only the exact hold.
+In nine KVM Linux boots, a live grant and the wrong key were refused; a
+minority confirmed neither status nor entry. After all voters restarted,
+a new writer was denied without a device. Exact resume let a different
+writer recover both flushed blocks, then write and verify a third. Socket
+checks also refused an unpinned same-CA leaf, a holder leaf, and a wrong seal
+before any append. Installed candidate `d33b27055`, CLI SHA-256
+`968ca46c01f4f639f5ff784670e20e078e8c02f1e9643207cb09f62d4138fcf6`.
+This does not change membership, drain a holder, or prove a physical fence.
 
 **Taken — release integration agent:** qualify the first quorum-backed
 canonical FUSE mutation and readback. Use the same logical filesystem
