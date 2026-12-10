@@ -598,6 +598,9 @@ fn attach_canonical(
             if report.refused_retirements != 0 {
                 eprintln!("auxiliary pack retirements refused: {}", report.refused_retirements);
             }
+            if report.link_sync_failures != 0 {
+                eprintln!("auxiliary pack link sync failures: {}", report.link_sync_failures);
+            }
             if report.readonly_bypasses != 0 {
                 eprintln!("auxiliary pack read-only create refusals: {}", report.readonly_bypasses);
             }

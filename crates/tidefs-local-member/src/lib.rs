@@ -96,6 +96,7 @@ pub enum Error {
     ReadOnlyPackCreate(io::Error),
     UnconfirmedPackRetirement,
     PackRetirementSync(io::Error),
+    LinkedPackSync(io::Error),
     InvalidCapacity,
     LabelMismatch {
         offset: u64,
@@ -255,7 +256,8 @@ impl Error {
             Self::Io(error)
             | Self::AnonymousPackCapacity(error)
             | Self::ReadOnlyPackCreate(error)
-            | Self::PackRetirementSync(error) => error,
+            | Self::PackRetirementSync(error)
+            | Self::LinkedPackSync(error) => error,
             Self::RootCopyUnconfirmed { ref cause, .. } => match cause.as_ref() {
                 Self::Io(error) => match error.raw_os_error() {
                     Some(errno) => io::Error::from_raw_os_error(errno),
@@ -273,6 +275,7 @@ impl fmt::Display for Error {
             Self::Io(e) | Self::AnonymousPackCapacity(e) => write!(f, "member I/O: {e}"),
             Self::ReadOnlyPackCreate(e) => write!(f, "create anonymous auxiliary pack: {e}"),
             Self::PackRetirementSync(e) => write!(f, "sync auxiliary pack retirement: {e}"),
+            Self::LinkedPackSync(e) => write!(f, "sync newly linked auxiliary pack: {e}"),
             Self::UnconfirmedPackRetirement => {
                 f.write_str("auxiliary pack retirement could not be confirmed")
             }
@@ -322,7 +325,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(e) | Self::AnonymousPackCapacity(e) | Self::ReadOnlyPackCreate(e)
-            | Self::PackRetirementSync(e) => Some(e),
+            | Self::PackRetirementSync(e) | Self::LinkedPackSync(e) => Some(e),
             Self::RootCopyUnconfirmed { cause, .. }
             | Self::RepairUnconfirmed { cause, .. }
             | Self::SnapshotUnconfirmed { cause, .. }
