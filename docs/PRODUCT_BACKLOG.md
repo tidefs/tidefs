@@ -1526,13 +1526,6 @@ Trace summary SHA-256, before and integrated:
 `d3c94a16ead575a1e871ab3a437b74b4867506b601ab1e971aef74c1aa8316e9` /
 `c468ab87acd44271bc9379141d148d6f86ad8fd1c0457b09ea7ced6ee8ac1da0`.
 
-**Taken — release integration (b851), retained-root recovery and verification.**
-Use the installed default package and `validation/power-cut` to recover
-acknowledged FUSE snapshots after VM loss and to distinguish retained-only
-volume damage from live data, through both standalone ublk and FUSE owners.
-This covers two acceptance cases only, not operator-lifecycle implementation,
-snapshot stream receive, or online Pool receipt work.
-
 **Installed singleton FUSE recovery after selector-barrier reuse.** The
 offline `.#default` package from
 `tidefs/tidefs@86d05887c320b9a3b341834ca6460c4338b489b8`, installed in a fresh
@@ -1558,6 +1551,29 @@ checksums, and three compressed member images. Evidence manifest SHA-256:
 `d86e9c7e1fc37a2d3ed575865232bf99eff24b7808063928dbbb4fe8dbaa74df`.
 The cuts stop the VM, not the physical drives. Receipt damage is injected;
 these runs do not establish controller power-loss behavior or performance.
+
+**Installed retained snapshots after VM loss and injected damage.** The
+fresh offline `.#default` profile from
+`tidefs/tidefs@508965168aee6e6610082d26a1528ae9d2c682f5` passed
+`--ordinary-fuse-snapshots` and `--volume-snapshot-scrub` in KVM on Linux
+7.0.0. A VM cut after eight acknowledged snapshots and a synced live write
+preserved all eight exact snapshot files and the live file. The recovered
+owner deleted one snapshot, exported, and a fresh read-only import verified
+the other seven files and refused the deleted snapshot.
+
+Both standalone ublk and read-only FUSE verified the intact volume
+snapshot, then returned `pass: false` and a data-integrity error after a
+one-byte change to its old-only payload. The member hash did not change
+across either scrub. The standalone disk sequence and live block bytes
+matched; the FUSE guard file and filesystem snapshot verified. Coq 8.18
+checked the retained-root and volume scrub model with no added axioms.
+
+CLI SHA-256 `91c415eb89ebe674b118f8eb3706176878061943508db64a00071038e4bb1942`;
+package NAR hash `sha256-+IV2B7mKIJVke7IoOsgbNqxwkNcN83adVdqTbG6e3Pw=`;
+evidence manifest SHA-256
+`8286e74669f3b39ed03e19a83b311277403b450eb53c9db729b7ea05b40bbc56`.
+Guest staging directory `retained-roots.0VKdyT` retains the consoles and
+both final member images. This covers neither repair nor physical power loss.
 
 **A raw block member still flushes on serial closes.** Using the same
 installed `0eed6c4b` on the same guest and the same 8,192-file archive
