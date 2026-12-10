@@ -2174,20 +2174,34 @@ impl tidefs_vfs_engine::DeferredFileSync for PendingMountedSync {
             }
             Ok(true) => (),
         }
-        let commit = self.commit.take().unwrap();
-        Ready(self.owner.scoped_file_change(true, |owner| {
-            let (inode, started) = commit.sync.expect("mounted inode sync captured its reply");
+        let PendingFilesystemCommit { pool, publication, had_intent_log_entries, sync } = self.commit.take().unwrap();
+        let outcome = self.owner.scoped_file_change(false, |owner| {
             let result = (|| {
-                owner.store.complete_metadata_publication(commit.pool)?;
-                owner.accept_committed_filesystem(commit.publication)?;
-                owner.finish_commit_tail(commit.had_intent_log_entries, false)?;
-                owner.finish_inode_sync(inode, started)
+                if let Some(pool) = owner.store.complete_metadata_publication(pool)? {
+                    return Ok(Some(PendingFilesystemCommit { pool, publication, had_intent_log_entries, sync }));
+                }
+                owner.accept_committed_filesystem(publication)?;
+                owner.finish_commit_tail(had_intent_log_entries, false)?;
+                let (inode, started) = sync.expect("mounted inode sync captured its reply");
+                owner.finish_inode_sync(inode, started)?;
+                Ok(None)
             })();
             if result.is_err() {
                 owner.arm_mutation_reopen_fence();
             }
             result
-        }).map_err(|error| vfs_engine_impl::map_errno(&error)))
+        });
+        match outcome {
+            Ok(Some(commit)) => {
+                self.commit = Some(commit);
+                Pending
+            }
+            Ok(None) => {
+                self.owner.borrow_mut().serve_raw_file_checkpoint();
+                Ready(Ok(()))
+            }
+            Err(error) => Ready(Err(vfs_engine_impl::map_errno(&error))),
+        }
     }
 }
 

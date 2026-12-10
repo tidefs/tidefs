@@ -1535,7 +1535,7 @@ impl PoolRuntime {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn complete_metadata_publication(&mut self, pending: PendingMetadataPublication) -> Result<()> {
+    pub fn complete_metadata_publication(&mut self, pending: PendingMetadataPublication) -> Result<Option<PendingMetadataPublication>> {
         let PendingMetadataPublication { member, predecessor_generation, next, encoded_len } = pending;
         let result = (|| {
             if !self.metadata_publication_in_flight || self.root.generation != predecessor_generation
@@ -1545,14 +1545,20 @@ impl PoolRuntime {
             }
             self.pool.complete_shared_checkpoint(member)
         })();
-        self.metadata_publication_in_flight = false;
-        if let Err(error) = result {
-            self.publication_requires_reopen = true;
-            return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
+        match result {
+            Ok(Some(member)) => return Ok(Some(PendingMetadataPublication {
+                member, predecessor_generation, next, encoded_len,
+            })),
+            Ok(None) => self.metadata_publication_in_flight = false,
+            Err(error) => {
+                self.metadata_publication_in_flight = false;
+                self.publication_requires_reopen = true;
+                return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
+            }
         }
         self.finish_root_publication(next, encoded_len, true)?;
         self.apply_parity_worker_policy();
-        Ok(())
+        Ok(None)
     }
 
     /// Publish only filesystem maintenance state, without selecting staged
@@ -5474,7 +5480,7 @@ mod tests {
                 assert_eq!(owner.generation(), previous);
                 assert_eq!(owner.pool.raw_member_next_records(), frontier);
                 if arm == "apply" {
-                    owner.complete_metadata_publication(pending).unwrap();
+                    assert!(owner.complete_metadata_publication(pending).unwrap().is_none());
                     assert_eq!(owner.generation(), previous + 1);
                     assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), b"exact successor");
                 } else {

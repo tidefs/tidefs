@@ -8185,6 +8185,60 @@ impl LocalObjectStore {
         Ok(())
     }
 
+    /// Hand off one complete raw checkpoint record batch, including its
+    /// terminating header. Span changes and selector repair stay serial.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn begin_raw_checkpoint_prepare(&mut self) -> Result<Option<PendingRawCheckpointPrepare>> {
+        if !self.can_delegate_complete_append() || self.fault_injection_config.is_some() {
+            return Ok(None);
+        }
+        let Some(span) = self.raw_span.filter(|span| !span.strict_barrier_has_work(self.current_offset)) else {
+            return Ok(None);
+        };
+        let Some(predecessor) = self.raw_receipt_selection.filter(|selection| !selection.needs_repair()) else {
+            return Ok(None);
+        };
+        let (start, len, includes_tail) = self.prepublication_append_geometry()?;
+        if !includes_tail {
+            return Ok(None);
+        }
+        self.ensure_writable("post raw checkpoint prepare")?;
+        self.ensure_pool_raw_mutation_allowed()?;
+        let ticket = DetachedAppendTicket::new(&self.root)?;
+        let host = self.host_io().expect("admitted hosted checkpoint prepare");
+        let mut write = host.stage_stable_write(&self.current_file, start, &self.prepublication_append_bytes, None)
+            .map_err(|source| io_error("stage raw checkpoint prepare", &self.root, source))?;
+        self.detached_append = Some(Arc::downgrade(&ticket));
+        self.record_prepublication_append(start, len);
+        write.try_post().map_err(|source| io_error("post raw checkpoint prepare", &self.root, source))?;
+        if std::env::var_os("TIDEFS_FUSE_OP_DIAGNOSTICS").is_some() {
+            eprintln!("tidefs-diagnostic: raw checkpoint prepare queued offset={start} len={len}");
+        }
+        Ok(Some(PendingRawCheckpointPrepare {
+            ticket, write, path: self.root.clone(), predecessor,
+            member: span.identity(), frontier: (span.epoch(), self.current_offset, self.next_sequence),
+        }))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn accept_raw_checkpoint_prepare(&mut self, pending: PendingRawCheckpointPrepare) -> Result<()> {
+        self.ensure_pool_raw_mutation_allowed()?;
+        if !pending.write.is_complete() || self.raw_span_transition_uncertain
+            || !self.detached_append.as_ref().is_some_and(|held| held.ptr_eq(&Arc::downgrade(&pending.ticket)))
+            || self.raw_span.map(|span| (span.identity(), (span.epoch(), self.current_offset, self.next_sequence)))
+                != Some((pending.member, pending.frontier))
+            || self.raw_receipt_selection != Some(pending.predecessor)
+            || !self.prepublication_tail_verification_deferred || !self.prepublication_append_bytes.is_empty()
+        {
+            return Err(StoreError::InvalidOptions { reason: "checkpoint preparation lost its exact append frontier" });
+        }
+        self.verify_block_device_tail_terminator(self.current_offset)?;
+        self.prepublication_tail_verification_deferred = false;
+        self.prepublication_checksums_dirty = false;
+        self.detached_append = None;
+        Ok(())
+    }
+
     /// Prepare a receipt record without changing the selected index. The
     /// caller owns the durability barrier and selects this exact lifetime.
     /// A buffered append does not establish that the receipt reached media.
@@ -13226,6 +13280,27 @@ pub enum MountedFileBarrierAdmission {
     Legacy,
     Run(MountedFileBarrier),
     Wait(Arc<std::os::unix::net::UnixStream>),
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) struct PendingRawCheckpointPrepare {
+    ticket: Arc<DetachedAppendTicket>,
+    write: crate::host_foreground_io::PendingWrite,
+    path: PathBuf,
+    member: BlockStoreIdentity,
+    predecessor: raw_receipt_selection::Selection,
+    frontier: (u64, u64, u64),
+}
+
+#[cfg(target_os = "linux")]
+impl PendingRawCheckpointPrepare {
+    pub(crate) fn readiness(&self, out: &mut Vec<i32>) {
+        self.write.readiness(out);
+    }
+
+    pub(crate) fn poll(&mut self) -> Result<bool> {
+        self.write.poll().map_err(|source| io_error("poll raw checkpoint prepare", &self.path, source))
+    }
 }
 
 #[cfg(target_os = "linux")]

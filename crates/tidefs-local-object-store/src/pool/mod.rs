@@ -1985,20 +1985,36 @@ pub enum CanonicalCheckpointOutcome {
 #[cfg(target_os = "linux")]
 #[must_use]
 pub struct PendingSharedCheckpoint {
-    selection: crate::store::PendingRawSelection,
+    phase: SharedCheckpointPhase,
     receipt: PlacementReceipt,
     birth: u64,
     object: StoredObject,
 }
 
 #[cfg(target_os = "linux")]
+enum SharedCheckpointPhase {
+    Prepare {
+        batch: crate::store::PendingRawCheckpointPrepare,
+        payload: Vec<u8>,
+        encoded: Vec<u8>,
+    },
+    Select(crate::store::PendingRawSelection),
+}
+
+#[cfg(target_os = "linux")]
 impl PendingSharedCheckpoint {
     pub fn readiness(&self, out: &mut Vec<i32>) {
-        self.selection.readiness(out);
+        match &self.phase {
+            SharedCheckpointPhase::Prepare { batch, .. } => batch.readiness(out),
+            SharedCheckpointPhase::Select(selection) => selection.readiness(out),
+        }
     }
 
     pub fn poll(&mut self) -> Result<bool> {
-        self.selection.poll()
+        match &mut self.phase {
+            SharedCheckpointPhase::Prepare { batch, .. } => batch.poll(),
+            SharedCheckpointPhase::Select(selection) => selection.poll(),
+        }
     }
 }
 
@@ -7714,23 +7730,44 @@ impl Pool {
     /// Apply the provider's verified result under the same mutable owner.
     /// A lost barrier witness is not grounds for retry or a second choice.
     #[cfg(target_os = "linux")]
-    pub fn complete_shared_checkpoint(&mut self, pending: PendingSharedCheckpoint) -> Result<()> {
-        let PendingSharedCheckpoint { selection, receipt, birth, object } = pending;
+    pub fn complete_shared_checkpoint(&mut self, pending: PendingSharedCheckpoint) -> Result<Option<PendingSharedCheckpoint>> {
+        let PendingSharedCheckpoint { phase, receipt, birth, object } = pending;
         let result = (|| {
             self.ensure_writable_authority("accept shared checkpoint")?;
             if !self.has_complete_raw_canonical_roster(IoClass::Data, Self::canonical_root_key(), &[0]) {
                 return Err(StoreError::InvalidOptions { reason: "shared checkpoint lost its raw singleton roster" });
             }
+            let selection = match phase {
+                SharedCheckpointPhase::Select(selection) => selection,
+                SharedCheckpointPhase::Prepare { batch, payload, encoded } => {
+                    self.devices[0].store_mut().accept_raw_checkpoint_prepare(batch)?;
+                    self.verify_single_raw_checkpoint_payload(&payload, &receipt)?;
+                    if !self.full_sync_only_barriers_raw_member() {
+                        return Err(StoreError::InvalidOptions { reason: "checkpoint prepare lost its quiet member state" });
+                    }
+                    let selection = self.devices[0].store_mut().begin_raw_canonical_selection(birth, &encoded)?
+                        .ok_or(StoreError::InvalidOptions { reason: "checkpoint prepare lost its exact selector" })?;
+                    return Ok(Some(selection));
+                }
+            };
             self.devices[0].store_mut().accept_raw_canonical_selection(selection.verified()?)?;
             self.verify_placement_receipt_publication(&[0], &receipt)?;
             if !self.devices[0].store().selector_covers_final_barrier(birth) {
                 return Err(StoreError::InvalidOptions { reason: "shared checkpoint lost its final barrier witness" });
             }
             self.validate_receipt_generation_high_water()?;
-            Ok(object)
+            Ok(None)
         })();
-        self.finish_single_raw_checkpoint_attempt(receipt.payload_len as usize, &result);
-        result.map(|_| ())
+        match result {
+            Ok(Some(selection)) => Ok(Some(PendingSharedCheckpoint {
+                phase: SharedCheckpointPhase::Select(selection), receipt, birth, object,
+            })),
+            result => {
+                let result = result.map(|_| object);
+                self.finish_single_raw_checkpoint_attempt(receipt.payload_len as usize, &result);
+                result.map(|_| None)
+            }
+        }
     }
 
     fn finish_single_raw_checkpoint_attempt(&mut self, len: usize, result: &Result<StoredObject>) {
@@ -9611,7 +9648,7 @@ impl Pool {
                 if let Some(selection) = self.devices[0].store_mut().begin_raw_canonical_selection(birth, &encoded)? {
                     return Ok(PreparedDependencyBatch {
                         placements, direct_member_frontier: None,
-                        pending_checkpoint: Some(PendingSharedCheckpoint { selection, receipt, birth, object }),
+                        pending_checkpoint: Some(PendingSharedCheckpoint { phase: SharedCheckpointPhase::Select(selection), receipt, birth, object }),
                     });
                 }
             }
@@ -10038,11 +10075,19 @@ impl Pool {
             self.devices[0].begin_prepublication_append_batch();
             let result = (|| {
                 let (object, birth) = self.append_single_raw_checkpoint(&bytes, &receipt, &encoded)?;
+                if std::env::var_os("TIDEFS_TEST_DEFER_CHECKPOINT_PREPARE").is_some() {
+                    if let Some(batch) = self.devices[0].store_mut().begin_raw_checkpoint_prepare()? {
+                        return Ok(CanonicalCheckpointOutcome::Pending(PendingSharedCheckpoint {
+                            phase: SharedCheckpointPhase::Prepare { batch, payload: bytes, encoded },
+                            receipt, birth, object,
+                        }));
+                    }
+                }
                 self.devices[0].store_mut().sync_raw_checkpoint_prepare()?;
                 self.verify_single_raw_checkpoint_payload(&bytes, &receipt)?;
                 if self.full_sync_only_barriers_raw_member() {
                     if let Some(selection) = self.devices[0].store_mut().begin_raw_canonical_selection(birth, &encoded)? {
-                        return Ok(CanonicalCheckpointOutcome::Pending(PendingSharedCheckpoint { selection, receipt: receipt.clone(), birth, object }));
+                        return Ok(CanonicalCheckpointOutcome::Pending(PendingSharedCheckpoint { phase: SharedCheckpointPhase::Select(selection), receipt: receipt.clone(), birth, object }));
                     }
                 }
                 self.select_single_raw_checkpoint(&bytes, &receipt, &encoded, birth)?;
