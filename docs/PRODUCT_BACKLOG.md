@@ -10710,9 +10710,19 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, cross-Pool EC readback capacity:** compare one
-and two provider read workers with two supervised FUSE Pools and an
-actual held member read. Check exact cold reopen on both Pools.
+**Cross-Pool EC readback capacity, private candidate:** two independent
+mounted Linux FUSE `2+1` Pools shared one host provider. In two runs with
+two read workers, Pool B completed `fsync` before Pool A's held member
+read was released. In two one-worker controls, Pool B's sync reached
+FUSE, but the provider did not start its member read until release.
+An unrelated direct read on Pool B completed while the hold was active
+in all four runs. Both Pools recovered the exact 128 KiB payload and
+4 KiB guard after owner kill and cold reopen in every run.
+
+The runtime was `ad8a3f42b` and the fixture was `6264b3cf0`. These runs
+qualify shared capacity for physical readback inside ordinary mounted
+`fsync`, not host execution of general reads, host write admission,
+per-Pool fairness under saturation, or matched OpenZFS performance.
 
 **Overlapping mounted file sync, private candidate:** `ad8a3f42b`
 queues file syncs arriving behind posted EC preflush instead of taking
