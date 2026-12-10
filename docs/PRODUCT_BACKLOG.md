@@ -12967,6 +12967,26 @@ writing zeroes to remove existing rows.
 | Native module SHA-256 | `3a8bf7a831ab41cddbbf25ac60ef957aaa9b9c7eeffe7ccf13cdebbc154d92c0` |
 | Installed promotion, cut, fault and comparison evidence SHA-256 | `cc318fedbf64e32c5d3d3383dd0cc15e18cdb06befa2709856aa5c27818836c0` |
 
+**Independent retest.** The installed CLI and same-source native module
+from `tidefs/tidefs@f3a7f9b6` reproduced `EOPNOTSUPP` after ublk detached
+from the flat ext4 volume. At `tidefs/tidefs@b1ef6ffb8ce45fa2e245d00084b29d6481afe0ac`,
+two flat runs and one indexed control recovered both files after the
+file-and-directory `fsync` cut; `e2fsck -fn` returned zero. The separate
+promotion cut recovered all 2,048 blocks, including holes, after
+checkpointing at 80 rows and acknowledging row 81. Injected checkpoint
+and flush errors fenced the writer, and ublk recovered acknowledged data.
+A separate ordinary named ublk test on that install recovered exact live
+and snapshot bytes after the raw final-sync fault. These are VM tests,
+not physical power cuts, and the snapshot test did not use native block.
+
+| Independent artifact | SHA-256 |
+| --- | --- |
+| Same-source pre-fix refusal | `f24ab7869a8e1e08937999237704dfea5abb4f4ff46151df76f5d10f2196d333` |
+| `b1ef6ffb` installed CLI | `63e287cda5a2c7f4c770f4a4c8ccab485c1b7e4b0ed86accf87a5f732f9ccab0` |
+| `b1ef6ffb` native module | `e9698301ead71c13e62d9d98a3f03f6c8413abddf7eb4677a5676c94be987db7` |
+| Native cut and refusal checks | `bbb3469656f61876c0c01e13e3e77d0b9d025106781cd06884158aa08b0dcb39` |
+| Separate ordinary ublk snapshot cut | `c66aeb6c9f830685db46f1fa775f2b8590d4e2c8e3481a4e8f3d2d4151b7c269` |
+
 ### M3: native replayable zero writes remove sparse rows
 
 The exact install from `tidefs/tidefs@f8c02c563` and its same-source
