@@ -187,6 +187,10 @@ Only the candidate may return the two pending blocks before barrier release.
 `block-read-pending-partial` adds one committed block and must still wait.
 `block-read-pending-plain` checks the same two-block read without the gate.
 
+Use the corresponding `block-read-pending-cross-{serial,overlap,partial,plain}`
+modes for an overwrite at the end of one leaf and a tombstone at the start
+of the next. The partial control includes a committed block in the second leaf.
+
 Run the hash-gated fixture with `cross-serial` on the baseline and
 `cross-overlap` on the candidate. A 64 KiB write straddles the 1 MiB leaf
 boundary; FUSE must sync while block preparation is held on the candidate.

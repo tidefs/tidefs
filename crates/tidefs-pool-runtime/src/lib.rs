@@ -3539,7 +3539,7 @@ impl PoolVolume {
         Ok(LocalExportBlockRead::Complete(bytes))
     }
 
-    /// Read a bounded same-leaf range using only this live export's admitted
+    /// Read a bounded range in up to two leaves using this live export's admitted
     /// edits. Missing edits (unlike tombstones) require the authenticated path.
     pub fn read_pending_export_blocks(
         &self,
@@ -3549,16 +3549,25 @@ impl PoolVolume {
         use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
         let (offset, len) = self.read_bounds(start_block, block_count)?;
         let within = offset % VOLUME_CHUNK_SIZE;
-        if self.export_pin.is_none() || len == 0 || len > PAYLOAD_BLOCKS * BLOCK
-            || within + len > VOLUME_CHUNK_SIZE
-        {
+        if self.export_pin.is_none() || len == 0 || len > PAYLOAD_BLOCKS * BLOCK {
             return Ok(None);
         }
         let chunk = (offset / VOLUME_CHUNK_SIZE) as u64;
-        let Some(dirty) = self.dirty_ranges.get(&chunk) else { return Ok(None); };
-        let start = (within / BLOCK) as u16;
-        let end = ((within + len) / BLOCK) as u16;
-        let edits = dirty.edits.range(start..end);
+        let first_len = len.min(VOLUME_CHUNK_SIZE - within);
+        let range = |chunk, offset, len| {
+            let dirty = self.dirty_ranges.get(&chunk)?;
+            let start = (offset / BLOCK) as u16;
+            let end = ((offset + len) / BLOCK) as u16;
+            Some(dirty.edits.range(start..end))
+        };
+        let Some(first) = range(chunk, within, first_len) else { return Ok(None); };
+        let second = if first_len == len {
+            None
+        } else {
+            let Some(second) = range(chunk + 1, 0, len - first_len) else { return Ok(None); };
+            Some(second)
+        };
+        let edits = first.chain(second.into_iter().flatten());
         if edits.clone().count() != len / BLOCK {
             return Ok(None);
         }
@@ -8364,6 +8373,26 @@ mod tests {
         assert!(volume.read_pending_export_blocks(u64::MAX, 1).is_err());
         volume.flush(&mut pool).unwrap();
         assert!(volume.read_pending_export_blocks(3, 2).unwrap().is_none());
+    }
+
+    #[test]
+    fn prepared_volume_read_entirely_from_admitted_edits_across_leaves() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        let boundary = u64::from(BLOCKS);
+        volume.write_blocks(&pool, boundary - 2, &[1; BLOCK * 4]).unwrap();
+        volume.flush(&mut pool).unwrap();
+
+        volume.zero_blocks(&pool, boundary, 1).unwrap();
+        assert!(volume.read_pending_export_blocks(boundary - 1, 2).unwrap().is_none());
+        volume.write_blocks(&pool, boundary - 1, &[2; BLOCK]).unwrap();
+        assert_eq!(volume.read_pending_export_blocks(boundary - 1, 2).unwrap().unwrap(),
+                   [[2; BLOCK], [0; BLOCK]].concat());
+        assert!(volume.read_pending_export_blocks(boundary - 2, 3).unwrap().is_none());
+        assert!(volume.read_pending_export_blocks(boundary - 1, 3).unwrap().is_none());
     }
 
     #[test]

@@ -80,6 +80,19 @@ def block_io(fd, offset, data, write=False):
 
 
 def actor(kind, path):
+    if kind in ('read-pending-cross', 'read-pending-cross-partial'):
+        fd = os.open(path, os.O_RDWR | os.O_DIRECT)
+        try:
+            block_io(fd, BOUNDARY - BLOCK, DIRTY_BLOCK + bytes(BLOCK), write=True)
+            print('ready', flush=True)
+            assert sys.stdin.buffer.read(1) == b'g'
+            tail = SPAN[BLOCK:2 * BLOCK] if kind.endswith('partial') else b''
+            block_io(fd, BOUNDARY - BLOCK, DIRTY_BLOCK + bytes(BLOCK) + tail)
+            print('done', flush=True)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return
     if kind.startswith('read-cross-leaf'):
         dirty = kind in ('read-cross-leaf-dirty', 'read-cross-leaf-two-edits')
         same_side = kind == 'read-cross-leaf-same-side'
@@ -243,6 +256,7 @@ def scenario(cli, work, mode):
     fallback = mode == 'cold-fallback'
     block_read = mode.startswith('block-read-') or mixed_read
     pending_read = mode.startswith('block-read-pending-')
+    pending_cross = mode.startswith('block-read-pending-cross-')
     dirty_read = mode.startswith('block-read-dirty')
     zero_read = mode.startswith('block-read-zero')
     interior_read = mode.startswith('block-read-interior')
@@ -448,7 +462,7 @@ def scenario(cli, work, mode):
                         block_io(fd, 2 * BLOCK, PAIR_PREFIX, write=True)
                         os.fsync(fd)
                         block_io(fd, 6 * BLOCK + len(gap), SPAN, write=True)
-                    elif leaf_read:
+                    elif leaf_read or pending_cross:
                         block_io(fd, BOUNDARY - len(PAIR_PREFIX), PAIR_PREFIX, write=True)
                         block_io(fd, BOUNDARY + len(leaf_gap), SPAN, write=True)
                     elif block_read:
@@ -476,6 +490,9 @@ def scenario(cli, work, mode):
                     kind = 'read-cross-leaf-same-side'
                 if leaf_gap_edit:
                     kind += '-edit'
+                block = start(kind, disks['volume'])
+            elif pending_cross:
+                kind = 'read-pending-cross-partial' if mode.endswith('partial') else 'read-pending-cross'
                 block = start(kind, disks['volume'])
             elif block_read:
                 block = start(read_kind, disks['volume'])
@@ -637,6 +654,11 @@ def scenario(cli, work, mode):
                         block_io(fd, offset - 2 * BLOCK,
                                  bytes(BLOCK) + PAIR_PREFIX[:BLOCK] + bytes(size)
                                  + PAIR_PREFIX[-BLOCK:] + bytes(BLOCK))
+                    elif pending_cross:
+                        block_io(fd, 0, PREFIX + bytes(BLOCK))
+                        block_io(fd, BOUNDARY - len(PAIR_PREFIX) - BLOCK,
+                                 bytes(BLOCK) + PAIR_PREFIX[:-BLOCK] + DIRTY_BLOCK
+                                 + bytes(BLOCK) + SPAN[BLOCK:] + bytes(BLOCK))
                     elif leaf_read:
                         block_io(fd, 0, PREFIX + bytes(BLOCK))
                         right = DIRTY_BLOCK + SPAN[BLOCK:] if leaf_dirty else SPAN
@@ -703,6 +725,8 @@ if __name__ == '__main__':
                                              'block-read-four-edits',
                                              'block-read-pending-serial', 'block-read-pending-overlap',
                                              'block-read-pending-partial', 'block-read-pending-plain',
+                                             'block-read-pending-cross-serial', 'block-read-pending-cross-overlap',
+                                             'block-read-pending-cross-partial', 'block-read-pending-cross-plain',
                                              'block-read-disjoint-overlap',
                                              'block-read-pair-serial', 'block-read-pair-overlap',
                                              'block-read-pair-gap', 'block-read-pair-gap-overlap',
