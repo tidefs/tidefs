@@ -342,6 +342,25 @@ witness-refuse|witness-refuse-body)
     esac
     exit 0
     ;;
+reuse-mirror-readmission)
+    [ "$($bb cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
+    mount_pool /dev/vdb
+    tidefsctl device status "$pool" --json > /status-devices.out
+    guid=$($bb sed -n 's/.*"device_guid"[[:space:]]*:[[:space:]]*"\([[:xdigit:]]\{32\}\)".*/\1/p' /status-devices.out | $bb tail -n 1)
+    [ "${#guid}" = 32 ]
+    tidefsctl device offline "$pool" "$guid" --json >/status-offline.out
+    $bb grep -Eq '"operational_state"[[:space:]]*:[[:space:]]*"Offline"' /status-offline.out
+    echo M2:mirror-readmission-offline
+    tidefsctl device online "$pool" "$guid" --json >/status-online.out 2>/status-online.err
+    $bb grep -Eq '"operational_state"[[:space:]]*:[[:space:]]*"Online"' /status-online.out
+    $bb grep -Eq '"verified_receipts"[[:space:]]*:[[:space:]]*[1-9][0-9]*' /status-online.out
+    echo M2:mirror-readmission-complete
+    tidefsctl pool export "$pool"
+    wait "$owner"
+    ! mounted
+    echo M2:mirror-readmission-exported
+    exit 0
+    ;;
 reuse-mirror-churn|reuse-mirror-cut|reuse-mirror-resume|reuse-mirror-cold)
     $bb dmesg -n 1
     [ "$($bb cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
