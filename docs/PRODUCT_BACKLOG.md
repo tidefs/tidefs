@@ -17760,6 +17760,20 @@ placement for the next checkpoint. The two-selector test verified these
 ranges and the append markers after reopening a disposable raw member; it
 used dummy payloads, not filesystem publications.
 
+A 256 MiB mounted comparison packed a small reclaim queue into one page
+without changing the existing encoding or selector. In both profiles, the
+second full-file truncate used 22,837 append bytes instead of 51,253 before
+ordinary retirement. Retirement and queue cleanup still used another 69,185
+bytes, leaving no ordinary credit. Delaying that retirement and trying
+inventory selection first left the prior frontier unchanged: the first
+candidate would omit 4,236,197 bytes and open an 8,462,336-byte window, but
+the planner required at least the previous 8,487,934-byte tail. Both mounted
+variants failed the repeated copy. The smaller window is not a proven grant.
+This cut makes total append bytes the wrong sole comparison: test complete
+placement of the detached body, selecting publication, and next continuation
+above the unchanged recovery reserve. Session three retains placement;
+session five owns the exact mounted charge and post-selection recheck.
+
 **Taken — session three, paired placement for mounted refill:** build a
 bounded raw allocator search for two complete framed demands. The second
 checkpoint must stage its descriptor and whole copies outside the first
