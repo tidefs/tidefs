@@ -269,6 +269,14 @@ fn named_volume_detach_preserves_owner_sibling_and_data() {
     json(ctl().args(["fs", "mount", &pool.name]).arg(&pool.mount));
     let root_marker = pool.mount.join("marker");
     fs::write(&root_marker, b"FUSE stays live while volumes detach").unwrap();
+    let export = ctl().args(["pool", "export", &pool.name]).output().unwrap();
+    assert!(!export.status.success(), "{export:?}");
+    assert!(
+        String::from_utf8_lossy(&export.stderr).contains("tidefsctl volume detach"),
+        "{export:?}"
+    );
+    assert_eq!(status()["pid"], imported["pid"]);
+    assert_eq!(fs::read(&root_marker).unwrap(), b"FUSE stays live while volumes detach");
     let bytes = [0x56; 4096];
     let open = |path: &Path| fs::OpenOptions::new().read(true).write(true).open(path).unwrap();
     let held = open(&first_device);

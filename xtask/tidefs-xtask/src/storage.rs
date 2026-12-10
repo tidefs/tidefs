@@ -1480,6 +1480,7 @@ pub fn check_fuse_mount_path_current_workspace() -> Result<(), StorageCheckError
         "apps/tidefs-posix-filesystem-adapter-daemon/src/lib.rs",
         "apps/tidefs-posix-filesystem-adapter-daemon/src/fuse_vfs_adapter.rs",
         "apps/tidefsctl/src/commands/mount.rs",
+        "apps/tidefsctl/src/commands/pool.rs",
         "flake.nix",
     ] {
         check_required_file(&root, rel, &mut missing);
@@ -1499,11 +1500,19 @@ pub fn check_fuse_mount_path_current_workspace() -> Result<(), StorageCheckError
         &root,
         "apps/tidefsctl/src/commands/mount.rs",
         &[
-            "PoolMountRuntimeArgs",
-            "PoolMountArgs",
-            "pool_import_owned",
+            "fn serve_imported",
+            "pool_import_owned_for_filesystem_mount",
             "MountAuthority::standalone",
-            "tidefs_posix_filesystem_adapter_daemon::run_mount",
+            "tidefs_posix_filesystem_adapter_daemon::run_imported_pool",
+        ],
+        &mut missing,
+    );
+    check_source_markers(
+        &root,
+        "apps/tidefsctl/src/commands/pool.rs",
+        &[
+            "super::mount::serve_imported",
+            "AutoMount::prepare_import",
         ],
         &mut missing,
     );
@@ -1545,7 +1554,7 @@ pub fn check_fuse_mount_path_current_workspace() -> Result<(), StorageCheckError
             "pkgs.fuse3",
             "boot.kernelModules = [ \"fuse\" \"virtio_console\" ]",
             "test -e /dev/fuse",
-            "tidefsctl pool mount",
+            "tidefsctl pool import",
             "buildRustPackage",
             "cargoLock.lockFile",
         ],

@@ -1834,7 +1834,7 @@ fn shutdown_with_block_admission_closed(
         .map_err(|_| "active block export lock poisoned")?;
     if let Some(volume) = state.active.keys().find(|volume| Some(volume.as_str()) != block_export.original.as_deref()) {
         return Err(format!(
-            "block attachment '{volume}' is busy; close its block users and stop the foreground block attach before exporting"
+            "block attachment '{volume}' is busy; close its block users and run 'tidefsctl volume detach <pool>/{volume}' before exporting"
         ));
     }
     require_original_serving(block_export, &state)?;

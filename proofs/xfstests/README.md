@@ -612,7 +612,8 @@ proofs/xfstests/run-mounted-rows.sh /absolute/path/to/built-xfstests generic/001
 Pass just `generic/001` to run the copy test alone, or use `run-mounted-links.sh`
 as before to run just `004` and `002`. The runner rejects unknown or duplicate
 rows before creating a pool. It creates a sparse 2 GiB pool device in a
-private directory under `/tmp`, then starts `tidefsctl pool mount`. It checks the mount source and type
+private directory under `/tmp`, then starts `tidefsctl pool import --foreground`.
+It checks the mount source and type
 around each row, and requires a separate four-line `check.log` accepted by the
 single-row decoder. Each upstream `check` inherits the mount in a private mount
 namespace (`unshare --mount --propagation private`). This lets its section

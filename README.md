@@ -225,15 +225,16 @@ with automatic mounting enabled; an explicit mount attaches only its target. Cre
 
 `tidefsctl pool export <pool>` unmounts its filesystems and stops the FUSE owner.
 If that owner is serving a named ublk volume, export refuses before unmounting.
-Close the block users and stop the foreground `tidefsctl block attach` process,
-then retry export.
+Close the block users, run `tidefsctl vol detach <pool>/<volume>` for each
+attached volume, and then retry export.
 To reopen an exported pool, set the same authentication key and run
 `tidefsctl pool import <pool> --devices <device>...`. This starts the
 userspace owner and mounts the root filesystem. Use `--mountpoint <path>`
 to choose the destination; otherwise the command reports the private
 runtime mountpoint. Use `--no-mount` to start the owner without mounting a
 filesystem. The pool stays imported, answers `pool status`, and can be
-exported without a mount. Repeating an import never changes existing mounts. `--owner userspace` is the explicit form of the default.
+exported without a mount. Repeating an import never changes existing mounts.
+`--owner userspace` is the explicit form of the default.
 `--owner kernel` (also `native`) is rejected before opening member devices:
 the existing kernel validation mount does not implement a Pool owner that can
 outlive a filesystem mount. TideFS does not substitute a FUSE owner for a
@@ -246,12 +247,14 @@ and waits for the selected device to drain and close. Close block users
 first; if the kernel cannot safely stop the device, detach refuses.
 Neither operation changes the mount state or exports the pool.
 
-To serve named volumes without mounting FUSE, start `tidefsctl block attach
-<pool>/<volume> --devices <device>...` in the foreground. While it serves the
-Pool, run `tidefsctl block attach <pool>/<other-volume>` in another terminal.
+Use `pool import --no-mount` and `vol attach` for a userspace pool with no
+mounted filesystems. In the separate standalone block-owner mode, start
+`tidefsctl block attach <pool>/<volume> --devices <device>...` in the foreground.
+While it serves the Pool, use `tidefsctl vol attach <pool>/<other-volume>` for
+additional volumes.
 `tidefsctl pool status <pool>` shows the Linux device path for each attached
-volume. Before exporting the Pool, close users of each additional device and
-stop its foreground attach process. The original disk can recover in place
+volume. Before exporting the Pool, close block users and detach the additional
+volumes. The original disk can recover in place
 after owner loss in the same boot; attach the original volume first with its
 members, then attach the other volumes by name and reopen their new devices.
 An already-open descriptor on an old sibling disk does not follow the volume.
