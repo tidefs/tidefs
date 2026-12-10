@@ -95,6 +95,9 @@ pub(crate) struct RawPoolCheckpointProjection {
     pub(crate) pool_guid: [u8; 16],
     pub(crate) epoch: u64,
     pub(crate) generation: u64,
+    // Older, same-roster replacement receipts authenticated on this member.
+    // The queue binds the corresponding evidence to the exact source birth.
+    pub(crate) older_replacements: BTreeMap<u64, DeadObjectReplacementReceipt>,
 }
 
 // A reclaim cursor may offer a different batch without any intervening
@@ -198,9 +201,24 @@ impl RawPoolCheckpointProjection {
             && entry.death_commit_group <= self.generation
             && entry.enqueued_at_txg <= self.generation
             && entry.replacement_receipt.is_none_or(|receipt| {
-                receipt.object_key == entry.object_id
-                    && receipt.receipt_epoch == self.epoch
-                    && receipt.receipt_generation <= self.generation
+                if receipt.object_key != entry.object_id {
+                    return false;
+                }
+                if receipt.receipt_epoch == self.epoch {
+                    return receipt.receipt_generation <= self.generation;
+                }
+                if receipt.receipt_epoch >= self.epoch
+                    || receipt.receipt_generation != entry.death_commit_group
+                    || receipt.receipt_generation != entry.enqueued_at_txg
+                {
+                    return false;
+                }
+                // A topology bump alone does not vouch for a queued
+                // replacement. Match all placement evidence, not the epoch
+                // or generation ceiling alone, before consuming this row.
+                self.older_replacements.get(&receipt.receipt_generation).is_some_and(|expected| {
+                    DeadObjectReplacementReceipt { object_key: entry.object_id, ..*expected } == receipt
+                })
             })
     }
 }
