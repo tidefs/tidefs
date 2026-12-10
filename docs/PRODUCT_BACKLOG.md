@@ -6940,6 +6940,12 @@ backing, physical power loss, FPGA, or matched performance.
 
 ### Exact-package M2–M4 VM run
 
+**Taken — release integration (b851), current candidate M2 correspondence.**
+Run the disk rotation guard, file-backed receipt replay and circuit/RTL
+checks on frozen `tidefs/tidefs@6aa4b1809`. If the locked Nix package installs,
+exercise acknowledged replacement and flush followed by the two VM cuts
+on that same source. Keep hardware power and physical FPGA gates open.
+
 **VM durability and guest reset on the native mount cutover package.**
 The offline Nix package from `tidefs/tidefs@a64cd422d76f8b029b4ff289131d8986f53aea17`
 installed in fresh profiles and matched the CLI digest in the packaged
