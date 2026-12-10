@@ -6891,6 +6891,12 @@ checks correspondence, not electrical loss or execution on an FPGA.
 
 ### M2: mirror replacement after VM loss on the installed guest-carrier package
 
+**Taken — release integration (b851), mirror rebuild through supervised import.**
+Use the installed default package from `tidefs/tidefs@ffd1bce15` to cut the VM
+before the first replacement write and after a synced prefix. Verify exact
+mounted degraded reads, refusal of a different target, and cold readback
+from the completed replacement after writable import, scrub and export.
+
 The installed `598684abd0773b4a650c16e15181009df7646042` CLI passed both
 `validation/power-cut/run.py --mirror-rebuild` phases with its archived
 fixtures, QEMU 8.2.2 and the pinned Linux 7.0.0 kernel. The fixture killed
