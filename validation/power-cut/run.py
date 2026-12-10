@@ -137,7 +137,7 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_
         poll.register(vm.stdout, selectors.EVENT_READ)
         pressure = (opts.ordinary_fuse_pressure or opts.mixed_pressure or
                     opts.mixed_resize_pressure or opts.mixed_hold_pressure)
-        seconds = 420 if opts.mixed_pressure_mirror or opts.ordinary_ublk_reuse else 220 if pressure else 55
+        seconds = 420 if opts.mixed_pressure_mirror or opts.ordinary_ublk_reuse or opts.raw_inventory_fence else 220 if pressure else 55
         deadline = time.monotonic() + seconds
         pending = b''
         try:
@@ -373,6 +373,14 @@ def mixed_export(opts):
 
 
 def ordinary_ublk_fence(opts):
+    if opts.raw_inventory_fence:
+        disk = opts.artifacts / 'singleton.raw'
+        with disk.open('xb') as image:
+            image.truncate(16 << 20)
+        boot(opts, 'volume-fence-inventory-inject', disk,
+             cut_when=('M2:raw-inventory-selector-injected ', 'M2:raw-inventory-fence-refused'))
+        boot(opts, 'volume-fence-inventory-recover', disk, expect=('M2:raw-inventory-fence-reopened',))
+        return
     disk = opts.artifacts / 'singleton.raw'
     with disk.open('xb') as image:
         image.truncate(128 << 20)
@@ -543,6 +551,8 @@ def main():
                        help='exercise clean refusal, export and cold reopen on 64 MiB plus the selected member size')
     modes.add_argument('--ordinary-first-publication', action='store_true',
                        help='cut the first writable Pool mount before a catalog is selected')
+    p.add_argument('--raw-inventory-fence', action='store_true',
+                   help='with --ordinary-ublk-fence, inject a raw inventory selection error instead')
     p.add_argument('--standalone-export', choices=('busy', 'unsupported', 'retired'),
                    help='also check standalone export refusal or recovery after a label-write failure')
     p.add_argument('--mixed-receipt', choices=('prepare', 'select'),
@@ -557,6 +567,8 @@ def main():
     opts = p.parse_args()
     if opts.require_mirror_batch and not (opts.mixed_mirror and opts.mixed_receipt and not opts.mixed_erasure):
         p.error('--require-mirror-batch requires a replicated --mixed-mirror with --mixed-receipt')
+    if opts.raw_inventory_fence and (not opts.ordinary_ublk_fence or opts.standalone_export):
+        p.error('--raw-inventory-fence requires --ordinary-ublk-fence without --standalone-export')
     if opts.standalone_export and not opts.ordinary_ublk_fence:
         p.error('--standalone-export requires --ordinary-ublk-fence')
     if not opts.mixed_mirror and (opts.mixed_receipt or opts.mixed_erasure):

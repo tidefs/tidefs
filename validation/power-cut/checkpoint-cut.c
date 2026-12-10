@@ -288,6 +288,28 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
 {
     ssize_t (*real)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
     if (!real) _exit(33);
+    // Fail the first selecting write of a real inventory, not serial span
+    // rotation or receipt selection. The staged descriptor is already durable.
+    if (count == 88 && (offset == 274432 || offset == 278528) &&
+        !memcmp(buf, "TFRAWSEL", 8) && access("/fail-raw-inventory-selector", F_OK) == 0) {
+        struct stat target, opened;
+        if (stat("/dev/vda", &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode))
+            _exit(75);
+        if (opened.st_rdev == target.st_rdev) {
+            uint64_t generation = le64_at((const unsigned char *)buf + 8);
+            uint64_t tip = le64_at((const unsigned char *)buf + 16);
+            unsigned char descriptor[80];
+            if (pread(fd, descriptor, sizeof(descriptor), tip) != sizeof(descriptor) ||
+                memcmp(descriptor, "TFRAWDES", 8) || le64_at(descriptor + 8) != generation)
+                _exit(76);
+            if (le64_at(descriptor + 72) != 0 && unlink("/fail-raw-inventory-selector") == 0) {
+                if (offset != 274432 + (off64_t)(generation & 1) * 4096) _exit(77);
+                mark("raw-inventory-selector-injected", offset, generation);
+                errno = EIO;
+                return -1;
+            }
+        }
+    }
     if (count == sizeof(selector_bytes) && (offset == 282624 || offset == 286720) &&
         access("/cut-selector", F_OK) == 0 && access("/arm", F_OK) == 0) {
         struct stat target, opened;

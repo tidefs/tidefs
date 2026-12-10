@@ -328,6 +328,21 @@ static void volume_fence(const char *phase, const char *path)
         CHECK(fsync(fd) == 0);
     } else if (strcmp(phase, "volume-fence-verify-seed") == 0) {
         fence_pages(fd, 0x35);
+    } else if (strcmp(phase, "volume-fence-inventory-churn") == 0) {
+        // Force inventory retirement while leaving both acknowledged guards
+        // untouched. The fault can arrive on the idle worker or this writer.
+        for (unsigned write = 1; write <= 4096; ++write) {
+            memset(page, (write % 251) + 1, sizeof(page));
+            int issued = pwrite(fd, page, FRAME, (256 + write % 32) * FRAME) == FRAME;
+            int synced = issued && fdatasync(fd) == 0;
+            if (access("/fail-raw-inventory-selector", F_OK) != 0) {
+                CHECK(errno == ENOENT);
+                CHECK(close(fd) == 0);
+                return;
+            }
+            CHECK(synced);
+        }
+        CHECK(!"inventory fault was not reached");
     } else if (strcmp(phase, "volume-fence-refuse") == 0) {
         fence_pages(fd, 0x35);
         errno = 0;

@@ -16074,6 +16074,8 @@ mod block_device_open_tests {
 
         let frontier = store.next_sequence;
         if damage_copy {
+            let gate = Arc::new(RawMutationGate::new(true));
+            store.install_pool_raw_mutation_guard(Arc::clone(&gate));
             let plan = store
                 .plan_raw_checkpoint(&[], true, &[], &[], None)
                 .unwrap()
@@ -16104,6 +16106,10 @@ mod block_device_open_tests {
             assert!(store
                 .ensure_writable("test refused raw checkpoint")
                 .is_err());
+            assert!(gate.transition_requires_reopen());
+            gate.set_receipt_allowed(false);
+            gate.set_receipt_allowed(true);
+            assert!(!gate.allows_mutation());
             drop(store);
             let cold = LocalObjectStore::open_block_device_read_only_existing(
                 &image,

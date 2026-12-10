@@ -43,6 +43,15 @@ check_pool_access() {
     $bb grep -Eq '"access"[[:space:]]*:[[:space:]]*"'"$access"'"' /status-access.out
     $bb grep -Eq "^  access:[[:space:]]*$access\$" /status-access-text.out
 }
+wait_for_inventory_status() {
+    # The fresh owner's idle retirement can briefly hold the Pool after
+    # the disk starts serving. Only retry the documented live refusal.
+    tries=0
+    until tidefsctl pool status "$pool" --json > /status-access.out; do
+        $bb grep -Eq '"kind"[[:space:]]*:[[:space:]]*"owner_busy"' /status-access.out
+        tries=$((tries+1)); [ "$tries" -lt 200 ]; $bb sleep 0.05
+    done
+}
 fail_sibling_resize() {
     : > /fail-named-final-sync
     if tidefsctl volume resize "$pool/sibling" --size 12582912 >/resize.log 2>&1; then
@@ -81,6 +90,45 @@ fuse-recover)
     tidefsctl pool export "$pool"
     wait "$owner"
     echo M2:fuse-owner-status-reopened-exact
+    exit 0
+    ;;
+inventory-inject)
+    # Expected block errors stay in dmesg, not inside console markers.
+    $bb dmesg -n 1
+    [ "$($bb cat /sys/block/vda/size)" = 32768 ] && [ ! -e /dev/vdb ]
+    tidefsctl pool create "$pool" --no-mount --devices /dev/vda
+    tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
+    export LD_PRELOAD=/checkpoint-cut.so
+    attach
+    m2-consumer volume-fence-seed /dev/ublkb0
+    check_pool_access ReadWrite
+    : > /fail-raw-inventory-selector
+    m2-consumer volume-fence-inventory-churn /dev/ublkb0
+    # Keep both observations even when the carrier fails the regression.
+    status_rc=0; io_rc=0
+    (set -e; check_pool_access ReopenRequired) & status_pid=$!
+    m2-consumer volume-fence-refuse /dev/ublkb0 || io_rc=$?
+    wait "$status_pid" || status_rc=$?
+    [ "$status_rc" = 0 ] && [ "$io_rc" = 0 ] || exit 1
+    echo M2:raw-inventory-fence-refused
+    while :; do $bb sleep 30; done
+    ;;
+inventory-recover)
+    attach
+    wait_for_inventory_status
+    m2-consumer volume-fence-recover /dev/ublkb0
+    check_pool_access ReadWrite
+    $bb timeout 12 tidefsctl pool export "$pool"
+    wait "$owner"
+    [ ! -e /dev/ublkb0 ] && [ ! -e /dev/ublkc0 ]
+    attach
+    wait_for_inventory_status
+    m2-consumer volume-fence-verify /dev/ublkb0
+    check_pool_access ReadWrite
+    $bb timeout 12 tidefsctl pool export "$pool"
+    wait "$owner"
+    [ ! -e /dev/ublkb0 ] && [ ! -e /dev/ublkc0 ]
+    echo M2:raw-inventory-fence-reopened
     exit 0
     ;;
 witness-write)
