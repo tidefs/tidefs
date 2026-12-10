@@ -10242,6 +10242,11 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, EC prepare readback evidence:** separate physical
+range readback and record verification from mutable Store authority.
+Retain synchronous installation, exact receipt checks and existing
+publication order. Test short readback through ordinary FUSE.
+
 **Held EC content prepare:** private Linux FUSE fixture `d0eb6bb81`
 held a real member sync during the first file's data prepare, not the
 later grouped drain or final root barrier. On four runs, an aligned
