@@ -360,14 +360,13 @@ fn check_extent_reference_integrity(
 
     let keyspace = FilesystemObjectKeyspace::new(state.dataset_id());
     for (&inode_id, map) in extent_maps.iter() {
-        let ext_key = state
-            .last_extent_map_write_tx
-            .get(&inode_id)
-            .copied()
-            .map(|birth| crate::transaction_extent_map::encode(inode_id, birth, map))
-            .transpose()?
-            .map(|bytes| crate::transaction_extent_map::object_key(keyspace, &bytes));
-        if ext_key.is_none_or(|key| !store.contains_key(key)) {
+        let mut present = false;
+        if let Some(birth) = state.last_extent_map_write_tx.get(&inode_id) {
+            let encoded = crate::transaction_extent_map::encode_storage(inode_id, *birth, map)?;
+            present = encoded.pages.iter().chain(std::iter::once(&encoded.root))
+                .all(|bytes| store.contains_key(crate::transaction_extent_map::object_key(keyspace, bytes)));
+        }
+        if !present {
             report.add_finding(FsckFinding {
                 category: FsckCategory::ExtentReferenceIntegrity,
                 severity: FsckSeverity::Error,

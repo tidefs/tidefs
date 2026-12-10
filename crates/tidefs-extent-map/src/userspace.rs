@@ -1569,6 +1569,15 @@ impl ExtentMap {
     ///                  (format magic "VXPM", self-describing representation)
     /// ```
     pub fn serialize(&self, writer: &mut impl std::io::Write) -> Result<(), ExtentMapError> {
+        self.serialize_tracking(writer)?;
+        self.inner.serialize(writer)?;
+        writer.flush().map_err(|_| ExtentMapError::Corrupt)
+    }
+
+    /// Serialize the VXMP header
+    /// and ID/refcount tables. The inner map follows in an independent stream
+    /// so growing these tables cannot move every inner-map page boundary.
+    pub fn serialize_tracking(&self, writer: &mut impl std::io::Write) -> Result<(), ExtentMapError> {
         writer
             .write_all(b"VXMP")
             .map_err(|_| ExtentMapError::Corrupt)?;
@@ -1613,9 +1622,6 @@ impl ExtentMap {
                 .map_err(|_| ExtentMapError::Corrupt)?;
         }
 
-        // Delegate extent payload to the polymorphic inner map serializer.
-        self.inner.serialize(writer)?;
-        writer.flush().map_err(|_| ExtentMapError::Corrupt)?;
         Ok(())
     }
 

@@ -5228,42 +5228,11 @@ fn manifest_extent_maps(
     BTreeMap<InodeId, tidefs_extent_map::ExtentMap>,
     BTreeMap<InodeId, u64>,
 )> {
-    let mut extent_maps = BTreeMap::new();
-    let mut last_extent_map_write_tx = BTreeMap::new();
-    let mut entries = entries
-        .iter()
-        .filter(|entry| entry.role == TransactionManifestObjectRole::TransactionExtentMap)
-        .peekable();
-    if entries.peek().is_none() {
-        return Ok((extent_maps, last_extent_map_write_tx));
-    }
-
-    for entry in entries {
-        let bytes = recovery_object_bytes(store, candidate_objects, entry.object_key)?.ok_or(
-            FileSystemError::CorruptState {
-                reason: "transaction manifest references a missing extent map",
-            },
-        )?;
-        if checksum64(&bytes) != entry.checksum {
-            return Err(FileSystemError::CorruptState {
-                reason: "transaction extent-map checksum mismatch",
-            });
-        }
-        let (inode_id, birth, extent_map) = crate::transaction_extent_map::decode_owned(
-            &bytes,
-            entry.object_key,
-            transaction_id,
-            keyspace,
-            inodes,
-        )?;
-        if extent_maps.insert(inode_id, extent_map).is_some() {
-            return Err(FileSystemError::CorruptState {
-                reason: "transaction manifest contains duplicate extent maps for an inode",
-            });
-        }
-        last_extent_map_write_tx.insert(inode_id, birth);
-    }
-    Ok((extent_maps, last_extent_map_write_tx))
+    crate::transaction_extent_map::load_records(entries, transaction_id, keyspace, inodes, |key| {
+        recovery_object_bytes(store, candidate_objects, key)?.ok_or(FileSystemError::CorruptState {
+            reason: "transaction manifest references a missing extent map",
+        })
+    })
 }
 
 fn load_state_from_superblock_for_content_inspection(
@@ -6942,6 +6911,47 @@ mod receipt_validation_tests {
         fs.store.pool_mut().put(DeviceIoClass::Metadata, entry.object_key, &valid).unwrap();
         assert_eq!(evidence.observe(fs.store.pool(), &entry, &root, keyspace).unwrap(), (None, true));
         assert_eq!(evidence.observe(fs.store.pool(), &entry, &root, keyspace).unwrap(), (None, false));
+    }
+
+    #[test]
+    fn paged_extent_maps_reassemble_exactly_and_reject_mixed_roots() {
+        use crate::transaction_extent_map::{encode_storage, object_key};
+        use tidefs_extent_map::ExtentMap;
+        let path = temp_dir("extent-map-pieces");
+        let store = make_store(&path);
+        let keyspace = FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID);
+        let mut inodes = (*initial_state().inodes).clone();
+        let inode = InodeId(7);
+        inodes.insert(inode, make_file_inode(7, 1, 0));
+        let mut map = ExtentMap::new();
+        for i in 0..400 { map.allocate(i * 8192, 4096).unwrap(); }
+        let old = encode_storage(inode, 4, &map).unwrap();
+        map.allocate(400 * 8192, 4096).unwrap();
+        let next = encode_storage(inode, 5, &map).unwrap();
+        assert!(old.pages.len() > 3 && next.pages.iter().any(|p| old.pages.contains(p)));
+        let reopen = |rows: Vec<&Vec<u8>>| {
+            let entries = rows.iter().map(|b| TransactionManifestEntry {
+                role: TransactionManifestObjectRole::TransactionExtentMap,
+                object_key: object_key(keyspace,b), checksum: checksum64(b),
+            }).collect::<Vec<_>>();
+            let objects = entries.iter().zip(rows).map(|(e,b)| (e.object_key,b.clone())).collect();
+            manifest_extent_maps(&store, &entries, Some(&objects), 5, &inodes, keyspace)
+        };
+        let rows = |p: &crate::transaction_extent_map::EncodedMap| -> Vec<Vec<u8>> {
+            p.pages.iter().chain([&p.root]).cloned().collect()
+        };
+        let old_rows = rows(&old);
+        let next_rows = rows(&next);
+        let (got,births) = reopen(next_rows.iter().rev().collect()).unwrap();
+        assert_eq!(births[&inode], 5);
+        let mut expected = Vec::new(); map.serialize(&mut expected).unwrap();
+        let mut actual = Vec::new(); got[&inode].serialize(&mut actual).unwrap();
+        assert_eq!(expected, actual);
+        assert_eq!(reopen(old_rows.iter().collect()).unwrap().1[&inode], 4);
+        assert!(reopen(next_rows.iter().skip(1).collect()).is_err());
+        assert!(reopen(next.pages.iter().chain([&old.root]).collect()).is_err());
+        assert!(reopen(next_rows.iter().chain([&next.pages[0]]).collect()).is_err());
+        drop(store); let _ = std::fs::remove_dir_all(path);
     }
 
     #[test]

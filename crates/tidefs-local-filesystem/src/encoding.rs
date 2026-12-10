@@ -903,7 +903,7 @@ mod replication_encoding {
                 decode_snapshot_record(payload)?;
             }
             ChangedRecordObjectRole::TransactionExtentMap => {
-                crate::transaction_extent_map::decode(payload).map_err(|error| FileSystemError::Decode {
+                crate::transaction_extent_map::validate_record(payload).map_err(|error| FileSystemError::Decode {
                     object: "local filesystem send/receive stream",
                     reason: match error {
                         FileSystemError::CorruptState { reason: "transaction extent map has trailing bytes" } => "extent-map changed-record payload has trailing bytes",
@@ -2383,10 +2383,9 @@ mod tests {
     #[cfg(feature = "replication-io")]
     #[test]
     fn changed_record_version_authority_rejects_extent_map_payload_trailing_bytes() {
-        let mut payload = Vec::new();
-        tidefs_extent_map::ExtentMap::default()
-            .serialize(&mut payload)
-            .expect("serialize empty extent map");
+        let mut payload = crate::transaction_extent_map::encode(
+            InodeId::new(7), 3, &tidefs_extent_map::ExtentMap::default(),
+        ).expect("encode a valid bound extent map");
         payload.push(0);
         let record = ChangedObjectRecord {
             role: ChangedRecordObjectRole::TransactionExtentMap,

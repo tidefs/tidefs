@@ -34,6 +34,10 @@ trait TransactionMetadataStore {
     fn get_transaction_metadata(&self, key: ObjectKey) -> Result<Option<Vec<u8>>>;
 
     fn put_transaction_metadata(&mut self, key: ObjectKey, payload: &[u8]) -> Result<()>;
+
+    fn put_extent_page(&mut self, key: ObjectKey, payload: &[u8]) -> Result<()> {
+        self.put_transaction_metadata(key, payload)
+    }
 }
 
 impl TransactionMetadataStore for LocalObjectStore {
@@ -109,6 +113,9 @@ struct PoolTransactionMetadataBatch<'a> {
     pool: &'a Pool,
     pending: BTreeMap<ObjectKey, Vec<u8>>,
     prior_pages: Option<&'a VerifiedPages>,
+    // These content-derived keys do not change with the proposed transaction
+    // number. They still pass through the Pool's strict immutable batch seal.
+    extent_pages: BTreeSet<ObjectKey>,
 }
 
 impl<'a> PoolTransactionMetadataBatch<'a> {
@@ -117,7 +124,14 @@ impl<'a> PoolTransactionMetadataBatch<'a> {
             pool,
             pending: BTreeMap::new(),
             prior_pages: None,
+            extent_pages: BTreeSet::new(),
         }
+    }
+
+    fn transaction_keys_are_vacant(&self) -> Result<bool> {
+        Ok(self.pool.prepublication_metadata_keys_are_vacant(
+            self.pending.keys().filter(|key| !self.extent_pages.contains(*key)).copied(),
+        )?)
     }
 
     fn into_entries(self) -> Vec<(ObjectKey, Vec<u8>)> {
@@ -143,6 +157,12 @@ impl TransactionMetadataStore for PoolTransactionMetadataBatch<'_> {
             return Ok(());
         }
         self.pending.insert(key, payload.to_vec());
+        Ok(())
+    }
+
+    fn put_extent_page(&mut self, key: ObjectKey, payload: &[u8]) -> Result<()> {
+        self.put_transaction_metadata(key, payload)?;
+        self.extent_pages.insert(key);
         Ok(())
     }
 }
@@ -852,12 +872,9 @@ fn stage_state_with_pool_at_transaction(
             prior_index.is_some().then_some(&mut writes),
             prior_pages,
         )?;
-        // Probe the exact staged batch, including any independently
-        // durable manifest page of a previously interrupted attempt.
-        if !batch
-            .pool
-            .prepublication_metadata_keys_are_vacant(batch.pending.keys().copied())?
-        {
+        // An occupied transaction-keyed manifest page also forces a new
+        // number. An extent page, in contrast, is independent of that number.
+        if !batch.transaction_keys_are_vacant()? {
             let stride = stride.ok_or(FileSystemError::Unsupported {
                 operation: "stage exact filesystem transaction",
                 reason: "transaction identity is occupied",
@@ -1546,71 +1563,43 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
             continue;
         }
         let role = TransactionManifestObjectRole::TransactionExtentMap;
-        let (ext_key, ext_bytes) = if let Some(prior) = prior_manifest {
-            let birth = state
-                .last_extent_map_write_tx
-                .get(&inode_id)
-                .copied()
-                .filter(|&birth| birth != 0 && birth <= prior.manifest.transaction_id);
-            let mut bytes = crate::transaction_extent_map::encode(
-                inode_id, birth.unwrap_or(transaction_id), extent_map,
-            )?;
-            if birth.is_some() {
-                let key = crate::transaction_extent_map::object_key(keyspace, &bytes);
-                if let Some(entry) = prior.entry(key) {
-                    if entry.role != role || entry.checksum != checksum64(&bytes) {
-                        return Err(FileSystemError::CorruptState {
-                            reason: "immutable extent map does not match authenticated predecessor",
-                        });
-                    }
-                    manifest_entries.push(entry.clone());
-                    continue;
-                }
-                crate::transaction_extent_map::set_birth(&mut bytes, transaction_id);
-            }
-            (
-                crate::transaction_extent_map::object_key(keyspace, &bytes),
-                bytes,
-            )
-        } else if receive_extent_maps {
-            let birth = state
-                .last_extent_map_write_tx
-                .get(&inode_id)
-                .copied()
-                .ok_or(FileSystemError::CorruptState {
-                    reason: "received immutable extent map has no birth",
-                })?;
-            let bytes = crate::transaction_extent_map::encode(inode_id, birth, extent_map)?;
-            (crate::transaction_extent_map::object_key(keyspace, &bytes), bytes)
+        let prior_birth = state.last_extent_map_write_tx.get(&inode_id).copied();
+        let birth = if receive_extent_maps {
+            prior_birth.ok_or(FileSystemError::CorruptState {
+                reason: "received immutable extent map has no birth",
+            })?
         } else {
-            let bytes =
-                crate::transaction_extent_map::encode(inode_id, transaction_id, extent_map)?;
-            (
-                crate::transaction_extent_map::object_key(keyspace, &bytes),
-                bytes,
-            )
+            prior_birth.filter(|birth| prior_manifest.is_some_and(|p| {
+                *birth != 0 && *birth <= p.manifest.transaction_id
+            })).unwrap_or(transaction_id)
         };
-        if receive_extent_maps {
-            // Exact retained records can already have been staged by an
-            // imported snapshot or an interrupted receive into this target.
-            match store.get_transaction_metadata(ext_key)? {
-                Some(bytes) if bytes == ext_bytes => {},
-                Some(_) => return Err(FileSystemError::CorruptState {
-                    reason: "received immutable extent map conflicts with target bytes",
-                }),
-                None => store.put_transaction_metadata(ext_key, &ext_bytes)?,
+        let mut encoded = crate::transaction_extent_map::encode_storage(inode_id, birth, extent_map)?;
+        let old_root = crate::transaction_extent_map::object_key(keyspace, &encoded.root);
+        let retained = prior_manifest.is_some_and(|p| p.entry(old_root).is_some());
+        if !retained {
+            if !receive_extent_maps { crate::transaction_extent_map::set_birth(&mut encoded.root, transaction_id); }
+            if let Some(writes) = writes.as_deref_mut() { writes.extent_maps.push(inode_id); }
+        }
+        for (is_page, bytes) in encoded.pages.iter().map(|p| (true, p)).chain([(false, &encoded.root)]) {
+            let key = crate::transaction_extent_map::object_key(keyspace, bytes);
+            let row = TransactionManifestEntry { role, object_key: key, checksum: checksum64(bytes) };
+            if let Some(entry) = prior_manifest.and_then(|prior| prior.entry(key)) {
+                if *entry != row {
+                    return Err(FileSystemError::CorruptState {reason: "immutable extent object does not match authenticated predecessor"});
+                }
+            } else if receive_extent_maps {
+                match store.get_transaction_metadata(key)? {
+                    Some(current) if current == *bytes => {},
+                    Some(_) => return Err(FileSystemError::CorruptState {reason: "received immutable extent object conflicts with target bytes"}),
+                    None => store.put_transaction_metadata(key, bytes)?,
+                }
+            } else if is_page {
+                store.put_extent_page(key, bytes)?;
+            } else {
+                store.put_transaction_metadata(key, bytes)?;
             }
-        } else {
-            store.put_transaction_metadata(ext_key, &ext_bytes)?;
+            manifest_entries.push(row);
         }
-        if let Some(writes) = writes.as_deref_mut() {
-            writes.extent_maps.push(inode_id);
-        }
-        manifest_entries.push(TransactionManifestEntry {
-            role,
-            object_key: ext_key,
-            checksum: checksum64(&ext_bytes),
-        });
     }
     drop(extent_maps);
 
@@ -1819,11 +1808,7 @@ mod prior_manifest_tests {
         let pending = batch.pending;
         pool.put_prepublication_metadata_batch(&[(key, exact.clone())])
             .unwrap();
-        let mut batch = PoolTransactionMetadataBatch {
-            pool: &pool,
-            pending,
-            prior_pages: None,
-        };
+        let mut batch = PoolTransactionMetadataBatch { pending, ..PoolTransactionMetadataBatch::new(&pool) };
         assert_eq!(
             get_pool_transaction_metadata(batch.pool, key)
                 .unwrap()
@@ -2509,16 +2494,9 @@ mod prior_manifest_tests {
             get_pool_transaction_metadata(&pool, manifest).unwrap(),
             None
         );
-        let batch = PoolTransactionMetadataBatch {
-            pool: &pool,
-            pending,
-            prior_pages: None,
-        };
+        let batch = PoolTransactionMetadataBatch { pending, ..PoolTransactionMetadataBatch::new(&pool) };
         assert!(batch.pending.contains_key(&lone_page));
-        assert!(!batch
-            .pool
-            .prepublication_metadata_keys_are_vacant(batch.pending.keys().copied())
-            .unwrap());
+        assert!(!batch.transaction_keys_are_vacant().unwrap());
         assert_eq!(
             get_pool_transaction_metadata(batch.pool, lone_page).unwrap(),
             Some(payload)
@@ -2527,6 +2505,32 @@ mod prior_manifest_tests {
             get_pool_transaction_metadata(batch.pool, manifest).unwrap(),
             None
         );
+
+        // Unlike a transaction-keyed manifest page, an extent page must not
+        // force another transaction number. It still has to pass the seal.
+        let map = {
+            let mut map = tidefs_extent_map::ExtentMap::new();
+            for i in 0..400 { map.allocate(i * 8192, 4096).unwrap(); }
+            map
+        };
+        let encoded = crate::transaction_extent_map::encode_storage(InodeId(7), first, &map).unwrap();
+        let bytes = &encoded.pages[0];
+        let key = crate::transaction_extent_map::object_key(keyspace, bytes);
+        pool.put_prepublication_metadata_batch(&[(key, bytes.clone())]).unwrap();
+        let receipt = pool.get_with_current_receipt(DeviceIoClass::Metadata, key).unwrap().unwrap();
+        let mut batch = PoolTransactionMetadataBatch::new(&pool);
+        batch.put_extent_page(key, bytes).unwrap();
+        assert!(batch.transaction_keys_are_vacant().unwrap());
+        let retry = batch.into_entries();
+        assert_eq!(retry, [(key, bytes.clone())]);
+        pool.put_prepublication_metadata_batch(&retry).unwrap();
+        assert_eq!(pool.get_with_current_receipt(DeviceIoClass::Metadata, key).unwrap(), Some(receipt.clone()));
+        let mut batch = PoolTransactionMetadataBatch::new(&pool);
+        batch.put_extent_page(key, b"conflict").unwrap();
+        assert!(batch.transaction_keys_are_vacant().unwrap());
+        let conflicting = batch.into_entries();
+        assert!(pool.put_prepublication_metadata_batch(&conflicting).is_err());
+        assert_eq!(pool.get_with_current_receipt(DeviceIoClass::Metadata, key).unwrap(), Some(receipt));
     }
 
     #[test]

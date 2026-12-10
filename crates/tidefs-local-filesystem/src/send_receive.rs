@@ -1105,8 +1105,6 @@ pub(crate) fn load_state_from_superblock_changed_records(
 
     let mut inodes = BTreeMap::new();
     let mut directories = BTreeMap::new();
-    let mut extent_maps = BTreeMap::new();
-    let mut last_extent_map_write_tx = BTreeMap::new();
     for (word_idx, word) in superblock.inode_allocation_bitmap.iter().enumerate() {
         let mut bits = *word;
         while bits != 0 {
@@ -1143,37 +1141,15 @@ pub(crate) fn load_state_from_superblock_changed_records(
             inodes.insert(inode_id, inode);
         }
     }
-    for entry in manifest_entries {
-        if entry.role != TransactionManifestObjectRole::TransactionExtentMap {
-            continue;
-        }
-        let record = records
-            .get(&entry.object_key)
-            .ok_or(FileSystemError::Decode {
-                object: "local filesystem send/receive root",
-                reason: "manifest extent-map entry is missing from changed-record stream",
-            })?;
-        if record.role != ChangedRecordObjectRole::TransactionExtentMap {
-            return Err(FileSystemError::Decode {
-                object: "local filesystem send/receive root",
-                reason: "extent-map changed-record role does not match manifest",
-            });
-        }
-        let (inode_id, birth, extent_map) = crate::transaction_extent_map::decode_owned(
-            &record.payload,
-            entry.object_key,
-            transaction_id,
-            crate::object_keys::FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
-            &inodes,
-        )?;
-        if extent_maps.insert(inode_id, extent_map).is_some() {
-            return Err(FileSystemError::Decode {
-                object: "local filesystem send/receive root",
-                reason: "transaction manifest contains duplicate extent maps for an inode",
-            });
-        }
-        last_extent_map_write_tx.insert(inode_id, birth);
-    }
+    let (extent_maps, last_extent_map_write_tx) = crate::transaction_extent_map::load_records(
+        manifest_entries, transaction_id,
+        crate::object_keys::FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
+        &inodes, |key| {
+            let record = records.get(&key).filter(|r| r.role == ChangedRecordObjectRole::TransactionExtentMap)
+                .ok_or(FileSystemError::Decode {object: "local filesystem send/receive root", reason: "missing extent-map changed record or wrong role"})?;
+            Ok(record.payload.clone())
+        },
+    )?;
     validate_loaded_state_changed_records(records, &inodes, &directories, is_incremental)?;
     // v3+: snapshots are stored as separate catalog objects, not in the superblock.
     // Send/receive transports the catalog entries separately via changed records.
@@ -3370,6 +3346,61 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read(), expected);
+    }
+
+    #[test]
+    fn full_and_incremental_receive_preserve_paged_extent_maps_and_grants() {
+        let source_root = tempfile::tempdir().unwrap();
+        let target_dir = tempfile::tempdir().unwrap();
+        let target_root = target_dir.path().join("received");
+        let options = StoreOptions::test_fast();
+        let source_key = RootAuthenticationKey::from_bytes32([0xC1; ROOT_AUTHENTICATION_KEY_LEN]);
+        let target_key = RootAuthenticationKey::from_bytes32([0xC2; ROOT_AUTHENTICATION_KEY_LEN]);
+        let mut source = LocalFileSystem::open_with_root_authentication_key(
+            source_root.path(), options.clone(), source_key,
+        ).unwrap();
+        source.create_file("/f", 0o600).unwrap();
+        source.set_auto_commit(false).unwrap();
+        let page = 4096usize;
+        let mut expected = vec![0; 320 * page];
+        source.fallocate_file("/f", 0, expected.len() as u64).unwrap();
+        for i in (0..320).step_by(2) {
+            let start = i * page;
+            expected[start..start + page].fill((1 + i % 251) as u8);
+            source.write_file("/f", start as u64, &expected[start..start + page]).unwrap();
+        }
+        source.sync_all().unwrap();
+        let base = source.create_snapshot("base").unwrap().source_root;
+        let full = source.export_changed_records().unwrap();
+        let page_keys = |export: &ChangedRecordExport| -> BTreeSet<_> {
+            export.roots.iter().find(|r| r.source_root.transaction_id == export.current_root.transaction_id)
+                .unwrap().records.iter().filter(|r| r.payload.starts_with(b"VFSEMPAG"))
+                .map(|r| r.object_key).collect()
+        };
+        let first = page_keys(&full);
+        assert!(first.len() > 2, "must transfer an actual multi-page map");
+        LocalFileSystem::receive_changed_records_into_empty_root_with_root_authentication_key(
+            &target_root, options.clone(), &full, target_key, [0;16], [0;16], None,
+        ).unwrap();
+        let verify = |expected: &[u8], unspent: usize| {
+            let reopened = LocalFileSystem::open_with_root_authentication_key(
+                &target_root, options.clone(), target_key,
+            ).unwrap();
+            assert_eq!(reopened.read_file("/f").unwrap(), expected);
+            assert_eq!(reopened.store.filesystem_reserved_bytes(tidefs_pool_runtime::ROOT_DATASET_ID), unspent as u64);
+        };
+        verify(&expected, 160 * page);
+        expected[319 * page..].fill(0x9b);
+        source.write_file("/f", (319 * page) as u64, &expected[319 * page..]).unwrap();
+        source.sync_all().unwrap();
+        let delta = source.export_incremental_changed_records(&base).unwrap();
+        let next = page_keys(&delta);
+        assert!(first.intersection(&next).next().is_some(), "unchanged map pages must retain their keys");
+        assert!(next.difference(&first).next().is_some(), "the edited page must change");
+        LocalFileSystem::receive_incremental_changed_records_with_root_authentication_key(
+            &target_root, options.clone(), &delta, target_key, [0;16], [0;16], None, None,
+        ).unwrap();
+        verify(&expected, 159 * page);
     }
 
     #[test]

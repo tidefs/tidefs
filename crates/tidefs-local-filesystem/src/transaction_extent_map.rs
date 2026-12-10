@@ -19,16 +19,9 @@ const MAGIC: [u8; 8] = *b"VFSEMAP1";
 const HEADER_BYTES: usize = MAGIC.len() + 16;
 const DOMAIN: &[u8] = b"tidefs:filesystem:immutable-extent-map:v1";
 
+#[cfg(test)]
 pub(crate) fn encode(inode: InodeId, birth: u64, map: &ExtentMap) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(&MAGIC);
-    bytes.extend_from_slice(&inode.get().to_le_bytes());
-    bytes.extend_from_slice(&birth.to_le_bytes());
-    map.serialize(&mut bytes)
-        .map_err(|_| FileSystemError::CorruptState {
-            reason: "extent map serialization failed",
-        })?;
-    Ok(bytes)
+    Ok(encode_storage(inode, birth, map)?.root)
 }
 
 /// Retarget the exact same serialized body if it must be staged at a new birth.
@@ -56,7 +49,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<((InodeId, u64), ExtentMap)> {
             reason: "immutable extent map has zero owner or birth",
         });
     }
-    let body = &bytes[HEADER_BYTES..];
+    Ok(((inode, birth), decode_body(&bytes[HEADER_BYTES..])?))
+}
+
+fn decode_body(body: &[u8]) -> Result<ExtentMap> {
     let mut cursor = Cursor::new(body);
     let map = ExtentMap::deserialize(&mut cursor).map_err(|_| FileSystemError::CorruptState {
         reason: "transaction extent map did not decode",
@@ -66,41 +62,182 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<((InodeId, u64), ExtentMap)> {
             reason: "transaction extent map has trailing bytes",
         });
     }
-    Ok(((inode, birth), map))
+    Ok(map)
 }
 
-fn verify_binding(
-    inode_birth: (InodeId, u64),
-    transaction: u64,
-    keyspace: FilesystemObjectKeyspace,
-    key: ObjectKey,
-    bytes: &[u8],
-) -> Result<()> {
-    if inode_birth.1 > transaction || object_key(keyspace, bytes) != key {
-        return Err(FileSystemError::CorruptState {
-            reason: "immutable extent map does not match its key or is newer than its root",
+// A large allocator map has two growing streams (ID/refcount records and
+// extent records). Page them independently so an appended ID cannot shift
+// every immutable extent page. Both concatenate to the ordinary VXMP body.
+const PAGE: usize = 8192;
+const INLINE: usize = 2 * PAGE;
+const PAGED: &[u8; 8] = b"VFSEMIDX";
+const LEAF: &[u8; 8] = b"VFSEMPAG";
+const LEAF_HEADER: usize = 24;
+
+fn corrupt() -> FileSystemError {
+    FileSystemError::CorruptState {
+        reason: "inconsistent immutable extent map pages",
+    }
+}
+
+pub(crate) struct EncodedMap {
+    pub root: Vec<u8>,
+    pub pages: Vec<Vec<u8>>,
+}
+
+pub(crate) fn encode_storage(inode: InodeId, birth: u64, map: &ExtentMap) -> Result<EncodedMap> {
+    let mut body = Vec::new();
+    map.serialize_tracking(&mut body).map_err(|_| corrupt())?;
+    let split = body.len();
+    map.inner().serialize(&mut body).map_err(|_| corrupt())?;
+    let mut root = Vec::new();
+    root.extend_from_slice(if body.len() <= INLINE { &MAGIC } else { PAGED });
+    root.extend_from_slice(&inode.get().to_le_bytes());
+    root.extend_from_slice(&birth.to_le_bytes());
+    if body.len() <= INLINE {
+        root.extend_from_slice(&body);
+        return Ok(EncodedMap {
+            root,
+            pages: Vec::new(),
         });
+    }
+    root.extend_from_slice(&(split as u64).to_le_bytes());
+    root.extend_from_slice(&(body.len() as u64).to_le_bytes());
+    root.extend_from_slice(blake3::hash(&body).as_bytes());
+    let pages = [&body[..split], &body[split..]]
+        .into_iter()
+        .enumerate()
+        .flat_map(|(stream, bytes)| {
+            bytes
+                .chunks(PAGE)
+                .enumerate()
+                .map(move |(n, chunk)| (2 * n + stream, chunk))
+        })
+        .map(|(slot, chunk)| {
+            let mut bytes = Vec::with_capacity(LEAF_HEADER + chunk.len());
+            bytes.extend_from_slice(LEAF);
+            bytes.extend_from_slice(&inode.get().to_le_bytes());
+            bytes.extend_from_slice(&(slot as u64).to_le_bytes());
+            bytes.extend_from_slice(chunk);
+            bytes
+        })
+        .collect();
+    Ok(EncodedMap { root, pages })
+}
+
+fn field(bytes: &[u8], at: usize) -> Result<u64> {
+    Ok(u64::from_le_bytes(
+        bytes
+            .get(at..at + 8)
+            .ok_or_else(corrupt)?
+            .try_into()
+            .unwrap(),
+    ))
+}
+
+fn descriptor(bytes: &[u8]) -> Result<(usize, usize)> {
+    if bytes.len() != 72 {
+        return Err(corrupt());
+    }
+    let split = usize::try_from(field(bytes, 24)?).map_err(|_| corrupt())?;
+    let len = usize::try_from(field(bytes, 32)?).map_err(|_| corrupt())?;
+    if len <= INLINE || split == 0 || split >= len {
+        return Err(corrupt());
+    }
+    Ok((split, len))
+}
+
+#[cfg(any(test, feature = "replication-io"))]
+pub(crate) fn validate_record(bytes: &[u8]) -> Result<()> {
+    if bytes.starts_with(LEAF) {
+        if !(LEAF_HEADER + 1..=LEAF_HEADER + PAGE).contains(&bytes.len()) || field(bytes, 8)? == 0 {
+            return Err(corrupt());
+        }
+    } else if bytes.starts_with(PAGED) {
+        descriptor(bytes)?;
+        if field(bytes, 8)? == 0 || field(bytes, 16)? == 0 {
+            return Err(corrupt());
+        }
+    } else {
+        decode(bytes)?;
     }
     Ok(())
 }
 
-/// Resolve an authenticated reference against the containing root's inode set.
-pub(crate) fn decode_owned(
-    bytes: &[u8],
-    key: ObjectKey,
+pub(crate) type LoadedMaps = (BTreeMap<InodeId, ExtentMap>, BTreeMap<InodeId, u64>);
+
+/// The caller supplies only the manifest's extent rows, read from that root's
+/// receipt authority. Every leaf must belong to exactly one selected map.
+pub(crate) fn load_records(
+    rows: &[crate::types::TransactionManifestEntry],
     transaction: u64,
     keyspace: FilesystemObjectKeyspace,
     inodes: &BTreeMap<InodeId, InodeRecord>,
-) -> Result<(InodeId, u64, ExtentMap)> {
-    let ((inode_id, birth), map) = decode(bytes)?;
-    verify_binding((inode_id, birth), transaction, keyspace, key, bytes)?;
-    let inode = inodes.get(&inode_id).ok_or(FileSystemError::CorruptState {
-        reason: "transaction extent-map key does not match a committed inode",
-    })?;
-    if !inode.is_file_like() {
-        return Err(FileSystemError::CorruptState {
-            reason: "transaction extent map belongs to a non-file inode",
-        });
+    mut read: impl FnMut(ObjectKey) -> Result<Vec<u8>>,
+) -> Result<LoadedMaps> {
+    use crate::types::TransactionManifestObjectRole;
+    let mut roots = BTreeMap::new();
+    let mut leaves = BTreeMap::new();
+    for row in rows
+        .iter()
+        .filter(|r| r.role == TransactionManifestObjectRole::TransactionExtentMap)
+    {
+        let bytes = read(row.object_key)?;
+        if tidefs_local_object_store::checksum64(&bytes) != row.checksum
+            || object_key(keyspace, &bytes) != row.object_key
+        {
+            return Err(corrupt());
+        }
+        let inode = InodeId::new(field(&bytes, 8)?);
+        if !inodes.get(&inode).is_some_and(InodeRecord::is_file_like) {
+            return Err(corrupt());
+        }
+        if bytes.starts_with(LEAF) {
+            if !(LEAF_HEADER + 1..=LEAF_HEADER + PAGE).contains(&bytes.len())
+                || leaves.insert((inode, field(&bytes, 16)?), bytes).is_some()
+            {
+                return Err(corrupt());
+            }
+        } else if roots.insert(inode, bytes).is_some() {
+            return Err(corrupt());
+        }
     }
-    Ok((inode_id, birth, map))
+    let mut maps = BTreeMap::new();
+    let mut births = BTreeMap::new();
+    for (inode, bytes) in roots {
+        let birth = field(&bytes, 16)?;
+        if birth == 0 || birth > transaction {
+            return Err(corrupt());
+        }
+        let map = if bytes.starts_with(PAGED) {
+            let (split, len) = descriptor(&bytes)?;
+            let mut body = Vec::new();
+            for (stream, size) in [split, len - split].into_iter().enumerate() {
+                let mut slot = stream as u64;
+                let mut left = size;
+                while left != 0 {
+                    let page = leaves.remove(&(inode, slot)).ok_or_else(corrupt)?;
+                    let n = left.min(PAGE);
+                    if page.len() != LEAF_HEADER + n {
+                        return Err(corrupt());
+                    }
+                    body.extend_from_slice(&page[LEAF_HEADER..]);
+                    slot += 2;
+                    left -= n;
+                }
+            }
+            if blake3::hash(&body).as_bytes() != &bytes[40..] {
+                return Err(corrupt());
+            }
+            decode_body(&body)?
+        } else {
+            decode(&bytes)?.1
+        };
+        maps.insert(inode, map);
+        births.insert(inode, birth);
+    }
+    if !leaves.is_empty() {
+        return Err(corrupt());
+    }
+    Ok((maps, births))
 }
