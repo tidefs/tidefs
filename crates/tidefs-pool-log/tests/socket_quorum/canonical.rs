@@ -7,7 +7,7 @@ use std::{
 use tidefs_canonical_frame::{encode_into, FRAME_BYTES, MAX_PAYLOAD};
 use tidefs_dataset_catalog::DatasetId;
 use tidefs_delegation_rpc::{authority::WriteStatus, CacheReadError, GateError, VolumeCache};
-use tidefs_pool_log::write_rpc::{Client, Enrollment, RecallPoll, Server, TryGrant, READ_ALPN};
+use tidefs_pool_log::write_rpc::{Client, Enrollment, MaintenanceOp, MaintenanceReply, RecallPoll, Server, TryGrant, READ_ALPN};
 use tidefs_pool_runtime::CommittedVolumeWrite;
 
 pub(super) use crate::volume::{copy_member, seed};
@@ -117,7 +117,7 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
                         maximum: if i == 0 { Access::Write } else { Access::Read },
                     })
                     .collect(),
-                None,
+                Some(creds[9].cert.clone()),
             ).unwrap();
             let mut nodes = BTreeMap::new();
             let mut tasks = Vec::new();
@@ -175,10 +175,10 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
                 creds[3].key.clone_key(),
             )
             .unwrap();
-            (nodes, tasks, client, services_copy)
+            (nodes, tasks, client, services_copy, roster.seal())
         }
     };
-    let (nodes, tasks, client, service_peers) = open(true, false).await;
+    let (nodes, tasks, client, service_peers, seal) = open(true, false).await;
     // Keep each voter's own bound pre-apply image, not one shared seed
     // binding copied between slots with different journals.
     let pre_apply = [1, 2].map(|i| {
@@ -188,6 +188,20 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
     });
     nodes[&1].bootstrap().await.unwrap();
     let old = leader(&nodes).await;
+    let operator_client = |i: usize| Client::new(
+        d.clone(), service_peers.clone(), roots.clone(), vec![creds[i].cert.clone()],
+        creds[i].key.clone_key(),
+    ).unwrap();
+    let tip = nodes[&old].metrics().last_log_index;
+    assert!(client.volume_maintenance(old, seal, MaintenanceOp::Enter(0)).await.is_err());
+    assert!(operator_client(10).volume_maintenance(old, seal, MaintenanceOp::Enter(0)).await.is_err());
+    assert!(operator_client(9).volume_maintenance(old, [0; 32], MaintenanceOp::Enter(0)).await.is_err());
+    assert_eq!(nodes[&old].metrics().last_log_index, tip);
+    let operator = operator_client(9);
+    let MaintenanceReply::Status(_, state) = operator.volume_maintenance(old, seal, MaintenanceOp::Status).await.unwrap() else {
+        panic!("operator did not receive current status")
+    };
+    assert_eq!(state, Default::default());
     let wrong = Client::new(
         Domain {
             filesystem: false,
@@ -270,7 +284,8 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
     drop(wrong);
     let boundary = dir.join("voter-2/image");
     let before = fs::read(&boundary).unwrap();
-    let (mut nodes, tasks, client, service_peers) = open(false, true).await;
+    let (mut nodes, tasks, client, service_peers, same_seal) = open(false, true).await;
+    assert_eq!(same_seal, seal);
     assert_eq!(fs::read(boundary).unwrap(), before);
     let new = leader(&nodes).await;
     assert_eq!(
