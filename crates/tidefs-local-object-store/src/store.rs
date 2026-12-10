@@ -8213,7 +8213,14 @@ impl LocalObjectStore {
     /// same contiguous births observed by the staging writer. The readback
     /// range must exist: individually valid records do not fill a prefix gap.
     pub(crate) fn verify_raw_checkpoint_prefix(&mut self, first: u64, end: u64) -> Result<()> {
-        self.verify_raw_append_prefix(first, end, RecordKind::Put, None)
+        self.verify_raw_append_prefix(first, end, RecordKind::Put, None, false)
+    }
+
+    /// A mirror's strict prepare installs the bounded prefix first, then
+    /// appends and checks its separately priced reclaim handoff. Verify
+    /// the original prefix without treating those later records as part of it.
+    pub(crate) fn verify_raw_checkpoint_prefix_before_reclaim(&mut self, first: u64, end: u64) -> Result<()> {
+        self.verify_raw_append_prefix(first, end, RecordKind::Put, None, true)
     }
 
     pub(crate) fn verify_raw_retirement_prefix(
@@ -8222,7 +8229,7 @@ impl LocalObjectStore {
         keys: &[ObjectKey],
     ) -> Result<()> {
         let end = first.checked_add(keys.len() as u64).ok_or(StoreError::NoSpace)?;
-        self.verify_raw_append_prefix(first, end, RecordKind::Retire, Some(keys))
+        self.verify_raw_append_prefix(first, end, RecordKind::Retire, Some(keys), false)
     }
 
     fn verify_raw_append_prefix(
@@ -8231,12 +8238,15 @@ impl LocalObjectStore {
         end: u64,
         kind: RecordKind,
         keys: Option<&[ObjectKey]>,
+        followed_by_reclaim: bool,
     ) -> Result<()> {
         self.load_prepublication_readback(kind)?;
         let count = u64::try_from(self.prepublication_readback_records.len()).ok();
         let epoch = self.raw_span.map_or(0, raw_span::Active::epoch);
         if count == Some(0) || end.checked_sub(first) != count
-            || self.raw_member_next_record() != Some(end)
+            || self.raw_member_next_record().is_none_or(|next| {
+                if followed_by_reclaim { next < end } else { next != end }
+            })
             || self.prepublication_readback_records.iter().enumerate().any(|(i, checked)| {
                 first.checked_add(i as u64) != Some(checked.location.sequence)
                     || checked.raw_window_epoch != epoch
