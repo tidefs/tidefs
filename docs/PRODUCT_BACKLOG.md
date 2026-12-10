@@ -3862,13 +3862,22 @@ Trace summary SHA-256 before/after:
 `ecedf98f4a233f99d440defda301b812103b5a0d2be5859e972ac67eefe1a4f9` /
 `b77cbee650afb968649e108d63122d367bc494cc89eaf662013a2bd9fc0c185e`.
 
-**Taken — session three, one barrier for the raw Store commit anchor and usage.**
-On a plain direct raw singleton, test whether the same Store sync can seal
-its commit anchor and immediately following accounting append together.
-Keep the exact frontier, raw selector checks, and error reporting. Compare
-the actual singleton FUSE fsync path, with cold bytes and usage checks. This
-does not change filesystem accounting selection, dependency prepare, or
-mirror handoff ordering.
+**Do not combine the raw Store anchor and usage just to save a sync.**
+On `d9a804015`, a private candidate put the existing dataset usage update
+and the preceding Store anchor behind one member barrier. Across 24 synced
+64 KiB file growths on a Linux FUSE singleton, `fdatasync` calls fell from
+285 to 262 on both file-backed and 128 MiB loop members; `fsync` stayed at
+49. After killing the owner, a fresh read-only import verified all
+1,572,864 payload bytes and reported exactly that usage on both builds.
+
+The 128 MiB loop used tmpfs backing. In three interleaved, untraced runs per
+build, the median was 152.6 operations/s (10.28 ms p95) before and 150.8
+operations/s (10.33 ms p95) after. OpenZFS 2.4.1 on the same loop backing
+and workload reached 4,445 operations/s (0.26 ms p95), with exact bytes
+verified after a clean read-only reimport. This is a small workload, not
+release qualification. The candidate did not ship. Do not retry this
+barrier change unless the same-descriptor wait is material on the target
+carrier, or a stronger selected-root change eliminates the tail outright.
 
 **Reuse one synchronous raw accounting append.**
 After the raw commit anchor, one successful accounting record can cover the
