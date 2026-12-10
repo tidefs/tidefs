@@ -9485,10 +9485,19 @@ sources returned their grants. This validates the fixed-slot handoff in
 this fixture, not latency isolation, a package release, or parity. No
 runtime changes landed.
 
-**Taken — Pool cache delivery:** cut a live, cache-admitted Linux ublk
-reader without grant return in the ordered peer RAM experiment. Check
-whether the one-slot dataset limit survives reader loss and voter replay
-with a new reader on a different node. No product runtime change.
+The ordered peer RAM experiment kept its one 128 KiB allowance charged
+after losing the admitted reader in two Linux ublk/RXE runs. The reader
+VM was cut without returning its grant, and all three voters restarted
+from their original journals. A reader on a different node had a free
+host reservation but received no cluster allowance. Its first and
+repeated exact reads both fetched over RXE. The new reader and source
+returned their grants; the lost reader's charge was not reclaimed.
+One earlier run hit EIO on the surviving reader before replay; another
+reported the expected bypass but failed source readiness. A separate
+clean-return run stopped during initial attachment. The runner is on
+`experiment/ordered-peer-ram-reader-loss` (`f91138bdc`). This tests safe
+accounting after loss, not reader availability or performance. The cap
+remains experimental.
 
 The installed fixed-slot prototype completed 1,152 timed direct 4 KiB
 reads across six paired batches (`ca1a2d35c` runner). The admitted reader
