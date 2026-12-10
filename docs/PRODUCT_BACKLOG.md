@@ -18967,6 +18967,25 @@ publication credit and body placement together at the third frontier, then
 recheck both after each selection. The two-file recovery result is not a
 pass for the pinned row or the six-copy harness.
 
+**Mounted following selection: exact copy fit and aligned window fit differ.**
+On the private paired layout, both Strict and Writeback FUSE used the
+reserved second window twice after verifying the first seal and repricing.
+Each accepted 26 of 32 writes in the first 4 MiB replacement, then returned
+`ENOSPC`. The focused test did not reach full-file or recovery verification.
+The model checked the one-shot seal and stale-frontier refusal separately.
+
+Of the seven refused continuations in each profile, five rejected a
+131,340-byte copy because the staging check rounded the free range down to
+131,072 bytes. No retained record overlapped the proposed copy. For example,
+the byte-addressed copy needed `[259420160,259551500)`; the aligned check
+ended at `259551232`. Two other refusals were genuine append-width shortages
+at the freshly priced frontier. Keep the alignment of the append window and
+inventory. The copy recheck needs the exact free-byte complement, including
+its tail, while still excluding the old stop, inventory and retained frames.
+Session three owns that raw placement check. Session five retains mounted
+pricing and the repeated-copy gate. The reserve and format on `master` are
+unchanged.
+
 At the third truncate (epoch 34, sequence 4715), a wider offline search
 checked 280 candidate placements across 140 distinct append starts in
 each profile. None left more than 31 complete detached body slots with the
