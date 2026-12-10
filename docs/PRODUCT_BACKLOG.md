@@ -7022,6 +7022,12 @@ checks correspondence, not electrical loss or execution on an FPGA.
 
 ### M2: mirror replacement after VM loss on the installed guest-carrier package
 
+**Taken — release integration (b851), real-loop lifecycle test migration.**
+Move `validation/loop-lifecycle-overlap` off the retired `pool mount` route
+and run each case against the same installed offline package. Preserve
+all refusal, byte, topology, and recovery assertions. This does not claim
+the operator lifecycle implementation or the single-root replacement fix.
+
 **Initial real-loop admission passes; mounted replacement is blocked on
 supervised import.** The offline default package for the product sources at
 `tidefs/tidefs@b30c0778b` passed the real-loop import fixture on Linux
