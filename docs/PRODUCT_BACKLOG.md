@@ -14134,10 +14134,30 @@ in-flight turn and grant-return ordering under its synchronous-turn model.
 | Rust suite | `6bae3208f43b76820c0d6e52fde1aaa473f9d8a751bc477ac61c388641bcc953` |
 | Delegation and virtiofs proof suites | `43cef49345f07fa79630e8c19d1eb43342b101115a498f3673cae7ac50363ed4` |
 
-**Taken — release integration (b851), installed filesystem handback.**
-Build and install an exact `master` revision offline. Run the clustered
-virtiofs live recall, clean handback, and unresolved edit tests against
-that install. Do not count this as an independent-node or power test.
+**Installed clustered virtiofs handback.** A sandboxed offline Nix build
+of `.#default` from `6bf25d1cad3912bb2cce842c411a926fed735207` installed
+into a fresh profile and passed all three ARM64 guest cases using that
+profile's `tidefsctl`. In live recall, the old worker returned before
+QEMU stopped and the second holder read the exact namespace over FUSE.
+The old guest's next write did not complete before VM stop and changed
+no voter journal or member bytes. The clean case passed minority refusal,
+recovery on the retained file descriptor, and successor readback. The
+lost-reply case committed once and named the exact old reservation after
+all voters restarted; the replacement did not mount.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Git archive (uncompressed) | `b12f2e551695c1bca72d8de55ae0f38913415be155c0892fe27bca9ee4389f57` |
+| Installed `tidefsctl` | `8360586af117b2dfa671fbe0b9262eda03b273a17bc9b47cc615459e653fd0ef` |
+| Package outputs | `1ebd04060081e7617bda50a0e0470d0c438b99823464bceced943511a7817598` |
+| Test input manifest | `3a8150b010623ce2ffbc93fc380c6829a4955e276a860eedba57d0a07ea4cf4a` |
+| Test output manifest | `8c724a02371ba8f6eb035a63b196f8fe9c93c780cff426d1d263cde782c2bd1d` |
+| Live recall log | `c8bd31ce20e129ba0594ee5e44556da14ebe794c5f745364a953eb788aff6855` |
+| Minority and clean handback log | `63d1f72c275f4a91d60e17b0b9ec8d74b0ca702c23d73940b81dba76d2f64c66` |
+| Lost reply and cold refusal log | `61b57f756e11763a4e53bce81a6d31fb2b4cfb32ed11bb519ac9a7151e542070` |
+
+This profile tested three voter processes and a Linux guest, not
+independently powered voters or recovery of an unrecoverable holder.
 
 **Live recall and handback.** `cluster filesystem-mount --handoff-timeout`
 uses the existing queued-writer protocol; without that option, a Busy
@@ -14161,8 +14181,8 @@ handback and lost-reply refusal tests. `QueueRecall.v` and
 A running guest does not necessarily see a Linux error when the
 vhost-user backend exits; use supervisor stop or reset before reusing
 the old mount. The recall run proves custody transfer on the exercised
-path, not transparent guest recovery, installed acceptance for queued
-handoff, or retirement of a permanently lost holder.
+path, not transparent guest recovery or retirement of a permanently
+lost holder.
 
 The sandboxed offline install from `bfe05fd67f8ec11a6b4e33a3c271ff7a7d50f0a1`
 passed the mounted clean handback and lost-reply tests using the same CLI
