@@ -1503,12 +1503,24 @@ full-manifest work and serialized create path instead.
 QA log SHA-256:
 `48714e12a347cb94425c186ba7d12ad41f25025420654204e534914b59adb9f1`.
 
-**Taken — session three, cold filesystem inode materialization.** Decode an
-inode once from the immutable, receipt-verified candidate, use the same
-record to materialize the namespace, and preserve its exact canonical-byte
-and ordered-manifest checks. Measure writable and read-only reopen after
-owner loss. Own the filesystem recovery projection, not Pool receipts,
-content scrub, intent replay ordering, or mounted publication.
+**Not shipped — materialize inodes from the captured candidate decode.**
+The private build (`dbbfdddb`) decoded each captured inode once and used
+that record during allocation bitmap traversal. Raw fallback still read
+again; canonical inode bytes and ordered manifest comparison were unchanged.
+`CandidateInodeDecode.v` checked equality given the same captured bytes,
+not Rust or member I/O. The regression refused duplicate and unallocated
+inode rows. The larger recovery filter had the same two failures on both
+builds: unavailable strict replica authority and refusal to reopen through
+an older raw root after losing the selected payload receipt.
+
+Fresh Linux raw-loop FUSE runs took 12.351 / 12.497 / 11.887 s to reopen
+writable and 7.317 / 7.166 / 7.314 s to reopen read-only (control /
+candidate / control). All recovered 158,193 names and 1 GiB exactly after
+two owner kills. The extra transient map did not improve writable reopen
+and yielded only a small read-only change. Do not ship it. The next recovery
+speedup should remove repeated authority or record I/O, not merely decode
+fewer times. Combined QA log SHA-256:
+`5389ddb6edec23c917be45e252ee0100ebf8f5fc861165aa40e06cdfebf23f3f`.
 
 **Not shipped — remember canonical inode checksums in the inode table.**
 The private build (`9a0c4ed2`) discards the saved checksum before a mutable
