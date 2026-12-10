@@ -100,7 +100,7 @@ not to a newer build or another carrier. No row qualifies a release yet.
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
 | Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), [sparse reopen after owner loss and offline snapshot rollback](#combined-installed-sparse-restore), one-member corruption repair on a mirror, [mounted quota refusal](#installed-filesystem-quota-and-nonvoting-block-learner), and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. | Close the matched FUSE performance gaps. On [`87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c), `generic/001` took 7.84× as long as ext4 RAID1 (limit 1.25×), and the fixed source-tree slice took 19.97× as long as OpenZFS. The six-pass near-full FUSE test still fails on pass two in strict and writeback mode. Repeat reuse and recovery on the accepted build. |
-| Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the [combined `2927043d` build](#local-block-volume-and-shared-transaction-owner). | The [matched ublk run on `87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c) reopened exactly but reached 39.79% of zvol throughput at 1.86× its p95 latency. Retest after reducing durable write cost. |
+| Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. [Recreated clones, direct cross-leaf edits, and damaged-copy scrub](#one-installed-package-for-named-volumes-fuse-and-mirror-readmission) passed on `58c3fd46`. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the [combined `2927043d` build](#local-block-volume-and-shared-transaction-owner). | The [matched ublk run on `87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c) reopened exactly but reached 39.79% of zvol throughput at 1.86× its p95 latency. Retest after reducing durable write cost. |
 | Clustered mounted filesystem | [Installed `fa69cacc`](#m5-installed-deployment-generator-and-clustered-recovery) rejected minority read, write and sync; after both lost-reply cuts, all three original members reopened with the exact selected edits. | Bound capacity refusal, replay, and fencing across the supported roster; repeat on the accepted build. The mounted rename improvement is not matched OpenZFS acceptance. |
 | Clustered block volume | [Installed `fa69cacc`](#m5-installed-deployment-generator-and-clustered-recovery) used the deployment-based ublk reader to recover every block in the 8- and 1,024-block runs after all voters restarted. A lone voter refused a fresh reader. [Direct Linux writer and voter-hosted RXE reader failover](#installed-direct-linux-ublk-failover) passed on `18577b24`. The [maintenance hold and exact resume](#integrated-filesystem-block-and-administration-checks) passed independently on `d3473f85`. The [nonvoting learner](#installed-filesystem-quota-and-nonvoting-block-learner) passed on `3034212a`. | Repeat sustained I/O and leader/route-loss tests on the accepted build. These runs do not explain every earlier healthy `EIO`. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
 
@@ -109,6 +109,41 @@ recovery cuts, and the applicable [performance results](TEST_SIGNAL_POLICY.md#pe
 for the final shipped revision. Name the cut: owner termination, VM loss, and
 physical power loss are distinct. A refusal test does not qualify support for
 the refused operation. The detailed runs below identify the tested revisions.
+
+### One installed package for named volumes, FUSE, and mirror readmission
+
+The default Nix install from `tidefs/tidefs@58c3fd46` passed these
+independent checks on Linux `7.0.0-44-generic`:
+
+- A single owner served both FUSE and Linux ublk. A direct write across
+  two committed map leaves, discard, and write zeroes preserved exact
+  data, holes, and neighboring bytes after export and reopen. These
+  uninstrumented runs do not establish lock ordering.
+- Three same-name clones received distinct IDs, including after cold reopen.
+  A synced change to the original clone did not change its source or
+  recreated clone. A separate FUSE test fenced the mount when the final
+  rename sync returned `EIO`; both the fenced and the acknowledged cases
+  recovered the expected bytes after losing the owner.
+- Across three nested KVM boots, live-volume and retained-snapshot scrub
+  each rejected a damaged copy, through both standalone ublk and the FUSE
+  Pool owner. The other copy still served the exact live data; scrub did
+  not alter either member or the block attachment. The independent FUSE
+  snapshot stayed readable and clean.
+- Administrative mirror exclusion persisted across reopen. Writes on a
+  held descriptor and new creates returned `EIO`. Readmission refused a
+  corrupted member without changing either image. After restoring the
+  test byte, readmission verified 39 receipts; exact live and retained
+  bytes survived read-only reopen, and both labels recorded the read error.
+
+These checks do not qualify automatic repair, physical member loss,
+near-full reuse, or performance.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Installed `tidefsctl` | `e9cb3ebf22ebf63738d8fe9c95785a1f7b8008c97807eb2bd017352ca80913b1` |
+| Combined carrier log | `3f34b47eee91ad973b62b952ad1cd047569c7d8054a479c07204e9e9a1cd9bf2` |
+| Mirrored scrub | `9cafabdad768bf6f13cb171f2ee22803c9a06a0753255599575892c3afdc4afb` |
+| Readmission | `3d643ede6b95abf1041310248a7e475a3d8caf3710e57c8d112571003121c677` |
 
 ### Integrated filesystem, block, and administration checks
 
