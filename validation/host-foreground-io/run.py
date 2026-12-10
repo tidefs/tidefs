@@ -940,7 +940,10 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         second.stdin.flush()
                         out, err = second.communicate(timeout=10)
                         assert second.returncode == 0 and out == b'sync\n', (out, err)
-                        a.export()
+                        if late_open:
+                            a.kill()  # No export barrier supplies the fsync result.
+                        else:
+                            a.export()
                         a.start('--read-only')
                         a.exact()
                         assert first.read_bytes() == held_payload and other.read_bytes() == other_payload
