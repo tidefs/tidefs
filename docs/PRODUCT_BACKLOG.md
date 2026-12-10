@@ -2276,9 +2276,12 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
-**Taken — detached second FUSE manifest receipt verification (snajpagent):**
-defer verification of the known manifest receipt to the existing leased
-reread. Keep chunk receipt selection and final publication unchanged.
+**Detached second FUSE manifest receipt verification:** compare the exact
+receipt on the member with the first verified receipt under the existing
+read lease. A mismatch falls back to the strict guarded read. On Linux root
+fsync completed during the held second receipt read for a two-chunk overwrite;
+the matched `9eccad719` baseline waited. Exact overwrite and sparse reopen
+checks passed. Chunk receipt selection and final publication remain guarded.
 
 **Detached first FUSE manifest receipt verification:** on one raw member,
 pin the exact predecessor and receipt locations under the Pool owner and
