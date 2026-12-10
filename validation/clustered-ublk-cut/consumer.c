@@ -111,6 +111,28 @@ static void direct_block(int fd, uint64_t block, int write, const unsigned char 
         fail("direct readback differs", block);
     }
 }
+static uint64_t monotonic_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) fail("clock_gettime", FIRST);
+    return (uint64_t)ts.tv_sec * 1000000000 + (uint64_t)ts.tv_nsec;
+}
+static int time_direct_reads(const char *disk, unsigned long blocks, unsigned samples) {
+    uint64_t block = FIRST + blocks - 1;
+    int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("open timed direct reader", block);
+    pattern(block);
+    uint64_t ns[16];
+    for (unsigned i = 0; i < samples; i++) {
+        uint64_t start = monotonic_ns();
+        direct_block(fd, block, 0, expected);
+        ns[i] = monotonic_ns() - start;
+    }
+    if (close(fd)) fail("close timed direct reader", block);
+    printf("CUT-RAM-SAMPLES");
+    for (unsigned i = 0; i < samples; i++) printf(" %llu", (unsigned long long)ns[i]);
+    putchar('\n');
+    return fflush(stdout) == EOF;
+}
 static void refuse_direct_read(int fd, uint64_t block) {
     _Alignas(BLOCK) unsigned char page[BLOCK];
     memset(page, 0x55, sizeof(page));
@@ -353,6 +375,12 @@ int main(int argc, char **argv) {
     }
     if (argc == 3 && !strcmp(argv[1], "source-returned"))
         return source_returned(argv[2]);
+    if (argc == 4 && (!strcmp(argv[1], "time-direct-first") || !strcmp(argv[1], "time-direct-repeat"))) {
+        char *end;
+        unsigned long blocks = strtoul(argv[3], &end, 10);
+        if (blocks != 3 || *end) return 2;
+        return time_direct_reads(argv[2], blocks, !strcmp(argv[1], "time-direct-first") ? 1 : 16);
+    }
     if (argc != 4) return 2;
     require_eio = !strcmp(argv[1], "refuse-eio");
     fault_read = require_eio || !strcmp(argv[1], "refuse");

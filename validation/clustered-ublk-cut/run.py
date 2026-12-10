@@ -1034,8 +1034,10 @@ def same_dataset_peer_ram(lab, source):
 
     def probe(action, src, hit):
         before, traffic = lab.roce.copy(), lab.traffic.copy()
+        at = len(lab.lines[6])
         command(action)
-        await_reader(f'CUT-DATASET-RAM-EXACT {action}')
+        marker = f'CUT-DATASET-RAM-EXACT {action}'
+        lab.wait(marker, lambda: marker in lab.lines[6][at:], 90, holders=(6,))
         forward = lab.roce[src, 6] - before[src, 6]
         reverse = lab.roce[6, src] - before[6, src]
         require((lab.roce == before) if hit else (forward > 0 and reverse > 0),
@@ -1051,14 +1053,38 @@ def same_dataset_peer_ram(lab, source):
         require(lab.has(src, 'cluster frame source: grant returned at committed index') and
                 lab.has(src, 'CUT-SOURCE-DONE'), f'source {src} did not return')
 
+    def timed(action, src, hit, count):
+        at = len(lab.lines[6])
+        probe(action, src, hit)
+        lines = [line for line in lab.lines[6][at:] if line.startswith('CUT-RAM-SAMPLES ')]
+        require(len(lines) == 1, f'{action}: missing or duplicate sample line')
+        ns = [int(x) for x in lines[0].split()[1:]]
+        require(len(ns) == count and min(ns) > 0, f'{action}: invalid exact-sample count')
+        print(f'{action}: elapsed_ms={sum(ns)/1e6:.3f} samples_ns={ns}', flush=True)
+        return sum(ns)
+
     def reopen_voter(src):
         lab.spawn(src, 'reopen-minority')
         lab.wait(f'voter {src} reopened without a source', lambda: lab.has(src, 'holder service on'), 90)
 
     await_reader('CUT-DATASET-RAM-OWNER')
-    probe('READ-OWNER-COLD', source, False)
+    if lab.opts.peer_ram_timing:
+        owner_ns = timed('TIME-OWNER-FIRST', source, False, 1)
+    else:
+        probe('READ-OWNER-COLD', source, False)
     command('START-CONTENDER')
     await_reader('CUT-DATASET-RAM-BYPASSED')
+    if lab.opts.peer_ram_timing:
+        contender_ns = timed('TIME-CONTENDER-FIRST', SECOND_SOURCE, False, 1)
+        # Reverse the order in pair two. READ-BOTH separately checks overlap.
+        for readers in (('OWNER', 'CONTENDER'), ('CONTENDER', 'OWNER')):
+            for reader in readers:
+                if reader == 'OWNER':
+                    owner_ns += timed('TIME-OWNER-REPEAT', source, True, 16)
+                else:
+                    contender_ns += timed('TIME-CONTENDER-REPEAT', SECOND_SOURCE, False, 16)
+        print(f'RAM-READ-TOTAL exact_per_reader=33 owner_ms={owner_ns/1e6:.3f} '
+              f'contender_ms={contender_ns/1e6:.3f}', flush=True)
     before, traffic = lab.roce.copy(), lab.traffic.copy()
     started = time.monotonic()
     command('READ-BOTH')
@@ -1073,8 +1099,11 @@ def same_dataset_peer_ram(lab, source):
     probe('READ-CONTENDER-COLD', SECOND_SOURCE, False)
     probe('READ-CONTENDER-REPEAT', SECOND_SOURCE, False)
     probe('READ-OWNER-WARM', source, True)
+    started = time.monotonic()
     command('RETURN-OWNER')
     await_reader('CUT-DATASET-RAM-OWNER-RETURNED')
+    if lab.opts.peer_ram_timing:
+        print(f'RAM-OWNER-RETURN elapsed_ms={(time.monotonic() - started)*1000:.3f}', flush=True)
     probe('READ-CONTENDER-AFTER-RETURN', SECOND_SOURCE, False)
     stop_source(source)
     reopen_voter(source)
@@ -1887,7 +1916,11 @@ def main():
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
     parser.add_argument('--switch-trace', type=Path, metavar='NEW_FILE',
                         help='record TCP metadata on voter, holder and frame control ports after each uninjected switch send')
+    parser.add_argument('--peer-ram-timing', action='store_true',
+                        help='time first and repeat direct reads in the same-dataset RAM scenario')
     opts = parser.parse_args()
+    require(not opts.peer_ram_timing or opts.same_dataset_peer_ram,
+            '--peer-ram-timing requires --same-dataset-peer-ram')
     if opts.idle_reader_return:
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name != 'idle_reader_return'}
@@ -1897,7 +1930,7 @@ def main():
         opts.reader_host_ram = 'free'
     if opts.same_dataset_peer_ram:
         conflicting = {name for name, value in vars(opts).items()
-                       if type(value) is bool and value and name != 'same_dataset_peer_ram'}
+                       if type(value) is bool and value and name not in ('same_dataset_peer_ram', 'peer_ram_timing')}
         require(opts.rxe_root and opts.blocks == 3 and not conflicting and
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 '--same-dataset-peer-ram requires RXE and --blocks 3 without other scenario or cache options')

@@ -499,6 +499,21 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                 READ-CONTENDER-COLD|READ-CONTENDER-REPEAT|READ-CONTENDER-AFTER-RETURN|READ-CONTENDER-AFTER-SUCCESSOR)
                     consumer direct-one /dev/ublkb1 "$count" || { cat /contender.log; fail "exact $action"; }
                     echo "CUT-DATASET-RAM-EXACT $action";;
+                TIME-OWNER-FIRST|TIME-OWNER-REPEAT|TIME-CONTENDER-FIRST|TIME-CONTENDER-REPEAT)
+                    case "$action" in
+                        TIME-OWNER-*) device=ublkb0; holder=$pid; log=/holder.log; sock=$socket;;
+                        *) device=ublkb1; holder=$contender; log=/contender.log; sock=$second_socket;;
+                    esac
+                    case "$action" in
+                        *-FIRST) op=time-direct-first;;
+                        *) op=time-direct-repeat;;
+                    esac
+                    disk=$(stat -Lc '%d:%i:%t:%T' "/dev/$device") || fail 'missing timed disk'
+                    endpoint=$(stat -Lc '%d:%i' "$sock") || fail 'missing timed endpoint'
+                    consumer "$op" "/dev/$device" "$count" || { cat "$log"; fail "exact $action"; }
+                    kill -0 "$holder" && [ "$(stat -Lc '%d:%i:%t:%T' "/dev/$device")" = "$disk" ] &&
+                        [ "$(stat -Lc '%d:%i' "$sock")" = "$endpoint" ] || fail 'timed attachment changed'
+                    echo "CUT-DATASET-RAM-EXACT $action";;
                 READ-BOTH)
                     consumer direct-one /dev/ublkb0 "$count" >/both-owner.log & owner_read=$!
                     consumer direct-one /dev/ublkb1 "$count" >/both-contender.log & contender_read=$!
