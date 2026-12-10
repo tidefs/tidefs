@@ -13341,10 +13341,31 @@ ordinary native Pool import.
 | Installed zero-write, cut, fault and comparison evidence SHA-256 | `f70ed7b6d898f671f61254feb2c3895a58e61c18cab8d204cc42633b0fbc5d35` |
 
 **Taken — release integration (b851), native replayable indexed height growth.**
-Exercise a valid in-capacity host block write beyond the current canonical
-radix root span on a same-member ublk-to-native handoff. Reproduce any
-false rejection on the installed path before changing product behavior.
-This does not cover ordinary Pool native admission or discard offload.
+Fix the reproduced in-capacity write refusal in bounded canonical block.
+Reserve the extra index pages before acknowledging the intent. Checkpoint
+and reopen at the grown root; cut after another acknowledged write and
+verify the exact data and holes through ublk. This does not cover ordinary
+Pool native admission or discard offload.
+
+### M3: native replayable block refuses writes that need a taller index
+
+Two fresh KVM guests seeded 80 spaced blocks through ublk on the same
+8 MiB replayable member that each guest then handed to native block.
+Both native devices rejected an aligned synchronous write at 4 KiB block
+1,008 with `EOPNOTSUPP`. That block starts at canonical payload chunk
+1,024, the first chunk outside the current index root's span. The request
+is inside the advertised capacity. Both guests verified all 2,048 blocks
+before and after the rejection and after opening a fresh ublk device.
+The selected root digest stayed unchanged. This reproduces a failed
+semantic gate; it is not acceptance of native height growth.
+
+| Exact artifact | Identity |
+| --- | --- |
+| Tested source | `tidefs/tidefs@199610e9e6b886867051646101d3562274f3d751` |
+| Workspace NAR | `sha256-1vUEuLkLw7R8ybICSQX4x8mHJmArV1U4/xP9t6Ls0as=` |
+| CLI SHA-256 | `51ea7ecddbf5ca7178f5533f226bc350a751342a8e417f754c9d6c716e8d45b3` |
+| `7.0.0-44-generic` module SHA-256 | `97a7c657a0fd8494d5f2378219bdb0dfe66be87fee9da1f187005e0050a2d0c5` |
+| Fixture, comparison and build manifest SHA-256 | `6050ad1eb4d482da0db10cbaedafb0c770a761edce5a5753ac19fd561a0d018f` |
 
 ### M3: ordinary named Pool native block admission is missing
 

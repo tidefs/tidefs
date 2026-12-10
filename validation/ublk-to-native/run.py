@@ -115,7 +115,7 @@ def main():
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'ordinary-native-refusal'))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'ordinary-native-refusal'))
     p.add_argument('--ext4-tools', type=Path, help='directory containing mkfs.ext4 and e2fsck')
     p.add_argument('--without-index-seeding', action='store_true',
                    help='do not write outside the inner ext4 filesystem to force a radix index')
@@ -380,6 +380,11 @@ def boot(opts, dst, disk, profile, expected_root=None):
             else:
                 markers += ['M3B:ext4-replace-files-exact', 'M3B:native-ext4-rename-synced',
                             'M3B-host: SIGKILL QEMU after ext4 file and directory fsync']
+    if profile == 'native-height-refusal':
+        if lines.count('M3B:height-exact rows=80 blocks=2048') != 3:
+            raise SystemExit(f'height refusal did not preserve all blocks across carriers; see {console}')
+        markers = ['M3B:native-replayable-volume', 'M3B:native-height-pwrite-refused block=1008',
+                   'M3B:height-original-root-reopened', 'M3B:exit=0']
     if profile == 'native-zero-cut':
         markers = ['M3B:native-replayable-volume', 'M3B:native-writer-excludes-alternate-name']
         if opts.expect_native_zero_refusal:

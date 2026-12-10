@@ -173,6 +173,39 @@ static int promotion(const char *mode, const char *path)
     return 0;
 }
 
+/* 1,024 * 4,032 bytes is exactly 1,008 block sectors. */
+#define HEIGHT_BOUNDARY 1008
+#define HEIGHT_SEEDS 80
+static int height(const char *mode, const char *path)
+{
+    const int seed = !strcmp(mode, "height-seed");
+    const int reject = !strcmp(mode, "height-reject");
+    const int check = !strcmp(mode, "height-verify");
+    if (!seed && !reject && !check) return 2;
+    int fd = open(path, (check ? O_RDONLY : O_RDWR | O_DSYNC) | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("height open");
+    uint64_t bytes;
+    if (ioctl(fd, BLKGETSIZE64, &bytes) || bytes != CAPACITY) fail("height size");
+    if (seed) {
+        for (unsigned i = 0; i < HEIGHT_SEEDS; i++) put(fd, i * 4, i + 1);
+        if (fdatasync(fd)) fail("height seed fdatasync");
+    } else if (reject) {
+        memset(expected, 0xcb, BLOCK);
+        if (pwrite(fd, expected, BLOCK, (off_t)HEIGHT_BOUNDARY * BLOCK) != -1 ||
+            errno != EOPNOTSUPP) fail("height expected EOPNOTSUPP");
+        printf("M3B:native-height-pwrite-refused block=%u\n", HEIGHT_BOUNDARY);
+    } else {
+        for (unsigned b = 0; b < CAPACITY / BLOCK; b++) {
+            memset(expected, b % 4 == 0 && b / 4 < HEIGHT_SEEDS ? b / 4 + 1 : 0, BLOCK);
+            if (pread(fd, actual, BLOCK, (off_t)b * BLOCK) != BLOCK ||
+                memcmp(expected, actual, BLOCK)) fail("height readback");
+        }
+        printf("M3B:height-exact rows=%u blocks=%u\n", HEIGHT_SEEDS, CAPACITY / BLOCK);
+    }
+    if (close(fd)) fail("height close");
+    return 0;
+}
+
 // Keep enough writes low to require an index after removing the isolated
 // high branch. Then drop below the flat threshold, and leave one more
 // acknowledged zero write for userspace recovery.
@@ -227,6 +260,7 @@ static int zero_shape(const char *mode, const char *path)
 
 int main(int argc, char **argv)
 {
+    if (argc == 3 && !strncmp(argv[1], "height-", 7)) return height(argv[1], argv[2]);
     if (argc == 3 && !strncmp(argv[1], "zero-", 5)) return zero_shape(argv[1], argv[2]);
     if (argc == 3 && !strncmp(argv[1], "promotion-", 10)) return promotion(argv[1], argv[2]);
     if (argc >= 3 && !strcmp(argv[1], "checkpoint")) return checkpoint(argv + 2, 0);
