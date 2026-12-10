@@ -16,7 +16,7 @@ const CALL: u16 = 0x0305;
 const REPLY: u16 = 0x0306;
 const DOMAIN_OFFSET: usize = 41;
 const REQUEST: usize = DOMAIN_OFFSET + 32;
-const STATUS_REQUEST: usize = REQUEST + 32; // expected sealed consensus roster
+const STATUS_REQUEST: usize = REQUEST + 32; // expected sealed block admission roster
 const RESULT: usize = 81;
 #[derive(Clone)]
 pub struct Enrollment {
@@ -72,10 +72,9 @@ fn digest(h: &[u8; HEADER], b: &[u8]) -> [u8; 32] {
     *d.finalize().as_bytes()
 }
 impl Server {
-    /// Trusted identical configuration on all three voters. Empty by default.
-    /// Replacing the roster is not a way to revoke an outstanding reservation.
+    /// Fixed filesystem carrier enrollment; block enrollment comes from its sealed roster.
     pub fn with_enrollment(mut self, rows: Vec<Enrollment>) -> io::Result<Self> {
-        if rows.len() > 128
+        if !self.domain.filesystem || rows.len() > 128
             || rows.iter().enumerate().any(|(i, r)| {
                 let h = &r.holder;
                 h.scope.pool != self.domain.pool

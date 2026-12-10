@@ -33,7 +33,7 @@ impl Default for SplitLimits {
 impl Server {
     /// Backward-compatible shared listener, including recall and return.
     pub async fn serve(self, l: TcpListener, v: Voter) -> io::Result<()> {
-        if !v.matches(self.id, &self.domain) {
+        if !v.matches_peer_transport(self.id, &self.domain, self.roster) {
             return Err(denied());
         }
         let tls = self.tls.clone();
@@ -48,7 +48,7 @@ impl Server {
         v: Voter,
         limits: SplitLimits,
     ) -> io::Result<()> {
-        if self.domain.filesystem || !v.matches(self.id, &self.domain) || data.local_addr()? == recall.local_addr()? {
+        if self.domain.filesystem || !v.matches_peer_transport(self.id, &self.domain, self.roster) || data.local_addr()? == recall.local_addr()? {
             return Err(denied());
         }
         let accept = |alpn: &[&[u8]]| {

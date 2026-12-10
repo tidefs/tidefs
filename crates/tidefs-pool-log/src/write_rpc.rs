@@ -36,7 +36,7 @@ pub use release::RecallPoll;
 pub const ACQUIRE_ALPN: &[u8] = b"tidefs-acquire/1";
 mod wire;
 pub const READ_ALPN: &[u8] = b"tidefs-read/1";
-use crate::{tls, transport::Peer, Domain, Voter, WriteReply, WriteRequest};
+use crate::{tls, transport::Peer, BlockRoster, Domain, Voter, WriteReply, WriteRequest};
 use std::{
     io,
     num::NonZeroU64 as Nz,
@@ -354,9 +354,41 @@ pub struct Server {
     tls: TlsAcceptor,
     enrollment: Vec<Enrollment>,
     service_leaf: CertificateDer<'static>,
+    roster: Option<[u8; 32]>,
 }
 impl Server {
     pub fn new(
+        domain: Domain,
+        id: u64,
+        inc: Nz,
+        roots: RootCertStore,
+        chain: Vec<CertificateDer<'static>>,
+        key: PrivateKeyDer<'static>,
+    ) -> io::Result<Self> {
+        if !domain.filesystem {
+            return Err(denied());
+        }
+        Self::configure(domain, id, inc, roots, chain, key)
+    }
+
+    pub fn for_block(
+        roster: &BlockRoster,
+        id: u64,
+        roots: RootCertStore,
+        chain: Vec<CertificateDer<'static>>,
+        key: PrivateKeyDer<'static>,
+    ) -> io::Result<Self> {
+        let service = &roster.services()[index(id)?];
+        if chain.first() != Some(&service.leaf) {
+            return Err(denied());
+        }
+        let mut server = Self::configure(roster.domain().clone(), id, service.incarnation, roots, chain, key)?;
+        server.enrollment = roster.holders().to_vec();
+        server.roster = Some(roster.seal());
+        Ok(server)
+    }
+
+    fn configure(
         domain: Domain,
         id: u64,
         inc: Nz,
@@ -387,6 +419,7 @@ impl Server {
             id,
             inc,
             enrollment: vec![],
+            roster: None,
             service_leaf: chain.first().ok_or_else(denied)?.clone(),
             tls: tls::server(protocols, roots, chain, key)?,
         })

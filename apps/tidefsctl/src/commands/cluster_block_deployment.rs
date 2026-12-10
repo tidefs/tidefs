@@ -28,7 +28,7 @@ use std::{
 };
 use tidefs_delegation_rpc::{authority::EnrolledHolder, Access, Scope, VOLUME_BLOCK_BYTES};
 use tidefs_pool_log::{
-    transport::{roster_digest, Peer, VoterNet},
+    transport::{Peer, VoterNet},
     write_rpc::{Client, Enrollment, Server},
     Domain, Voter,
 };
@@ -395,7 +395,14 @@ fn validate(path: &Path) -> io::Result<Validated> {
 }
 
 impl Validated {
+    fn block_roster(&self) -> io::Result<tidefs_pool_log::BlockRoster> {
+        tidefs_pool_log::BlockRoster::new(
+            self.domain.clone(), self.peers.clone(), self.services.clone(), self.holders.clone(),
+        )
+    }
+
     fn prepare(self, args: &Args) -> io::Result<Prepared> {
+        let roster = self.block_roster()?;
         let source = args
             .frame_source_config
             .as_deref()
@@ -407,32 +414,28 @@ impl Validated {
             roots,
             peers,
             services,
-            holders,
+            ..
         } = self;
         let local = (args.slot - 1) as usize;
         let peer_addr = peers[local].addr;
         let peer_leaf = peers[local].leaf.clone();
         let service = &services[local];
-        let net = VoterNet::new(
-            domain.clone(),
+        let net = VoterNet::for_block(
+            &roster,
             args.slot,
-            peers,
             roots.clone(),
             vec![peer_leaf],
             key(&args.private_key)?,
         )
         .map_err(|e| configuration_error("local consensus identity", e))?;
-        let server = Server::new(
-            domain.clone(),
+        let server = Server::for_block(
+            &roster,
             args.slot,
-            service.incarnation,
             roots,
             vec![service.leaf.clone()],
             key(&args.holder_service_key)?,
         )
-        .map_err(|e| configuration_error("local holder service identity", e))?
-        .with_enrollment(holders)
-        .map_err(|e| configuration_error("holder enrollment", e))?;
+        .map_err(|e| configuration_error("local holder service identity", e))?;
         Ok(Prepared {
             domain,
             volume,
@@ -566,7 +569,7 @@ pub(in crate::commands::cluster) fn status(args: StatusArgs) -> io::Result<bool>
         &args.identity.private_key,
         Access::Write,
     )?;
-    let roster = roster_digest(&deploy.peers);
+    let roster = deploy.block_roster()?.seal();
     let client = Arc::new(Client::new(
         deploy.domain,
         deploy.services,

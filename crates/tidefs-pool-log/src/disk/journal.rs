@@ -34,7 +34,7 @@ pub(super) struct Boundary {
     /// A filesystem voter must match this exact member enrollment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filesystem_journal: Option<[u8; 32]>,
-    /// Local binding identity and the fixed authenticated consensus roster.
+    /// Local binding identity and the fixed authenticated block admission roster.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume_journal: Option<VolumeJournal>,
     pub vote: Option<Vote<u64>>,

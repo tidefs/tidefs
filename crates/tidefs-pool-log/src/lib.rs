@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 use tidefs_delegation_rpc::authority::{Decision, ReservationCommand};
 mod canonical;
+mod block_roster;
+pub use block_roster::BlockRoster;
 mod filesystem_apply;
 mod filesystem_enrollment;
 pub use filesystem_enrollment::FilesystemEnrollment;

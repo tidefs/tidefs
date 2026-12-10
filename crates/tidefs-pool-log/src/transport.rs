@@ -3,7 +3,7 @@
 //! Addresses route packets; only the pinned leaf and locally enrolled voter
 //! incarnation identify the peer. Neither EOF nor TLS success is a Raft reply.
 pub(crate) mod wire;
-use crate::{Domain, Types, Voter};
+use crate::{BlockRoster, Domain, Types, Voter};
 use openraft::{
     error::{InstallSnapshotError, RPCError, RaftError, Timeout, Unreachable},
     network::{RPCOption, RaftNetwork, RaftNetworkFactory},
@@ -107,23 +107,9 @@ pub struct Peer {
     pub incarnation: NonZeroU64,
     pub leaf: CertificateDer<'static>,
 }
-/// A canonical block transport supplies the fixed roster of the connections
-/// on which it counts votes. The socket implementation derives this directly
-/// from the TLS pins and member incarnations, never from a caller's digest.
+/// A canonical block transport supplies the exact seal of its admission roster.
 pub trait CanonicalNetwork: RaftNetworkFactory<Types> {
     fn roster_for(&self, domain: &Domain, slot: u64) -> io::Result<[u8; 32]>;
-}
-
-/// Identity sealed in a canonical block journal. Use consensus peers in slot
-/// order, not holder-service routes. Changing only an address does not re-enroll.
-pub fn roster_digest(peers: &[Peer; 3]) -> [u8; 32] {
-    let mut h = blake3::Hasher::new_derive_key("TideFS fixed block voter roster");
-    for (i, p) in peers.iter().enumerate() {
-        h.update(&(i as u64 + 1).to_le_bytes());
-        h.update(&p.incarnation.get().to_le_bytes());
-        h.update(blake3::hash(p.leaf.as_ref()).as_bytes());
-    }
-    *h.finalize().as_bytes()
 }
 
 struct Inner {
@@ -166,6 +152,31 @@ impl VoterNet {
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
     ) -> io::Result<Self> {
+        if domain.canonical_volume() {
+            return Err(denied());
+        }
+        Self::configure(domain, me, peers, roots, chain, key, None)
+    }
+
+    pub fn for_block(
+        roster: &BlockRoster,
+        me: u64,
+        roots: RootCertStore,
+        chain: Vec<CertificateDer<'static>>,
+        key: PrivateKeyDer<'static>,
+    ) -> io::Result<Self> {
+        Self::configure(roster.domain().clone(), me, roster.voters().clone(), roots, chain, key, Some(roster.seal()))
+    }
+
+    fn configure(
+        domain: Domain,
+        me: u64,
+        peers: [Peer; 3],
+        roots: RootCertStore,
+        chain: Vec<CertificateDer<'static>>,
+        key: PrivateKeyDer<'static>,
+        roster: Option<[u8; 32]>,
+    ) -> io::Result<Self> {
         let local = &peers[peer_index(me)?];
         if chain.first() != Some(&local.leaf)
             || peers.iter().enumerate().any(|(i, p)| {
@@ -183,7 +194,6 @@ impl VoterNet {
         };
         let accept = crate::tls::server(&[ALPN], roots.clone(), chain.clone(), key.clone_key())?;
         let connect = crate::tls::client(ALPN, roots, chain, key)?;
-        let roster = domain.canonical_volume().then(|| roster_digest(&peers));
         let wire_root = wire::peer_root(&domain, roster);
         Ok(Self(Arc::new(Inner {
             domain,
