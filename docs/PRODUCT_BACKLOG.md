@@ -4804,6 +4804,13 @@ and orderly export, not device loss, degraded writes or power loss.
 NAR `sha256-06Tblq3So0ltH9i6TefbcSf6i5qTHoYOQyVTL8sojRU=`,
 evidence SHA-256 `0cd709f84d5a9021a350003c62e008e65a42a4d877baa25bb1bd28d3d1cc035f`.
 
+**Taken — release integration (b851), local FUSE quota refusal.**
+Check ordinary named FUSE `space.quota` admission and distinguish its error
+from physical Pool exhaustion through installed Linux file operations.
+Verify that refusal leaves accepted data intact and that the limit persists
+on reopen. This does not claim quota enforcement on block or cluster paths,
+quota hierarchy changes, or the near-full reclaim work.
+
 **Local named dataset identity survives rename, not destruction.** The
 installed `tidefs/tidefs@cdf9a3b42713c2bb6d4b3d308b048e3dba85d47b` control
 returned the same filesystem and volume IDs after destroy and recreation,
