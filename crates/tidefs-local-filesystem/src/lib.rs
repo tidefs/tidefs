@@ -2766,6 +2766,11 @@ impl DetachedNewFileWrite {
             }
             owner.ensure_detached_authority("prepare stable detached receipt")?;
             if let Some(wait) = owner.store.pool().detached_receipt_completion()? {
+                if std::env::var_os("TIDEFS_FUSE_OP_DIAGNOSTICS").is_some()
+                    && owner.store.metadata_publication_pending()
+                {
+                    eprintln!("tidefs-diagnostic: body stable before selector completion ino={}", self.inode.get());
+                }
                 self.phase = ReceiptSlot(body, wait);
                 return Ok(Pending);
             }

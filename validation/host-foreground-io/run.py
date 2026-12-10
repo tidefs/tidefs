@@ -181,6 +181,8 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-node-credit', 'detached-file-node-credit-control',
                     'detached-file-frame-cross-pool', 'detached-file-frame-provider-loss',
                     'detached-file-frame-owner-loss', 'detached-file-frame-predecessor',
+                    'detached-file-mounted-selector-release', 'detached-file-mounted-selector-first-cut',
+                    'detached-file-mounted-selector-second-cut', 'detached-file-mounted-selector-lose-first',
                     'detached-file-host-selector-release', 'detached-file-host-selector-first-cut',
                     'detached-file-host-selector-second-cut', 'detached-file-host-selector-lose-first',
                     'detached-file-selector-release', 'detached-file-selector-first-cut',
@@ -191,7 +193,8 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-receipt-buffered-cross-pool', 'detached-file-receipt-buffered-control',
                     'detached-file-leaf', 'detached-file-leaf-control', 'detached-file-leaf-corrupt')
 detached_file = scenario.startswith('detached-file')
-host_selector = scenario.startswith('detached-file-host-selector')
+mounted_selector = scenario.startswith('detached-file-mounted-selector')
+host_selector = mounted_selector or scenario.startswith('detached-file-host-selector')
 selector_loss = scenario.endswith('-selector-lose-first')
 selector_hold = host_selector or scenario.startswith('detached-file-selector')
 buffered_body = scenario.startswith('detached-file-buffered-body')
@@ -328,6 +331,8 @@ class Pool:
                 TIDEFS_TEST_STALL_ARM=str(arm), TIDEFS_TEST_STALL_READY=str(ready),
                 TIDEFS_TEST_STALL_RELEASE=str(gate), TIDEFS_TEST_STALL_MEMBER=str(self.member),
                 TIDEFS_TEST_SELECTOR_INGRESS=str(row / 'selector-ingress'))
+        if mounted_selector and self.member.parent.name == 'a' and '--read-only' not in flags:
+            mount_env['TIDEFS_TEST_DEFER_SELECTOR'] = '1'
         if host_selector:
             mount_env.pop('TIDEFS_TEST_STALL_SELECTOR_COPY', None)
         if input_budget:
@@ -659,9 +664,17 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     if not selector_loss:
                         second.stdin.write(b'g')
                         second.stdin.flush()
-                        stack = Path(f'/proc/{second.pid}/stack')
-                        until(lambda: 'fuse_simple_request' in stack.read_text(), second)
-                        print('B blocked in the kernel FUSE request:', stack.read_text().splitlines()[0], flush=True)
+                        if mounted_selector:
+                            until(lambda: arrived(second, 16, b_inode), second)
+                            until(lambda: sibling.exists() and f'body stable before selector completion ino={b_inode}' in a.log.read_text(), second)
+                            body_offset, body_len = map(int, sibling.read_text().split())
+                            with a.member.open('rb', buffering=0) as member:
+                                assert other_payload in os.pread(member.fileno(), body_len, body_offset)
+                            print('B reached /dev/fuse, completed its media barrier and readback, and parked before receipt', flush=True)
+                        else:
+                            stack = Path(f'/proc/{second.pid}/stack')
+                            until(lambda: 'fuse_simple_request' in stack.read_text(), second)
+                            print('B blocked in the kernel FUSE request:', stack.read_text().splitlines()[0], flush=True)
                     peer_writer.stdin.write(b'g')
                     peer_writer.stdin.flush()
                     assert select([peer_writer.stdout], [], [], 6)[0] and peer_writer.stdout.readline() == b'write\n'
@@ -670,8 +683,9 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     out, err = peer_writer.communicate(timeout=6)
                     assert peer_writer.returncode == 0 and out == b'sync\n', (out, err)
                     assert not select([held.stdout, second.stdout], [], [], .6)[0]
-                    assert not arrived(second, 16, b_inode), 'B reached the owner while A held the selector'
-                    assert not sibling.exists(), 'B reached the member while A held the selector'
+                    if not mounted_selector or selector_loss:
+                        assert not arrived(second, 16, b_inode), 'B reached the owner while A held the selector'
+                        assert not sibling.exists(), 'B reached the member while A held the selector'
                     assert choices() == current
                     if selector_loss:
                         release.write(b'g')
@@ -730,7 +744,8 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     assert peer_path.read_bytes() == other_payload
                     peer.export()
                     actor = 'shared write worker' if host_selector else 'mount owner'
-                    progress = ('no B FUSE ingress, member write or reply during hold; ' if not selector_loss else '')
+                    progress = '' if selector_loss else ('B body stable without B reply; ' if mounted_selector else
+                        'no B FUSE ingress, member write or reply during hold; ')
                     print(f'{scenario}: {actor}, {changed} new selector copies during hold; {progress}'
                           'peer wrote and fsynced; both pools reopened exactly', flush=True)
                     raise SystemExit(0)
