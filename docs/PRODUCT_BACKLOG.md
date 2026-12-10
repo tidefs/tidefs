@@ -4126,6 +4126,10 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
+**Taken — snajpagent, bounded raw checkpoint append replay reads:** limit
+online append framing reads without changing the paired-read fast path or
+cold recovery. Verify failure and retry on the existing raw carrier.
+
 Online raw checkpoints with a selected inventory now compare the replayed
 canonical receipt location with the live index before reading its body.
 A mismatch fences the owner. In a 64 MiB Linux loop-device test, shifting
