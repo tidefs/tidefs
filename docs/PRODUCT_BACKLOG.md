@@ -19166,10 +19166,25 @@ reached 79.723 writes/s at 16.582 ms p95, versus 65.755 at 20.934 ms for
 its serial control `f3c218cb6`, and 283.006 at 5.308 ms for OpenZFS.
 Both TideFS arms issued 3,200 writes, 17,664 sectors and 1,920 backing
 flushes per run; OpenZFS issued 324 flushes. The overlap helps but does
-not close the performance gate. Exact integrated rerun is pending.
+not close the performance gate.
 Direction log SHA-256:
 `315ffc244c47a629539f792a5e786e3f46002417cdf2b91a68564ac70cce7677`;
 paired log: `ac97d549eb9c0176a7b4f5d71896d75916fd3ac91767d473b960042287354bba`.
+
+The exact integrated build `443abd681` (CLI SHA-256
+`e1c24d173569c3e9ad788d9eef022b84ba52837245d4cef88f03a486b0d8fc78`)
+passed both selector cut directions, corruption refusal, both injected
+errors and exact cold recovery. Mixed recovery passed in both orders,
+including exact subsequent writes and export; the held FUSE write could
+still sync after the unfunded catalog operation was refused without
+writes. All nine timing arms again reopened byte-exact. Medians were
+40.281 writes/s and 34.711 ms p95 on the integrated build, 38.484 and
+34.113 on the serial control, and 192.883 and 8.085 on OpenZFS. The
+first integrated timing round had severe backing-device latency on both
+TideFS arms; the integrated run does not reproduce the preview's p95
+improvement. It verifies recovery, not parity or a stable speedup.
+Integrated paired log SHA-256:
+`1818bad0d05327c07317a68d69c9eb28e680c3d69e44661963326402de3b0c8c`.
 
 **Taken — session six, final barriers on the bounded direct mirror.** Test
 running the unchanged final member drains independently after canonical
