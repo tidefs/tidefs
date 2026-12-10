@@ -598,10 +598,9 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     finally:
                         os.close(fd)
                     peer_writer = direct_writer(peer_path, row / 'other-data')
-                    for writer in (held, peer_writer):
-                        writer.stdin.write(b'g')
-                        writer.stdin.flush()
-                        assert select([writer.stdout], [], [], 6)[0] and writer.stdout.readline() == b'write\n'
+                    held.stdin.write(b'g')
+                    held.stdin.flush()
+                    assert select([held.stdout], [], [], 6)[0] and held.stdout.readline() == b'write\n'
 
                     def choices():
                         with a.member.open('rb', buffering=0) as member:
@@ -625,6 +624,12 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         assert int.from_bytes(current[1 - slot][:8], 'little') == old_generation + 1
                     second.stdin.write(b'g')
                     second.stdin.flush()
+                    stack = Path(f'/proc/{second.pid}/stack')
+                    until(lambda: 'fuse_simple_request' in stack.read_text(), second)
+                    print('B blocked in the kernel FUSE request:', stack.read_text().splitlines()[0], flush=True)
+                    peer_writer.stdin.write(b'g')
+                    peer_writer.stdin.flush()
+                    assert select([peer_writer.stdout], [], [], 6)[0] and peer_writer.stdout.readline() == b'write\n'
                     peer_writer.stdin.write(b's')
                     peer_writer.stdin.flush()
                     out, err = peer_writer.communicate(timeout=6)
@@ -660,7 +665,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     assert peer_path.read_bytes() == other_payload
                     peer.export()
                     print(f'{scenario}: {changed} new selector copies, no B member write or reply during hold; '
-                          'peer fsynced and both pools reopened exactly', flush=True)
+                          'peer wrote and fsynced; both pools reopened exactly', flush=True)
                     raise SystemExit(0)
                 if buffered_control:
                     # The normal buffered carrier acknowledges WRITE before
