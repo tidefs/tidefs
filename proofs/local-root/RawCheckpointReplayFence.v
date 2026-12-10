@@ -103,3 +103,22 @@ Proof. now split. Qed.
 Print Assumptions divergent_selected_inventory_stops_online_mutation.
 Print Assumptions divergent_selected_descriptor_stops_online_mutation.
 Print Assumptions missing_selected_inventory_read_does_not_fence.
+
+(* Receipt selectors choose one canonical receipt birth after the selected
+   span metadata and replay prefix agree. A completed invalid receipt frame
+   is divergence; failure to complete its read provides no mismatch. *)
+Definition exact_selected_receipt (span receipt : replay) : replay :=
+  match span with Exact => receipt | _ => span end.
+
+Theorem divergent_selected_receipt_stops_online_mutation : forall was_open,
+  inspect (exact_selected_receipt Exact Diverged) <> Select /\
+  writer_open was_open (inspect (exact_selected_receipt Exact Diverged)) = false.
+Proof. now split. Qed.
+
+Theorem missing_selected_receipt_read_does_not_fence : forall was_open,
+  inspect (exact_selected_receipt Exact ReadFailed) = Retry /\
+  writer_open was_open (inspect (exact_selected_receipt Exact ReadFailed)) = was_open.
+Proof. now split. Qed.
+
+Print Assumptions divergent_selected_receipt_stops_online_mutation.
+Print Assumptions missing_selected_receipt_read_does_not_fence.
