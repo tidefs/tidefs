@@ -216,13 +216,26 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
-**Taken — session 926a, authoritative canonical pack-bank unlink sync.**
-Retry a failed post-unlink directory sync under the same canonical ublk
-writer and current retained graph, keeping the old inode held and giving
-no reuse credit until the sync succeeds. Check fresh recycle control,
-conflicting-name refusal, same-attachment physical reuse and independent
-live/snapshot recovery. Does not cover ordinary Pool selector timing,
-auxiliary quotas, mounted namespace, native packs, or remote authority.
+**Authoritative pack-bank retirement can resume after unlink.** In
+`b420b57b7`, a fresh canonical ublk `recycle-one` job can finish a failed
+directory sync under the same writer. The held inode must have no links,
+the destination name must still be absent, and the slot must be unmarked
+at the current retained cut. A conflicting name is left intact. The old
+entry stays held and unavailable until sync succeeds; retry does not unlink
+again or change the format. A later owner does not inherit unlink custody.
+
+The optimized CLI from exact `796ffcad7` passed nine authoritative-pack
+cases on Linux `7.0.0-44-generic` and ext4 with fs-verity. In the new case,
+the old build failed again even after the conflicting name was removed.
+The fixed writer completed a fresh job, replaced the second slot eight
+times, and completed 96 writes on the original direct descriptor and disk
+sequence. The old member frame at byte 1,138,688 was overwritten. The first
+slot stayed pinned by a snapshot; separate recovery after owner SIGKILL
+returned exact live and snapshot bytes. The carrier log SHA-256 is
+`23963d2220715160ddfc2ef189bf8ba638748f830db3ac05dd704f1c976d7409`.
+Rocq checked the pending-sync guards, not kernel persistence. This covers
+local canonical bank retirement, not ordinary Pool parity, namespace,
+native or remote authority, or physical power loss.
 
 **Native read-only pack-move release completion.** `c395dc6d1` completes
 the module's exact old file release before successful idle; `574d4065b`
