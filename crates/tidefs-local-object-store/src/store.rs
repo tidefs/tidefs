@@ -10108,11 +10108,12 @@ impl LocalObjectStore {
         from: ObjectLocation,
         to: ObjectLocation,
     ) -> Result<InventoryInstall> {
-        let source = Self::read_raw_record_tail(
+        let source = Self::read_raw_record_tail_with_read(
             &self.current_file,
             &self.root,
             self.capacity_bytes(),
             from,
+            RawPositionedRead::SingleAttempt,
         )?;
         let (payload, _) = source.verify(&self.root, from)?;
         Self::write_inventory_only_put(&self.current_file, &self.root, to, source.header, payload)
@@ -10137,7 +10138,7 @@ impl LocalObjectStore {
         record.format_version = RECORD_FORMAT_VERSION;
         record.raw_window_epoch = 0;
         let frame = encode_record_frame(record, payload);
-        frame.write_all_at(file, destination.record_offset)
+        frame.write_once_at(file, destination.record_offset)
             .map_err(|source| io_error("stage inventory-only record", path, source))?;
         Ok(InventoryInstall {
             destination,
@@ -11616,15 +11617,6 @@ impl LocalObjectStore {
         Ok(decoded)
     }
 
-    fn read_raw_record_tail(
-        file: &File,
-        path: &Path,
-        data_end: u64,
-        location: ObjectLocation,
-    ) -> Result<RawRecordTail> {
-        Self::read_raw_record_tail_with_read(file, path, data_end, location, RawPositionedRead::Recovery)
-    }
-
     fn read_raw_record_tail_with_read(
         file: &File,
         path: &Path,
@@ -12389,53 +12381,32 @@ impl EncodedRecordFrame<'_> {
         out.extend_from_slice(&self.trailer);
     }
 
-    #[cfg(target_os = "linux")]
-    fn write_all_at(&self, file: &File, offset: u64) -> io::Result<()> {
-        use io::IoSlice;
-
-        let mut parts = [
-            IoSlice::new(&self.header),
-            IoSlice::new(self.payload),
-            IoSlice::new(&self.footer),
-            IoSlice::new(&self.trailer),
-        ];
-        write_positioned_slices(&mut parts, offset, |parts, at| {
-            rustix::io::pwritev(file, parts, at).map_err(Into::into)
-        })
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    fn write_all_at(&self, file: &File, offset: u64) -> io::Result<()> {
-        let mut bytes = Vec::with_capacity(
-            RECORD_HEADER_LEN + self.payload.len() + RECORD_FOOTER_LEN + INTEGRITY_TRAILER_V2_LEN,
-        );
-        self.append_to(&mut bytes);
-        file.write_all_at(&bytes, offset)
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn write_positioned_slices(
-    mut parts: &mut [io::IoSlice<'_>],
-    mut offset: u64,
-    mut write: impl FnMut(&[io::IoSlice<'_>], u64) -> io::Result<usize>,
-) -> io::Result<()> {
-    while !parts.is_empty() {
-        match write(parts, offset) {
-            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(written) => {
-                io::IoSlice::advance_slices(&mut parts, written);
-                if !parts.is_empty() {
-                    offset = offset.checked_add(written as u64).ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::InvalidInput, "frame write offset overflow")
-                    })?;
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
+    // Only the relocator uses this path. A partial write is confined to
+    // its staging reservation and cannot produce an install witness.
+    fn write_once_at(&self, file: &File, offset: u64) -> io::Result<()> {
+        let len = RECORD_HEADER_LEN + self.payload.len() + RECORD_FOOTER_LEN + INTEGRITY_TRAILER_V2_LEN;
+        #[cfg(target_os = "linux")]
+        let written = {
+            use io::IoSlice;
+            let parts = [
+                IoSlice::new(&self.header),
+                IoSlice::new(self.payload),
+                IoSlice::new(&self.footer),
+                IoSlice::new(&self.trailer),
+            ];
+            rustix::io::pwritev(file, &parts, offset)?
+        };
+        #[cfg(not(target_os = "linux"))]
+        let written = {
+            let mut bytes = Vec::with_capacity(len);
+            self.append_to(&mut bytes);
+            file.write_at(&bytes, offset)?
+        };
+        if written != len {
+            return Err(io::Error::new(io::ErrorKind::WriteZero, "short inventory-only frame write"));
         }
+        Ok(())
     }
-    Ok(())
 }
 
 // Frame only. The caller still owns space checks, offsets, and the zero tail.
@@ -12654,7 +12625,9 @@ struct InventoryInstall {
 
 impl InventoryInstall {
     fn verify_readback(self, file: &File, path: &Path, data_end: u64) -> Result<()> {
-        let observed = LocalObjectStore::read_raw_record_tail(file, path, data_end, self.destination)?;
+        let observed = LocalObjectStore::read_raw_record_tail_with_read(
+            file, path, data_end, self.destination, RawPositionedRead::SingleAttempt,
+        )?;
         let (_, digest) = observed.verify(path, self.destination)?;
         if digest != Some(self.digest) {
             return Err(StoreError::InvalidOptions {
@@ -14935,47 +14908,6 @@ mod block_device_open_tests {
         ));
     }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn positioned_frame_output_retries_only_the_unwritten_suffix() {
-        use io::{ErrorKind, IoSlice};
-
-        let mut parts = [IoSlice::new(b"ab"), IoSlice::new(b""), IoSlice::new(b"cdef")];
-        let mut seen: Vec<(u64, Vec<u8>)> = Vec::new();
-        write_positioned_slices(&mut parts, 37, |parts, at| {
-            seen.push((at, parts.iter().flat_map(|part| part.iter().copied()).collect()));
-            match seen.len() {
-                1 => Err(ErrorKind::Interrupted.into()),
-                2 => Ok(3),
-                3 => Ok(3),
-                _ => panic!("submitted data after the frame was complete"),
-            }
-        })
-        .unwrap();
-        assert_eq!(seen, [(37, b"abcdef".to_vec()), (37, b"abcdef".to_vec()), (40, b"def".to_vec())]);
-
-        for error in [None, Some(ErrorKind::Other)] {
-            let mut parts = [IoSlice::new(b"abc")];
-            let mut calls = 0;
-            let result = write_positioned_slices(&mut parts, 37, |parts, at| {
-                calls += 1;
-                match calls {
-                    1 => {
-                        assert_eq!(at, 37);
-                        Ok(1)
-                    }
-                    2 => {
-                        assert_eq!(at, 38);
-                        assert_eq!(&*parts[0], b"bc");
-                        error.map_or(Ok(0), |kind| Err(kind.into()))
-                    }
-                    _ => panic!("retried a terminal frame write result"),
-                }
-            });
-            assert_eq!(result.unwrap_err().kind(), error.unwrap_or(ErrorKind::WriteZero));
-        }
-    }
-
     #[test]
     fn inventory_install_rejects_a_different_valid_frame_after_barrier() {
         let dir = tempdir().unwrap();
@@ -15009,7 +14941,9 @@ mod block_device_open_tests {
         };
         let expected = install(header);
         let end = block_bootstrap_data_end();
-        let tail = LocalObjectStore::read_raw_record_tail(&file, &image, end, location).unwrap();
+        let tail = LocalObjectStore::read_raw_record_tail_with_read(
+            &file, &image, end, location, RawPositionedRead::SingleAttempt,
+        ).unwrap();
         let (borrowed, digest) = tail.verify(&image, location).unwrap();
         assert_eq!(borrowed, payload);
         assert!(std::ptr::eq(borrowed.as_ptr(), tail.bytes.as_ptr()));
@@ -16200,6 +16134,35 @@ mod block_device_open_tests {
         assert_eq!(staging, vec![limit - (508 << 10)..limit]);
 
         let frontier = store.next_sequence;
+        #[cfg(target_os = "linux")]
+        if let Ok(injection) = std::env::var("TIDEFS_TEST_CHECKPOINT_COPY_TRANSFER_ERROR") {
+            let (operation, kind, requires_reopen) = match injection.as_str() {
+                "source" => ("read_exact_at record", io::ErrorKind::Interrupted, false),
+                "stage" => ("stage inventory-only record", io::ErrorKind::WriteZero, false),
+                "readback" => ("read_exact_at record", io::ErrorKind::Interrupted, true),
+                _ => panic!("unknown copy transfer injection"),
+            };
+            let gate = Arc::new(RawMutationGate::new(true));
+            store.install_pool_raw_mutation_guard(Arc::clone(&gate));
+            let cursor = store.current_offset;
+            assert!(matches!(store.checkpoint_raw_online(), Err(StoreError::Io {
+                operation: actual, source, ..
+            }) if actual == operation && source.kind() == kind));
+            assert_eq!(store.ensure_writable("test incomplete copy").is_err(), requires_reopen);
+            assert_eq!(gate.transition_requires_reopen(), requires_reopen);
+            assert_eq!(store.raw_span.unwrap().epoch(), active.epoch());
+            assert_eq!((store.current_offset, store.next_sequence), (cursor, frontier));
+            assert_eq!(store.location_of(bridge), Some(original));
+            drop(store);
+            let reopened = LocalObjectStore::open_block_device_writable_existing(
+                &image, options.clone(), id,
+            ).unwrap();
+            assert_eq!(reopened.raw_span.unwrap().epoch(), active.epoch());
+            assert_eq!((reopened.current_offset, reopened.next_sequence), (cursor, frontier));
+            assert_eq!(reopened.location_of(bridge), Some(original));
+            assert_eq!(reopened.get(bridge).unwrap().as_deref(), Some(bridge_bytes.as_slice()));
+            store = reopened;
+        }
         if damage_copy {
             let gate = Arc::new(RawMutationGate::new(true));
             store.install_pool_raw_mutation_guard(Arc::clone(&gate));

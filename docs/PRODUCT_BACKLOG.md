@@ -4211,9 +4211,16 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
-**Taken — snajpagent, bounded raw checkpoint copy transfers:** bound staging
-and readback submissions for the existing relocator. Test failure before
-and after prepare, leaving allocation, selector writes, and recovery alone.
+The serial raw checkpoint relocator now submits each copy transfer once.
+Fresh 32 MiB Linux loop-device runs kept the healthy 384 KiB write and exact
+read ranges. An interrupted source read, a simulated 100-byte result from
+the vectored write, and an interrupted destination readback each refused
+without another submission or a selector write. Only the post-barrier
+readback failure fenced the owner. Reopen recovered the exact predecessor
+and a retry completed relocation and reused the released range. The short
+write result was injected; it did not persist partial bytes. Allocation and
+publication are unchanged. Trace and test report SHA-256:
+`b1464d2742d9ca84f2a3bb56d6f9ccdc32e580c264184bb02244f36a6edb1f5b`.
 
 Online raw checkpoints with a selected inventory now submit each
 predecessor metadata, tail-terminator, and exact receipt read once. On

@@ -1640,14 +1640,16 @@ in-flight buffer charges, not the serial maximum. The non-Linux packed
 writer also needs budget for its additional output buffer.
 
 Price prefix replay, inventory and selector I/O, filesystem metadata,
-barriers, and retries separately. Five transfers are the successful copy
-shape, not a submission limit enforced by the current runtime. A future
-bounded executor must reserve those other costs and retain its charges until
-completion. If it cannot price the whole remaining operation, defer the
-optional move rather than cut verification short. The existing prepare
-barrier must finish before strict readback of the destination; any failed
-check still prevents selector publication. The copy budget alone grants no
-authority to publish or reclaim.
+and barriers separately. The serial relocator submits at most five
+positioned transfers per copy. It stops on a short or failed transfer rather
+than retrying. A short write can leave bytes in the unselected reservation,
+but cannot produce a full-copy witness. A failed post-barrier readback still
+fences the owner. A future bounded executor must reserve the other costs and
+retain its charges until completion. If it cannot price the whole remaining
+operation, defer the optional move rather than cut verification short. The
+prepare barrier must finish before strict readback of the destination; any
+failed check still prevents selector publication. The copy budget alone
+grants no authority to publish or reclaim.
 
 [RawRelocationStaging.v](../../proofs/local-root/RawRelocationStaging.v)
 checks the read-byte bound, equality for current source framing, and the
@@ -1742,7 +1744,8 @@ stops the checkpoint without fencing. The installer also compares the
 replayed receipt's exact location to the live index before reading its frame.
 A location mismatch fences the owner; a match still requires strict body
 verification. Cold recovery still selects from the on-media copies.
-Before using the budget for admission, bound copy and publication retries.
+Before using the budget for admission, bound publication retries and keep
+mandatory selector repair separate from the optional checkpoint credit.
 Keep mandatory recovery and repair on their existing path. For optional
 work, prefer the empty-window case and defer if the width bound is too large.
 For a tighter bound on wide windows, keep the selected inventory's starting

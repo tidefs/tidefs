@@ -316,6 +316,17 @@ Section PredecessorReadEvidence.
   Proof. destruct a, b; simpl; intros H; try discriminate; auto. Qed.
 End PredecessorReadEvidence.
 
+(* A short write may change a subset of its reservation. It cannot provide
+   the full-frame witness, even if the bytes in that subset are correct. *)
+Theorem short_copy_cannot_select expected written durable readback metadata :
+  written < expected ->
+  ~ selectable (advance (written =? expected) durable readback metadata).
+Proof.
+  intros Short Selected.
+  apply selection_requires_the_whole_durable_verified_stage in Selected as [Full _].
+  apply Nat.eqb_eq in Full. lia.
+Qed.
+
 Print Assumptions staging_does_not_change_predecessor.
 Print Assumptions selection_requires_the_whole_durable_verified_stage.
 Print Assumptions one_verified_selector_does_not_grant_append.
@@ -337,3 +348,4 @@ Print Assumptions bounded_framing_request_charge.
 Print Assumptions bounded_framing_call_charge.
 Print Assumptions failed_read_without_mismatch_does_not_fence.
 Print Assumptions read_failure_cannot_authorize_descriptor.
+Print Assumptions short_copy_cannot_select.
