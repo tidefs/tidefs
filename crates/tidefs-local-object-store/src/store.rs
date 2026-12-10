@@ -9426,6 +9426,19 @@ impl LocalObjectStore {
         {
             return Err(StoreError::InvalidOptions { reason: "dependency drain lost its exact append frontier" });
         }
+        // Disposable mounted cut: park after exact completion was accepted,
+        // before any Store tail work (and therefore before its anchor write).
+        if let Some(gate) = std::env::var_os("TIDEFS_TEST_ACCEPTED_DRAIN_GATE").map(PathBuf::from) {
+            if gate.with_extension("arm").exists() {
+                eprintln!("tidefs-diagnostic: exact dependency drain accepted before Store tail");
+                let mut byte = [0];
+                File::open(&gate).and_then(|mut gate| std::io::Read::read_exact(&mut gate, &mut byte))
+                    .map_err(|source| io_error("hold accepted dependency drain", &gate, source))?;
+                if byte != [b'g'] {
+                    return Err(StoreError::InvalidOptions { reason: "accepted drain test gate sent invalid byte" });
+                }
+            }
+        }
         self.detached_append = None;
         self.finish_store_sync(false, pending.prepared)
     }
