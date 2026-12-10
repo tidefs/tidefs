@@ -16,7 +16,8 @@ tier=$root/tier
 mkdir "$tier"
 trap 'if mountpoint -q "$tier"; then umount "$tier"; fi' EXIT
 truncate -s 64M "$root/tier.img"
-mkfs.ext4 -F -b 4096 -O quota,project -E quotatype=prjquota "$root/tier.img"
+case ${3-} in full) reserved=0;; *) reserved=5;; esac
+mkfs.ext4 -F -b 4096 -m "$reserved" -O quota,project -E quotatype=prjquota "$root/tier.img"
 mount -o loop,prjquota "$root/tier.img" "$tier"
 dev=$(findmnt -no SOURCE --target "$tier")
 case $dev in /dev/loop[0-9]*) ;; *) echo 'expected disposable loop' >&2; exit 1;; esac

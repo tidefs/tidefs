@@ -292,7 +292,7 @@ def fill_tier(path):
                 length += blocks * BLOCK
         os.fsync(f.fileno())
         stat = os.fstatvfs(f.fileno())
-        assert stat.f_bfree < 2, stat
+        assert stat.f_bavail == 0, stat
 
 
 def full_tier(left, right):
