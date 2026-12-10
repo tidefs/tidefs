@@ -9447,16 +9447,23 @@ impl Pool {
                     reason: "shared mirror prepare lost its direct roster",
                 });
             };
-            let seal = |device: &mut Device, first, end| {
-                device.sync_strict_pool_authority()?;
-                device.store_mut().verify_raw_checkpoint_prefix_before_reclaim(first, end)
+            let pending = match obsolete.as_slice() {
+                [left, right] if left.device_index == 0 && right.device_index == 1 => {
+                    [Some((left.reclaim_object_id, receipt.generation)), Some((right.reclaim_object_id, receipt.generation))]
+                }
+                _ => [None, None],
+            };
+            let seal = |device: &mut Device, first, end, pending| {
+                let store = device.store_mut();
+                store.sync_strict_pool_authority_with_pending_row(pending)?;
+                store.verify_raw_checkpoint_prefix_before_reclaim(first, end)
             };
             Self::run_direct_mirror_member_pair(
                 &self.worker_budget,
                 left,
                 right,
-                |member| seal(member, left_first, left_end),
-                |member| seal(member, right_first, right_end),
+                |member| seal(member, left_first, left_end, pending[0]),
+                |member| seal(member, right_first, right_end, pending[1]),
             )?;
         }
         Ok(PreparedSharedCheckpoint { bytes, receipt, encoded, prepared, obsolete, before_unscoped: shared.before_unscoped })

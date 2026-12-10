@@ -795,11 +795,30 @@ enum AppendMode {
     Ordinary,
     PreparedReceipt,
     // The same scoped Store sync still owns the append's barrier and readback.
-    ReclaimAttachmentInFullSync,
+    ReclaimRowInStoreBarrier,
+}
+
+#[derive(Clone, Copy)]
+enum ReclaimBarrier {
+    MirrorPrepare { object_id: ReclaimObjectKey, generation: u64 },
+    FinalHandoff { object_id: ReclaimObjectKey, generation: u64 },
+}
+
+#[derive(Clone, Copy)]
+enum ReclaimRowAppend {
+    Ordinary,
+    NewPendingInBarrier,
+    AttachInBarrier { expected_pending: DeadObjectEntry },
+}
+
+impl ReclaimRowAppend {
+    fn with_store_barrier(self) -> bool {
+        !matches!(self, Self::Ordinary)
+    }
 }
 
 enum PutReplication<'a> {
-    LocalReclaim { with_full_sync: bool },
+    LocalReclaim { with_store_barrier: bool },
     Ordinary,
     RawAuthority(&'a [u8]),
     /// A complete Pool roster will select these bytes only after all members
@@ -5373,7 +5392,7 @@ impl LocalObjectStore {
     fn put_dead_object_reclaim_entry_state_local(
         &mut self,
         entry: DeadObjectEntry,
-        pending: Option<DeadObjectEntry>,
+        append: ReclaimRowAppend,
     ) -> Result<()> {
         let key = dead_object_reclaim_entry_state_key(entry.object_id);
         if let Some(location) = self.index_location(&key) {
@@ -5384,12 +5403,12 @@ impl LocalObjectStore {
                     reason: "dead-object reclaim entry key collision",
                 });
             }
-            if pending.is_some_and(|expected| known != expected) {
+            if matches!(append, ReclaimRowAppend::AttachInBarrier { expected_pending } if known != expected_pending) {
                 return Err(StoreError::InvalidDeadObjectReceipt {
                     reason: "final reclaim attachment predecessor differs from durable row",
                 });
             }
-        } else if pending.is_some() {
+        } else if matches!(append, ReclaimRowAppend::AttachInBarrier { .. }) {
             return Err(StoreError::InvalidDeadObjectReceipt {
                 reason: "final reclaim attachment predecessor is missing",
             });
@@ -5401,7 +5420,7 @@ impl LocalObjectStore {
             &effective_payload,
             0,
             false,
-            PutReplication::LocalReclaim { with_full_sync: pending.is_some() },
+            PutReplication::LocalReclaim { with_store_barrier: append.with_store_barrier() },
             None,
         )?;
         let domain_key = DomainTag::ReadVerify.derive_key();
@@ -5715,7 +5734,7 @@ impl LocalObjectStore {
 
     fn prepare_dead_object_reclaim_queue_authority(
         &mut self,
-        final_handoff: Option<(ReclaimObjectKey, u64)>,
+        barrier: Option<ReclaimBarrier>,
     ) -> Result<Option<(Vec<DeadObjectEntry>, Vec<ReclaimObjectKey>)>> {
         if !self.dead_object_reclaim_queue_dirty {
             return Ok(None);
@@ -5751,34 +5770,56 @@ impl LocalObjectStore {
                 pending_removal_count,
             )?;
         }
-        // The narrow final handoff makes one already-validated pending row
-        // receipt-bound. No removal or other upsert may use the final barrier.
-        let pending = match (upserts.as_slice(), removals.as_slice(), final_handoff) {
-            ([entry], [], Some((object_id, generation))) if entry.object_id == object_id
-                && entry.replacement_receipt.is_some_and(|receipt| receipt.receipt_generation == generation)
-                && self.has_synchronous_record_appends()
-                && self.supports_raw_retirement()
-                && !self.reclaim_receipts_dirty
-                && !self.snapshot_extent_pin_set_dirty
-                && self.raw_selectors_need_no_barrier_work()
-                && self.fits_raw_checkpoint_prefix(self.dead_object_reclaim_pending_upsert_record_bytes) =>
-            {
-                self.durable_dead_object_reclaim_queue.entry(&object_id).filter(|pending| {
-                    pending.replacement_receipt.is_none()
-                        && pending.death_commit_group == generation
-                        && pending.enqueued_at_txg == generation
-                })
-            }
-            _ => None,
+        let append = match (upserts.as_slice(), removals.as_slice(), barrier) {
+            ([entry], [], Some(barrier)) => self.reclaim_row_append_under_barrier(*entry, barrier),
+            _ => ReclaimRowAppend::Ordinary,
         };
         for entry in &upserts {
-            self.put_dead_object_reclaim_entry_state_local(*entry, pending)?;
+            self.put_dead_object_reclaim_entry_state_local(*entry, append)?;
         }
         for object_id in &removals {
             let key = dead_object_reclaim_entry_state_key(*object_id);
             self.delete_dead_object_reclaim_authority_record_local(key)?;
         }
         Ok(Some((upserts, removals)))
+    }
+
+    fn reclaim_row_append_under_barrier(
+        &self,
+        entry: DeadObjectEntry,
+        barrier: ReclaimBarrier,
+    ) -> ReclaimRowAppend {
+        let (object_id, generation) = match barrier {
+            ReclaimBarrier::MirrorPrepare { object_id, generation }
+            | ReclaimBarrier::FinalHandoff { object_id, generation } => (object_id, generation),
+        };
+        if entry.object_id != object_id || entry.death_commit_group != generation
+            || entry.enqueued_at_txg != generation
+            || !self.has_synchronous_record_appends() || !self.supports_raw_retirement()
+            || self.reclaim_receipts_dirty || self.snapshot_extent_pin_set_dirty
+            || !self.raw_selectors_need_no_barrier_work()
+            || !self.fits_raw_checkpoint_prefix(self.dead_object_reclaim_pending_upsert_record_bytes)
+        {
+            return ReclaimRowAppend::Ordinary;
+        }
+        let durable = self.durable_dead_object_reclaim_queue.entry(&object_id);
+        match (barrier, durable, entry.replacement_receipt) {
+            // No existing row or removal belongs to this part of strict prepare.
+            (ReclaimBarrier::MirrorPrepare { .. }, None, None)
+                if self.index_location(&dead_object_reclaim_entry_state_key(object_id)).is_none() =>
+            {
+                ReclaimRowAppend::NewPendingInBarrier
+            }
+            (ReclaimBarrier::FinalHandoff { .. }, Some(expected_pending), Some(receipt))
+                if receipt.receipt_generation == generation
+                    && expected_pending.replacement_receipt.is_none()
+                    && expected_pending.death_commit_group == generation
+                    && expected_pending.enqueued_at_txg == generation =>
+            {
+                ReclaimRowAppend::AttachInBarrier { expected_pending }
+            }
+            _ => ReclaimRowAppend::Ordinary,
+        }
     }
 
     fn finish_dead_object_reclaim_queue_authority(
@@ -6252,7 +6293,7 @@ impl LocalObjectStore {
             for (key, payload) in reserved_copies {
                 if is_dead_object_reclaim_entry_state_key(key) {
                     let entry = Self::decode_dead_object_reclaim_entry_state(key, &payload)?;
-                    self.put_dead_object_reclaim_entry_state_local(entry, None)?;
+                    self.put_dead_object_reclaim_entry_state_local(entry, ReclaimRowAppend::Ordinary)?;
                     relocated_reclaim_entries.push(entry);
                 } else {
                     self.put_direct(key, &payload)?;
@@ -6976,7 +7017,7 @@ impl LocalObjectStore {
         }
         let append_mode = match replication {
             PutReplication::StageCanonicalReceipt => AppendMode::PreparedReceipt,
-            PutReplication::LocalReclaim { with_full_sync: true } => AppendMode::ReclaimAttachmentInFullSync,
+            PutReplication::LocalReclaim { with_store_barrier: true } => AppendMode::ReclaimRowInStoreBarrier,
             _ => AppendMode::Ordinary,
         };
         let append = self.append_record_with_mode(
@@ -8957,7 +8998,7 @@ impl LocalObjectStore {
         for (key, internal_key, bytes) in retained_copies {
             if is_dead_object_reclaim_entry_state_key(key) {
                 let entry = Self::decode_dead_object_reclaim_entry_state(key, &bytes)?;
-                self.put_dead_object_reclaim_entry_state_local(entry, None)?;
+                self.put_dead_object_reclaim_entry_state_local(entry, ReclaimRowAppend::Ordinary)?;
                 relocated_reclaim_entries.push(entry);
             } else if internal_key {
                 self.put_direct(key, &bytes)?;
@@ -9352,14 +9393,14 @@ impl LocalObjectStore {
         object_id: ReclaimObjectKey,
         generation: u64,
     ) -> Result<()> {
-        self.sync_all_with_replica_policy(false, None, Some((object_id, generation)))
+        self.sync_all_with_replica_policy(false, None, Some(ReclaimBarrier::FinalHandoff { object_id, generation }))
     }
 
     fn sync_all_with_replica_policy(
         &mut self,
         require_all_replicas: bool,
         sealed_dependency_frontier: Option<u64>,
-        final_handoff: Option<(ReclaimObjectKey, u64)>,
+        final_handoff: Option<ReclaimBarrier>,
     ) -> Result<()> {
         self.ensure_pool_raw_mutation_allowed()?;
         self.ensure_writable("sync_all")?;
@@ -9695,11 +9736,19 @@ impl LocalObjectStore {
     }
 
     pub(crate) fn sync_strict_pool_authority(&mut self) -> Result<()> {
+        self.sync_strict_pool_authority_with_pending_row(None)
+    }
+
+    pub(crate) fn sync_strict_pool_authority_with_pending_row(
+        &mut self,
+        pending: Option<(ReclaimObjectKey, u64)>,
+    ) -> Result<()> {
         #[cfg(test)]
         {
             self.strict_sync_calls += 1;
         }
-        self.sync_pool_authority_storage(true)
+        let barrier = pending.map(|(object_id, generation)| ReclaimBarrier::MirrorPrepare { object_id, generation });
+        self.sync_pool_authority_storage(true, barrier)
     }
 
     /// Persist Pool-internal receipt-generation authority without consuming
@@ -9711,10 +9760,14 @@ impl LocalObjectStore {
     /// so this narrower barrier must leave that delta staged until generation
     /// authority has converged again.
     pub(crate) fn sync_receipt_generation_authority(&mut self) -> Result<()> {
-        self.sync_pool_authority_storage(false)
+        self.sync_pool_authority_storage(false, None)
     }
 
-    fn sync_pool_authority_storage(&mut self, publish_pending_reclaim: bool) -> Result<()> {
+    fn sync_pool_authority_storage(
+        &mut self,
+        publish_pending_reclaim: bool,
+        mirror_prepare: Option<ReclaimBarrier>,
+    ) -> Result<()> {
         self.ensure_writable("sync strict pool authority")?;
         self.verify_deferred_prepublication_tail_before_barrier()?;
         // Receipt publication and exact cleanup require the ordinary strict
@@ -9722,7 +9775,7 @@ impl LocalObjectStore {
         // receipt-generation reservation barrier deliberately skips it while
         // public raw mutation is fenced.
         let prepared_dead_object_reclaim = if publish_pending_reclaim {
-            self.prepare_dead_object_reclaim_queue_authority(None)?
+            self.prepare_dead_object_reclaim_queue_authority(mirror_prepare)?
         } else {
             None
         };
@@ -9742,7 +9795,7 @@ impl LocalObjectStore {
             first_error.get_or_insert(error);
         }
         for (i, replica) in self.replicas.iter_mut().enumerate() {
-            match replica.sync_pool_authority_storage(publish_pending_reclaim) {
+            match replica.sync_pool_authority_storage(publish_pending_reclaim, None) {
                 Ok(()) if i < self.replica_healthy.len() => self.replica_healthy[i] = true,
                 Ok(()) => {}
                 Err(error) => {
@@ -10995,11 +11048,11 @@ impl LocalObjectStore {
         // Durable stores normally sync every record. A Pool-owned
         // prepublication batch instead keeps payload and receipt records
         // unreachable, closes their final tail at batch finish, and crosses
-        // one Pool-wide barrier before strict readback. A scoped final
-        // reclaim attachment similarly awaits its Store barrier, but writes
-        // and verifies the tail here just like an ordinary single append.
+        // one Pool-wide barrier before strict readback. A scoped reclaim row
+        // similarly awaits its Store barrier, but writes and verifies the tail
+        // here just like an ordinary single append.
         if self.options.sync_on_write && !prepublication_batch_active
-            && mode != AppendMode::ReclaimAttachmentInFullSync
+            && mode != AppendMode::ReclaimRowInStoreBarrier
         {
             self.current_file
                 .sync_data()
@@ -16253,17 +16306,17 @@ mod block_device_open_tests {
             DeadObjectEntry::new(ReclaimObjectKey([0x61; 32]), id.pool_guid, 1, true, 1);
         let key = dead_object_reclaim_entry_state_key(entry.object_id);
         owner
-            .put_dead_object_reclaim_entry_state_local(entry, None)
+            .put_dead_object_reclaim_entry_state_local(entry, ReclaimRowAppend::Ordinary)
             .unwrap();
         let pinned = owner.location_of(key).unwrap();
         entry.death_commit_group = 2;
         owner
-            .put_dead_object_reclaim_entry_state_local(entry, None)
+            .put_dead_object_reclaim_entry_state_local(entry, ReclaimRowAppend::Ordinary)
             .unwrap();
         let superseded = owner.location_of(key).unwrap();
         entry.death_commit_group = 3;
         owner
-            .put_dead_object_reclaim_entry_state_local(entry, None)
+            .put_dead_object_reclaim_entry_state_local(entry, ReclaimRowAppend::Ordinary)
             .unwrap();
         let live = owner.location_of(key).unwrap();
         owner.sync_data().unwrap();
@@ -17243,7 +17296,7 @@ mod block_device_open_tests {
             DeadObjectEntry::new(ReclaimObjectKey([0x61; 32]), id.pool_guid, 1, true, 1);
         let key = dead_object_reclaim_entry_state_key(entry.object_id);
         owner
-            .put_dead_object_reclaim_entry_state_local(entry, None)
+            .put_dead_object_reclaim_entry_state_local(entry, ReclaimRowAppend::Ordinary)
             .unwrap();
         let held = owner.location_of(key).unwrap();
         let held_bytes = owner.get_at_location(held).unwrap();
@@ -17259,7 +17312,7 @@ mod block_device_open_tests {
             loop {
                 entry.death_commit_group += 1;
                 owner
-                    .put_dead_object_reclaim_entry_state_local(entry, None)
+                    .put_dead_object_reclaim_entry_state_local(entry, ReclaimRowAppend::Ordinary)
                     .unwrap();
                 if owner.current_offset - start >= 224 * 1024 {
                     break;
@@ -18565,7 +18618,7 @@ mod block_device_open_tests {
             )
             .expect("open block image");
             store
-                .put_dead_object_reclaim_entry_state_local(entry, None)
+                .put_dead_object_reclaim_entry_state_local(entry, ReclaimRowAppend::Ordinary)
                 .expect("persist current per-entry reclaim authority");
             store.sync_all().expect("sync valid dead-object queue");
             store.location_of(queue_key).expect("queue location")
