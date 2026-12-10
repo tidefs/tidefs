@@ -15401,6 +15401,27 @@ not a quote for the filesystem parent, selecting root, or retry policy.
 Session five still owns that complete mounted request. Exercise the live
 member both with a released range and a stale plan.
 
+**Not shipped — exact frontier-bound Pool batch (`d96f6853a`).** On a
+64 MiB Linux loop member, an ordinary immutable Data batch reused the
+released 128 KiB body address and an immutable parent. It consumed exactly
+1,466 replay bytes: a 288-byte generation marker, two 96-byte references,
+and two 493-byte receipts. A same-epoch advance invalidated the old plan
+before it spent a generation or append byte. The fresh batch reopened with
+the exact replacement, parent, predecessor root and unrelated guard. The
+quiescent close kept its separate publication budget. The focused raw
+checkpoint and deletion tests passed, and the 64 MiB ordinary FUSE owner
+cut recovered 128 synced overwrites and the guard and snapshot. That FUSE
+regression did not establish detached mounted refill. Rocq checked exact
+frontier match, reserve arithmetic and marker advance, not Rust or I/O.
+
+Shared workstation handoff:
+`~/tidefs-session-handoffs/detached-frontier-quote-d96f6853a.bundle`
+(`HEAD`, base `4df4cbe7d`, SHA-256
+`779bcfd075161499e1520dd111c357a22d48fae67e339766c4e7a84fc4cab22f`).
+Use the batch's frontier and release checks, not its 1,466-byte fixture
+result as a mounted estimate. This does not price the filesystem selecting
+root or create ordinary control credit below the recovery reserve.
+
 **Not shipped — raw replay split at ordinary file flush.** The private
 commit hook `d31739e32` reached the Store only at setup and again with
 7,821,791 (Strict) or 7,821,775 (Writeback) append bytes left, already below
