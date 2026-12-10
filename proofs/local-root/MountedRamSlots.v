@@ -157,3 +157,21 @@ Theorem name_admission_preserves_dataset_cap cap inode attr names weight :
 Proof. apply attribute_admission_preserves_dataset_cap. Qed.
 Print Assumptions name_invalidation_preserves_other_charges.
 Print Assumptions name_admission_preserves_dataset_cap.
+
+(* Replacement spends only space guaranteed by the exact resident victims
+   of this cache. Shared credit must be acquired before changing the set. *)
+Definition refill_weight room before victims incoming :=
+  if incoming - victims <=? room then before - victims + incoming else before.
+
+Theorem refused_refill_keeps_weight room before victims incoming :
+  room < incoming - victims -> refill_weight room before victims incoming = before.
+Proof. intro H. unfold refill_weight. now rewrite (proj2 (Nat.leb_gt _ _) H). Qed.
+
+Theorem refill_reservation_bounds_residency room before victims incoming :
+  victims <= before -> refill_weight room before victims incoming <= before + room.
+Proof.
+  intro V. unfold refill_weight. destruct (incoming - victims <=? room) eqn:E;
+    [apply Nat.leb_le in E |]; lia.
+Qed.
+Print Assumptions refused_refill_keeps_weight.
+Print Assumptions refill_reservation_bounds_residency.
