@@ -454,16 +454,26 @@ mod tests {
     }
 
     #[test]
-    fn reservation_violation_when_free_below_total_reserved() {
+    fn quota_checks_observe_free_space_only_for_an_applicable_reservation() {
         let mut table = QuotaTable::new();
-        table.set_quota(
-            inode(1),
-            QuotaConfig {
-                reservation_bytes: 500,
-                ..Default::default()
-            },
-        );
-        assert!(table.check_delta(&[inode(1)], 100, 0, || 300).is_refusal());
+        let ancestors = [inode(1), inode(2)];
+        assert!(!table.check_delta(&ancestors, 100, 1, || panic!("no quotas")).is_refusal());
+        for id in [inode(1), inode(2)] {
+            table.set_quota(id, QuotaConfig { reservation_bytes: 200, ..Default::default() });
+        }
+        assert!(!table.check_delta(&[inode(3)], 100, 1, || panic!("unrelated quotas")).is_refusal());
+        let mut reads = 0;
+        let decision = table.check_delta(&ancestors, 100, 1, || {
+            reads += 1;
+            500
+        });
+        assert!(!decision.is_refusal());
+        assert_eq!(reads, 1, "both reservations use the same observation");
+        let decision = table.check_delta(&ancestors, 100, 1, || 499);
+        assert!(matches!(decision, QuotaDecision::ReservationViolation {
+            reserved_bytes: 400,
+            free_bytes: 499,
+        }));
     }
 
     #[test]
