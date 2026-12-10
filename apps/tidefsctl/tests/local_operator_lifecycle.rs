@@ -1380,10 +1380,8 @@ fn dataset_names_preserve_exact_children_and_expose_the_pool_root() {
     fs::create_dir(&manual).unwrap();
     let mounted = success(
         ctl()
-            .args(["pool", "mount", &format!("{}/abc", pool.name)])
+            .args(["fs", "mount", &format!("{}/abc", pool.name)])
             .arg(&manual)
-            .arg("--devices")
-            .arg(&pool.member)
             .output()
             .unwrap(),
     );
@@ -1577,7 +1575,7 @@ fn dataset_defrag_targets_the_exact_writable_mounted_filesystem() {
     fs::create_dir(&child_mount).unwrap();
     success(
         ctl()
-            .args(["pool", "mount", &named])
+            .args(["fs", "mount", &named])
             .arg(&child_mount)
             .output()
             .unwrap(),

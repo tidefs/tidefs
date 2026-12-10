@@ -328,21 +328,21 @@ verify)
         stopped=${2#destroy-}
         verify_destroyed "$stopped" filesystem
         $bb mkdir /newfs
-        tidefsctl pool mount "$pool/destroy$stopped" /newfs --read-only
+        tidefsctl fs mount "$pool/destroy$stopped" /newfs --read-only
         $bb grep -Fq " /newfs " /proc/mounts
         [ -z "$($bb ls -A /newfs)" ]
-        $bb umount /newfs
+        tidefsctl fs umount "$pool/destroy$stopped"
         ;;
     fs-*)
         count=${2#fs-}
         verify_filesystems "$count"
         # Mount a selected initial transaction on reopen, not just its name.
         $bb mkdir /newfs
-        tidefsctl pool mount "$pool/new-control" /newfs --read-only
+        tidefsctl fs mount "$pool/new-control" /newfs --read-only
         $bb grep -Fq " /newfs " /proc/mounts
         contents=$($bb ls -A /newfs)
         [ -z "$contents" ]
-        $bb umount /newfs
+        tidefsctl fs umount "$pool/new-control"
         ;;
     *) verify "$2";;
     esac

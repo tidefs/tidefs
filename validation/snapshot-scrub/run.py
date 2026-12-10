@@ -166,7 +166,7 @@ try:
     export()
 
     mount("both", pool)
-    ctl("pool", "mount", child, child_mountpoint)
+    ctl("fs", "mount", child, child_mountpoint)
     assert mounted(child_mountpoint) and (child_mountpoint / "file").read_bytes() == child_data
     assert scrub(f"{child}@saved") == verified_child
     assert scrub(f"{pool}@saved") == verified_root
