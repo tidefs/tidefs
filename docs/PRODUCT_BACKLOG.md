@@ -18345,6 +18345,27 @@ publication credit and body placement together at the third frontier, then
 recheck both after each selection. The two-file recovery result is not a
 pass for the pinned row or the six-copy harness.
 
+At the third truncate (epoch 34, sequence 4715), a wider offline search
+checked 280 candidate placements across 140 distinct append starts in
+each profile. None left more than 31 complete detached body slots with the
+flat reserve and the earlier 51,103-byte selecting price. That rules out
+those candidates, not every possible placement.
+
+A separate replay assumed an alternating inventory workspace in a staging
+gap. With the split layout's control floor, the proposed windows covered the
+comparison prices without moving records. Shortest-fit body placement put a
+first-publication body at `[10387456,10518796)`, overlapping the proposed
+following window `[8814592,10465280)`. Excluding the following destinations
+from the first body's placement let all 32 bodies fit and left 44 slots at
+the proposed following cut in both profiles, without assuming further
+retirement. The mounted capture had no selected alternating workspace.
+Adding its footprint in the flat comparison without reducing the reserve
+left only 24 slots after the same exclusion. These replays grant no live
+space. Session three owns the range exclusion and bank placement; session
+five owns the exact mounted charge and its revalidation after the first
+publication, including the accounting suffix. Keep the current reserve
+until the corresponding banks are actually selected and verified.
+
 **Private allocator increment — exactly released raw bodies.** On top of
 `d96f6853a`, `491738e52` rebuilds the free complement on first use after
 replay or checkpoint, then debits whole ranges without scanning retained
