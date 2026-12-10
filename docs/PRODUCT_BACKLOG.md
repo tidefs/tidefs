@@ -1020,6 +1020,10 @@ while the parent encoder was paused after both child nodes were built. On
 flush did not reply early; both sides and adjacent holes survived reopen.
 Committed and deeper maps still use the guarded path.
 
+**Taken — mounted ublk detached semantic root for an empty map (snajpagent):**
+carry the encoded volume root and reference from the existing detached map
+path; keep live predecessor, capacity, and Pool publication checks.
+
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
