@@ -2,6 +2,12 @@
 
 The [README product contract](../README.md#product-contract) defines the product. This file orders the remaining work, not the features TideFS supports today. The [review register](REVIEW_TODO_REGISTER.md) tracks longer-lived architectural debt. Neither is a substitute for testing the installed product.
 
+**Taken — release integration (b851), local named volume clone identity.**
+Use an installed Pool to check whether destroying and recreating a named
+volume clone from the same retained snapshot reuses its identity. Cover cold
+reopen and source data retention. Scope: local clone creation, not filesystem
+snapshots, clone writes under load, cluster, resize, or reclaim.
+
 ## Delivery order
 
 1. **Use and recover a local filesystem.** From an installed `tidefsctl`, create, mount, load a real directory tree, list and read it, fsync, snapshot, export, and reopen. Repeat with two members and loss of power during a mutation. Compare representative extract, read and timed xfstests workloads under the same durability contract. Prove valid writes don't fail with space left, and that snapshots and open files see the right bytes.
