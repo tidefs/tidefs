@@ -1224,6 +1224,11 @@ FUSE waited on `a625642c7` and for a fresh leaf in a committed map on the
 candidate. Direct readback and reopen verified the writes and holes. The
 live owner still checks writability and reserves capacity before editing.
 
+**Taken — mounted ublk committed fresh-leaf write planning (snajpagent):**
+authenticate one source leaf under the Pool lock and plan its bounded edit
+outside it. Recheck the live predecessor and capacity before applying it.
+Keep committed cross-leaf authentication and standalone writes unchanged.
+
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
