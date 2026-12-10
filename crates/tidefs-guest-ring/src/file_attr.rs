@@ -22,7 +22,7 @@ pub(super) fn entry(id: u64, size: u32, links: u32, persona: Persona) -> [u8; 12
 }
 
 pub(super) fn observe(
-    view: &mut AttachedNamespace,
+    view: &mut impl FileNamespace,
     persona: Persona,
     request_owner: (u32, u32),
     node: u64,
@@ -42,7 +42,7 @@ pub(super) fn observe(
 }
 /// Encode reauthenticated metadata, not the size requested by the caller.
 pub(super) fn observed_file(
-    view: &mut AttachedNamespace,
+    view: &mut impl FileNamespace,
     persona: Persona,
     id: NonZeroU64,
 ) -> std::result::Result<[u8; 104], i32> {

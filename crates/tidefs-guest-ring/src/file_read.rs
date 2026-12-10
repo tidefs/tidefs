@@ -25,7 +25,7 @@ impl Read {
     }
     pub(super) fn fetch(
         &self,
-        view: &mut AttachedNamespace,
+        view: &mut impl FileNamespace,
         handles: &file_handles::Handles,
         persona: Persona,
         request_owner: (u32, u32),

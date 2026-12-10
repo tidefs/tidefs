@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use super::{file_attr, file_handles::Handles, AttachedNamespace, Error, Grant, Persona};
+use super::{file_attr, file_handles::Handles, Error, FileNamespace, Grant, Persona};
 use std::num::NonZeroU64;
 
 pub(super) fn apply(
-    view: &mut AttachedNamespace,
+    view: &mut impl FileNamespace,
     handles: &Handles,
     persona: Persona,
     request_owner: (u32, u32),
@@ -32,6 +32,7 @@ pub(super) fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tidefs_local_member::AttachedNamespace;
     use tidefs_local_member::{DatasetId, LocalPool, MemberIdentity, LABEL_AREA_BYTES};
 
     fn arg(fh: u64, size: u64, valid: u32) -> [u8; 88] {

@@ -68,6 +68,10 @@ impl Layout {
     }
 }
 #[cfg(feature = "canonical-lookup")]
+mod file_namespace;
+#[cfg(feature = "canonical-lookup")]
+pub use file_namespace::{FileNamespace, FilePublication};
+#[cfg(feature = "canonical-lookup")]
 mod lookup_reply;
 #[cfg(feature = "canonical-lookup")]
 pub use lookup_reply::{

@@ -13768,6 +13768,25 @@ before releasing the grant. Validate on a real guest backed by the three
 canonical voters, including minority refusal and a fresh attach. Do not
 mount a local voter disk or copy its data into a second filesystem.
 
+The guest queue now separates storage I/O from bounded writes to guest
+RAM and the used ring. A backend can gate those stores on current
+attachment authority without holding the gate during storage I/O. A
+regression revokes authority after lookup and checks that all guest RAM
+stays unchanged and the queue cannot resume the head. All 126 runnable
+Rust tests and the existing extracted virtiofs checks passed. The rebuilt
+worker also passed mounted ARM64 synchronous write plus abrupt worker
+exit, and reset with a write in flight, same-RAM successor and exact cold
+host FUSE reopen. Those two runs used the installed `de2968661` CLI and
+local media; they do not exercise quorum or a new caller yet.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Rust suite | `bb968c311cf5fd10ebe4588cb22efb81f6785ab2715666d342b51d8f81b0a4c1` |
+| Rocq and extracted checks | `6aa0af48bb92b6a67c4a32a709f1653d178f89134cf77862570a0f3bfe7970c3` |
+| Mounted carrier log | `647d260af0b4ef39eff685b1ef8d7b73cfe0e023e54edae94fea747e376a81d3` |
+| Worker, kernel and fixture inputs | `5732ad265d67271a1f72dde6b2ecbbf722219d5497174c4c1fb36610700765d2` |
+| Mounted artifact manifests | `074439c225e5dfbcb9a073e5bb1ed60920e940adf7c2909f6e3707264125f4cd` |
+
 The clustered filesystem queue already provides quorum-confirmed barrier,
 lookup, inode read and listing, and committed overwrite, resize and rename.
 The virtiofs worker instead opens `AttachedNamespace` on a local member;

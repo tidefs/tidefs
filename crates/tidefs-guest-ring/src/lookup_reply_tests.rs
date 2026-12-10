@@ -112,6 +112,110 @@ fn post_lookup(m: &MmapRegion<()>, base: u16, name: &[u8], uid: u32, parent: u64
     v.store(base.wrapping_add(1).to_le(), AV + 2, Ordering::Release)
         .unwrap();
 }
+#[test]
+fn recall_between_lookup_and_publication_leaves_guest_ram_and_used_index_intact() {
+    use std::{cell::Cell, num::NonZeroU64 as Nz, rc::Rc};
+    use tidefs_local_member::{
+        DirectoryEntries, Error, FileRegion, MountSpace, NamedFile, RenameMode,
+    };
+
+    #[derive(Clone)]
+    struct Gate(Rc<Cell<bool>>);
+    impl FilePublication for Gate {
+        fn publish(&self, store: impl FnOnce() -> Result<()>) -> Result<()> {
+            if self.0.get() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            store()
+        }
+    }
+    struct View(Gate);
+    impl FileNamespace for View {
+        type Publication = Gate;
+        fn publication(&self) -> Gate {
+            self.0.clone()
+        }
+        fn lookup_entry(&mut self, _: &[u8]) -> std::result::Result<NamedFile, Error> {
+            self.0 .0.set(true); // The result was verified; recall wins before publication.
+            Ok(NamedFile {
+                inode: Nz::new(2).unwrap(),
+                size: 3,
+                links: 1,
+            })
+        }
+        fn is_writable(&self) -> bool {
+            false
+        }
+        fn check_root(&mut self) -> std::result::Result<(), Error> {
+            unreachable!()
+        }
+        fn check_directory(&mut self) -> std::result::Result<(), Error> {
+            unreachable!()
+        }
+        fn check_file(&mut self, _: Nz) -> std::result::Result<(), Error> {
+            unreachable!()
+        }
+        fn space(&mut self) -> std::result::Result<MountSpace, Error> {
+            unreachable!()
+        }
+        fn entries(&mut self) -> std::result::Result<DirectoryEntries, Error> {
+            unreachable!()
+        }
+        fn info(&mut self, _: Nz) -> std::result::Result<(u32, u32), Error> {
+            unreachable!()
+        }
+        fn seek(
+            &mut self,
+            _: Nz,
+            _: u64,
+            _: FileRegion,
+        ) -> std::result::Result<Option<u64>, Error> {
+            unreachable!()
+        }
+        fn read(&mut self, _: Nz, _: u64, _: u32) -> std::result::Result<Vec<u8>, Error> {
+            unreachable!()
+        }
+        fn write(&mut self, _: Nz, _: u64, _: &[u8]) -> std::result::Result<(), Error> {
+            unreachable!()
+        }
+        fn resize(&mut self, _: Nz, _: u64) -> std::result::Result<(), Error> {
+            unreachable!()
+        }
+        fn rename(&mut self, _: &[u8], _: &[u8], _: RenameMode) -> std::result::Result<(), Error> {
+            unreachable!()
+        }
+        fn barrier(&mut self, _: Option<Nz>) -> std::result::Result<(), Error> {
+            unreachable!()
+        }
+    }
+
+    let (b, g) = pair();
+    let memory =
+        FileQueueMemory::new(b, GPA, layout(), hiprio(), FileQueueBases::default()).unwrap();
+    let retired = Rc::new(Cell::new(false));
+    let mut export = FileExport::from_namespace(
+        View(Gate(retired.clone())),
+        OWNER,
+        FileGrants::WRITE,
+        1,
+        memory,
+    );
+    post_init(&g, 0, layout().slots, 7, 41);
+    assert_eq!(export.service_turn().unwrap().requests.unwrap(), 1);
+    post_lookup(&g, 1, b"other", OWNER.0, 1);
+    let before = read::<4096>(&g, 0);
+    assert_eq!(
+        export.service_turn().unwrap().requests.unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert!(retired.get());
+    assert_eq!(read::<4096>(&g, 0), before);
+    retired.set(false);
+    // Even a reopened gate cannot make an errored queue resume the head.
+    assert!(export.service_turn().is_err());
+    assert_eq!(read::<4096>(&g, 0), before);
+}
+
 fn lookup(e: &mut Frontend, base: u16, name: &[u8], uid: u32, parent: u64, errno: i32, node: u64) {
     let g = &e.guest;
     post_lookup(g, base, name, uid, parent);

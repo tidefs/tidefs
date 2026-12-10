@@ -169,8 +169,8 @@ pub struct FilePortExportConfig<'a> {
 }
 /// One locked dataset and one guest attachment's lookup counts. `open` is read-only. The
 /// guest uid/gid select an export persona, never credentials on the host.
-pub struct FileExport {
-    view: AttachedNamespace,
+pub struct FileExport<N = AttachedNamespace> {
+    view: N,
     persona: Persona,
     live: Option<(MmapRegion<()>, lookup::Ledger)>,
     phase: SessionPhase,
@@ -228,8 +228,10 @@ impl FileExport {
         )
         .with_guest_open_abi(config.guest_open_abi))
     }
+}
+impl<N: FileNamespace> FileExport<N> {
     pub(crate) fn from_namespace(
-        view: AttachedNamespace,
+        view: N,
         guest_owner: (u32, u32),
         grant: Grant,
         max_nodes: usize,
@@ -267,12 +269,12 @@ impl FileExport {
             &mut self.requests,
             &self.hiprio.tables,
             |b, head, credits, peer| match phase {
-                SessionPhase::Pending => {
+                SessionPhase::Pending => self.view.publication().publish(|| {
                     if init::serve(b, head, peer)? {
                         phase = SessionPhase::Ready;
                     }
                     Ok(())
-                }
+                }),
                 SessionPhase::Ready => match spans(b, head, peer, 2..=file_rename::MAX_ARG)? {
                     Frame::WithArgument(chain) => ordinary(
                         b,
@@ -284,7 +286,9 @@ impl FileExport {
                         &mut self.handles,
                     ),
                     Frame::HeaderOnly { header, reply } => {
-                        destroy(b, head, header.start, reply.start)?;
+                        self.view
+                            .publication()
+                            .publish(|| destroy(b, head, header.start, reply.start))?;
                         phase = SessionPhase::Destroyed;
                         Ok(())
                     }
@@ -313,7 +317,9 @@ impl FileExport {
                 if self.phase != SessionPhase::Ready {
                     return Err(invalid("FORGET outside ready session"));
                 }
-                forget::apply_one(b, head, credits, peer)
+                self.view
+                    .publication()
+                    .publish(|| forget::apply_one(b, head, credits, peer))
             },
         )
     }
@@ -423,12 +429,13 @@ fn destroy(b: &Bound, head: u16, header: usize, reply: usize) -> Result<()> {
 fn ordinary(
     b: &Bound,
     head: u16,
-    view: &mut AttachedNamespace,
+    view: &mut impl FileNamespace,
     persona: Persona,
     credits: &mut lookup::Ledger,
     chain: file_spans::Chain,
     handles: &mut file_handles::Handles,
 ) -> Result<()> {
+    let permit = view.publication();
     let owner = persona.owner;
     let [hdr, input, reply] = &chain.prefix;
     let mem = b.mem.as_volatile_slice();
@@ -478,9 +485,9 @@ fn ordinary(
                 Ok(bytes) => {
                     let written = 160;
                     let errno = 0;
-                    include!("read-data.inc")
+                    permit.publish(|| include!("read-data.inc"))
                 }
-                Err(errno) => include!("lookup-negative.inc"),
+                Err(errno) => permit.publish(|| include!("lookup-negative.inc")),
             };
         }
         (13, 1..=264, 128) => {
@@ -490,9 +497,9 @@ fn ordinary(
             return match file_link::apply(view, credits, persona, request_owner, node, arg) {
                 Ok(entry) => {
                     let errno = 0;
-                    include!("lookup-positive.inc")
+                    permit.publish(|| include!("lookup-positive.inc"))
                 }
-                Err(errno) => include!("lookup-negative.inc"),
+                Err(errno) => permit.publish(|| include!("lookup-negative.inc")),
             };
         }
         (16, 40, 8) => {
@@ -520,9 +527,9 @@ fn ordinary(
                     bytes[..4].copy_from_slice(&n.to_le_bytes());
                     let written = 24;
                     let errno = 0;
-                    include!("read-data.inc")
+                    permit.publish(|| include!("read-data.inc"))
                 }
-                Err(errno) => include!("lookup-negative.inc"),
+                Err(errno) => permit.publish(|| include!("lookup-negative.inc")),
             };
         }
         (12 | 45, _, 0) => {
@@ -530,7 +537,7 @@ fn ordinary(
             let arg = &mut raw[..input.len()];
             mem.read_slice(arg, input.start).map_err(io::Error::other)?;
             let errno = file_rename::apply(view, persona, request_owner, node, word(4), arg);
-            return include!("lookup-negative.inc");
+            return permit.publish(|| include!("lookup-negative.inc"));
         }
         (10, 2..=256, 0) => {
             // Snapshot the full name before any mutation; do not re-read guest memory.
@@ -538,7 +545,7 @@ fn ordinary(
             let arg = &mut raw[..input.len()];
             mem.read_slice(arg, input.start).map_err(io::Error::other)?;
             let errno = unlink(view, persona, request_owner, node, arg);
-            return include!("lookup-negative.inc");
+            return permit.publish(|| include!("lookup-negative.inc"));
         }
         (17, 0, 80) => {
             return match include!("statfs-query.inc") {
@@ -546,9 +553,9 @@ fn ordinary(
                     let bytes = include!("statfs-body.inc");
                     let written = 96;
                     let errno = 0;
-                    include!("read-data.inc")
+                    permit.publish(|| include!("read-data.inc"))
                 }
-                Err(errno) => include!("lookup-negative.inc"),
+                Err(errno) => permit.publish(|| include!("lookup-negative.inc")),
             };
         }
         (22, 9..=264, capacity) | (23, 8, capacity) => {
@@ -563,7 +570,7 @@ fn ordinary(
             let answer: std::result::Result<Option<[u8; 8]>, i32> = if let Some(errno) = refused {
                 Err(errno)
             } else {
-                let valid_node = || match std::num::NonZeroU64::new(node) {
+                let mut valid_node = || match std::num::NonZeroU64::new(node) {
                     Some(_) if node == 1 => view.check_directory().is_ok(),
                     Some(n) => view.check_file(n).is_ok(),
                     None => false,
@@ -584,13 +591,13 @@ fn ordinary(
                 Ok(Some(bytes)) => {
                     let written = 24;
                     let errno = 0;
-                    include!("read-data.inc")
+                    permit.publish(|| include!("read-data.inc"))
                 }
                 Ok(None) => {
                     let errno = 0;
-                    include!("lookup-negative.inc")
+                    permit.publish(|| include!("lookup-negative.inc"))
                 }
-                Err(errno) => include!("lookup-negative.inc"),
+                Err(errno) => permit.publish(|| include!("lookup-negative.inc")),
             };
         }
         (46, 24, 8) => {
@@ -602,9 +609,9 @@ fn ordinary(
                     let bytes = offset.to_le_bytes();
                     let written = 24;
                     let errno = 0;
-                    include!("read-data.inc")
+                    permit.publish(|| include!("read-data.inc"))
                 }
-                Err(errno) => include!("lookup-negative.inc"),
+                Err(errno) => permit.publish(|| include!("lookup-negative.inc")),
             };
         }
         (15 | 28, 40, capacity) => {
@@ -616,7 +623,10 @@ fn ordinary(
                 return Err(invalid("READ capacity differs from requested size"));
             }
             let result = if word(4) == 28 {
-                directory::read(handles, owner, request_owner, node, &raw)
+                directory::read(handles, owner, request_owner, node, &raw).and_then(|bytes| {
+                    view.check_directory_stream().map_err(|_| 5)?;
+                    Ok(bytes)
+                })
             } else {
                 read.fetch(view, handles, persona, request_owner, node)
             };
@@ -625,12 +635,12 @@ fn ordinary(
                     let written = 16 + bytes.len() as u32;
                     let errno = 0;
                     if bytes.is_empty() {
-                        include!("read-empty.inc")
+                        permit.publish(|| include!("read-empty.inc"))
                     } else {
-                        include!("read-data.inc")
+                        permit.publish(|| include!("read-data.inc"))
                     }
                 }
-                Err(errno) => include!("lookup-negative.inc"),
+                Err(errno) => permit.publish(|| include!("lookup-negative.inc")),
             };
         }
         (14 | 27, 8, 16) => {
@@ -660,9 +670,9 @@ fn ordinary(
                     body[..8].copy_from_slice(&fh.to_le_bytes());
                     body[8] = u8::from(!is_dir);
                     let errno = 0;
-                    return include!("open-positive.inc");
+                    return permit.publish(|| include!("open-positive.inc"));
                 }
-                Err(errno) => return include!("lookup-negative.inc"),
+                Err(errno) => return permit.publish(|| include!("lookup-negative.inc")),
             }
         }
         (20 | 30, 16, 0) => {
@@ -691,7 +701,7 @@ fn ordinary(
                     Err(_) => 5,
                 }
             };
-            return include!("lookup-negative.inc");
+            return permit.publish(|| include!("lookup-negative.inc"));
         }
         (25, 24, 0) => {
             // No writeback or POSIX locks. The lock-owner token is opaque;
@@ -703,7 +713,7 @@ fn ordinary(
             let reserved = raw[8..16] != [0; 8];
             let held = handles.holds(node, fh);
             let errno = include!("flush-status.inc");
-            return include!("lookup-negative.inc");
+            return permit.publish(|| include!("lookup-negative.inc"));
         }
         (18 | 29, 24, 0) => {
             let mut raw = [0; 24];
@@ -733,7 +743,7 @@ fn ordinary(
                     handles.release(node, fh).err().unwrap_or(0)
                 }
             };
-            return include!("lookup-negative.inc");
+            return permit.publish(|| include!("lookup-negative.inc"));
         }
         (4, 88, 104) => {
             let mut raw = [0; 88];
@@ -742,9 +752,9 @@ fn ordinary(
             return match file_resize::apply(view, handles, persona, request_owner, node, &raw) {
                 Ok(body) => {
                     let errno = 0;
-                    include!("attr-positive.inc")
+                    permit.publish(|| include!("attr-positive.inc"))
                 }
-                Err(errno) => include!("lookup-negative.inc"),
+                Err(errno) => permit.publish(|| include!("lookup-negative.inc")),
             };
         }
         (3, 16, 104) => {
@@ -769,11 +779,9 @@ fn ordinary(
             return match body {
                 Ok(body) => {
                     let errno = 0;
-                    include!("attr-positive.inc")
+                    permit.publish(|| include!("attr-positive.inc"))
                 }
-                Err(errno) => {
-                    include!("lookup-negative.inc")
-                }
+                Err(errno) => permit.publish(|| include!("lookup-negative.inc")),
             };
         }
         (1, 2..=256, 128) => (),
@@ -806,16 +814,14 @@ fn ordinary(
     match include!("lookup-prepare.inc") {
         Ok(entry) => {
             let errno = 0;
-            include!("lookup-positive.inc")
+            permit.publish(|| include!("lookup-positive.inc"))
         }
-        Err(errno) => {
-            include!("lookup-negative.inc")
-        }
+        Err(errno) => permit.publish(|| include!("lookup-negative.inc")),
     }
 }
 
 fn unlink(
-    view: &mut AttachedNamespace,
+    view: &mut impl FileNamespace,
     persona: Persona,
     request_owner: (u32, u32),
     node: u64,

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::{
-    file_attr, file_handles::Handles, lookup::Ledger, AttachedNamespace, Error, Grant, Persona,
+    file_attr, file_handles::Handles, lookup::Ledger, Error, FileNamespace, Grant, Persona,
 };
 
 pub(super) fn apply(
-    view: &mut AttachedNamespace,
+    view: &mut impl FileNamespace,
     handles: &mut Handles,
     credits: &mut Ledger,
     persona: Persona,
@@ -69,6 +69,7 @@ pub(super) fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tidefs_local_member::AttachedNamespace;
     use tidefs_local_member::{DatasetId, LocalPool, MemberIdentity, LABEL_AREA_BYTES};
     const OWNER: (u32, u32) = (1065, 1849);
     fn fixture() -> (tempfile::TempDir, AttachedNamespace, u64) {

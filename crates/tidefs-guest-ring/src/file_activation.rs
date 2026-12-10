@@ -377,11 +377,11 @@ pub fn serve_with_access(
         Ok(export.with_guest_open_abi(config.guest_open_abi))
     })
 }
-fn activate_with(
+fn activate_with<N: crate::FileNamespace>(
     peer: UnixStream,
     approved_ram: &File,
     window: FileRamWindow,
-    open: impl FnOnce(FileQueueMemory) -> Result<FileExport>,
+    open: impl FnOnce(FileQueueMemory) -> Result<FileExport<N>>,
 ) -> Result<Option<FileQueueBases>> {
     let mut control = FileControlStream::from_authorized_peer(peer);
     let mut pending = Pending::default();

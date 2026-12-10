@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use super::{AttachedNamespace, Error, Grant, Persona};
+use super::{Error, FileNamespace, Grant, Persona};
 use tidefs_local_member::RenameMode;
 
 // Linux packs the fixed input and both terminated names into one argument.
 pub(super) const MAX_ARG: usize = 16 + 2 * (255 + 1);
 
 pub(super) fn apply(
-    view: &mut AttachedNamespace,
+    view: &mut impl FileNamespace,
     persona: Persona,
     request_owner: (u32, u32),
     node: u64,
@@ -55,6 +55,7 @@ pub(super) fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tidefs_local_member::AttachedNamespace;
     use tidefs_local_member::{DatasetId, LocalPool, MemberIdentity, LABEL_AREA_BYTES};
 
     fn arg(dir: u64, flags: u32, padding: u32, names: &[u8]) -> Vec<u8> {

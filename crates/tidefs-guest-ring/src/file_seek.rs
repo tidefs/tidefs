@@ -6,7 +6,7 @@ use tidefs_local_member::FileRegion;
 /// The guest owns its current offset. No seek changes a handle, lookup credit,
 /// file contents or placement. The pinned size is sufficient for a dense file.
 pub(super) fn position(
-    view: &mut AttachedNamespace,
+    view: &mut impl FileNamespace,
     handles: &file_handles::Handles,
     owner: (u32, u32),
     request_owner: (u32, u32),

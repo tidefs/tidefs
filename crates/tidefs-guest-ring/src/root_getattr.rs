@@ -3,7 +3,7 @@ use super::*;
 
 // No ledger parameter: attributes are an observation, not an entry grant.
 pub(super) fn observe(
-    view: &mut AttachedNamespace,
+    view: &mut impl FileNamespace,
     persona: Persona,
     request_owner: (u32, u32),
     node: u64,
