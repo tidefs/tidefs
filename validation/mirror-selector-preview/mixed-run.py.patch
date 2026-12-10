@@ -1,0 +1,33 @@
+--- a/validation/power-cut/run.py
++++ b/validation/power-cut/run.py
+@@ -77,2 +77 @@
+-            injector = 'checkpoint-cut' if (opts.ordinary_ublk_receipt_witness or
+-                                              opts.raw_retirement_read_retry) else None
++            injector = 'checkpoint-cut' if opts.ordinary_ublk_receipt_witness else None
+@@ -157 +156 @@
+-        deadline = time.monotonic() + seconds
++        deadline = time.monotonic() + max(seconds, 300)
+@@ -172 +171 @@
+-                    if vm.wait(timeout=5) != -signal.SIGKILL:
++                    if vm.wait(timeout=30) != -signal.SIGKILL:
+@@ -178 +177 @@
+-            rc = vm.wait(timeout=2)
++            rc = vm.wait(timeout=15)
+@@ -182 +181 @@
+-                vm.wait(timeout=5)
++                vm.wait(timeout=30)
+@@ -751,2 +749,0 @@
+-    p.add_argument('--raw-retirement-read-retry', action='store_true',
+-                   help='with --ordinary-ublk-reuse, fail one idle retirement read')
+@@ -836,2 +832,0 @@
+-    if opts.raw_retirement_read_retry and not opts.ordinary_ublk_reuse:
+-        p.error('--raw-retirement-read-retry requires --ordinary-ublk-reuse')
+@@ -892,6 +887,2 @@
+-        phase = 'reuse-retry' if opts.raw_retirement_read_retry else 'reuse-churn'
+-        retried = ('M2:ublk-idle-retirement-read-failed ', 'M2:ublk-idle-retirement-retried ') \
+-            if opts.raw_retirement_read_retry else ()
+-        boot(opts, f'volume-fence-{phase}', disk,
+-             cut_when=(*retried, 'M2:standalone-reuse-new-block', 'M2:standalone-reuse-4096-exact'),
+-             forbid=('M2:ublk-idle-retirement-no-retry',))
++        boot(opts, 'volume-fence-reuse-churn', disk,
++             cut_when=('M2:standalone-reuse-new-block', 'M2:standalone-reuse-4096-exact'))

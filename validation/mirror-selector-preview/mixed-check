@@ -1,0 +1,14 @@
+#!/bin/bash
+set -euo pipefail
+cd -- "$(dirname -- "$0")"; base=$PWD
+trap 'echo "$?" > "$base/mixed.exit"' EXIT
+for i in {1..1000}; do [[ ! -f check.exit ]] || break; sleep 6; done
+test "$(cat check.exit)" = 0
+cli=$(readlink -f "$base/source-built/bin/tidefsctl"); ko=$(cat /home/ubuntu/tidefs-s6/kvm-probe.path)/ublk_drv.ko
+python3 -I validation/power-cut/run-s6-qa.py "$cli" /boot/vmlinuz-7.0.0-44-generic /usr/bin/busybox "$ko" "$base/selected" --mixed-mirror --mixed-receipt select --require-mirror-batch --standalone-target-probe > "$base/mixed.log" 2>&1
+awk '/^mixed-seed:volume-first: cut the whole VM$/ {vol=1}
+     vol && /^M2:mixed-mirror-prepared-on-two-threads / {seen++}
+     /^mixed-interrupt:volume-first: cut the whole VM$/ {exit seen!=1}
+     END {if (!seen) exit 1}' mixed.log
+python3 -I validation/power-cut/run-s6-qa.py "$cli" /boot/vmlinuz-7.0.0-44-generic /usr/bin/busybox "$ko" "$base/pressure" --mixed-pressure-mirror --mixed-hold-pressure catalog > "$base/pressure.log" 2>&1
+sha256sum mixed.log pressure.log

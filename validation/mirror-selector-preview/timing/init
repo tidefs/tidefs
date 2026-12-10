@@ -1,0 +1,72 @@
+#!/bin/busybox sh
+set -eu
+bb=/bin/busybox
+$bb --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+exec </dev/console >/dev/console 2>&1
+trap 'rc=$?; cat /owner.log 2>/dev/null || :; echo M2:exit=$rc; poweroff -f' EXIT
+export PATH=/bin
+dmesg -n 1
+read -r cmd </proc/cmdline
+mode=${cmd##*tidefs_m2=}; mode=${mode%% *}
+[ "$(cat /sys/block/vda/serial)" = tidefs-m2-test ]; [ "$(cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
+set -- /dev/vda /dev/vdb
+export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$(cat /test-key)"
+measure() {
+    consumer seed "$1"
+    before_a=$(cat /sys/block/vda/stat); before_b=$(cat /sys/block/vdb/stat)
+    consumer run "$1"
+    printf 'M2:member-stats A before:%s\nM2:member-stats B before:%s\n' "$before_a" "$before_b"
+    printf 'M2:member-stats A after:%s\nM2:member-stats B after:%s\n' "$(cat /sys/block/vda/stat)" "$(cat /sys/block/vdb/stat)"
+}
+if [ "$mode" = zfs ]; then
+    insmod /spl.ko; insmod /zfs.ko
+    mkdir -p /etc/zfs
+    zfs version
+    zpool create -f -o cachefile=none -o ashift=12 -O compression=off -O sync=standard bench mirror "$@"
+    zfs create -V 64M -b 4K -o volmode=dev bench/v
+    i=0
+    until [ -b /dev/zd0 ]; do i=$((i+1)); [ "$i" -lt 200 ]; sleep .05; done
+    measure /dev/zd0
+    zpool export bench
+    zpool import -d /dev -N bench
+    consumer check /dev/zd0
+    zpool export bench
+else
+    insmod /ublk.ko
+    pool=bench
+    start() {
+        tidefsctl block attach "$pool/v" --devices "$@" --queue-depth 8 >/owner.log 2>&1 & owner=$!
+        i=0
+        until [ -b /dev/ublkb0 ] && tidefsctl pool status "$pool" >/dev/null 2>&1; do
+            kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 400 ]; sleep .05
+        done
+    }
+    stop() {
+        kill -TERM "$owner"; wait "$owner"
+        [ ! -e /dev/ublkb0 ]; [ ! -e /sys/class/ublk-char/ublkc0 ]
+        tidefsctl pool scan --devices "$@" >/layout.log
+        grep -q 'pool_state=EXPORTED' /layout.log
+    }
+    case "$mode" in
+        ublk|fault|cut)
+            tidefsctl pool create "$pool" --no-mount --redundancy replicated=2 --devices "$@"
+            tidefsctl volume create "$pool/v" --size 67108864 --devices "$@"
+            if [ "$mode" = ublk ]; then
+                start "$@"; measure /dev/ublkb0; stop "$@"
+                start "$@"; consumer check /dev/ublkb0; stop "$@"
+            else
+                export LD_PRELOAD=/stall.so
+                start "$@"; unset LD_PRELOAD
+                consumer seed /dev/ublkb0
+                : > /"$mode"
+                consumer "$mode" /dev/ublkb0
+                [ "$mode" = fault ]; [ ! -f /fault ]
+                kill -KILL "$owner"; wait "$owner" || [ "$?" = 137 ]
+            fi ;;
+        recover) start "$@"; consumer check-old /dev/ublkb0; stop "$@" ;;
+        *) exit 2;;
+    esac
+fi

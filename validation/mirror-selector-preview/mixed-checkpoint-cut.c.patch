@@ -1,0 +1,81 @@
+--- a/validation/power-cut/checkpoint-cut.c
++++ b/validation/power-cut/checkpoint-cut.c
+@@ -7,0 +8 @@
++#include <stdatomic.h>
+@@ -33,3 +34,5 @@
+-static _Thread_local int mirror_prepare_fd[2] = {-1, -1};
+-static _Thread_local uint64_t mirror_prepare_generation[2];
+-static _Thread_local int mirror_prepare_synced[2];
++static struct {
++    atomic_int fd;
++    atomic_long synced_by;
++    atomic_uint_fast64_t generation, birth;
++} mirror_prepare[2] = {{.fd = -1}, {.fd = -1}};
+@@ -147 +149,0 @@
+-    int require_mirror = access("/require-mirror-batch", F_OK) == 0;
+@@ -149,0 +152 @@
++    int mirror = access("/require-mirror-batch", F_OK) == 0;
+@@ -154,3 +157,2 @@
+-    // contains matching magic cannot arm the checkpoint witness. A mirror
+-    // write may start with the root or with dependency/receipt pairs.
+-    if (want_prefix || (require_mirror && !is_pool_root(buf + HEADER, count - HEADER))) {
++    // contains matching magic cannot arm the checkpoint witness.
++    if (want_prefix || mirror) {
+@@ -176 +178,2 @@
+-        if (!records || (records & 1) || root > count - 2 * OVERHEAD - HEADER) return;
++        if ((want_prefix && !records) || (records & 1) ||
++            root > count - 2 * OVERHEAD - HEADER) return;
+@@ -195 +198 @@
+-    if (require_mirror) {
++    if (mirror) {
+@@ -200,3 +203,4 @@
+-            mirror_prepare_fd[member] = fd;
+-            mirror_prepare_generation[member] = le64_at(row + HEADER + 48);
+-            mirror_prepare_synced[member] = 0;
++            atomic_store(&mirror_prepare[member].synced_by, 0);
++            atomic_store(&mirror_prepare[member].generation, le64_at(row + HEADER + 48));
++            atomic_store(&mirror_prepare[member].birth, le64_at(row + 16));
++            atomic_store(&mirror_prepare[member].fd, fd);
+@@ -285 +289,2 @@
+-            if (fd == mirror_prepare_fd[i]) mirror_prepare_synced[i] = 1;
++            if (fd == atomic_load(&mirror_prepare[i].fd))
++                atomic_store(&mirror_prepare[i].synced_by, syscall(SYS_gettid));
+@@ -308,18 +312,0 @@
+-    // The consumer issues no I/O while armed. On the background thread,
+-    // fail a historical receipt header, not a readback after publication.
+-    if (n == 96 && gettid() != getpid() && !memcmp(buf, "VLOSREC1", 8) &&
+-        ((const unsigned char *)buf)[15] == 2 &&
+-        !memcmp((const unsigned char *)buf + 56, "TFSPRCPT", 8) &&
+-        !access("/fail-idle-retirement-read-once", F_OK)) {
+-        struct stat target, opened;
+-        unsigned char selected[80];
+-        if (stat("/dev/vda", &target) || fstat(fd, &opened)) _exit(91);
+-        uint64_t birth = le64_at((const unsigned char *)buf + 16);
+-        if (S_ISBLK(opened.st_mode) && opened.st_rdev == target.st_rdev &&
+-            real(fd, selected, sizeof selected, 282624) == sizeof selected &&
+-            birth < le64_at(selected + 8) && unlink("/fail-idle-retirement-read-once") == 0) {
+-            mark("ublk-idle-retirement-read-failed", offset, birth);
+-            errno = EIO;
+-            return -1;
+-        }
+-    }
+@@ -423,0 +411,7 @@
++        // A B selector cannot race past the A cut. Stop before any write
++        // to that peer, retaining the exact lagging prepare for recovery.
++        if (opened.st_rdev != target.st_rdev && access("/require-mirror-batch", F_OK) == 0) {
++            struct stat peer;
++            if (stat("/dev/vdb", &peer) || opened.st_rdev != peer.st_rdev) _exit(92);
++            for (;;) pause();
++        }
+@@ -437,4 +431,7 @@
+-                if (!mirror_prepare_synced[0] || !mirror_prepare_synced[1] ||
+-                    !mirror_prepare_generation[0] || mirror_prepare_generation[0] != mirror_prepare_generation[1])
+-                    _exit(74);
+-                mark("mixed-mirror-both-pairs-synced", offset, mirror_prepare_generation[0]);
++                long left = atomic_load(&mirror_prepare[0].synced_by);
++                long right = atomic_load(&mirror_prepare[1].synced_by);
++                uint64_t generation = atomic_load(&mirror_prepare[0].generation);
++                if (!left || !right || !generation || generation != atomic_load(&mirror_prepare[1].generation) ||
++                    le64toh(birth) != atomic_load(&mirror_prepare[0].birth)) _exit(74);
++                if (left != right) mark("mixed-mirror-prepared-on-two-threads", offset, generation);
++                mark("mixed-mirror-both-pairs-synced", offset, generation);

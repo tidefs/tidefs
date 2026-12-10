@@ -1,0 +1,11 @@
+#!/bin/bash
+set -euo pipefail
+cd -- "$(dirname -- "$0")"; base=$PWD
+trap 'echo "$?" > "$base/check.exit"' EXIT
+for i in {1..1000}; do [[ ! -f install.exit ]] || break; sleep 6; done
+test "$(cat install.exit)" = 0
+cli=$(readlink -f "$base/source-built/bin/tidefsctl")
+(cd probe; python3 -I run.py directions "$cli" > "$base/directions.log" 2>&1)
+(cd timing; python3 -I run.py paired "$cli" > "$base/paired.log" 2>&1)
+python3 -I results.py
+sha256sum directions.log paired.log

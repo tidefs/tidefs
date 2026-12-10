@@ -1,0 +1,6 @@
+#!/bin/bash
+set -euo pipefail
+cd -- "$(dirname -- "$0")"; base=$PWD
+trap 'echo "$?" > "$base/smoke.exit"' EXIT
+cli=$(readlink -f "$base/source-built/bin/tidefsctl")
+(cd probe-smoke; python3 -I run.py directions "$cli")
