@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 import contextlib
+import errno
 import hashlib
 import importlib.util
 import json
@@ -12,6 +13,7 @@ from pathlib import Path
 import random
 import re
 import statistics
+import struct
 import time
 
 # Reuse the same direct I/O, safe attachment cleanup, and latency boundaries
@@ -77,10 +79,12 @@ def summaries(rows):
         yield arm, medians, spread
 
 
-def trace_reads(attach, device, work, data):
+def trace_reads(attach, device, work, data, probe):
     trace = work / 'named.trace'
+    alloc_log = work / 'named.allocs'
+    inject = ('-E', f'LD_PRELOAD={probe}', '-E', f'TIDEFS_FRAME_ALLOC_LOG={alloc_log}') if probe else None
     intervals = []
-    with block.attach(attach, work / 'named-trace.log', trace=trace) as disk, \
+    with block.attach(attach, work / 'named-trace.log', trace=trace, short_root=inject) as disk, \
             block.direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, REQUEST) as page:
         for at in (0, REQUEST, 15 * REQUEST, 16 * REQUEST, PAYLOAD - REQUEST):
             start = time.time_ns()
@@ -90,6 +94,7 @@ def trace_reads(attach, device, work, data):
             intervals.append((at, start, end))
 
     counts = {at: Counter() for at, _, _ in intervals}
+    first_tail = []
     for line in trace.read_text().splitlines():
         event = block.TRACE_EVENT.fullmatch(line)
         assert event, line
@@ -100,18 +105,59 @@ def trace_reads(attach, device, work, data):
                 continue
             match = BLOCK_PREAD.fullmatch(syscall) or block.PREAD.fullmatch(syscall)
             assert match, line
-            path, requested, _, received = match.groups()
+            path, requested, offset, received = match.groups()
             if path == device:
                 assert requested == received, line
                 counts[at][int(received)] += 1
+                if at == 0 and int(received) == (64 << 10) + 128:
+                    first_tail.append(int(offset))
+    stamps = [stamp for (stamp,) in struct.iter_unpack('=Q', alloc_log.read_bytes())] if probe else []
+    if probe:
+        assert len(first_tail) == 1, first_tail
+        check_damage(attach, device, work, data, first_tail[0])
     for at, counter in counts.items():
         assert counter, (device, at, trace)
+        allocation = {}
+        if probe:
+            start, end = next((start, end) for off, start, end in intervals if off == at)
+            allocation['alloc_65536'] = sum(start <= stamp <= end for stamp in stamps)
         print(json.dumps(dict(offset=at, member_calls=sum(counter.values()),
                               member_bytes=sum(n * count for n, count in counter.items()),
-                              read_sizes=counter)), flush=True)
+                              read_sizes=counter, **allocation)), flush=True)
 
 
-def run(cli, work, trace):
+def check_damage(attach, device, work, data, payload_at):
+    # Damage a byte in the selected allocation but outside the first reply.
+    at = payload_at + 2 * REQUEST
+    with block.attach(attach, work / 'named-damage.log') as disk, \
+            Path(device).open('r+b', buffering=0) as backing, \
+            block.direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, REQUEST) as page:
+        assert os.preadv(fd, [page], 0) == REQUEST and page[:] == data[:REQUEST]
+        assert os.pread(backing.fileno(), 64, payload_at) == data[:64]
+        before = os.pread(backing.fileno(), 1, at)
+        assert before == data[2 * REQUEST:2 * REQUEST + 1]
+        try:
+            assert os.pwrite(backing.fileno(), bytes([before[0] ^ 1]), at) == 1
+            os.fsync(backing.fileno())
+            page[:] = bytes([0xA7]) * REQUEST
+            try:
+                os.preadv(fd, [page], 0)
+            except OSError as error:
+                assert error.errno in (errno.EIO, errno.EINVAL), error
+            else:
+                raise AssertionError('damaged allocation returned a block')
+            assert page[:] == bytes([0xA7]) * REQUEST
+        finally:
+            assert os.pwrite(backing.fileno(), before, at) == 1
+            os.fsync(backing.fileno())
+        assert os.preadv(fd, [page], 0) == REQUEST and page[:] == data[:REQUEST]
+    with block.attach(attach, work / 'named-restored.log') as disk, \
+            block.direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, len(data)) as page:
+        assert os.preadv(fd, [page], 0) == len(data) and page[:] == data
+    print('PASS: damage outside the reply refused; restored allocation and fresh reopen exact', flush=True)
+
+
+def run(cli, work, trace, probe):
     name = hashlib.sha256(os.fsencode(work)).hexdigest()[:12]
     pool = f'tfsnamed{name}'
     zpool = f'tfsref{name}'
@@ -130,7 +176,7 @@ def run(cli, work, trace):
             block.seed(disk, data)
 
         if trace:
-            trace_reads(attach, named, work, data)
+            trace_reads(attach, named, work, data, probe)
             return True
 
         scan = work / 'zvol-import'
@@ -185,7 +231,11 @@ def main():
     parser.add_argument('scratch', type=Path)
     parser.add_argument('--trace-named', action='store_true',
                         help='count exact member preads in a separate run, without timing')
+    parser.add_argument('--allocation-probe', type=Path,
+                        help='count 65536-byte allocations and check corrupt allocation refusal')
     opts = parser.parse_args()
+    if opts.allocation_probe and not opts.trace_named:
+        parser.error('--allocation-probe requires --trace-named')
     cli = opts.cli.resolve(strict=True)
     work = opts.scratch.resolve()
     assert os.geteuid() == 0 and os.environ.get('TIDEFS_TEST_ISOLATED_UBLK') == '1'
@@ -199,7 +249,8 @@ def main():
     print(opts.sha256, command('uname', '-r'), command('zfs', 'version'), sep='\n', flush=True)
     assert 'LD_PRELOAD' not in os.environ
     os.environ['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '53' * 32
-    qualified = run(cli, work, opts.trace_named)
+    probe = opts.allocation_probe.resolve(strict=True) if opts.allocation_probe else None
+    qualified = run(cli, work, opts.trace_named, probe)
     assert not block.ublk_present()
     for image in work.glob('*.img'):
         assert not command('losetup', '-j', image)
