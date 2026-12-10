@@ -7882,6 +7882,10 @@ No runtime change. The renewal and the existing signed serial test
 both passed on repeat. Repeat log SHA-256:
 `53ea138637082fb5568900af33ff177e52eb4463fa01512f52dba5a5c37a13dc`.
 
+**Taken — snajpagent, exact singleton rebake authority reads.** Quote
+the selected predecessor pair and receipt-generation marker without
+history. Check the combined grant and corrupt-marker refusal on Linux.
+
 **Clean singleton rebake can quote write ranges without member I/O.**
 On two Linux loop runs, an in-memory projection matched the ordinary
 publisher's four write ranges and all five selector-slot reads at two
