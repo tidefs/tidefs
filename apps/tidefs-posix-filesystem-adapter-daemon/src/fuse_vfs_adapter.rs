@@ -3080,14 +3080,21 @@ struct DeferredFuseRead {
 #[cfg(target_os = "linux")]
 struct DeferredFuseWrite {
     unique: u64,
-    pending: Box<dyn tidefs_vfs_engine::DeferredWrite>,
+    work: HostFileWrite,
     ino: u64,
     fh: u64,
     ctx: RequestCtx,
-    data: Arc<[u8]>,
     flags: WriteDispatchFlags,
     started: std::time::Instant,
     reply: ReplyWrite,
+}
+
+#[cfg(target_os = "linux")]
+struct HostFileWrite {
+    pending: Box<dyn tidefs_vfs_engine::DeferredWrite>,
+    data: Arc<[u8]>,
+    handle: EngineFileHandle,
+    direct: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -5764,7 +5771,7 @@ impl FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     fn begin_host_write(&self, ctx: &RequestCtx, ino: u64, fh: u64, offset: i64,
         data: &[u8], flags: WriteDispatchFlags,
-    ) -> Result<Option<(Box<dyn tidefs_vfs_engine::DeferredWrite>, Arc<[u8]>)>, Errno> {
+    ) -> Result<Option<HostFileWrite>, Errno> {
         if !self.detached_file_writes || self.read_only || offset != 0 || flags.write & !FUSE_WRITE_LOCKOWNER != 0
             || data.len() != tidefs_local_filesystem::content_chunk_size() as usize
             || !(4096..=256 * 1024).contains(&data.len())
@@ -5774,10 +5781,12 @@ impl FuseVfsAdapter {
         }
         let Ok(handle) = self.resolve_file_handle(ino, fh, 0) else { return Ok(None); };
         let open = handle.open_flags | flags.request_open;
+        let direct = open & libc::O_DIRECT as u32 != 0;
         if !open_flags_allow_write(handle.open_flags).unwrap_or(false)
-            || open & libc::O_DIRECT as u32 == 0 || open & libc::O_APPEND as u32 != 0
-            || self.write_sync_datasync(open).is_some()
-            || data.len() as u64 % DIRECT_IO_ALIGNMENT != 0
+            || open & libc::O_APPEND as u32 != 0 || self.write_sync_datasync(open).is_some()
+            || (direct && data.len() as u64 % DIRECT_IO_ALIGNMENT != 0)
+            // Do not admit kernel writeback or optional cache-fill authority.
+            || (!direct && (self.writeback_cache_enabled || self.writeback_page_cache.is_some()))
         {
             return Ok(None);
         }
@@ -5791,8 +5800,10 @@ impl FuseVfsAdapter {
         let raw_flags = attr.flags.to_raw_flags();
         enforce_immutable_guard(raw_flags)?;
         enforce_append_only_write_guard(raw_flags, attr.posix.size == 0)?;
+        engine.check_write_admission(data.len() as u64)?;
         let data = Arc::<[u8]>::from(data);
-        Ok(engine.begin_deferred_write(&handle, Arc::clone(&data))?.map(|pending| (pending, data)))
+        Ok(engine.begin_deferred_write(&handle, Arc::clone(&data))?
+            .map(|pending| HostFileWrite { pending, data, handle, direct }))
     }
 
     #[cfg(target_os = "linux")]
@@ -9808,21 +9819,23 @@ impl Filesystem for FuseVfsAdapter {
         let mut index = 0;
         while index < self.deferred_writes.len() {
             let entry = &mut self.deferred_writes[index];
-            let result = if self.file_handles.lock().unwrap().resolve(entry.ino, entry.fh, 0).is_err() {
+            let result = if !self.file_handles.lock().unwrap().resolve(entry.ino, entry.fh, 0)
+                .is_ok_and(|handle| handle == entry.work.handle) {
                 std::task::Poll::Ready(Err(Errno::EBADF))
             } else {
-                entry.pending.poll()
+                entry.work.pending.poll()
             };
             let std::task::Poll::Ready(result) = result else {
-                entry.pending.readiness(descriptors);
+                entry.work.pending.readiness(descriptors);
                 index += 1;
                 continue;
             };
-            let DeferredFuseWrite { pending, ino, fh, ctx, data, flags, started, reply, .. } =
+            let DeferredFuseWrite { work, ino, fh, ctx, flags, started, reply, .. } =
                 self.deferred_writes.swap_remove(index);
+            let HostFileWrite { pending, data, handle, direct } = work;
             drop(pending);
             let result = match result {
-                Ok(Some(written)) => {
+                Ok(Some(written)) if direct => {
                     self.remember_writeback_inode(ino);
                     self.invalidate_caches_after_direct_write(ino, 0, u64::from(written));
                     self.reconcile_dirty_mirrors_for_authoritative_range(ino, 0, u64::from(written),
@@ -9832,6 +9845,16 @@ impl Filesystem for FuseVfsAdapter {
                             self.mark_relatime_read_atime_pending_after_write(ino);
                             written
                         })
+                }
+                Ok(Some(written)) => {
+                    self.remember_writeback_inode(ino);
+                    // Match the synchronous write-through dirty transition.
+                    // This path cannot fill partial pages from a member.
+                    let _reconcile = self.write_cache_reconciliation.lock(ino);
+                    let engine = self.engine.lock().unwrap();
+                    self.mark_dirty_after_write(&**engine, &ctx, &handle, ino, 0, written, &data, flags.write);
+                    self.mark_relatime_read_atime_pending_after_write(ino);
+                    Ok(written)
                 }
                 Ok(None) => self.dispatch_write_with_request_flags(&ctx, ino, fh, 0, &data, flags),
                 Err(error) => Err(error),
@@ -10425,11 +10448,11 @@ impl Filesystem for FuseVfsAdapter {
         match self.begin_host_write(&ctx, ino, fh, offset, data, WriteDispatchFlags {
             write: write_flags, request_open: flags as u32,
         }) {
-            Ok(Some((pending, data))) => {
-                if diagnostic && pending.is_waiting_for_admission() {
+            Ok(Some(work)) => {
+                if diagnostic && work.pending.is_waiting_for_admission() {
                     eprintln!("tidefs-diagnostic: fuse write parked unique={} ino={ino} fh={fh}", req.unique());
                 }
-                self.deferred_writes.push(DeferredFuseWrite { unique: req.unique(), pending, ino, fh, ctx, data,
+                self.deferred_writes.push(DeferredFuseWrite { unique: req.unique(), work, ino, fh, ctx,
                     flags: WriteDispatchFlags { write: write_flags, request_open: flags as u32 },
                     started: _start, reply });
                 return;
