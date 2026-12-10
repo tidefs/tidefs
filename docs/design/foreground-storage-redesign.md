@@ -2730,6 +2730,11 @@ release, media barriers, and carrier behavior are outside that model.
   and after each persistence boundary, verify acknowledged bytes plus
   predecessor/snapshot guards, then reuse the region and reopen again.
   Distinguish VM power cut, owner kill, and physical-drive behavior.
+  The [buffered singleton experiment](../../validation/performance/hosted-singleton/BUFFERED-SELECTION.md)
+  passes the cut with A held before its body write. It does not show that
+  B can publish while A holds the receipt frontier or a selector. Keep
+  those two cases separate: a single ordered selector may have to finish
+  before B can publish, but it must not block B's independent body I/O.
 - **Qualify cost and exit the old path.** On matched disposable storage,
   alternate current TideFS, redesigned TideFS and OpenZFS per the
   [performance policy](../TEST_SIGNAL_POLICY.md#performance-acceptance).

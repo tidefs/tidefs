@@ -5207,10 +5207,14 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, independent buffered FUSE selection:** extend the
-private singleton carrier's body-hold test to ordinary non-`O_DIRECT`
-files on the same mount. Require B's `fsync` and exact recovery before
-A is allowed to select. Keep the existing allocator and Pool publisher.
+**Independent buffered FUSE selection, private singleton carrier:** B
+wrote a disjoint range on the same member and completed `fsync` while
+A was held before its body write. Owner loss recovered B and the guard
+exactly, but not A, even after the provider finished A's unselected body.
+With one worker B did not reach the member until release. This is not
+publication past a held receipt append. The [Linux result and matched
+comparison](../validation/performance/hosted-singleton/BUFFERED-SELECTION.md)
+do not qualify runtime integration.
 
 **Same-inode FUSE metadata ingress:** on Linux `6.8.0-147-generic`,
 three held-frame runs (`a68bc7b99` fixture; two `19b44ef46`, one
