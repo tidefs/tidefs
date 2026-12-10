@@ -12751,6 +12751,14 @@ Still restricted to an already indexed map at fixed height. Flat map
 admission, promotions or demotions, erasing a mapped chunk by writing
 zeroes, and ordinary native Pool admission remain outside this result.
 
+**Taken — release integration (b851), flat replayable native block admission.**
+Create journaled ext4 through ublk on the original sparse replayable
+volume, without writing unrelated blocks to force a radix index, then
+close ublk and try the native handoff. Fix flat admission and the writes
+needed by that handoff within the existing redo window and the same
+canonical encoding. Test the real mounted cut and cold ublk recovery.
+This does not cover ordinary Pool import or the raw selector path.
+
 ### M3/M7: reduce scalar kernel digest work during verification
 
 Do not land the fixed-round scalar BLAKE3 prototype. The proof checked
