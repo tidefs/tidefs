@@ -4651,9 +4651,22 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
-**Taken — snajpagent, supervised serial rebake carrier:** exercise the
-signed single-chunk replacement through a live Linux FUSE owner before
-considering an operator command. Keep the driver off the release path.
+**Supervised serial rebake, private carrier trial:** a QA-only driver
+(`tidefs/tidefs@ffe67e0db`) replaced one signed 128 KiB chunk under the
+owner started by `pool import --foreground`. Four Linux FUSE runs used
+fresh 128 MiB loop members. The success case installed the new mapping
+and replied. A process cut before selection recovered the predecessor;
+cuts after the final seal but before live installation, and after live
+installation but before reply, recovered the exact successor. The mounted
+file bytes and hole matched in all four runs; the retained snapshot kept
+the original receipt and bytes. Neither a duplicate ticket on the writer
+nor an old ticket on a read-only reopen changed the member hash or its
+sector-write counter.
+
+No release command shipped. This trial did not hold an admitted reader
+through selection, cut power, inject a live install error, retire the old
+allocation, or run a matched performance comparison. Report SHA-256:
+`aaddf142c43dc51789e4929e0ebf8e48bced0116615615fe0f71be12203d3bc2`.
 
 The [mounted rebake install design](design/foreground-storage-redesign.md#install-the-sealed-successor-before-replying-to-the-mounted-caller)
 specifies one supervised serial move. The owner prepares a bounded install
@@ -5077,9 +5090,10 @@ metadata and reported free bytes do not establish reuse. No runtime change.
 [Rebalance and rebake execution](design/local-fuse-concurrency.md#rebalance-and-rebake-execution-boundary)
 remains open. The mounted scrub bridge records blocked rebake evidence, but
 does not execute rebake jobs. Placement-runtime intents and the standalone
-rebake service have no mounted publication and recovery path. Qualify one
-serial receipt-backed move before attaching a dedicated worker lane.
-Mounted evacuation and extent-map defrag do not qualify that lane.
+rebake service have no released mounted publication or recovery path. The
+private supervised trial covers serial selection and installation, not
+release or worker qualification. Mounted evacuation and extent-map defrag
+do not qualify that lane.
 
 The [erasure loss coverage model](design/foreground-storage-redesign.md#check-erasure-placement-against-the-losses-the-policy-names)
 checks the required loss cases for one exact stripe and counts distinct
