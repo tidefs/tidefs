@@ -1076,6 +1076,10 @@ or two-level map. On `2c569ca6c` and with a committed map on the candidate,
 it waited. No block flush replied early. Reopen verified exact bytes;
 predecessor, capacity, and publication checks still run under the Pool lock.
 
+**Taken — mounted ublk detached rewrite of a committed flat map (snajpagent):**
+capture one authenticated predecessor node, then apply bounded leaf edits
+and encode outside the Pool lock. Keep live publication and deeper maps unchanged.
+
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
