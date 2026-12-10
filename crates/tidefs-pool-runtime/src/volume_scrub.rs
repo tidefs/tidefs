@@ -3,18 +3,18 @@
 use super::*;
 
 /// One committed capture, independent of the current catalog path or export.
-pub struct VolumeSnapshotScrub {
+pub struct VolumeScrub {
     pin: VolumeReadPin,
     geometry: VolumeGeometry,
     pending: Vec<(u8, u64, ImmutableObjectRef)>,
     payloads: Vec<volume_ranges::Span>,
-    report: VolumeSnapshotScrubReport,
+    report: VolumeScrubReport,
 }
 
 /// Counts verified references; the same payload in different leaves can count twice.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct VolumeSnapshotScrubReport {
-    pub snapshot_generation: u64,
+pub struct VolumeScrubReport {
+    pub snapshot_generation: Option<u64>,
     pub volume_generation: u64,
     pub map_nodes: u64,
     pub span_leaves: u64,
@@ -24,8 +24,8 @@ pub struct VolumeSnapshotScrubReport {
 impl PoolRuntime {
     /// Resolve and pin a committed snapshot by its exact path. `None` means
     /// the named source is a filesystem and its engine owns verification.
-    pub fn begin_volume_snapshot_scrub(&self, path: &str) -> Result<Option<VolumeSnapshotScrub>> {
-        if self.publication_requires_reopen {
+    pub fn begin_volume_snapshot_scrub(&self, path: &str) -> Result<Option<VolumeScrub>> {
+        if self.publication_requires_reopen() {
             return Err(PoolRuntimeError::PublicationRequiresReopen);
         }
         let source = volume_snapshot_source_path(path)?;
@@ -40,35 +40,51 @@ impl PoolRuntime {
         }
         let (_, reference, snapshot) = self.open_volume_snapshot(path)?;
         let (_, volume) = self.validate_volume_snapshot(path, reference, &snapshot)?;
-        let level = volume.geometry.map_level() + 1;
-        Ok(Some(VolumeSnapshotScrub {
-            pin: VolumeReadPin::new(&self.volume_read_pins, snapshot.source_reference)?,
-            geometry: volume.geometry,
-            pending: volume
-                .map_root
-                .into_iter()
-                .map(|root| (level, 0, root))
-                .collect(),
-            payloads: Vec::new(),
-            report: VolumeSnapshotScrubReport {
-                snapshot_generation: snapshot.snapshot_generation,
-                volume_generation: volume.generation,
-                ..VolumeSnapshotScrubReport::default()
-            },
-        }))
+        let pin = VolumeReadPin::new(&self.volume_read_pins, snapshot.source_reference)?;
+        Ok(Some(VolumeScrub::new(pin, volume, Some(snapshot.snapshot_generation))))
+    }
+
+    /// Capture one authenticated committed local volume root, independent of
+    /// any active export and its uncommitted ranges.
+    pub fn begin_volume_scrub(&self, path: &str) -> Result<VolumeScrub> {
+        if self.publication_requires_reopen() {
+            return Err(PoolRuntimeError::PublicationRequiresReopen);
+        }
+        let volume = self.open_volume(path)?;
+        if self.external_mutation_deadline.is_some()
+            || self.root.replicated_volume.is_some_and(|binding| binding.dataset == volume.dataset_id)
+        {
+            return Err(PoolRuntimeError::InvalidVolume("scrub requires a local volume owner"));
+        }
+        Ok(VolumeScrub::new(volume.read_pin, volume.root, None))
     }
 }
 
-impl VolumeSnapshotScrub {
+impl VolumeScrub {
+    fn new(pin: VolumeReadPin, volume: VolumeRoot, snapshot_generation: Option<u64>) -> Self {
+        let level = volume.geometry.map_level() + 1;
+        Self {
+            pin,
+            geometry: volume.geometry,
+            pending: volume.map_root.into_iter().map(|root| (level, 0, root)).collect(),
+            payloads: Vec::new(),
+            report: VolumeScrubReport {
+                snapshot_generation,
+                volume_generation: volume.generation,
+                ..VolumeScrubReport::default()
+            },
+        }
+    }
+
     /// Check one metadata object or at most eight payloads per owner turn.
     /// A failed turn is terminal: the failing reference is not consumed.
-    pub fn step(&mut self, runtime: &PoolRuntime) -> Result<Option<VolumeSnapshotScrubReport>> {
+    pub fn step(&mut self, runtime: &PoolRuntime) -> Result<Option<VolumeScrubReport>> {
         if !Arc::ptr_eq(&self.pin.owner, &runtime.volume_read_pins) {
-            return Err(PoolRuntimeError::InvalidSnapshot(
+            return Err(PoolRuntimeError::InvalidVolume(
                 "scrub belongs to a different Pool owner",
             ));
         }
-        if runtime.publication_requires_reopen {
+        if runtime.publication_requires_reopen() {
             return Err(PoolRuntimeError::PublicationRequiresReopen);
         }
         if !self.payloads.is_empty() {
@@ -88,8 +104,8 @@ impl VolumeSnapshotScrub {
                     .iter()
                     .any(|span| base + u64::from(span.end()) > self.geometry.block_count())
                 {
-                    return Err(PoolRuntimeError::InvalidSnapshot(
-                        "retained span exceeds volume capacity",
+                    return Err(PoolRuntimeError::InvalidVolume(
+                        "scrub span exceeds volume capacity",
                     ));
                 }
                 self.pending.pop();
@@ -109,8 +125,8 @@ impl VolumeSnapshotScrub {
                     .clone()
                     .any(|(_, index, _)| index >= self.geometry.chunk_count())
                 {
-                    return Err(PoolRuntimeError::InvalidSnapshot(
-                        "retained map exceeds volume capacity",
+                    return Err(PoolRuntimeError::InvalidVolume(
+                        "scrub map exceeds volume capacity",
                     ));
                 }
                 self.pending.pop();
@@ -125,6 +141,32 @@ impl VolumeSnapshotScrub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_scrub_pins_one_root_across_dirty_ranges_and_a_later_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = crate::tests::runtime(dir.path());
+        crate::tests::create_volume(&mut owner, "vol", 42);
+        let mut volume = owner.open_volume_export("vol").unwrap();
+        volume.write_blocks(&owner, 0, &[0x47; 4096]).unwrap();
+        volume.flush(&mut owner).unwrap();
+        let captured = volume.root.generation;
+        let tail = u64::from(volume_ranges::BLOCKS);
+        volume.write_blocks(&owner, tail, &[0x58; 4096]).unwrap();
+        let mut scrub = owner.begin_volume_scrub("vol").unwrap();
+        assert_eq!(scrub.step(&owner).unwrap(), None);
+        volume.flush(&mut owner).unwrap();
+        assert!(volume.root.generation > captured);
+        let report = loop {
+            if let Some(report) = scrub.step(&owner).unwrap() {
+                break report;
+            }
+        };
+        assert_eq!(report.snapshot_generation, None);
+        assert_eq!(report.volume_generation, captured);
+        assert_eq!((report.span_leaves, report.payloads), (1, 1));
+        assert_eq!(volume.read_blocks(&owner, tail, 1).unwrap(), [0x58; 4096]);
+    }
 
     #[test]
     fn deleted_snapshot_scrub_finishes_the_exact_pinned_tree() {
@@ -160,7 +202,7 @@ mod tests {
                 break report;
             }
         };
-        assert_eq!(report.snapshot_generation, old.snapshot_generation);
+        assert_eq!(report.snapshot_generation, Some(old.snapshot_generation));
         assert_eq!(report.volume_generation, old.source_generation);
         assert_eq!(
             (report.map_nodes, report.span_leaves, report.payloads),

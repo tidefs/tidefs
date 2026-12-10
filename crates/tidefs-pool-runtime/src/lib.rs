@@ -36,8 +36,8 @@ use tidefs_local_object_store::{
 mod replicated_volume;
 mod volume_ranges;
 mod volume_retirement;
-mod volume_snapshot_scrub;
-pub use volume_snapshot_scrub::{VolumeSnapshotScrub, VolumeSnapshotScrubReport};
+mod volume_scrub;
+pub use volume_scrub::{VolumeScrub, VolumeScrubReport};
 pub use replicated_volume::{CommittedVolumeWrite, PublishedVolumeWrite};
 
 const POOL_ROOT_MAGIC: &[u8; 8] = b"TFSPOOL1";

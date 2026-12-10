@@ -1520,6 +1520,7 @@ impl VfsLocalFileSystem {
             | LivePoolAdminCommand::PoolListProps
             | LivePoolAdminCommand::PoolIntegrityCheck
             | LivePoolAdminCommand::PoolScrub
+            | LivePoolAdminCommand::VolumeScrub
             | LivePoolAdminCommand::DatasetList
             | LivePoolAdminCommand::DatasetGet
             | LivePoolAdminCommand::DatasetListProps

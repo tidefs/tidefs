@@ -494,7 +494,7 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         path: "snapshot scrub",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::LiveOwner,
-        summary: "verify one authenticated retained filesystem snapshot without repair",
+        summary: "verify one authenticated retained filesystem or volume snapshot without repair",
     },
     CommandSurface {
         path: "snapshot rollback",
@@ -763,6 +763,12 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::LiveOwner,
         summary: "drain one named block volume without exporting its Pool",
+    },
+    CommandSurface {
+        path: "volume scrub",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::LiveOwner,
+        summary: "verify one committed local volume without repair",
     },
     CommandSurface {
         path: "volume list",

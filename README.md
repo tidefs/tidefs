@@ -465,9 +465,15 @@ retained local filesystem snapshot through the live owner of its mounted
 source. Use `<pool>@<snapshot>` for the root filesystem. The command checks
 the authenticated retained transaction and its receipted content; it neither
 repairs nor falls back to the current filesystem root. Missing snapshots,
-wrong sources, and integrity failures return nonzero. `pool scrub` still
-scans current mounted content. Snapshot scrub does not verify volume snapshots
-or scan the whole Pool.
+wrong sources, and integrity failures return nonzero. The same command also
+verifies named volume snapshots through a local FUSE or standalone ublk owner.
+
+Use `tidefsctl volume scrub <pool>/<volume>` (optionally `--json`) to verify
+one live local volume through its current Pool owner. It checks the committed
+generation selected when the scan starts, not unsynced writes or later commits.
+The scan does not detach the volume or attempt repairs. `pool scrub` still
+scans current mounted filesystem content; neither volume command is a
+whole-Pool scan.
 
 The offline local carrier implements one bounded Pool-destroy row for an exact
 exported Pool supplied with all member paths. Run

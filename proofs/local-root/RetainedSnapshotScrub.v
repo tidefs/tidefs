@@ -140,3 +140,34 @@ End FilesystemRetention.
 Print Assumptions unselected_snapshot_deletion_nominates_nothing.
 Print Assumptions retained_alias_or_root_protects_object.
 Print Assumptions current_root_protects_object.
+
+(* The live scrub captures at admission, not when it reads the last payload.
+   Pool and local-carrier admission are established by the serving owner;
+   [committed] is the exact authenticated typed root it opens at that turn.
+   Neither an uncommitted range nor a later publication participates. *)
+Definition capture_live_volume (local : bool) (committed : option nat) :=
+  if local then committed else None.
+
+Definition finish_live_scrub (capture : option nat) (verify_captured : nat -> bool)
+    (current : nat) : Report * nat :=
+  (match capture with
+   | Some root => if verify_captured root then Verified root else Failed
+   | None => Failed
+   end, current).
+
+Theorem live_scrub_requires_admitted_committed_root local committed verify current reported :
+  fst (finish_live_scrub (capture_live_volume local committed) verify current) = Verified reported ->
+  local = true /\ committed = Some reported /\ verify reported = true.
+Proof.
+  destruct local, committed as [root|]; cbn; try discriminate.
+  destruct (verify root) eqn:Checked; try discriminate.
+  intro Finished. inversion Finished; subst. auto.
+Qed.
+
+Theorem live_scrub_does_not_substitute_or_repair captured current verify :
+  verify captured = false ->
+  finish_live_scrub (Some captured) verify current = (Failed, current).
+Proof. intro Damaged. unfold finish_live_scrub. now rewrite Damaged. Qed.
+
+Print Assumptions live_scrub_requires_admitted_committed_root.
+Print Assumptions live_scrub_does_not_substitute_or_repair.

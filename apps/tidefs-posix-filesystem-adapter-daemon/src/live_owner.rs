@@ -1358,6 +1358,7 @@ fn dispatch_request(
             };
             mounted_filesystem_request(&request, name, admin, export_completion, shutdown)
         }
+        LivePoolAdminCommand::VolumeScrub => volume_scrub(&request, admin, shutdown),
         LivePoolAdminCommand::SnapshotScrub => {
             snapshot_scrub(&request, admin, export_completion, shutdown)
         }
@@ -1567,20 +1568,52 @@ fn snapshot_scrub(
     };
     // No second import, filesystem engine lock, or export admission. The
     // committed root stays pinned across turns even if its name disappears.
-    let begin = snapshot_scrub_turn(admin, shutdown, |runtime| {
+    let begin = volume_scrub_turn(admin, shutdown, |runtime| {
         runtime.begin_volume_snapshot_scrub(target)
     });
     let result = match begin {
-        Ok(Some(mut scrub)) => loop {
-            match snapshot_scrub_turn(admin, shutdown, |runtime| scrub.step(runtime)) {
-                Ok(Some(report)) => break Ok(report),
-                Ok(None) => thread::yield_now(),
-                Err(error) => break Err(error),
-            }
-        },
+        Ok(Some(scrub)) => finish_volume_scrub(admin, shutdown, scrub),
         Ok(None) => return mounted_filesystem_request(request, source, admin, completion, shutdown),
         Err(error) => Err(error),
     };
+    report_volume_scrub(request, target, result)
+}
+
+fn volume_scrub(
+    request: &LivePoolAdminRequest,
+    admin: &LiveOwnerAdmin,
+    shutdown: &AtomicBool,
+) -> LivePoolAdminResponse {
+    if let Err(error) = validate_request_arg_names(&request.args, &["volume"]) {
+        return live_admin_typed_error(error);
+    }
+    let target = match required_request_arg_str(&request.args, "volume") {
+        Ok(target) => target,
+        Err(error) => return live_admin_typed_error(error),
+    };
+    let result = volume_scrub_turn(admin, shutdown, |runtime| runtime.begin_volume_scrub(target))
+        .and_then(|scrub| finish_volume_scrub(admin, shutdown, scrub));
+    report_volume_scrub(request, target, result)
+}
+
+fn finish_volume_scrub(
+    admin: &LiveOwnerAdmin,
+    shutdown: &AtomicBool,
+    mut scrub: tidefs_pool_runtime::VolumeScrub,
+) -> Result<tidefs_pool_runtime::VolumeScrubReport, String> {
+    loop {
+        match volume_scrub_turn(admin, shutdown, |runtime| scrub.step(runtime))? {
+            Some(report) => return Ok(report),
+            None => thread::yield_now(),
+        }
+    }
+}
+
+fn report_volume_scrub(
+    request: &LivePoolAdminRequest,
+    target: &str,
+    result: Result<tidefs_pool_runtime::VolumeScrubReport, String>,
+) -> LivePoolAdminResponse {
     let exit = i32::from(result.is_err());
     if request.output.wants_json() {
         let report = result.as_ref().ok();
@@ -1590,7 +1623,7 @@ fn snapshot_scrub(
             "pass": exit == 0,
             "state_source": "live-owner",
             "repair_attempted": false,
-            "snapshot_generation": report.map(|r| r.snapshot_generation),
+            "snapshot_generation": report.and_then(|r| r.snapshot_generation),
             "volume_generation": report.map(|r| r.volume_generation),
             "map_nodes": report.map(|r| r.map_nodes),
             "span_leaves": report.map(|r| r.span_leaves),
@@ -1599,16 +1632,18 @@ fn snapshot_scrub(
         });
         return LivePoolAdminResponse::command_report_machine_json(exit, output.to_string());
     }
-    let subject = format!("snapshot scrub: {}/{target}", request.pool);
+    let (command, operation) = request.command.parts();
+    let subject = format!("{command} {operation}: {}/{target}", request.pool);
+    let kind = if request.command == LivePoolAdminCommand::VolumeScrub { "committed" } else { "retained" };
     let text = match result {
-        Ok(report) => format!("{subject}\n  pass: yes (retained volume generation {})\n  verified: {} map nodes, {} span leaves, {} payload references\n  repair: not attempted",
+        Ok(report) => format!("{subject}\n  pass: yes ({kind} volume generation {})\n  verified: {} map nodes, {} span leaves, {} payload references\n  repair: not attempted",
             report.volume_generation, report.map_nodes, report.span_leaves, report.payloads),
         Err(error) => format!("{subject}\n  pass: no\n  scan error: {error}\n  repair: not attempted"),
     };
     LivePoolAdminResponse::command_report_text(exit, text)
 }
 
-fn snapshot_scrub_turn<T>(
+fn volume_scrub_turn<T>(
     admin: &LiveOwnerAdmin,
     shutdown: &AtomicBool,
     verify: impl FnOnce(&tidefs_pool_runtime::PoolRuntime) -> tidefs_pool_runtime::Result<T>,
@@ -2246,7 +2281,12 @@ fn validate_request_pool_identity(
     }
     if matches!(
         request.command,
-        LivePoolAdminCommand::DatasetDefrag | LivePoolAdminCommand::SnapshotScrub | LivePoolAdminCommand::SnapshotGet | LivePoolAdminCommand::VolumeAttach | LivePoolAdminCommand::VolumeDetach
+        LivePoolAdminCommand::DatasetDefrag
+            | LivePoolAdminCommand::SnapshotScrub
+            | LivePoolAdminCommand::SnapshotGet
+            | LivePoolAdminCommand::VolumeAttach
+            | LivePoolAdminCommand::VolumeDetach
+            | LivePoolAdminCommand::VolumeScrub
     ) && request.pool_uuid.is_none()
     {
         let (command, operation) = request.command.parts();
