@@ -67,3 +67,6 @@ qualification, repeat on a less contended guest.
 
 Alternating log SHA-256:
 `60ffa4894db4e64e7a8ed9a35aff373aa0affd9fb6adf71cfc37697c0a814a98`.
+
+The [data-only follow-up](FDATASYNC.md) tests an application `fdatasync`,
+not just the member `fdatasync` used underneath the full file sync here.
