@@ -4,6 +4,7 @@
 #include <endian.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <signal.h>
 #include <stdio.h>
@@ -30,9 +31,16 @@ static _Thread_local struct {
     uint64_t receipt_birth;
     unsigned int prefixes, extra;
 } root_readback = { .fd = -1 };
-static _Thread_local int mirror_prepare_fd[2] = {-1, -1};
-static _Thread_local uint64_t mirror_prepare_generation[2];
-static _Thread_local int mirror_prepare_synced[2];
+// Only the mirror witness is shared: the owner appends the two prefixes,
+// either thread can sync a member, and the owner checks before selection.
+// Do not hold this lock across media I/O.
+static pthread_mutex_t mirror_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct mirror_prepare {
+    int fd;
+    dev_t device;
+    uint64_t birth, generation;
+    pid_t sync_tid;
+} mirror_prepare[2] = {{.fd = -1}, {.fd = -1}};
 
 static int is_pool_root(const unsigned char *header, size_t len)
 {
@@ -139,6 +147,29 @@ static uint64_t le64_at(const unsigned char *p)
     return le64toh(value);
 }
 
+// Bind the successful barrier to the record and block device present
+// before it started. A new append cannot inherit an old sync observation.
+static int observe_mirror_sync(int (*sync)(int), int fd)
+{
+    if (access("/require-mirror-batch", F_OK) != 0) return sync(fd);
+    struct stat opened;
+    if (fstat(fd, &opened) || !S_ISBLK(opened.st_mode)) return sync(fd);
+    pthread_mutex_lock(&mirror_lock);
+    int i = mirror_prepare[0].fd == fd && mirror_prepare[0].device == opened.st_rdev ? 0 :
+            mirror_prepare[1].fd == fd && mirror_prepare[1].device == opened.st_rdev ? 1 : -1;
+    struct mirror_prepare before = i < 0 ? (struct mirror_prepare){0} : mirror_prepare[i];
+    pthread_mutex_unlock(&mirror_lock);
+    int rc = sync(fd);
+    if (rc != 0 || i < 0) return rc;
+    pthread_mutex_lock(&mirror_lock);
+    struct mirror_prepare *now = &mirror_prepare[i];
+    if (now->fd == before.fd && now->device == before.device &&
+        now->birth == before.birth && now->generation == before.generation && !now->sync_tid)
+        now->sync_tid = gettid();
+    pthread_mutex_unlock(&mirror_lock);
+    return rc;
+}
+
 static void observe_checkpoint_batch(int fd, const unsigned char *buf, size_t count,
                                      off64_t base)
 {
@@ -197,9 +228,12 @@ static void observe_checkpoint_batch(int fd, const unsigned char *buf, size_t co
         if (stat("/dev/vda", &left) || stat("/dev/vdb", &right)) _exit(73);
         int member = opened.st_rdev == left.st_rdev ? 0 : opened.st_rdev == right.st_rdev ? 1 : -1;
         if (member >= 0) {
-            mirror_prepare_fd[member] = fd;
-            mirror_prepare_generation[member] = le64_at(row + HEADER + 48);
-            mirror_prepare_synced[member] = 0;
+            pthread_mutex_lock(&mirror_lock);
+            mirror_prepare[member] = (struct mirror_prepare){
+                .fd = fd, .device = opened.st_rdev,
+                .birth = le64_at(row + 16), .generation = le64_at(row + HEADER + 48),
+            };
+            pthread_mutex_unlock(&mirror_lock);
         }
         return;
     }
@@ -283,10 +317,8 @@ int fsync(int fd)
         errno = EIO;
         return -1;
     }
-    int rc = real(fd);
+    int rc = observe_mirror_sync(real, fd);
     if (rc == 0) {
-        for (int i = 0; i < 2; ++i)
-            if (fd == mirror_prepare_fd[i]) mirror_prepare_synced[i] = 1;
         if (fd == root_fd && shared_prepare && access("/observe-receipt", F_OK) != 0) {
             unsigned char header[18];
             if (pread(fd, header, sizeof(header), root_offset) != sizeof(header) ||
@@ -453,10 +485,16 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
                      root_readback.root, root_readback.prefixes + root_readback.extra);
             }
             if (access("/require-mirror-batch", F_OK) == 0 && selector_fd < 0) {
-                if (!mirror_prepare_synced[0] || !mirror_prepare_synced[1] ||
-                    !mirror_prepare_generation[0] || mirror_prepare_generation[0] != mirror_prepare_generation[1])
+                pthread_mutex_lock(&mirror_lock);
+                struct mirror_prepare left = mirror_prepare[0], right = mirror_prepare[1];
+                pthread_mutex_unlock(&mirror_lock);
+                if (left.fd != fd || left.device != opened.st_rdev || left.birth != le64toh(birth) ||
+                    !left.sync_tid || !right.sync_tid || !left.generation ||
+                    left.generation != right.generation)
                     _exit(74);
-                mark("mixed-mirror-both-pairs-synced", offset, mirror_prepare_generation[0]);
+                mark("mixed-mirror-both-pairs-synced", offset, left.generation);
+                mark(left.sync_tid == right.sync_tid ? "mixed-mirror-one-prepare-thread" :
+                     "mixed-mirror-two-prepare-threads", left.sync_tid, (uint64_t)right.sync_tid);
             }
             if (access("/cut-before-selection", F_OK) == 0) {
                 mark("mixed-all-prepared-before-selector", offset, selector_generation);
@@ -577,7 +615,7 @@ int fdatasync(int fd)
         if (cut) for (;;) pause();
         return rc;
     }
-    int rc = real(fd);
+    int rc = observe_mirror_sync(real, fd);
     if (rc != 0 || fd != root_fd || access("/observe-receipt", F_OK) == 0) return rc;
     unsigned char header[18];
     uint64_t generation;
