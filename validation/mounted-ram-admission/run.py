@@ -225,7 +225,7 @@ def replacement(cli, scratch, expected):
 
 def require_private_runtime():
     def mount_at(path):
-        return sp.check_output(['findmnt', '-rn', '-T', path, '-o', 'TARGET,FSTYPE,PROPAGATION'],
+        return sp.check_output(['findmnt', '-rnf', '-T', path, '-o', 'TARGET,FSTYPE,PROPAGATION'],
                                text=True, timeout=5).split()
 
     if (os.geteuid() != 0
