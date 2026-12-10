@@ -379,7 +379,7 @@ reuse-mirror-churn|reuse-mirror-cut|reuse-mirror-resume|reuse-mirror-cold)
     [ "$($bb grep -c 'pool_state=EXPORTED' /status-exports.out)" = 2 ]
     exit 0
     ;;
-reuse-churn|reuse-retry|reuse-retry-predecessor)
+reuse-churn|reuse-retry|reuse-retry-predecessor|reuse-retry-omission)
     [ "$("$bb" cat /sys/block/vda/size)" = 32768 ] && [ ! -e /dev/vdb ]
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda
     tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda

@@ -252,11 +252,13 @@ static void wait_for_inventory_retry(int raw, uint64_t before)
            (unsigned long long)before, (unsigned long long)after);
 }
 
-static void verify_idle_checkpoint_retry(int raw)
+static void verify_idle_checkpoint_retry(int raw, int omission)
 {
-    unsigned long long before, birth;
-    FILE *observed = fopen("/checkpoint-predecessor-observed", "r");
+    unsigned long long before, birth, omitted;
+    FILE *observed = fopen(omission ? "/checkpoint-omission-observed" :
+                                      "/checkpoint-predecessor-observed", "r");
     CHECK(observed && fscanf(observed, "%llu %llu", &before, &birth) == 2);
+    if (omission) CHECK(fscanf(observed, "%llu", &omitted) == 1 && omitted > 0);
     CHECK(fclose(observed) == 0 && birth > 0);
     wait_for_inventory_retry(raw, before);
     unsigned char first[80], second[80];
@@ -266,6 +268,27 @@ static void verify_idle_checkpoint_retry(int raw)
     memcpy(&selected, first + 8, sizeof selected);
     CHECK(!memcmp(first, second, sizeof first) && le64toh(selected) == birth);
     printf("M2:ublk-idle-checkpoint-unchanged-receipt birth=%llu\n", birth);
+    if (omission) {
+        unsigned char span[88], descriptor[144];
+        uint64_t tip, length;
+        CHECK(pread(raw, span, sizeof span, 274432) == sizeof span);
+        memcpy(&tip, span + 16, sizeof tip);
+        tip = le64toh(tip);
+        CHECK(pread(raw, descriptor, sizeof descriptor, tip) == sizeof descriptor);
+        CHECK(!memcmp(descriptor, "TFRAWDES", 8));
+        memcpy(&length, descriptor + 72, sizeof length);
+        length = le64toh(length);
+        CHECK(length >= 8 && length < (16 << 20) && (length - 8) % 65 == 0);
+        unsigned char *inventory = malloc(length);
+        CHECK(inventory && pread(raw, inventory, length, tip + FRAME) == (ssize_t)length);
+        for (uint64_t at = 8; at < length; at += 65) {
+            uint64_t sequence;
+            memcpy(&sequence, inventory + at + 48, sizeof sequence);
+            CHECK(le64toh(sequence) != omitted);
+        }
+        free(inventory);
+        printf("M2:ublk-idle-checkpoint-omission-retired birth=%llu\n", omitted);
+    }
 }
 
 /* Keep the same direct descriptor open from the first overwrite through the
@@ -281,7 +304,8 @@ static void volume_reuse(const char *phase, const char *path, const char *member
     int partial = !strcmp(phase, "volume-reuse-mirror-verify");
     int churn = mirror_churn || !strcmp(phase, "volume-reuse-churn");
     int predecessor_retry = !strcmp(phase, "volume-reuse-retry-predecessor");
-    int retry = predecessor_retry || !strcmp(phase, "volume-reuse-retry");
+    int omission_retry = !strcmp(phase, "volume-reuse-retry-omission");
+    int retry = omission_retry || predecessor_retry || !strcmp(phase, "volume-reuse-retry");
     int snapshot = !strcmp(phase, "volume-reuse-snapshot");
     churn |= retry;
     CHECK(seed || churn || snapshot || partial || !strcmp(phase, "volume-reuse-verify"));
@@ -306,6 +330,12 @@ static void volume_reuse(const char *phase, const char *path, const char *member
     int raw = retry ? open(member, O_RDONLY | O_NOFOLLOW) : -1;
     CHECK(!retry || raw >= 0);
     int injected = 0;
+    if (predecessor_retry || omission_retry) {
+        const char *fault = omission_retry ? "/fail-idle-checkpoint-omission-once" :
+                                             "/fail-idle-checkpoint-predecessor-once";
+        int arm = open(fault, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        CHECK(arm >= 0 && close(arm) == 0);
+    }
     _Alignas(FRAME) unsigned char page[FRAME];
     for (unsigned write = first; churn && write <= RUN; ++write) {
         uint64_t state = UINT64_C(0xbde3b9dd83575141) + write;
@@ -314,10 +344,6 @@ static void volume_reuse(const char *phase, const char *path, const char *member
             state ^= state >> 7;
             state ^= state << 17;
             page[i] = (unsigned char)state;
-        }
-        if (predecessor_retry && !injected && write == 1) {
-            int arm = open("/fail-idle-checkpoint-predecessor-once", O_WRONLY | O_CREAT | O_EXCL, 0600);
-            CHECK(arm >= 0 && close(arm) == 0);
         }
         if (cut) {
             int mark = open("/mirror-inventory-cut-request", O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -328,10 +354,12 @@ static void volume_reuse(const char *phase, const char *path, const char *member
         ssize_t written = pwrite(fd, page, FRAME, base + ((write - 1) % PAGES) * FRAME);
         int write_errno = errno;
         if (cut) CHECK(unlink("/mirror-inventory-cut-armed") == 0);
-        if (predecessor_retry && !injected && !access("/checkpoint-predecessor-observed", F_OK)) {
+        if ((predecessor_retry || omission_retry) && !injected &&
+            !access(omission_retry ? "/checkpoint-omission-observed" :
+                                       "/checkpoint-predecessor-observed", F_OK)) {
             // No further user I/O until the idle worker advances the raw
             // selection. The selecting Pool receipt must remain unchanged.
-            verify_idle_checkpoint_retry(raw);
+            verify_idle_checkpoint_retry(raw, omission_retry);
             injected = 1;
             if (written == -1) {
                 // The armed write may discover the injected read failure
@@ -350,7 +378,8 @@ static void volume_reuse(const char *phase, const char *path, const char *member
             fprintf(stderr, "overwrite %u: %s\n", write, strerror(errno));
             exit(1);
         }
-        if (retry && !predecessor_retry && !injected && write >= 512 && write < NEW_AT) {
+        if (retry && !predecessor_retry && !omission_retry && !injected &&
+            write >= 512 && write < NEW_AT) {
             uint64_t before = 0;
             CHECK(span_generation(raw, &before));
             const char *fault = "/fail-idle-retirement-read-once";
