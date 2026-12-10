@@ -15716,8 +15716,14 @@ impl Pool {
             };
             let left = self.read_raw_named_mirror_pair(0, root)?.ok_or_else(invalid)?;
             let right = self.read_raw_named_mirror_pair(1, root)?.ok_or_else(invalid)?;
-            if left != right || left.payload_digest != current_digest || left.epoch != self.placement_epoch {
+            if left != right || left.payload_digest != current_digest {
                 return Err(invalid());
+            }
+            // Administrative labels can advance without publishing a new
+            // root. An exact older receipt is still readable, but does not
+            // authorize pruning the new topology's nomination history.
+            if left.epoch < self.placement_epoch {
+                return Ok(None);
             }
             Ok(Some(crate::store::RawPoolCheckpointProjection {
                 root,
