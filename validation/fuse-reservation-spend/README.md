@@ -1,0 +1,25 @@
+# Spend a reservation after a synced sibling
+
+Use a disposable Linux QA guest with FUSE, `findmnt`, `fusermount3`, Python 3,
+an installed `tidefsctl` and a private scratch directory. The test leaves one
+96 MiB member and its import logs per invocation. Use a private mount namespace
+and an isolated `/run` so the test cannot use another pool owner's socket:
+
+```sh
+for step in 1048576 4096; do
+  unshare --mount --propagation private sh -ec '
+    mount -t tmpfs -o mode=755 tmpfs /run
+    exec python3 -I validation/fuse-reservation-spend/run.py "$@"
+  ' sh "$CLI" "$SCRATCH" "$step" || exit 1
+done
+```
+
+Each arm syncs a 64 MiB sibling, exports and reopens, then uses
+`posix_fallocate` to reserve 16 MiB for a second file. After another clean
+reopen it spends the grant with aligned direct writes, syncing every write.
+If a write returns `ENOSPC`, the test still kills its owner and checks the
+acknowledged prefix, zero suffix, remaining reservation and complete sibling
+on read-only import. Passing requires the **entire grant** and exact cold
+readback. `FUSE-RESERVATION-SPEND-PASS` identifies the passing write size.
+This tests FUSE owner loss on a singleton file-backed member, not hardware
+power loss or throughput.
