@@ -103,6 +103,11 @@ def run(root, zero):
                 break
             time.sleep(.025)
         assert mounted() and owner.poll() is None and claim.exists(), (root / 'owner.log').read_text()
+        # Do not race these hashes with the owner publishing our own writes.
+        lock = claim.read_bytes()
+        refuse('live owner and exact UUID', 'mounted/imported destruction is fail-closed',
+               '--force', *confirmation)
+        assert mounted() and owner.poll() is None and claim.read_bytes() == lock
         with (mount / 'retained').open('xb') as f:
             f.write(hashlib.shake_256(b'Pool destruction must not zero data').digest(131072))
             f.flush()
@@ -112,10 +117,6 @@ def run(root, zero):
             os.fsync(fd)
         finally:
             os.close(fd)
-        lock = claim.read_bytes()
-        refuse('live owner and exact UUID', 'mounted/imported destruction is fail-closed',
-               '--force', *confirmation)
-        assert mounted() and owner.poll() is None and claim.read_bytes() == lock
         ctl('pool', 'export', pool)
         assert owner.wait(timeout=15) == 0 and not mounted() and not claim.exists()
         owner = None
