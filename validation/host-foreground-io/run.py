@@ -155,7 +155,7 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-receipt', 'detached-file-receipt-cut',
                     'detached-file-receipt-prefix-cut', 'detached-file-receipt-pair-cut',
                     'detached-file-receipt-manifest-cut', 'detached-file-receipt-manifest-all-cut',
-                    'detached-file-receipt-manifest-hold',
+                    'detached-file-receipt-manifest-hold', 'detached-file-receipt-manifest-hold-control',
                     'detached-file-receipt-barriers', 'detached-file-receipt-barriers-control',
                     'detached-file-receipt-barriers-cut', 'detached-file-receipt-barriers-child',
                     'detached-file-receipt-barriers-provider-loss',
@@ -180,7 +180,8 @@ receipt_media_cut = {'detached-file-receipt-prefix-cut': 'prefix',
                      'detached-file-receipt-pair-cut': 'pair',
                      'detached-file-receipt-manifest-cut': 'manifest',
                      'detached-file-receipt-manifest-all-cut': 'all'}.get(scenario)
-manifest_hold = scenario == 'detached-file-receipt-manifest-hold'
+manifest_hold = scenario.startswith('detached-file-receipt-manifest-hold')
+manifest_hold_control = scenario.endswith('-manifest-hold-control')
 receipt_hold = scenario.startswith('detached-file-receipt')
 body_saturation = scenario.startswith('detached-file-receipt-saturation')
 saturation_control = scenario == 'detached-file-receipt-saturation-control'
@@ -648,6 +649,26 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     for pool in pools:
                         pool.export()
                     print(f'{scenario}: exact reopened bytes after held host frame preparation')
+                    raise SystemExit(0)
+                if manifest_hold_control:
+                    assert not select([held.stdout, second.stdout], [], [], .6)[0]
+                    assert not sibling.exists(), 'old owner let B reach the member while A manifest was held'
+                    release.write(b'g')
+                    # Confirm this was a stalled old path, not a rejected write.
+                    for writer in (held, second):
+                        assert select([writer.stdout], [], [], 8)[0] and writer.stdout.readline() == b'write\n'
+                    for writer in (held, second):
+                        writer.stdin.write(b's')
+                        writer.stdin.flush()
+                        out, err = writer.communicate(timeout=10)
+                        assert writer.returncode == 0 and out == b'sync\n', (out, err)
+                    assert sibling.is_file(), 'control did not resume B at the member'
+                    a.export()
+                    a.start('--read-only')
+                    a.exact()
+                    assert first.read_bytes() == held_payload and other.read_bytes() == other_payload
+                    a.export()
+                    print(f'{scenario}: old manifest blocked B until release; both writes reopened exactly')
                     raise SystemExit(0)
                 if receipt_hold:
                     until(lambda: sibling.exists() and sibling.stat().st_size != 0, second)
