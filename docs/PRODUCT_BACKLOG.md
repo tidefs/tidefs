@@ -16545,6 +16545,15 @@ do not change FUSE or introduce an alternative membership authority. The
 initial cutover applies to the pre-release block format, not a released or
 operator-owned data set. It must not reset or silently re-enroll used media.
 
+**Taken — session nine, planned block holder retirement:** let an enrolled
+holder irrevocably surrender its own admission through `tidefsctl`. Apply the
+change in the existing block quorum reservation authority, serialized with
+acquisition. Refuse an outstanding grant or ticket; never release or fence
+anything. Verify refusal in a minority, exact retry after voter restart, and
+that the retired key cannot acquire while another enrolled holder reads the
+same data. Scope: one holder in one volume, not FUSE, cross-holder authority,
+replacement, or forced eviction.
+
 **Taken — release integration agent:** qualify the first quorum-backed
 canonical FUSE mutation and readback. Use the same logical filesystem
 transaction and canonical member as the local carrier. Scope the first
