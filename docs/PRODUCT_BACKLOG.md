@@ -4594,6 +4594,12 @@ and orderly export, not device loss, degraded writes or power loss.
 NAR `sha256-06Tblq3So0ltH9i6TefbcSf6i5qTHoYOQyVTL8sojRU=`,
 evidence SHA-256 `0cd709f84d5a9021a350003c62e008e65a42a4d877baa25bb1bd28d3d1cc035f`.
 
+**Taken — release integration (b851), exact offline Pool destroy admission.**
+Check the installed local CLI and its exclusive member-label authority. Require
+confirmation of the exact Pool UUID and reject destruction of a live or
+not-exported Pool. Verify refusals preserve media and an authorized destroy
+leaves neither label family importable. Interrupted zeroing is separate.
+
 **Installed supervised device removal and restart.** The offline default
 package at `tidefs/tidefs@42282dfb3` refused ordinary removal with only its
 writable FUSE root mounted. The owner counted the registered root as a
