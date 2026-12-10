@@ -10294,6 +10294,11 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, EC prepare readback window custody:** reserve
+one prepare pin on the existing raw-window reuse fence without consuming
+ordinary read slots. Test disjoint append and checkpoint refusal; do not
+claim mounted dispatch or retire the live receipt checks.
+
 **EC prepare readback evidence, private candidate:** `0184a290d`
 separates the exact member-range read and record verification from
 mutable Store authority. The caller still installs the result inline
