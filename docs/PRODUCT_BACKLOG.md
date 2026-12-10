@@ -14343,6 +14343,12 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
+**Taken — session six, held sibling during standalone ublk signal shutdown.**
+Check the standalone original and its named siblings against open Linux clients
+on safe-stop kernels. Do not force-stop a sibling or release the Pool while it
+has an opener. Use the existing sibling recovery check. This does not claim
+mounted owner lifecycle, explicit volume detach, or startup admission.
+
 **Foreground standalone ublk keeps serving while signal shutdown is busy.**
 The installed `d96360d00` control removed the disk after `SIGTERM` even with
 an open block descriptor. `c5d0e7fb1` sends the signal request through the
