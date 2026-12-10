@@ -79,6 +79,12 @@ host kills QEMU while the descriptor remains open and checks that both raw
 inventory selectors have advanced. A fresh guest verifies the live bytes
 and guard, then rolls back the snapshot and verifies its bytes and holes.
 
+Add `--reuse-mirror-readmission` to cut a two-member mirror after one member
+installs a new inventory. The harness independently checks the mixed epochs.
+Before resuming writes, a fresh guest mounts the Pool through the normal FUSE
+owner, takes one member offline and readmits it, then exports the Pool. A third
+guest opens ublk and checks the acknowledged bytes, snapshot, guard, and holes.
+
 ## FUSE and named ublk: sustained space reuse and cold recovery
 
 ```sh
