@@ -156,6 +156,11 @@ and a right overwrite. `block-read-leaves-same-side` still waits when both
 edits are on the left. `block-read-leaves-two-edits-plain` checks the same
 range without the interposer.
 
+Use `block-read-leaves-gap-edit` on the baseline and
+`block-read-leaves-gap-edit-overlap` on the candidate for a pending write
+into the one-block gap. Both committed slices must still verify.
+`block-read-leaves-gap-edit-plain` checks the same range without the interposer.
+
 Run `cold-clean-serial` on the baseline and `cold-clean-overlap` on the
 candidate. A block client flushes a volume with no pending edits; the child
 must return its exact range while the actual member barrier is held on the

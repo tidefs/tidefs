@@ -256,3 +256,31 @@ Proof.
   apply volume_pair_returns_both_in_order in Pair as [x [y [Gap [X [Y Base]]]]].
   inversion X; inversion Y; subst. exists x, y. repeat split; auto.
 Qed.
+
+Definition read_staged_gap block (edit : staged_read_block)
+    (left right : option (list nat)) :=
+  match left, right with
+  | Some a, Some b => read_with_staged_overlay block (length a) true edit
+                       (read_volume_pair block block (Some a) (Some b))
+  | _, _ => None
+  end.
+
+Theorem staged_gap_requires_both_slices block edit left right bytes :
+  read_staged_gap block edit left right = Some bytes ->
+  exists a b, left = Some a /\ right = Some b /\
+    bytes = a ++ staged_read_bytes block edit ++ b.
+Proof.
+  destruct left as [a|], right as [b|]; try discriminate.
+  unfold read_staged_gap, read_volume_pair.
+  rewrite Nat.eqb_refl, Bool.orb_true_r.
+  intros H. apply staged_overlay_preserves_authenticated_bytes_outside_block in H.
+  destruct H as [base [Base [_ [_ Bytes]]]]. injection Base as <-.
+  assert (Prefix : firstn (length a) (a ++ repeat 0 block ++ b) = a).
+  { rewrite firstn_app, firstn_all, Nat.sub_diag. cbn. now rewrite app_nil_r. }
+  assert (Suffix : skipn (length a + block) (a ++ repeat 0 block ++ b) = b).
+  { rewrite skipn_app, skipn_all2 by lia.
+    replace (length a + block - length a) with block by lia.
+    rewrite skipn_app, repeat_length, skipn_all2 by (rewrite ?repeat_length; lia).
+    now rewrite Nat.sub_diag. }
+  rewrite Prefix, Suffix in Bytes. exists a, b. auto.
+Qed.

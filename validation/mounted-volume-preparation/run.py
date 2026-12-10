@@ -82,8 +82,10 @@ def actor(kind, path):
         dirty = kind in ('read-cross-leaf-dirty', 'read-cross-leaf-two-edits')
         same_side = kind == 'read-cross-leaf-same-side'
         zero = same_side or kind in ('read-cross-leaf-zero', 'read-cross-leaf-two-edits')
-        gap = bytes(BLOCK * {'read-cross-leaf-gap': 1, 'read-cross-leaf-wide-gap': 2}.get(kind, 0))
-        fd = os.open(path, (os.O_RDWR if dirty or zero else os.O_RDONLY) | os.O_DIRECT)
+        gap_edit = kind == 'read-cross-leaf-gap-edit'
+        gap = bytes(BLOCK * {'read-cross-leaf-gap': 1, 'read-cross-leaf-gap-edit': 1,
+                             'read-cross-leaf-wide-gap': 2}.get(kind, 0))
+        fd = os.open(path, (os.O_RDWR if dirty or zero or gap_edit else os.O_RDONLY) | os.O_DIRECT)
         try:
             if dirty:
                 block_io(fd, BOUNDARY, DIRTY_BLOCK, write=True)
@@ -91,15 +93,17 @@ def actor(kind, path):
                 block_io(fd, BOUNDARY - BLOCK, bytes(BLOCK), write=True)
             if same_side:
                 block_io(fd, BOUNDARY - 2 * BLOCK, DIRTY_BLOCK, write=True)
+            if gap_edit:
+                block_io(fd, BOUNDARY, DIRTY_BLOCK, write=True)
             print('ready', flush=True)
             assert sys.stdin.buffer.read(1) == b'g'
             suffix = DIRTY_BLOCK + SPAN[BLOCK:2 * BLOCK] if dirty else SPAN[:2 * BLOCK]
             prefix = PAIR_PREFIX[2 * BLOCK:3 * BLOCK] + bytes(BLOCK) if zero else PAIR_PREFIX[2 * BLOCK:]
             if same_side:
                 prefix = PAIR_PREFIX[BLOCK:2 * BLOCK] + DIRTY_BLOCK + bytes(BLOCK)
-            block_io(fd, BOUNDARY - len(prefix), prefix + gap + suffix)
+            block_io(fd, BOUNDARY - len(prefix), prefix + (DIRTY_BLOCK if gap_edit else gap) + suffix)
             print('done', flush=True)
-            if dirty or zero:
+            if dirty or zero or gap_edit:
                 os.fsync(fd)
         finally:
             os.close(fd)
@@ -241,6 +245,7 @@ def scenario(cli, work, mode):
     leaf_read = mode.startswith('block-read-leaves-')
     leaf_gap = bytes(BLOCK * (2 if mode == 'block-read-leaves-wide-gap'
                               else int(mode.startswith('block-read-leaves-gap'))))
+    leaf_gap_edit = mode.startswith('block-read-leaves-gap-edit')
     leaf_two = mode.startswith('block-read-leaves-two-edits')
     leaf_same_side = mode == 'block-read-leaves-same-side'
     leaf_dirty = mode.startswith('block-read-leaves-dirty') or leaf_two
@@ -458,6 +463,8 @@ def scenario(cli, work, mode):
                     kind = 'read-cross-leaf-two-edits' if leaf_dirty else 'read-cross-leaf-zero'
                 if leaf_same_side:
                     kind = 'read-cross-leaf-same-side'
+                if leaf_gap_edit:
+                    kind = 'read-cross-leaf-gap-edit'
                 block = start(kind, disks['volume'])
             elif block_read:
                 block = start(read_kind, disks['volume'])
@@ -612,7 +619,8 @@ def scenario(cli, work, mode):
                         if leaf_same_side:
                             left = PAIR_PREFIX[:2 * BLOCK] + DIRTY_BLOCK + bytes(BLOCK)
                         block_io(fd, BOUNDARY - len(PAIR_PREFIX) - BLOCK,
-                                 bytes(BLOCK) + left + leaf_gap + right + bytes(BLOCK))
+                                 bytes(BLOCK) + left + (DIRTY_BLOCK if leaf_gap_edit else leaf_gap)
+                                 + right + bytes(BLOCK))
                     elif leaves:
                         block_io(fd, 0, PREFIX + bytes(BLOCK))
                         for offset, data in leaf_writes(leaves):
@@ -674,6 +682,8 @@ if __name__ == '__main__':
                                              'block-read-pair-wide-gap', 'block-read-pair-gap-plain',
                                              'block-read-leaves-serial', 'block-read-leaves-overlap',
                                              'block-read-leaves-gap', 'block-read-leaves-gap-overlap',
+                                             'block-read-leaves-gap-edit', 'block-read-leaves-gap-edit-overlap',
+                                             'block-read-leaves-gap-edit-plain',
                                              'block-read-leaves-wide-gap', 'block-read-leaves-gap-plain',
                                              'block-read-leaves-dirty',
                                              'block-read-leaves-dirty-overlap', 'block-read-leaves-dirty-plain',

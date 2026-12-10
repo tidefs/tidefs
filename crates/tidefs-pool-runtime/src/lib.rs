@@ -3541,7 +3541,7 @@ impl PoolVolume {
 
     /// Select up to two committed payloads. A read may cross one leaf boundary
     /// with one allocation on each side, at most one hole block between them,
-    /// and at most one edit per slice without masking either complete slice.
+    /// and at most one edit per leaf without masking either complete slice.
     /// Up to three edits can replace blocks in a single allocation. A lone
     /// leading edit can also supply a block before an allocation in that leaf.
     /// Mapping I/O still runs under the owner; other shapes use read_blocks.
@@ -3679,9 +3679,9 @@ impl PoolVolume {
             return Ok(None);
         }
         if left_edit.is_some_and(|(block, _)| {
-            left_end - within == BLOCK || usize::from(*block) * BLOCK >= left_end
+            left_end - within == BLOCK && usize::from(*block) * BLOCK < left_end
         }) || right_edit.is_some_and(|(block, _)| {
-            right_len - right_start == BLOCK || usize::from(*block) * BLOCK < right_start
+            right_len - right_start == BLOCK && usize::from(*block) * BLOCK >= right_start
         }) {
             return Ok(None);
         }
@@ -8353,6 +8353,13 @@ mod tests {
         assert_eq!(read.read().unwrap().unwrap(), [[1; BLOCK], [0; BLOCK], [2; BLOCK]].concat());
         assert!(volume.prepare_local_export_read(&pool, boundary - 1, 2).unwrap().is_none());
 
+        volume.write_blocks(&pool, boundary, &[5; BLOCK]).unwrap();
+        let read = volume.prepare_local_export_read(&pool, boundary - 1, 3).unwrap().unwrap();
+        assert_eq!(read.read().unwrap().unwrap(), [[1; BLOCK], [5; BLOCK], [2; BLOCK]].concat());
+        volume.write_blocks(&pool, boundary + 1, &[6; BLOCK]).unwrap();
+        assert!(volume.prepare_local_export_read(&pool, boundary - 1, 3).unwrap().is_none());
+        volume.zero_blocks(&pool, boundary, 1).unwrap();
+
         volume.write_blocks(&pool, boundary - 2, &[3; BLOCK]).unwrap();
         volume.zero_blocks(&pool, boundary - 1, 1).unwrap();
         volume.flush(&mut pool).unwrap();
@@ -8361,6 +8368,9 @@ mod tests {
         volume.flush(&mut pool).unwrap();
         let read = volume.prepare_local_export_read(&pool, boundary - 2, 3).unwrap().unwrap();
         assert_eq!(read.read().unwrap().unwrap(), [[3; BLOCK], [0; BLOCK], [4; BLOCK]].concat());
+        volume.write_blocks(&pool, boundary - 1, &[7; BLOCK]).unwrap();
+        let read = volume.prepare_local_export_read(&pool, boundary - 2, 3).unwrap().unwrap();
+        assert_eq!(read.read().unwrap().unwrap(), [[3; BLOCK], [7; BLOCK], [4; BLOCK]].concat());
     }
 
     #[test]
