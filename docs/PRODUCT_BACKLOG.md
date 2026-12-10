@@ -428,7 +428,20 @@ or a power cut. The [buffered truncate witness](../validation/fuse-truncate-reco
 still returned `EIO` on the in-range write with the FUSE owner alive on the
 same package. Log SHA-256: block `59a5fa1dc63b0942fd9abc16071cb8ac77c3e1fee037bef255c37af24dc620c8`, truncate `4cafd356e0989806ba3fbdeece2617623e8b20e98f56a73ee9647093efcc82a7`.
 
-The same installed package passed the named ublk synchronous-write barrier
+**Installed buffered truncate recovered the acknowledged EOF.** The default
+package from `tidefs/tidefs@f6cee443` used supervised import for both mounts
+in the [buffered truncate witness](../validation/fuse-truncate-recovery/README.md).
+The open descriptor checked exact bytes and EOF after shrink and a new
+in-range write, then synced the file and directory. The test killed the
+owner before descriptor close. Fresh read-only import recovered the exact
+4 KiB image and exported cleanly. The fixture changed only how it starts
+the mounts. This is one Linux FUSE owner cut on disposable file-backed
+media, not physical power loss or a performance result.
+
+Carrier log SHA-256: `8d5dd4031311da8633a2dbbe7bc2350e953b01c572ae2e843d82832fd8736038`.
+
+The installed package from `tidefs/tidefs@e82ba8d3` passed the named ublk
+synchronous-write barrier
 on Linux `7.0.0-44-generic`. The queue reported write-back caching and no
 native FUA. Each of two aligned `O_DIRECT | O_DSYNC` writes completed two
 Linux block flushes before returning. One overwrote an existing page; the

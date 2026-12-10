@@ -35,7 +35,8 @@ def mount_pool(phase, mode):
     global owner
     log = case / (phase + '.log')
     with log.open('xb') as out:
-        owner = sp.Popen([cli, 'pool', 'mount', name, mount, *mode, '--devices', member],
+        owner = sp.Popen([cli, 'pool', 'import', name, '--foreground', '--exit-on-unmount',
+                          '--mountpoint', mount, *mode, '--devices', member],
                          stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, env=env)
     end = time.monotonic() + 20
     while not os.path.ismount(mount) and owner.poll() is None and time.monotonic() < end:
