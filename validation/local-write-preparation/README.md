@@ -73,6 +73,12 @@ singleton. The same modes with `--extents append-unaligned-crossing` test a
 still waits: the 224 KiB append touches three chunks. Reopen checks the exact
 prefix and appended bytes.
 
+Use the encoder gate with `--extents append-sparse-tail` to append across
+a short committed hole. Use `serial` on the baseline and `overlap` on the
+candidate. `serial --extents append-sparse-tail-wide` checks the guarded
+three-chunk path. `plain --extents append-sparse-tail-zero` checks that an
+all-zero replacement leaves the old tail sparse while the new chunk has data.
+
 With `instrument.py SOURCE --append-decode-cut`, the same cross-chunk
 case holds the predecessor checksum and decoder instead of the encoder.
 Run `serial --extents append-unaligned-crossing --child-sync fsync` on the

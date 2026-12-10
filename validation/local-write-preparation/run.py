@@ -32,7 +32,8 @@ LARGE_OVERWRITE = hashlib.shake_256(b"a larger file image").digest(768 << 10)
 LARGE_PREVIOUS = hashlib.shake_256(b"the larger predecessor").digest(len(LARGE_OVERWRITE))
 TAIL_SIZE = 320 << 10
 TAIL_OVERWRITES = ("overwrite-tail", "overwrite-tail-partial")
-APPENDS = ("append-aligned", "append-unaligned", "append-unaligned-crossing", "append-unaligned-wide")
+SPARSE_APPENDS = ("append-sparse-tail", "append-sparse-tail-zero", "append-sparse-tail-wide")
+APPENDS = ("append-aligned", "append-unaligned", "append-unaligned-crossing", "append-unaligned-wide", *SPARSE_APPENDS)
 APPEND_BYTES = CHILD[:64 << 10]
 DISJOINT_EXTENSIONS = ("extend-disjoint", "extend-disjoint-partial")
 MIXED_EXTENSIONS = ("extend-mixed", "extend-mixed-partial")
@@ -102,9 +103,11 @@ def extension(shape):
 
 
 def append_bytes(shape):
-    if shape == "append-unaligned-wide":
+    if shape in ("append-unaligned-wide", "append-sparse-tail-wide"):
         return CHILD[:224 << 10]
-    return CHILD[:96 << 10] if shape == "append-unaligned-crossing" else APPEND_BYTES
+    if shape == "append-sparse-tail-zero":
+        return bytes(64 << 10) + CHILD[64 << 10:96 << 10]
+    return CHILD[:96 << 10] if shape in ("append-unaligned-crossing", "append-sparse-tail") else APPEND_BYTES
 
 
 def actor(kind, path, child_sync, sparse, shape):
@@ -199,6 +202,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None):
                               "overwrite-hole-zero": "2", "overwrite-tail": "2",
                               "overwrite-tail-partial": "2", "append-aligned": "3",
                               "append-unaligned": "2", "append-unaligned-crossing": "2", "append-unaligned-wide": "2",
+                              "append-sparse-tail": "2", "append-sparse-tail-wide": "2",
                               "extend-sparse": "16", "extend-sparse-unaligned": "16",
                               "extend-disjoint": "16", "extend-disjoint-partial": "16",
                               "extend-mixed": "16", "extend-mixed-partial": "16",
@@ -266,7 +270,15 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None):
             ok("dataset", "create", "filesystem", name + "/child")
             assert os.path.ismount(mnt / "child")
             child_path, root_path = mnt / "child" / "new", mnt / "root"
-            if shape in (*APPENDS, *EXTENSIONS):
+            if shape in SPARSE_APPENDS:
+                prefix = PREVIOUS[:128 << 10]
+                with child_path.open("xb", buffering=0) as f:
+                    assert f.write(prefix) == len(prefix)
+                    os.fsync(f.fileno())
+                    os.ftruncate(f.fileno(), TAIL_SIZE)
+                    os.fsync(f.fileno())
+                previous = prefix + bytes(TAIL_SIZE - len(prefix))
+            elif shape in (*APPENDS, *EXTENSIONS):
                 short = shape.startswith("append-unaligned") or shape == "extend-sparse-unaligned" or shape in TAIL_EXTENSIONS
                 previous = PREVIOUS[:TAIL_SIZE] if short else PREVIOUS
                 child_path.write_bytes(previous)
@@ -422,6 +434,11 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None):
             owner = mount("reopen", False)
             if shape in APPENDS:
                 assert child_path.read_bytes() == previous + append_bytes(shape)
+                if shape in SPARSE_APPENDS:
+                    with child_path.open("rb", buffering=0) as f:
+                        assert os.lseek(f.fileno(), 0, os.SEEK_HOLE) == 128 << 10
+                        next_data = (384 if shape == "append-sparse-tail-zero" else 256) << 10
+                        assert os.lseek(f.fileno(), 128 << 10, os.SEEK_DATA) == next_data
             elif shape in EXTENSIONS:
                 expected = bytearray(previous)
                 extents = extension(shape)

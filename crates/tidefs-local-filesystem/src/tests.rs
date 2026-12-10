@@ -190,6 +190,48 @@ fn detached_short_tail_append_keeps_new_hole_and_rejects_stale_suffix() {
 }
 
 #[test]
+#[cfg(not(feature = "policy-observation"))]
+fn detached_sparse_tail_append_preserves_holes_and_rejects_stale_suffix() {
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member.img");
+    fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let mut fs = LocalFileSystem::open_with_block_devices(
+        dir.path(), &[member], StoreOptions::default(), RootAuthenticationKey::demo_key(),
+    ).unwrap();
+    fs.create_file("/file", 0o600).unwrap();
+    let inode = fs.stat("/file").unwrap().inode_id;
+    let grain = content_chunk_size() as usize;
+    let eof = 2 * grain + grain / 2;
+    let prior = vec![0x31; grain];
+    fs.write_file_by_inode(inode, 0, &prior).unwrap();
+    fs.sync_inode(inode).unwrap();
+    fs.truncate_file("/file", eof as u64).unwrap();
+    fs.sync_inode(inode).unwrap();
+
+    let boundary = 3 * grain;
+    let suffix = vec![0; boundary - eof + 4096];
+    fs.write_file_by_inode(inode, eof as u64, &suffix).unwrap();
+    let mut stale = fs.pin_detached_file(inode).unwrap().unwrap();
+    assert!(matches!(stale.tail, Some(CapturedAppendTail::Hole { index: 2, .. })));
+    assert!(stale.encode().unwrap().is_some());
+    fs.write_file_by_inode(inode, boundary as u64, &[0x52; 4096]).unwrap();
+    assert!(!fs.detached_file_image_is_current(inode, &stale));
+    let mut current = fs.pin_detached_file(inode).unwrap().unwrap();
+    let prepared = current.encode().unwrap().unwrap();
+    assert!(fs.detached_file_image_is_current(inode, &current));
+    fs.flush_write_buffer_with_prepared(inode, Some(prepared)).unwrap();
+    fs.sync_inode(inode).unwrap();
+    let live = fs.inode(inode).unwrap();
+    let ContentLayout::Chunked(layout) = fs.mounted_content_reader().read_layout(inode, &live).unwrap() else {
+        panic!("expected chunked file layout");
+    };
+    assert!(find_chunk_in_manifest(&layout, 1).is_none());
+    assert!(find_chunk_in_manifest(&layout, 2).is_none());
+    assert_eq!(fs.read_file("/file").unwrap(),
+        [prior.as_slice(), &vec![0; 2 * grain], &[0x52; 4096]].concat());
+}
+
+#[test]
 fn detached_sparse_extension_is_rejected_after_an_overlapping_write() {
     let chunk = content_chunk_size() as usize;
     check_detached_overwrite_is_rejected_after_an_overlapping_write(3 * chunk, &[(2 << 20, chunk / 2)]);

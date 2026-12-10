@@ -470,3 +470,24 @@ Theorem detached_tail_decode_refusal_is_unready bytes :
   decode bytes = None -> decode_and_prepare_tail bytes = None.
 Proof. intro H. unfold decode_and_prepare_tail. now rewrite H. Qed.
 End CapturedTailDecode.
+
+(* A verified hole has no payload to capture. The retained prefix must
+   be zero, and this substitute is valid only for a still-sparse tail. *)
+Theorem sparse_tail_append_prepares_exact_prefix start eof next offset prior patch :
+  start <= offset < next ->
+  (forall i, start <= i < eof -> prior i = 0) ->
+  overwrite_range_byte eof next prior patch offset =
+    if offset <? eof then 0 else patch (offset - eof).
+Proof.
+  intros Bounds Hole.
+  apply (captured_tail_append_matches_guarded start eof next offset prior (fun _ => 0) patch Bounds).
+  intros i H. symmetry. now apply Hole.
+Qed.
+
+Definition live_hole_prefix (sparse : bool) (pending : nat) :=
+  if sparse then Some pending else None.
+
+Theorem sparse_tail_requires_live_hole_and_keeps_zero sparse pending :
+  (live_hole_prefix sparse pending = Some pending -> sparse = true) /\
+  live_hole_prefix true 0 = Some 0.
+Proof. destruct sparse; cbn; intuition discriminate. Qed.
