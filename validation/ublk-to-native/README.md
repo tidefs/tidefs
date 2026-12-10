@@ -126,3 +126,10 @@ The test seeds a flat volume through ublk, crosses the flat row limit
 through native block, checkpoints and reopens that root, then cuts QEMU
 following one more acknowledged write. Cold ublk must replay that write
 and verify the full volume, including holes.
+
+To test ordinary aligned writes that remove chunks, run
+`--profile native-zero-cut`. The test writes zeroes with `pwrite`, not
+discard or write-zeroes offload. It checks index shrink, flattening, and
+cold ublk replay of the final acknowledged zero write. Use
+`--expect-native-zero-refusal` only on the pre-fix module; that control
+requires `EOPNOTSUPP` and does not count as recovery.
