@@ -701,8 +701,11 @@ fn handle_attach(
     // Recovery can start checksum workers while opening the Pool. They must
     // inherit the stop mask so process-wide TERM reaches the drain waiter.
     let shutdown = Arc::new(AtomicBool::new(false));
+    // A signal requests a stop; the live owner must keep accepting requests
+    // until the serving queue confirms shutdown can begin.
+    let signal_requested = Arc::new(AtomicBool::new(false));
     let _signal_thread =
-        install_signal_shutdown_thread("tidefsctl block attach", Arc::clone(&shutdown))?;
+        install_signal_shutdown_thread("tidefsctl block attach", Arc::clone(&signal_requested))?;
 
     // Make the startup record visible before acquiring a new Pool claim.
     // During takeover the predecessor's claim is still protecting the Pool.
@@ -839,6 +842,7 @@ fn handle_attach(
             &mut backend,
             Arc::clone(&shutdown),
             export_requests,
+            signal_requested,
             nr_hw_queues,
             queue_depth,
             drain_deadline_secs,

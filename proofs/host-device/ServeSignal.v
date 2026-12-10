@@ -60,3 +60,51 @@ Proof.
   assert (unmasked : In false (masks_at_serve (Datatypes.S before) after)) by (left; reflexivity).
   exists (BypassWaiter _ unmasked). reflexivity.
 Qed.
+
+(* Standalone attach with kernel safe-stop support. Busy or failed stop
+   does not withdraw the live queue or Pool; the drain only begins once
+   the kernel has excluded openers. Device identity and opener detection
+   are kernel premises. The final close outcome includes the backend
+   flush, disk removal, and successful Pool label export. *)
+Inductive close_stage := Serving | StopPending | Draining | Exported.
+Inductive stop_event := Signal | Busy | StopFailed | Stopped | Closed.
+Definition standalone_step s e :=
+  match s, e with
+  | Serving, Signal => StopPending
+  | StopPending, StopFailed => Serving
+  | StopPending, Stopped => Draining
+  | Draining, Closed => Exported
+  | _, _ => s
+  end.
+
+Theorem signal_and_busy_leave_the_queue_serving :
+  standalone_step Serving Signal = StopPending /\
+  standalone_step StopPending Busy = StopPending /\
+  standalone_step StopPending StopFailed = Serving.
+Proof. repeat split. Qed.
+
+Theorem pending_stop_has_no_close_authority e :
+  e <> Stopped ->
+  standalone_step StopPending e = StopPending \/
+  standalone_step StopPending e = Serving.
+Proof. destruct e; cbn; intuition. Qed.
+
+Theorem exported_standalone_needs_kernel_stop events :
+  ~ In Stopped events ->
+  fold_left standalone_step events Serving <> Exported.
+Proof.
+  assert (live : forall events s, ~ In Stopped events ->
+    s = Serving \/ s = StopPending ->
+    fold_left standalone_step events s <> Exported).
+  { clear events. intro trail. induction trail as [| e trail IH];
+      intros s missing [-> | ->]; cbn.
+    - discriminate.
+    - discriminate.
+    - apply IH.
+      + intro later. apply missing. right. exact later.
+      + destruct e; cbn; auto.
+    - apply IH.
+      + intro later. apply missing. right. exact later.
+      + destruct e; cbn; auto. exfalso. apply missing. left. reflexivity. }
+  intros absent. apply live; auto.
+Qed.
