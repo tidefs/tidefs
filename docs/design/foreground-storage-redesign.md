@@ -2316,6 +2316,26 @@ scale, reserve completion custody independently of the I/O allowance;
 do not make foreground queue progress depend on optional work completing.
 This changes neither the serial publisher nor the performance gate.
 
+A scratch projection on two quiet Linux loop members derived the write
+ranges and selector reads from live state. It used the current append
+offset, the same-shape root length, the singleton receipt framing, and
+the selector's next generation and slot format. The two append offsets
+differed. Each quote still matched the subsequent ordinary publisher:
+the 96-byte old tail and 1,532-byte prepared batch at that offset, both
+80-byte selector writes in activation order, and all five selector-slot
+reads. The prepared-buffer grant fit at 1,532 bytes and refused at 1,531;
+the quote issued no member I/O and did not advance the frontier in either
+case.
+
+This projection does not authenticate what the slots contain, reserve
+the range, or price the authority reads and barriers. It only covers a
+same-shape, untransformed successor and a settled singleton; the fixture
+supplied the sidecar-free carrier. Use the actual encoded size for the
+general case. Keep the candidate geometry cheap to derive, but bind it
+to the final owner check and the exact selected receipt before reserving
+anything. Otherwise defer rather than walk history or let a separate
+optional append block the foreground lane.
+
 [RebakeIssueCredit.v](../../proofs/local-root/RebakeIssueCredit.v) checks
 exact command matching and debit, prevents another issue before terminal
 collection, and checks that a failed command after a write needs recovery.
