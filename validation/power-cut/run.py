@@ -1061,8 +1061,14 @@ def main():
             if chosen[0] != int(fields['generation']) or chosen[1] == 0 or chosen[0] <= old[0] or old[1] != 0:
                 raise RuntimeError(f'not a mixed inventory cut: {epochs}')
             print(f'M2-host: independent inventory epochs at cut {epochs}', flush=True)
-            boot(opts, 'volume-fence-reuse-mirror-cold', disks[0], members=disks[1:],
+            boot(opts, 'volume-fence-reuse-mirror-resume', disks[0], members=disks[1:],
                  extra_cmdline=f'tidefs_reuse_count={int(fields["offset"])}',
+                 cut_when=('M2:mirror-reuse-result 4096 exact',),
+                 expect=('M2:standalone-reuse-live-cold-exact', 'M2:standalone-reuse-new-block'))
+            for disk in disks:
+                print(f'{disk.name}: inventory {verify_inventory_selectors(disk)}')
+            boot(opts, 'volume-fence-reuse-mirror-cold', disks[0], members=disks[1:],
+                 extra_cmdline='tidefs_reuse_count=4096',
                  expect=('M2:standalone-reuse-live-cold-exact',
                          'M2:standalone-reuse-snapshot-cold-exact'))
             return
