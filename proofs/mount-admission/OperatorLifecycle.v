@@ -70,3 +70,16 @@ Definition may_report_detached exact stop :=
 Theorem detach_success_requires_exact_attachment_close exact stop :
   may_report_detached exact stop = true -> exact = true /\ stop = ClosedStop.
 Proof. now destruct exact, stop. Qed.
+
+Inductive NativeMountCaller := OperatorMountNative | CanonicalValidation.
+Definition may_attempt_native_mount caller exact_identity :=
+  match caller with
+  | OperatorMountNative => false
+  | CanonicalValidation => exact_identity
+  end.
+Theorem retired_native_command_has_no_route exact_identity :
+  may_attempt_native_mount OperatorMountNative exact_identity = false.
+Proof. reflexivity. Qed.
+Theorem canonical_probe_requires_exact_identity exact_identity :
+  may_attempt_native_mount CanonicalValidation exact_identity = true -> exact_identity = true.
+Proof. auto. Qed.

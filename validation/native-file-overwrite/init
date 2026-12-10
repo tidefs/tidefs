@@ -82,8 +82,7 @@ case " $($bb cat /proc/cmdline) " in
         root=$(tidefsctl pool status "$p" --canonical-member "$m" --devices "$member" | $bb sed -n 's/^Root digest: //p')
         [ "${#root}" = 64 ]
         $bb insmod /vfs.ko
-        tidefsctl pool mount-native "$p" /mnt --member-file "$member" --canonical-member "$m" \
-            --filesystem "$ds" --expected-root-digest "$root" --overwrite-existing
+        /bin/canonical-mount overwrite "$member" /mnt "$p" "$m" "$ds" "$root"
         $bb grep -q ' /mnt .* - tidefs ' /proc/self/mountinfo
         ;;
     *' tidefs_nfw=zfs-cut '*)

@@ -25,26 +25,19 @@ comparisons.
 
 ## Canonical read-only handoff
 
-After closing FUSE, use the exact root digest printed by `tidefsctl pool
-status`. With the kernel-matched module loaded, run:
-
-```sh
-tidefsctl pool mount-native "$pool" /mnt/tidefs \
-  --member-file "$member_file" --canonical-member "$member_id" \
-  --filesystem "$dataset" --expected-root-digest "$digest"
-```
-
-Run the command as a privileged Linux operator. Use raw hexadecimal IDs and
-pass the original regular backing file, not a symlink or a loop device. The
-superblock pins that file's inode against writes until unmount. The CLI
-makes one read-only `mount(2)` call; it does not substitute another source or
-start FUSE on failure.
+The Linux validation guest closes FUSE, reads the exact root digest from
+`tidefsctl pool status`, and calls `mount(2)` through its `canonical-mount`
+probe. The probe passes the original regular backing file, raw hexadecimal
+IDs, and the digest without resolving the source or attaching a loop device.
+The kernel pins the file against writes until unmount. The probe does not
+substitute another source or start FUSE on failure. This tests one canonical
+member; it is not a general native Pool import command.
 
 The append-only profile verifies the complete retained graph, including
 neighboring filesystems and volumes, before exposing the selected flat
 namespace. It refuses snapshots and remounts.
 
-Add `--overwrite-existing` to select the bounded writable profile. This
+The validation probe selects the bounded writable profile with `overwrite`. This
 mode requires a root-owned, private ext4 member no larger than 64 MiB, a
 clean append suffix, intact mirrored roots, and room for an edit. It holds
 an exclusive file-description lock against other TideFS importers until

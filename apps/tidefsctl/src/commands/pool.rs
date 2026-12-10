@@ -224,34 +224,6 @@ pub enum PoolCommand {
         force: bool,
     },
 
-    /// Reopen a closed canonical, file-backed filesystem through native Linux VFS, read-only
-    #[cfg(target_os = "linux")]
-    MountNative {
-        /// Raw 32-hex pool ID
-        #[arg(value_parser = canonical_id)]
-        pool: [u8; 16],
-        /// Existing mountpoint directory
-        mountpoint: PathBuf,
-        /// Path to the original regular member file, not a loop device or symlink
-        #[arg(long)]
-        member_file: PathBuf,
-        /// Raw 32-hex member ID
-        #[arg(long, value_parser = canonical_id)]
-        canonical_member: [u8; 16],
-        /// Raw 32-hex filesystem ID
-        #[arg(long, value_parser = canonical_id)]
-        filesystem: [u8; 16],
-        /// Exact verified tip digest from pool status after closing FUSE
-        #[arg(long)]
-        expected_root_digest: blake3::Hash,
-        /// Request bounded durable file edits and private regular-file creation on a private ext4 member.
-        #[arg(long)]
-        overwrite_existing: bool,
-        /// Resume an interrupted append-only publication on the same locked native member.
-        #[arg(long, requires = "overwrite_existing")]
-        recover_interrupted: bool,
-    },
-
     /// Run the development FUSE mount harness for an imported pool
     Mount {
         /// Filesystem in <pool> or <pool>/<name> form (raw pool ID with --canonical-member)
@@ -676,31 +648,6 @@ pub fn handle_pool(cmd: PoolCommand) {
             zero_superblock,
             json,
         } => handle_pool_destroy(pool_name, devices, force, zero_superblock, json),
-        #[cfg(target_os = "linux")]
-        PoolCommand::MountNative {
-            pool,
-            mountpoint,
-            member_file,
-            canonical_member,
-            filesystem,
-            expected_root_digest,
-            overwrite_existing,
-            recover_interrupted,
-        } => {
-            if let Err(e) = mount_native(
-                &member_file,
-                &mountpoint,
-                pool,
-                canonical_member,
-                filesystem,
-                expected_root_digest,
-                overwrite_existing,
-                recover_interrupted,
-            ) {
-                eprintln!("tidefsctl: native canonical mount: {e}");
-                process::exit(1);
-            }
-        }
         PoolCommand::Mount {
             canonical_member,
             canonical_edit,
@@ -914,51 +861,6 @@ pub fn handle_pool(cmd: PoolCommand) {
             family,
         } => handle_pool_list_props(&pool, devices.as_deref(), family.as_deref()),
     }
-}
-
-#[cfg(target_os = "linux")]
-fn mount_native(
-    file: &std::path::Path,
-    mountpoint: &std::path::Path,
-    pool: [u8; 16],
-    member: [u8; 16],
-    dataset: [u8; 16],
-    root: blake3::Hash,
-    overwrite_existing: bool,
-    recover_interrupted: bool,
-) -> std::io::Result<()> {
-    use rustix::mount::{mount, MountFlags};
-    use std::ffi::CString;
-
-    fn hex16(id: [u8; 16]) -> String {
-        use std::fmt::Write as _;
-        let mut out = String::with_capacity(32);
-        for b in id {
-            write!(out, "{b:02x}").expect("writing to String is infallible");
-        }
-        out
-    }
-
-    // Preserve the supplied path bytes. Resolving the path here would bypass
-    // the kernel's final-component symlink refusal. Never attach a loop device.
-    let options = CString::new(format!(
-        "{}={}/{}/{}/{}",
-        if recover_interrupted { "canonical_recover" } else if overwrite_existing { "canonical_overwrite" } else { "canonical_ro" },
-        hex16(pool),
-        hex16(member),
-        hex16(dataset),
-        root.to_hex()
-    ))?;
-
-    mount(
-        file,
-        mountpoint,
-        c"tidefs",
-        MountFlags::NODEV | MountFlags::NOSUID | MountFlags::NOEXEC
-            | if overwrite_existing { MountFlags::empty() } else { MountFlags::RDONLY },
-        options.as_c_str(),
-    )
-    .map_err(std::io::Error::from)
 }
 
 fn handle_pool_scrub(pool: String, json: bool) -> ! {
@@ -2555,37 +2457,11 @@ mod tests {
         assert!(err.contains("erasure=D+P"));
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn native_mount_requires_the_exact_member_dataset_and_tip() {
-        let p = "01".repeat(16);
-        let m = "02".repeat(16);
-        let ds = "03".repeat(16);
-        let root = "04".repeat(32);
-        let args = [
-            "pool",
-            "mount-native",
-            &p,
-            "/point",
-            "--member-file",
-            "member",
-            "--canonical-member",
-            &m,
-            "--filesystem",
-            &ds,
-            "--expected-root-digest",
-            &root,
-        ];
-        assert!(matches!(PoolCommand::try_parse_from(args),
-            Ok(PoolCommand::MountNative { pool: [1, ..], canonical_member: [2, ..],
-                filesystem: [3, ..], expected_root_digest, .. }) if *expected_root_digest.as_bytes() == [4; 32]));
-        assert!(PoolCommand::try_parse_from(&args[..10]).is_err());
-        let mut bad = args;
-        bad[9] = "ab/ff";
-        assert!(PoolCommand::try_parse_from(bad).is_err());
-        let mut rw = args.to_vec();
-        rw.push("--rw");
-        assert!(PoolCommand::try_parse_from(rw).is_err());
+    fn native_mount_is_not_a_pool_command() {
+        let error = PoolCommand::try_parse_from(["pool", "mount-native"])
+            .unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand);
     }
 
     #[test]

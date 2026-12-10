@@ -28,6 +28,9 @@ def stage(opts, dst, system_runtime):
             shutil.copyfile(src, out / name)
             (out / name).chmod(0o755)
         (out / 'bin/sh').symlink_to('busybox')
+        sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
+                HERE.parent / 'fuse-to-native' / 'canonical-mount.c', '-o',
+                out / 'bin' / 'canonical-mount'], check=True)
         (out / 'etc/mtab').symlink_to('/proc/self/mounts')
         libs = {p.relative_to('/'): p for p in runtime(opts.cli)}
         for name in ('zpool', 'zfs'):

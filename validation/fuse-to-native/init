@@ -78,8 +78,12 @@ if $bb grep -qw tidefs_native=takeover /proc/cmdline; then
     native_write() {
         digest=$1
         shift
-        tidefsctl pool mount-native "$p" /native --member-file "$f" --canonical-member "$m" \
-            --filesystem "$ds" --expected-root-digest "$digest" --overwrite-existing "$@"
+        case "$#:${1:-}" in
+            0:) probe_mode=overwrite ;;
+            1:--recover-interrupted) probe_mode=recover ;;
+            *) return 2 ;;
+        esac
+        /bin/canonical-mount "$probe_mode" "$f" /native "$p" "$m" "$ds" "$digest"
     }
     if native_write "$expected" >/mount-output 2>&1; then exit 31; fi
     $bb grep -Fq '(os error 117)' /mount-output
@@ -112,8 +116,7 @@ if $bb grep -qw tidefs_native=handback /proc/cmdline; then
     [ "$mode" = backup ] || [ "$mode" = primary ]
     $bb insmod /vfs.ko
     native_write() {
-        tidefsctl pool mount-native "$p" /native --member-file "$f" --canonical-member "$m" \
-            --filesystem "$ds" --expected-root-digest "$1" --overwrite-existing
+        /bin/canonical-mount overwrite "$f" /native "$p" "$m" "$ds" "$1"
     }
     if native_write "$expected" >/mount-output 2>&1; then exit 31; fi
     $bb grep -Fq '(os error 117)' /mount-output
@@ -312,8 +315,7 @@ root=$(tidefsctl pool status "$p" --canonical-member "$m" --devices "$f" | $bb s
 [ "${#root}" -eq 64 ] && [ "${#old}" -eq 64 ] && [ "$old" != "$root" ]
 $bb insmod /vfs.ko
 mount_native() {
-    tidefsctl pool mount-native "$p" /native --member-file "$1" --canonical-member "$m" \
-        --filesystem "${3:-$ds}" --expected-root-digest "$2"
+    /bin/canonical-mount ro "$1" /native "$p" "$m" "${3:-$ds}" "$2"
 }
 refuse_native() {
     want=$1
@@ -330,8 +332,7 @@ if $bb grep -qw tidefs_native=overwrite /proc/cmdline; then
     printf '%s\n' "$fuse_ino" > /work/expected-ino
     $bb sync /work/expected-ino
     $bb sync /work
-    tidefsctl pool mount-native "$p" /native --member-file "$f" --canonical-member "$m" \
-        --filesystem "$ds" --expected-root-digest "$root" --overwrite-existing
+    /bin/canonical-mount overwrite "$f" /native "$p" "$m" "$ds" "$root"
     $bb ln "$f" /work/alias.member
     if tidefsctl pool mount "$p" /mnt --canonical-member "$m" --filesystem "$ds" \
             --canonical-edit --devices /work/alias.member >/mount-output 2>&1; then

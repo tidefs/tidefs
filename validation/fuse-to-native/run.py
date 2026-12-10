@@ -26,6 +26,9 @@ def stage(opts, dst):
             shutil.copyfile(candidate, out / name)
             (out / name).chmod(0o755)
         (out / 'bin/sh').symlink_to('busybox')
+        sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
+                HERE / 'canonical-mount.c', '-o',
+                out / 'bin' / 'canonical-mount'], check=True)
         sp.run(['cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-static',
                 HERE / 'corrupt.c', '-o', out / 'bin' / 'corrupt'], check=True)
         if opts.native_overwrite:

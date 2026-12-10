@@ -239,7 +239,7 @@ fn command_is_enabled(command: &str) -> bool {
             feature = "cluster",
             target_os = "linux"
         ))
-    } else if command.starts_with("block ") {
+    } else if command.starts_with("block ") || matches!(command, "volume attach" | "volume detach") {
         cfg!(feature = "block-volume")
     } else if command.starts_with("cluster ") {
         cfg!(feature = "cluster")
@@ -641,6 +641,16 @@ mod tests {
                     admission.label()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn volume_carrier_authority_requires_the_block_feature() {
+        for command in ["volume attach", "volume detach"] {
+            assert_eq!(
+                command_admission(command),
+                cfg!(feature = "block-volume").then_some(CommandAdmission::LocalOnly),
+            );
         }
     }
 
