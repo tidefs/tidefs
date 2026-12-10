@@ -103,3 +103,30 @@ warm-up. Mean profiled client times were 11.15 and 17.33 ms. The shared
 guest recorded 32–33% steal during profiling, and the untraced controls
 varied widely. Use the call counts to locate work, not the times to rank
 bottlenecks or qualify a cache policy.
+
+## Compare populated and sparse regions
+
+Add `--sparse-control` to the comparison command to use one named TideFS
+volume without a zvol. The runner seeds the first 512 KiB, then rotates
+among three 512 KiB regions: the populated data, the hole in the rest of
+its 1 MiB map leaf, and the hole at the start of the next, absent leaf.
+It reattaches and warms only the selected region before each timed batch.
+Add `--trace-named` for a separate count of member reads at three offsets
+per region, without timing.
+
+On Linux `7.0.0-44-generic`, using the same `tidefs/tidefs@0b91a838c` CLI
+as the profile, both diagnostic modes returned exact bytes or zeros. Each
+timed batch checked 8,192 replies.
+
+| Region | Member reads per 4 KiB | Member bytes per 4 KiB | Median IOPS | Median p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Populated | 8 | 68,908 | 1,418 | 1.132 ms |
+| Hole in mapped leaf | 4 | 2,162 | 3,020 | 0.950 ms |
+| Hole with no leaf | 2 | 827 | 3,207 | 0.978 ms |
+
+The mapped hole removes the data allocation and its receipt work. The
+absent leaf removes another metadata and receipt pair, but still reads the
+map and its receipt. The absent-leaf arm saw no backing loop reads, including
+warm-up. Timings exceeded the 5% noise allowance in every region, so the
+medians do not establish the size of either latency difference or the cost
+of ublk alone.
