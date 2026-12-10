@@ -3983,6 +3983,11 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
+**Taken — snajpagent, raw relocation readback copy:** verify the source and
+staged inventory-only destination from the positioned read buffer, without
+copying the payload into another allocation. Leave placement, failure
+admission, selectors, barriers, and ordinary raw reads unchanged.
+
 Linux raw inventory relocation writes the four shared frame slices without
 packing a second buffer. On a fresh loop device, the before/after trace
 showed one 384 KiB positioned write at the same offset. A damaged staged
