@@ -9367,6 +9367,11 @@ The guest showed 29–37% steal across the timed workloads, and the unchanged
 in-leaf control varied substantially. These runs show duplicate member
 work, not a reliable latency improvement or OpenZFS qualification.
 
+**Taken — Pool cache delivery:** keep the mounted FUSE payload working
+set when the shared Pool budget refuses a refill. Charge only the net
+growth before eviction, within the existing Pool and dataset ceilings.
+Check on a live Pool with sibling datasets and a saturated cache.
+
 Ordinary FUSE mounts of one live Pool share a 32 MiB retained read-payload
 ceiling, with 16 MiB per dataset. `tidefsctl pool status` reports the total
 and nonempty dataset charges. This only bounds the existing whole-file
