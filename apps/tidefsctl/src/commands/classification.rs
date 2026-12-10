@@ -166,8 +166,9 @@ pub(crate) struct CommandSurface {
 }
 
 impl CommandSurface {
-    pub(crate) const fn visible_in_root_help(self) -> bool {
+    pub(crate) fn visible_in_root_help(self) -> bool {
         !matches!(self.class, CommandClass::RemovedOrUnsupported)
+            && self.path != "filesystem probe-selected-root"
     }
 }
 
@@ -882,10 +883,16 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         summary: "probe exactly one canonical filesystem member through FUSE without importing a pool",
     },
     CommandSurface {
-        path: "pool mount",
+        path: "filesystem probe-selected-root",
         class: CommandClass::UserspaceHarness,
         routing: RoutingSemantics::UserspaceHarness,
-        summary: "import explicit devices and launch the current FUSE owner harness",
+        summary: "exercise a legacy selected-root fixture on exactly one regular file",
+    },
+    CommandSurface {
+        path: "pool mount",
+        class: CommandClass::RemovedOrUnsupported,
+        routing: RoutingSemantics::Removed,
+        summary: "use pool import to activate and filesystem mount to attach a dataset",
     },
     CommandSurface {
         path: "pool integrity-check",

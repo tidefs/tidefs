@@ -334,7 +334,8 @@ The claims gate checks the exact registry/admission table below against
 | `storage-intent policy show` | `public-operator` | `passive-diagnostic` | `unguarded` | `visible` | render staged filesystem or volume prefetch/residency policy source documents |
 | `storage-intent policy dry-run` | `public-operator` | `passive-diagnostic` | `unguarded` | `visible` | compile staged filesystem or volume prefetch/residency policy source and render blocked support |
 | `filesystem probe-canonical-fuse` | `userspace-harness` | `userspace-harness` | `local-only` | `visible` | probe exactly one canonical filesystem member through FUSE without importing a pool |
-| `pool mount` | `userspace-harness` | `userspace-harness` | `unguarded` | `visible` | import explicit devices and launch the current FUSE owner harness |
+| `filesystem probe-selected-root` | `userspace-harness` | `userspace-harness` | `local-only` | `hidden` | exercise a legacy selected-root fixture on exactly one regular file |
+| `pool mount` | `removed-or-unsupported` | `removed` | `unguarded` | `hidden` | use pool import to activate and filesystem mount to attach a dataset |
 | `pool integrity-check` | `operator-diagnostic` | `live-owner-or-offline-input` | `unguarded` | `visible` | run live-owner or explicit-device integrity diagnostics |
 | `kernel status` | `operator-diagnostic` | `passive-diagnostic` | `unguarded` | `visible` | passively inspect the declared kernel control endpoint |
 | `diag` | `operator-diagnostic` | `passive-diagnostic` | `unguarded` | `visible` | collect a redacted diagnostic support bundle |

@@ -331,7 +331,7 @@ pub struct MountConfig {
     /// cluster-lease-authorized.
     pub mount_authority: MountAuthority,
 
-    /// Runtime semantics selected by the canonical `tidefsctl pool mount`
+    /// Runtime semantics selected by the canonical `tidefsctl pool import`
     /// carrier. Focused library validation may additionally set fault and
     /// observation inputs that are deliberately absent from the operator CLI.
     pub runtime: MountRuntimeOptions,
@@ -339,7 +339,7 @@ pub struct MountConfig {
 
 /// Focused configuration for the one mounted runtime implementation.
 ///
-/// `tidefsctl pool mount` translates operator options into this single
+/// `tidefsctl pool import` translates operator options into this single
 /// configuration and delegates to [`run_mount`].
 #[derive(Debug)]
 pub struct MountRuntimeOptions {

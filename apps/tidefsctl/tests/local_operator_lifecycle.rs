@@ -92,7 +92,7 @@ impl<'a> Pool<'a> {
         {
             command.args(["pool", "import", &target, "--foreground", "--exit-on-unmount", "--mountpoint"]);
         } else {
-            command.args(["pool", "mount", &target]);
+            command.args(["filesystem", "probe-selected-root", &target]);
         }
         self.child = Some(
             command.arg(&self.mount)
@@ -1632,7 +1632,7 @@ fn default_mount_adds_a_missing_root_and_preserves_a_named_filesystem() {
         };
         let try_mount = |options: &[&str], key| {
             ctl()
-                .args(["pool", "mount", &pool.name])
+                .args(["pool", "import", &pool.name, "--foreground", "--mountpoint"])
                 .arg(&pool.mount)
                 .args(options)
                 .arg("--devices")

@@ -187,7 +187,7 @@ maintenance lane.
 ## Mounted write preparation controls
 
 `pool set <pool> perf.write-workers=<0..8>` sets the persistent ceiling
-(default 4). `pool mount <pool> <path> --node-write-workers <0..8>` can
+(default 4). `pool import <pool> --foreground --mountpoint <path> --node-write-workers <0..8>` can
 lower it for the owner on that node. The effective cap also cannot exceed
 that process's available CPU count. At a cap of 0 or 1, preparation stays
 inline. The owner starts a new lane only for enough independent chunks in
@@ -200,7 +200,7 @@ across several Pools or a replicated worker count.
 ## Mounted parity controls
 
 `pool set <pool> perf.parity-workers=<0..8>` sets the persistent ceiling
-(default 2). `pool mount <pool> <path> --node-parity-workers <0..8>` can
+(default 2). `pool import <pool> --foreground --mountpoint <path> --node-parity-workers <0..8>` can
 lower it for the live owner on that node. The effective cap also cannot
 exceed the process's available CPU count. At a cap of 0 or 1, all parity
 calculation stays inline.

@@ -1482,7 +1482,6 @@ impl VfsLocalFileSystem {
     fn live_admin_request_mutates_mounted_state(request: &LivePoolAdminRequest) -> bool {
         match request.command {
             LivePoolAdminCommand::PoolImport
-            | LivePoolAdminCommand::PoolMount
             | LivePoolAdminCommand::FilesystemMount
             | LivePoolAdminCommand::FilesystemUnmount
             | LivePoolAdminCommand::PoolExport
@@ -1677,7 +1676,7 @@ impl VfsLocalFileSystem {
             return live_admin_error(
                 1,
                 match dataset_type {
-                    DatasetType::Filesystem => "filesystem create: --mountpoint is not available; mount the filesystem explicitly with 'pool mount <pool>/<name> <mountpoint>'",
+                    DatasetType::Filesystem => "filesystem create: --mountpoint is not available; mount the filesystem explicitly with 'filesystem mount <pool>/<name> <mountpoint>'",
                     DatasetType::Volume => "volume create: --mountpoint is not valid for a block volume",
                     DatasetType::Snapshot => unreachable!(),
                 },

@@ -42,7 +42,7 @@ local Pool never waits for a peer.
 
 Joining two dataset engines behind one owner mutex is not a shared transaction
 protocol. Likewise, a local-member fixture proving bounded reuse does not make
-space reusable on `pool mount` or an ordinary named `block attach`. The ordinary
+space reusable on `pool import` or an ordinary named `block attach`. The ordinary
 member opens through `LocalObjectStore::open_block_device_file`. Its append log
 has one writable tail. Its selected inventory can replace replay of an old
 prefix, but it does not yet publish reusable ranges. Pool-bound members refuse

@@ -142,6 +142,7 @@ const LOCAL_ONLY_COMMANDS: &[&str] = &[
     "filesystem create",
     "filesystem mount",
     "filesystem probe-canonical-fuse",
+    "filesystem probe-selected-root",
     "filesystem umount",
     "filesystem destroy",
     "filesystem rename",

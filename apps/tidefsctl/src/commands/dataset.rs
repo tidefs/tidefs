@@ -64,6 +64,8 @@ pub enum DatasetCreateCommand {
 pub enum FilesystemCommand {
     /// Probe one canonical member through FUSE (development only)
     ProbeCanonicalFuse(super::mount::CanonicalFuseArgs),
+    #[command(hide = true)]
+    ProbeSelectedRoot(super::mount::SelectedRootFixtureArgs),
     /// Mount a filesystem through the imported pool's owner
     Mount {
         #[arg(value_name = "DATASET")]
@@ -626,6 +628,7 @@ fn route_filesystem_mount(
 pub fn handle_filesystem(cmd: FilesystemCommand) {
     match cmd {
         FilesystemCommand::ProbeCanonicalFuse(args) => super::mount::run_canonical_fuse_probe(args),
+        FilesystemCommand::ProbeSelectedRoot(args) => super::mount::run_selected_root_fixture(args),
         FilesystemCommand::Mount { target, mountpoint, read_only, json } => {
             let path = std::path::absolute(&mountpoint).unwrap_or_else(|error| {
                 eprintln!("tidefsctl filesystem mount: resolve {}: {error}", mountpoint.display());

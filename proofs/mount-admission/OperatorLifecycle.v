@@ -127,3 +127,18 @@ Definition may_import_under_lease explicit_members authority : bool :=
 Theorem remote_frontend_has_no_local_import authority :
   may_import_under_lease false authority = false.
 Proof. reflexivity. Qed.
+
+Inductive MountEntrypoint := RetiredPoolMount | FilesystemMount | RegularFileFixture.
+Definition may_dispatch_mount entry imported regular_file :=
+  match entry with
+  | RetiredPoolMount => false
+  | FilesystemMount => imported
+  | RegularFileFixture => andb (negb imported) regular_file
+  end.
+Theorem retired_pool_mount_has_no_route imported regular_file :
+  may_dispatch_mount RetiredPoolMount imported regular_file = false.
+Proof. reflexivity. Qed.
+Theorem selected_root_fixture_requires_exported_regular_file imported regular_file :
+  may_dispatch_mount RegularFileFixture imported regular_file = true ->
+  imported = false /\ regular_file = true.
+Proof. now destruct imported, regular_file. Qed.

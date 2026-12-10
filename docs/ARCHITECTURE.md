@@ -71,7 +71,7 @@ The selected first architecture is one foreground owner process reached through
 
 The selected carrier path is:
 
-`tidefsctl pool create` -> `tidefsctl pool mount --devices` -> pool label/import
+`tidefsctl pool create` -> `tidefsctl pool import --devices` -> pool label/import
 admission -> `run_mount` -> `PoolDatasetOwner` -> `FilesystemDatasetEngine` ->
 `VfsLocalFileSystem` -> `FuseVfsAdapter` -> mounted path.
 
@@ -828,7 +828,7 @@ second demonstration path.
 
 The daemon binary's duplicate local `mount-vfs` and `smoke-mount` paths were
 deleted after their mounted signal moved to `tidefsctl pool create` plus
-`tidefsctl pool mount` or focused direct tests. The retained `score-posix` and
+`tidefsctl pool import` or focused direct tests. The retained `score-posix` and
 `xfstests-harness` commands are development-only test orchestration; their
 mounted work uses the selected carrier and they do not define another runtime
 architecture.
@@ -852,7 +852,7 @@ reopen, and inode-identity signal.
    local-filesystem authority.
 4. Make dataset inode authority the only durable namespace identity and remove
    namespace/inode-table/FUSE fallbacks that can decide durable truth.
-5. Keep `run_mount` as the single library carrier under `tidefsctl pool mount`;
+5. Keep `run_mount` as the single library carrier under `tidefsctl pool import`;
    keep validation consumers on `tidefsctl` or focused direct tests, with no
    duplicate daemon mount wrapper or smoke path.
 6. Exercise create, mount, real I/O, `fsync`/`fdatasync`, rename, clean stop,

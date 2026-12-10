@@ -206,7 +206,7 @@ stub placeholders.
 | `FUSE_IOCTL` | `ioctl()` | **Partial-boundary** | `FS_IOC_FSGETXATTR` and `TIDEFS_IOC_DEFRAG` are wired; other commands reaching the daemon return `EOPNOTSUPP`. `FS_IOC_FIEMAP` does not reach this callback on ordinary FUSE and generic VFS returns `EOPNOTSUPP`. |
 | `FUSE_POLL` | `poll()` | **Implemented** | Regular-file readiness and schedule-notify registration bookkeeping |
 | `FUSE_COPY_FILE_RANGE` | `copy_file_range()` | **Implemented** | Engine copy path plus writeback-cache fallback |
-| `FUSE_SYNCFS` | `syncfs()` and `sync()` | **Negotiated on capable Linux kernels** | `tidefsctl pool mount` requests the privileged [`FUSE_HAS_SYNCFS` capability](https://github.com/torvalds/linux/blob/v7.4-rc6/include/uapi/linux/fuse.h) when the kernel offers it. Linux `7.4.0-070400rc6-generic` forwarded opcode 50 and the mounted barrier preserved the acknowledged data after owner loss. Linux `7.0.0-44-generic` did not forward it even when `syncfs` returned zero. Do not rely on that return for durability on a mount without the capability. |
+| `FUSE_SYNCFS` | `syncfs()` and `sync()` | **Negotiated on capable Linux kernels** | `tidefsctl pool import` requests the privileged [`FUSE_HAS_SYNCFS` capability](https://github.com/torvalds/linux/blob/v7.4-rc6/include/uapi/linux/fuse.h) when the kernel offers it. Linux `7.4.0-070400rc6-generic` forwarded opcode 50 and the mounted barrier preserved the acknowledged data after owner loss. Linux `7.0.0-44-generic` did not forward it even when `syncfs` returned zero. Do not rely on that return for durability on a mount without the capability. |
 | `FUSE_STATX` | `statx()` | **Implemented** | Encodes `ReplyStatx` from adapter metadata projection |
 | `FUSE_BMAP` | `bmap()` | **Explicitly unsupported** | Current userspace adapter returns `EOPNOTSUPP`; BMAP would require real block-device address authority. FIEMAP is also unsupported on ordinary FUSE; sparse discovery uses `FUSE_LSEEK` with `SEEK_DATA`/`SEEK_HOLE`. |
 | `FUSE_DESTROY` | `destroy()` | **Implemented** | |
@@ -346,7 +346,7 @@ page-cache and invalidation authority in
 The coherency profile is selected on the canonical pool mount carrier:
 
 ```text
-tidefsctl pool mount <pool> /mnt/tidefs \
+tidefsctl pool import <pool> --foreground --mountpoint /mnt/tidefs \
   --devices <device>... \
   --coherency strict|writeback|nearline|async|offline
 ```

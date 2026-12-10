@@ -287,6 +287,7 @@ pub(crate) fn route_or_refuse_active_for_uuid_with_format_and_args(
 /// A cached owner record or `ACTIVE` device label is not import ownership.
 /// When no endpoint is reachable, the caller must proceed to `pool_import` so
 /// its exclusive lock can either establish ownership or reject a live owner.
+#[cfg(all(feature = "block-volume", target_os = "linux"))]
 pub(crate) fn route_reachable_owner_for_uuid_with_args(
     command: &str,
     operation: &str,

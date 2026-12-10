@@ -257,7 +257,7 @@ production-readiness claim.
 
 The bounded missing-member path belongs to an explicitly recovery-only local
 mounted owner. It admits exactly one surviving member of an exact two-member
-`Replicated { copies: 2 }` byte-addressable Pool through `pool mount
+`Replicated { copies: 2 }` byte-addressable Pool through `pool import --foreground --mountpoint <dir>
 --read-only --rebuild-only --devices <survivor>`. The FUSE namespace,
 ordinary recovery, timestamps, writeback, background work, reclaim, and every
 ordinary VFS mutation remain read-only. Cluster ownership, snapshot mounts,

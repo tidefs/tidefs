@@ -46,7 +46,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Manage pools; includes the pool-backed FUSE harness
+    /// Manage pools and their live owners
     Pool {
         #[command(subcommand)]
         cmd: commands::pool::PoolCommand,
@@ -1862,16 +1862,13 @@ mod tests {
         .is_ok());
     }
 
-    // ── Pool mount CLI parse tests ─────────────────────────────────
-
     #[test]
-    fn cli_parse_pool_mount_minimum() {
-        use clap::Parser;
-        let args = Cli::try_parse_from(["tidefsctl", "pool", "mount", "testpool", "/mnt/tidefs"]);
-        assert!(
-            args.is_ok(),
-            "pool mount with pool name and mount point should parse"
-        );
+    fn pool_mount_is_not_an_operator_entrypoint() {
+        let error = Cli::try_parse_from(["tidefsctl", "pool", "mount", "testpool", "/mnt/tidefs"])
+            .unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand);
+        let help = render_long_help(commands::pool::PoolCommand::command());
+        assert!(!help.lines().any(|line| line.trim_start().starts_with("mount ")));
     }
 
     #[cfg(feature = "cluster")]
@@ -2178,113 +2175,6 @@ mod tests {
         ]);
 
         assert!(args.is_err());
-    }
-
-    #[test]
-    fn cli_parse_pool_mount_read_only() {
-        use clap::Parser;
-        let args = Cli::try_parse_from([
-            "tidefsctl",
-            "pool",
-            "mount",
-            "testpool",
-            "/mnt/tidefs",
-            "--read-only",
-        ]);
-        assert!(args.is_ok(), "pool mount --read-only should parse");
-    }
-
-    #[test]
-    fn cli_parse_pool_mount_rebuild_only_requires_read_only_survivor() {
-        use clap::Parser;
-        let valid = Cli::try_parse_from([
-            "tidefsctl",
-            "pool",
-            "mount",
-            "testpool",
-            "/mnt/tidefs",
-            "--devices",
-            "/dev/survivor",
-            "--read-only",
-            "--rebuild-only",
-        ]);
-        assert!(valid.is_ok(), "guarded rebuild-only mount should parse");
-
-        let missing_read_only = Cli::try_parse_from([
-            "tidefsctl",
-            "pool",
-            "mount",
-            "testpool",
-            "/mnt/tidefs",
-            "--devices",
-            "/dev/survivor",
-            "--rebuild-only",
-        ]);
-        assert!(missing_read_only.is_err());
-
-        let missing_survivor = Cli::try_parse_from([
-            "tidefsctl",
-            "pool",
-            "mount",
-            "testpool",
-            "/mnt/tidefs",
-            "--read-only",
-            "--rebuild-only",
-        ]);
-        assert!(missing_survivor.is_err());
-    }
-
-    #[test]
-    fn cli_parse_pool_mount_relatime() {
-        use clap::Parser;
-        let args = Cli::try_parse_from([
-            "tidefsctl",
-            "pool",
-            "mount",
-            "testpool",
-            "/mnt/tidefs",
-            "--relatime",
-        ]);
-        assert!(args.is_ok(), "pool mount --relatime should parse");
-    }
-
-    #[test]
-    fn cli_parse_pool_mount_all_flags() {
-        use clap::Parser;
-        let args = Cli::try_parse_from([
-            "tidefsctl",
-            "pool",
-            "mount",
-            "testpool/nested/child",
-            "/mnt/tidefs",
-            "--read-only",
-            "--relatime",
-        ]);
-        assert!(args.is_ok(), "pool mount with all flags should parse");
-        assert!(Cli::try_parse_from([
-            "tidefsctl",
-            "pool",
-            "mount",
-            "testpool",
-            "/mnt/tidefs",
-            "--filesystem",
-            "root",
-        ])
-        .is_err());
-    }
-
-    #[test]
-    fn cli_parse_pool_mount_rejects_no_mount_point() {
-        use clap::Parser;
-        let args = Cli::try_parse_from(["tidefsctl", "pool", "mount", "testpool"]);
-        assert!(args.is_err(), "pool mount without mount point should fail");
-    }
-
-    #[test]
-    fn cli_parse_pool_mount_rejects_no_args() {
-        use clap::Parser;
-        let args = Cli::try_parse_from(["tidefsctl", "pool", "mount"]);
-        assert!(args.is_err(), "pool mount without args should fail");
     }
 
     // ── Pool integrity-check CLI parse tests ─────────────────────────

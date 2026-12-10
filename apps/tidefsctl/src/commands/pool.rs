@@ -240,48 +240,6 @@ pub enum PoolCommand {
         force: bool,
     },
 
-    /// Run the development FUSE mount harness for an imported pool
-    Mount {
-        /// Filesystem in <pool> or <pool>/<name> form
-        #[arg(value_name = "DATASET")]
-        pool_name: String,
-
-        /// Mountpoint directory
-        mountpoint: PathBuf,
-
-        /// Mount read-only
-        #[arg(long = "read-only")]
-        read_only: bool,
-
-        /// Admit only one explicit missing-member rebuild while keeping FUSE read-only
-        #[arg(long = "rebuild-only", requires_all = ["read_only", "devices"])]
-        rebuild_only: bool,
-
-        /// Block devices for importing and launching this development harness
-        #[arg(short = 'd', long = "devices", num_args = 1..)]
-        devices: Option<Vec<PathBuf>>,
-
-        /// Use relatime (atime only when older than mtime/ctime)
-        #[arg(long = "relatime")]
-        relatime: bool,
-
-        /// Path to a sealed pool key envelope file
-        #[arg(long = "encryption-envelope", value_name = "PATH")]
-        encryption_envelope: Option<PathBuf>,
-
-        /// Passphrase for unwrapping object encryption keys from the
-        /// pool keystore (verification pre-mount).
-        #[arg(long = "encryption-passphrase")]
-        encryption_passphrase: Option<String>,
-        /// Salt for the encryption passphrase (hex-encoded, 32 chars).
-        #[arg(long = "encryption-salt")]
-        encryption_salt: Option<String>,
-
-        #[command(flatten)]
-        runtime: crate::commands::mount::PoolMountRuntimeArgs,
-
-    },
-
     /// Run an integrity check through the live owner, or offline with explicit devices
     IntegrityCheck {
         /// Pool name. Imported pools route to the live owner.
@@ -576,38 +534,6 @@ pub fn handle_pool(cmd: PoolCommand) {
             zero_superblock,
             json,
         } => handle_pool_destroy(pool_name, devices, force, zero_superblock, json),
-        PoolCommand::Mount {
-            pool_name,
-            mountpoint,
-            read_only,
-            rebuild_only,
-            devices,
-            relatime,
-            encryption_envelope,
-            encryption_passphrase,
-            encryption_salt,
-            runtime,
-        } => {
-            let target =
-                crate::parser::parse_filesystem_target(&pool_name).unwrap_or_else(|error| {
-                    eprintln!("tidefsctl pool mount: {error}");
-                    process::exit(1);
-                });
-            crate::commands::mount::handle_mount(crate::commands::mount::PoolMountArgs {
-                pool_name: target.pool,
-                mount_point: mountpoint,
-                read_only,
-                rebuild_only,
-                devices,
-                relatime,
-                filesystem: target.dataset,
-                encryption_envelope,
-                encryption_passphrase,
-                encryption_salt,
-                runtime,
-                ..Default::default()
-            });
-        }
         PoolCommand::IntegrityCheck {
             pool,
             backing_dir,

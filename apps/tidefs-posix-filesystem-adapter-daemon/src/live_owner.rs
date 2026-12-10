@@ -1239,7 +1239,7 @@ fn dispatch_request(
             block_export,
         ),
         LivePoolAdminCommand::PoolImport => already_owned(&request, "import", manifest),
-        LivePoolAdminCommand::PoolMount | LivePoolAdminCommand::FilesystemMount => {
+        LivePoolAdminCommand::FilesystemMount => {
             mount_secondary_filesystem_request(&request, manifest, export_completion, shutdown)
         }
         LivePoolAdminCommand::FilesystemUnmount => {
@@ -3342,14 +3342,13 @@ fn mount_secondary_filesystem_request(
     completion: &PoolExportCompletion,
     shutdown: &AtomicBool,
 ) -> LivePoolAdminResponse {
+    let (path, dataset, read_only) = match filesystem_mount_request_args(&request.args) {
+        Ok(args) => args,
+        Err(err) => return live_admin_typed_error(err),
+    };
     #[cfg(target_os = "linux")]
     if let Some(mounts) = &completion.state.secondary {
-        let (path, dataset, read_only, rebuild_only, _relatime) =
-            match pool_mount_request_args(&request.args) {
-                Ok(args) => args,
-                Err(err) => return live_admin_typed_error(err),
-            };
-        if rebuild_only || manifest.rebuild_only {
+        if manifest.rebuild_only {
             return LivePoolAdminResponse::error(
                 1,
                 "secondary filesystem mounts do not accept rebuild-only authority",
@@ -3396,56 +3395,29 @@ fn mount_secondary_filesystem_request(
         };
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = (completion, shutdown);
-    pool_mount_refused(request, manifest)
+    let _ = (completion, shutdown, read_only);
+    filesystem_mount_refused(manifest, path, dataset)
 }
 
-fn pool_mount_refused(
-    request: &LivePoolAdminRequest,
+fn filesystem_mount_refused(
     manifest: &LiveOwnerManifest,
+    mountpoint: &str,
+    dataset: &str,
 ) -> LivePoolAdminResponse {
-    let (mountpoint, dataset, read_only, rebuild_only, relatime) =
-        match pool_mount_request_args(&request.args) {
-            Ok(args) => args,
-            Err(err) => return live_admin_typed_error(err),
-        };
-    let message = format!(
-        "pool mount for already-imported pool '{}' must be performed by the live owner; the current {} owner has no secondary mount implementation for mountpoint '{}' filesystem '{}' (read_only={}, rebuild_only={}, relatime={})",
-        manifest.pool_name,
-        manifest.owner_kind,
-        mountpoint,
-        dataset,
-        read_only,
-        rebuild_only,
-        relatime,
-    );
-    LivePoolAdminResponse::error(1, message)
+    LivePoolAdminResponse::error(1, format!(
+        "the {} owner for imported pool '{}' does not support mounting filesystem '{}' at '{}'",
+        manifest.owner_kind, manifest.pool_name, dataset, mountpoint,
+    ))
 }
 
-fn pool_mount_request_args(
+fn filesystem_mount_request_args(
     args: &LivePoolAdminArgs,
-) -> Result<(&str, &str, bool, bool, bool), LivePoolAdminError> {
-    if args.0.contains_key("active_worker_limit") {
-        return Err(LivePoolAdminError::malformed(
-            "--active-worker-limit applies at owner startup, not to an attached filesystem",
-        ));
-    }
-    validate_request_arg_names(
-        args,
-        &[
-            "mountpoint",
-            "dataset",
-            "read_only",
-            "rebuild_only",
-            "relatime",
-        ],
-    )?;
+) -> Result<(&str, &str, bool), LivePoolAdminError> {
+    validate_request_arg_names(args, &["mountpoint", "dataset", "read_only"])?;
     Ok((
-        request_arg_str(args, "mountpoint")?.unwrap_or("<unspecified>"),
-        request_arg_str(args, "dataset")?.unwrap_or("root"),
+        required_request_arg_str(args, "mountpoint")?,
+        required_request_arg_str(args, "dataset")?,
         request_arg_bool(args, "read_only")?.unwrap_or(false),
-        request_arg_bool(args, "rebuild_only")?.unwrap_or(false),
-        request_arg_bool(args, "relatime")?.unwrap_or(false),
     ))
 }
 
@@ -4948,58 +4920,24 @@ mod tests {
     }
 
     #[test]
-    fn pool_mount_request_fails_until_owner_can_mount() {
+    fn filesystem_mount_is_the_only_mount_route_and_requires_a_typed_target() {
+        assert!(LivePoolAdminCommand::from_parts("pool", "mount").is_err());
+        assert!(serde_json::from_str::<LivePoolAdminCommand>("\"pool_mount\"").is_err());
         let manifest = manifest();
-        let request = LivePoolAdminRequest {
-            version: LIVE_POOL_ADMIN_PROTOCOL_VERSION,
-            command: LivePoolAdminCommand::PoolMount,
-            pool: "tank".to_string(),
-            pool_uuid: None,
-            output: LivePoolAdminOutput::Human,
-            byte_units: ByteUnits::default(),
-            args: LivePoolAdminArgs(
-                [
-                    (
-                        "mountpoint".to_string(),
-                        LivePoolAdminArg::String("/mnt/other".to_string()),
-                    ),
-                    (
-                        "dataset".to_string(),
-                        LivePoolAdminArg::String("root".to_string()),
-                    ),
-                    ("read_only".to_string(), LivePoolAdminArg::Bool(true)),
-                    ("rebuild_only".to_string(), LivePoolAdminArg::Bool(false)),
-                    ("relatime".to_string(), LivePoolAdminArg::Bool(false)),
-                ]
-                .into_iter()
-                .collect(),
-            ),
-        };
-
-        let response = pool_mount_refused(&request, &manifest);
-
+        let mut request = LivePoolAdminRequest::new(LivePoolAdminCommand::FilesystemMount, "tank");
+        assert!(filesystem_mount_request_args(&request.args).is_err());
+        for (name, value) in [("dataset", "root"), ("mountpoint", "/mnt/other"), ("read_only", "yes")] {
+            request.args.0.insert(name.into(), LivePoolAdminArg::String(value.into()));
+        }
+        assert!(filesystem_mount_request_args(&request.args).is_err());
+        request.args.0.insert("read_only".into(), LivePoolAdminArg::Bool(true));
+        let (point, dataset, read_only) = filesystem_mount_request_args(&request.args).unwrap();
+        assert!(read_only);
+        assert_eq!((point, dataset), ("/mnt/other", "root"));
+        let response = filesystem_mount_refused(&manifest, point, dataset);
         assert_eq!(response.exit_code, 1);
-        let LivePoolAdminResponseBody::Error { message: error, .. } = response.body else {
-            panic!("mount refusal should explain why");
-        };
-        assert!(error.contains("already-imported pool 'tank'"));
-        assert!(error.contains("live owner"));
-        assert!(error.contains("/mnt/other"));
-        assert!(error.contains("no secondary mount implementation"));
-    }
-
-    #[test]
-    fn pool_mount_malformed_arg_type_fails_closed() {
-        let manifest = manifest();
-        let mut request = LivePoolAdminRequest::new(LivePoolAdminCommand::PoolMount, "tank");
-        request.args.0.insert(
-            "read_only".to_string(),
-            LivePoolAdminArg::String("yes".to_string()),
-        );
-
-        let message = assert_typed_malformed(pool_mount_refused(&request, &manifest));
-
-        assert!(message.contains("argument 'read_only' must be a boolean"));
+        request.args.0.insert("active_worker_limit".into(), LivePoolAdminArg::U64(0));
+        assert!(filesystem_mount_request_args(&request.args).is_err());
     }
 
     #[test]

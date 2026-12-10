@@ -1991,7 +1991,6 @@ impl LivePoolAdminOutput {
 pub enum LivePoolAdminCommand {
     PoolStatus,
     PoolImport,
-    PoolMount,
     FilesystemMount,
     FilesystemUnmount,
     PoolExport,
@@ -2045,7 +2044,6 @@ pub enum LivePoolAdminCommand {
 const LIVE_POOL_ADMIN_COMMAND_ROUTES: &[(LivePoolAdminCommand, &str, &str)] = &[
     (LivePoolAdminCommand::PoolStatus, "pool", "status"),
     (LivePoolAdminCommand::PoolImport, "pool", "import"),
-    (LivePoolAdminCommand::PoolMount, "pool", "mount"),
     (LivePoolAdminCommand::FilesystemMount, "filesystem", "mount"),
     (LivePoolAdminCommand::FilesystemUnmount, "filesystem", "unmount"),
     (LivePoolAdminCommand::PoolExport, "pool", "export"),
