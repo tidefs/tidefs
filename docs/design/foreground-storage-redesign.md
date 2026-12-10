@@ -2903,6 +2903,15 @@ then may readmission disregard that obsolete placement. A different receipt,
 a half pair, or an unexplained missing copy still fails strict verification.
 Ordinary reads do not consult omission witnesses.
 
+Readmission can advance the topology epoch without replacing the selected root.
+If both members still verify that exact older root, allow reads and clean close
+but defer retirement. After a root is selected for the new epoch, older roots
+can nominate obsolete records only through the authenticated ancestry and only
+if their receipt names both current member GUIDs at their current indices.
+Receipt generations must increase and epochs cannot decrease along the chain.
+Only the exact current root authorizes the inventory change; older roots do not
+relax checks on the live graph or on the copies to be removed.
+
 #### Admit standalone idle retirement without spending the pressure path
 
 Standalone ublk currently calls the same retirement operation from its idle
