@@ -10893,6 +10893,10 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, FUSE readiness for hosted file reads:** return
+read-only mount ingress to the kernel while an exact raw payload read
+is posted. Check same-mount progress and terminal pin custody.
+
 **Mounted file reads on the host read pool, private candidate:**
 `16c528baf` routes payload reads for eligible clean, uncompressed files
 on a direct singleton member through the configured host read pool.
