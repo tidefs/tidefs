@@ -7056,6 +7056,11 @@ reserve. The first detached trial refuses dedup redirects. Rocq checks the
 cumulative budget and reserve; the carrier still needs an end-to-end
 implementation and request trace. The cold-import path is unchanged.
 
+**Taken — snajpagent, signed rebake paged manifest admission.** Check
+what the authenticated root can price before reading any page, and test
+which page references may be inherited. No mounted enablement or recovery
+change.
+
 **Mounted rebake slot handoff, private Linux FUSE trial:** after signed
 validation, the fixture reissued the staged destination's identical receipt
 without changing its payload, logical receipt, or canonical root. Two
