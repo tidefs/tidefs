@@ -11,6 +11,9 @@ extern void *__libc_malloc(size_t size);
 #ifdef TIDEFS_COUNT_CALLOC
 extern void *__libc_calloc(size_t count, size_t size);
 #endif
+#ifdef TIDEFS_COUNT_REALLOC
+extern void *__libc_realloc(void *ptr, size_t size);
+#endif
 
 #ifndef TIDEFS_PROBE_BYTES
 #define TIDEFS_PROBE_BYTES (4096 - 64)
@@ -45,6 +48,16 @@ void *malloc(size_t size)
         record_size(size);
     return result;
 }
+
+#ifdef TIDEFS_COUNT_REALLOC
+void *realloc(void *ptr, size_t size)
+{
+    void *result = __libc_realloc(ptr, size);
+    if (result)
+        record_size(size);
+    return result;
+}
+#endif
 
 #ifdef TIDEFS_COUNT_CALLOC
 void *calloc(size_t count, size_t size)

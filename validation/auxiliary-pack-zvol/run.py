@@ -90,8 +90,10 @@ def direct(disk, access):
 def seed(disk, data):
     with direct(disk, os.O_RDWR) as fd, mmap.mmap(-1, 131072) as page:
         for at in range(0, len(data), len(page)):
-            page[:] = data[at:at + len(page)]
-            assert os.pwritev(fd, [page], at) == len(page)
+            batch = data[at:at + len(page)]
+            with memoryview(page)[:len(batch)] as buf:
+                buf[:] = batch
+                assert os.pwritev(fd, [buf], at) == len(batch)
         os.fsync(fd)
 
 
@@ -125,7 +127,7 @@ def measure(disk, data, size, offsets, *, warm_offsets=None):
                 'steal_pct': 100 * delta[7] / max(1, sum(delta)), 'exact': len(ns)}
 
 
-def fixture(cli, work, replayable):
+def fixture(cli, work, replayable, seed_bytes=SIZE):
     member = work / 'member'
     packs = work / 'packs'
     packs.mkdir(mode=0o700)
@@ -136,15 +138,15 @@ def fixture(cli, work, replayable):
     command(cli, 'pool', 'create', pool, '--file-devices', '--member-bytes', '33554432', *common, *profile)
     floor = json.loads(command(cli, 'volume', 'create', target, '--size', str(SIZE), '--json', *common))['generation']
     args = [cli, 'block', 'attach', target, '--minimum-generation', str(floor), '--queue-depth', '8', *common]
-    data = random.Random(20261209).randbytes(SIZE)
+    data = random.Random(20261209).randbytes(seed_bytes)
     with attach(args, work / 'seed.log') as disk:
         seed(disk, data)
-    return member, packs, args, data
+    return member, packs, args, data.ljust(SIZE, b'\0')
 
 
-def wait_for_packs(packs, log):
+def wait_for_packs(packs, log, seed_bytes=SIZE):
     wait_for(lambda: sum(p.stat().st_size // BLOCK - 1 for p in packs.glob('*.tpack'))
-             == (SIZE + CHUNK - 1) // CHUNK, log.read_text)
+             == (seed_bytes + CHUNK - 1) // CHUNK, log.read_text)
     # Names precede verified readback. A later check of the carrier's hit
     # count is required, not just this wait.
     time.sleep(0.5)
@@ -306,40 +308,85 @@ def damage_inside_span(fd, page, packs, data):
             assert os.pwrite(pack.fileno(), byte, at) == 1
 
 
-def check_binding_damage(args, work, member, offset, data):
+def check_binding_damage(args, work, member, offset, data, *, seed_bytes=SIZE, read_at=0,
+                         last_flat_row=False):
     with member.open('r+b', buffering=0) as backing, mmap.mmap(-1, BLOCK) as page:
-        for i, at in enumerate((offset + 64, offset + BLOCK + 64)):
+        points = [offset + 64, offset + BLOCK + 64]
+        if last_flat_row:
+            # The pair can be in either physical order. Identify the flat
+            # volume leaf before damaging its last placement row.
+            headers = [os.pread(backing.fileno(), 24, p) for p in points]
+            leaves = [i for i, h in enumerate(headers)
+                      if h[:12] == b'TIDELEAF\x01\x00\x04\x00' and h[16:20] == b'\x08\x00\x48\x00']
+            assert len(leaves) == 1, headers
+            points[leaves[0]] += 24 + 7 * 72 + 8
+        for i, at in enumerate(points):
             log, trace = work / f'binding-damaged-{i}.log', work / f'binding-damaged-{i}.trace'
             packs = work / f'binding-damaged-{i}-packs'
             packs.mkdir(mode=0o700)
             with attach(args, log, packs, trace, expect_fenced=True) as disk:
-                wait_for_packs(packs, log)
+                wait_for_packs(packs, log, seed_bytes)
                 with direct(disk, os.O_RDONLY) as fd:
-                    assert os.preadv(fd, [page], 0) == BLOCK and page[:] == data[:BLOCK]
+                    assert os.preadv(fd, [page], read_at) == BLOCK and page[:] == data[read_at:read_at + BLOCK]
                     byte = os.pread(backing.fileno(), 1, at)
                     assert os.pwrite(backing.fileno(), bytes([byte[0] ^ 1]), at) == 1
                     try:
                         start = time.time_ns()
-                        expect_io_error(fd, page)
+                        expect_io_error(fd, page, read_at)
                         interval = (start, time.time_ns())
                     finally:
                         assert os.pwrite(backing.fileno(), byte, at) == 1
-                    expect_io_error(fd, page)
+                    expect_io_error(fd, page, read_at)
             [counts] = backing_counts(member, packs, trace, [interval], False)
             assert counts['binding_pair'] == 1 and not any(k.startswith('pack_') for k in counts), counts
         with attach(args, work / 'binding-restored.log') as disk, direct(disk, os.O_RDONLY) as fd:
             assert os.preadv(fd, [page], 0) == BLOCK and page[:] == data[:BLOCK]
+            assert os.preadv(fd, [page], read_at) == BLOCK and page[:] == data[read_at:read_at + BLOCK]
     print('damage to either binding sector fenced the attachment before pack I/O; fresh reopen read exact bytes',
           flush=True)
 
 
-def expect_io_error(fd, page):
+def expect_io_error(fd, page, at=0):
     try:
-        os.preadv(fd, [page], 0)
+        os.preadv(fd, [page], at)
     except OSError as error:
         assert error.errno == errno.EIO, error
     else:
         raise AssertionError('damaged or fenced binding still served bytes')
+
+def flat_map_allocations(cli, work, probe):
+    seed_bytes = 7 * BLOCK  # eight rows in a single flat volume manifest
+    member, packs, args, data = fixture(cli, work, False, seed_bytes)
+    log, trace, alloc_log = (work / name for name in ('flat.log', 'flat.trace', 'flat.allocs'))
+    inject = ('-E', f'LD_PRELOAD={probe.resolve(strict=True)}', '-E', f'TIDEFS_FRAME_ALLOC_LOG={alloc_log}')
+    offsets = (0, BLOCK, SIZE - BLOCK)
+    intervals = []
+    with attach(args, log, packs, trace, inject) as disk:
+        wait_for_packs(packs, log, seed_bytes)
+        with direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, BLOCK) as page:
+            for at in offsets:
+                start = time.time_ns()
+                assert os.preadv(fd, [page], at) == BLOCK
+                intervals.append((start, time.time_ns()))
+                assert page[:] == data[at:at + BLOCK]
+    report = log.read_text()
+    assert 'auxiliary pack reads=4 fallbacks=0 ' in report, report
+    allocs = [stamp for (stamp,) in struct.iter_unpack('=Q', alloc_log.read_bytes())]
+    binding_offset = None
+    for at, (start, end), counts in zip(offsets, intervals, backing_counts(member, packs, trace, intervals, False),
+                                       strict=True):
+        assert counts['binding_pair'] == 1 and counts['root_pair'] == 2 and counts['arena'] == 0, counts
+        if binding_offset is None:
+            binding_offset = counts['binding_offset']
+        assert binding_offset == counts['binding_offset'], counts
+        assert bool(counts['pack_first'] or counts['pack_header']) == (at < seed_bytes), counts
+        print(json.dumps({'offset': at, 'manifest_size_allocs': sum(start <= t <= end for t in allocs),
+                          **counts}), flush=True)
+    # Damage a late row outside the requested hole. The full manifest is
+    # still required, and no auxiliary read should precede refusal.
+    check_binding_damage(args, work, member, binding_offset, data, seed_bytes=seed_bytes,
+                         read_at=offsets[-1], last_flat_row=True)
+
 
 def fail_first_pack_pair(cli, work, replayable, shim):
     _, packs, args, data = fixture(cli, work, replayable)
@@ -493,9 +540,15 @@ if __name__ == '__main__':
     parser.add_argument('--expect-binding-pair', action='store_true', help='require one combined catalog and map root read')
     parser.add_argument('--short-binding-pair', type=Path, help='shorten only the packed arm binding read with this shim')
     parser.add_argument('--frame-alloc-probe', type=Path, help='trace mallocs of one frame payload on glibc')
+    parser.add_argument('--flat-map-alloc-probe', type=Path, help='trace the size of an eight-row flat manifest')
     parser.add_argument('--control', nargs=2, metavar=('CLI', 'SHA256'),
                         help='interleave a second pinned pack build with this build and the zvol')
     opts = parser.parse_args()
+    if opts.flat_map_alloc_probe and (not opts.trace_reads or any((
+            opts.replayable, opts.expect_combined, opts.expect_root_pairs, opts.expect_spans, opts.fail_pack_span,
+            opts.short_root_read, opts.fail_first_pack_pair, opts.expect_binding_pair, opts.short_binding_pair,
+            opts.frame_alloc_probe))):
+        parser.error('--flat-map-alloc-probe requires a separate append-only --trace-reads run')
     if opts.fail_first_pack_pair and (not opts.trace_reads or any((
             opts.expect_combined, opts.expect_root_pairs, opts.expect_spans, opts.fail_pack_span,
             opts.short_root_read, opts.expect_binding_pair, opts.short_binding_pair, opts.frame_alloc_probe))):
@@ -534,7 +587,9 @@ if __name__ == '__main__':
         print('pack-before', opts.control[1], flush=True)
     work.mkdir(mode=0o700)
     print(opts.sha, command('uname', '-r'), 'replayable' if opts.replayable else 'append-only', flush=True)
-    if opts.fail_first_pack_pair:
+    if opts.flat_map_alloc_probe:
+        flat_map_allocations(cli, work, opts.flat_map_alloc_probe)
+    elif opts.fail_first_pack_pair:
         fail_first_pack_pair(cli, work, opts.replayable, opts.fail_first_pack_pair)
     elif opts.trace_reads:
         profile(cli, work, opts.replayable, opts.expect_combined, opts.expect_root_pairs,
