@@ -163,3 +163,11 @@ native-height-pending-cut` or `--profile native-height-mixed-pending-cut`.
 The cold boot requires a pending intent, replays it through ublk, and
 reopens the recovered digest through read-only native block. Both carriers
 must return the full expected volume.
+
+To interrupt the next boot during replay, add `--height-recut before` or
+`--height-recut after` to either pending-cut profile. The test-only shim
+matches the replay of the exact native takeover root. The `before` cut
+stops just before the first selector write; the `after` cut stops after
+both writes, a successful member `fdatasync`, and exact readback. A third
+boot must replay the pending intent or open the already sealed successor,
+respectively. This tests VM loss, not physical power loss.

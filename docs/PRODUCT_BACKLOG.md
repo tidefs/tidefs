@@ -13553,11 +13553,30 @@ ordinary native Pool import.
 | Native module SHA-256 | `9a3f5bc77b16750c65ad90100d0464b3f2b55b214f6b3a64b098bc962714843d` |
 | Installed zero-write, cut, fault and comparison evidence SHA-256 | `f70ed7b6d898f671f61254feb2c3895a58e61c18cab8d204cc42633b0fbc5d35` |
 
-**Taken — release integration (b851), second VM cut during ublk height recovery.**
-Interrupt replay of an acknowledged native height-growing prefix on the
-same member. Use a disposable fixture to identify the exact replay seal
-before the first selector store and after the real member barrier.
-Verify authority and all bytes on a third boot; do not claim physical loss.
+### M3: survive a second VM cut during ublk height recovery
+
+Eight installed KVM runs interrupted recovery of an acknowledged native
+height-growing write. Half also removed an existing row in the same intent
+window. The fixture identified the replay seal by member inode, exact
+native takeover parent, successor generation, and redo slot. It stopped
+the ublk owner before creating the block device; the host killed QEMU.
+
+Four cuts just before the first selector store left a pending intent.
+The third boot replayed it and selected the exact next generation. Four
+cuts after both selector writes, a real member barrier and exact readback
+left the successor directly readable. The third boot reopened it read-only
+through ublk without advancing the selection. Both cases read all 2,048
+blocks through ublk and again from the exact digest through native block.
+For each data pattern, both cut points selected the same digest. This
+covers neither physical power loss nor loss between selector copies.
+
+| Exact artifact | Identity |
+| --- | --- |
+| Tested source | `tidefs/tidefs@189481701a2f8dddeb4d102b6ae0acc43b0b011e` |
+| Workspace NAR | `sha256-BNOhdoE5R/p9MtyCH1GryKBkrW3i/d+TSS5tiKz9iRE=` |
+| CLI SHA-256 | `ad30eb24b927fcfd495e2fd9ed0505dc8a1b5a17eb42530fd129d1c670f26bfe` |
+| `7.0.0-44-generic` module SHA-256 | `e4b07a19523fe18417e0e96c51bffe4b0b90a57099933fd9291f133041176c0a` |
+| Fixture, comparison and build manifest SHA-256 | `5f72a19be8474472bafe629b8762090ba02763164458726d60ec6655a8c0bfcd` |
 
 ### M3: replay a height-growing write before the native checkpoint
 

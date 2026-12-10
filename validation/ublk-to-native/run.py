@@ -68,6 +68,9 @@ def stage(opts, dst):
             source = HERE / (name + '.c') if name != 'consumer' else HERE.parent / 'power-cut' / 'consumer.c'
             sp.run(['cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-static',
                     source, '-o', out / 'bin' / name], check=True)
+        if opts.height_recut:
+            sp.run(['cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-fPIC', '-shared',
+                    HERE / 'height-recut.c', '-ldl', '-o', out / 'height-recut.so'], check=True)
         for source in runtime(opts.cli):
             lib = out / source.relative_to('/')
             lib.parent.mkdir(parents=True, exist_ok=True)
@@ -128,7 +131,11 @@ def main():
     p.add_argument('--dmsetup', type=lambda s: Path(s).resolve())
     p.add_argument('--dm-flakey', type=lambda s: s if s == 'builtin' else Path(s).resolve(),
                    help="matching dm-flakey module file, or 'builtin' for CONFIG_DM_FLAKEY=y")
+    p.add_argument('--height-recut', choices=('before', 'after'),
+                   help='cut the cold height replay before its first selector store or after its barrier')
     opts = p.parse_args()
+    if opts.height_recut and (not opts.profile or set(opts.profile) - set(PENDING_HEIGHT_CUTS)):
+        p.error('--height-recut requires only native-height[-mixed]-pending-cut profiles')
     if opts.compare_zvol and (opts.accel != 'kvm' or not all((opts.spl, opts.zfs, opts.zfs_userspace))):
         p.error('--compare-zvol needs KVM, --spl, --zfs and --zfs-userspace')
     if opts.replayable and not opts.compare_zvol:
@@ -263,7 +270,18 @@ def exercise(opts, dst, profile):
         sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
     root = boot(opts, dst, disk, profile)
     if profile in PENDING_HEIGHT_CUTS:
-        boot(opts, dst, disk, profile.removesuffix('cut') + 'recovery', root)
+        recovery = profile.removesuffix('cut') + 'recovery'
+        seed_generation = None
+        if opts.height_recut:
+            text = (dst / f'{profile}.console').read_text(errors='replace')
+            rows = re.findall(r'^M3B:height-base-generation=([1-9]\d*)$', text, re.M)
+            parents = re.findall(r'^M3B:height-intent-base-root=([a-f0-9]{64})$', text, re.M)
+            if len(rows) != 1 or len(parents) != 1 or parents[0] == root:
+                raise SystemExit(f'height recut lacks the exact native takeover root; see {dst}')
+            root = parents[0]
+            seed_generation = int(rows[0])
+            boot(opts, dst, disk, recovery + '-recut', root, seed_generation)
+        boot(opts, dst, disk, recovery, root, seed_generation)
     elif root is not None:
         boot(opts, dst, disk, 'compare-native-clean-reopen', root)
     if opts.replayable and profile == 'compare-zvol-checkpoint':
@@ -286,7 +304,7 @@ def exercise(opts, dst, profile):
         boot(opts, dst, disk, profile.removesuffix('cut') + 'recovery')
 
 
-def boot(opts, dst, disk, profile, expected_root=None):
+def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None):
     console = dst / f'{profile}.console'
     start = time.monotonic()
     argv = ['qemu-system-x86_64', '-machine', f'q35,accel={opts.accel}',
@@ -300,10 +318,13 @@ def boot(opts, dst, disk, profile, expected_root=None):
             + (' tidefs_m3b_flat_refusal=1' if opts.expect_native_flat_refusal and profile == 'native-ext4-cut' else '')
             + (' tidefs_m3b_shape_refusal=1' if opts.expect_native_shape_refusal and profile == 'native-ext4-cut' else '')
             + (' tidefs_m3b_aio=1' if opts.aio_dsync else '')
+            + (f' tidefs_m3b_height_recut={opts.height_recut}' if opts.height_recut else '')
+            + (f' tidefs_m3b_height_base={seed_generation}' if seed_generation is not None else '')
             + (f' tidefs_m3b_digest={expected_root}' if expected_root else ''),
             '-drive', f'if=none,id=member,format=raw,file={disk},cache=none',
             '-device', 'virtio-blk-pci,drive=member,serial=tidefs-m3b-test']
-    cut = profile.endswith('-cut') and not (profile == 'native-ext4-cut' and (
+    recut = profile.endswith('-recut')
+    cut = recut or profile.endswith('-cut') and not (profile == 'native-ext4-cut' and (
         opts.expect_native_shape_refusal or opts.expect_native_flat_refusal))
     if profile == 'native-zero-cut' and opts.expect_native_zero_refusal:
         cut = False
@@ -319,6 +340,9 @@ def boot(opts, dst, disk, profile, expected_root=None):
             **dict.fromkeys(PENDING_HEIGHT_CUTS, b'M3B:native-height-first-flush-acked'),
         }.get(profile, b'M3B:native-write-flush-acked')
         event = b'M3B-host: SIGKILL QEMU after ext4 file and directory fsync' if profile == 'native-ext4-cut' else None
+        if recut:
+            ack = f'M3B:height-recut-{opts.height_recut} generation={seed_generation + 1}'.encode()
+            event = b'M3B-host: SIGKILL QEMU during cold height replay'
         cut_at_ack(argv, console, ack, checkpoint_error=profile == 'native-checkpoint-error-cut', event_label=event)
     else:
         with console.open('xb') as log:
@@ -408,11 +432,19 @@ def boot(opts, dst, disk, profile, expected_root=None):
         markers = ['M3B:height-exact rows=80 blocks=2048', 'M3B:native-replayable-volume',
                    f'M3B:height-before-growth-root={root}', 'M3B:native-height-first-flush-acked',
                    'M3B-host: SIGKILL QEMU after block flush']
+    if recut:
+        markers = ['M3B:height-intent-was-pending', ack.decode(), event.decode()]
+        if any('serving /dev/ublkb' in line or line == 'M3B:exit=0' for line in lines):
+            raise SystemExit(f'ublk became available before the recovery cut; see {console}')
     if profile in PENDING_HEIGHT_REOPENS:
         roots = [m[1] for line in lines if (m := re.fullmatch(r'M3B:height-replayed-root=([a-f0-9]{64})', line))]
         if len(roots) != 1 or roots[0] == expected_root or lines.count('M3B:height-grown-exact blocks=2048') != 2:
             raise SystemExit(f'height replay did not reopen the exact successor through both carriers; see {console}')
-        markers = ['M3B:height-intent-was-pending', f'M3B:height-replayed-root={roots[0]}', 'M3B:exit=0']
+        boundary = (f'M3B:height-recovered-generation={seed_generation + 1}' if opts.height_recut == 'after'
+                    else 'M3B:height-intent-was-pending')
+        markers = [boundary, f'M3B:height-replayed-root={roots[0]}', 'M3B:exit=0']
+        if opts.height_recut == 'before':
+            markers.append(f'M3B:height-recovered-generation={seed_generation + 1}')
     if profile == 'native-height-refusal':
         if lines.count('M3B:height-exact rows=80 blocks=2048') != 3:
             raise SystemExit(f'height refusal did not preserve all blocks across carriers; see {console}')
@@ -476,6 +508,8 @@ def boot(opts, dst, disk, profile, expected_root=None):
             inputs.append(opts.dmsetup)
             if opts.dm_flakey != 'builtin':
                 inputs.append(opts.dm_flakey)
+        if opts.height_recut:
+            inputs.extend((HERE / 'height-recut.c', opts.boot_image))
         if profile == 'ordinary-native-refusal':
             inputs.extend((HERE / 'init', HERE / 'indexed-cost.c', opts.boot_image))
         if profile in ('native-ext4-cut', 'native-ext4-recovery'):
