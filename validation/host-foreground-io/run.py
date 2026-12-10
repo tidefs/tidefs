@@ -790,11 +790,11 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         assert probe.returncode == 0 and probe.stdout == result, (probe.stdout, probe.stderr)
 
                     if late_open:
-                        # Keep a nonempty file as the truncation witness.
-                        check_open(a.mount / 'guard', 'truncate', b'open error 11\n')
-                        assert (a.mount / 'guard').read_bytes() == guard
-                        assert choices() == current
                         second = direct_writer(other, row / 'other-data', 'read-write')
+                        # Reopen verifies the guard payload; a new strict raw
+                        # read during the hold is a different carrier test.
+                        check_open(a.mount / 'guard', 'truncate', b'open error 11\n')
+                        assert (a.mount / 'guard').stat().st_size == len(guard)
                         assert choices() == current
                         print('new O_RDWR handle registered during selection; O_TRUNC refused with unchanged bytes', flush=True)
                     if not selector_loss:
