@@ -202,6 +202,37 @@ the deployment identities, and majority health. Exit `1` reports invalid
 local inputs or a local setup error. Status is not proof that a holder's
 device is live, stopped, or fenced. Never use it to release a grant.
 
+## Rebuild a stopped voter's member disk
+
+Keep the original exported seed, its verification report, and each slot's
+`journal ID` from voter startup. Record the ID separately from the member
+disk. If only the member disk fails, stop that voter and disconnect the old
+disk before installing the original seed on an unused replacement with
+`cluster volume-install-seed`.
+
+Use the same deployment, slot, private keys, and surviving journal directory
+as before. `JOURNAL_ID` is the recorded 64-digit hexadecimal ID for that slot.
+
+```sh
+tidefsctl cluster volume-voter --deployment /etc/tidefs/deployment.toml \
+  --slot 2 --state-dir /private/slot2/voter --devices /dev/REPLACEMENT \
+  --private-key /private/slot2/consensus.key \
+  --holder-service-key /private/slot2/service.key \
+  --rebuild-member "$JOURNAL_ID"
+```
+
+This replays through the local committed index and exits without opening
+listeners or starting Raft. If interrupted, rerun with the same journal and
+replacement disk; do not reinstall the seed over the partial rebuild. After
+success, start the voter without `--rebuild-member` or `--create` and check
+`cluster volume-status` with an enrolled holder. The rebuild receipt is not
+quorum status and does not change grants.
+
+Use only the original surviving journal. Its ID identifies the enrollment,
+not the freshness of a copy. Do not use this procedure to restore a journal
+backup, recover lost credentials, or replace a voter identity. The Linux
+qualification scenario is `--member-rebuild --blocks 2`.
+
 ## Request recall of a live block grant
 
 Use the exact grant serial from `volume-status` and the selected holder's
