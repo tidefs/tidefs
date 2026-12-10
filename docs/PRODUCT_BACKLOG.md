@@ -48,11 +48,37 @@ is still below its OpenZFS target; no performance waiver or M4 exit is claimed.
 | Named FUSE and pinned reset manifest SHA-256 | `ccb5a1c0ac9b4e06047e5d36a123ce664a02f101c6309ea954355058555a94b1` |
 | Ordinary GUID refusal manifest SHA-256 | `1561757ca9e7afdf42feb3c93beaac1be3f3b09211295e723eeb1310478ec79e` |
 
-**Taken — release integration (b851), ordinary guest writer CPU cost.**
-Sample the installed guest block owner on the matched workload. Identify
-work outside the three member waits; compare against an unprofiled run.
-Scope: local guest block attribution, not selector order, mounted prepare,
-read caches, or on-disk changes.
+**M4/M7: raw record integrity is a second guest block cost.** On the
+installed `tidefs/tidefs@660ba79464709bc1990180ba30796954eb01ceef`, a userspace CPU-clock profile
+of the guest block owner sampled 3,696, 3,745 and 3,707 stacks. Across
+runs, 39.0–39.7% of leaf samples were in BLAKE3 routines, 14.4–15.7%
+of stacks included production digest construction, and 25.8–26.2%
+included record-tail verification. These samples cover seed, warmup and
+timed service; categories overlap. They exclude kernel work and time
+waiting for storage, and some optimized callers did not unwind.
+
+| Median across three runs | Unprofiled TideFS | Profiled TideFS | OpenZFS |
+| --- | ---: | ---: | ---: |
+| Data ops/s including flush time | 2,180 | 2,137 | 6,322 |
+| Guest write p95 | 2.21 ms | 1.88 ms | 0.40 ms |
+
+All nine runs issued 256 guest flushes and passed exact cold readback.
+The profile locates work, not the savings from eliminating it. The
+unprofiled path still misses the target. Preserve both digests and all
+verifiers; test the cost of constructing the same byte streams.
+
+| Artifact | Exact identity |
+| --- | --- |
+| Nix NAR hash | `sha256-3h1MrR3mgWcCF4YuWy0NL1QPFx5BNRnxGMaGMmGM4Uk=` |
+| Installed CLI SHA-256 | `4294999d79c9a5477ee43b552c63c12feb012a812a19bd8c3282859a85571586` |
+| Evidence manifest SHA-256 | `eac09b6bfba57231bb1d639c0bd064c48c10658814e69c3e4f730134c62ef391` |
+
+**Taken — release integration (b851), production integrity digest input cost.**
+Test cheaper construction of the exact existing payload and record digest
+streams in the local object Store. Keep the two domains, digest bytes,
+validation, selector order and format intact. Measure an unprofiled
+matched ordinary guest workload and retain the cut checks. No change to
+mounted preparation, replay windows or selector policy.
 
 **M4: a failed guest write can leave a selected successor.** The installed
 `tidefs/tidefs@22f93c2cef97852e07f6ed9f46a54c37111df81d` passed `named.py --failed-selector`
