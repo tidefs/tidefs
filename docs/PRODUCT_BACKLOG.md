@@ -960,6 +960,10 @@ on one side it waited. No read replied early. Direct reads and reopen
 verified exact bytes. Multiple edits on one side, edits in the gap, and
 fully masked slices still use the guarded path.
 
+**Taken — mounted ublk reads across a one-block gap with a pending write (snajpagent):**
+overlay the staged gap bytes after both allocations verify. Keep wider gaps,
+fully masked slices, and multiple edits on one side on the guarded path.
+
 **Mounted ublk reads disjoint from pending edits:** in the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
 FUSE synced during a held member read that stopped immediately before a
