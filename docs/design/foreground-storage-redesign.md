@@ -1651,6 +1651,57 @@ not enough at checkpoint scale: replay can still hold up foreground work.
 checks the publication costs through both selectors and the earlier stops
 on readback mismatch. It does not model retries, selector repair, or recovery.
 
+#### Bound predecessor replay by the selected window
+
+Start with a clean predecessor that already selects an inventory. Bind the
+budget to the member identity, exact span and receipt selections, and append
+cursor and sequence. Keep that state under the owner through installation, or
+revalidate it before starting I/O. Do not use the budget for a different
+selection or after a repair. Before the first inventory, a descriptor chain
+can cover older sealed spans. The current window alone does not price that
+case; defer optional work unless the caller has a separate bound for it.
+
+For a selected inventory, the owner already holds the descriptor offset and
+the rounded end of the inventory extent. Subtract the descriptor offset and
+its 4 KiB slot from that end to bound the previous inventory length, without
+reading it or encoding it again. The clean recovery walk reads two 88-byte span
+selectors, one 144-byte descriptor, and the previous inventory. Charge the
+initial member data barrier separately. If the append window is not empty,
+also charge a 96-byte terminator read at the cursor. The selected receipt,
+if present, adds its exact indexed stored length plus at most 224 bytes of
+framing and two clean positioned reads. This is separate from replay; a
+receipt must still pass its existing body and selection checks.
+
+Let `W` be the cursor minus the selected window start. The clean in-window
+replay reads at most `W` bytes in at most `2 × floor(W / 224) + 1` operations.
+It reads PUT framing, not the intervening payload, and charges a prefetched
+header to its own record. Each current-format PUT, DELETE, or RETIRE spans
+at least 224 bytes. A trailing read, if needed, fits inside the remaining
+window. With `W = 0`, charge zero for the scan: the inventory, selectors,
+optional receipt, and initial barrier remain. Do not turn zero append work
+into a claim of zero verification.
+
+This is a no-retry bound on requested I/O, not elapsed time, memory, or CPU.
+Short reads, fallback from paired framing reads, or an unexpected predecessor
+can spend more operations or revisit a range. Before using this for admission,
+the executor must check the expected span before following it and compare
+the replayed receipt location to the quoted location before its body read.
+It also needs a separate allowance for fallbacks and retries, which the
+current path does not enforce. Keep mandatory recovery and repair on their
+existing path. For optional work, prefer the empty-window case and defer if
+the width bound is too large. For a tighter bound on wide windows, keep the
+selected inventory's starting sequence when installing or reopening it.
+The difference from the admitted next sequence then bounds frame count
+without another scan. This requires binding the starting sequence to the
+exact inventory and capping the scan at that count, not inferring it from
+live keys: DELETE and RETIRE also consume replay entries. Neither bound
+makes large replay cheap; count that work in checkpoint-scale comparisons.
+
+[RawRelocationStaging.v](../../proofs/local-root/RawRelocationStaging.v)
+checks the clean window byte bound, the minimum-frame count, and the empty
+window case. It does not prove that the live predecessor or storage device
+meets the clean-path assumptions.
+
 ### Check erasure placement against the losses the policy names
 
 A healthy stripe is not evidence that it can survive a controller, rack, or

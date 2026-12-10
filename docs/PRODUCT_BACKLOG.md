@@ -4110,9 +4110,17 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
-**Taken — snajpagent, raw predecessor replay budget:** price a clean selected
-checkpoint from owner-held geometry and bound each replay read without a
-second scan. Do not change mandatory replay, raw allocation, or repair.
+The [raw predecessor replay budget](design/foreground-storage-redesign.md#bound-predecessor-replay-by-the-selected-window)
+bounds clean append replay by the selected window and prices inventory and
+receipt verification separately. On a fresh 64 MiB Linux loop device at
+`tidefs/tidefs@22f36a429`, the existing two-checkpoint packing test with
+test-only phase markers read 848 predecessor bytes across four operations
+after one data barrier at the second checkpoint. The selected inventory was
+528 bytes and had no selected receipt. No append-window read occurred before
+the first copy. Reopen recovered the retained guards and data written into
+the expanded window. No runtime changed. This does not qualify fallback,
+nonempty-window admission, or metadata and CPU bounds. Trace report SHA-256:
+`335689d58594618800471f453084cc00164e650e796706b11056a6c65a1b55ca`.
 
 The [raw inventory publication budget](design/foreground-storage-redesign.md#budget-publication-from-the-encoded-inventory)
 uses the encoded inventory length and fixed descriptor and selector sizes.

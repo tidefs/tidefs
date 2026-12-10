@@ -177,6 +177,51 @@ Section InventoryControl.
   Proof. cbn. now rewrite !Nat.add_0_r. Qed.
 End InventoryControl.
 
+(* One current-format window that starts at a selected inventory. Charge
+   a prefetched header to the frame it belongs to, not to the previous PUT.
+   With no fallback or retry, each fully replayed frame then costs at most
+   its framed size in requested bytes, and at most two read operations. *)
+Section PredecessorWindow.
+  Variables header framing footer : nat.
+  Hypothesis footer_fits : footer <= framing.
+  Inductive frame := Put (payload : nat) (paired : bool) | DeleteOrRetire.
+  Definition prefix_bytes entry :=
+    match entry with
+    | Put _ paired => header + (if paired then framing else footer)
+    | DeleteOrRetire => header + framing
+    end.
+  Definition frame_width entry :=
+    match entry with Put payload _ => header + framing + payload | DeleteOrRetire => header + framing end.
+
+  Definition trace_bytes trace := fold_right Nat.add 0 (map prefix_bytes trace).
+  Definition trace_width trace := fold_right Nat.add 0 (map frame_width trace).
+
+  Theorem replay_fit_bounds_clean_window trace remaining width :
+    trace_width trace + remaining <= width ->
+    trace_bytes trace + (if header <=? remaining then header else 0) <= width.
+  Proof.
+    assert (Frames : trace_bytes trace <= trace_width trace).
+    { unfold trace_bytes, trace_width.
+      induction trace as [|[p []|] rest IH]; cbn; lia. }
+    destruct (header <=? remaining) eqn:Stop.
+    - apply Nat.leb_le in Stop. lia.
+    - lia.
+  Qed.
+
+  Theorem replay_fit_bounds_record_count trace width :
+    trace_width trace <= width -> (header + framing) * length trace <= width.
+  Proof.
+    assert (Frames : (header + framing) * length trace <= trace_width trace).
+    { unfold trace_width.
+      induction trace as [|[p b|] rest IH]; cbn; rewrite ?Nat.mul_succ_r; lia. }
+    lia.
+  Qed.
+
+  Theorem empty_selected_window_reads_no_frames trace :
+    0 < header + framing -> trace_width trace <= 0 -> trace = nil.
+  Proof. unfold trace_width. destruct trace as [|[p b|] rest]; cbn; intros H W; [reflexivity|lia|lia]. Qed.
+End PredecessorWindow.
+
 Print Assumptions staging_does_not_change_predecessor.
 Print Assumptions selection_requires_the_whole_durable_verified_stage.
 Print Assumptions one_verified_selector_does_not_grant_append.
@@ -189,3 +234,6 @@ Print Assumptions completed_inventory_control_cost.
 Print Assumptions damaged_copy_spends_prepare_only.
 Print Assumptions bad_inventory_cannot_spend_descriptor_or_selector_reads.
 Print Assumptions bad_descriptor_cannot_spend_selector_writes.
+Print Assumptions replay_fit_bounds_clean_window.
+Print Assumptions replay_fit_bounds_record_count.
+Print Assumptions empty_selected_window_reads_no_frames.
