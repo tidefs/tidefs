@@ -543,7 +543,23 @@ def raw_receipt_cold_repair(opts):
         image.write(bytes(size))
     healthy = opts.artifacts / 'one-copy.raw'
     shutil.copyfile(disk, healthy)
+    clean_loss = opts.artifacts / 'clean-loss.raw'
+    clean_healthy = opts.artifacts / 'clean-one-copy.raw'
+    shutil.copyfile(disk, clean_loss)
+    shutil.copyfile(disk, clean_healthy)
     marker = f'M2:ublk-receipt-repair-survivor-lost-at-sync offset={survivor} generation={generation}'
+    for image_path, arm, lost in [(clean_loss, 'sync-loss', True), (clean_healthy, 'one', False)]:
+        boot(opts, f'volume-fence-receipt-repair-clean-{arm}', image_path,
+             cut_when=(*((marker,) if lost else ()), f'M2:ublk-receipt-repair-clean-{arm}-checked'))
+        with image_path.open('rb') as image:
+            image.seek(erased)
+            repaired = image.read(size)
+            image.seek(survivor)
+            if repaired != before or image.read(size) != (bytes(size) if lost else before):
+                raise RuntimeError(f'clean receipt repair {arm} changed the expected witnesses')
+        boot(opts, 'volume-fence-witness-cold-receipt-repair-hole', image_path,
+             console=f'volume-fence-receipt-repair-clean-{arm}-cold',
+             expect=('M2:ublk-receipt-witness-live-exact', 'M2:ublk-receipt-witness-snapshot-exact'))
     boot(opts, 'volume-fence-receipt-repair-sync-loss', disk,
          cut_when=(marker, 'M2:ublk-receipt-repair-sync-loss-checked'))
     with disk.open('rb') as image:

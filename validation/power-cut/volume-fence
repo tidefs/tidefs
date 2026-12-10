@@ -279,9 +279,9 @@ span-final-pair)
     echo M2:ublk-span-final-pair-fenced
     while :; do $bb sleep 60; done
     ;;
-span-repair-one|span-repair-lost|span-repair-sync-loss|receipt-repair-one|receipt-repair-sync-loss)
+span-repair-one|span-repair-lost|span-repair-sync-loss|receipt-repair-one|receipt-repair-sync-loss|receipt-repair-clean-one|receipt-repair-clean-sync-loss)
     case "$phase" in
-        *-repair-sync-loss)
+        *-sync-loss)
             export LD_PRELOAD=/checkpoint-cut.so
             touch "/lose-${phase%%-*}-repair-survivor"
             ;;
