@@ -3883,7 +3883,17 @@ impl RawNamedRetirement<'_> {
         files: &[ObjectKey],
         permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
     ) -> Result<(u64, Vec<ObjectKey>)> {
-        self.pool.select_raw_checkpoint_retirement(Some(self.canonical), named, latest, files, permits_file_payload)
+        if self.pool.has_single_raw_checkpoint_inventory() {
+            self.pool.select_raw_checkpoint_retirement(Some(self.canonical), named, latest, files, permits_file_payload)
+        } else {
+            // Mirror named retirement is restricted to standalone volume
+            // owners; it is not permission to consume a mounted file queue.
+            if latest.is_some() || !files.is_empty() {
+                return Ok((0, Vec::new()));
+            }
+            self.pool.select_raw_mirror_named_retirement(self.canonical, named)
+                .map(|bytes| (bytes, Vec::new()))
+        }
     }
 }
 
@@ -15442,18 +15452,52 @@ impl Pool {
         current_digest: [u8; 32],
         mut visit: impl FnMut(&Self, &[u8]) -> std::result::Result<(), E>,
     ) -> std::result::Result<Option<RawNamedRetirement<'_>>, E> {
-        if !self.has_single_raw_checkpoint_inventory() || !self.has_raw_online_checkpoint_work() {
+        if !self.has_raw_online_checkpoint_work() {
             return Ok(None);
         }
-        let Some(projection) = self.check_raw_pool_checkpoint_projection(
-            Self::canonical_root_key(), |bytes| digest32(bytes) == current_digest,
-        )? else {
-            return Ok(None);
+        let singleton = self.has_single_raw_checkpoint_inventory();
+        let projection = if singleton {
+            self.check_raw_pool_checkpoint_projection(Self::canonical_root_key(), |bytes| {
+                digest32(bytes) == current_digest
+            })?
+        } else if self.has_complete_raw_protection_mirror() {
+            self.check_raw_mirror_named_projection(current_digest)?
+        } else {
+            None
         };
-        let store = self.devices[0].store();
+        let Some(projection) = projection else { return Ok(None); };
+        let roster: &[usize] = if singleton { &[0] } else { &[0, 1] };
+        let mut observed = BTreeMap::new();
+        for &idx in roster {
+            if !self.visit_raw_named_history(idx, &projection, limit, |receipt, bytes| {
+                match observed.entry(receipt.generation) {
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(receipt);
+                        visit(self, bytes)
+                    }
+                    std::collections::btree_map::Entry::Occupied(entry) if entry.get() == &receipt => Ok(()),
+                    _ => Err(StoreError::InvalidOptions {
+                        reason: "named raw mirror ancestry disagrees at the same generation",
+                    }.into()),
+                }
+            })? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(RawNamedRetirement { pool: self, canonical: projection }))
+    }
+
+    fn visit_raw_named_history<E: From<StoreError>>(
+        &self,
+        idx: usize,
+        projection: &crate::store::RawPoolCheckpointProjection,
+        limit: usize,
+        mut visit: impl FnMut(PlacementReceipt, &[u8]) -> std::result::Result<(), E>,
+    ) -> std::result::Result<bool, E> {
+        let store = self.devices[idx].store();
         let payloads = store.version_locations(projection.root);
         if payloads.len() > limit || store.version_locations(projection.receipt).len() > limit {
-            return Ok(None);
+            return Ok(false);
         }
         // A durable but unselected prepare can lie between two activated
         // receipts. Only the authenticated selection chain may nominate a
@@ -15471,20 +15515,16 @@ impl Pool {
                 let Some(receipt) = PlacementReceipt::decode(bytes) else {
                     return Ok(None);
                 };
-                let [target] = receipt.targets.as_slice() else {
-                    return Ok(None);
-                };
                 if receipt.object_key != projection.root
                     || receipt.policy != self.properties.redundancy_policy
                     || receipt.epoch != projection.epoch
-                    || self.resolve_receipt_target(target) != Some(0)
-                    || target.stored_digest != receipt.payload_digest
+                    || !receipt.targets.iter().any(|target| self.resolve_receipt_target(target) == Some(idx))
                 {
                     return Ok(None);
                 }
                 let checked = validate_strict_receipt_structure(&receipt)
                     .and_then(|()| self.ensure_receipt_replay_authority(&receipt));
-                Ok(Some((receipt.generation, receipt.payload_len, receipt.payload_digest, checked)))
+                Ok(Some((receipt, checked)))
             })();
             (location, placement)
         })?;
@@ -15493,25 +15533,132 @@ impl Pool {
             if Some(copy) == current {
                 break;
             }
-            let Some((generation, payload_len, payload_digest, checked)) = placement? else {
-                return Ok(None);
-            };
-            if !(previous < generation && generation < projection.generation) {
-                return Ok(None);
+            let Some((receipt, checked)) = placement? else { return Ok(false); };
+            if !(previous < receipt.generation && receipt.generation < projection.generation) {
+                return Ok(false);
             }
             checked?;
             let before = payloads.partition_point(|record| record.sequence < copy.sequence);
             let Some(payload) = before.checked_sub(1).map(|i| payloads[i]) else {
-                return Ok(None);
+                return Ok(false);
             };
             let bytes = store.get_at_location(payload)?;
-            if bytes.len() as u64 != payload_len || digest32(&bytes) != payload_digest {
-                return Ok(None);
+            if bytes.len() as u64 != receipt.payload_len || digest32(&bytes) != receipt.payload_digest {
+                return Ok(false);
             }
-            visit(self, &bytes)?;
-            previous = generation;
+            previous = receipt.generation;
+            visit(receipt, &bytes)?;
         }
-        Ok(Some(RawNamedRetirement { pool: self, canonical: projection }))
+        Ok(true)
+    }
+
+    /// Check current receipt selectors, receipts and indexed root frames on
+    /// both members. A mixed *inventory* does not change this logical choice.
+    fn check_raw_mirror_named_projection(
+        &mut self, current_digest: [u8; 32],
+    ) -> Result<Option<crate::store::RawPoolCheckpointProjection>> {
+        self.ensure_writable("checkpoint named volume mirror")?;
+        self.validate_receipt_generation_high_water()?;
+        let mut unreadable = None;
+        for member in &mut self.devices {
+            match member.store_mut().verify_live_checkpoint_receipt_selector() {
+                Ok(()) => {},
+                Err(error @ StoreError::Io { .. }) => { unreadable.get_or_insert(error); },
+                Err(error) => return Err(error),
+            }
+        }
+        if let Some(error) = unreadable { return Err(error); }
+        let root = Self::canonical_root_key();
+        let result = (|| {
+            let Some(left) = self.read_raw_named_mirror_pair(0, root)? else { return Ok(None); };
+            let Some(right) = self.read_raw_named_mirror_pair(1, root)? else { return Ok(None); };
+            if left != right || left.payload_digest != current_digest {
+                return Err(StoreError::InvalidOptions {
+                    reason: "named mirror checkpoint lost its exact current Pool receipt",
+                });
+            }
+            Ok(Some(crate::store::RawPoolCheckpointProjection {
+                root,
+                receipt: placement_receipt_object_key(root),
+                pool_guid: self.pool_guid,
+                epoch: left.epoch,
+                generation: left.generation,
+            }))
+        })();
+        if matches!(result, Err(StoreError::InvalidOptions { .. } | StoreError::ChecksumMismatch { .. })) {
+            self.set_receipt_generation_authority_state(ReceiptGenerationAuthorityState::RecoveryRequired);
+        }
+        result
+    }
+
+    /// A completely absent pair on a member is possible after a cut between
+    /// inventory installs. A half pair, unverified frame, or wrong target is
+    /// not absence and cannot justify retiring either copy.
+    fn read_raw_named_mirror_pair(
+        &self, idx: usize, key: ObjectKey,
+    ) -> Result<Option<PlacementReceipt>> {
+        let store = self.devices[idx].store();
+        let receipt_key = placement_receipt_object_key(key);
+        if store.version_locations(key).is_empty() && store.version_locations(receipt_key).is_empty() {
+            return Ok(None);
+        }
+        let invalid = || StoreError::InvalidOptions {
+            reason: "named mirror checkpoint could not verify the indexed payload and receipt",
+        };
+        let (payload, copy) = store.raw_evidence_locations(key, receipt_key).ok_or_else(invalid)?;
+        let receipt = decode_strict_receipt(&store.get_at_location(copy)?, key)?;
+        let bytes = store.get_at_location(payload)?;
+        if receipt.policy != self.properties.redundancy_policy
+            || receipt.epoch != self.placement_epoch
+            || !receipt.targets.iter().filter_map(|target| self.resolve_receipt_target(target))
+                .collect::<BTreeSet<_>>().into_iter().eq([0, 1])
+            || bytes.len() as u64 != receipt.payload_len
+            || digest32(&bytes) != receipt.payload_digest
+        {
+            return Err(invalid());
+        }
+        Ok(Some(receipt))
+    }
+
+    fn select_raw_mirror_named_retirement(
+        &mut self, canonical: crate::store::RawPoolCheckpointProjection, named: &BTreeSet<ObjectKey>,
+    ) -> Result<u64> {
+        let candidates: Vec<_> = named.iter().copied().filter(|&key| {
+            key != canonical.root && !crate::is_pool_placement_scan_internal_key(key)
+                && !crate::store::is_pool_pending_deletion_key(key)
+        }).map(|key| (key, placement_receipt_object_key(key))).collect();
+        if candidates.len() != named.len() { return Ok(0); }
+        // Quote both due inventories before writing either. A member can have
+        // a different physical frontier after a cut or a prior idle slice.
+        let ceiling = receipt_generation_high_water_key();
+        let mut plans = Vec::new();
+        for idx in 0..2 {
+            let store = self.devices[idx].store_mut();
+            let Some(attempt) = store.begin_raw_online_checkpoint(None) else { continue; };
+            let Some(plan) = store.plan_raw_checkpoint(&[], true, std::slice::from_ref(&canonical),
+                &candidates, store.location_of(ceiling), false)? else { continue; };
+            if !named.iter().all(|key| plan.omitted_keys().binary_search(key).is_ok()) {
+                continue;
+            }
+            plans.push((idx, attempt, plan));
+        }
+        if plans.is_empty() { return Ok(0); }
+        for &key in named {
+            let a = self.read_raw_named_mirror_pair(0, key)?;
+            let b = self.read_raw_named_mirror_pair(1, key)?;
+            if matches!((&a, &b), (Some(a), Some(b)) if a != b) {
+                return Err(StoreError::InvalidOptions {
+                    reason: "named mirror checkpoint found different receipt copies",
+                });
+            }
+        }
+        let mut bytes = 0u64;
+        for (idx, attempt, plan) in plans {
+            let (installed, _) = self.devices[idx].store_mut()
+                .install_raw_checkpoint(plan, &mut Vec::new(), Some(attempt))?;
+            bytes = bytes.saturating_add(installed);
+        }
+        Ok(bytes)
     }
 
     /// Allow file-only progress without consuming canonical nomination history.
