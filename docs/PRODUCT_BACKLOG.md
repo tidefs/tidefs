@@ -7124,6 +7124,10 @@ checks the Pool boundary, not a signed filesystem retry, custody under
 reclaim, or saved wall time. No runtime change. Run log SHA-256:
 `6509d403ab3ef1a1ab16042280576b1ae1fd0db8540ac11278da9b8bd5559492`.
 
+**Taken — snajpagent, one signed rebake renewal.** Test fresh signed
+metadata after a sibling publication while keeping exact immutable
+payload placements. No mount enablement or selector change.
+
 **Mounted rebake slot handoff, private Linux FUSE trial:** after signed
 validation, the fixture reissued the staged destination's identical receipt
 without changing its payload, logical receipt, or canonical root. Two
