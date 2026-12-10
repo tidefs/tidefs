@@ -219,7 +219,7 @@ impl Canonical {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openraft::{storage::RaftLogStorageExt, EntryPayload, LogId, Membership};
+    use openraft::{storage::{RaftLogStorage, RaftLogStorageExt}, EntryPayload, LogId, Membership};
     use std::{collections::BTreeSet, path::PathBuf};
     use tidefs_dataset_catalog::{DatasetFlags, DatasetId, SyncGuarantee};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
@@ -314,6 +314,40 @@ mod tests {
         assert!(seed.open(&dir, false).is_err());
         assert!(seed.owner().replicated_volume_journal("vol", seed.domain.dataset,
             seed.domain.root).unwrap().is_none());
+        assert_eq!(fs::read(dir.join("image")).unwrap(), image);
+    }
+    #[tokio::test]
+    async fn rebuild_admits_only_the_recorded_committed_journal_before_writable_open() {
+        let seed = Seed::new();
+        let dir = seed.dir.path().join("voter");
+        let (mut store, identity) = LogStore::create_volume(&dir, seed.domain.clone(), 1, [1; 32]).unwrap();
+        let genesis = LogId::default();
+        store.blocking_append([crate::E {
+            log_id: genesis,
+            payload: EntryPayload::Membership(Membership::new(vec![BTreeSet::from([1, 2, 3])], ())),
+        }]).await.unwrap();
+        drop(store);
+
+        let open = |expected, writable| Canonical::open(
+            |read_only| {
+                assert!(read_only || writable, "refusal must precede writable open");
+                Seed::open_member(seed.dir.path(), &seed.member, read_only)
+            },
+            "vol".to_owned(), &seed.domain, &dir, 1, [1; 32], OpenMode::Rebuild(expected),
+        );
+        assert!(open(identity, false).err().unwrap().to_string().contains("committed voter journal prefix"));
+        let (mut store, _) = LogStore::reopen_volume(&dir, &seed.domain, 1, [1; 32]).unwrap();
+        store.save_committed(Some(genesis)).await.unwrap();
+        drop(store);
+
+        let image = fs::read(dir.join("image")).unwrap();
+        let mut wrong = identity;
+        wrong[0] ^= 1;
+        assert!(open(wrong, false).err().unwrap().to_string().contains("does not match the recorded journal ID"));
+        drop(open(identity, true).unwrap());
+        drop(open(identity, true).unwrap());
+        assert_eq!(seed.owner().replicated_volume_journal("vol", seed.domain.dataset,
+            seed.domain.root).unwrap(), Some(identity));
         assert_eq!(fs::read(dir.join("image")).unwrap(), image);
     }
 }
