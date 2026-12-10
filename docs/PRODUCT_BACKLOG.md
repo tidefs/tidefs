@@ -2,12 +2,30 @@
 
 The [README product contract](../README.md#product-contract) defines the product. This file orders the remaining work, not the features TideFS supports today. The [review register](REVIEW_TODO_REGISTER.md) tracks longer-lived architectural debt. Neither is a substitute for testing the installed product.
 
-**Taken — release integration (b851), local named volume snapshot identity.**
-Check same-name recreation after destroy, retaining the source volume. Each
-successful cut must name its own snapshot identity; rename and cold reopen
-must preserve a retained snapshot's identity and lineage. Scope: the
-ordinary local Pool volume snapshot CLI and ublk readback, not filesystem
-snapshots or clustered checkpoints.
+**Local volume snapshots receive fresh IDs on same-name recreation.**
+Installed `tidefs/tidefs@0aaa1935b0a5298437d7660e18305f24e7b726ea` reused one GUID
+for three different cuts. Installed `tidefs/tidefs@10980489c895ddb9061c78cba50d2c61dc9db779` returned three
+GUIDs. Renaming the source and reopening the Pool preserved the retained
+snapshot's ID and source lineage. Rollback restored the synced bytes through
+ublk. New cuts use the existing Pool generation allocator; retained snapshots
+still use their stored IDs.
+
+The same package passed `--ordinary-ublk-map`, including a whole nested VM
+cut after a synced grow, and `--volume-snapshot-scrub`, which detected damage
+on a retained volume snapshot through both standalone and FUSE Pool owners.
+Coq 8.18 checked `newer_creation_cannot_reuse_id` in
+[NamedDatasetIdentity](../proofs/local-root/NamedDatasetIdentity.v).
+See the [installed fixture](../validation/local-volume-snapshot-identity/README.md).
+This does not qualify filesystem snapshot identity, clustered checkpoints,
+or physical power loss.
+
+| Exact default Nix install, Linux `7.0.0-44-generic` | Digest |
+| --- | --- |
+| Source archive SHA-256 | `88afd4c4f6573c77df4ba3b446dcfb58687e0463534c3be527c65a692dc93c18` |
+| CLI SHA-256 | `f45a10a9a4dc9ea52b590e6c0c06ed8ba255288929c481dac7c1cd7d2493134e` |
+| Workspace NAR | `sha256-axqbmMJ485YxuhoPuIC4zBhfMkdzkVOfkgCK8mtt4E0=` |
+| Candidate evidence SHA-256 | `ea91a227b531cf2bbafadbdbb956758d9fde1f1b0043d7d1ef622c048ac3febf` |
+| Negative-control evidence SHA-256 | `f7336426f417c796615e2dd1611479687464ec0263bd32e01a4b214e983da431` |
 
 **Local named ublk attachments honor `access.readonly`.** Both ordinary
 owners on installed `tidefs/tidefs@c2f21428a3076a425309c0e69c58b1b7e574525c` let
