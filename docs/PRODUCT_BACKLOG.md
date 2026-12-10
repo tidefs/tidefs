@@ -5137,6 +5137,11 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
+**Taken — snajpagent, mounted rebake slot handoff:** after signed validation,
+reissue an identical receipt in the private mounted fixture and check that
+stale physical evidence refuses selection before any selector writes. No
+new release API or overlap with the cold-import reader.
+
 **Rebake exact read-slot evidence, private Linux trial:** the existing member
 plan returned the physical payload and receipt identities from the reads it
 verified. An identical receipt appended after planning left the canonical
