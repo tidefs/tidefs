@@ -10462,10 +10462,20 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, host EC prepare readback:** route the bounded
-pinned prefix through the existing host read protocol, holding the
-local import description in the provider until physical completion.
-This does not move the mounted caller or root selector off the owner.
+**Host EC prepare readback, private candidate:** `a99fdb573` sends a
+bounded, pinned member prefix to the existing host read protocol with the
+exact import description. The provider does positioned I/O and returns
+bytes; the owner still verifies those bytes, checks live receipt authority,
+and selects the root in the existing order.
+
+Five ordinary Linux FUSE `2+1` runs observed the payload witness in the
+provider. Two clean runs reopened with all 983,137 bytes. An injected EOF
+in the provider after the prepare syncs returned `EIO` and recovered the
+predecessor. In two owner-kill runs, the import record remained locked
+and a new import refused while the provider was held inside readback;
+releasing the read allowed an exact predecessor reopen (`c405be2b6`).
+The FUSE caller still waits inline. This proves neither same-mount progress
+nor a node-wide byte budget, and the runtime is not on master.
 
 **EC prepare readback completion, private candidate:** `ae16351d8`
 keeps the immutable prefix pin and private bytes through result collection.
