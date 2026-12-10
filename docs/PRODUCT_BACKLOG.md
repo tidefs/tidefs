@@ -12815,9 +12815,9 @@ checkpoint must stage its descriptor and whole copies outside the first
 append window, after accounting for the first publication. Keep the existing
 wire format and selector. Return no-fit before writes when either placement
 fails. Session five retains mounted admission, demand construction and
-repricing after selection. Use the sequence 20399 capture and 20498 control
-when their exact interval fixtures are available; do not hand off only a
-slot count or synthetic proof.
+repricing after selection. The [exact interval fixture](../validation/fuse-full-copy-reuse/paired-placement-cuts.txt)
+contains the sequence 20399 capture, the sequence 20498 control, both
+ordered demand observations, and the two staged placements.
 
 For the joint test, session three should provide the allocator source ref
 or bundle exposing the selected successor and its independent staging.
