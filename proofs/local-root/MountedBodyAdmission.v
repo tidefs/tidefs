@@ -38,3 +38,31 @@ Proof.
 Qed.
 Print Assumptions reserve_requires_live_authority.
 Print Assumptions park_never_overcommits_reply_credit.
+
+(* The provider retains the same open description, not a second credit.
+   Owner death closes only its own reference. The following model assumes
+   a fixed slot set and descriptor retention through terminal I/O. *)
+Definition body_slot_free (issuer provider : bool) :=
+  negb (issuer || provider).
+
+Theorem posted_body_survives_issuer_exit :
+  body_slot_free false true = false.
+Proof. reflexivity. Qed.
+
+Theorem terminal_body_returns_credit :
+  body_slot_free false false = true.
+Proof. reflexivity. Qed.
+
+From Stdlib Require Import List Lia.
+Theorem detached_node_byte_bound (lengths : list nat) slots charge :
+  length lengths <= slots ->
+  Forall (fun bytes => bytes <= charge) lengths ->
+  fold_right Nat.add 0 lengths <= slots * charge.
+Proof.
+  intros Hslots Hcharge.
+  assert (B : forall xs, Forall (fun bytes => bytes <= charge) xs ->
+       fold_right Nat.add 0 xs <= length xs * charge).
+  { intros xs H. induction H; cbn; lia. }
+  eapply Nat.le_trans; [now apply B | now apply Nat.mul_le_mono_r].
+Qed.
+Print Assumptions detached_node_byte_bound.
