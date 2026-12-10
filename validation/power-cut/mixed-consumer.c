@@ -248,7 +248,90 @@ static int mixed_pressure(int writing, const char *prefix, int held, int catalog
     return 0;
 }
 
+static void sustained_check(int fd, int page, unsigned key) {
+    fill(key);
+    if (pread(fd, got, PAGE, (off_t)page * PAGE) != PAGE) fail("sustained pread");
+    if (memcmp(expected, got, PAGE)) {
+        fprintf(stderr, "sustained mismatch: fd %d page %d key %u\n", fd, page, key);
+        exit(1);
+    }
+}
+
+static void sustained_check_saved_disk(int fd) {
+    for (int p = 0; p < 32; ++p) sustained_check(fd, p, 100 + p);
+    sustained_check(fd, 48, 0);
+}
+
+static int sustained_open(const char *path, int flags) {
+    int fd = open(path, flags | O_NOFOLLOW, 0600);
+    if (fd < 0) fail(path);
+    return fd;
+}
+
+static void sustained_put(int fd, int page, unsigned key) {
+    put(fd, page, key);
+    barrier(fd);
+}
+
+static int sustained(int argc, char **argv) {
+    const char *verb = argv[1] + strlen("sustained-");
+    if (argc == 3 && !strcmp(verb, "saved-file")) {
+        sustained_check(sustained_open(argv[2], O_RDONLY), 0, 7);
+        return 0;
+    }
+    if (argc == 3 && !strcmp(verb, "rolled-back")) {
+        sustained_check_saved_disk(sustained_open(argv[2], O_RDONLY | O_DIRECT));
+        return 0;
+    }
+    if (argc == 3 && !strcmp(verb, "seed")) {
+        int v = sustained_open(argv[2], O_RDWR | O_DIRECT);
+        int f = sustained_open("/mnt/data", O_RDWR | O_CREAT | O_EXCL);
+        for (int p = 0; p < 32; ++p) sustained_put(v, p, 100 + p);
+        sustained_put(f, 0, 7);
+        int dir = sustained_open("/mnt", O_RDONLY | O_DIRECTORY);
+        barrier(dir);
+        return 0;
+    }
+    if (argc != 5 || (strcmp(argv[4], "long") && strcmp(argv[4], "short"))) return 2;
+    const unsigned count = !strcmp(argv[4], "long") ? 65536 : 12288;
+    int clone = sustained_open(argv[3], O_RDONLY | O_DIRECT);
+    if (!strcmp(verb, "churn")) {
+        int v = sustained_open(argv[2], O_RDWR | O_DIRECT);
+        int f = sustained_open("/mnt/data", O_RDWR);
+        sustained_check_saved_disk(clone);
+        for (unsigned i = 0; i < count; ++i) {
+            sustained_put(v, i % 32, 0x10000 + i);
+            if (i % 8 == 7) sustained_put(f, 0, 0x20000 + i / 8);
+            if (i + 1 == 8192) {
+                sustained_put(v, 48, 0x3ffff);
+                sustained_check(v, 48, 0x3ffff);
+                sustained_check(clone, 48, 0);
+            }
+            if (i % 2048 == 2047) {
+                printf("M2:mixed-progress %u\n", i + 1);
+                fflush(stdout);
+            }
+        }
+        sustained_check_saved_disk(clone);
+        printf("M2:mixed-sustained-ack %u %u\n", count, count / 8);
+        fflush(stdout);
+        for (;;) pause(); /* guest cut with all three data descriptors open */
+    }
+    if (!strcmp(verb, "live")) {
+        int v = sustained_open(argv[2], O_RDONLY | O_DIRECT);
+        int f = sustained_open("/mnt/data", O_RDONLY);
+        for (int p = 0; p < 32; ++p) sustained_check(v, p, 0x10000 + count - 32 + p);
+        sustained_check(v, 48, 0x3ffff);
+        sustained_check(f, 0, 0x20000 + count / 8 - 1);
+        sustained_check_saved_disk(clone);
+        return 0;
+    }
+    return 2;
+}
+
 int main(int argc, char **argv) {
+    if (argc > 1 && !strncmp(argv[1], "sustained-", strlen("sustained-")))
+        return sustained(argc, argv);
     if (argc != 3) return 2;
     if (!strcmp(argv[1], "pressure-fill")) return mixed_pressure(1, NULL, -1, 0);
     if (!strcmp(argv[1], "pressure-reopen")) return mixed_pressure(0, argv[2], -1, 0);

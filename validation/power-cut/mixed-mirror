@@ -9,8 +9,13 @@ fi
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]; [ -c /dev/fuse ]
 mode=${1%%:*}; order=${1#*:}
-case "$mode" in seed|interrupt|advance|selected|final|refuse|target-refuse|target-recover|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-hold-catalog|pressure-hold-property|pressure-hold-destroy|pressure-hold-volume-destroy|pressure-hold-create|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize|pressure-hold-filesystem-snapshot|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
-case "$order" in file-first|volume-first) :;; *) exit 2;; esac
+case "$mode" in sustained-write|sustained-cold|seed|interrupt|advance|selected|final|refuse|target-refuse|target-recover|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-hold-catalog|pressure-hold-property|pressure-hold-destroy|pressure-hold-volume-destroy|pressure-hold-create|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize|pressure-hold-filesystem-snapshot|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
+case "$mode:$order" in
+    sustained-write:short|sustained-write:long|sustained-cold:short|sustained-cold:long) :;;
+    sustained-*) exit 2;;
+    *:file-first|*:volume-first) :;;
+    *) exit 2;;
+esac
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$($bb cat /test-key)"
 pool=mirrorcut
 set -- /dev/vda /dev/vdb
@@ -83,11 +88,13 @@ if [ "$mode" = seed ] || [ "$mode" = busy-export ] || [ "$mode" = drain-fail ] |
 fi
 # After a cut the owner is gone. Check the actual layout from every label
 # without asking for live status or importing the pool for inspection.
-tidefsctl pool scan --devices "$@" >/layout.log
-for field in "pool_name=$pool" "device_count=$#" "redundancy_policy=$redundancy" label_valid=true; do
-    [ "$($bb grep -Fxc "  $field" /layout.log)" = "$#" ]
-done
-echo "M2:mixed-layout $redundancy $#"
+if [ "$mode" != sustained-write ]; then
+    tidefsctl pool scan --devices "$@" >/layout.log
+    for field in "pool_name=$pool" "device_count=$#" "redundancy_policy=$redundancy" label_valid=true; do
+        [ "$($bb grep -Fxc "  $field" /layout.log)" = "$#" ]
+    done
+    echo "M2:mixed-layout $redundancy $#"
+fi
 if [ "${mode#pressure-reopen}" != "$mode" ]; then
     $bb grep -q 'pool_state=EXPORTED' /layout.log
 fi
@@ -129,6 +136,45 @@ detach() {
         kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 300 ] || { echo 'M2:mixed-attach-did-not-drain'; exit 1; }; $bb sleep .05
     done
 }
+if [ "$mode" = sustained-write ] || [ "$mode" = sustained-cold ]; then
+    if [ "$mode" = sustained-write ]; then
+        tidefsctl pool create "$pool" --no-mount --redundancy single --devices "$@"
+        tidefsctl volume create "$pool/v" --size 1048576 --devices "$@"
+    fi
+    mount_owner "$@"
+    attach v
+    if [ "$mode" = sustained-write ]; then
+        m2-consumer sustained-seed "$disk"
+        detach
+        tidefsctl snapshot create "$pool/v@saved"
+        tidefsctl snapshot create "$pool@saved"
+        tidefsctl snapshot clone create "$pool/clone" "$pool/v@saved"
+        attach v
+    fi
+    source=$disk; original_client=$client
+    attach clone
+    clone=$disk; clone_client=$client
+    if [ "$mode" = sustained-write ]; then
+        m2-consumer sustained-churn "$source" "$clone" "$order"
+        exit 1
+    fi
+    m2-consumer sustained-live "$source" "$clone" "$order"
+    tidefsctl snapshot extract "$pool@saved" data -o /saved-file
+    m2-consumer sustained-saved-file /saved-file
+    detach
+    client=$original_client; disk=$source; id=${disk#/dev/ublkb}
+    detach
+    tidefsctl pool export "$pool"
+    wait "$owner"
+    tidefsctl snapshot rollback "$pool/v@saved" --devices "$@"
+    mount_owner "$@"; attach v
+    m2-consumer sustained-rolled-back "$disk"
+    detach
+    tidefsctl pool export "$pool"
+    wait "$owner"
+    echo M2:mixed-sustained-cold-exact
+    exit 0
+fi
 case "$mode" in drain-fail|shutdown-fail|secondary-close-fail|span-verify) export LD_PRELOAD=/checkpoint-cut.so;; esac
 mount_owner "$@"
 unset LD_PRELOAD

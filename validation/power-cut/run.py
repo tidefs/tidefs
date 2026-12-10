@@ -40,6 +40,13 @@ def elf_runtime_paths(cli):
     return sorted(paths)
 
 
+def mixed_guest(opts):
+    return (opts.mixed_mirror or opts.ordinary_ublk_prefix or opts.mixed_export
+            or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure
+            or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close
+            or opts.volume_fragment_reads or opts.mixed_loss or opts.mixed_sustained)
+
+
 def stage(opts, dst):
     def run(*cmd, **kwargs):
         sp.run(cmd, check=True, **kwargs)
@@ -51,7 +58,7 @@ def stage(opts, dst):
             (out / name).mkdir()
         files = [(opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'),
                  (here / 'init', 'init')]
-        if opts.mixed_mirror or opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss:
+        if mixed_guest(opts):
             if not (opts.mixed_mirror or opts.mixed_pressure_mirror):
                 (out / 'mixed-single-prefix').touch()
             files.append((here / 'mixed-mirror', 'mixed-mirror'))
@@ -91,7 +98,7 @@ def stage(opts, dst):
             shutil.copyfile(candidate, out / name)
             (out / name).chmod(0o755)
         (out / 'bin/sh').symlink_to('busybox')
-        source = 'mixed-consumer.c' if (opts.mixed_mirror or opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss) else 'consumer.c'
+        source = 'mixed-consumer.c' if mixed_guest(opts) else 'consumer.c'
         run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-static', here / source,
             '-o', out / 'bin/m2-consumer')
         if injector:
@@ -118,7 +125,7 @@ def stage(opts, dst):
 
 def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_cmdline=""):
     dst = opts.artifacts
-    kvm = opts.ordinary_ublk_fence or opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or bool(members) or opts.ordinary_fuse_snapshots or opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
+    kvm = opts.ordinary_ublk_fence or opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or bool(members) or opts.ordinary_fuse_snapshots or mixed_guest(opts) or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
     machine, cpu = ('q35,accel=kvm', 'host') if kvm else ('q35,accel=tcg', 'max')
     argv = ['qemu-system-x86_64', '-machine', machine, '-cpu', cpu,
             '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
@@ -138,6 +145,8 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_
         pressure = (opts.ordinary_fuse_pressure or opts.mixed_pressure or
                     opts.mixed_resize_pressure or opts.mixed_hold_pressure)
         seconds = 420 if opts.mixed_pressure_mirror or opts.ordinary_ublk_reuse or opts.raw_inventory_fence else 220 if pressure or opts.ordinary_ublk_siblings else 55
+        if mode.startswith("mixed-sustained-write:"):
+            seconds = 1200
         deadline = time.monotonic() + seconds
         pending = b''
         try:
@@ -348,6 +357,34 @@ def ordinary_receipt_damage(opts):
         raise RuntimeError(f'torn receipt recovery contract not met: {results}')
 
 
+def verify_inventory_selectors(disk):
+    with disk.open('rb') as image:
+        selected = []
+        for offset in (274432, 278528):
+            image.seek(offset)
+            magic, epoch, tip = struct.unpack('<8sQQ', image.read(24))
+            if magic != b'TFRAWSEL' or epoch <= 2 or not tip:
+                raise RuntimeError(f'missing online inventory selector at {offset}')
+            selected.append((epoch, tip))
+    if selected[0] != selected[1]:
+        raise RuntimeError(f'online inventory copies disagree: {selected}')
+    return selected[0]
+
+
+def mixed_sustained(opts):
+    disk = opts.artifacts / 'singleton.raw'
+    with disk.open('xb') as image:
+        image.truncate(16 << 20)
+    profile = opts.mixed_sustained
+    counts = '65536 8192' if profile == 'long' else '12288 1536'
+    boot(opts, f'mixed-sustained-write:{profile}', disk,
+         cut_when=(f'M2:mixed-sustained-ack {counts}',))
+    epoch, _ = verify_inventory_selectors(disk)
+    print(f'M2:mixed-sustained-selector {epoch}', flush=True)
+    boot(opts, f'mixed-sustained-cold:{profile}', disk,
+         expect=('M2:mixed-sustained-cold-exact',))
+
+
 def ordinary_ublk_prefix(opts):
     disk = opts.artifacts / 'singleton.raw'
     with disk.open('xb') as image:
@@ -527,6 +564,8 @@ def main():
                        help='test exact recovery or refusal after loss of standalone receipt selectors')
     modes.add_argument('--ordinary-ublk-prefix', action='store_true',
                        help='cut named singleton ublk after its shared dependency prepare')
+    modes.add_argument('--mixed-sustained', choices=('short', 'long'),
+                       help='churn a shared member through FUSE and ublk and cold-check both pins')
     modes.add_argument('--mixed-retire', action='store_true',
                        help='bound mounted disk slot use across repeated owner losses')
     modes.add_argument('--mixed-loss', action='store_true',
@@ -616,6 +655,9 @@ def main():
     os.umask(0o077)
     dst.mkdir(mode=0o700)
     stage(opts, dst)
+    if opts.mixed_sustained:
+        mixed_sustained(opts)
+        return
     if opts.ordinary_ublk_receipt_witness:
         ordinary_ublk_receipt_witness(opts)
         return
@@ -625,16 +667,7 @@ def main():
             image.truncate(16 << 20)
         boot(opts, 'volume-fence-reuse-churn', disk,
              cut_when=('M2:standalone-reuse-new-block', 'M2:standalone-reuse-4096-exact'))
-        with disk.open('rb') as image:
-            selected = []
-            for offset in (274432, 278528):
-                image.seek(offset)
-                magic, epoch, tip = struct.unpack('<8sQQ', image.read(24))
-                if magic != b'TFRAWSEL' or epoch <= 2 or not tip:
-                    raise RuntimeError(f'missing online inventory selector at {offset}')
-                selected.append((epoch, tip))
-        if selected[0] != selected[1]:
-            raise RuntimeError(f'online inventory copies disagree: {selected}')
+        verify_inventory_selectors(disk)
         boot(opts, 'volume-fence-reuse-cold', disk,
              expect=('M2:standalone-reuse-live-cold-exact',
                      'M2:standalone-reuse-snapshot-cold-exact'))

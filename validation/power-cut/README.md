@@ -79,6 +79,24 @@ host kills QEMU while the descriptor remains open and checks that both raw
 inventory selectors have advanced. A fresh guest verifies the live bytes
 and guard, then rolls back the snapshot and verifies its bytes and holes.
 
+## FUSE and named ublk: sustained space reuse and cold recovery
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --mixed-sustained long
+```
+
+A single 16 MiB raw member serves 65,536 synced 4 KiB overwrites through the
+original ublk attachment and 8,192 through the original FUSE file descriptor.
+Use `short` for 12,288 block and 1,536 file overwrites. At block write 8,192,
+the consumer also allocates a previously empty block and checks that the
+original clone still reads zero there. QEMU is killed after the final
+acknowledgement with the file, volume and clone descriptors still open.
+The host checks that both raw selectors advanced and agree. A fresh guest
+verifies live bytes, the clone, and the saved file, then exports, rolls
+back the volume snapshot and verifies its bytes and hole. This checks
+reuse for a fixed working set under guest loss, not near-full replacement,
+physical power loss or OpenZFS throughput.
+
 ## Missing mirror member: cut during rebuild
 
 Run this test inside a disposable Linux host with KVM, a static BusyBox,
