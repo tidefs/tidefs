@@ -4321,28 +4321,27 @@ impl PoolVolume {
 
     #[must_use]
     pub fn can_capture_local_flush_map(&self) -> bool {
-        self.root.map_root.is_some() && match self.root.geometry.map_level() {
-            0 | 1 => true,
-            2 => {
-                // Each distinct ancestor prefix can require one authenticated
-                // node. Missing branches can only reduce the actual capture.
-                let mut last_upper = None;
-                let mut last_lower = None;
-                let mut nodes = 0;
-                for &leaf in self.dirty_ranges.keys() {
-                    let upper = Some(leaf >> 16);
-                    let lower = Some(leaf >> 8);
-                    nodes += usize::from(last_upper != upper) + usize::from(last_lower != lower);
+        if self.root.map_root.is_none() {
+            return false;
+        }
+        // Each distinct ancestor prefix can require one authenticated
+        // node. Missing branches can only reduce the actual capture.
+        let level = self.root.geometry.map_level();
+        let mut nodes = 0;
+        for depth in 1..=level {
+            let mut last = None;
+            for &leaf in self.dirty_ranges.keys() {
+                let prefix = Some(leaf >> (8 * depth));
+                if last != prefix {
+                    nodes += 1;
                     if nodes > 8 {
                         return false;
                     }
-                    last_upper = upper;
-                    last_lower = lower;
+                    last = prefix;
                 }
-                true
             }
-            _ => false,
         }
+        true
     }
 
     /// Authenticate the root and only the touched paths before
@@ -9102,6 +9101,54 @@ mod tests {
         for (start, byte) in [(0, 0), (stride, 2), (2 * stride, 4)] {
             assert_eq!(live.read_blocks(&owner, start, 2).unwrap(), [[byte; BLOCK], [0; BLOCK]].concat());
         }
+    }
+
+    #[test]
+    fn prepared_committed_four_level_map_caps_capture_at_nine_nodes() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let radix = 256 * VOLUME_CHUNK_SIZE as u64;
+        let boundary = radix * 256 * 256;
+        owner.create_volume(
+            "vol", DatasetId::from_bytes([6; 16]), 2 * boundary + BLOCK as u64, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local,
+        ).unwrap();
+        let mut volume = owner.open_volume("vol").unwrap();
+        assert_eq!(volume.root.geometry.map_level(), 3);
+        let blocks = boundary / BLOCK as u64;
+        let next_leaf = u64::from(BLOCKS);
+        let positions = [0, next_leaf, blocks - 1, blocks];
+        for block in positions.into_iter().chain([2 * blocks]) {
+            volume.write_blocks(&owner, block, &[1; BLOCK]).unwrap();
+        }
+        volume.flush(&mut owner).unwrap();
+        for block in positions {
+            volume.write_blocks(&owner, block, &[2; BLOCK]).unwrap();
+        }
+        let mut guarded = Vec::new();
+        let generation = next_generation(volume.root.generation).unwrap();
+        let expected = volume.prepare_volume_write(&owner, generation, &mut guarded).unwrap();
+        let captured = volume.capture_local_flush_map(&owner).unwrap();
+        assert_eq!(1 + captured.children.len(), 9);
+        let prepared = captured.prepare().unwrap();
+        assert_eq!(prepared.prepared.objects, guarded);
+        prepared.flush(&mut owner).unwrap();
+
+        let owner = reopen(owner);
+        let mut volume = owner.open_volume("vol").unwrap();
+        assert_eq!(volume.root.map_root, expected);
+        for block in positions {
+            assert_eq!(volume.read_blocks(&owner, block, 1).unwrap(), [2; BLOCK]);
+        }
+        assert_eq!(volume.read_blocks(&owner, 2 * blocks, 1).unwrap(), [1; BLOCK]);
+        for block in [0, radix / BLOCK as u64, blocks - 1, blocks] {
+            volume.write_blocks(&owner, block, &[3; BLOCK]).unwrap();
+        }
+        assert!(volume.can_prepare_local_flush());
+        assert!(!volume.can_capture_local_flush_map());
+        assert!(matches!(volume.prepare_local_flush().unwrap().prepared.successor,
+            PreparedVolumeSuccessor::Leaves(edits) if edits.len() == 4));
     }
 
     #[test]

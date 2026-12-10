@@ -203,22 +203,36 @@ Fixpoint prefix_runs (previous : option nat) (prefixes : list nat) : list nat :=
       end
   end.
 
-Definition prefix_budget upper lower :=
-  Nat.leb (length (prefix_runs None upper) + length (prefix_runs None lower)) 8.
-
 Lemma prefix_filter_length (present : nat -> bool) prefixes :
   length (filter present prefixes) <= length prefixes.
 Proof. induction prefixes as [|p rest IH]; simpl; [lia | destruct (present p); simpl; lia]. Qed.
 
-Theorem three_level_prefix_budget_bounds_capture upper lower has_upper has_lower :
-  prefix_budget upper lower = true ->
-  1 + length (filter has_upper (prefix_runs None upper)) +
-      length (filter has_lower (prefix_runs None lower)) <= 9.
+(* One row per depth below the root. The presence test includes all
+   ancestors, so a missing parent contributes no descendant captures. *)
+Fixpoint prefix_cost rows :=
+  match rows with
+  | [] => 0
+  | prefixes :: rest => length (prefix_runs None prefixes) + prefix_cost rest
+  end.
+
+Fixpoint present_prefix_cost (present : nat -> nat -> bool) depth rows :=
+  match rows with
+  | [] => 0
+  | prefixes :: rest => length (filter (present depth) (prefix_runs None prefixes))
+      + present_prefix_cost present (S depth) rest
+  end.
+
+Lemma present_prefix_cost_le present depth rows :
+  present_prefix_cost present depth rows <= prefix_cost rows.
 Proof.
-  unfold prefix_budget. rewrite Nat.leb_le. intro H.
-  pose proof (prefix_filter_length has_upper (prefix_runs None upper)).
-  pose proof (prefix_filter_length has_lower (prefix_runs None lower)). lia.
+  revert depth. induction rows as [|prefixes rest IH]; intro depth; simpl; [lia |].
+  specialize (IH (S depth)).
+  pose proof (prefix_filter_length (present depth) (prefix_runs None prefixes)). lia.
 Qed.
+
+Theorem deep_prefix_budget_bounds_capture present rows :
+  prefix_cost rows <= 8 -> 1 + present_prefix_cost present 0 rows <= 9.
+Proof. pose proof (present_prefix_cost_le present 0 rows). lia. Qed.
 
 (* The Pool batch verifies dependencies before publication begins. An uncertain
    write ends this owner; recovery may select either complete root, never the

@@ -48,6 +48,14 @@ prefixes fit the nine-node budget. `flush-map-three-rewrite-prefix-over-budget`
 touches the same number of leaves but needs ten possible map nodes, so
 FUSE still waits. Use `flush-map-three-rewrite-prefix-plain` without the gate.
 
+Use `flush-map-level-three` with `flush-map-four-rewrite-serial` on the
+three-level-only baseline and `flush-map-four-rewrite-overlap` on the
+candidate. A sparse committed map crosses the 16 TiB boundary and the
+edited paths fit nine nodes. `flush-map-four-rewrite-over-budget` moves
+one of the same four leaf edits to another prefix, making ten possible
+nodes. FUSE must wait there. Use `flush-map-four-rewrite-plain` without
+instrumentation to check recovery.
+
 For `plan-serial`, `plan-overlap`, and `plan-fresh`, run `instrument.py
 SOURCE plan` before building. The gate holds the private leaf scan during
 a positioned overwrite of an already staged range. FUSE sync waits on the

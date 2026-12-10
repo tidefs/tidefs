@@ -31,6 +31,7 @@ LARGE_PAYLOAD = PAYLOAD * 3
 BOUNDARY = 1 << 20
 RADIX_BOUNDARY = 256 * BOUNDARY
 OUTER_RADIX_BOUNDARY = 256 * RADIX_BOUNDARY
+DEEP_RADIX_BOUNDARY = 256 * OUTER_RADIX_BOUNDARY
 RADIX_PAIR = b'L' * BLOCK + b'R' * BLOCK
 SHARED_PREFIX_WRITES = (BOUNDARY, 2 * BOUNDARY)
 DISJOINT_PREFIX_WRITES = (3 * OUTER_RADIX_BOUNDARY, 4 * OUTER_RADIX_BOUNDARY)
@@ -242,6 +243,17 @@ def actor(kind, path):
                     block_io(fd, offset, PREFIX, write=True)
             block_io(fd, 0, bytes(2 * BLOCK))
             block_io(fd, boundary - 2 * BLOCK, bytes(BLOCK) + RADIX_PAIR + bytes(BLOCK))
+        elif kind.startswith('flush-map-four-rewrite'):
+            boundary = DEEP_RADIX_BOUNDARY
+            extra = RADIX_BOUNDARY if kind.endswith('-over-budget') else BOUNDARY
+            block_io(fd, 0, PREFIX + bytes(BLOCK))
+            block_io(fd, boundary - BLOCK, DIRTY_BLOCK * 2)
+            block_io(fd, 2 * boundary, DIRTY_BLOCK + bytes(BLOCK))
+            fcntl.ioctl(fd, BLKDISCARD, struct.pack('=QQ', 0, BLOCK))
+            block_io(fd, boundary - BLOCK, RADIX_PAIR, write=True)
+            block_io(fd, extra, PREFIX, write=True)
+            block_io(fd, 0, bytes(2 * BLOCK))
+            block_io(fd, boundary - 2 * BLOCK, bytes(BLOCK) + RADIX_PAIR + bytes(BLOCK))
         elif kind == 'flush-map-flat-rewrite':
             block_io(fd, 0, PREFIX + bytes(BLOCK))
             block_io(fd, BOUNDARY, SECOND_PAYLOAD[:BLOCK] + bytes(BLOCK))
@@ -340,7 +352,10 @@ def scenario(cli, work, mode):
     two_level_rewrite = mode.startswith('flush-map-two-rewrite-')
     three_level_rewrite = mode.startswith('flush-map-three-rewrite-')
     prefix_rewrite = mode.startswith('flush-map-three-rewrite-prefix-')
-    rewrite_boundary = OUTER_RADIX_BOUNDARY if three_level_rewrite else RADIX_BOUNDARY
+    four_level_rewrite = mode.startswith('flush-map-four-rewrite-')
+    rewrite_boundary = (DEEP_RADIX_BOUNDARY if four_level_rewrite else
+                        OUTER_RADIX_BOUNDARY if three_level_rewrite else RADIX_BOUNDARY)
+    deep_extra = RADIX_BOUNDARY if mode.endswith('-over-budget') else BOUNDARY
     first_map = mode.startswith('flush-map-') and not (mode.endswith('-existing') or '-rewrite-' in mode)
     two_level_map = mode.startswith('flush-map-two-')
     fragmented = mode == 'leaves-eight-fragmented'
@@ -508,7 +523,7 @@ def scenario(cli, work, mode):
                        check=True, timeout=30)
             for volume in volumes:
                 size = RADIX_BOUNDARY + 2 * BLOCK if two_level_map else (12 if leaves > 8 else 8) << 20
-                if two_level_rewrite or three_level_rewrite:
+                if two_level_rewrite or three_level_rewrite or four_level_rewrite:
                     parents = 256 if mode.endswith('-deeper') else 4 if prefix_rewrite else 2
                     size = parents * rewrite_boundary + 2 * BLOCK
                 ok('volume', 'create', pool + '/' + volume, '--size',
@@ -533,8 +548,10 @@ def scenario(cli, work, mode):
                         block_io(fd, 0, PREFIX, write=True)
                     if flat_rewrite:
                         block_io(fd, BOUNDARY, SECOND_PAYLOAD[:BLOCK], write=True)
-                    if two_level_rewrite or three_level_rewrite:
+                    if two_level_rewrite or three_level_rewrite or four_level_rewrite:
                         block_io(fd, 2 * rewrite_boundary, DIRTY_BLOCK, write=True)
+                    if four_level_rewrite:
+                        block_io(fd, rewrite_boundary - BLOCK, DIRTY_BLOCK * 2, write=True)
                     if flush_discard:
                         block_io(fd, 2 * BLOCK, DISCARD_FLUSH_SEED, write=True)
                     if fragmented:
@@ -591,6 +608,9 @@ def scenario(cli, work, mode):
                 block = start('cross-large' if mode == 'cross-guarded' else 'cross', disks['volume'])
             elif flush_discard:
                 block = start(mode, disks['volume'])
+            elif four_level_rewrite:
+                kind = 'flush-map-four-rewrite-over-budget' if mode.endswith('-over-budget') else 'flush-map-four-rewrite'
+                block = start(kind, disks['volume'])
             elif three_level_rewrite:
                 kind = ('flush-map-three-rewrite-disjoint' if mode.endswith('-over-budget') else
                         'flush-map-three-rewrite-wide' if prefix_rewrite or mode.endswith('-wide') else
@@ -776,10 +796,14 @@ def scenario(cli, work, mode):
                                  + right + bytes(BLOCK))
                     elif flush_discard:
                         block_io(fd, 0, PREFIX + bytes(BLOCK) + discard_flush_image(mode) + bytes(BLOCK))
-                    elif two_level_rewrite or three_level_rewrite:
+                    elif two_level_rewrite or three_level_rewrite or four_level_rewrite:
                         block_io(fd, 0, bytes(2 * BLOCK))
                         block_io(fd, rewrite_boundary - 2 * BLOCK, bytes(BLOCK) + RADIX_PAIR + bytes(BLOCK))
                         block_io(fd, 2 * rewrite_boundary - BLOCK, bytes(BLOCK) + DIRTY_BLOCK + bytes(BLOCK))
+                        if four_level_rewrite:
+                            for offset in (BOUNDARY, RADIX_BOUNDARY):
+                                payload = PREFIX if offset == deep_extra else bytes(BLOCK)
+                                block_io(fd, offset - BLOCK, bytes(BLOCK) + payload + bytes(BLOCK))
                         if three_level_rewrite:
                             extra = (DISJOINT_PREFIX_WRITES if mode.endswith('-over-budget') else
                                      SHARED_PREFIX_WRITES if prefix_rewrite or mode.endswith('-wide') else
@@ -848,6 +872,8 @@ if __name__ == '__main__':
                                              'flush-map-three-rewrite-wide', 'flush-map-three-rewrite-plain',
                                              'flush-map-three-rewrite-prefix-serial', 'flush-map-three-rewrite-prefix-overlap',
                                              'flush-map-three-rewrite-prefix-over-budget', 'flush-map-three-rewrite-prefix-plain',
+                                             'flush-map-four-rewrite-serial', 'flush-map-four-rewrite-overlap',
+                                             'flush-map-four-rewrite-over-budget', 'flush-map-four-rewrite-plain',
                                              'flush-map-flat-rewrite-serial', 'flush-map-flat-rewrite-overlap',
                                              'flush-map-flat-rewrite-plain',
                                              'full-serial', 'full-overlap',
