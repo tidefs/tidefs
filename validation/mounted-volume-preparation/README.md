@@ -56,6 +56,12 @@ one of the same four leaf edits to another prefix, making ten possible
 nodes. FUSE must wait there. Use `flush-map-four-rewrite-plain` without
 instrumentation to check recovery.
 
+With `flush-map-level-three`, use `flush-map-four-first-serial` on the
+baseline and `flush-map-four-first-overlap` on the candidate. The same
+four-level layout now starts empty. `flush-map-four-first-over-budget`
+requires ten map nodes instead of nine and must still wait. Run
+`flush-map-four-first-plain` without the gate to check exact writes and holes.
+
 For `plan-serial`, `plan-overlap`, and `plan-fresh`, run `instrument.py
 SOURCE plan` before building. The gate holds the private leaf scan during
 a positioned overwrite of an already staged range. FUSE sync waits on the

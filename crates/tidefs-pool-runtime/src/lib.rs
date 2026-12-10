@@ -4321,12 +4321,16 @@ impl PoolVolume {
 
     #[must_use]
     pub fn can_capture_local_flush_map(&self) -> bool {
-        if self.root.map_root.is_none() {
-            return false;
+        self.root.map_root.is_some() && self.local_flush_map_fits(self.root.geometry.map_level())
+    }
+
+    // Each distinct ancestor prefix can require one node below the root,
+    // whether authenticated from the predecessor or encoded for the successor.
+    fn local_flush_map_fits(&self, level: u8) -> bool {
+        if level <= 1 {
+            // Both callers have already admitted at most eight dirty leaves.
+            return self.dirty_ranges.len() <= 8;
         }
-        // Each distinct ancestor prefix can require one authenticated
-        // node. Missing branches can only reduce the actual capture.
-        let level = self.root.geometry.map_level();
         let mut nodes = 0;
         for depth in 1..=level {
             let mut last = None;
@@ -4364,8 +4368,8 @@ impl PoolVolume {
     }
 
     /// Pack bounded edits across at most eight local leaves without touching the
-    /// Pool. An empty predecessor with up to two levels also needs no map reads,
-    /// so the successor map and semantic object can both be encoded here.
+    /// Pool. An empty predecessor needs no map reads, so a successor map
+    /// within the node budget and its semantic object can both be encoded here.
     /// No append space, receipts, or root are selected here.
     pub fn prepare_local_flush(&mut self) -> Option<PreparedLocalVolumeFlush<'_>> {
         if !self.can_prepare_local_flush() {
@@ -4375,7 +4379,7 @@ impl PoolVolume {
         let mut objects = Vec::new();
         let edits = self.pack_dirty_leaves(generation, volume_ranges::PAYLOAD_BLOCKS, &mut objects);
         let level = self.root.geometry.map_level();
-        let successor = if self.root.map_root.is_none() && level <= 1 {
+        let successor = if self.root.map_root.is_none() && self.local_flush_map_fits(level) {
             // With no committed predecessor there are no old children to load.
             // Reuse the same bottom-up encoder without access to the Pool.
             let map_root = prepare_volume_map(
@@ -9101,6 +9105,51 @@ mod tests {
         for (start, byte) in [(0, 0), (stride, 2), (2 * stride, 4)] {
             assert_eq!(live.read_blocks(&owner, start, 2).unwrap(), [[byte; BLOCK], [0; BLOCK]].concat());
         }
+    }
+
+    #[test]
+    fn prepared_first_four_level_map_bounds_encoding() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let radix = 256 * VOLUME_CHUNK_SIZE as u64;
+        let boundary = radix * 256 * 256;
+        owner.create_volume(
+            "vol", DatasetId::from_bytes([6; 16]), 2 * boundary + BLOCK as u64, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local,
+        ).unwrap();
+        let mut volume = owner.open_volume("vol").unwrap();
+        assert_eq!(volume.root.geometry.map_level(), 3);
+        assert!(volume.root.map_root.is_none());
+        let blocks = boundary / BLOCK as u64;
+        for block in [0, radix / BLOCK as u64, blocks - 1, blocks] {
+            volume.write_blocks(&owner, block, &[3; BLOCK]).unwrap();
+        }
+        assert!(matches!(volume.prepare_local_flush().unwrap().prepared.successor,
+            PreparedVolumeSuccessor::Leaves(edits) if edits.len() == 4));
+
+        // Move one of the four leaf edits to a path sharing three prefixes.
+        let mut volume = owner.open_volume("vol").unwrap();
+        let positions = [0, u64::from(BLOCKS), blocks - 1, blocks];
+        for block in positions {
+            volume.write_blocks(&owner, block, &[2; BLOCK]).unwrap();
+        }
+        let mut guarded = Vec::new();
+        let generation = next_generation(volume.root.generation).unwrap();
+        let expected = volume.prepare_volume_write(&owner, generation, &mut guarded).unwrap();
+        let prepared = volume.prepare_local_flush().unwrap();
+        assert!(matches!(&prepared.prepared.successor,
+            PreparedVolumeSuccessor::Ready(encoded) if encoded.root.map_root == expected));
+        assert_eq!(prepared.prepared.objects, guarded);
+        prepared.flush(&mut owner).unwrap();
+
+        let owner = reopen(owner);
+        let volume = owner.open_volume("vol").unwrap();
+        assert_eq!(volume.root.map_root, expected);
+        for block in positions {
+            assert_eq!(volume.read_blocks(&owner, block, 1).unwrap(), [2; BLOCK]);
+        }
+        assert_eq!(volume.read_blocks(&owner, 2 * blocks, 1).unwrap(), [0; BLOCK]);
     }
 
     #[test]

@@ -234,6 +234,24 @@ Theorem deep_prefix_budget_bounds_capture present rows :
   prefix_cost rows <= 8 -> 1 + present_prefix_cost present 0 rows <= 9.
 Proof. pose proof (present_prefix_cost_le present 0 rows). lia. Qed.
 
+(* With no predecessor, none of the recursive groups can request an old
+   node. New nodes are confined to the same groups; pruning can only drop
+   nodes. Charge one more for the possible root even if all edits are holes. *)
+Theorem first_deep_map_needs_no_capture_and_bounds_encoding rows emitted :
+  prefix_cost rows <= 8 ->
+  present_prefix_cost (fun _ _ => false) 0 rows = 0 /\
+  1 + present_prefix_cost emitted 0 rows <= 9.
+Proof.
+  intros Fits; split; [|now apply deep_prefix_budget_bounds_capture].
+  clear Fits.
+  assert (NoNodes : forall keys, filter (fun _ : nat => false) keys = []).
+  { induction keys; simpl; auto. }
+  assert (Empty : forall depth, present_prefix_cost (fun _ _ => false) depth rows = 0).
+  { induction rows as [|prefixes rest IH]; intro depth; simpl; [reflexivity |].
+    now rewrite NoNodes, IH. }
+  apply Empty.
+Qed.
+
 (* The Pool batch verifies dependencies before publication begins. An uncertain
    write ends this owner; recovery may select either complete root, never the
    new root over failed preparation. Device barriers are assumed, not proved. *)
