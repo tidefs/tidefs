@@ -9516,7 +9516,17 @@ impl Pool {
         self.health = compute_health(&self.devices);
         self.record_health_transitions();
         before_unscoped();
-        self.sync_all()
+        if !self.has_complete_raw_protection_mirror() {
+            return self.sync_all();
+        }
+        self.check_pool_full_sync_admission()?;
+        let [left, right] = self.devices.as_mut_slice() else { unreachable!("checked mirror roster") };
+        // Both selectors are accepted and the Pool has staged its reclaim
+        // handoff. Keep the existing full drain on each disjoint Store; the
+        // bounded shared checkpoint fences errors only after joining both.
+        Self::run_direct_mirror_member_pair(
+            &self.worker_budget, left, right, DeviceImpl::sync_all, DeviceImpl::sync_all,
+        )
     }
 
     fn direct_raw_dependency_frontier(&self) -> Option<u64> {
@@ -11961,10 +11971,14 @@ impl Pool {
             && self.devices[0].store().full_sync_only_barriers_raw_member()
     }
 
+    fn check_pool_full_sync_admission(&self) -> Result<()> {
+        self.ensure_writable("pool sync_all")?;
+        self.validate_receipt_generation_high_water()
+    }
+
     /// Flush all devices.
     pub fn sync_all(&mut self) -> Result<()> {
-        self.ensure_writable("pool sync_all")?;
-        self.validate_receipt_generation_high_water()?;
+        self.check_pool_full_sync_admission()?;
         for device in &mut self.devices {
             device.sync_all()?;
         }
