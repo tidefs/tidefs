@@ -405,6 +405,11 @@ owner recovers the acknowledged live and snapshot bytes. The transition adds
 exact pair reads before selector overwrite; it adds no layout bit or durable
 wait. `RawCheckpointActivation.v` checks the paired-witness rule.
 
+**Taken — session 926a, raw span successor witness.** On ordinary named
+Linux ublk, lose the first new raw span selector during the second sync.
+Check the live completion, exact paired authority and independent cold
+recovery. No receipt publication, replay sizing, or disk format change.
+
 **Cold raw span selector repair rechecks its survivor.** The ordinary named
 ublk owner previously retained authority from cold recovery: after one selector
 was already missing, erasing the observed survivor after attach let the first
