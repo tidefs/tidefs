@@ -155,7 +155,7 @@ fn detached_partial_hole_overwrite_keeps_zero_hole_and_rejects_stale_patch() {
         fs.write_file_by_inode(inode, offset as u64, &patch).unwrap();
         let initial = fs.prepare_initial_detached_manifest(inode).unwrap().unwrap();
         let mut image = fs.pin_detached_file(inode, initial.read().unwrap()).unwrap().unwrap();
-        assert!(matches!(image.predecessors, Some(CapturedChunkPredecessors::LeasedHoleWithManifest { index: 1, .. })));
+        assert!(matches!(image.predecessors, Some(CapturedChunkPredecessors::LeasedHolesWithManifest { index: 1, right_len: None, .. })));
         let mut prepared = image.encode().unwrap().unwrap();
         assert!(prepared.retained_manifest.is_some());
         let zero = patch[0] == 0;
@@ -177,6 +177,54 @@ fn detached_partial_hole_overwrite_keeps_zero_hole_and_rejects_stale_patch() {
         expected[offset..offset + patch.len()].copy_from_slice(&patch);
         assert_eq!(fs.read_file("/file").unwrap(), expected);
     }
+}
+
+#[test]
+#[cfg(not(feature = "policy-observation"))]
+fn detached_two_holes_keep_zero_allocation_and_refuse_a_stale_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member.img");
+    fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let mut fs = LocalFileSystem::open_with_block_devices(
+        dir.path(), &[member], StoreOptions::default(), RootAuthenticationKey::demo_key(),
+    ).unwrap();
+    let inode = fs.create_file("/file", 0o600).unwrap().inode_id;
+    let grain = content_chunk_size() as usize;
+    let mut expected = vec![0x31; 4 * grain];
+    expected[grain..3 * grain].fill(0);
+    fs.write_file_by_inode(inode, 0, &expected).unwrap();
+    fs.sync_inode(inode).unwrap();
+
+    let offset = grain + grain / 2;
+    let mut patch = vec![0; grain];
+    patch[grain / 2..].fill(0x52);
+    let select = |owner: &mut LocalFileSystem| {
+        let initial = owner.prepare_initial_detached_manifest(inode).unwrap().unwrap().read().unwrap();
+        owner.pin_detached_file(inode, initial).unwrap().unwrap()
+    };
+    fs.write_file_by_inode(inode, offset as u64, &patch).unwrap();
+    let mut stale = select(&mut fs);
+    assert!(matches!(stale.predecessors, Some(CapturedChunkPredecessors::LeasedHolesWithManifest {
+        index: 1, right_len: Some(_), ..
+    })));
+    assert!(stale.encode().unwrap().unwrap().retained_manifest.is_some());
+    // Replace the same extent, changing its right half but not the left.
+    patch[grain / 2..].fill(0x63);
+    fs.write_file_by_inode(inode, offset as u64, &patch).unwrap();
+    assert!(!fs.detached_file_image_is_current(inode, &stale));
+    let mut fresh = select(&mut fs);
+    let prepared = fresh.encode().unwrap().unwrap();
+    assert!(fs.detached_file_image_is_current(inode, &fresh));
+    fs.flush_write_buffer_with_prepared(inode, Some(prepared)).unwrap();
+    fs.sync_inode(inode).unwrap();
+    let live = fs.inode(inode).unwrap();
+    let ContentLayout::Chunked(layout) = fs.mounted_content_reader().read_layout(inode, &live).unwrap() else {
+        panic!("expected chunked file layout");
+    };
+    assert!(find_chunk_in_manifest(&layout, 1).is_none());
+    assert!(find_chunk_in_manifest(&layout, 2).is_some());
+    expected[offset..offset + grain].copy_from_slice(&patch);
+    assert_eq!(fs.read_file("/file").unwrap(), expected);
 }
 
 #[test]
@@ -474,7 +522,7 @@ fn detached_sparse_tail_append_preserves_holes_and_rejects_stale_suffix() {
     fs.write_file_by_inode(inode, eof as u64, &suffix).unwrap();
     let first = fs.prepare_initial_detached_manifest(inode).unwrap().unwrap();
     let mut stale = fs.pin_detached_file(inode, first.read().unwrap()).unwrap().unwrap();
-    assert!(matches!(stale.predecessors, Some(CapturedChunkPredecessors::LeasedHoleWithManifest { index: 2, .. })));
+    assert!(matches!(stale.predecessors, Some(CapturedChunkPredecessors::LeasedHolesWithManifest { index: 2, right_len: None, .. })));
     assert!(stale.encode().unwrap().unwrap().retained_manifest.is_some());
     fs.write_file_by_inode(inode, boundary as u64, &[0x52; 4096]).unwrap();
     assert!(!fs.detached_file_image_is_current(inode, &stale));

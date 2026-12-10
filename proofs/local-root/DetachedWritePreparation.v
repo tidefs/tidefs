@@ -495,6 +495,17 @@ Proof. destruct sparse; cbn; intuition discriminate. Qed.
 Definition partial_chunk_byte (old patch : nat -> nat) start len i :=
   if (start <=? i) && (i <? start + len) then patch (i - start) else old i.
 
+Theorem two_verified_holes_supply_no_predecessor_bytes old patch split start len i :
+  (forall j, j < split -> old j = 0) ->
+  (forall j, split <= j -> old j = 0) ->
+  partial_chunk_byte (fun _ => 0) patch start len i =
+  partial_chunk_byte old patch start len i.
+Proof.
+  intros Left Right. unfold partial_chunk_byte.
+  destruct ((start <=? i) && (i <? start + len)); [reflexivity|].
+  destruct (Nat.lt_ge_cases i split); symmetry; auto.
+Qed.
+
 Theorem one_sided_chunk_overwrite_preserves_unwritten_bytes old patch start len i :
   i < start \/ start + len <= i ->
   partial_chunk_byte old patch start len i = old i.
