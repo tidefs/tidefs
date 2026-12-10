@@ -6685,6 +6685,16 @@ and `ReclaimDebtFold.v` check ordered replacement, bounded admission,
 concurrent additions during a fold, and selected-state refusal. The
 mounted writer, allocator, selector, and shipped recovery are unchanged.
 
+**Shipped reclaim recovery baseline.** On Linux FUSE, after 64
+acknowledged overwrites and owner loss, the unmodified shared-prepare
+build (`tidefs/tidefs@e4aeaa34d`) reopened with the exact updated file
+and unrelated file. The cold read trace identified the selected reclaim
+index and its 209 pages. Flipping one payload byte in an exact page on
+disposable copies refused both ordinary read-only and writable mounts.
+Restoring that byte on each copy recovered the exact files. This is a
+baseline for the proposed fold, not a fold or power-loss test. Run log
+SHA-256: `3031694fbe74d218b60dc7fb32f342e6947a69df437a07ee554565763f564863`.
+
 On a fresh matched Linux rerun after shared prepare (`tidefs/tidefs@e4aeaa34d`),
 TideFS still missed the foreground gate: 25.84 operations/s versus 91.21
 on OpenZFS, and 197.93 versus 81.14 ms p95 for write plus `fsync`. All six
