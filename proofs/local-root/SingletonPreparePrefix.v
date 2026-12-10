@@ -107,3 +107,45 @@ Proof. destruct first, second, authority; simpl; intuition discriminate. Qed.
 Print Assumptions coverage_requires_both_selectors_and_no_other_work.
 Print Assumptions work_or_new_carrier_requires_full_barrier.
 Print Assumptions selection_or_authority_failure_refuses.
+
+(* The verified prefix read and selector preparation are in one exclusive
+   owner turn. Exact location binds the member/window, record offset, key,
+   birth and framing. At that location, a successful untransformed prefix
+   observation returns the same committed bytes as a separate read; the
+   model does not assert that a device stays healthy after observation. *)
+Section PreparedRootReadback.
+Context {Location Bytes : Type}.
+Variable equal_location : Location -> Location -> bool.
+Variable equal_bytes : Bytes -> Bytes -> bool.
+Hypothesis locations_equal : forall a b, equal_location a b = true <-> a = b.
+Hypothesis bytes_equal : forall a b, equal_bytes a b = true <-> a = b.
+
+Definition exact_prepared_root verified read_checks current observed payload expected :=
+  verified && equal_location current observed && equal_bytes payload expected && read_checks.
+
+Theorem reused_prepared_root_matches_fresh_observation
+    verified read_checks current observed payload expected (observe : Location -> Bytes) :
+  observe observed = payload ->
+  exact_prepared_root verified read_checks current observed payload expected = true ->
+  observe current = expected /\ read_checks = true.
+Proof.
+  unfold exact_prepared_root. intros Read Exact.
+  repeat rewrite andb_true_iff in Exact.
+  destruct Exact as [[[Verified SameLocation] Payload] ReadChecks].
+  apply locations_equal in SameLocation. apply bytes_equal in Payload. subst. auto.
+Qed.
+
+Theorem reused_prepared_root_refuses_wrong_location
+    verified read_checks current observed payload expected :
+  current <> observed ->
+  exact_prepared_root verified read_checks current observed payload expected = false.
+Proof.
+  intro Wrong. unfold exact_prepared_root.
+  destruct (equal_location current observed) eqn:E.
+  - apply locations_equal in E. contradiction.
+  - now repeat rewrite andb_false_r.
+Qed.
+End PreparedRootReadback.
+
+Print Assumptions reused_prepared_root_matches_fresh_observation.
+Print Assumptions reused_prepared_root_refuses_wrong_location.
