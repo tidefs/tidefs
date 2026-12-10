@@ -9520,9 +9520,22 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, mounted sync publication phases:** split the existing
-owner-held checkpoint workload into content drain, signed transaction staging,
-strict validation and root publication. Private markers only; no runtime changes.
+Private phase markers on `tidefs/tidefs@22b25c5de`, without syscall tracing,
+showed 32 root publications in each serial 8 MiB run and four in each
+eight-file fan-in run. The ready-content drain took 38–48% of owner-held
+time in the fan-in runs; root publication took 15–20%, versus 30–32% in
+serial runs. Across the four marked runs, strict Pool batch readback
+took 2–6% and signed successor staging took 2–11%. The drain and batch
+phases nest, so these percentages cannot be added.
+
+All four marked runs and two marker-disabled controls verified every byte
+after clean read-only reopen. This is diagnostic, not timing qualification:
+guest CPU steal was 32–34%, and even the lightweight markers were not shown
+to be timing-neutral. Preserve exact verification and all barriers. For the
+concurrent case, first separate ready-content planning from the protected
+writes and prepare barrier; retain the existing drain and bound the work
+before it reaches the owner. No runtime change. Summary SHA-256:
+`40fdb77d50d6c8c030313c88f5e7942764c1373a33872d6daec39c6b2a4e4541`.
 
 The mounted checkpoint trace on `tidefs/tidefs@22b25c5de` put 96–99% of
 file-sync callback time under the Pool owner and 0.15–2.02% in acquisition.
