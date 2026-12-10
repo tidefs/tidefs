@@ -16299,14 +16299,17 @@ After restoring replies, two retries returned the same committed index.
 A distinct writer read the exact two old blocks and wrote and read a third.
 No FUSE change, forced release, or voter membership change.
 
-**Taken — session nine, planned block holder recall:** let an operator
-request recall of one exact live block grant using that holder's enrolled
-key, without starting a second holder or minting a return permit. Use the
-existing quorum self-close authority; distinguish confirmed recall from
-confirmed return. Exercise an open ublk device, a competing writer, and
-refusal under minority or a wrong identity. Scope: the block CLI and its
-existing recall protocol, not FUSE, cross-holder administration, forced
-fencing, key rotation, or voter membership.
+`cluster volume-recall` requests recall of an exact block grant using
+that holder's enrolled key. It reports a committed recall index, not a
+return or fence. With installed CLI `2d94f69d6` (SHA-256
+`7b16b050e44e2bb117b8d80f36559924c3354a90b2fd726bcd3851443f808907`),
+the minority gave no confirmation and the restored majority showed the
+original grant still open. A wrong key and wrong serial refused. With
+the exact recall committed and the old Linux device still pinned, a
+distinct writer queued but could not attach. Only after drain and return
+did it read the two original blocks and write and read a third. The
+five-kernel runner uses `--planned-recall --blocks 2`. No cross-holder
+administration, force release, FUSE change, or voter membership change.
 
 **Taken — session nine, block admission roster:** seal the three holder
 service identities and the sorted holder identities, incarnations, and roles
