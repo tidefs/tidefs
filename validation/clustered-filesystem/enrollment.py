@@ -56,12 +56,12 @@ def main():
     enroll(1, absent, root, create=True, refusal='FilesystemVoterBound')
     require(not absent.exists(), 'bound member was assigned a new journal')
 
-    member, common = lab.member(1)
+    member, _ = lab.member(1)
     before = fingerprint(member)
     mount = args.work / 'refused'
     mount.mkdir()
     for flag in ('--read-only', '--canonical-edit'):
-        result = lab.run('pool', 'mount', POOL, mount, *common, '--filesystem', FS, flag, check=False)
+        result = lab.run(*lab.probe_args(1, mount, flag), check=False)
         require(result.returncode == 1 and b'FilesystemVoterBound' in result.stderr
                 and not mount.is_mount(), f'local mount did not refuse: {result.stderr!r}')
     require(fingerprint(member) == before, 'ordinary operation changed the bound member')

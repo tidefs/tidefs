@@ -7320,6 +7320,48 @@ the prior durable bytes and the failed block write left a hole.
 | Gate input list | `36e7f7a103a6c187bf3705736df4bba5f4ab793b9347e2ed8b8f55175844d7ae` |
 | Media and console manifest | `10720fe2589b75bf74cab73edd679d5bbfe12848b044b5e18838422a521fe794` |
 
+### M5: clustered FUSE and ublk recovery after the mount command split
+
+The installed package from `fe7f82139a57d0719b50d756d0585a1d107a4273`
+passed raw-member seed and enrollment after moving the fixture's local
+mounts off the retired `pool mount`. The replacement is a development
+probe only. Both local probe modes still refused a voter-bound member
+without changing its bytes. The Linux client VMs used the packaged
+clustered FUSE command, not the probe.
+
+With only one voter alive, the mounted client refused a read, overwrite,
+file sync and directory sync with `EIO`. It recovered through the same
+open descriptor after all three voters restarted. In a separate run,
+the leader stopped after committing the first edit but before its reply
+reached the client. The pending edit returned `EIO`, then recovered
+through the surviving quorum. In each run all three original members
+reopened with exactly one overwrite at index 3, and a replacement
+holder verified the bytes and returned its grant.
+
+The second-edit lost-reply run did **not** qualify: the reply was withheld
+on a different connection from the first edit. The warm-stream assertion
+stopped the run before cold verification; the first-edit control does not
+substitute for it. The stream has a 100 ms client reuse window, but the
+cause of the different connection was not established.
+
+In two separate ublk runs, Linux acknowledged and read back 8 and 1,024
+exact blocks before all three voter VMs stopped. After restart, a lone
+voter refused a grant. A fresh reader verified every block over software
+RoCEv2 in both runs after quorum formed, and both the reader and the frame
+source returned their grants. The switch observed traffic in both
+directions. These were separate kernels on one physical host, not
+physical power cuts or matched throughput runs. The ublk run used the
+listed fixture revision; it predates the fixture switch to the new public
+deployment generator.
+
+| Remote artifact (`cluster-same-package.436EpTjh`, `retry.BvqGNOYh`) | SHA-256 |
+| --- | --- |
+| Installed `tidefsctl` | `d0cb80f62fbf7ee2b26c9df31aaed31655a70751409739962eaf5f95e558dade` |
+| Validation inputs | `ceb2903c7282705c9c231ae5580a17061b8a89dffe01ffdcc26ed9d0137ba8c3` |
+| Seed, enrollment, minority and unqualified warm run log | `4c9a09507a025c3d7f2bffaaa5180acf03a6e992513afda388aa63d1d23d99f8` |
+| First-edit lost-reply control log | `a2031034974ee4d2e59137043c396a3c04a4deb0ad7c4084528455e16c325bc7` |
+| Both ublk recovery runs and media and switch hashes | `f6856cb6d88db12f851fa5281246b60abf400b00440b6fe1dcf4c0a0aa9c3e93` |
+
 ### M5: clustered FUSE minority and cold recovery on the ARM64 virtiofs package
 
 The installed `tidefsctl` from `598684abd0773b4a650c16e15181009df7646042`

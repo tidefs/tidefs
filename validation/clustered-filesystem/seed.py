@@ -53,14 +53,18 @@ class Lab:
         self.run('pool', 'create', POOL, *common, '--file-devices', '--member-bytes', '8388608')
         self.run('filesystem', 'create', f'{POOL}/{FS}', *common)
 
+    def probe_args(self, label, mount, mode):
+        _, common = self.member(label)
+        return ('filesystem', 'probe-canonical-fuse', POOL, mount, *common,
+                '--filesystem', FS, mode)
+
     @contextmanager
     def mounted(self, label):
-        _, common = self.member(label)
         mount = self.work / f'mount-{label}'
         mount.mkdir(exist_ok=True)
         with (self.work / f'fuse-{label}.log').open('ab') as log:
-            p = sp.Popen([self.cli, 'pool', 'mount', POOL, mount, *common,
-                          '--filesystem', FS, '--canonical-edit'], stdout=log, stderr=log)
+            p = sp.Popen([self.cli, *self.probe_args(label, mount, '--canonical-edit')],
+                         stdout=log, stderr=log)
             try:
                 deadline = time.monotonic() + 10
                 while not mount.is_mount():
