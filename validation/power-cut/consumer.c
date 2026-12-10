@@ -224,15 +224,30 @@ static void map_page(int fd, off_t offset, unsigned char byte, int write)
     }
 }
 
+static int span_generation(int raw, uint64_t *generation)
+{
+    unsigned char first[88], second[88];
+    if (pread(raw, first, sizeof first, 274432) != sizeof first ||
+        pread(raw, second, sizeof second, 278528) != sizeof second ||
+        memcmp(first, "TFRAWSEL", 8) || memcmp(first, second, sizeof first))
+        return 0;
+    uint64_t raw_generation;
+    memcpy(&raw_generation, first + 8, sizeof raw_generation);
+    *generation = le64toh(raw_generation);
+    return *generation != 0;
+}
+
 /* Keep the same direct descriptor open from the first overwrite through the
  * host crash marker. Use distinct nonzero pages so reuse can't pass on holes. */
-static void volume_reuse(const char *phase, const char *path)
+static void volume_reuse(const char *phase, const char *path, const char *member)
 {
     enum { PAGES = 32, RUN = 4096, NEW_AT = 3072 };
     const off_t base = 1 << 20, fresh = 2 << 20, guard = 4 << 20;
     int seed = !strcmp(phase, "volume-reuse-seed");
     int churn = !strcmp(phase, "volume-reuse-churn");
+    int retry = !strcmp(phase, "volume-reuse-retry");
     int snapshot = !strcmp(phase, "volume-reuse-snapshot");
+    churn |= retry;
     CHECK(seed || churn || snapshot || !strcmp(phase, "volume-reuse-verify"));
     int fd = open(path, (seed || churn ? O_RDWR : O_RDONLY) | O_DIRECT | O_NOFOLLOW);
     CHECK(fd >= 0);
@@ -242,6 +257,10 @@ static void volume_reuse(const char *phase, const char *path)
         CHECK(close(fd) == 0);
         return;
     }
+    CHECK(retry == (member != NULL));
+    int raw = retry ? open(member, O_RDONLY | O_NOFOLLOW) : -1;
+    CHECK(!retry || raw >= 0);
+    int injected = 0;
     _Alignas(FRAME) unsigned char page[FRAME];
     for (unsigned write = 1; churn && write <= RUN; ++write) {
         uint64_t state = UINT64_C(0xbde3b9dd83575141) + write;
@@ -254,6 +273,31 @@ static void volume_reuse(const char *phase, const char *path)
         if (pwrite(fd, page, FRAME, base + ((write - 1) % PAGES) * FRAME) != FRAME || fdatasync(fd)) {
             fprintf(stderr, "overwrite %u: %s\n", write, strerror(errno));
             exit(1);
+        }
+        if (retry && !injected && write >= 512 && write < NEW_AT) {
+            uint64_t before = 0, after = 0;
+            CHECK(span_generation(raw, &before));
+            int arm = open("/fail-idle-retirement-read-once",
+                           O_WRONLY | O_CREAT | O_EXCL, 0600);
+            CHECK(arm >= 0 && close(arm) == 0);
+            for (unsigned wait = 0; wait < 8 && !access("/fail-idle-retirement-read-once", F_OK); ++wait)
+                usleep(10000);
+            if (access("/fail-idle-retirement-read-once", F_OK)) {
+                CHECK(errno == ENOENT);
+                injected = 1;
+                for (unsigned wait = 0; wait < 300; ++wait) {
+                    if (span_generation(raw, &after) && after > before) break;
+                    usleep(10000);
+                }
+                if (after <= before) {
+                    puts("M2:ublk-idle-retirement-no-retry");
+                    exit(1);
+                }
+                printf("M2:ublk-idle-retirement-retried before=%llu after=%llu\n",
+                       (unsigned long long)before, (unsigned long long)after);
+            } else {
+                CHECK(unlink("/fail-idle-retirement-read-once") == 0);
+            }
         }
         if (write == NEW_AT) {
             map_page(fd, fresh, 0, 0);
@@ -274,6 +318,8 @@ static void volume_reuse(const char *phase, const char *path)
     }
     map_page(fd, guard, 119, 0);
     map_page(fd, fresh, snapshot ? 0 : 193, 0);
+    CHECK(!retry || injected);
+    if (raw >= 0) CHECK(close(raw) == 0);
     if (churn) {
         puts("M2:standalone-reuse-4096-exact");
         CHECK(fflush(stdout) == 0);
@@ -783,8 +829,8 @@ int main(int argc, char **argv)
         CHECK(pwrite(9, page, FRAME, 0) == FRAME && fsync(9) == 0);
     } else if (strcmp(argv[1], "volume-fence-held-verify") == 0 && argc == 3)
         fence_pages(9, 0x57);
-    else if (strncmp(argv[1], "volume-reuse-", 13) == 0 && argc == 3)
-        volume_reuse(argv[1], argv[2]);
+    else if (strncmp(argv[1], "volume-reuse-", 13) == 0 && (argc == 3 || argc == 4))
+        volume_reuse(argv[1], argv[2], argc == 4 ? argv[3] : NULL);
     else if (strncmp(argv[1], "volume-map-", 11) == 0 && argc == 3)
         volume_map(argv[1], argv[2]);
     else if (strncmp(argv[1], "volume-fence-", 13) == 0 && argc == 3)

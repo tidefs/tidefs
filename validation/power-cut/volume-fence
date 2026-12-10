@@ -317,7 +317,7 @@ witness-refuse|witness-refuse-body)
     esac
     exit 0
     ;;
-reuse-churn)
+reuse-churn|reuse-retry)
     [ "$("$bb" cat /sys/block/vda/size)" = 32768 ] && [ ! -e /dev/vdb ]
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda
     tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
@@ -325,8 +325,13 @@ reuse-churn)
     m2-consumer volume-reuse-seed /dev/ublkb0
     close_disk
     tidefsctl snapshot create "$volume@before" --devices /dev/vda
+    if [ "$phase" = reuse-retry ]; then export LD_PRELOAD=/checkpoint-cut.so; fi
     attach
-    m2-consumer volume-reuse-churn /dev/ublkb0
+    if [ "$phase" = reuse-retry ]; then
+        m2-consumer volume-reuse-retry /dev/ublkb0 /dev/vda
+    else
+        m2-consumer volume-reuse-churn /dev/ublkb0
+    fi
     exit 1
     ;;
 reuse-cold)

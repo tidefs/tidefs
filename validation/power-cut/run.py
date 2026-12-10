@@ -74,7 +74,8 @@ def stage(opts, dst):
             injector = 'checkpoint-cut'
         elif opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness:
             files.append((here / 'volume-fence', 'volume-fence'))
-            injector = 'checkpoint-cut' if opts.ordinary_ublk_receipt_witness else None
+            injector = 'checkpoint-cut' if (opts.ordinary_ublk_receipt_witness or
+                                              opts.raw_retirement_read_retry) else None
         elif opts.ordinary_ublk_fence or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse:
             files.append((here / 'volume-fence', 'volume-fence'))
             injector = 'checkpoint-cut'
@@ -747,6 +748,8 @@ def main():
                        help='cut a two-member ordinary Pool after file and named-volume sync')
     modes.add_argument('--ordinary-ublk-reuse', action='store_true',
                        help='churn one raw member on a standalone disk and check its cold snapshot')
+    p.add_argument('--raw-retirement-read-retry', action='store_true',
+                   help='with --ordinary-ublk-reuse, fail one idle retirement read')
     modes.add_argument('--ordinary-ublk-receipt-witness', action='store_true',
                        help='test exact recovery or refusal after loss of standalone receipt selectors')
     modes.add_argument('--ordinary-ublk-prefix', action='store_true',
@@ -830,6 +833,8 @@ def main():
     # Both modes share the same guest and snapshot corruption regression.
     opts.volume_scrub |= opts.volume_scrub_mirror
     opts.volume_snapshot_scrub |= opts.volume_scrub
+    if opts.raw_retirement_read_retry and not opts.ordinary_ublk_reuse:
+        p.error('--raw-retirement-read-retry requires --ordinary-ublk-reuse')
     if opts.require_mirror_batch and not (opts.mixed_mirror and opts.mixed_receipt and not opts.mixed_erasure):
         p.error('--require-mirror-batch requires a replicated --mixed-mirror with --mixed-receipt')
     if opts.raw_receipt_final_witness and (not opts.ordinary_ublk_fence or opts.raw_span_cold_repair
@@ -884,8 +889,12 @@ def main():
         disk = dst / 'singleton.raw'
         with disk.open('xb') as image:
             image.truncate(16 << 20)
-        boot(opts, 'volume-fence-reuse-churn', disk,
-             cut_when=('M2:standalone-reuse-new-block', 'M2:standalone-reuse-4096-exact'))
+        phase = 'reuse-retry' if opts.raw_retirement_read_retry else 'reuse-churn'
+        retried = ('M2:ublk-idle-retirement-read-failed ', 'M2:ublk-idle-retirement-retried ') \
+            if opts.raw_retirement_read_retry else ()
+        boot(opts, f'volume-fence-{phase}', disk,
+             cut_when=(*retried, 'M2:standalone-reuse-new-block', 'M2:standalone-reuse-4096-exact'),
+             forbid=('M2:ublk-idle-retirement-no-retry',))
         verify_inventory_selectors(disk)
         boot(opts, 'volume-fence-reuse-cold', disk,
              expect=('M2:standalone-reuse-live-cold-exact',

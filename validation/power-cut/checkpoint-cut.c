@@ -303,6 +303,24 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
     ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
     if (!real) _exit(43);
     ssize_t n = real(fd, buf, count, offset);
+    // The consumer issues no I/O while armed. On the background thread,
+    // fail a historical receipt header, not a readback after publication.
+    if (n == 96 && gettid() != getpid() && !memcmp(buf, "VLOSREC1", 8) &&
+        ((const unsigned char *)buf)[15] == 2 &&
+        !memcmp((const unsigned char *)buf + 56, "TFSPRCPT", 8) &&
+        !access("/fail-idle-retirement-read-once", F_OK)) {
+        struct stat target, opened;
+        unsigned char selected[80];
+        if (stat("/dev/vda", &target) || fstat(fd, &opened)) _exit(91);
+        uint64_t birth = le64_at((const unsigned char *)buf + 16);
+        if (S_ISBLK(opened.st_mode) && opened.st_rdev == target.st_rdev &&
+            real(fd, selected, sizeof selected, 282624) == sizeof selected &&
+            birth < le64_at(selected + 8) && unlink("/fail-idle-retirement-read-once") == 0) {
+            mark("ublk-idle-retirement-read-failed", offset, birth);
+            errno = EIO;
+            return -1;
+        }
+    }
     if (fd == root_readback.fd && n > 0) {
         if (offset == root_readback.start && (size_t)n == root_readback.len) {
             ++root_readback.prefixes;
