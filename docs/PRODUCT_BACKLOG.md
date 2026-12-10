@@ -1359,6 +1359,12 @@ lost the owner immediately after that sync and reopened read-only with all
 remained about 16 s. This checks two owner cuts, not physical power loss
 or a new OpenZFS comparison.
 
+**Taken — session three, wide raw recovery framing:** compare a bounded
+read window for dense framing during cold raw-member replay on Linux
+FUSE. The reader must still apply the original ordered framing, receipt
+and selected-root checks, with exact reads on speculation failure and no
+changes to online checkpoint I/O or mounted access admission.
+
 Cold selected-root recovery (`57baec62`) now uses bounded pinned singleton
 member reads to verify large files with two budgeted workers. Each selected
 chunk still needs exact receipt selection and recheck, stored-frame and
