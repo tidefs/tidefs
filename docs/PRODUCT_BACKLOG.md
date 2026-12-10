@@ -2429,6 +2429,13 @@ package and matched workload; removing the guard is not an acceptance test.
 Held-read run: `bc1ddc7dc7e41ca96dc43d5bff255a99d3295b0be199356e786f2bbc81f70050`.
 Stack attribution and exact reopen: `0728d86b20e86ed80e8ad307fce9b81ecbb7ca80ba4e124a0a1a37eeada39a97`.
 
+**Taken — session four, buffered patch descriptors.** Share one borrowed
+patch list between the local writeback caller and mounted content publisher.
+Check the default package on ordinary FUSE partial overwrite and sparse
+reopen. This does not change policy admission, detached reads, placement,
+root publication, or copy-file-range seals. The observer remains under the
+Pool owner; the feature guard stays until separately justified.
+
 **Detached first FUSE manifest receipt verification:** on one raw member,
 pin the exact predecessor and receipt locations under the Pool owner and
 verify both outside it. Use the guarded read if the plan cannot prove the
