@@ -1827,14 +1827,28 @@ attempt must bind a new read to its exact root and receipt within that
 credit; it cannot reuse the old read ticket or evidence. If the read
 was issued or its disposition is unknown, do not renew in this lane.
 
-The signed serial fixture now distinguishes those outcomes using the
-ordinary publisher on Linux raw members. A stale capture refused even
-when a damaged staged root failed strict verification under a current
-capture. After restoring the bytes, a different receipt also returned
-`false`; only the exact receipt selected the successor. The fixture
-checks the decision order, not the number of reads. A bounded caller
-must carry the reason and the issue state from the same owner decision;
-do not infer them from `false` or make another probe after refusal.
+Two traces of the signed serial fixture on Linux loop members put the
+refusal boundary at the member. The stale capture returned `false`
+without a member call. A current capture with the wrong staged receipt
+also returned `false`, but only after reading the 416-byte root frame
+between two reads of its 493-byte receipt frame. A damaged root under
+the current capture issued the same three reads and returned a Store
+error. None of the three refusal cases wrote or synced the member.
+The exact receipt selected and reopened the successor, preserving the
+prior snapshot. Its publication alone issued 23 reads (7,388 bytes),
+four writes, and five syncs in each trace. These counts describe the
+observed fixture, not a quote or a bound on the ordinary publisher.
+
+A bounded caller must carry the reason and the issue state from the
+same owner decision. Only a proven stale capture before issue can
+transfer unused final-read credit to a new attempt. Charge an issued
+read even if it finds damage or a receipt mismatch. Neither refusal
+selects a successor. If a canonical write may have started, recover
+the selection before attempting another write. Don't re-probe to
+classify a `false` result. The stale check
+stays local to the Pool: it saves needless reads on a small host and
+doesn't queue work on a contended member at checkpoint scale. The
+successful path still needs its own bounded I/O plan.
 
 [RebakeRenewalBudget.v](../../proofs/local-root/RebakeRenewalBudget.v)
 checks that two validation attempts and the final read fit one grant
