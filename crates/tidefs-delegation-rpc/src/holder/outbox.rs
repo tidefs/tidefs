@@ -4,6 +4,7 @@
 use super::*;
 use crate::RECORD_BYTES;
 use ring::{hkdf, hmac};
+use rustix::fs::{flock, FlockOperation};
 use std::{io::Read, path::PathBuf};
 const CONTEXT: &[u8] = b"TideFS/local/drained-return/v1";
 fn invalid() -> io::Error {
@@ -30,31 +31,55 @@ fn mac_key(leaf: &CertificateDer<'_>, key: &PrivateKeyDer<'_>) -> hmac::Key {
 pub(super) struct Outbox {
     dir: PathBuf,
     key: hmac::Key,
-    last: Mutex<Option<Recall>>,
 }
 impl Outbox {
     pub(super) fn new(dir: PathBuf, leaf: &CertificateDer<'_>, key: &PrivateKeyDer<'_>) -> Self {
         Self {
             dir,
             key: mac_key(leaf, key),
-            last: Mutex::new(None),
         }
     }
-    fn save(&self, r: &Recall) -> io::Result<()> {
-        // Serialize only writers to this slot, never holder admission or recall.
-        let mut last = self
-            .last
-            .lock()
-            .map_err(|_| io::Error::other("return outbox poisoned"))?;
-        if let Some(old) = last.as_ref() {
-            if old != r
-                && (r.grant < old.grant
-                    || r.correlation <= old.correlation
-                    || r.term < old.term
-                    || r.config < old.config)
-            {
-                return Err(invalid());
-            }
+    fn marker(&self, scope: Scope) -> io::Result<File> {
+        let path = self.dir.join(name(scope, "once"));
+        let meta = std::fs::symlink_metadata(&path)?;
+        if !meta.is_file() || meta.len() != 0 {
+            return Err(invalid());
+        }
+        File::open(path)
+    }
+    fn load(&self, scope: Scope) -> io::Result<Recall> {
+        let path = self.dir.join(name(scope, "returned"));
+        let meta = std::fs::symlink_metadata(&path)?;
+        if !meta.is_file() || meta.len() != (RECORD_BYTES + 32) as u64 {
+            return Err(invalid());
+        }
+        let mut file = File::open(path)?;
+        let mut raw = [0; RECORD_BYTES];
+        let mut tag = [0; 32];
+        file.read_exact(&mut raw)?;
+        file.read_exact(&mut tag)?;
+        if file.read(&mut [0])? != 0 {
+            return Err(invalid());
+        }
+        hmac::verify(&self.key, &raw, &tag).map_err(|_| invalid())?;
+        let r = Recall::from_record(&raw)?;
+        if r.scope != scope {
+            return Err(invalid());
+        }
+        Ok(r)
+    }
+    fn save(&self, r: &Recall, recovering: bool) -> io::Result<()> {
+        // The permanent marker serializes writers in live and recovery
+        // processes. Only this slot is locked, never the holder gate.
+        let marker = self.marker(r.scope)?;
+        flock(&marker, FlockOperation::LockExclusive)?;
+        match self.load(r.scope) {
+            Ok(old) if &old == r => (),
+            Ok(old) if newer_round(&old, r) &&
+                (if recovering { r.grant == old.grant } else { r.grant >= old.grant }) => (),
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !recovering => (),
+            Err(e) => return Err(e),
+            _ => return Err(invalid()),
         }
         let record = r.return_record();
         let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
@@ -62,21 +87,34 @@ impl Outbox {
         tmp.write_all(hmac::sign(&self.key, &record).as_ref())?;
         tmp.as_file().sync_all()?;
         tmp.persist(self.dir.join(name(r.scope, "returned")))?;
-        // The rename may already be visible even if the directory sync fails.
-        // Advance the in-process floor now; an equal retry performs a full save.
-        *last = Some(r.clone());
+        // A visible rename is the floor even if the directory sync fails.
         File::open(&self.dir)?.sync_all()?;
         Ok(())
     }
+}
+fn newer_round(old: &Recall, r: &Recall) -> bool {
+    r.scope == old.scope && r.correlation > old.correlation && r.term >= old.term && r.config >= old.config
 }
 impl ReturnPermit {
     /// Persist this exact locally drained round. Blocking IO; call outside
     /// admission locks. Success does not say that the quorum received anything.
     pub fn checkpoint(&self) -> io::Result<()> {
-        self.outbox
-            .as_ref()
-            .ok_or(io::ErrorKind::PermissionDenied)?
-            .save(&self.record)
+        let ReturnCustody::Live(outbox) = &self.custody else {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        };
+        outbox.save(&self.record, false)
+    }
+    /// Carry a saved drain to a newer recall of the same grant, obtained
+    /// from the authenticated authority. Persist it before attempting return.
+    pub fn renew_checkpoint(&self, record: Recall) -> io::Result<Self> {
+        let ReturnCustody::Saved(outbox) = &self.custody else {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        };
+        if record.grant != self.record.grant || !newer_round(&self.record, &record) {
+            return Err(invalid());
+        }
+        outbox.save(&record, true)?;
+        Ok(Self { record, ..self.clone() })
     }
     /// Recover the last checkpoint for the *expected* scope and grant. This
     /// never activates a Holder, discovers a grant, or refreshes the recall.
@@ -105,33 +143,14 @@ impl ReturnPermit {
         key: PrivateKeyDer<'static>,
     ) -> io::Result<Self> {
         let leaf = chain.first().ok_or(io::ErrorKind::InvalidInput)?.clone();
-        let marker = std::fs::symlink_metadata(state_dir.join(name(scope, "once")))?;
-        if !marker.is_file() || marker.len() != 0 {
-            return Err(invalid());
-        }
-        let path = state_dir.join(name(scope, "returned"));
-        let meta = std::fs::symlink_metadata(&path)?;
-        if !meta.is_file() || meta.len() != (RECORD_BYTES + 32) as u64 {
-            return Err(invalid());
-        }
-        let mut file = File::open(path)?;
-        let mut raw = [0; RECORD_BYTES];
-        let mut tag = [0; 32];
-        file.read_exact(&mut raw)?;
-        file.read_exact(&mut tag)?;
-        if file.read(&mut [0])? != 0 {
-            return Err(invalid());
-        }
-        hmac::verify(&mac_key(&leaf, &key), &raw, &tag).map_err(|_| invalid())?;
-        let record = Recall::from_record(&raw)?;
-        if record.scope != scope {
-            return Err(invalid());
-        }
+        let outbox = Outbox::new(state_dir.canonicalize()?, &leaf, &key);
+        outbox.marker(scope)?;
+        let record = outbox.load(scope)?;
         Ok(Self {
             leaf,
             record,
             tls: tls_client(roots, chain, key, ALPN)?,
-            outbox: None,
+            custody: ReturnCustody::Saved(Arc::new(outbox)),
         })
     }
 }

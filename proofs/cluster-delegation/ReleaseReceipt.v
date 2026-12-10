@@ -26,6 +26,18 @@ Proof. unfold lookup. intro H. apply find_some in H as [I E]. apply Nat.eqb_eq i
 Theorem closing_does_not_ack cap es k round : lookup k (cache cap (Close round::es))=lookup k (cache cap es).
 Proof. reflexivity. Qed.
 
+(* A saved drain may be carried forward within the same holder and grant.
+   This prepares a new return only; the log still decides its release. *)
+Definition renew_drain saved same_scope same_grant old_round new_round old_term new_term old_cfg new_cfg :=
+  saved && same_scope && same_grant && (old_round <? new_round) &&
+  (old_term <=? new_term) && (old_cfg <=? new_cfg).
+
+Theorem renewed_drain_is_monotone saved same_scope same_grant a b t u c d :
+  renew_drain saved same_scope same_grant a b t u c d = true ->
+  saved = true /\ same_scope = true /\ same_grant = true /\ a < b /\ t <= u /\ c <= d.
+Proof. unfold renew_drain. rewrite !andb_true_iff, Nat.ltb_lt, !Nat.leb_le. tauto. Qed.
+Print Assumptions renewed_drain_is_monotone.
+
 (* Histories here are newest first. Assume a replica has applied an initial
    segment of the committed history. Its FIFO may be older than the leader's;
    a hit still names an actual release in the complete committed history. *)

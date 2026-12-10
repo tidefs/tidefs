@@ -192,6 +192,15 @@ impl Client {
             .ok_or_else(bad)
     }
 
+    /// Ask for the current recall of the exact grant named by a drain permit.
+    pub async fn renew_block_recall(&self, id: u64, permit: &ReturnPermit) -> io::Result<Recall> {
+        let (r, leaf) = permit.binding();
+        if !self.domain.canonical_volume() || leaf != &self.leaf {
+            return Err(denied());
+        }
+        self.recall_round(id, r.scope, r.grant, true).await?.ok_or_else(bad)
+    }
+
     async fn recall_call(
         &self,
         id: u64,
