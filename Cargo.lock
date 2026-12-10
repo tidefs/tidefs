@@ -2780,6 +2780,7 @@ dependencies = [
  "rcgen",
  "ring",
  "rustls",
+ "rustix",
  "serde",
  "tempfile",
  "tidefs-canonical-frame",

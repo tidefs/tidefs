@@ -298,15 +298,32 @@ recover-return)
     replay /state/private 2 >/wrong.log 2>&1 || rc=$?
     [ "$rc" = 1 ] && grep -Fq 'no valid checkpoint for grant 2' /wrong.log || { cat /wrong.log; fail 'wrong grant replay'; }
     echo 'CUT-INVALID-RETURN-REFUSED'
+    set -- /state/private/*.returned
+    busybox cp "$1" /saved-return || fail 'capture the original checkpoint'
     rc=0
     replay /state/private 1 >/unconfirmed.log 2>&1 || rc=$?
     cat /unconfirmed.log
     [ "$rc" = 2 ] && grep -Fq 'return unconfirmed:' /unconfirmed.log || fail 'partitioned replay was not unknown'
+    if [ "$return_renewal" = 1 ]; then
+        tidefsctl cluster volume-status --deployment /deployment.toml --holder "$writer_holder" \
+            --private-key /cert/writer.key --json >/status.log 2>&1 || { cat /status.log; fail 'no confirmed status before recovered return'; }
+        grep -Fq '"status":"confirmed"' /status.log &&
+            grep -Fq "\"holder\":\"$writer_holder\"" /status.log &&
+            grep -Fq '"recall_requested":true' /status.log &&
+            grep -Eq '"serial":1[,}]' /status.log || { cat /status.log; fail 'saved drain did not keep its exact reservation'; }
+        echo 'CUT-RETURN-STILL-CHARGED'
+    fi
     echo 'CUT-RETURN-REPLAY-UNKNOWN'
     IFS= read -r action </dev/ttyS0 && [ "$action" = RETRY-EXACT-RETURN ] || fail 'missing replay retry command'
     replay /state/private 1 >/receipt.log 2>&1 || { cat /receipt.log; fail 'saved return did not reach quorum'; }
     replay /state/private 1 >/repeat.log 2>&1 || { cat /repeat.log; fail 'exact retry did not confirm'; }
     cat /receipt.log /repeat.log
+    if [ "$return_renewal" = 1 ]; then
+        ! busybox cmp -s /saved-return "$1" || fail 'return used the superseded recall round'
+        echo 'CUT-RETURN-CHECKPOINT-RENEWED'
+    else
+        busybox cmp -s /saved-return "$1" || fail 'receipt replay rewrote a committed round'
+    fi
     [ ! -S /state/private/block.sock ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'replay reopened a device or socket'
     echo 'CUT-RETURN-REPLAY-DONE'
     poweroff -f

@@ -261,6 +261,7 @@ def stage(opts, report, tmp):
                                       f'writer_holder={WRITERS[slot - 4] if slot > 3 else ""}\n'
                                       f'rxe={int(bool(opts.rxe_root))}\n'
                                       f'block_replace={int(opts.block_replace)}\n'
+                                      f'return_renewal={int(opts.return_renewal)}\n'
                                       f'second_source={SECOND_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'successor_source={SUCCESSOR_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'host_ram={opts.reader_host_ram if slot == 6 else "none"}\n'
@@ -357,6 +358,7 @@ class Lab:
         self.return_cut = set()
         self.dropped_returns = Counter()
         self.cut_all_returns = opts.return_recovery
+        self.cut_return_requests = opts.return_renewal
         self.write_flows = set()
         self.write_calls = set()
         self.interrupted_write_routes = {}
@@ -474,6 +476,11 @@ class Lab:
             if offers_alpn(payload, b'tidefs-return/1'):
                 self.return_flows.add((dest, src))
             flow = dest, src
+            if self.cut_return_requests and flow in self.return_flows and (payload or flags & 1):
+                # Withhold the TLS ClientHello and its retries. No voter
+                # can receive a drained return on this connection.
+                self.dropped_returns[dest] += 1
+                return True
             if flags & 1 and flow in self.return_flows and (self.cut_all_returns or
                     (self.opts.return_cut and len(self.return_cut) < 3)):
                 # Drop the reply on the first three return submissions, not
@@ -663,7 +670,7 @@ class Lab:
                         if tcp and self.opts.reader_acquire_cut and self.cut_reader_acquire_reply(slot, dest, tcp):
                             continue
                         if tcp and ((self.opts.issue_cut and self.cut_issue_reply(slot, dest, tcp)) or
-                                    ((self.opts.return_cut or self.cut_all_returns) and
+                                    ((self.opts.return_cut or self.cut_all_returns or self.cut_return_requests) and
                                      self.cut_return_reply(slot, dest, tcp))):
                             continue
                         if tcp and self.opts.write_route_cut and self.interrupt_write_pass(slot, dest, tcp):
@@ -707,7 +714,8 @@ class Lab:
                                     self.lone_acquire_fin = True
                             if self.opts.minority_write or self.opts.writer_leader_cut:
                                 self.observe_write_call(slot, dest, tcp)
-                            if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.planned_recall or
+                            if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or
+                                self.opts.planned_recall or
                                 self.opts.roster_drift or self.opts.holder_retirement or self.opts.member_rebuild or
                                 self.opts.maintenance_hold or self.opts.block_learner or self.opts.block_replace or self.opts.issue_cut or self.opts.handoff or self.opts.source_return or self.opts.idle_reader_return or
                                     self.opts.minority_read or self.opts.source_reply_cut or self.opts.sink_ready_cut or
@@ -1124,12 +1132,18 @@ def return_recovery(lab, original_leader):
              lambda: lab.has(4, 'CUT-RETURN-CRASH-ARM'), 120, holders=(4,))
     require(lab.has(4, f'CUT-EXACT write {lab.opts.blocks} ') and
             lab.has(4, f'CUT-EXACT read {lab.opts.blocks} ') and
-            lab.dropped_returns[original_leader], 'missing exact write or lost return reply')
+            lab.dropped_returns[original_leader], 'missing exact write or withheld return traffic')
     lab.take_down(4, cut=True)
+    if lab.opts.return_renewal:
+        lab.take_down(original_leader, cut=True)
+        majority = [v for v in (1, 2, 3) if v != original_leader]
+        lab.wait('new voter majority', lambda: any(lab.has(v, 'confirmed a fresh majority') for v in majority), 90)
+        print(f'HOST: voter {original_leader} cut with the drained return unsent', flush=True)
     lab.spawn(4, 'recover-return')
     lab.wait('no confirmation while replay replies are withheld',
              lambda: lab.has(4, 'CUT-RETURN-REPLAY-UNKNOWN'), 60, holders=(4,))
     lab.cut_all_returns = False
+    lab.cut_return_requests = False
     with lab.vm[4].stdin as commands:
         commands.write(b'RETRY-EXACT-RETURN\n')
     lab.wait('rebooted holder confirms exact receipt twice',
@@ -1144,6 +1158,9 @@ def return_recovery(lab, original_leader):
              lambda: 5 not in lab.vm, 120, holders=(5,))
     check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
     require(len(lab.boot_ids) == 6, 'writer recovery did not use a new Linux kernel boot')
+    if lab.opts.return_renewal:
+        require(lab.has(4, 'CUT-RETURN-STILL-CHARGED') and lab.has(4, 'CUT-RETURN-CHECKPOINT-RENEWED'),
+                'return was not held and then renewed on the recovered holder')
     print(f'PASS: exact return receipt {indices[0]} recovered after writer kernel cut; successor exact', flush=True)
 
 
@@ -1299,7 +1316,7 @@ def run(opts, tmp):
         if opts.writer_handoff or opts.planned_recall:
             writer_handoff(lab, original_leader)
             return
-        if opts.return_recovery:
+        if opts.return_recovery or opts.return_renewal:
             return_recovery(lab, original_leader)
             return
         writer_mode = 'write-leader-cut' if opts.writer_leader_cut else 'write'
@@ -2018,6 +2035,8 @@ def main():
     parser.add_argument('--return-cut', action='store_true', help='drop all three initial replies to the drained writer’s return')
     parser.add_argument('--return-recovery', action='store_true',
                         help='lose the return ACK, cut the writer kernel and replay from its original state disk')
+    parser.add_argument('--return-renewal', action='store_true',
+                        help='withhold a drained return, elect a different voter and recover from the original holder disk')
     parser.add_argument('--planned-recall', action='store_true',
                         help='request an exact writer recall with the CLI before a successor queues')
     parser.add_argument('--roster-drift', action='store_true',
@@ -2195,7 +2214,7 @@ def main():
                        if type(value) is bool and value and name != 'seed_install_interrupt'}
         require(not conflicting and not opts.rxe_root and opts.reader_host_ram == 'none',
                 '--seed-install-interrupt is a separate provisioning check')
-    offline_check = next((name for name in ('return_recovery', 'roster_drift', 'holder_retirement', 'member_rebuild',
+    offline_check = next((name for name in ('return_recovery', 'return_renewal', 'roster_drift', 'holder_retirement', 'member_rebuild',
                                             'maintenance_hold', 'block_learner', 'block_replace')
                           if getattr(opts, name)), None)
     if offline_check:

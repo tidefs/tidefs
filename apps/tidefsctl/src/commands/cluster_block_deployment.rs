@@ -918,22 +918,36 @@ pub(in crate::commands::cluster) fn recover_return(args: RecoverReturnArgs) -> i
         .build()?
         .block_on(async {
             client.discover_block_service(scope, roster).await;
-            route(&client, 1, async |slot| client.finish_return(slot, &permit).await).await
+            // Replay first: a committed return has no row to renew even
+            // if the acknowledgement was lost.
+            let first = route(&client, 1, async |slot| client.finish_return(slot, &permit).await).await;
+            let Err(first) = first else { return first };
+            let (slot, recall) = match route(&client, 1, async |slot| client.renew_block_recall(slot, &permit).await).await {
+                Ok(round) => round,
+                Err(_) => return Err(first),
+            };
+            if &recall == permit.binding().0 {
+                return Err(first);
+            }
+            // No holder is reopened. If the renewed reply is lost, the
+            // next invocation reads the new round from the same slot.
+            let next = tokio::task::spawn_blocking(move || permit.renew_checkpoint(recall))
+                .await.map_err(io::Error::other)??;
+            route(&client, slot, async |id| client.finish_return(id, &next).await).await
         });
-    let recall = permit.binding().0;
-    let holder = canonical_hex(recall.scope.holder);
+    let holder = canonical_hex(scope.holder);
     match result {
         Ok((slot, index)) => {
             println!(
                 "return confirmed: holder {holder} incarnation {} grant {} committed at index {index} (voter {slot})",
-                recall.scope.incarnation, recall.grant,
+                scope.incarnation, args.grant,
             );
             Ok(true)
         }
         Err(e) => {
             eprintln!(
-                "return unconfirmed: holder {holder} incarnation {} grant {}: {e}; keep the original checkpoint",
-                recall.scope.incarnation, recall.grant,
+                "return unconfirmed: holder {holder} incarnation {} grant {}: {e}; keep the holder's saved checkpoint",
+                scope.incarnation, args.grant,
             );
             Ok(false)
         }
