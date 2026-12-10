@@ -457,6 +457,46 @@ fn cli_command() -> Command {
 }
 
 #[test]
+#[cfg(feature = "block-volume")]
+fn reader_refuses_foreign_identity_before_local_admission() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let config = Config::setup(dir.path());
+    let deployment = config.volume_deployment(&"12".repeat(16), &"56".repeat(32), 64 << 20, [1; 3]);
+    let text = fs::read_to_string(&deployment).unwrap();
+    fs::write(&deployment, text.replacen("role = 'writer'", "role = 'reader'", 2)).unwrap();
+    let route = dir.path().join("rdma-route.json");
+    let state = dir.path().join("state");
+    let socket = dir.path().join("absent.sock");
+    fs::create_dir(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    for (local, key, source, why) in [
+        ("39", 9, "19", "not enrolled as a reader"),
+        ("19", 8, "29", "private key does not match"),
+        ("19", 7, "39", "not enrolled as a reader"),
+        ("19", 7, "49", "absent from the deployment"),
+        ("19", 7, "19", "distinct reader and source"),
+    ] {
+        fs::write(&route, serde_json::json!({
+            "source": source.repeat(16), "source_address": "192.0.2.2:19203",
+            "source_name": "localhost", "source_gid": "fe80::2", "local_gid": "fe80::6",
+        }).to_string()).unwrap();
+        fs::set_permissions(&route, fs::Permissions::from_mode(0o600)).unwrap();
+        let out = cli_command().args(["block", "attach-reader", "--deployment"]).arg(&deployment)
+            .args(["--holder", &local.repeat(16), "--private-key"])
+            .arg(dir.path().join(format!("key-{key}.der")))
+            .arg("--state-dir").arg(&state).arg("--socket").arg(&socket)
+            .arg("--rdma-route").arg(&route).output().unwrap();
+        let refusal = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && refusal.contains(why), "{refusal}");
+        assert!(!socket.exists());
+        assert_eq!(fs::read_dir(&state).unwrap().count(), 0);
+    }
+}
+
+#[test]
 fn deployment_generation_publishes_only_complete_public_inputs() {
     use std::os::unix::fs::PermissionsExt;
 
