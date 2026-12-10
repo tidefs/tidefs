@@ -982,6 +982,10 @@ the read returned exact bytes during a held FUSE member barrier. On
 `3963af3ba` and with one uncovered block it waited. The FUSE writer did
 not reply early. Direct reads and reopen verified exact bytes.
 
+**Taken — mounted ublk cross-leaf reads fully covered by pending edits (snajpagent):**
+serve both halves from the live export before entering the Pool owner, or
+use the authenticated path if either leaf lacks an edit for a requested block.
+
 **Mounted ublk reads disjoint from pending edits:** in the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
 FUSE synced during a held member read that stopped immediately before a
