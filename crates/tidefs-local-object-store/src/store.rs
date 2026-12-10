@@ -10240,13 +10240,7 @@ impl LocalObjectStore {
         self.current_file
             .sync_data()
             .map_err(|source| io_error("sync raw records before checkpoint", &self.root, source))?;
-        let check_live_predecessor = online && active.epoch() != 0;
-        let predecessor_read = if check_live_predecessor {
-            RawPositionedIo::SingleAttempt
-        } else {
-            RawPositionedIo::Recovery
-        };
-        self.verify_raw_checkpoint_predecessor(active, online, check_live_predecessor, predecessor_read)
+        self.verify_raw_checkpoint_predecessor(active, online)
             .inspect_err(|error| {
                 if matches!(error, StoreError::Io { .. }) {
                     if let Some(attempt) = attempt {
@@ -10260,8 +10254,13 @@ impl LocalObjectStore {
         }
         let checkpoint_bytes = transition.checkpoint_bytes();
         let path = self.root.clone();
+        let publication_io = if online && active.epoch() != 0 {
+            RawPositionedIo::SingleAttempt
+        } else {
+            RawPositionedIo::Recovery
+        };
         self.sync_with_raw_transition(
-            &path, true, "sync raw member inventory", Some(transition), installed, predecessor_read,
+            &path, true, "sync raw member inventory", Some(transition), installed, publication_io,
         )?;
         // The fallible work above leaves the live index alone. Install the
         // projection only after the two verified selector writes complete.
@@ -10281,9 +10280,12 @@ impl LocalObjectStore {
         &mut self,
         active: raw_span::Active,
         online: bool,
-        check_live_predecessor: bool,
-        predecessor_read: RawPositionedIo,
     ) -> Result<()> {
+        let predecessor_read = if online {
+            RawPositionedIo::SingleAttempt
+        } else {
+            RawPositionedIo::Recovery
+        };
         if !active.has_empty_checkpoint(self.current_offset) {
             self.verify_block_device_tail_terminator_with_read(self.current_offset, predecessor_read)
                 .inspect_err(|error| {
@@ -10296,7 +10298,7 @@ impl LocalObjectStore {
         }
         // In an untouched checkpoint window the old header may be stale,
         // not zero. Replay below verifies that it cannot belong to this epoch.
-        let (selected, sealed, previous) = if check_live_predecessor {
+        let (selected, sealed, previous) = if online {
             active.verify_checkpoint_predecessor(&self.current_file, &self.root, self.capacity_bytes())
                 .inspect_err(|error| {
                     // A completed but invalid observation of the selected
@@ -10337,7 +10339,7 @@ impl LocalObjectStore {
         {
             return Err(self.raw_checkpoint_prefix_changed(online));
         }
-        let receipt_check = if check_live_predecessor {
+        let receipt_check = if online {
             let key = crate::pool::canonical_root_receipt_key();
             RawReceiptLocationCheck::Expect(receipt_selection, self.index_location(&key))
         } else {
@@ -10349,7 +10351,7 @@ impl LocalObjectStore {
         ).inspect_err(|error| {
             // The exact selected receipt must remain valid, not just at
             // the same location. An incomplete read proves no mismatch.
-            if check_live_predecessor && !matches!(error, StoreError::Io { .. }) {
+            if online && !matches!(error, StoreError::Io { .. }) {
                 self.fence_raw_checkpoint_predecessor();
             }
         })?;
