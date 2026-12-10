@@ -24,7 +24,7 @@ pub use cache::{CacheReadError, PreparedRead, VolumeCache};
 /// Logical block size for clustered volumes, independent of wire frame payload size.
 pub const VOLUME_BLOCK_BYTES: usize = 4096;
 mod frame_use;
-pub use frame_use::FrameUse;
+pub use frame_use::{FrameUse, VerifiedReceive};
 mod holder;
 pub use holder::{
     Access, BoundView, GateError, GrantOffer, GrantWatch, Holder, ReturnPermit, Scope, Use,

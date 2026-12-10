@@ -50,21 +50,36 @@ impl<'a> PeerFlight<'a> {
     /// Finish this posted receive, or return its discard-only observer when
     /// the deadline expires. A timeout neither copies bytes nor issues a retry.
     pub fn finish_receive_until(
-        mut self,
+        self,
         dst: &mut [u8],
         end: Instant,
     ) -> Result<(), ReceiveError<'a>> {
+        self.finish_receive_with(end, |frame, bytes| frame.publish(bytes, dst))
+    }
+    pub(super) fn finish_verified_until<'b>(
+        self,
+        dst: &'b mut [u8],
+        end: Instant,
+    ) -> Result<tidefs_delegation_rpc::VerifiedReceive<'b>, ReceiveError<'a>> {
+        self.finish_receive_with(end, |frame, bytes| frame.publish_verified(bytes, dst))
+    }
+    fn finish_receive_with<T>(
+        mut self,
+        end: Instant,
+        publish: impl FnOnce(FrameUse<'a>, &[u8]) -> Result<T, CacheReadError>,
+    ) -> Result<T, ReceiveError<'a>> {
         if self.lane.flight.as_ref().map(|f| f.op) != Some(Op::Recv) {
             return Err(invalid().into());
         }
+        let mut publish = Some(publish);
         loop {
             if Instant::now() >= end {
                 return Err(self.abandon_receive(io::ErrorKind::TimedOut.into()));
             }
-            match self.poll(dst).map_err(fail)? {
-                Progress::Published => return Ok(()),
-                Progress::Pending => std::thread::yield_now(),
-                Progress::Sent => return Err(invalid().into()),
+            match self.poll_with(|frame, bytes| publish.take().expect("one receive")(frame, bytes)).map_err(fail)? {
+                Completed::Received(verified) => return Ok(verified),
+                Completed::Pending => std::thread::yield_now(),
+                Completed::Sent => return Err(invalid().into()),
             }
         }
     }

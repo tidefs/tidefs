@@ -69,6 +69,20 @@ pub enum Progress {
     Sent,
     Published,
 }
+enum Completed<T> {
+    Pending,
+    Sent,
+    Received(T),
+}
+impl From<Completed<()>> for Progress {
+    fn from(outcome: Completed<()>) -> Self {
+        match outcome {
+            Completed::Pending => Self::Pending,
+            Completed::Sent => Self::Sent,
+            Completed::Received(()) => Self::Published,
+        }
+    }
+}
 impl<'a> Lane<'a> {
     fn new(port: Box<dyn Port>) -> Self {
         Self {
@@ -143,19 +157,19 @@ impl<'a> Lane<'a> {
     /// pending pin and provider resources. Receive bytes remain private until gate
     /// publication. A send completion is not acceptance at the other endpoint.
     pub fn poll(&mut self, dst: &mut [u8]) -> Result<Progress, Error> {
-        self.poll_with(dst, |_| Ok(()))
+        self.poll_with(|_| Ok(()), |frame, bytes| frame.publish(bytes, dst)).map(Into::into)
     }
-    fn poll_with(
+    fn poll_with<T>(
         &mut self,
-        dst: &mut [u8],
         open: impl FnOnce(&mut [u8; FRAME_BYTES]) -> io::Result<()>,
-    ) -> Result<Progress, Error> {
+        publish: impl FnOnce(FrameUse<'a>, &[u8]) -> Result<T, CacheReadError>,
+    ) -> Result<Completed<T>, Error> {
         if self.quarantined {
             return Err(Error::Quarantined);
         }
         let f = self.flight.as_ref().ok_or(Error::UnexpectedCompletion)?;
         let c = match self.port.poll() {
-            Ok(None) => return Ok(Progress::Pending),
+            Ok(None) => return Ok(Completed::Pending),
             Ok(Some(c)) => c,
             Err(e) => {
                 self.quarantine();
@@ -174,7 +188,7 @@ impl<'a> Lane<'a> {
         match f.op {
             Op::Send => {
                 f.frame.finish()?;
-                Ok(Progress::Sent)
+                Ok(Completed::Sent)
             }
             Op::Recv if c.len as usize == FRAME_BYTES => {
                 let mut b = [0; FRAME_BYTES];
@@ -183,8 +197,7 @@ impl<'a> Lane<'a> {
                     f.frame.finish()?;
                     return Err(Error::Provider(e));
                 }
-                f.frame.publish(&b, dst)?;
-                Ok(Progress::Published)
+                Ok(Completed::Received(publish(f.frame, &b)?))
             }
             Op::Recv => {
                 f.frame.finish()?;

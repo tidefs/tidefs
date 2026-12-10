@@ -156,6 +156,23 @@ impl<'a> DemandEndpoint<'a, '_> {
         flight.finish_receive_until(dst, Instant::now() + Duration::from_secs(3))?;
         Ok(true)
     }
+    /// Return a receipt only for the exact bytes verified and copied into
+    /// `dst` under the receive gate. Posting and discard follow the same path.
+    pub fn try_receive_receipt<'b>(
+        &self,
+        dial: impl FnOnce() -> io::Result<TcpStream>,
+        name: ServerName<'static>,
+        reference: FrameRef,
+        dst: &'b mut [u8],
+    ) -> Result<Option<tidefs_delegation_rpc::VerifiedReceive<'b>>, ReceiveError<'a>> {
+        if dst.len() != reference.payload_len as usize {
+            return Err(invalid().into());
+        }
+        let Some(flight) = self.try_start_witnessed_receive(dial, name, reference)? else {
+            return Ok(None);
+        };
+        flight.finish_verified_until(dst, Instant::now() + Duration::from_secs(3)).map(Some)
+    }
     /// Post one receive against the caller's authenticated grant witness.
     /// The owner must observe this flight's completion or definite discard.
     pub fn try_start_witnessed_receive(

@@ -320,6 +320,30 @@ fn witnessed_block_is_atomic_across_mismatch_and_recall() {
     );
     assert_eq!(dst, block);
 
+    let received = VolumeCache::default();
+    let wire = refs.map(|r| {
+        let mut frame = [0; FRAME_BYTES];
+        let part = (r.key.ordinal % 2) as usize;
+        assert_eq!(encode_into(r.key, block.chunks(MAX_PAYLOAD).nth(part).unwrap(), &mut frame), Ok(r));
+        frame
+    });
+    assert!(matches!(received.prepare_received_block(&h, o, refs, |r, dst| {
+        let part = (r.key.ordinal % 2) as usize;
+        let mut invalid = wire[part];
+        if part == 1 {
+            invalid[HEADER_BYTES] ^= 1;
+        }
+        tidefs_delegation_rpc::FrameUse::begin_witnessed(&h, o, r)?.publish_verified(&invalid, dst)
+    }), Err(CacheReadError::InvalidFrame)));
+    let mut verified_misses = Vec::new();
+    let read = received.prepare_received_block(&h, o, refs, |r, dst| {
+        verified_misses.push(r);
+        let part = (r.key.ordinal % 2) as usize;
+        tidefs_delegation_rpc::FrameUse::begin_witnessed(&h, o, r)?.publish_verified(&wire[part], dst)
+    }).unwrap();
+    assert_eq!(verified_misses, refs, "bad second receive cannot publish first fragment");
+    assert_eq!(read.publish_owned().unwrap(), block);
+
     // At two slots the full block is resident. Shrink to one so only the
     // tail remains, then remove it while the head is fetched. The head's
     // miss must release the cache guard and the tail must be checked anew.

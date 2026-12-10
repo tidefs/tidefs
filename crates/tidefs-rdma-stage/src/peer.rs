@@ -161,7 +161,13 @@ impl<'a> PeerFlight<'a> {
         Err(io::ErrorKind::TimedOut.into())
     }
     pub fn poll(&mut self, dst: &mut [u8]) -> Result<Progress, Error> {
-        self.lane.poll_with(dst, |b| {
+        self.poll_with(|frame, bytes| frame.publish(bytes, dst)).map(Into::into)
+    }
+    fn poll_with<T>(
+        &mut self,
+        publish: impl FnOnce(FrameUse<'a>, &[u8]) -> Result<T, CacheReadError>,
+    ) -> Result<Completed<T>, Error> {
+        self.lane.poll_with(|b| {
             // The closure runs only for a matched receive. A missing key must
             // never turn a remote endpoint into a plaintext lane.
             let o = self.open.take().ok_or_else(denied)?;
@@ -175,7 +181,7 @@ impl<'a> PeerFlight<'a> {
                 )
                 .map_err(|_| denied())?;
             Ok(())
-        })
+        }, publish)
     }
 }
 /// A private CQ for one receive on a terminal queue pair. No publication or

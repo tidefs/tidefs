@@ -119,7 +119,7 @@ impl<'a> FrameSink<'a> {
         };
         self.slot = slot;
         match self.cache
-            .prepare_witnessed_block(holder, offer, refs, |reference, dst| {
+            .prepare_received_block(holder, offer, refs, |reference, dst| {
                 // Every earlier callback returned only after a verified
                 // receive completed. This lookup is before the next post.
                 let (slot, pair) = match rt
@@ -141,7 +141,7 @@ impl<'a> FrameSink<'a> {
                     identity: self.source.local_identity,
                     gids: self.source.gids,
                 }
-                .try_receive_witnessed(
+                .try_receive_receipt(
                     || TcpStream::connect_timeout(&self.source.addr, WAIT),
                     self.name.clone(),
                     reference,
@@ -152,11 +152,7 @@ impl<'a> FrameSink<'a> {
                     self.pending = drain;
                     FillError::Stop(cause)
                 })?;
-                if received {
-                    Ok(())
-                } else {
-                    Err(FillError::Unavailable)
-                }
+                received.ok_or(FillError::Unavailable)
             }) {
             Ok(block) => Ok(Some(block)),
             Err(FillError::Unavailable) => Ok(None),

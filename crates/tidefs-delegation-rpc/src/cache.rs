@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use crate::{GateError, Holder, Use, VOLUME_BLOCK_BYTES};
+use crate::{GateError, Holder, Use, VerifiedReceive, VOLUME_BLOCK_BYTES};
 use std::{
     collections::VecDeque,
     num::NonZeroU64,
@@ -174,6 +174,42 @@ impl VolumeCache {
         refs: [FrameRef; 2],
         mut fetch: impl FnMut(FrameRef, &mut [u8]) -> Result<(), E>,
     ) -> Result<PreparedRead<'a>, E> {
+        self.stage_witnessed_block(h, offer, refs, |reference, dst| {
+            fetch(reference, dst)?;
+            let mut frame = [0; tidefs_canonical_frame::FRAME_BYTES];
+            if tidefs_canonical_frame::encode_into(reference.key, dst, &mut frame) != Ok(reference) {
+                return Err(CacheReadError::InvalidFrame.into());
+            }
+            Ok(())
+        })
+    }
+
+    /// Stage a receive that already verified the canonical frame. The
+    /// receipt must name this exact slice, grant, and reference. The complete
+    /// result still needs its own publication check.
+    pub fn prepare_received_block<'a, E: From<CacheReadError>>(
+        &'a self,
+        h: &'a Holder,
+        offer: crate::GrantOffer,
+        refs: [FrameRef; 2],
+        mut fetch: impl for<'b> FnMut(FrameRef, &'b mut [u8]) -> Result<VerifiedReceive<'b>, E>,
+    ) -> Result<PreparedRead<'a>, E> {
+        self.stage_witnessed_block(h, offer, refs, |reference, dst| {
+            let destination = dst.as_ptr();
+            if !fetch(reference, dst)?.matches(offer, reference, destination) {
+                return Err(CacheReadError::InvalidFrame.into());
+            }
+            Ok(())
+        })
+    }
+
+    fn stage_witnessed_block<'a, E: From<CacheReadError>>(
+        &'a self,
+        h: &'a Holder,
+        offer: crate::GrantOffer,
+        refs: [FrameRef; 2],
+        mut stage_checked: impl FnMut(FrameRef, &mut [u8]) -> Result<(), E>,
+    ) -> Result<PreparedRead<'a>, E> {
         if offer.scope != h.scope()
             || offer.mode != crate::Access::Read
             || refs[0].payload_len as usize != MAX_PAYLOAD
@@ -199,7 +235,6 @@ impl VolumeCache {
         staged.bytes.resize(VOLUME_BLOCK_BYTES, 0);
         let pool = offer.scope.pool;
         let mut missing = [false; 2];
-        let mut frame = [0; tidefs_canonical_frame::FRAME_BYTES];
         let mut snapshot = None;
         for ((frame_ref, dst), fill) in refs
             .into_iter()
@@ -219,10 +254,7 @@ impl VolumeCache {
             // Only consecutive hits share a guard. A peer fetch may wait or
             // change residency; the next fragment takes a fresh snapshot.
             drop(state);
-            fetch(frame_ref, dst)?;
-            if tidefs_canonical_frame::encode_into(frame_ref.key, dst, &mut frame) != Ok(frame_ref) {
-                return Err(CacheReadError::InvalidFrame.into());
-            }
+            stage_checked(frame_ref, dst)?;
             // Until publication, the private result is the only copy of a
             // fetched fragment owned by this read. A bypass records no fill.
             if retain {

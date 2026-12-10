@@ -11,6 +11,22 @@ pub struct FrameUse<'a> {
     pin: Use<'a>,
     expected: FrameRef,
 }
+/// A checked receive into a caller-owned staging slice. While this receipt
+/// lives, the bytes cannot be changed through safe Rust. It conveys no grant
+/// or right to publish the complete block.
+pub struct VerifiedReceive<'a> {
+    bytes: &'a [u8],
+    expected: FrameRef,
+    scope: crate::Scope,
+    serial: NonZeroU64,
+    view: crate::BoundView,
+}
+impl VerifiedReceive<'_> {
+    pub(crate) fn matches(&self, offer: crate::GrantOffer, expected: FrameRef, dst: *const u8) -> bool {
+        self.scope == offer.scope && self.serial == offer.serial && self.view == offer.view
+            && self.expected == expected && self.bytes.as_ptr() == dst
+    }
+}
 impl<'a> FrameUse<'a> {
     pub fn begin(
         holder: &'a Holder,
@@ -84,6 +100,20 @@ impl<'a> FrameUse<'a> {
         };
         self.pin.complete()?;
         result
+    }
+    /// Like `publish`, but carry the result of verification into private
+    /// block staging instead of reconstructing the same frame there.
+    pub fn publish_verified<'b>(
+        self,
+        frame: &[u8],
+        dst: &'b mut [u8],
+    ) -> Result<VerifiedReceive<'b>, CacheReadError> {
+        let expected = self.expected;
+        let scope = self.pin.principal().0;
+        let serial = self.pin.serial();
+        let view = self.view();
+        self.publish(frame, dst)?;
+        Ok(VerifiedReceive { bytes: dst, expected, scope, serial, view })
     }
     /// Called only on proven local quiescence. Not a return or durable ack.
     pub fn finish(self) -> Result<(), CacheReadError> {

@@ -12,6 +12,16 @@ Definition complete_block h g selected staged (need:option (list nat)) (present:
    when no copy will be built for admission. Retention can only add a private
    candidate; it cannot change the delivery gate. *)
 Definition stage_fill (retain hit verified : bool) := retain && negb hit && verified.
+
+(* Receive evidence names the authenticated frame and the exact immutable
+   staging slice. It eliminates a duplicate hash, not the last live gate. *)
+Definition received_fill checked scope frame slice gate :=
+  checked && scope && frame && slice && gate.
+Theorem received_fill_needs_checked_slice_and_gate checked scope frame slice gate :
+  received_fill checked scope frame slice gate = true ->
+  checked = true /\ scope = true /\ frame = true /\ slice = true /\ gate = true.
+Proof. unfold received_fill. rewrite !andb_true_iff. tauto. Qed.
+Print Assumptions received_fill_needs_checked_slice_and_gate.
 Theorem bypass_stages_no_fill hit verified : stage_fill false hit verified = false.
 Proof. reflexivity. Qed.
 Theorem staged_fill_is_verified_miss retain hit verified :
