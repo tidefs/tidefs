@@ -14083,6 +14083,10 @@ exactly after VM loss. CLI SHA-256:
 log SHA-256: `84175b5d645685d5cc03e32559b079aefefbf90418c6eeec20986c79c39d0e9a`.
 This is not native or clustered reuse, S3 tiering, or durable-write parity.
 
+**Taken — snajpagent, one receipt read per named retirement walk:** reuse
+already verified canonical receipt bytes for placement decoding. Keep
+nomination limits, validation order, and physical selection unchanged.
+
 **Standalone idle admission remains unqualified.** On a release build of
 `5a6246b1a`, three alternating pairs ran 160 direct 4 KiB QD1 overwrites
 with an `fsync` after each write. Both used fresh 8 MiB volumes on equivalent
