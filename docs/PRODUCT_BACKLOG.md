@@ -14138,10 +14138,14 @@ log SHA-256 is `de786e5f818ee3f708c024b09900c36f71412c49fa9b14ac89129b09fb99f049
 Rocq checked the pending-sync transition, not the kernel's allocation or power
 loss. This is auxiliary local space reuse; the member remains authoritative.
 
-**Taken — Pool cache delivery:** verify the aggregate external ext4 project
-limit across two auxiliary directories. Check exact reads through the
-original ublk descriptor when a different Pool holds the project's last
-allocation. No retirement-worker or quota provisioning change.
+The [shared ext4 project test](../validation/auxiliary-project-quota/README.md#share-one-project-limit-across-two-pools)
+gave two independent auxiliary pack directories one 20 KiB hard limit.
+The second Pool read exact member bytes while its pack allocation returned
+`EDQUOT`, including a retry after the first pack was unlinked. The open
+inode still held its charge. Closing it let the second Pool install a
+verified pack on the same ublk attachment without a write or quota change.
+Both members reopened with exact bytes. This is external quota enforcement,
+not native TideFS tier accounting or physical NVMe qualification.
 
 **Recover auxiliary follow packs after capacity returns.** The worker
 retries anonymous `ENOSPC` or `EDQUOT` for the same committed root with

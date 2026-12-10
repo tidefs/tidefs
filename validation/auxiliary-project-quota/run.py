@@ -24,7 +24,8 @@ FULL = sys.argv[4:] == ['full']
 LINK_SPACE = sys.argv[4:] == ['link-space']
 MIRROR = sys.argv[4:] == ['mirror-capacity']
 RETIRE_SYNC = sys.argv[4:] == ['retire-sync']
-assert not sys.argv[4:] or RACE or REUSE or FULL or LINK_SPACE or MIRROR or RETIRE_SYNC
+SHARED = sys.argv[4:] == ['shared-project']
+assert not sys.argv[4:] or RACE or REUSE or FULL or LINK_SPACE or MIRROR or RETIRE_SYNC or SHARED
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -212,6 +213,50 @@ def quota_publication_race(left, right):
     assert re.search(r'auxiliary pack reads=[1-9]\d* fallbacks=0 retired=1 ', sibling), sibling
     assert ' quota_bypasses=0 error=None' in sibling, sibling
     print('PASS: successor installed at unchanged quota; sibling stayed cached and both reopened exact', flush=True)
+
+
+def shared_project(left, right):
+    # The 20 KiB hard limit holds the two directory blocks and one pack.
+    project = left.project
+    assert right.project == project and quota(project) == 2 * BLOCK
+    gate = ROOT / 'shared-edquot'
+    gate.mkdir()
+    with contextlib.ExitStack() as contender, contextlib.ExitStack() as pins:
+        try:
+            with left.attached('shared', follow=True) as (a, alog):
+                pack = installed(left, a, 0x21)
+                pinned = pins.enter_context(pack.open('rb'))
+                assert quota(project) == 5 * BLOCK
+                b, blog = contender.enter_context(right.attached('shared', follow=True, gate=gate))
+                seq = right.diskseq
+                until((gate / 'refused').exists, blog.read_text)
+                assert left.packs() == {pack} and not right.packs() and quota(project) == 5 * BLOCK
+                assert_pack_reads(pack, a, 0x21)
+                exact(b, 0x32)
+            # Left's clean detach unlinks its pack. The open inode, not the
+            # name or the live TideFS owner, still holds the shared charge.
+            assert not left.packs() and not right.packs()
+            assert os.fstat(pinned.fileno()).st_nlink == 0 and quota(project) == 5 * BLOCK
+            (gate / 'release').touch()
+            until((gate / 'retry-refused').exists, blog.read_text)
+            assert quota(project) == 5 * BLOCK and not right.packs()
+            exact(b, 0x32)
+            pins.close()
+        finally:
+            (gate / 'release').touch()
+        installed(right, b, 0x32)
+        assert right.diskseq == seq and quota(project) == 5 * BLOCK
+        exact(b, 0x32)
+    assert ' retired=1 ' in alog.read_text() and ' quota_bypasses=0 error=None' in alog.read_text()
+    report = blog.read_text()
+    assert re.search(r'auxiliary pack reads=[1-9]\d* fallbacks=0 retired=1 ', report), report
+    assert re.search(r' quota_bypasses=(?:[2-9]|[1-9]\d+) error=None', report), report
+    assert not left.packs() and not right.packs() and quota(project) == 2 * BLOCK
+    for v, value in ((left, 0x21), (right, 0x32)):
+        with v.attached('shared-reopen', readonly=True) as (disk, _):
+            exact(disk, value)
+    print('PASS: shared project 8 -> 20 KiB; unlink kept 20 KiB, close restored capacity; '
+          'waiting ublk device installed without write or reattach; both members reopened exact', flush=True)
 
 
 def pack_at(volume, first_payload):
@@ -562,7 +607,7 @@ def set_limit(project, kib):
     sp.run([ROOT / 'quota', DEVICE, str(project), str(kib)], check=True, timeout=10)
 
 
-left, right = Volume('a', '07', 21), Volume('b', '09', 22)
+left, right = Volume('a', '07', 21), Volume('b', '09', 21 if SHARED else 22)
 for v, value in ((left, 0x21), (right, 0x32)):
     with v.attached('seed') as (disk, _):
         write(disk, value)
@@ -573,6 +618,10 @@ for v, value in ((left, 0x21), (right, 0x32)):
 
 if RETIRE_SYNC:
     retry_retirement_sync(left, right)
+    sys.exit(0)
+
+if SHARED:
+    shared_project(left, right)
     sys.exit(0)
 
 if MIRROR:

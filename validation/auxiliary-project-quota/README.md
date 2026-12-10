@@ -75,6 +75,23 @@ the change. At a 52 KiB limit, the read must fall back to the member and
 the next refresh must replace both packs. These are external ext4 limits,
 not native cache accounting or physical NVMe performance results.
 
+## Share one project limit across two Pools
+
+Append `shared-project` to give both auxiliary directories the same ext4
+project ID and a combined 20 KiB hard limit. The directory blocks use
+8 KiB. One 12 KiB pack uses the remaining capacity, so the second Pool
+must serve exact direct reads from its member. The test pauses the
+first real `EDQUOT` while the first Pool detaches and unlinks its pack.
+Another open descriptor keeps that inode charged at the limit. The next
+allocation also gets `EDQUOT` before the test closes the descriptor.
+
+On Linux `7.0.0-44-generic` with the optimized Cargo build
+`tidefs/tidefs@3c1d6297c`, the second worker reported two quota refusals
+and then installed a verified pack on the same ublk attachment, without
+a write or a quota change. Both members reopened with exact bytes.
+This verifies an aggregate limit configured in ext4, not a TideFS
+quota, a latency guarantee, or a physical NVMe result.
+
 ## Fill the shared filesystem
 
 Append `full` to exhaust the disposable ext4 tier without exceeding either

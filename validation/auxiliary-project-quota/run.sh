@@ -3,7 +3,7 @@
 set -eu
 umask 077
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-case ${1-}:${2-}:${3-} in /*:/*:|/*:/*:race|/*:/*:reuse|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync) ;; *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|reuse|reuse-damaged|full|link-space|mirror-capacity|retire-sync]' >&2; exit 2;; esac
+case ${1-}:${2-}:${3-} in /*:/*:|/*:/*:race|/*:/*:reuse|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync|/*:/*:shared-project) ;; *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|reuse|reuse-damaged|full|link-space|mirror-capacity|retire-sync|shared-project]' >&2; exit 2;; esac
 test "${TIDEFS_TEST_ISOLATED_UBLK-}" = 1
 test "$(id -u)" = 0
 test "$(readlink /proc/self/ns/mnt)" != "$(readlink /proc/1/ns/mnt)"
@@ -24,19 +24,24 @@ dev=$(findmnt -no SOURCE --target "$tier")
 case $dev in /dev/loop[0-9]*) ;; *) echo 'expected disposable loop' >&2; exit 1;; esac
 mkdir "$tier/a" "$tier/b"
 chattr -p 21 +P "$tier/a"
-chattr -p 22 +P "$tier/b"
 cc -Wall -Wextra -Werror -o "$root/quota" "$here/quota.c"
-case ${3-} in reuse|full|link-space) left_kib=40;; reuse-damaged) left_kib=52;; *) left_kib=16;; esac
-"$root/quota" "$dev" 21 "$left_kib"
-"$root/quota" "$dev" 22 40
+if [ "${3-}" = shared-project ]; then
+    chattr -p 21 +P "$tier/b"
+    "$root/quota" "$dev" 21 20
+else
+    chattr -p 22 +P "$tier/b"
+    case ${3-} in reuse|full|link-space) left_kib=40;; reuse-damaged) left_kib=52;; *) left_kib=16;; esac
+    "$root/quota" "$dev" 21 "$left_kib"
+    "$root/quota" "$dev" 22 40
+fi
 # Launch with CAP_SYS_RESOURCE. Only TideFS's pack writer should drop it.
-if [ "${3-}" = race ]; then
-    cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-edquot.so" "$here/hold-edquot.c"
-    python3 -I "$here/run.py" "$1" "$root" "$dev" race
-elif [ "${3-}" = retire-sync ]; then
-    cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-retire-sync.so" "$here/hold-retire-sync.c" -ldl
-    python3 -I "$here/run.py" "$1" "$root" "$dev" retire-sync
-elif [ "$#" -eq 3 ]; then
+case ${3-} in
+    race|shared-project)
+        cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-edquot.so" "$here/hold-edquot.c";;
+    retire-sync)
+        cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-retire-sync.so" "$here/hold-retire-sync.c" -ldl;;
+esac
+if [ "$#" -eq 3 ]; then
     python3 -I "$here/run.py" "$1" "$root" "$dev" "$3"
 else
     python3 -I "$here/run.py" "$1" "$root" "$dev"

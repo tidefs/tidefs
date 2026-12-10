@@ -40,8 +40,15 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t at)
                         _exit(81);
                     nanosleep(&(const struct timespec){.tv_nsec = 10000000}, NULL);
                 }
-            } else if (errno != EEXIST) {
-                _exit(82);
+            } else {
+                if (errno != EEXIST)
+                    _exit(82);
+                if (snprintf(seen, sizeof seen, "%s/retry-refused", gate) >= (int)sizeof seen)
+                    _exit(80);
+                marker = open(seen, O_WRONLY | O_CLOEXEC | O_CREAT, 0600);
+                if (marker < 0)
+                    _exit(82);
+                close(marker);
             }
         }
     }
