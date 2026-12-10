@@ -10,7 +10,7 @@ use tidefs_dataset_lifecycle::DatasetId;
 #[cfg(feature = "data-policy")]
 use tidefs_dedup::{decide_inline_dedup, InlineDedupDecision};
 use tidefs_local_object_store::pool::{
-    PlacementReceipt, PoolStoreMut, PrepublicationParent, RawReceiptIdentity,
+    PlacementReceipt, PoolStoreMut, PreparedMemberReads, PrepublicationParent, RawReceiptIdentity,
 };
 use tidefs_local_object_store::worker_budget::{WorkerBudget, WorkerPermit};
 use tidefs_local_object_store::DeviceIoClass;
@@ -914,9 +914,17 @@ impl<'a> MountedContentReadAuthority<'a> {
             return Ok(None);
         };
         let key = content_chunk_object_key_for_version(inode, reference.data_version, index);
-        let Some(birth) = self.pool.raw_receipt_identity(DeviceIoClass::Data, self.keyspace.scope(key)) else {
+        let scoped_key = self.keyspace.scope(key);
+        let Some(birth) = self.pool.raw_receipt_identity(DeviceIoClass::Data, scoped_key) else {
             return Ok(None);
         };
+        if let Some(read) = self.pool.prepare_member_reads(&[(
+            scoped_key, reference.placement_receipt_generation, plain_content_frame_len(reference),
+        )])? {
+            return Ok(Some(CapturedAppendTail {
+                reference: reference.clone(), birth, payload: AppendTailPayload::Leased(read),
+            }));
+        }
         let Some((bytes, receipt)) = self.read_current_object(key)? else {
             return Ok(None);
         };
@@ -928,7 +936,9 @@ impl<'a> MountedContentReadAuthority<'a> {
         if bytes.len() > 2 * grain as usize {
             return Ok(None);
         }
-        Ok(Some(CapturedAppendTail { reference: reference.clone(), birth, encoded: bytes }))
+        Ok(Some(CapturedAppendTail {
+            reference: reference.clone(), birth, payload: AppendTailPayload::Owned(bytes),
+        }))
     }
 
     pub(crate) fn read_all(&self, inode_id: InodeId, record: &InodeRecord) -> Result<Vec<u8>> {
@@ -1096,6 +1106,10 @@ impl<'a> MountedContentReadAuthority<'a> {
     }
 }
 
+fn plain_content_frame_len(chunk: &ContentChunkRef) -> u64 {
+    CONTENT_CHUNK_MAGIC.len() as u64 + 2 * 2 + 4 * 8 + u64::from(chunk.len)
+}
+
 pub(crate) struct MemberReadPlan {
     manifest: ContentManifestObject,
     read: tidefs_local_object_store::pool::PreparedMemberReads,
@@ -1191,9 +1205,7 @@ impl MemberReadPlan {
                     chunk.data_version,
                     chunk.chunk_index,
                 );
-                let plain_len =
-                    CONTENT_CHUNK_MAGIC.len() as u64 + 2 * 2 + 4 * 8 + u64::from(chunk.len);
-                (keyspace.scope(key), chunk.placement_receipt_generation, plain_len)
+                (keyspace.scope(key), chunk.placement_receipt_generation, plain_content_frame_len(chunk))
             })
             .collect();
         if keys.len() < 2 {
@@ -2606,7 +2618,24 @@ pub(crate) struct PreparedFileChunks {
 pub(crate) struct CapturedAppendTail {
     reference: ContentChunkRef,
     birth: RawReceiptIdentity,
-    encoded: Vec<u8>,
+    payload: AppendTailPayload,
+}
+
+enum AppendTailPayload {
+    Owned(Vec<u8>),
+    Leased(PreparedMemberReads),
+}
+
+impl AppendTailPayload {
+    fn read(self) -> Result<Option<Vec<u8>>> {
+        match self {
+            Self::Owned(bytes) => Ok(Some(bytes)),
+            Self::Leased(read) => {
+                let Some(mut rows) = read.read(None) else { return Ok(None); };
+                Ok(Some(rows.pop().expect("one leased append tail")?))
+            }
+        }
+    }
 }
 
 impl PreparedFileChunks {
@@ -2672,7 +2701,11 @@ impl PreparedFileChunks {
         suffix: &[u8],
         policy: &ContentCompressionPolicy,
     ) -> Result<Option<Self>> {
-        let CapturedAppendTail { reference, birth, encoded } = tail;
+        let CapturedAppendTail { reference, birth, payload } = tail;
+        let Some(encoded) = payload.read()? else { return Ok(None); };
+        if is_dedup_redirect(&encoded) {
+            return Ok(None);
+        }
         let Some((chunk, _)) = try_validate_chunk_bytes_with_get(record.inode_id, &reference, &encoded, |_| Ok(None))? else {
             return Err(FileSystemError::CorruptState { reason: "invalid predecessor append chunk" });
         };
@@ -4398,12 +4431,23 @@ mod tests {
         let suffix = [0x52; 4096];
         fs.write_file_by_inode(inode, eof as u64, &suffix).unwrap();
         let live = fs.inode(inode).unwrap();
+        // A busy lease is not a reason to block while owning the Pool.
+        let reader = fs.mounted_content_reader();
+        let held = reader.capture_append_tail(inode, &committed, 2).unwrap().unwrap();
+        assert!(matches!(held.payload, AppendTailPayload::Leased(_)));
+        let guarded = reader.capture_append_tail(inode, &committed, 2).unwrap().unwrap();
+        assert!(matches!(guarded.payload, AppendTailPayload::Owned(_)));
+        assert_eq!(held.payload.read().unwrap(), guarded.payload.read().unwrap());
         for recalculate_checksum in [false, true] {
-            let mut tail = fs.mounted_content_reader().capture_append_tail(inode, &committed, 2).unwrap().unwrap();
-            tail.encoded[0] ^= 1;
+            let CapturedAppendTail { mut reference, birth, payload } = fs.mounted_content_reader()
+                .capture_append_tail(inode, &committed, 2).unwrap().unwrap();
+            assert!(matches!(payload, AppendTailPayload::Leased(_)));
+            let mut encoded = payload.read().unwrap().unwrap();
+            encoded[0] ^= 1;
             if recalculate_checksum {
-                tail.reference.checksum = checksum64(&tail.encoded);
+                reference.checksum = checksum64(&encoded);
             }
+            let tail = CapturedAppendTail { reference, birth, payload: AppendTailPayload::Owned(encoded) };
             assert!(matches!(PreparedFileChunks::encode_tail_append(
                 &live, tail, &suffix, &ContentCompressionPolicy::default(),
             ), Err(FileSystemError::CorruptState { reason: "invalid predecessor append chunk" })));

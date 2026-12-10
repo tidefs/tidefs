@@ -148,7 +148,7 @@ def actor(kind, path, child_sync, sparse, shape):
     print("done", flush=True)
 
 
-def scenario(cli, work, mode, child_sync, sparse, shape):
+def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None):
     with tempfile.TemporaryDirectory(prefix="tidefs-preparation-", dir=work) as row:
         row = Path(row)
         mnt = row / "mnt"
@@ -184,6 +184,16 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
         def mount(phase, instrument):
             with (row / f"{phase}.log").open("xb") as log:
                 mounted_env = dict(env, TIDEFS_QA_PREP_CUT=row) if instrument else env
+                if instrument and member_read_gate:
+                    mounted_env.update(
+                        LD_PRELOAD=str(member_read_gate),
+                        TIDEFS_TEST_STALL_MEMBER=str(member),
+                        TIDEFS_TEST_STALL_READ="1",
+                        TIDEFS_TEST_STALL_READ_MIN=str(60 << 10),
+                        TIDEFS_TEST_STALL_ARM=str(row / "arm"),
+                        TIDEFS_TEST_STALL_READY=str(row / "held"),
+                        TIDEFS_TEST_STALL_RELEASE=str(row / "release"),
+                    )
                 gate_chunk = {"shared-chunk": "1", "four": "2", "five": "2",
                               "overwrite-chunk": "1", "overwrite-chunk-zero": "1",
                               "overwrite-hole-zero": "2", "overwrite-tail": "2",
@@ -247,8 +257,8 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
         def wait_held(process, suffix):
             deadline = time.monotonic() + 8
             while not (row / f"held{suffix}").exists() and time.monotonic() < deadline:
-                assert not select([process.stdout], [], [], 0.01)[0], "close returned before encoder hold"
-            assert (row / f"held{suffix}").exists(), "encoder did not enter the hold"
+                assert not select([process.stdout], [], [], 0.01)[0], "child replied before the hold"
+            assert (row / f"held{suffix}").exists(), "child did not enter the hold"
 
         try:
             ok("pool", "create", name, "--file-devices", "--no-mount", "--devices", member)
@@ -495,6 +505,7 @@ if __name__ == "__main__":
         parser.add_argument("mode", choices=("plain", "serial", "overlap", "ready-serial", "ready-overlap",
                                              "fifo-baseline", "fifo-ordered", "siblings-serial", "siblings-overlap"))
         parser.add_argument("--child-sync", choices=("close", "fsync", "fdatasync"), default="close")
+        parser.add_argument("--member-read-gate", type=Path, help="use local-read-progress/stall.c's pread gate")
         geometry = parser.add_mutually_exclusive_group()
         geometry.add_argument("--sparse", action="store_true", help="write one child extent after a leading hole")
         geometry.add_argument("--extents", choices=(*EXTENTS_KIB, *OVERWRITES, *APPENDS, *EXTENSIONS),
@@ -502,5 +513,9 @@ if __name__ == "__main__":
         args = parser.parse_args()
         if (args.child_sync != "close" or args.sparse or args.extents) and args.mode not in ("plain", "serial", "overlap"):
             parser.error("--child-sync, --sparse and --extents apply to plain, serial, and overlap")
+        if args.member_read_gate and (args.mode not in ("serial", "overlap")
+                                      or args.extents not in ("append-unaligned-crossing", "append-unaligned-wide")):
+            parser.error("--member-read-gate applies to the crossing or wide append with serial or overlap")
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
-                 args.child_sync, args.sparse, args.extents)
+                 args.child_sync, args.sparse, args.extents,
+                 args.member_read_gate.resolve(strict=True) if args.member_read_gate else None)

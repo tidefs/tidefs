@@ -77,6 +77,31 @@ Theorem detached_cannot_join_exclusive_or_exceed_two :
   acquire_detached Exclusive = None /\ acquire_detached Two = None.
 Proof. now split. Qed.
 
+(* Dropping the payload read lease does not grant authority to seal the
+   append. Its prepared bytes can be used only with the same live image
+   and the same birth, including after an intervening reuse. *)
+Definition admit_append_tail (read_ok : bool) (captured_birth live_birth : nat)
+    (same_image : bool) :=
+  read_ok && (captured_birth =? live_birth) && same_image.
+
+Theorem append_tail_requires_verified_read_and_live_birth ok captured live current :
+  admit_append_tail ok captured live current = true ->
+  ok = true /\ captured = live /\ current = true.
+Proof.
+  unfold admit_append_tail. rewrite !andb_true_iff, Nat.eqb_eq. intuition.
+Qed.
+
+Theorem leased_append_read_then_reuse_refuses generation :
+  pin_step (generation, Exclusive) (generation, Free) /\
+  pin_step (generation, Free) (S generation, Free) /\
+  admit_append_tail true generation (S generation) true = false.
+Proof.
+  split; [apply drop_exclusive|]. split; [apply advance_generation|].
+  unfold admit_append_tail.
+  assert (E : (generation =? S generation) = false) by (apply Nat.eqb_neq; lia).
+  now rewrite E.
+Qed.
+
 (* The volume and filesystem consume the same two units, not separate
    budgets. Releasing either reader cannot make the address reusable. *)
 Theorem two_shared_readers_keep_generation g :

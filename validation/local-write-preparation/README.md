@@ -79,6 +79,13 @@ Run `serial --extents append-unaligned-crossing --child-sync fsync` on the
 baseline and `overlap` with the same options on the candidate. Keep
 `serial --extents append-unaligned-wide` as the guarded control.
 
+To hold the actual predecessor payload `pread64`, build the existing
+`validation/local-read-progress/stall.c` with `cc -shared -fPIC -o stall.so
+stall.c -ldl`. Pass `--member-read-gate /absolute/path/to/stall.so` to the
+same `serial` and `overlap` commands, using uninstrumented binaries.
+The gate ignores small receipt and manifest reads and matches the exact
+raw member. The three-chunk control still uses `serial`.
+
 `--extents extend-sparse` writes 64 KiB at
 2 MiB after a chunk-aligned EOF. Use `serial` on the baseline and `overlap`
 on the candidate. `serial --extents extend-sparse-unaligned` still waits:
