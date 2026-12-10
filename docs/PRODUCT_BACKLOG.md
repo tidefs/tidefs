@@ -13697,10 +13697,12 @@ back to the member and was rebuilt at a fixed 52 KiB limit. The live sibling
 and both read-only reopens returned exact bytes. Mirrored and authoritative
 packs are unchanged. This is not a native quota or a latency result.
 
-**Taken — Pool cache delivery:** remove per-read leaf serialization from
-the canonical small-volume map comparison. Check every row against the
-authenticated manifest before using a pack or returning a hole. Verify
-the allocation change and refusal on Linux canonical ublk.
+Canonical flat volume reads compare every row against the authenticated
+manifest without serializing an expected leaf. The [Linux ublk trace](../validation/auxiliary-pack-zvol/README.md#count-flat-map-allocations)
+removed one 600-byte allocation per sampled 4 KiB request, including a hole,
+with unchanged backing reads. Damage outside the requested hole still
+returned `EIO` before pack I/O. A fresh attachment after restoration returned
+exact bytes. This does not establish a latency or throughput improvement.
 
 When a combined auxiliary-pack header and first-frame read fails, the
 canonical ublk reader retries the two sectors on the same receipt-pinned

@@ -82,6 +82,31 @@ control that records the expected frame allocations before interpreting a
 zero count. This reports matching allocation sizes, not all allocations,
 memory traffic, or latency.
 
+## Count flat-map allocations
+
+Build the probe for a 600-byte manifest (24-byte header and eight
+72-byte rows):
+
+```sh
+cc -Wall -Wextra -Werror -fPIC -shared -DTIDEFS_PROBE_BYTES=600 \
+  -DTIDEFS_COUNT_REALLOC -DTIDEFS_COUNT_CALLOC -o /tmp/flat-alloc.so \
+  validation/auxiliary-pack-zvol/frame-alloc.c
+```
+
+Run `--trace-reads --flat-map-alloc-probe /tmp/flat-alloc.so` for both
+builds with separate scratch directories. The runner seeds 28 KiB in a
+512 KiB volume. It checks two packed reads and one hole, counts matching
+allocation sizes, and confirms that TideFS still reads both root pairs
+and the combined catalog and manifest. Damage in the last placement row,
+outside the requested hole, must fail the read before any pack I/O. A
+fresh attachment after restoration must return the original bytes and
+the hole.
+
+On Linux `7.0.0-44-generic`, optimized builds `0c5fe1e3e` and `7057cf20a`
+made the same backing reads. The control recorded one 600-byte allocation
+in each request; the candidate recorded none. Both refused the damage
+and passed the reopen check. This does not measure latency.
+
 ## First auxiliary frame
 
 Add `--expect-combined` to `--trace-reads` to require combined 8 KiB
