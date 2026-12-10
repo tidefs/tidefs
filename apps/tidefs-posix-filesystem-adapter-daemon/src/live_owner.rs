@@ -49,6 +49,8 @@ enum LiveOwnerAdmin {
         engine: LiveOwnerEngine,
         dataset_replacement: crate::fuse_vfs_adapter::DatasetReplacementHandle,
         pool_owner: SharedPoolDatasetOwner,
+        #[cfg(feature = "block-volume")]
+        local_shutdown_needs_safe_stop: bool,
     },
     #[cfg(feature = "block-volume")]
     StandaloneBlock { runtime: SharedPoolRuntime },
@@ -754,6 +756,8 @@ pub fn start_fuse_owner(
         pool_owner,
         shutdown,
         PoolExportCompletion::new(),
+        #[cfg(feature = "block-volume")]
+        false,
     )
 }
 
@@ -805,7 +809,11 @@ pub(crate) fn start_local_fuse_owner(
         }
     };
     let completion = PoolExportCompletion::for_fuse_mount(mountpoint, &pool_owner, managed_root, initial)?;
-    start_fuse_owner_with_export(config, engine, dataset_replacement, pool_owner, shutdown, completion)
+    start_fuse_owner_with_export(
+        config, engine, dataset_replacement, pool_owner, shutdown, completion,
+        #[cfg(feature = "block-volume")]
+        true,
+    )
 }
 
 fn start_fuse_owner_with_export(
@@ -815,6 +823,7 @@ fn start_fuse_owner_with_export(
     pool_owner: SharedPoolDatasetOwner,
     shutdown: Arc<AtomicBool>,
     export_completion: PoolExportCompletion,
+    #[cfg(feature = "block-volume")] local_shutdown_needs_safe_stop: bool,
 ) -> Result<LiveOwnerHandle, String> {
     start_owner(
         config,
@@ -823,6 +832,8 @@ fn start_fuse_owner_with_export(
             engine,
             dataset_replacement,
             pool_owner,
+            #[cfg(feature = "block-volume")]
+            local_shutdown_needs_safe_stop,
         },
         None,
         shutdown,
@@ -2081,11 +2092,18 @@ fn block_attach(
     ) {
         return LivePoolAdminResponse::error(1, message);
     }
-    let open = match admin {
-        LiveOwnerAdmin::Fuse { pool_owner, .. } =>
+    // Service stop under a local owner must exclude openers before drain.
+    // Clustered FUSE shutdown can signal loss of authority and must not wait
+    // for block users before stopping that carrier.
+    let (open, shutdown_needs_safe_stop) = match admin {
+        LiveOwnerAdmin::Fuse { pool_owner, local_shutdown_needs_safe_stop, .. } => (
             PoolVolumeBackend::open_mounted(pool_owner.clone(), volume, manifest.read_only),
-        LiveOwnerAdmin::StandaloneBlock { runtime } =>
+            *local_shutdown_needs_safe_stop,
+        ),
+        LiveOwnerAdmin::StandaloneBlock { runtime } => (
             PoolVolumeBackend::open_shared(runtime.clone(), volume, manifest.read_only),
+            true,
+        ),
     };
     let mut backend = match open {
         Ok(backend) => backend,
@@ -2120,7 +2138,7 @@ fn block_attach(
         Arc::clone(&export_shutdown),
         stop_requests,
         client_disconnected,
-        block_export.original.is_some(),
+        shutdown_needs_safe_stop,
         nr_hw_queues,
         queue_depth,
         drain_deadline_secs,

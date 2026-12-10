@@ -63,15 +63,18 @@ Qed.
 
 (* Ordinary attach with kernel safe-stop support. After a foreground
    signal or attach-client disconnect, a refused stop leaves the queue
-   serving. Only the successful kernel stop excludes openers and permits
-   drain. Device identity and opener detection are kernel premises. The
+   serving. This also applies to ordinary local mounted-owner shutdown.
+   Loss of clustered authority is outside this machine. Only successful
+   kernel stop excludes openers and permits drain. Device identity and
+   opener detection are kernel premises. The
    final close includes backend flush and disk removal; a standalone owner
    must also export the Pool labels. *)
 Inductive close_stage := Serving | StopPending | Draining | Exported.
-Inductive stop_event := Signal | ClientDisconnected | Busy | StopFailed | Stopped | Closed.
+Inductive stop_event := Signal | ClientDisconnected | LocalOwnerShutdown
+                     | Busy | StopFailed | Stopped | Closed.
 Definition standalone_step s e :=
   match s, e with
-  | Serving, (Signal | ClientDisconnected) => StopPending
+  | Serving, (Signal | ClientDisconnected | LocalOwnerShutdown) => StopPending
   | StopPending, StopFailed => Serving
   | StopPending, Stopped => Draining
   | Draining, Closed => Exported
@@ -81,6 +84,7 @@ Definition standalone_step s e :=
 Theorem signal_and_busy_leave_the_queue_serving :
   standalone_step Serving Signal = StopPending /\
   standalone_step Serving ClientDisconnected = StopPending /\
+  standalone_step Serving LocalOwnerShutdown = StopPending /\
   standalone_step StopPending Busy = StopPending /\
   standalone_step StopPending StopFailed = Serving.
 Proof. repeat split. Qed.
