@@ -9843,7 +9843,7 @@ impl LocalObjectStore {
         protected_exact_locations: &[ObjectLocation],
         online: bool,
     ) -> Result<(u64, usize)> {
-        let Some(plan) = self.plan_raw_checkpoint(protected_exact_locations, online, &[], &[], None)? else {
+        let Some(plan) = self.plan_raw_checkpoint(protected_exact_locations, online, &[], &[], None, false)? else {
             return Ok((0, 0));
         };
         self.install_raw_checkpoint(plan, &mut Vec::new())
@@ -9856,6 +9856,7 @@ impl LocalObjectStore {
         latest: &[RawPoolCheckpointProjection],
         unreachable: &[(ObjectKey, ObjectKey)],
         verified_ceiling: Option<ObjectLocation>,
+        retire_store_usage: bool,
     ) -> Result<Option<RawCheckpointPlan>> {
         self.ensure_writable("plan raw member inventory")?;
         let Some(active) = self.raw_span.filter(|_| self.pool_bound_block_member) else {
@@ -9918,6 +9919,11 @@ impl LocalObjectStore {
             }
             omitted_keys.push(key);
         }
+        let current_only_usage = if retire_store_usage {
+            self.raw_checkpoint_current_usage_keys()
+        } else {
+            BTreeSet::new()
+        };
         let mut omitted = 0;
         let mut retained_retirements = BTreeSet::new();
         projected.retain(|key, versions| {
@@ -9941,9 +9947,11 @@ impl LocalObjectStore {
             let superseded_ceiling = *key == crate::pool_receipt_generation_high_water_key()
                 && verified_ceiling.is_some() && verified_ceiling == current
                 && self.dead_object_reclaim_queue.entry(&ReclaimObjectKey(*key.as_bytes())).is_none();
+            let superseded_usage = current_only_usage.contains(key);
             versions.retain(|version| {
                 let retired = self.retired_raw_births.contains(&version.sequence);
-                let keep = (!retired && !obsolete_metadata && !superseded_local_anchor && !superseded_ceiling)
+                let keep = (!retired && !obsolete_metadata && !superseded_local_anchor
+                    && !superseded_ceiling && !superseded_usage)
                     || Some(version) == current.as_ref()
                     || exact.contains(version)
                     || pinned
@@ -12001,6 +12009,56 @@ impl LocalObjectStore {
         self.current_dataset_id
     }
 
+    // Store accounting looks up only the current value at each listed name.
+    // Do not infer this from a key prefix or from a dirty, unlisted dataset.
+    // If the current listing or row cannot be verified, keep its history.
+    fn raw_checkpoint_current_usage_keys(&self) -> BTreeSet<ObjectKey> {
+        let listing = ObjectKey::from_name(SPACE_ACCOUNTING_MANIFEST);
+        let Some(bytes) = self.get(listing).ok().flatten() else {
+            return BTreeSet::new();
+        };
+        let Ok(ids) = Self::space_accounting_manifest_ids(&bytes)
+            .and_then(Iterator::collect::<Result<Vec<_>>>)
+        else {
+            return BTreeSet::new();
+        };
+        let eligible = |key| {
+            self.version_locations(key).len() > 1
+                && self.version_locations(crate::pool::placement_receipt_object_key(key)).is_empty()
+                && self.dead_object_reclaim_queue.entry(&ReclaimObjectKey(*key.as_bytes())).is_none()
+        };
+        let mut keys = BTreeSet::new();
+        if eligible(listing) {
+            keys.insert(listing);
+        }
+        for id in ids {
+            let key = ObjectKey::from_name(format!("__space_acct_{id:032x}"));
+            if eligible(key)
+                && self.get(key).ok().flatten().is_some_and(|bytes| {
+                    bytes.len() == DatasetSpaceUsage::ENCODED_SIZE
+                        && DatasetSpaceUsage::from_bytes(&bytes)
+                            .is_some_and(|usage| u128::from_be_bytes(usage.dataset_id) == id)
+                })
+            {
+                keys.insert(key);
+            }
+        }
+        keys
+    }
+
+    fn space_accounting_manifest_ids(bytes: &[u8]) -> Result<impl Iterator<Item = Result<u128>> + '_> {
+        let invalid = || StoreError::InvalidOptions {
+            reason: "invalid dataset ID in space accounting manifest",
+        };
+        let listing = std::str::from_utf8(bytes).map_err(|_| invalid())?;
+        Ok(listing.split_terminator('\n').map(move |id| {
+            if id.len() != 32 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                return Err(invalid());
+            }
+            u128::from_str_radix(id, 16).map_err(|_| invalid())
+        }))
+    }
+
     /// Compute the exact replacement used by both admission and persistence.
     /// A dirty ID already in the committed listing never makes it grow.
     fn updated_space_accounting_manifest(&self) -> Result<Option<Vec<u8>>> {
@@ -12009,15 +12067,8 @@ impl LocalObjectStore {
         let mut additions: BTreeSet<_> = self.space_book.dirty_dataset_ids()
             .map(u128::from_be_bytes)
             .collect();
-        let invalid = || StoreError::InvalidOptions {
-            reason: "invalid dataset ID in space accounting manifest",
-        };
-        let listing = std::str::from_utf8(&manifest).map_err(|_| invalid())?;
-        for id in listing.split_terminator('\n') {
-            if id.len() != 32 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-                return Err(invalid());
-            }
-            additions.remove(&u128::from_str_radix(id, 16).map_err(|_| invalid())?);
+        for id in Self::space_accounting_manifest_ids(&manifest)? {
+            additions.remove(&id?);
         }
         if additions.is_empty() {
             return Ok(None);
@@ -15952,6 +16003,81 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_checkpoint_omits_superseded_store_usage() {
+        let dir = tempdir().unwrap();
+        let image = match std::env::var_os("TIDEFS_TEST_RAW_USAGE_MEMBER") {
+            #[cfg(target_os = "linux")]
+            Some(path) => {
+                use std::os::unix::fs::FileTypeExt;
+                let image = PathBuf::from(path);
+                assert!(image.metadata().unwrap().file_type().is_block_device());
+                image
+            }
+            _ => create_blank_block_image(&dir),
+        };
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let options = block_options(raw_span::TARGET);
+        let mut store = LocalObjectStore::open_block_device_writable_existing(&image, options.clone(), id).unwrap();
+        let (first, sibling, receipt_owned) = (1_u128, 2_u128, 3_u128);
+        let account_key = |id| ObjectKey::from_name(format!("__space_acct_{id:032x}"));
+        let account = account_key(first);
+        let receipted = account_key(receipt_owned);
+        let listing = ObjectKey::from_name(SPACE_ACCOUNTING_MANIFEST);
+        let guard = ObjectKey::from_name(b"usage checkpoint guard");
+        store.put(guard, b"unrelated payload").unwrap();
+        store.sync_dataset_counters(first.to_be_bytes(), 10, 1);
+        store.sync_all().unwrap();
+        let first_listing = store.location_of(listing).unwrap();
+        let held = store.location_of(account).unwrap();
+        store.sync_dataset_counters(sibling.to_be_bytes(), 20, 2);
+        store.sync_dataset_counters(receipt_owned.to_be_bytes(), 30, 3);
+        store.sync_all().unwrap();
+        let receipt_predecessor = store.location_of(receipted).unwrap();
+        // An older receipt namespace can still resolve an exact payload.
+        // Its existence is a veto, not authority to interpret the contents.
+        store.put_pool_internal(crate::pool::placement_receipt_object_key(receipted), b"receipt history fence").unwrap();
+        for used in 11..=42 {
+            store.sync_dataset_counters(first.to_be_bytes(), used, 1);
+            store.sync_dataset_counters(receipt_owned.to_be_bytes(), 2 * used, 3);
+            store.sync_all().unwrap();
+        }
+        let current = store.location_of(account).unwrap();
+        let before = store.version_locations_of(account);
+        let removed = &before[1..before.len() - 1];
+        assert_eq!(removed.len(), 31);
+        let bytes = removed.iter().chain([&first_listing])
+            .map(|r| LocalObjectStore::checked_record_total_len_u64(r.payload_len)).sum::<u64>();
+        let receipt_history = store.version_locations_of(receipted);
+        let held_bytes = store.get_at_location(held).unwrap();
+        let plan = store.plan_raw_checkpoint(&[held], false, &[], &[], None, true)
+            .unwrap().unwrap();
+        assert!(store.install_raw_checkpoint(plan, &mut Vec::new()).unwrap().0 > 0);
+        assert_eq!(store.version_locations_of(account), vec![held, current]);
+        assert_eq!(store.version_locations_of(listing).len(), 1);
+        assert_eq!(store.version_locations_of(receipted), receipt_history);
+        drop(store);
+
+        let disk = OpenOptions::new().write(true).open(&image).unwrap();
+        for loc in removed.iter().chain([&first_listing]) {
+            disk.write_all_at(&[0; 8], loc.record_offset).unwrap();
+        }
+        disk.sync_all().unwrap();
+        let mut cold = LocalObjectStore::open_block_device_read_only_existing(
+            &image, options, id.pool_guid, id.device_guid,
+        ).unwrap();
+        assert_eq!(cold.load_space_accounting().unwrap(), 3);
+        assert_eq!(cold.version_locations_of(account), vec![held, current]);
+        assert_eq!(cold.get_at_location(held).unwrap(), held_bytes);
+        assert_eq!(cold.get_at_location(receipt_predecessor).unwrap().len(), DatasetSpaceUsage::ENCODED_SIZE);
+        assert_eq!(cold.get_dataset_usage(first.to_be_bytes()).unwrap().bytes_used, 42);
+        assert_eq!(cold.get_dataset_usage(sibling.to_be_bytes()).unwrap().bytes_reserved, 2);
+        assert_eq!(cold.get_dataset_usage(receipt_owned.to_be_bytes()).unwrap().bytes_used, 84);
+        assert_eq!(cold.get(guard).unwrap().unwrap(), b"unrelated payload");
+        eprintln!("omitted {} superseded accounting frames: {bytes} framed bytes", removed.len() + 1);
+    }
+
+    #[test]
     fn raw_checkpoint_omits_only_unheld_reclaim_row_versions() {
         let dir = tempdir().unwrap();
         let image = create_blank_block_image(&dir);
@@ -16111,7 +16237,7 @@ mod block_device_open_tests {
 
         let frontier = (store.current_offset, store.next_sequence);
         let epoch = store.raw_span.unwrap().epoch();
-        let plan = store.plan_raw_checkpoint(&[], true, &[], &[], None).unwrap().unwrap();
+        let plan = store.plan_raw_checkpoint(&[], true, &[], &[], None, false).unwrap().unwrap();
         // Force the ordering where a detached read pins after the initial
         // eligibility check. It still owns the original record addresses.
         let source = store.raw_read_source().unwrap().unwrap();
@@ -16237,7 +16363,7 @@ mod block_device_open_tests {
         let staging = active.checkpoint_staging_gaps(owner.current_offset, capacity, held).unwrap();
         let widest = raw_span::largest_gap(&staging).unwrap();
         assert!(widest.contains(&old.record_offset));
-        let plan = owner.plan_raw_checkpoint(&[tail_location], false, &[], &[], None).unwrap().unwrap();
+        let plan = owner.plan_raw_checkpoint(&[tail_location], false, &[], &[], None, false).unwrap().unwrap();
         assert!(plan.copies.is_empty());
         let window = plan.transition.next.start..plan.transition.next.end;
         assert!(window.start <= widest.start && widest.end <= window.end,
@@ -16372,7 +16498,7 @@ mod block_device_open_tests {
             let gate = Arc::new(RawMutationGate::new(true));
             store.install_pool_raw_mutation_guard(Arc::clone(&gate));
             let plan = store
-                .plan_raw_checkpoint(&[], true, &[], &[], None)
+                .plan_raw_checkpoint(&[], true, &[], &[], None, false)
                 .unwrap()
                 .unwrap();
             let [(from, to)] = plan.copies.as_slice() else {
@@ -16520,7 +16646,7 @@ mod block_device_open_tests {
         store.sync_strict_pool_authority().unwrap();
         let frontier = (store.current_offset, store.next_sequence);
         let epoch = store.raw_span.unwrap().epoch();
-        let plan = store.plan_raw_checkpoint(&[], true, &[], &[], None).unwrap().unwrap();
+        let plan = store.plan_raw_checkpoint(&[], true, &[], &[], None, false).unwrap().unwrap();
 
         let gate = Arc::new(RawMutationGate::new(true));
         store.install_pool_raw_mutation_guard(Arc::clone(&gate));

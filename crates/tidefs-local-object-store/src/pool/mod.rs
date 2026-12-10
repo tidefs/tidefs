@@ -15194,10 +15194,15 @@ impl Pool {
         } else {
             None
         };
+        // The singleton inventory owns every placement slot. Do not infer
+        // that local receipt absence is authoritative on any other topology
+        // or while a Pool handoff can still hold an exact receipt.
+        let retire_store_usage = self.has_single_raw_checkpoint_inventory()
+            && self.pending_deletions.is_empty();
         let mut authorities = auxiliary;
         authorities.extend(canonical);
         let mut verified = Vec::new();
-        if let Some(plan) = self.devices[0].store().plan_raw_checkpoint(&[], true, &authorities, &candidates, verified_ceiling)? {
+        if let Some(plan) = self.devices[0].store().plan_raw_checkpoint(&[], true, &authorities, &candidates, verified_ceiling, retire_store_usage)? {
             for &key in plan.omitted_keys() {
                 let receipt = placement_receipt_object_key(key);
                 let store = self.devices[0].store();
@@ -15224,7 +15229,7 @@ impl Pool {
             authorities.truncate(auxiliary_len);
             verified.retain(|(key, _)| !named.contains(key));
         }
-        let Some(plan) = self.devices[0].store().plan_raw_checkpoint(&[], true, &authorities, &verified, verified_ceiling)? else {
+        let Some(plan) = self.devices[0].store().plan_raw_checkpoint(&[], true, &authorities, &verified, verified_ceiling, retire_store_usage)? else {
             return Ok((0, Vec::new()));
         };
         self.install_raw_retirement(plan, files)
@@ -17056,7 +17061,7 @@ pub(crate) fn canonical_root_receipt_key() -> ObjectKey {
     placement_receipt_object_key(Pool::canonical_root_key())
 }
 
-fn placement_receipt_object_key(key: ObjectKey) -> ObjectKey {
+pub(crate) fn placement_receipt_object_key(key: ObjectKey) -> ObjectKey {
     let mut hasher = blake3::Hasher::new_derive_key(PLACEMENT_RECEIPT_CONTEXT);
     hasher.update(b"receipt");
     hasher.update(&key.as_bytes32());
@@ -29291,6 +29296,43 @@ mod tests {
     }
 
     #[test]
+    fn raw_checkpoint_retires_unreceipted_usage_through_singleton_pool() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "usage-retirement", 64 << 20);
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let root = Pool::canonical_root_key();
+        pool.put(IoClass::Data, root, b"retained canonical root").unwrap();
+        let dataset = 17_u128;
+        let key = ObjectKey::from_name(format!("__space_acct_{dataset:032x}"));
+        for used in 1..=16 {
+            let store = pool.devices[0].store_mut();
+            store.sync_dataset_counters(dataset.to_be_bytes(), used, 1);
+            store.persist_space_accounting().unwrap();
+        }
+        assert_eq!(pool.raw_primary_store().version_locations(key).len(), 16);
+        let payload = vec![0x4a; 3 << 20];
+        for i in 0..14_u8 {
+            let temporary = ObjectKey::from_name([i]);
+            pool.put(IoClass::Data, temporary, &payload).unwrap();
+            assert!(pool.delete_unreachable_data(temporary).unwrap());
+        }
+        assert!(pool.has_raw_online_checkpoint_work());
+        assert!(pool.pending_deletions.is_empty());
+        assert!(pool.checkpoint_one_raw_member_online_with_retirement(None, &[], |_, _| unreachable!()).unwrap().0 > 0);
+        assert_eq!(pool.raw_primary_store().version_locations(key).len(), 1);
+        let expected = pool.raw_primary_store().get(key).unwrap().unwrap();
+        let usage = tidefs_space_accounting::DatasetSpaceUsage::from_bytes(&expected).unwrap();
+        assert_eq!((usage.dataset_id, usage.bytes_used, usage.bytes_reserved), (dataset.to_be_bytes(), 16, 1));
+        drop(pool);
+        let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert_eq!(cold.raw_primary_store().version_locations(key).len(), 1);
+        assert_eq!(cold.raw_primary_store().get(key).unwrap().unwrap(), expected);
+        assert_eq!(cold.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"retained canonical root"[..]));
+    }
+
+    #[test]
     fn raw_checkpoint_keeps_only_the_selected_unheld_receipt_ceiling() {
         use std::os::unix::fs::FileExt;
 
@@ -29389,7 +29431,7 @@ mod tests {
         // The current prefix is contiguous, so an intact short pair near
         // its start cannot improve the tail even if it is proposed for removal.
         assert!(pool.raw_primary_store().plan_raw_checkpoint(
-            &[], true, &[latest], &[(candidate, receipt)], None,
+            &[], true, &[latest], &[(candidate, receipt)], None, false,
         ).unwrap().is_none());
         let file = std::fs::OpenOptions::new().read(true).write(true).open(&config.devices[0].path).unwrap();
         let location = pool.raw_primary_store().location_of(receipt).unwrap();
@@ -29436,7 +29478,7 @@ mod tests {
         // The current prefix is contiguous, so an intact short pair near
         // its start cannot improve the tail even if it is proposed for removal.
         assert!(pool.raw_primary_store().plan_raw_checkpoint(
-            &[], true, &[latest], &[(candidate, receipt)], None,
+            &[], true, &[latest], &[(candidate, receipt)], None, false,
         ).unwrap().is_none());
         let before = std::fs::read(&config.devices[0].path).unwrap();
         let births = pool.raw_member_next_records();
