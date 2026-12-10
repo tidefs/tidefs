@@ -16076,10 +16076,14 @@ from a killed worker was not adopted or retired. Five signed loopback
 mirror tests passed. This does not change ordinary Pool writes, establish
 OpenZFS or xfstests parity, or qualify native or cluster placement.
 
-**Taken — Pool cache delivery:** retain a complete short auxiliary pack
-when more rows are appended to a live local ublk volume. Verify the whole
-old object and copy only new rows, without enlarging the ext4 project
-limit or changing mirror or recovery authority.
+Local ublk `--pack-follow` can keep a complete short pack when data is
+appended. It uses the held pack's size to select the rows, then verifies
+the inode, header, and every frame before reuse. At a fixed 28 KiB ext4
+project limit, the old worker hit `EDQUOT` and withdrew the unchanged
+pack. The new worker kept the inode and staged only the appended rows.
+Both packs served exact reads on the same device, the sibling stayed
+readable, and both volumes reopened with exact data. Mirrored and
+authoritative paths are unchanged.
 
 The canonical local follow worker can reuse a complete unchanged pack.
 It verifies the same inode, header, and every selected frame before accepting

@@ -75,6 +75,13 @@ the change. At a 52 KiB limit, the read must fall back to the member and
 the next refresh must replace both packs. These are external ext4 limits,
 not native cache accounting or physical NVMe performance results.
 
+Append `reuse-short` to start with a 12 KiB pack that is smaller than the
+16 KiB target. Append data through the same ublk device. At a 28 KiB
+project limit, the old inode and a new 12 KiB pack fit, but the old inode
+and a full 16 KiB batch do not. The test checks that direct reads use
+both verified packs, the sibling stays readable, and both volumes reopen
+with exact data after detach.
+
 ## Share one project limit across two Pools
 
 Append `shared-project` to give both auxiliary directories the same ext4
