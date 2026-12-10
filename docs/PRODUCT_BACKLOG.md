@@ -4228,6 +4228,10 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
+**Taken — snajpagent, selected raw receipt verification without a payload
+copy:** use the positioned frame buffer when replay needs only the canonical
+receipt digest. Keep ordinary materializing receipt reads and admission unchanged.
+
 Online raw checkpoints with a selected inventory now submit each metadata
 and selector transfer once. The clean Linux loop-device run kept four reads,
 four writes, and three publication barriers. A simulated short inventory
