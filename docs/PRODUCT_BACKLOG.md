@@ -683,6 +683,12 @@ failed in the pre-change control (`c4f5a5873` plus compile-only `3aec41625`);
 all 43 focused live-owner tests passed. The carrier gates above do not resolve
 or excuse the existing unit-suite failures.
 
+**Taken — session six, singleton named volume scrub receipt verification.**
+Reproduce a passing scrub after corrupting an ordinary payload's placement
+receipt without touching its bytes. Require exact receipt-backed verification
+in the existing live and retained volume scrub; preserve ordinary reads, media
+bytes, and carrier ownership. This does not claim whole-Pool scrub or repair.
+
 **Installed mirrored volume scrub detects one damaged copy.** The default
 Nix package from `e9a9f95811a76977d8d3f6f1aec8813cc55b67dc` passed
 `--volume-scrub-mirror` and `--volume-scrub` through standalone ublk and
