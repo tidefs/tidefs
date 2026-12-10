@@ -10752,6 +10752,11 @@ charge through the burst, released it on unmount, and read and charged
 the same bytes on a read-only remount. The shared host slot stayed held
 until Pool export. This checks payload weights, not process RSS or latency.
 
+**Taken — snajpagent, funded positive FUSE name replacement.** At the
+positive entry limit, preserve the current victim if a larger name
+cannot fund the replacement within the existing mounted inode budget.
+No lookup authority, negative-cache, or kernel TTL change.
+
 Ordinary FUSE positive and negative name replies now share the mounted
 dataset's inode allowance. The live FUSE regression measured 596 bytes
 of positive name weight and 227 bytes of negative name weight on the
