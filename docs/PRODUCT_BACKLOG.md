@@ -4566,11 +4566,33 @@ workers. This is not a timing comparison, a repair interruption, or a
 physical power cut. Result SHA-256:
 `8e19231fe21add50e4f19b5a469b0c609dcdb8329ad88ccc1a629a5a10177881`.
 
-**Taken — release integration (b851), administrative mirror offline/online.**
-Use an installed supervised FUSE owner and two present members. Check
-persistent exclusion, nonwriting refusal of ordinary writes and damaged
-member rejoin, and exact data after healthy rejoin and fresh import.
-No physical detachment, spare activation, or writable degraded mode.
+**Installed administrative offline and verified readmission.** The
+[supervised FUSE test](../validation/mounted-device-availability/README.md)
+found two defects. `tidefs/tidefs@91d145545` could take one member offline,
+but the joined root attempted a full commit during export and refused for
+lack of placement width. After that close was fixed, a damaged replica
+correctly failed readmission without writes. The resulting in-memory read
+error counter then made the still-correct predecessor labels fail exact
+comparison even after the bytes were restored. Predecessor verification
+now allows lagging diagnostic counters, not a different topology, roster,
+lifecycle or health state. Successor readback still compares exact counters.
+
+Offline `.#default` at `62ba2b102c709e08fb899989ca868ffe0e4972b4`,
+installed in a fresh profile on Linux `7.0.0-44-generic`, passed the whole
+workflow. A held file and a new create returned `EIO` without changing
+member bytes. Export and fresh import preserved the exclusion and the
+1 MiB file. A bad payload prevented readmission without changing either
+member. After the test restored the original byte, readmission verified
+39 receipts and advanced topology generation 2 to 3; both labels on the
+readmitted member recorded one read error. A new synced write succeeded.
+Cold read-only import verified 1.25 MiB of live data, 1 MiB of retained
+snapshot data and a passing Pool scrub. This used two present file members
+and orderly export, not device loss, degraded writes or power loss.
+`CloseBarrier.v` and `AdministrativeOfflineExport.v` passed Coq 8.18 and
+`coqchk`; they do not prove the device barrier. CLI SHA-256
+`cc4bee88536a5ada18587db4454f8b4ef4df09d5c4b76c8d6b22435f68028034`,
+NAR `sha256-06Tblq3So0ltH9i6TefbcSf6i5qTHoYOQyVTL8sojRU=`,
+evidence SHA-256 `0cd709f84d5a9021a350003c62e008e65a42a4d877baa25bb1bd28d3d1cc035f`.
 
 **Installed supervised device removal and restart.** The offline default
 package at `tidefs/tidefs@42282dfb3` refused ordinary removal with only its
