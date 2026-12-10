@@ -11152,6 +11152,10 @@ provider response; this does not prove same-mount progress under a
 held ordinary read, general EC or transformed reads, or a matched
 OpenZFS speedup.
 
+**Taken — snajpagent, FUSE write admission during hosted appends:**
+queue bounded ordinary write replies while an EC append owns reserved
+spans. Verify same-mount ingress, order, and failure before publication.
+
 **FUSE readiness during hosted EC appends, private candidate:**
 `3365dc42f` returns to the dispatcher after posting the reserved member
 spans for an eligible mounted `fsync`. The live Pool excludes mutation
