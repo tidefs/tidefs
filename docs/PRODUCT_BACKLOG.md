@@ -4835,9 +4835,20 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
-**Taken — snajpagent, rebake exact FUSE join:** exercise a stopped
-supervised session without pathname unmount, clean filesystem close, or
-clean label export. No changes to ordinary shutdown.
+**Rebake exact FUSE join, private Linux libfuse3 trial:** after the
+controller aborted the original connection, the QA supervisor refused to
+join while the session's member read was held. After that read returned,
+it joined the original session without pathname unmount, clean filesystem
+close, or clean label export. The covering tmpfs and member hash were
+unchanged. The test removed the stopped mount separately, then recovered
+the exact signed successor and retained snapshot on read-only reopen.
+Two failure runs and one normal success and export run passed on
+`tidefs/tidefs@b57d6bca5`. The controller still owns abort and mount
+cleanup; the candidate does not qualify independent provider writes or
+ship a production failure path. Reports SHA-256:
+`264c6a1e15afbb65fda2f5dd56d7a87178957f256c5005043a57ddf9af245bfd`,
+repeat and success control
+`503eef19272c28d0cd3c0f48d47c9cd40acf5923a9dbc26972f4f89d32592d8d`.
 
 **Rebake exact FUSE connection abort, private trial:** in two Linux runs,
 a retained connection handle aborted a pending direct FUSE read with

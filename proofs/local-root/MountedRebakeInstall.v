@@ -111,3 +111,21 @@ Proof. reflexivity. Qed.
 
 Print Assumptions covered_mount_does_not_redirect_abort.
 Print Assumptions abort_with_unresolved_io_cannot_open_service.
+
+(* Collect a finished original session without dispatching pathname unmount
+   or the ordinary commit and export actions. This says nothing about
+   independent provider custody, which still gates reopen separately. *)
+Definition collect_failed_session (session : nat) (finished : bool) :=
+  if finished then Some (session, false, false) else None.
+
+Theorem live_session_stays_in_custody session :
+  collect_failed_session session false = None.
+Proof. reflexivity. Qed.
+
+Theorem collection_keeps_identity_and_skips_clean_close session target unmount clean_close :
+  collect_failed_session session true = Some (target, unmount, clean_close) ->
+  target = session /\ unmount = false /\ clean_close = false.
+Proof. simpl. intros [= <- <- <-]. now repeat split. Qed.
+
+Print Assumptions live_session_stays_in_custody.
+Print Assumptions collection_keeps_identity_and_skips_clean_close.

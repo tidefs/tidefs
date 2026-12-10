@@ -1033,6 +1033,18 @@ names another mount; separate joining a stopped session from ordinary
 unmount and clean close. The fixture did not implement that supervisor
 lifecycle or test a write already submitted to the kernel.
 
+A private Linux libfuse3 follow-up exercised the supervisor's join. The
+controller still supplied the abort and covered the old mountpoint with
+tmpfs. While the member read was held, the supervisor left the original
+session in its inventory. Once the thread finished, it took and joined
+that exact session outside the inventory lock, without unmounting by path,
+performing a clean filesystem close, or exporting the Pool labels. The
+tmpfs and member bytes were unchanged. The controller removed the stopped
+mount separately before verifying the signed successor on reopen. A join
+only collects that session: any independent provider operations still need
+their own terminal evidence, and removing the stopped mount must not touch
+a new mount at the same path.
+
 **Is this good enough?** Keep the normal path free of a cache scan,
 broadcast invalidation, or global lock. A failure is rare and may take the
 affected carrier offline; healthy independent Pools must not wait on its
