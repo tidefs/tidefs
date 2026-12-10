@@ -105,8 +105,9 @@ Reopen checks the whole file, including the untouched bytes on both sides.
 
 Use the encoder gate with `--extents overwrite-interior-hole` to patch a
 committed hole. `plain --extents overwrite-interior-hole-zero` checks that a
-zero-only patch leaves the hole unmapped after reopening. For a patch that
-crosses from a hole into data, use the actual member read gate with
+zero-only patch leaves the hole unmapped after reopening. Use the member read
+gate with `--manifest-gate second` to hold this overwrite's manifest read.
+For a patch that crosses from a hole into data, use the member read gate with
 `--extents overwrite-interior-hole-crossing`: `serial` on the baseline and
 `overlap` on the candidate. `overwrite-data-to-hole` reverses the order;
 its `-zero` variant checks that the zero suffix leaves the hole unmapped.
