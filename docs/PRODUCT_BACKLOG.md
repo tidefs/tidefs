@@ -1442,9 +1442,12 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
-**Taken — detached FUSE append into a short committed EOF chunk (snajpagent):**
-capture only the verified predecessor tail for a bounded contiguous append,
-and encode outside the Pool owner with exact live image revalidation.
+**Detached FUSE append into a short committed EOF chunk:** on a raw
+singleton, encode an append that fits within the final chunk outside the
+Pool lock. Recheck the live dirty image, manifest row, and exact raw birth
+before sealing. The root file synced while the child append's encoder was
+held; on `e7681ab46` and when the append crossed a boundary, it waited.
+The child did not reply early, and reopen verified the prefix and suffix.
 
 **Detached aligned FUSE append encoding:** a bounded `O_APPEND` write from
 a chunk-aligned EOF can encode outside the Pool owner. In the [Linux FUSE regression](../validation/local-write-preparation/README.md),
