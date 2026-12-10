@@ -2236,6 +2236,27 @@ test of buffer custody or of the write and selector budget. Keep the span
 limit and the refusal policy even when coalescing saves only a few calls:
 a checkpoint burst must not turn a small control read into a history scan.
 
+Quote the receipt-generation high-water marker from its exact indexed
+frame, alongside the selected predecessor pair. On a clean singleton,
+check that the marker belongs to this Pool and still matches the loaded
+reserved ceiling before reading the pair. Do not treat a cached ceiling
+or the mere presence of the marker's slot as verification.
+
+Two Linux loop runs derived both ranges without member I/O. The funded
+read-only check verified the 288-byte marker frame and the 1,436-byte
+predecessor pair in two positioned reads (1,724 bytes total). One fewer
+byte, one fewer read slot, and a deferred tail each refused before any
+member I/O. A corrupted marker failed after one read without reading the
+pair or changing the selected root. The fixture restored the marker before
+the unchanged publisher selected and reopened the successor.
+
+This bounds one authority observation, not every authority check in
+publication. Keep the receipt-generation fence on an integrity error;
+do not treat it as stale capture. Any later authority check still needs
+its own credit unless the Pool can establish that the exact evidence
+remains valid at that boundary. In particular, this trial does not remove
+the final seal or justify carrying a marker read across owner release.
+
 From exact locations and the encoded successor size, quote the authority
 reads, tail and record ranges, both selector copies and their readbacks,
 and every required barrier. Count submissions as well as requested bytes.
