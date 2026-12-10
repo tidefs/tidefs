@@ -9767,6 +9767,10 @@ again on a quieter host against current master and retain the separate
 root barrier. Timing log SHA-256:
 `4f3e01cc5eeacad299829a53b6f86cabd713a3121981ea7a57e3e1007f2c92cb`.
 
+**Taken — snajpagent, scoped mounted feedback windows:** join the private
+read-receipt probe to the bounded observation harness. Check late delivery,
+ambiguous reads, and old-owner refusal without changing routing.
+
 A private Linux FUSE probe on `tidefs/tidefs@622977df6` recorded the scoped
 key, receipt generation, placement epoch, and digest already verified for a
 single-frame direct read on a read-only mount. It issued no additional Pool
