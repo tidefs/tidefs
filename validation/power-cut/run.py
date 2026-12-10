@@ -799,7 +799,7 @@ def main():
         boot(opts, 'mixed-secondary-close-fail:volume-first', disk,
              expect=('M2:secondary-close-member-sync-injected ', 'M2:secondary-close-first-error',
                      'M2:secondary-close-retry-failed', 'M2:mixed-drain-label ACTIVE'))
-        boot(opts, 'mixed-shutdown-recover:volume-first', disk,
+        boot(opts, 'mixed-secondary-close-recover:volume-first', disk,
              expect=('M2:mixed-secondary-exact', 'M2:mixed-successor-exact', 'M2:mixed-clean-export'))
         return
     if opts.volume_fragment_reads:
