@@ -5539,10 +5539,14 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, hosted singleton owner member sync attribution:**
-classify the sync calls by call site on the existing disposable FUSE
-bracket. Do not change barriers or touch the mounted copy batch or
-native checkpoint work.
+**Hosted singleton sync call sites:** the sampled dirty `fsync` path
+made 20 owner member syncs per selection, minus one per run. Eleven
+occurred before the selector was posted; the commit tail and final Store
+sync made the rest. The clean-close switch did not change those counts
+at equal selection counts. See the [stack evidence](../validation/performance/hosted-singleton/OWNER-SYNC.md).
+Next, separate required dependency, selection and reply cuts from
+post-selection accounting and replay work; do not remove a barrier
+based on the count alone.
 
 **Clean hosted singleton FLUSH, private candidate:** exact clean
 write-through close and POSIX lock release progressed during a held
@@ -5561,7 +5565,6 @@ later `RELEASE`. Fifteen of sixteen slow closes in the routed samples
 parked on file-barrier admission. Most slow WRITE time was after ingress;
 the owner still issued 167–251 member sync calls per sixteen writes.
 See the [boundary traces](../validation/performance/hosted-singleton/DISPATCH-ATTRIBUTION.md).
-Attribute the owner's sync calls before trying to coalesce them.
 
 **Hosted singleton selector timing, private candidate:** separating a
 handle-only writable `open()` from publication admission removed the
