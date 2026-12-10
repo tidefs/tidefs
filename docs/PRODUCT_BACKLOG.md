@@ -5626,10 +5626,16 @@ receipt; dirty close and provider-loss fencing stayed on their existing
 paths. The matched sample reduced close latency but remained well
 behind OpenZFS. See the [clean close controls and timing](../validation/performance/hosted-singleton/CLEAN-FLUSH.md).
 
-**Taken — snajpagent, reserve the staged-ingest drain.** Specify the
-space and completion rights a staged write needs before acknowledgement.
-Check the rule against the raw Pool's existing append admission. Do not
-change ordinary WRITE, FLUSH, the selector, or the on-disk format.
+**Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
+raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left
+261,427 bytes, too little for a 512 KiB modeled drain. Reserving the drain
+first refused staging before append. The prior filesystem root stayed
+selected, and an earlier buffered volume write flushed and reopened
+exactly in both arms. The [design and checked model](design/foreground-storage-redesign.md#reserve-the-drain-before-staging-ingest)
+separate peak append credit from completion custody. No runtime change;
+the test did not run an ingest drain or acknowledge staged effects.
+Repeat log SHA-256:
+`9061928a1fc9109081569d2df9c51ce6c692bf3b1b1bf6c7ee3be95a6260ee3e`.
 
 **Bounded dirty range admission.** Price each buffered write's operation
 charge with one lookup in the dirty range map, without collecting or

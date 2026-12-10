@@ -588,6 +588,69 @@ recoverable cut. For a replayable candidate, also charge drain, deferred
 writes, and retirement until both arms reach the same final protection.
 A faster close or an unbounded deferred backlog is not a win.
 
+#### Reserve the drain before staging ingest
+
+Prefer direct placement when it meets the requested protection. If staged
+records cannot serve as final placement, the move adds a read and a write
+for each staged byte. Test a bounded range batch that can reuse its
+verified records before adding a copy path, provider, or log format. Do
+not reroute ordinary writes or syncs to make a staged reply look faster.
+
+A stage fitting on the member does not mean the job can finish. Before
+dispatch, price the stage and the remaining work through selection together.
+On each member, count the existing claims and durable reservations, this
+stage's framed data and control records, and the final data, mapping, and
+selector work. Leave the allocator's recovery space out of this budget.
+Charge a placement receipt or generation marker on the member that actually
+stores it. Do not add a separate charge for the same record if the Pool's
+batch quote already includes it. If the planned finishing layout needs
+more than the held credit, defer the optional stage before its first write;
+do not depend on reclaimed space or an idle worker showing up later.
+
+Keep the remaining physical drain credit with the Pool owner. Charge
+appended records as occupied, including abandoned stages, until the Pool
+can reuse their exact births. As a drain writes, convert its claim into
+real occupancy in the same owner decision without exposing a momentary
+free window to other admissions. A write that has not been selected must
+not release a committed source. Separately reserve a completion slot and a
+bounded drain quantum that does not require new ingress credit. Free the
+slot only at terminal collection; a timeout or temporary pause is not a
+refund of either space or custody.
+
+This start does not authorize an acknowledgement from staged bytes. For a
+later replayable path, the Pool must select enough ordered metadata to find
+and replay every acknowledged effect after restart, and protect the drain
+obligation across import. A transient `PayloadClaim` is not that obligation.
+If the selected state cannot reconstruct it before writable admission,
+keep explicit sync on the direct path. Report final-layout completion only
+after the required final placement is selected. An uncertain stage or
+selection still follows the existing fence and recovery path.
+
+[IngestDrainReserve.v](../../proofs/local-root/IngestDrainReserve.v)
+checks that the earlier claims and drain still fit after a bounded append,
+that converting a claim to occupied bytes does not expose free capacity,
+and that submission or uncollected completion cannot release its slot.
+It assumes valid per-member costs and a matching owner/allocator debit.
+
+A Linux raw-member trial reproduced the space trap using existing Pool
+admission. With 768 KiB of unclaimed Data append credit, a 512 KiB body
+could stage, but the Pool could no longer grant a separate 512 KiB
+reservation representing a drain. Taking that reservation first made
+staging refuse before append. In both cases an already admitted sibling
+volume still flushed and reopened with its exact bytes. This tests where
+to reserve the drain; it does not price, run, or recover an ingest drain.
+
+**Is this good enough?** A small host must be able to decline staging and
+continue directly without parking a second copy of every write in RAM or
+buying faster media. A wide checkpoint stream needs independently bounded
+member work and a protected share of selector service, not a single queue
+whose drain waits behind more ingress. Verify both on real carriers:
+hold an admitted stage, refuse another under pressure, and prove that an
+earlier writer reaches sync and cold recovery without reducing protection.
+Compare direct and staged ingest at the same final layout, including
+export, retirement, and foreground sync tail. Until that is faster than
+the existing eligible route and meets the matched gate, leave staging off.
+
 ### Authenticate an exact extent with one payload hash
 
 Start with a whole, plain data extent on one raw member. The authenticated
