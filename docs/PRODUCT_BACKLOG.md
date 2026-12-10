@@ -3089,6 +3089,28 @@ Paired run log SHA-256:
 Control profile log SHA-256:
 `9f2f66d8b4d7fac67e1767c4eb56fa52ec56f353851aee38eea1d877f6ca0de3`.
 
+**Mounted quota checks read capacity only for applicable reservations.**
+The quota table requests live Pool free space at the first applicable
+reservation and uses that observation for the entire check. Logical byte
+and inode limits, Pool write admission, and sync are unchanged. The focused
+test covers empty and unrelated quotas, one shared observation for two
+reservations, and refusal one byte below the exact boundary.
+
+Four foreground Linux FUSE runs on fresh 8 GiB sparse loop members took
+19.516 / 18.140 / 18.219 / 19.630 s to create and explicitly sync 108,192
+names (control / candidate / candidate / control). All four recovered
+108,193 exact names after two owner kills. In each arm the first create
+and directory sync after reopen used 14 writes, 616 sectors and 8 flushes.
+The integrated build also recovered all 128 MiB of synced payload with
+the exact names. Release all-targets checks passed. The focused quota
+filter had 25 passes and the same inherited-quota error assertion failure
+on the unchanged control and candidate. The mount namespace disabled
+read-cache retention in all runs. This is a namespace speedup, not an
+OpenZFS comparison or a physical power-loss check.
+
+Paired log SHA-256:
+`7fa3d94b10cef91e4f25c1df932b66d59606e741ec6b01842c1136bd52a63fbc`.
+
 **Not shipped — wide-directory predecessor retirement pass.** The private
 candidate uses the old row positions already found during authenticated
 successor validation to avoid a second lookup per predecessor key. It
