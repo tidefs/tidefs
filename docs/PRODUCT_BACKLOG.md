@@ -1518,6 +1518,14 @@ full-manifest work and serialized create path instead.
 QA log SHA-256:
 `48714e12a347cb94425c186ba7d12ad41f25025420654204e534914b59adb9f1`.
 
+**Taken — session three, cold filesystem metadata reads.** Reduce time
+from ordinary raw-singleton FUSE import to the ready mount by reading a
+bounded group of objects from the authenticated filesystem manifest in
+parallel. Preserve exact receipt, payload, ordering and complete-graph
+checks, including the first failing manifest row. Verify time, contents and
+corruption refusal on Linux. This does not change receipt selection, the
+raw prefix scanner, Pool checkpoints, allocation or the disk format.
+
 **Mounted directory sync commits unflushed creates directly.** When all
 entries are unflushed creates for the synced directory, with no log device
 and no removed entries, `fsyncdir` keeps the queue in memory until the
