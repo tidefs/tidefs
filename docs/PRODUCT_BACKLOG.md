@@ -5056,9 +5056,19 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
-**Taken — snajpagent, rebake physical read pin:** exercise a held
-predecessor read across raw checkpoint pressure and compare reuse after
-release. No raw geometry or generic space-reuse changes.
+**Rebake physical read pin, private Linux trial:** in two runs on
+64 MiB raw singleton loop members, a private worker held the real exact
+member read plan for the predecessor while ordinary FUSE overwrites ran.
+The old frame header remained exact and no fresh data record overlapped
+it. Both runs completed 59 synchronized 1 MiB overwrites; write 60
+returned `ENOSPC`. After the 256 KiB read completed, retry succeeded
+and write 61 placed two fresh records over 130,847 bytes of the old
+frame. The new locations and file bytes, and the rebake destination,
+survived owner kill and read-only reopen. This is not a FUSE read-dispatch,
+whole-frame replacement, power-cut, or performance result. No production
+code changed. Private runner: `tidefs/tidefs@0f2ed4e9b`. Report SHA-256:
+`1e5234b6771f26bea3668d8f7c5913dac823785e71ff6e8f0bd0b1f66dd3d926`;
+repeat `c48239bb83a8ba200e02dc5a141f39124bb5cb7d8c9b4047ce6431004282b02b`.
 
 **Rebake source-range reuse, private Linux FUSE trial:** on separate
 64 MiB raw singleton fixtures, the workload repeatedly overwrote and

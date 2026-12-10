@@ -113,3 +113,34 @@ Example a_fresh_allocation_somewhere_else_is_not_a_reuse_witness :
   let next := Allocation (Span 1 8 2) 10 in
   confirms_reuse old next (Some next) = false.
 Proof. reflexivity. Qed.
+
+(* Separate physical overlap from logical retirement. The old location can
+   be released either by omission or by selection of a verified relocation.
+   Neither is evidence that physical I/O at the old location has finished. *)
+Definition span_end s := offset s + length s.
+
+Definition overlaps a b :=
+  (member a =? member b) && (0 <? length a) && (0 <? length b) &&
+  (offset a <? span_end b) && (offset b <? span_end a).
+
+Definition can_reuse_overlap held (location_released geometry_selected reserved : bool) old next :=
+  overlaps (geometry old) (geometry next) && location_released &&
+  admission_closed held && negb (active_io held) && geometry_selected &&
+  reserved && (birth old <? birth next).
+
+Theorem overlapping_allocation_requires_drained_io held released selected reserved old next :
+  can_reuse_overlap held released selected reserved old next = true ->
+  active_io held = false /\ released = true /\ selected = true /\ reserved = true.
+Proof. unfold can_reuse_overlap. rewrite !andb_true_iff, negb_true_iff. intuition. Qed.
+
+Example logical_omission_does_not_release_a_held_address :
+  can_reuse_overlap (Custody false true true) true true true
+    (Allocation (Span 1 4 2) 9) (Allocation (Span 1 5 2) 10) = false.
+Proof. reflexivity. Qed.
+
+Example verified_relocation_can_release_an_address_still_named_by_a_root :
+  can_reuse_overlap (Custody true true false) true true true
+    (Allocation (Span 1 4 2) 9) (Allocation (Span 1 5 2) 10) = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions overlapping_allocation_requires_drained_io.

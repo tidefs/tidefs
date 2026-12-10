@@ -1774,13 +1774,25 @@ from an exact replacement. A write elsewhere, or a rise in reported free
 bytes, is not a reuse witness. Do not select or reserve space through a
 test-only allocator path.
 
+A separate control held a private exact 256 KiB member read after
+planning and before payload I/O, outside the Pool borrow and the FUSE
+dispatch thread. In two 64 MiB Linux trials, the rebake installed and
+the snapshot was deleted while that read stayed pinned. Ordinary FUSE
+writes completed 59 synchronized 1 MiB overwrites; the next write returned
+`ENOSPC`. The old header stayed exact and the test observed no overlapping
+fresh data record. After the read completed, the refused batch succeeded
+on retry. The following batch covered the same 130,847 bytes with fresh
+sequences. Both new locations, the write bytes, and the rebake destination
+recovered after owner kill and read-only reopen. The held reader itself was
+not a FUSE request. The test did not simulate power loss.
+
 [RebakeReuse.v](../../proofs/local-root/RebakeReuse.v) checks the stricter
 retirement-and-exact-reuse witness: committed retirement, no remaining
 reference or live I/O, selected allocator geometry, and a reservation for
-the same range with a fresh birth. It assumes the owner can establish those
-facts. Separately test that a read admitted against the old location blocks
-overlapping allocation until the read releases, even when relocation can
-preserve the snapshot's logical record.
+the same range with a fresh birth. Its overlap rule also covers physical
+reuse after verified relocation: a released location still cannot be
+reused while I/O holds it. The model assumes the owner can establish those
+facts. Index absence is not evidence that an issued read has finished.
 
 On inexpensive hosts, keep one bounded move and do not spend foreground or
 repair reserves on retirement. At checkpoint scale, queue only funded work
