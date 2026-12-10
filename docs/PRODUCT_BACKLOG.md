@@ -14650,6 +14650,25 @@ and checkpoint selection with session three. Mounted admission needs the raw
 planner to distinguish clean no-fit from an uncertain write, and to account
 for control records separately from the space held for ordinary data writes.
 
+**Not shipped — full truncate acknowledgement and control handoff.** A
+private run published a zero-length inode but left the same FUSE request's
+timestamp edit dirty. The next write ran out of space settling that edit.
+Pricing the inode and attributes together removed that failure in both
+modes. With bounded foreground refill, the second pinned `generic/077`
+copy still matched only 83 of 191 original complete files in each mode,
+including inode, mode, owner and ACL. Neither run reached cold recovery.
+Rocq checked the conditional funding, refusal and protection contract,
+not the Rust path or sustained reuse.
+
+The mounted caller needs a separate control budget that data admission
+cannot spend. Price truncate publication and its accounting suffix in
+bytes and new inventory rows, separately from staged data. Revalidate the
+budget on the selected frontier. Before truncate selection, reclaim must
+protect the old file; after selection, its retired data may fund a later
+append. Session three retains raw placement and protection; session five
+retains mounted admission and retry policy. This does not propose reducing
+the raw reserve or increasing retry attempts at one frontier.
+
 A guarded foreground retry on the existing allocator settled the truncate
 but still refused the first aligned 128 KiB write in both 256 MiB loop-backed
 FUSE profiles. The checkpoint considered all 15 obsolete pairs. Its largest
