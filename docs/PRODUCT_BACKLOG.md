@@ -6851,10 +6851,19 @@ keeps exact shared-path savings separate from the reserve for future
 turns. No runtime change. Run log SHA-256:
 `c2cf974a9cb1d2f3d4321c584e1d7768fe6480e8c79574811f3e2c5efb160d26`.
 
-**Taken — snajpagent, authenticated reclaim changed-path fixture.** Verify
-ordered leaf routing, unchanged sibling retention, and cold validation
-on a disposable raw singleton using the existing Pool publisher. No
-mounted writer, selector, layout migration, or retirement change.
+**Authenticated reclaim changed-path fixture.** A private Linux test used
+the existing `e4aeaa34d` Pool publisher on a 16 MiB file-backed raw member.
+Updating two leaves read and rewrote four of nine nodes. The inherited
+leaf retained its exact location and record birth. After dependency
+preparation, a cold read still saw the old tree; after Pool selection it
+saw the exact new rows, including the later update to a repeated key.
+The fixture reader rejected a damaged inherited leaf without selecting
+an older tree. Restoring the byte recovered the exact new rows and an
+unrelated object. A short read grant and an overflowing leaf refused
+without advancing the frontier. This used a test-only node format and
+cold reader, not the mounted filesystem. No runtime change or power-loss
+claim. Run log SHA-256:
+`9c5aeb78c36ebf774837efdf3cbf39e2302494d2485b8441717f43b013f1b6bd`.
 
 **Shipped reclaim recovery baseline.** On Linux FUSE, after 64
 acknowledged overwrites and owner loss, the unmodified shared-prepare

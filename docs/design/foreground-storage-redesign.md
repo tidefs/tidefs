@@ -357,6 +357,38 @@ that neither the prepare cap nor the window check substitutes for the
 other. It assumes the exact node list and its charge; it does not prove
 tree editing, placement, or sustainable reuse.
 
+#### Check inherited paths at cold reopen
+
+Bind a node's identity to the dataset, kind, expected level and route,
+as well as its bytes. The parent determines a child's interval; the
+child cannot claim another interval. Verify every inherited reference
+on ordinary cold reopen, even though foreground preparation need not
+visit an untouched sibling. A digest match does not replace the check
+that each row lies in its leaf and each slot is unique and ordered.
+
+A private three-level radix fixture on a raw singleton updated two
+leaves by reading and rewriting four of nine nodes. The existing Pool
+publisher kept the old tree selected after the new objects were durable.
+Only selecting the root exposed the new tree. Cold validation then
+read all nine nodes and refused a damaged inherited leaf without falling
+back. The fixture also refused a three-read grant for the four-read
+update and a leaf that exceeded its row limit, with no frontier advance.
+[ReclaimFoldRouting.v](../../proofs/local-root/ReclaimFoldRouting.v)
+checks non-overlapping child intervals, unchanged sibling references,
+and read-credit subtraction. It assumes authenticated parent slots and
+correct prices; it does not prove a disk decoder or the Pool selector.
+
+**Is this good enough?** Fixed radix paths make the scope of each edit
+clear, but a short fixture does not establish a good layout for full
+reclaim keys. Do not copy its depth or turn leaf overflow into an
+ordinary refusal for otherwise admitted debt. Bound a production leaf
+split and its parent growth, and charge encoded bytes before each read,
+not only node count. A cheap host needs small reads and writes even
+when keys cluster. A wide Pool needs bounded grants per route without
+global reserialization. Compare the resulting bytes and selection rate
+under sustained pressure before choosing the layout; an exact cold
+reopen is not a throughput or tail-latency result.
+
 For a mounted trial, hold a fold after it authenticates a frozen
 prefix. Append a newer value for the same key and debt for a different
 key. Cut before and after the fold selects; both ordinary reopen modes
