@@ -1461,13 +1461,26 @@ full-manifest work and serialized create path instead.
 QA log SHA-256:
 `48714e12a347cb94425c186ba7d12ad41f25025420654204e534914b59adb9f1`.
 
-**Taken — session three, wide-directory manifest rewrite granularity.**
-Use row-aligned bounded pages earlier so sync of a small changed span does
-not append a multi-megabyte manifest. Own filesystem persistence's manifest
-page layout and its existing readers; leave namespace admission, mounted
-retry and Pool publication unchanged. Compare physical writes, sync time
-and exact cold reopen on the installed FUSE path at matched sync cadence.
-The signed logical row sequence and send/receive identity must not change.
+**Completed — smaller manifest rewrites for mounted directory sync.**
+Page manifests above 512 KiB, with aligned row spans of at most 256 KiB.
+Reuse still requires an exact match to an authenticated predecessor page.
+The signed logical rows and send/receive payload are unchanged. This
+replaces the pre-release local page bounds in place; recreate disposable
+members whose stored manifests use the former inline or page bounds.
+`ManifestPageReuse.v` checks reconstruction and predecessor-only reuse;
+focused tests covered the pagination boundary, missing pages, snapshot
+retention and full/incremental send behavior.
+
+In alternating fresh Linux loop-backed FUSE runs (control, candidate,
+control), 158,192 creates with `fsyncdir` every 2,048 entries used
+737,520 / 656,728 / 737,520 sectors and 1,667 / 1,672 / 1,667 flushes.
+Elapsed times of 54.900 / 53.656 / 52.987 s do not establish a speedup.
+The first create and directory sync after writable reopen used
+2,440 / 2,072 / 2,440 sectors. Every run recovered 158,193 names and 1 GiB
+exactly after two owner kills. This reduces member writes, not the cost
+of scanning and authenticating the whole manifest. It is not OpenZFS
+acceptance or a physical power-loss test. QA log SHA-256:
+`a5fd61ab079650a3302238a008bcdfb8b03bd649d871024636afc73db419a2bd`.
 
 **Completed — reuse inode encoding scratch during manifest staging.**
 The same encoder replaces the previous inode's bytes in a transaction-local
