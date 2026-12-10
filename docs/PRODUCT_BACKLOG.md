@@ -5536,6 +5536,11 @@ host-wide lanes and coordinate with the raw allocator/publication owners.
 clean close without taking publication exclusion. Preserve dirty close,
 POSIX locks, recovery fencing and the existing durability boundary.
 
+**Taken — snajpagent, bounded dirty range admission.** Replace the full
+range scan used to price a buffered WRITE's dirty-operation increment.
+Keep the same charge and reply floor; do not change FLUSH, selectors, or
+the detached predecessor reads.
+
 **Hosted singleton WRITE and close attribution:** on the unchanged
 four-client workload, the close wait joined to FUSE `FLUSH`, not the
 later `RELEASE`. Fifteen of sixteen slow closes in the routed samples
