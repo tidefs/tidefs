@@ -1,6 +1,27 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Arith Bool Lia List.
 
+(* The positioned buffer contains payload followed by framing. Truncation
+   happens only after the same verifier sees the full record. *)
+Section PositionedRead.
+  Context {Byte : Type}.
+  Variable valid : list Byte -> list Byte -> bool.
+
+  Definition finish_read (payload framing : list Byte) :=
+    if valid payload framing
+    then Some (firstn (length payload) (payload ++ framing))
+    else None.
+
+  Theorem positioned_buffer_returns_only_verified_payload payload framing :
+    finish_read payload framing =
+    if valid payload framing then Some payload else None.
+  Proof.
+    unfold finish_read. destruct (valid payload framing); [|reflexivity].
+    now rewrite firstn_app, firstn_all, Nat.sub_diag, app_nil_r.
+  Qed.
+End PositionedRead.
+Print Assumptions positioned_buffer_returns_only_verified_payload.
+
 (* The owner admits the physical record before releasing the lock. A lease
    rules out reuse while held; a valid disjoint append preserves the bytes
    at the admitted address. Publication and fd lifetime are separate. *)
