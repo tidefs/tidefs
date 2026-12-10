@@ -383,6 +383,12 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
+**Taken — session 926a, authoritative bank stage custody at link.**
+Fault the first post-link read-only stage open on Linux ublk. A fresh
+job must be able to replace a stale stage this writer created without
+adopting an inherited stage, moving selection early, or adding a barrier.
+Verify bounded live member reuse and independent cold recovery.
+
 **A failed preparation sync no longer strands an authoritative pack stage.**
 The writer retains the exact inode after its successful link even when
 preparation fails before promotion. It does not publish on that error or
