@@ -166,7 +166,7 @@ create|seed-interrupt|reopen|reopen-minority|source|reject-roster|reordered-rost
         leaf=l1
         [ "$mode" != learner-wrong ] || leaf=l2
         tidefsctl cluster volume-learner --deployment /deployment.toml serve \
-            --address 192.0.2.6:19201 --name "$leaf" --certificate "/cert/$leaf.der" \
+            --address 192.0.2.6:19201 --name learner --certificate "/cert/$leaf.der" \
             --private-key "/cert/$leaf.key" --state-dir /state/private/learner --devices /dev/vdb "$@" || fail learner-serve
         fail 'learner stopped unexpectedly'
         ;;
@@ -1020,7 +1020,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
     if [ "$mode" = write-learner ]; then
         operator() { tidefsctl cluster volume-learner --deployment /deployment.toml "$@" --private-key /cert/operator.key; }
         maintain() { tidefsctl cluster volume-maintenance --deployment /deployment.toml --private-key /cert/operator.key "$@"; }
-        admit() { operator admit --address 192.0.2.6:19201 --name "$1" --certificate "/cert/$1.der"; }
+        admit() { operator admit --address 192.0.2.6:19201 --name learner --certificate "/cert/$1.der"; }
         action() { IFS= read -r cmd </dev/ttyS0 && [ "$cmd" = "$1" ] || fail "missing $1 command"; }
         refused_confirmation() {
             rc=0

@@ -93,7 +93,7 @@ def block_credentials(cli, out, readers, operator=False, learners=0):
             issued = offline / name
             credential('issue', issued, '--ca', ca, '--request', request,
                        '--role', cert_role, '--days', '1',
-                       *(() if cert_role in ('holder', 'operator') else ('--name', name)))
+                       *(() if cert_role in ('holder', 'operator') else ('--name', 'learner' if prefix == 'l' else name)))
             shutil.copyfile(issued / 'leaf.der', out / f'{name}.der')
     return hosts
 
@@ -355,6 +355,7 @@ class Lab:
         self.lone_acquire_flows = set()
         self.lone_acquire_fin = False
         self.dropped_writes = 0
+        self.learner_dials = Counter()
         self.isolated_voters = set()
         self.dropped_isolated = Counter()
         self.disks = {p: p.stat().st_ino for p in opts.out.glob('*.raw')}
@@ -596,6 +597,9 @@ class Lab:
                         if slot in self.isolated_voters or dest in self.isolated_voters:
                             self.dropped_isolated[slot, dest] += 1
                             continue
+                        if (self.opts.block_learner and dest == 6 and slot <= 3 and
+                                segment and segment[1] == 19201 and segment[2] == 2):
+                            self.learner_dials[slot] += 1
                         if roce and self.cut_rxe and {slot, dest} == {SOURCE_SLOT, 6}:
                             self.dropped_rxe[slot, dest] += 1
                             continue
@@ -841,8 +845,10 @@ def block_learner(lab, votes, elected):
     command('LEARNER-MINORITY-ADMIT', 'CUT-LEARNER-MINORITY-ADMIT')
     require(all(lab.dropped_isolated[elected, other] for other in lab.isolated_voters),
             'no original voting traffic withheld during learner admission')
+    require(not lab.learner_dials, 'Raft dialed the candidate before applying its admission')
     lab.isolated_voters.clear()
     command('LEARNER-ADMIT', 'CUT-LEARNER-ADMITTED')
+    require(lab.learner_dials, 'no connection attempted to the same-name different leaf')
     lab.take_down(6, cut=True)
     # The different valid leaf served from a throwaway journal and a
     # separately enrolled seed. Preserve both images for inspection.
