@@ -572,7 +572,10 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     source = row / f'queued-data-{i}'
                     source.write_bytes(data)
                     parked_payloads.append(data)
-                    parked_writers.append(direct_writer(path, source, 'observe-refusal'))
+                    if input_budget and i == 2:
+                        parked_writers.append(None)  # Keep this file unopened for export.
+                    else:
+                        parked_writers.append(direct_writer(path, source, 'observe-refusal'))
                 if buffered_control:
                     # The normal buffered carrier acknowledges WRITE before
                     # materializing the buffer. Compare the member, not the
