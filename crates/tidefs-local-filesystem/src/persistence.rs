@@ -1975,11 +1975,16 @@ mod prior_manifest_tests {
         use tidefs_pool_runtime::ROOT_DATASET_ID;
 
         let dir = tempfile::tempdir().unwrap();
-        let devices = [dir.path().join("member.img")];
-        std::fs::File::create(&devices[0])
-            .unwrap()
-            .set_len(64 << 20)
-            .unwrap();
+        let devices = [if let Some(path) = std::env::var_os("TIDEFS_TEST_SIGNED_REBAKE_MEMBER") {
+            use std::os::unix::fs::FileTypeExt;
+            let path = std::path::PathBuf::from(path);
+            assert!(path.metadata().unwrap().file_type().is_block_device());
+            path
+        } else {
+            let path = dir.path().join("member.img");
+            std::fs::File::create(&path).unwrap().set_len(64 << 20).unwrap();
+            path
+        }];
         let auth = RootAuthenticationKey::demo_key();
         let open = |policy| {
             let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(

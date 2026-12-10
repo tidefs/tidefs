@@ -4529,9 +4529,15 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
-**Taken — snajpagent, signed rebake canonical root sizing:** avoid encoding
-an unchanged-size Pool composition just to size the protected append.
-Keep the staged root reread and canonical publication order unchanged.
+Serial filesystem rebake reuses the selected Pool root's encoded length
+when replacing one fixed-width dataset row and the number of member rows
+is unchanged. It still encodes the successor with the final member births
+and verifies the resulting length. On Linux loop media, the replacement
+test observed one encoding; an injected final-seal failure still withheld
+acknowledgment and required reopen. The signed success case recovered the
+successor and retained snapshot. Staged-root verification, append credit,
+and selector order are unchanged. This removes one sizing encode, not a
+durability barrier or owner wait.
 
 The prepared successor design keeps one immutable encoded input and a
 private owner continuation through selector verification and Runtime seal.

@@ -135,3 +135,17 @@ Print Assumptions rollover_refused.
 Print Assumptions not_enough_device_credit.
 Print Assumptions reservation_requires_live_selector.
 Print Assumptions reservation_preserves_protected_credit.
+
+(* Replacing an existing typed dataset row changes only fixed-width fields.
+   Other sections (including the schema version) are unchanged; the member
+   frontier rows can carry new values but have a fixed width. *)
+Definition rebake_root_size fixed dataset_rows member_rows :=
+  fixed + dataset_rows * (16 + 1 + 8 + 32 + 32 + 8) + member_rows * (16 + 8).
+
+Theorem same_shape_reuses_root_size fixed before other previous_members live_members :
+  before = S other -> previous_members = live_members ->
+  rebake_root_size fixed before previous_members =
+  rebake_root_size fixed (S other) live_members.
+Proof. now intros -> ->. Qed.
+
+Print Assumptions same_shape_reuses_root_size.

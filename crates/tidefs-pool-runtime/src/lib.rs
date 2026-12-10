@@ -1317,7 +1317,13 @@ impl PoolRuntime {
         let mut next = self.next_dataset_root(replacement)?;
         self.validate_root_publication(&next)?;
         next.member_next_records = self.pool.raw_member_next_records();
-        let len = encode_pool_root(&next).len();
+        // Only the generation and one existing, fixed-width dataset row
+        // changed. A different frontier row count needs a fresh size quote.
+        let len = if next.member_next_records.len() == self.root.member_next_records.len() {
+            self.canonical_root_len as usize
+        } else {
+            encode_pool_root(&next).len()
+        };
         let mut started = false;
         match self.pool.replace_canonical_root_if_current(
             &captured.receipt,
@@ -5216,7 +5222,14 @@ fn load_volume_reclaim_plan(pool: &Pool, reference: ImmutableObjectRef) -> Resul
     Ok(keys)
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static POOL_ROOT_ENCODINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
+    #[cfg(test)]
+    POOL_ROOT_ENCODINGS.with(|calls| calls.set(calls.get() + 1));
     let catalog = root.catalog.encode();
     let properties = root.pool_properties.to_key_value_blob();
     let mut bytes = Vec::new();
@@ -7879,7 +7892,18 @@ mod tests {
     #[test]
     fn serial_filesystem_replacement_uses_selected_receipts_and_foreground_credit() {
         let dir = tempfile::tempdir().unwrap();
-        let mut owner = runtime(dir.path());
+        let mut owner = match std::env::var_os("TIDEFS_TEST_REBAKE_RUNTIME_MEMBER") {
+            #[cfg(target_os = "linux")]
+            Some(path) => {
+                use std::os::unix::fs::FileTypeExt;
+                let path = PathBuf::from(path);
+                assert!(path.metadata().unwrap().file_type().is_block_device());
+                PoolRuntime::open_block_devices(
+                    dir.path(), &[path], "tank", PoolRedundancyPolicy::default(), &StoreOptions::default(),
+                ).unwrap()
+            }
+            _ => runtime(dir.path()),
+        };
         let id = DatasetId::from_bytes([31; 16]);
         owner
             .create_dataset_with_root(
@@ -7971,6 +7995,9 @@ mod tests {
             .publish_filesystem_root_replacement(&captured, next, &current_receipt)
             .unwrap());
         let captured = owner.capture_filesystem_root_replacement(id).unwrap();
+        let sizing_calls = POOL_ROOT_ENCODINGS.get();
+        assert_eq!(owner.root.member_next_records.len(), owner.pool.raw_member_next_records().len());
+        let quoted_len = owner.canonical_root_len;
         #[cfg(feature = "root-sync-fault")]
         {
             owner.fail_next_root_sync_for_test(std::io::Error::other(
@@ -7990,7 +8017,10 @@ mod tests {
             .publish_filesystem_root_replacement(&captured, next, &current_receipt)
             .unwrap());
 
+        assert_eq!(POOL_ROOT_ENCODINGS.get() - sizing_calls, 1);
+        assert_eq!(owner.canonical_root_len, quoted_len);
         let owner = reopen(owner);
+        assert_eq!(owner.canonical_root_len, quoted_len);
         assert_eq!(owner.dataset_root(id), Some(&next));
         assert_eq!(
             owner
