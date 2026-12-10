@@ -1641,9 +1641,12 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
-**Taken — detached FUSE append after a sparse short EOF chunk (snajpagent):**
-use the verified hole as the prefix for a bounded append, recheck the
-live manifest before sealing, and preserve zero-only holes.
+**Detached FUSE append after a sparse short EOF chunk:** on a raw singleton,
+prepare the zero prefix outside the Pool lock without reading a predecessor
+payload. Recheck the live manifest hole and dirty image before sealing.
+On Linux, root fsync completed during the held encoder for a 96 KiB append;
+on `687870eeb` and for the three-chunk control it waited. The child did not
+reply early, and reopen verified the exact data and sparse ranges.
 
 **Leased FUSE append predecessor payload read:** on a raw singleton, read
 the plain tail payload outside the Pool lock with the existing generation
