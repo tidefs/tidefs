@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Direct I/O to two canonical block carriers sharing one quota-backed tier."""
 import contextlib
+import errno
 import json
 import mmap
 import os
@@ -15,7 +16,8 @@ CLI, ROOT, DEVICE = sys.argv[1:4]
 RACE = sys.argv[4:] == ['race']
 DAMAGE = sys.argv[4:] == ['reuse-damaged']
 REUSE = sys.argv[4:] == ['reuse'] or DAMAGE
-assert not sys.argv[4:] or RACE or REUSE
+FULL = sys.argv[4:] == ['full']
+assert not sys.argv[4:] or RACE or REUSE or FULL
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -272,6 +274,76 @@ def follow_reuse(left, right):
     print(f'PASS: {outcome} at the fixed quota; sibling and reopens exact', flush=True)
 
 
+def fill_tier(path):
+    # Allocate real blocks in the tier's parent project, not either cache's
+    # quota. Try progressively shorter allocations as free space runs out.
+    with path.open('xb') as f:
+        stat = os.fstatvfs(f.fileno())
+        assert stat.f_frsize == BLOCK
+        length = 0
+        blocks = stat.f_bfree
+        while blocks:
+            try:
+                os.posix_fallocate(f.fileno(), length, blocks * BLOCK)
+            except OSError as error:
+                assert error.errno == errno.ENOSPC, error
+                blocks //= 2
+            else:
+                length += blocks * BLOCK
+        os.fsync(f.fileno())
+        stat = os.fstatvfs(f.fileno())
+        assert stat.f_bfree < 2, stat
+
+
+def full_tier(left, right):
+    filler = ROOT / 'tier' / 'fill'
+    failure = None
+    with left.attached('full', follow=True) as (a, alog), \
+            right.attached('full', follow=True) as (b, blog):
+        old_a = installed(left, a, 0x21)
+        old_b = installed(right, b, 0x32)
+        seq = left.diskseq, right.diskseq
+        with old_a.open('rb') as pinned:
+            fill_tier(filler)
+            try:
+                assert quota(21) == quota(22) == 4 * BLOCK
+                write(a, 0x45)
+                exact(a, 0x45)
+                assert_pack_reads(old_b, b, 0x32)
+                try:
+                    until(lambda: not old_a.exists(),
+                          lambda: 'full tier did not withdraw the stale installed pack')
+                    assert not left.packs() and os.fstat(pinned.fileno()).st_nlink == 0
+                    assert quota(21) == 4 * BLOCK
+                except AssertionError as error:
+                    failure = error
+            finally:
+                filler.unlink()
+        if failure is None:
+            until(lambda: quota(21) == BLOCK, alog.read_text)
+            for _ in range(24):
+                exact(a, 0x45)
+                assert not left.packs()
+                time.sleep(0.04)
+        write(a, 0x78)
+        exact(a, 0x78)
+        if failure is None:
+            assert installed(left, a, 0x78) != old_a
+        assert_pack_reads(old_b, b, 0x32)
+        assert (left.diskseq, right.diskseq) == seq
+    report, sibling = alog.read_text(), blog.read_text()
+    print(report, sibling, sep='', end='', flush=True)
+    assert not left.packs() and not right.packs() and (quota(21), quota(22)) == (BLOCK, BLOCK)
+    for v, value in ((left, 0x78), (right, 0x32)):
+        with v.attached('full-reopen', readonly=True) as (disk, _):
+            exact(disk, value)
+    if failure:
+        raise failure
+    assert ' retired=2 ' in report and ' space_bypasses=1 quota_bypasses=0 error=None' in report, report
+    assert ' space_bypasses=0 quota_bypasses=0 error=None' in sibling, sibling
+    print('PASS: full tier bypassed only the refused root; sibling and reopens exact', flush=True)
+
+
 left, right = Volume('a', '07', 21), Volume('b', '09', 22)
 for v, value in ((left, 0x21), (right, 0x32)):
     with v.attached('seed') as (disk, _):
@@ -280,6 +352,10 @@ for v, value in ((left, 0x21), (right, 0x32)):
         if REUSE and v is left:
             write(disk, 0x42, 2 * BLOCK)
             exact(disk, 0x42, 2 * BLOCK)
+
+if FULL:
+    full_tier(left, right)
+    sys.exit(0)
 
 if REUSE:
     follow_reuse(left, right)
