@@ -19964,16 +19964,32 @@ publication when the lagging member's own parent has already been pruned.
 
 This verifies reuse and recovery on the standalone two-member path at this
 working set, not physical power loss, sustained mixed mounted refill, or
-OpenZFS performance parity. The installed integration candidate `5feda9798` completed
-mounted `offline`/`online`, clean export, cold ublk verification of 671
-acknowledged writes, and snapshot rollback. The fix is on `master` at
-`89d64ab0f`; verification of that exact installation is running.
+OpenZFS performance parity. The exact default Nix install from `89d64ab0f` passed the mounted handoff
+on Linux `7.0.0-44-generic`: a cut after 671 acknowledged writes left inventory
+epochs 2 and 1; FUSE took the member offline, verified its readmission and
+exported cleanly. Cold ublk verified the live bytes, guard and holes, then
+rolled back the retained snapshot and closed both members `EXPORTED`.
+The same installation passed the separate standalone resume to 4,096
+writes and singleton omission-read retry. Before the fix, `9468c632d`
+refused the mounted `online` request with a missing target receipt copy.
+The selected inventory now witnesses exact retired placements without
+relaxing ordinary strict reads. An exact older canonical root can still
+be read after readmission; it cannot authorize retirement in a new epoch.
+
+| Readmission evidence | SHA-256 |
+| --- | --- |
+| Installed `tidefsctl` at `89d64ab0f` | `2fefbbef2d7c05145ccd5c34f8bceef05c3a757fa8a15652931387f678ba90a3` |
+| Installed three-arm acceptance log | `4fc5f8a5d11940eee29a95599431defcaf4969cf213214dc7d6734a813d29e8e` |
+| Older `device online` refusal console | `2fc646ebb8156955efcc1599eb68032ecbd14d1717fa1cbb0d97e6ad89c2312c` |
+
 **Taken — session six, sustained reuse after administrative readmission:**
 continuing the same fixed-page writes after the mounted handoff hit `ENOSPC`
-after 1,288 acknowledgments on `5feda9798` instead of reaching 4,096. Retain the
-cold close/rollback check and extend the same carrier gate through continued
-writes; verify retirement resumes without treating older history as current
-publication authority.
+after 1,288 acknowledgments on `5feda9798` instead of reaching 4,096
+(resume console SHA-256
+`2dc302823b9c168d536b4eca6f8f04d0e974f172762ce258acbfca5e257ff424`).
+Retain the cold close and rollback checks and extend the same carrier gate
+through continued writes. Verify retirement resumes without treating older
+history as current publication authority.
 
 The default Nix install from `afc020411` returned write-time `ENOSPC`
 on overwrite 1,298 of 32 fixed 4 KiB pages (sync after each overwrite).
