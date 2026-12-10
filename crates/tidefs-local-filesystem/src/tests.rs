@@ -247,6 +247,8 @@ fn detached_two_materialized_chunks_use_one_lease_and_reject_a_stale_image() {
     let base = fs.committed_inode_record(inode).unwrap();
     let retained = stale_prepared.retained_manifest.take().expect("verified small manifest");
     assert!(fs.mounted_content_reader().reuse_patch_predecessor(inode, &base, retained).is_some());
+    let retired = fs.pin_detached_file(inode).unwrap().unwrap().encode().unwrap().unwrap()
+        .retained_manifest.expect("verified small manifest");
     patch[..4096].fill(0x63);
     fs.write_file_by_inode(inode, offset as u64, &patch[..4096]).unwrap();
     assert!(!fs.detached_file_image_is_current(inode, &stale));
@@ -256,6 +258,9 @@ fn detached_two_materialized_chunks_use_one_lease_and_reject_a_stale_image() {
     assert!(prepared.retained_manifest.is_some());
     fs.flush_write_buffer_with_prepared(inode, Some(prepared)).unwrap();
     fs.sync_inode(inode).unwrap();
+    let old_key = fs.object_keyspace().scope(content_object_key_for_version(inode, base.data_version));
+    fs.store.pool_mut().delete(DeviceIoClass::Data, old_key).unwrap();
+    assert!(fs.mounted_content_reader().reuse_patch_predecessor(inode, &base, retired).is_none());
     expected[offset..offset + grain].copy_from_slice(&patch);
     assert_eq!(fs.read_file("/file").unwrap(), expected);
 }
