@@ -201,9 +201,15 @@ Use `leaves-serial` on the hash-gated baseline and `leaves-overlap` on the
 candidate to check the original four-leaf change. Both stage 64 KiB.
 `leaves-guarded` checks five leaves on the four-leaf baseline;
 `leaves-five-overlap` checks the same edits on the five-leaf candidate.
-`leaves-six-guarded` keeps the same byte count but still waits. Use
+`leaves-six-guarded` keeps the same byte count on the five-leaf baseline. Use
 `leaves-five-plain` without instrumentation. Reopen checks each edit and
 its neighbors.
+
+Run `leaves-eight-serial` on the five-leaf baseline and
+`leaves-eight-overlap` on the candidate. Both stage 64 KiB; the candidate
+must let FUSE sync during packing. `leaves-eight-fragmented` has 65 committed
+spans in its first leaf, and `leaves-nine-guarded` has an extra leaf at the
+same byte count: both still wait. Run `leaves-eight-plain` without the gate.
 
 Run `instrument.py SOURCE copy` in a disposable source copy before building
 for `copy-serial` (baseline) or `copy-overlap` (candidate). The gate pauses an

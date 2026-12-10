@@ -64,7 +64,8 @@ READ_EDITS['read-pending-partial-volume'] = READ_EDITS['read-pending-volume']
 
 
 def leaf_writes(count):
-    blocks = {4: (4, 4, 4, 4), 5: (4, 4, 4, 3, 1), 6: (4, 4, 4, 2, 1, 1)}[count]
+    blocks = {4: (4, 4, 4, 4), 5: (4, 4, 4, 3, 1), 6: (4, 4, 4, 2, 1, 1),
+              8: (2,) * 8, 9: (2,) * 7 + (1, 1)}[count]
     for leaf, length in enumerate(blocks):
         yield leaf * BOUNDARY + 2 * BLOCK, bytes([0x61 + leaf]) * (length * BLOCK)
 
@@ -275,7 +276,13 @@ def scenario(cli, work, mode):
     gap = bytes(BLOCK * (2 if mode == 'block-read-pair-wide-gap'
                          else int(mode.startswith('block-read-pair-gap'))))
     cross = mode.startswith('cross-')
-    leaves = (6 if mode == 'leaves-six-guarded'
+    fragmented = mode == 'leaves-eight-fragmented'
+    # Together with PREFIX, the first leaf has 65 committed spans.
+    fragment_start = 16 * BLOCK
+    fragments = (b'S' * BLOCK + bytes(BLOCK)) * 64
+    leaves = (9 if mode == 'leaves-nine-guarded'
+              else 8 if mode.startswith('leaves-eight-')
+              else 6 if mode == 'leaves-six-guarded'
               else 5 if mode == 'leaves-guarded' or mode.startswith('leaves-five-')
               else 4 if mode.startswith('leaves-') else 0)
     gated = not mode.endswith('plain')
@@ -433,7 +440,8 @@ def scenario(cli, work, mode):
                         '-o', interposer, Path(__file__).parent.parent / 'local-read-progress/stall.c', '-ldl'],
                        check=True, timeout=30)
             for volume in volumes:
-                ok('volume', 'create', pool + '/' + volume, '--size', str(8 << 20), '--devices', member)
+                ok('volume', 'create', pool + '/' + volume, '--size',
+                   str((12 if leaves > 8 else 8) << 20), '--devices', member)
             if cold:
                 mount('seed', attach=False)
                 ok('dataset', 'create', 'filesystem', pool + '/child')
@@ -451,6 +459,8 @@ def scenario(cli, work, mode):
                 fd = os.open(disk, os.O_RDWR | os.O_DIRECT)
                 try:
                     block_io(fd, 0, PREFIX, write=True)
+                    if fragmented:
+                        block_io(fd, fragment_start, fragments, write=True)
                     if plan_wide:
                         block_io(fd, PLAN_WIDE_START, DIRTY_BLOCK, write=True)
                         block_io(fd, BOUNDARY, DIRTY_BLOCK, write=True)
@@ -675,6 +685,8 @@ def scenario(cli, work, mode):
                         block_io(fd, 0, PREFIX + bytes(BLOCK))
                         for offset, data in leaf_writes(leaves):
                             block_io(fd, offset - BLOCK, bytes(BLOCK) + data + bytes(BLOCK))
+                        if fragmented:
+                            block_io(fd, fragment_start, fragments)
                     else:
                         block_io(fd, 0, PREFIX + bytes(BLOCK) + payload + bytes(BLOCK))
                 finally:
@@ -751,6 +763,8 @@ if __name__ == '__main__':
                                              'cross-serial', 'cross-overlap', 'cross-guarded',
                                              'leaves-serial', 'leaves-overlap', 'leaves-guarded', 'leaves-plain',
                                              'leaves-five-overlap', 'leaves-five-plain', 'leaves-six-guarded',
+                                             'leaves-eight-serial', 'leaves-eight-overlap', 'leaves-eight-plain',
+                                             'leaves-eight-fragmented', 'leaves-nine-guarded',
                                              'copy-serial', 'copy-overlap',
                                              'plan-serial', 'plan-overlap', 'plan-fresh', 'plan-plain',
                                              'plan-cross-serial', 'plan-cross-overlap',

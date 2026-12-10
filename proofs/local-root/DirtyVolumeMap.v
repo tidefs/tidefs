@@ -51,22 +51,30 @@ Theorem prepared_leaf_refused_without_authority image current credit :
 Proof. unfold select_leaf. intros [-> | ->]; [reflexivity | now destruct current]. Qed.
 
 (* Moving a bounded list of leaves before owner entry preserves the ordered
-   patches. Bound the number of leaves separately from the aggregate edit
-   budget: preparing one leaf can also copy its existing span metadata. *)
-Definition pack_bounded (edits : Image -> nat) budget (images : list Image) :=
-  if (1 <=? length images) && (length images <=? 5) &&
-     (fold_right (fun image total => edits image + total) 0 images <=? budget)
+   patches. Wider batches have a separate budget for copied span metadata. *)
+Definition batch_cost (cost : Image -> nat) (images : list Image) :=
+  fold_right (fun image total => cost image + total) 0 images.
+
+Definition pack_bounded (edits spans : Image -> nat) budget (images : list Image) :=
+  if ((1 <=? length images) && (length images <=? 8)) &&
+     ((batch_cost edits images <=? budget) &&
+      ((length images <=? 5) || (batch_cost spans images <=? 64)))
   then Some (map pack images) else None.
 
-Theorem bounded_preparation_keeps_order_and_budget edits budget images leaves :
-  pack_bounded edits budget images = Some leaves ->
-  leaves = map pack images /\ 1 <= length images <= 5 /\
-  fold_right (fun image total => edits image + total) 0 images <= budget.
+Theorem bounded_preparation_keeps_order_and_budget edits spans budget images leaves :
+  pack_bounded edits spans budget images = Some leaves ->
+  leaves = map pack images /\ 1 <= length images <= 8 /\
+  batch_cost edits images <= budget /\
+  (length images <= 5 \/ batch_cost spans images <= 64).
 Proof.
   unfold pack_bounded. destruct (_ && _) eqn:Bound; [|discriminate].
-  intro H. inversion H. apply andb_true_iff in Bound as [Bounds Edits].
+  intro H. inversion H. apply andb_true_iff in Bound as [Bounds Costs].
   apply andb_true_iff in Bounds as [Nonempty Count].
-  repeat split; now apply Nat.leb_le.
+  apply andb_true_iff in Costs as [Edits Spans].
+  apply orb_true_iff in Spans as [Small|Sparse].
+  all: repeat split; try now apply Nat.leb_le.
+  - left. now apply Nat.leb_le.
+  - right. now apply Nat.leb_le.
 Qed.
 End PreparedLeaf.
 

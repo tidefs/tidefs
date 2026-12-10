@@ -3426,7 +3426,7 @@ impl VolumeReadPlan {
     }
 }
 
-/// Bounded, unpublished work for up to five dirty leaves. The exclusive volume borrow
+/// Bounded, unpublished work for up to eight dirty leaves. The exclusive volume borrow
 /// prevents edits, resize and re-prepare until the flush consumes or drops it.
 #[must_use]
 pub struct PreparedLocalVolumeFlush<'a> {
@@ -4155,13 +4155,19 @@ impl PoolVolume {
     /// Whether this handle can prepare its current image without the Pool.
     #[must_use]
     pub fn can_prepare_local_flush(&self) -> bool {
-        (1..=5).contains(&self.dirty_ranges.len())
+        // Keep the existing small-batch path. For wider batches, copying
+        // the base maps must also fit a separate aggregate budget.
+        const MAX_WIDE_BASE_SPANS: usize = 64;
+        let leaves = self.dirty_ranges.len();
+        (1..=8).contains(&leaves)
             && self.root.generation < u64::MAX
             && self.dirty_ranges.values().map(|dirty| dirty.edits.len()).sum::<usize>()
                 <= volume_ranges::PAYLOAD_BLOCKS
+            && (leaves <= 5 || self.dirty_ranges.values().map(|dirty| dirty.base.len()).sum::<usize>()
+                <= MAX_WIDE_BASE_SPANS)
     }
 
-    /// Pack up to 64 KiB across at most five local leaves without touching the
+    /// Pack up to 64 KiB across at most eight local leaves without touching the
     /// Pool. No append space, receipts, or root are selected here.
     pub fn prepare_local_flush(&mut self) -> Option<PreparedLocalVolumeFlush<'_>> {
         if !self.can_prepare_local_flush() {
@@ -8689,12 +8695,12 @@ mod tests {
     }
 
     #[test]
-    fn prepared_five_leaves_keep_both_preparation_limits() {
+    fn prepared_wide_sparse_leaves_keep_the_preparation_limits() {
         use volume_ranges::{BLOCK, BLOCKS};
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
         owner.create_volume(
-            "vol", DatasetId::from_bytes([5; 16]), 8 * 1024 * 1024,
+            "vol", DatasetId::from_bytes([5; 16]), 12 * 1024 * 1024,
             Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local,
         ).unwrap();
         let mut volume = owner.open_volume_export("vol").unwrap();
@@ -8711,9 +8717,40 @@ mod tests {
         volume.zero_blocks(&owner, 4 * stride + 1, 1).unwrap();
         volume.prepare_local_flush().unwrap().flush(&mut owner).unwrap();
 
-        for leaf in 0..6 {
+        for leaf in 0..8 {
             volume.write_blocks(&owner, leaf * stride, &[7; BLOCK]).unwrap();
         }
+        assert_eq!(volume.prepare_local_flush().unwrap().leaves.edits.len(), 8);
+        volume.write_blocks(&owner, 8 * stride, &[7; BLOCK]).unwrap();
+        assert!(volume.prepare_local_flush().is_none());
+    }
+
+    #[test]
+    fn prepared_wide_leaves_bound_base_span_work() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        owner.create_volume(
+            "vol", DatasetId::from_bytes([5; 16]), 8 * 1024 * 1024,
+            Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local,
+        ).unwrap();
+        let mut volume = owner.open_volume_export("vol").unwrap();
+        for i in 0..64 {
+            volume.write_blocks(&owner, 16 + 2 * i, &[1; BLOCK]).unwrap();
+        }
+        volume.flush(&mut owner).unwrap();
+        let stride = u64::from(BLOCKS);
+        for leaf in 0..8 {
+            volume.write_blocks(&owner, leaf * stride, &[2; BLOCK]).unwrap();
+        }
+        assert_eq!(volume.dirty_ranges[&0].base.len(), 64);
+        assert!(volume.can_prepare_local_flush());
+        volume.prepare_local_flush().unwrap().flush(&mut owner).unwrap();
+
+        for leaf in 0..8 {
+            volume.write_blocks(&owner, leaf * stride, &[3; BLOCK]).unwrap();
+        }
+        assert_eq!(volume.dirty_ranges[&0].base.len(), 65);
         assert!(volume.prepare_local_flush().is_none());
     }
 
