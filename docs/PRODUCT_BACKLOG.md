@@ -3237,6 +3237,11 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, detached body node credit:** bound active body
+preparation and member I/O across Pool processes. Reserve credit before
+creating transfer buffers and retain it across owner loss until terminal
+provider I/O. This is not a general foreground or cluster budget.
+
 **Bounded host media-worker scratch, private candidate:** `21ecd7644`
 limits the provider's read/write scratch to 512 KiB per worker, plus
 16 KiB for stable write readback. A 16 MiB request runs in pieces. The
