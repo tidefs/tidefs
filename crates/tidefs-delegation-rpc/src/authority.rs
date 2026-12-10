@@ -51,6 +51,7 @@ enum Action {
     Try(EnrolledHolder, Access, Nz),
     Queue(EnrolledHolder, Nz),
     Withdraw(EnrolledHolder, Nz),
+    Retire(EnrolledHolder),
     Read(EnrolledHolder),
     Wait(EnrolledHolder),
     Cancel(Nz),
@@ -93,6 +94,7 @@ pub enum Decision {
     Cancelled,
     Recalling,
     Released,
+    HolderRetired(Nz),
     Busy,
     Stale,
     /// A queued attempt issued this serial. This is not a grant offer.
@@ -142,6 +144,7 @@ pub struct Reservations {
     last_serial: u64,
     releases: std::collections::VecDeque<(PendingRecall, Nz)>,
     attempts: Vec<LastAttempt>,
+    retired: Vec<(EnrolledHolder, Nz)>,
 }
 impl Reservations {
     pub fn from_genesis(pool: [u8; 16], dataset: [u8; 16]) -> Self {
@@ -154,6 +157,7 @@ impl Reservations {
             last_serial: 0,
             releases: Default::default(),
             attempts: Vec::new(),
+            retired: Vec::new(),
         }
     }
     fn cmd(&self, action: Action) -> ReservationCommand {
@@ -182,6 +186,41 @@ impl Reservations {
             Access::Read => Action::Read(c),
             Access::Write => Action::Wait(c),
         }))
+    }
+    /// Only canonical ingress that has matched the sealed enrollment may
+    /// call this. No grant or ticket changes as a result of retirement.
+    pub fn retire_holder(&self, c: &EnrolledHolder) -> Result<ReservationCommand, ApplyError> {
+        if !self.valid(c) {
+            return Err(ApplyError::InvalidEnrollment);
+        }
+        Ok(ReservationCommand {
+            pool: self.pool,
+            dataset: self.dataset,
+            base: 0,
+            action: Action::Retire(c.clone()),
+        })
+    }
+    pub fn retirement_receipt(&self, c: &EnrolledHolder) -> Option<Nz> {
+        self.retired.iter().find(|(owner, _)| owner == c).map(|(_, i)| *i)
+    }
+    fn retired_holder(&self, c: &EnrolledHolder) -> bool {
+        self.retired.iter().any(|(owner, _)| owner.scope == c.scope || owner.leaf == c.leaf)
+    }
+    fn apply_retirement(&mut self, c: &EnrolledHolder, index: Nz) -> Decision {
+        if let Some(first) = self.retirement_receipt(c) {
+            return Decision::HolderRetired(first);
+        }
+        let matches = |owner: &EnrolledHolder| owner.scope == c.scope || owner.leaf == c.leaf;
+        if self.retired_holder(c) || self.retired.len() >= MAX_HOLDERS {
+            return Decision::Stale;
+        }
+        if self.rows.iter().any(|r| matches(&r.client))
+            || self.waiting.as_ref().is_some_and(|(_, owner)| matches(owner))
+        {
+            return Decision::Busy;
+        }
+        self.retired.push((c.clone(), index));
+        Decision::HolderRetired(index)
     }
     pub fn activate_writer(&self, ticket: Nz) -> ReservationCommand {
         self.cmd(Action::Activate(ticket))
@@ -428,6 +467,9 @@ impl Reservations {
         if let Action::Withdraw(c, seq) = &cmd.action {
             return Ok(self.apply_withdraw(c, *seq));
         }
+        if let Action::Retire(c) = &cmd.action {
+            return Ok(self.apply_retirement(c, pos.index));
+        }
         // Releases are idempotent on their entire outstanding round, including
         // leaf, term and config. Do not lose one because a different reader
         // returned while this one was in flight. All other commands are CAS.
@@ -435,10 +477,13 @@ impl Reservations {
             return Ok(Decision::Stale);
         }
         let result = match &cmd.action {
-            Action::Try(..) | Action::Queue(..) | Action::Withdraw(..) => {
+            Action::Try(..) | Action::Queue(..) | Action::Withdraw(..) | Action::Retire(_) => {
                 unreachable!("handled above")
             }
             Action::Read(c) | Action::Wait(c) => {
+                if self.retired_holder(c) {
+                    return Ok(Decision::Stale);
+                }
                 // The old incarnation of a cache domain still blocks its new
                 // one; do not let an active leaf represent two different scopes.
                 let collides = self

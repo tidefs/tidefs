@@ -125,6 +125,13 @@ pub struct RecallArgs {
 
 #[cfg(feature = "block-volume")]
 #[derive(clap::Args, Debug)]
+pub struct RetireHolderArgs {
+    #[command(flatten)]
+    identity: HolderIdentityArgs,
+}
+
+#[cfg(feature = "block-volume")]
+#[derive(clap::Args, Debug)]
 pub struct RecoverReturnArgs {
     #[command(flatten)]
     identity: HolderIdentityArgs,
@@ -686,6 +693,39 @@ pub(in crate::commands::cluster) fn recall(args: RecallArgs) -> io::Result<bool>
             Ok(false)
         }
     }
+}
+
+#[cfg(feature = "block-volume")]
+pub(in crate::commands::cluster) fn retire_holder(args: RetireHolderArgs) -> io::Result<i32> {
+    use crate::commands::quorum_holder::route;
+    use tidefs_pool_log::write_rpc::Retirement;
+
+    let _local = crate::commands::authz::require_local_only("cluster volume-retire-holder");
+    let deploy = validate(&args.identity.deployment)?;
+    let enrollment = deploy.enrolled(&args.identity.holder)?;
+    let HolderIdentity { scope, chain, key } = deploy.holder_identity(enrollment, &args.identity.private_key)?;
+    let roster = deploy.block_roster()?.seal();
+    let client = Client::new(deploy.domain, deploy.services, deploy.roots, chain, key)?;
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(route(1, async |slot| client.retire_block_holder(slot, scope, roster).await));
+    let holder = canonical_hex(scope.holder);
+    let inc = scope.incarnation;
+    Ok(match result {
+        Ok((slot, Retirement::Retired(index))) => {
+            println!("retirement confirmed: holder {holder} incarnation {inc} retired at index {index} (voter {slot})");
+            0
+        }
+        Ok((_, Retirement::Busy)) => {
+            eprintln!("retirement refused: holder {holder} incarnation {inc} still has a grant or queued writer; drain and return the grant or withdraw the ticket first");
+            3
+        }
+        Err(e) => {
+            eprintln!("retirement unconfirmed: holder {holder} incarnation {inc}: {e}; retry the same identity after restoring a quorum");
+            2
+        }
+    })
 }
 
 #[cfg(feature = "block-volume")]

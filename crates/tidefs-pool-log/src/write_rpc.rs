@@ -31,7 +31,7 @@ mod write_receipt;
 mod writer_read;
 pub const WRITE_RECEIPT_ALPN: &[u8] = b"tidefs-write-receipt/1";
 pub const WRITER_READ_ALPN: &[u8] = b"tidefs-writer-read/1";
-pub use acquire::{Enrollment, QueueResult, TryGrant};
+pub use acquire::{Enrollment, QueueResult, Retirement, TryGrant};
 pub use release::RecallPoll;
 pub const ACQUIRE_ALPN: &[u8] = b"tidefs-acquire/1";
 mod wire;

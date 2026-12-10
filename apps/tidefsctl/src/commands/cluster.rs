@@ -75,6 +75,10 @@ pub enum ClusterCommand {
     #[cfg(feature = "block-volume")]
     VolumeRecall(quorum::block_deployment::RecallArgs),
 
+    /// Permanently retire this enrolled block holder after its grant and ticket are gone
+    #[cfg(feature = "block-volume")]
+    VolumeRetireHolder(quorum::block_deployment::RetireHolderArgs),
+
     /// Create a verified, public deployment bundle for three initial block voters
     #[cfg(target_os = "linux")]
     VolumeCreateDeployment(quorum::block_deployment::create::Args),
@@ -282,6 +286,15 @@ pub fn handle_cluster(cmd: ClusterCommand) {
             Ok(false) => process::exit(2),
             Err(e) => {
                 eprintln!("cluster volume-recall: {e}");
+                process::exit(1);
+            }
+        },
+        #[cfg(feature = "block-volume")]
+        ClusterCommand::VolumeRetireHolder(args) => match quorum::block_deployment::retire_holder(args) {
+            Ok(0) => (),
+            Ok(code) => process::exit(code),
+            Err(e) => {
+                eprintln!("cluster volume-retire-holder: {e}");
                 process::exit(1);
             }
         },

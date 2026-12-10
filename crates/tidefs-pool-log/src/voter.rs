@@ -210,6 +210,21 @@ impl Voter {
         self.applied.volume_reservation_status()
     }
 
+    pub(crate) async fn retire_block_holder(
+        &self, holder: &tidefs_delegation_rpc::authority::EnrolledHolder, roster: [u8; 32],
+    ) -> io::Result<Decision> {
+        if !self.domain.canonical_volume() || self.roster != Some(roster) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.barrier().await?;
+        if let Some(first) = self.inspect(|t| t.retirement_receipt(holder)) {
+            return Ok(Decision::HolderRetired(first));
+        }
+        let cmd = self.inspect(|t| t.retire_holder(holder))
+            .map_err(|_| io::ErrorKind::PermissionDenied)?;
+        Ok(self.propose(&cmd).await?.1)
+    }
+
     async fn data_barrier(&self) -> io::Result<()> {
         self.run_read_check(&self.read_checks.data).await
     }
@@ -268,7 +283,9 @@ impl Voter {
     /// Only a committed and applied entry yields a decision. A transport/IO
     /// error or timeout is an unknown outcome, never an authorization.
     pub async fn propose(&self, cmd: &ReservationCommand) -> io::Result<(u64, Decision)> {
-        if !cmd.belongs_to(self.domain.pool, self.domain.dataset) {
+        if !cmd.belongs_to(self.domain.pool, self.domain.dataset)
+            || (cmd.is_retirement() && !self.domain.canonical_volume())
+        {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let r = self

@@ -172,6 +172,8 @@ const LOCAL_ONLY_COMMANDS: &[&str] = &[
     "cluster volume-recover-return",
     #[cfg(all(feature = "cluster", feature = "block-volume", target_os = "linux"))]
     "cluster volume-recall",
+    #[cfg(all(feature = "cluster", feature = "block-volume", target_os = "linux"))]
+    "cluster volume-retire-holder",
     "defrag",
 ];
 

@@ -84,7 +84,7 @@ impl Domain {
                     && e.log_id.leader_id.term != 0
                     && r.domain == *self
                     && r.payload.len() <= MAX_PAYLOAD
-                    && (ReservationCommand::valid_payload(self.pool, self.dataset, &r.payload)
+                    && (ReservationCommand::valid_payload(self.pool, self.dataset, self.canonical_volume(), &r.payload)
                         || volume::Entry::decode(self, &r.payload).is_some()
                         || (self.filesystem && filesystem_apply::RecordEdit::decode(self, &r.payload).is_some()))
             }

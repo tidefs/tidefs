@@ -7,8 +7,11 @@ impl ReservationCommand {
         (self.pool, self.dataset) == (pool, dataset)
     }
     /// Structural check for a pool log append; not evidence of commitment or authentication.
-    pub fn valid_payload(pool: [u8; 16], dataset: [u8; 16], b: &[u8]) -> bool {
-        Self::decode(b).is_some_and(|c| c.belongs_to(pool, dataset))
+    pub fn valid_payload(pool: [u8; 16], dataset: [u8; 16], canonical_volume: bool, b: &[u8]) -> bool {
+        Self::decode(b).is_some_and(|c| c.belongs_to(pool, dataset) && (!c.is_retirement() || canonical_volume))
+    }
+    pub fn is_retirement(&self) -> bool {
+        matches!(&self.action, Action::Retire(_))
     }
     pub fn log_payload(&self) -> Vec<u8> {
         let kind = match &self.action {
@@ -16,6 +19,7 @@ impl ReservationCommand {
             Action::Try(_, Access::Write, _) => 8,
             Action::Queue(..) => 9,
             Action::Withdraw(..) => 10,
+            Action::Retire(_) => 11,
             Action::Read(_) => 1,
             Action::Wait(_) => 2,
             Action::Cancel(_) => 3,
@@ -38,7 +42,7 @@ impl ReservationCommand {
                 b.extend(seq.get().to_le_bytes());
                 b.extend(c.leaf.as_ref());
             }
-            Action::Read(c) | Action::Wait(c) => {
+            Action::Read(c) | Action::Wait(c) | Action::Retire(c) => {
                 owner(&mut b, c.scope);
                 b.extend(c.leaf.as_ref());
             }
@@ -91,15 +95,15 @@ impl ReservationCommand {
             })
         };
         let action = match kind {
-            1 | 2 => {
+            1 | 2 | 11 if kind != 11 || base == 0 => {
                 let c = EnrolledHolder {
                     scope: owner(&mut b)?,
                     leaf: leaf(&mut b)?,
                 };
-                if kind == 1 {
-                    Action::Read(c)
-                } else {
-                    Action::Wait(c)
+                match kind {
+                    1 => Action::Read(c),
+                    2 => Action::Wait(c),
+                    _ => Action::Retire(c),
                 }
             }
             9 | 10 if base == 0 => {

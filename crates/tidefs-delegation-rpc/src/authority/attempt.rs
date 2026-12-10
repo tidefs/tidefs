@@ -62,6 +62,9 @@ impl Reservations {
             .flatten()
     }
     pub(super) fn prior(&self, c: &EnrolledHolder, intent: Intent, seq: Nz) -> Option<Decision> {
+        if self.retired_holder(c) {
+            return Some(Decision::Stale);
+        }
         let Some(last) = self.attempts.iter().find(|a| a.client.scope == c.scope) else {
             return if seq != Nz::MIN {
                 Some(Decision::Stale)
@@ -234,6 +237,49 @@ impl Reservations {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retirement_orders_against_live_grants_and_writer_tickets() {
+        let pool = [1; 16];
+        let dataset = [2; 16];
+        let mut table = Reservations::from_genesis(pool, dataset);
+        let client = |id| EnrolledHolder {
+            scope: Scope { pool, dataset, holder: [id; 16], incarnation: Nz::MIN },
+            leaf: vec![id].into(),
+        };
+        let reader = client(7);
+        let writer = client(8);
+        let retire_reader = table.retire_holder(&reader).unwrap();
+        let retire_writer = table.retire_holder(&writer).unwrap();
+        let acquire = table.try_acquire(reader.clone(), Access::Read, Nz::MIN).unwrap();
+        let QueuePlan::Propose(queue) = table.queue_writer(&writer, Nz::MIN).unwrap() else {
+            panic!("expected a queue proposal")
+        };
+        let mut index = 0;
+        let mut commit = |t: &mut Reservations, c: &ReservationCommand| {
+            index += 1;
+            t.apply_committed_payload(LogPosition {
+                index: Nz::new(index).unwrap(), term: Nz::MIN, config: Nz::MIN,
+            }, [3; 32], &c.log_payload()).unwrap()
+        };
+        let Decision::Offered(offer) = commit(&mut table, &acquire) else {
+            panic!("reader refused")
+        };
+        assert_eq!(commit(&mut table, &retire_reader), Decision::Busy);
+        assert_eq!(table.open_leaf(reader.scope, offer.serial, Access::Read), Some(&reader.leaf));
+        let Decision::Waiting(ticket) = commit(&mut table, &queue) else { panic!("not queued") };
+        assert_eq!(commit(&mut table, &retire_writer), Decision::Busy);
+        assert_eq!(commit(&mut table, &retire_reader), Decision::Busy);
+        let cancel = table.cancel_writer(ticket);
+        assert_eq!(commit(&mut table, &cancel), Decision::Cancelled);
+        let Decision::HolderRetired(first) = commit(&mut table, &retire_writer) else {
+            panic!("retirement refused after cancelling ticket")
+        };
+        assert_eq!(commit(&mut table, &queue), Decision::Stale);
+        assert_eq!(commit(&mut table, &retire_writer), Decision::HolderRetired(first));
+        assert_eq!(table.retirement_receipt(&writer), Some(first));
+        assert_eq!(table.blockers().count(), 1);
+    }
 
     #[test]
     fn queued_writer_blocks_prepared_try_and_duplicate_cannot_change_its_decision() {

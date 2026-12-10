@@ -16,8 +16,9 @@ const CALL: u16 = 0x0305;
 const REPLY: u16 = 0x0306;
 const DOMAIN_OFFSET: usize = 41;
 const REQUEST: usize = DOMAIN_OFFSET + 32;
-const STATUS_REQUEST: usize = REQUEST + 32; // expected sealed block admission roster
+const ROSTER_REQUEST: usize = REQUEST + 32; // expected sealed block admission roster
 const RESULT: usize = 81;
+const RETIRE: u8 = 9;
 #[derive(Clone)]
 pub struct Enrollment {
     pub holder: EnrolledHolder,
@@ -28,6 +29,11 @@ pub enum TryGrant {
     Granted(GrantOffer),
     Busy,
     Stale,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Retirement {
+    Retired(Nz),
+    Busy,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum QueueResult {
@@ -109,7 +115,7 @@ impl Server {
         s.read_exact(&mut h).await?;
         let round = nz(&h, 60)?;
         let len = u32::from_le_bytes(h[16..20].try_into().unwrap()) as usize;
-        if len != REQUEST && len != STATUS_REQUEST {
+        if len != REQUEST && len != ROSTER_REQUEST {
             return Err(bad());
         }
         if h != header(
@@ -134,12 +140,27 @@ impl Server {
         let hash = digest(&h, &b);
         let filesystem_status = b[40] == wait_status::FILESYSTEM_BUSY_QUERY;
         let volume_status = b[40] == wait_status::VOLUME_QUERY;
-        if volume_status {
-            if len != STATUS_REQUEST || !self.domain.canonical_volume() || seq != Nz::MIN {
+        let retire = b[40] == RETIRE;
+        if volume_status || retire {
+            if len != ROSTER_REQUEST || !self.domain.canonical_volume() || seq != Nz::MIN {
                 return Err(denied());
             }
         } else if len != REQUEST {
             return Err(bad());
+        }
+        if retire {
+            let decision = v.retire_block_holder(c, b[REQUEST..].try_into().unwrap()).await?;
+            let mut reply = [0; RESULT];
+            reply[..32].copy_from_slice(&hash);
+            reply[32] = match decision {
+                Decision::HolderRetired(index) => {
+                    reply[33..41].copy_from_slice(&index.get().to_le_bytes());
+                    7
+                }
+                Decision::Busy => 2,
+                _ => return Err(denied()),
+            };
+            return send(s, &header(scope.pool, server_id(self.id), self.inc, round, REPLY, RESULT), &reply).await;
         }
         if wait_status::query(b[40]) {
             if e.maximum != Access::Write || (filesystem_status && !self.domain.filesystem) {
@@ -251,6 +272,23 @@ impl Server {
     }
 }
 impl Client {
+    /// Retire the exact enrolled identity, without creating a holder or
+    /// exchanging a grant. A transport error does not decide the outcome.
+    pub async fn retire_block_holder(
+        &self, id: u64, scope: tidefs_delegation_rpc::Scope, roster: [u8; 32],
+    ) -> io::Result<Retirement> {
+        if !self.domain.canonical_volume()
+            || (scope.pool, scope.dataset) != (self.domain.pool, self.domain.dataset)
+        {
+            return Err(bad());
+        }
+        let b = self.acquire_exchange(id, scope, RETIRE, Nz::MIN, Some(roster)).await?;
+        match b[32] {
+            7 if b[41..].iter().all(|&x| x == 0) => Ok(Retirement::Retired(nz(&b, 33)?)),
+            2 if b[33..].iter().all(|&x| x == 0) => Ok(Retirement::Busy),
+            _ => Err(bad()),
+        }
+    }
     /// Attempt numbers start at one for a fresh incarnation. Retry with exactly
     /// the same operands on transport failure; only an installed offer is usable.
     pub async fn try_acquire(
