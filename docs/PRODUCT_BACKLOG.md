@@ -15225,12 +15225,21 @@ majority reported the original writer after minority I/O failed. Exact
 readback over software RXE passed after a full voter restart. Status is
 not device liveness or fencing evidence.
 
-**Taken — session nine, canonical block seed installation:** install a
-verified, offline, single-member block seed onto an explicitly selected
-blank Linux device under exclusive custody. Verify the destination before
-enrollment; do not copy bound media or create a voter journal. Keep the
-filesystem seed workflow and raw relocation ownership unchanged. Qualify
-refusal and interrupted installation before claiming the operator path.
+`cdc5a86c5` adds `cluster volume-install-seed` for initial single-member
+block Pools. The installed package at `70ca0a476` provisioned all three
+blank Linux voter disks, refused a wrong report and a nonblank target, and
+left no discoverable Pool when killed at the payload sync (`d9b2a919d`). A
+retry refused the partial copy. All three voters restarted; a separate
+kernel read back eight exact blocks over software RXE. Direct I/O in a
+minority refused, and the recovered majority retained the original grant.
+Physical media and RDMA were not qualified.
+
+**Taken — session nine, initial block deployment generation:** generate
+the existing public deployment document from a verified seed report,
+explicit routes, and operator-issued public leaves, using the same
+validation as voters and writers. Test installed provisioning from the
+generated document with no hand-edited TOML. Do not change membership,
+FUSE configuration, or the private RDMA route contract in this slice.
 
 **Taken — release integration agent:** qualify the first quorum-backed
 canonical FUSE mutation and readback. Use the same logical filesystem
