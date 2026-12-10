@@ -12114,6 +12114,13 @@ VM cut; a boot without either built-in ublk or the module correctly fails
 before exercising the volume. A positive run on the pinned kernel remains
 outstanding.
 
+**Taken — release integration (b851), native VFS zero-chunk digest trial.**
+Test whether 4 KiB canonical VFS hashing can reuse the BLAKE3 chaining
+value of a full zero chunk at its exact index. Require fresh comparison
+of all bytes, exact digest equivalence, unchanged barriers and corruption
+refusal, and matched throughput and drain evidence. Isolate the trial
+from the native block and ordinary Pool paths. No new on-disk encoding.
+
 ### M3/M7: native VFS publication latency attribution
 
 On `tidefs/tidefs@d17f45871`, the [installed overwrite fixture](../validation/native-file-overwrite/README.md)
