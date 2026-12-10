@@ -209,6 +209,26 @@ Theorem rebuild_never_replays_uncommitted_suffix (committed suffix : list nat) :
   firstn (length committed) (committed ++ suffix) = committed.
 Proof. rewrite firstn_app, firstn_all, Nat.sub_diag. simpl. now rewrite app_nil_r. Qed.
 
+(* The journal seal for slot 4 includes the consensus leaf as well as the
+   genesis seal. A holder-service key is not part of offline authorization. *)
+Definition rebuild_promoted genesis leaf saved_genesis saved_leaf seed expected committed log binding :=
+  rebuild_binding ((genesis =? saved_genesis) && (leaf =? saved_leaf))
+    seed expected committed log binding.
+
+Theorem promoted_rebuild_requires_its_consensus_leaf genesis leaf saved_genesis saved_leaf
+    seed expected committed log binding outcome :
+  rebuild_promoted genesis leaf saved_genesis saved_leaf seed expected committed log binding = Some outcome ->
+  genesis = saved_genesis /\ leaf = saved_leaf /\ outcome = expected.
+Proof.
+  unfold rebuild_promoted. intro H.
+  apply rebuild_needs_surviving_committed_journal in H as (n & j & _ & _ & Outcome & Matches & Id).
+  apply andb_true_iff in Matches as [Genesis Leaf].
+  repeat split.
+  - now apply Nat.eqb_eq.
+  - now apply Nat.eqb_eq.
+  - now rewrite Outcome, Id.
+Qed.
+
 (* Both writer carriers consume a projection of the validated deployment.
    Local arguments select one writer and supply its matching key; they do not
    supply a second domain or roster. Preparing a client is not a grant. *)

@@ -172,6 +172,9 @@ enum LearnerCommand {
         /// Create a new journal or finish its interrupted pristine enrollment
         #[arg(long)]
         create: bool,
+        /// Rebuild the stopped slot's member offline using its surviving journal and recorded ID
+        #[arg(long, value_name = "JOURNAL_ID", conflicts_with_all = ["create", "service_address", "service_name", "service_certificate", "service_private_key"])]
+        rebuild_member: Option<blake3::Hash>,
     },
     /// Replace one original voter using the exact saved readiness receipt
     Replace {
@@ -1009,10 +1012,18 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
                 }
             })
         }
-        LearnerCommand::Serve { candidate, private_key, service, state_dir, devices, create } => {
+        LearnerCommand::Serve { candidate, private_key, service, state_dir, devices, create, rebuild_member } => {
             let (_, cert) = deploy.learner(&candidate, &roster)?;
             let net = VoterNet::for_block_learner(&roster, deploy.roots.clone(), vec![cert.clone()], key(&private_key)?)
                 .map_err(|e| configuration_error("local learner identity", e))?;
+            check_directory(&state_dir, create)?;
+            if devices.iter().any(|p| !p.is_absolute()) {
+                return Err(bad("learner devices must be absolute local paths"));
+            }
+            if let Some(expected) = rebuild_member {
+                rebuild_member_offline(4, &state_dir, &devices, deploy.domain, deploy.volume, net, expected)?;
+                return Ok(0);
+            }
             let holders = if let Some(addr) = service.service_address {
                 let svc = leaf(&service.service_certificate.expect("checked certificate argument"))?;
                 if addr == candidate.address || public_key_pin(&svc)? == public_key_pin(&cert)? {
@@ -1023,11 +1034,7 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
                     vec![svc], key(&service.service_private_key.expect("checked service key"))?)?;
                 Some((addr, server))
             } else { None };
-            check_directory(&state_dir, create)?;
             let metadata_dir = state_dir.parent().expect("checked state parent");
-            if devices.iter().any(|p| !p.is_absolute()) {
-                return Err(bad("learner devices must be absolute local paths"));
-            }
             tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?
                 .block_on(async {
                     let listener = TcpListener::bind(candidate.address).await?;
@@ -1112,6 +1119,36 @@ pub(in crate::commands::cluster) fn maintenance(args: MaintenanceArgs) -> io::Re
     })
 }
 
+fn rebuild_member_offline(
+    slot: u64,
+    state_dir: &Path,
+    devices: &[PathBuf],
+    domain: Domain,
+    volume: String,
+    net: VoterNet,
+    expected: blake3::Hash,
+) -> io::Result<()> {
+    let metadata_dir = state_dir.parent().expect("checked state parent");
+    let pool_id = domain.pool;
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    let mut owner = tidefs_pool_import::pool_import_owned_for_block_service(devices, Path::new(IMPORT_DIR), pool_id)
+        .map_err(|e| configuration_error("claim voter Pool", e))?;
+    let result = runtime.block_on(Voter::rebuild_canonical_member(
+        state_dir, domain, slot, net, |read_only| {
+            if !read_only {
+                owner.activate_admitted_labels()
+                    .map_err(|e| io::Error::other(format!("activate voter Pool labels: {e}")))?;
+            }
+            open_pool(metadata_dir, devices, pool_id, &owner, read_only)
+        }, volume, *expected.as_bytes(),
+    ));
+    let released = export(owner);
+    let index = result?;
+    released?;
+    println!("Rebuilt slot {slot} through local committed index {index}; no voter started and no quorum checked.");
+    Ok(())
+}
+
 pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
     let Prepared {
         domain,
@@ -1132,30 +1169,27 @@ pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
         .as_deref()
         .ok_or_else(|| bad("missing voter state directory"))?;
     check_directory(state_dir, args.create)?;
-    let metadata_dir = state_dir.parent().expect("checked state parent");
     if args.devices.iter().any(|p| !p.is_absolute()) {
         return Err(bad("voter devices must be absolute local paths"));
     }
+    if let Some(expected) = args.rebuild_member {
+        return rebuild_member_offline(args.slot, state_dir, &args.devices, domain, volume, net, expected);
+    }
+    let metadata_dir = state_dir.parent().expect("checked state parent");
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?
         .block_on(async {
-            let listeners = if args.rebuild_member.is_none() {
-                Some((
-                    TcpListener::bind(peer_addr).await?,
-                    TcpListener::bind(service_addr).await?,
-                    source.map(frame_source::Binding::bind).transpose()?,
-                ))
-            } else {
-                None
-            };
+            let listener = TcpListener::bind(peer_addr).await?;
+            let service = TcpListener::bind(service_addr).await?;
+            let source = source.map(frame_source::Binding::bind).transpose()?;
             let pool_id = domain.pool;
             let mut owner = tidefs_pool_import::pool_import_owned_for_block_service(
                 &args.devices, Path::new(IMPORT_DIR), pool_id,
             )
             .map_err(|e| configuration_error("claim voter Pool", e))?;
-            let result: io::Result<Option<u64>> = async {
+            let result = async {
                 let open_member = |read_only: bool| {
                     if !read_only {
                         owner.activate_admitted_labels()
@@ -1163,13 +1197,6 @@ pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
                     }
                     open_pool(metadata_dir, &args.devices, pool_id, &owner, read_only)
                 };
-                if let Some(expected) = args.rebuild_member {
-                    let index = Voter::rebuild_canonical_member(
-                        state_dir, domain, args.slot, net, open_member, volume, *expected.as_bytes(),
-                    ).await?;
-                    return Ok(Some(index));
-                }
-                let (listener, service, source) = listeners.expect("normal voter has bound listeners");
                 let volume_name = volume.clone();
                 let v = Voter::open_canonical(
                     state_dir, domain, args.slot, net.clone(), open_member, volume, args.create,
@@ -1183,16 +1210,10 @@ pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
                 if args.create && args.slot == 1 {
                     v.bootstrap().await?;
                 }
-                serve_voter(args.slot, net, listener, Some((service, server)), v, source).await?;
-                Ok(None)
+                serve_voter(args.slot, net, listener, Some((service, server)), v, source).await
             }
             .await;
             let released = export(owner);
-            let index = result?;
-            released?;
-            if let Some(index) = index {
-                println!("Rebuilt slot {} through local committed index {index}; no voter started and no quorum checked.", args.slot);
-            }
-            Ok(())
+            result.and(released)
         })
 }

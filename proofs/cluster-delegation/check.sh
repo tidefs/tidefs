@@ -19,6 +19,8 @@ set -- "$@" learner_cannot_complete_minority learner_egress_needs_committed_exac
   learner_admission_cannot_replace_the_first invalid_learner_leaf_cannot_admit \
   learner_ready_requires_identical_applied_closure
 set -- "$@" exact_reader_retry_cannot_issue exact_busy_reader_retry_stays_busy
+set -- "$@" rebuild_needs_surviving_committed_journal interrupted_rebuild_retries_with_same_binding \
+  rebuild_never_replays_uncommitted_suffix promoted_rebuild_requires_its_consensus_leaf
 set -- "$@" joint_refuses_old_or_new_minority old_quorum_can_be_disjoint_from_new_quorum \
   intent_requires_current_hold_and_exact_frontier resume_before_intent_prevents_replacement \
   resumed_cannot_cross_prepared_or_joint joint_cut_preserves_hold exact_resume_after_finalization \
