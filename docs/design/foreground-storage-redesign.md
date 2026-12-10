@@ -1013,6 +1013,26 @@ detach. Fresh read-only import recovered the exact successor and retained
 snapshot. A process kill in this fixture is not a production shutdown
 mechanism or a general guarantee about resident mappings.
 
+Two follow-up runs used a retained Linux FUSE connection abort handle. The
+test controller opened it while it could still verify the original mount,
+then covered that mountpoint with an unrelated tmpfs. After the install
+failed, aborting through the retained handle returned `ECONNABORTED` to a
+pending direct FUSE read without disturbing the tmpfs. The daemon was
+still alive, the member request was still held before its read syscall,
+and the warmed buffered descriptor and mapping still returned exact
+bytes. The test released the member request separately, stopped the
+owner, and reopened the exact signed successor and retained snapshot.
+
+For a Linux implementation, bind any abort handle during carrier startup,
+not by resolving the mountpoint after failure. The supervisor must retain
+the bound handle for that mount incarnation. If it cannot bind one with
+its existing privileges, leave rebake disabled on that carrier. After an
+abort, still wait for the session and member I/O to finish. Do not let the
+ordinary session destructor unmount by pathname if that pathname now
+names another mount; separate joining a stopped session from ordinary
+unmount and clean close. The fixture did not implement that supervisor
+lifecycle or test a write already submitted to the kernel.
+
 **Is this good enough?** Keep the normal path free of a cache scan,
 broadcast invalidation, or global lock. A failure is rare and may take the
 affected carrier offline; healthy independent Pools must not wait on its

@@ -96,3 +96,18 @@ Proof. unfold may_serve_reopened. now rewrite !andb_true_iff; intuition. Qed.
 
 Print Assumptions fenced_owner_does_not_imply_cached_read_revocation.
 Print Assumptions reopen_requires_carrier_stop_io_resolution_and_verified_root.
+
+(* The failure path uses a retained handle. Neither the currently visible
+   mount nor the result of the abort establishes member completion. *)
+Definition abort_target (bound : option nat) (_visible : nat) := bound.
+
+Theorem covered_mount_does_not_redirect_abort original replacement :
+  original <> replacement -> abort_target (Some original) replacement <> Some replacement.
+Proof. unfold abort_target. congruence. Qed.
+
+Theorem abort_with_unresolved_io_cannot_open_service verified :
+  may_serve_reopened true false verified = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions covered_mount_does_not_redirect_abort.
+Print Assumptions abort_with_unresolved_io_cannot_open_service.

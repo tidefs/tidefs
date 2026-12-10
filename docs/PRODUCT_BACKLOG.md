@@ -4793,9 +4793,17 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
-**Taken — snajpagent, rebake exact FUSE stop:** qualify a retained
-connection stop on disposable mounts, with a replacement at the original
-path and a separately held member read. No release stop path.
+**Rebake exact FUSE connection abort, private trial:** in two Linux runs,
+a retained connection handle aborted a pending direct FUSE read with
+`ECONNABORTED` while an unrelated tmpfs covered the old mountpoint. The
+tmpfs remained usable. The daemon and held member request were still live;
+warmed buffered and mapped reads still returned exact bytes. After the
+test separately released the member read and stopped the owner, cold
+reopen recovered the signed successor and retained snapshot. This does
+not implement supervisor shutdown, test an issued member write, or
+qualify cached-page revocation. Report SHA-256:
+`cc14d13702b2a603653d340dfc9c6f5c7562dae77ec3e3ceb8d112f27f77e3e9`,
+repeat `87ce6f2c3b38ac655cbf42068e728c4644dab333103bce663567c0410c5bfaa1`.
 
 **Rebake kernel-cache recovery boundary:** on Linux, a warmed 4 KiB
 buffered read and read-only mapping survived the QA owner fence even
