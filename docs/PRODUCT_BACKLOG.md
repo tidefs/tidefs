@@ -15193,6 +15193,35 @@ inode change. Two short-manifest representations recovered the same
 signed logical bytes in a focused cold test and refused changed page
 bytes. This does not qualify the new format or sustained refill.
 
+**Mounted release cut — still open.** On two 256 MiB Linux loop mounts,
+truncate returned size zero without advancing the selected Pool root. All
+33 old receipt-backed locations were still live. The actual uncompressed
+128 KiB body is 131,116 encoded bytes (131,340 with the raw frame); the
+raw planner refused it at epoch zero. A private synchronous truncate
+selected the new root and retired those 33 locations, but the write still
+failed. Bounded authenticated reclaim found a 7,401,472-byte successor
+window. The raw planner refused it because the existing window still had
+about 7,693,400 bytes left. That refusal was not a failure to serialize
+or fit the projected inventory (284,838 bytes), and it did not create
+usable credit.
+
+A separate prototype selected the first raw inventory before mounting,
+without reducing the recovery reserve. The first replacement still
+failed in both modes: all 33 old locations were inside the active replay
+window, so retiring them did not create a detached gap that could hold
+131,340 bytes. A repeated-copy run eventually released detached physical
+ranges, but copy two still had 55 short files in Strict and 58 in
+Writeback. Neither run reached cold recovery. The limited Rocq checks
+cover selection before release and conservation of reserve and existing
+claims on a funded first checkpoint. They do not prove allocator
+progress or implementation recovery.
+
+Session three owns raw placement and retirement. The mounted follow-up
+must fund the exact control records and accepted claims against a selected
+layout; it must not count a queued delete, bytes inside a replay window,
+or a speculative checkpoint as write credit. Keep these prototypes off
+master. `generic/077` remains the active mounted gate.
+
 A guarded foreground retry on the existing allocator settled the truncate
 but still refused the first aligned 128 KiB write in both 256 MiB loop-backed
 FUSE profiles. The checkpoint considered all 15 obsolete pairs. Its largest
