@@ -15628,14 +15628,23 @@ result as a mounted estimate. This does not price the filesystem selecting
 root or create ordinary control credit below the recovery reserve.
 
 **Taken — session three, replay a bounded control branch from an exact
-released gap.** Test an ordered branch that returns to the original
-append run, so using a released gap for control need not discard that
-runway or copy the full inventory. Bind both positions, the exact next
-birth and the occupied range to the same selected member. Stage and
-verify the side prefix before linking it; recovery must validate the
-physical release at that replay point and refuse a missing linked
-prefix. Keep this private until the actual mounted publication and the
-reserve are funded together. Session five retains mounted pricing.
+released gap.** The private `ea99afa88` Store trial staged an ordinary
+96 KiB PUT at a released 128 KiB address on a 64 MiB Linux loop member.
+Before linking, cold open found only the predecessor. After linking,
+replay returned to the original append run, which lost just 96 bytes;
+a new inline append and a later inventory checkpoint both reopened with
+the exact branch, inline, and guard bytes. Replay refused a link into a
+not-yet-released birth and refused a damaged selected branch. A write
+that reached disk but returned `EIO` kept the live owner fenced and the
+next open recovered the complete branch. Rocq checked link eligibility
+and reserve arithmetic, not the Rust or member barriers. The writer is
+not wired into ordinary Pool publication. Keep the candidate private:
+the inline link still needs ordinary credit before the tail reaches the
+reserve; prices must include the complete selecting publication and
+already-accepted work. Session five retains mounted pricing.
+Handoff: `~/tidefs-session-handoffs/raw-control-branch-ea99afa88.bundle`
+(base `4df4cbe7d`, SHA-256
+`e12f3202f1591ce6b3bef6a3bd91e9a4e9edfb0137512c2464c0c5af9516da4a`).
 
 **Not shipped — raw replay split at ordinary file flush.** The private
 commit hook `d31739e32` reached the Store only at setup and again with
