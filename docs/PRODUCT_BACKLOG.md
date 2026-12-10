@@ -624,11 +624,23 @@ Rocq checked the fence decision, not Rust or I/O. This is not a physical
 power-loss or media-repair result. Integrated carrier log SHA-256:
 `c93f141f41e479a1b9809eb7f89c7d4d8b84ed1664948dc2f3be9e9aa76ff10e`.
 
-**Taken — live-packs delivery agent, cold receipt repair without a successor.**
-Check the ordinary named ublk clean flush when a recovered receipt selector
-loses its original witness during repair sync. A repair must not succeed
-with only its new copy, whether or not a successor activation follows.
-This covers receipt-selector repair, not healthy flush or mirror retirement.
+**A clean ublk flush refuses a receipt repair that loses its original copy.**
+On Linux `7.0.0-44-generic`, the old owner acknowledged a clean flush
+when the original receipt selector disappeared during the mate's repair
+sync. `3fa0188e2` rereads the original after that sync, before dropping
+repair custody. The same open disk now returned `EIO` and refused later
+writes and flushes; the repaired mate was not overwritten. A separate boot
+verified the live and snapshot bytes and the unwritten block exactly. The
+healthy one-copy repair acknowledged a clean flush without selecting a new
+receipt. No new barrier, healthy-path read, or disk format change.
+
+The `5ff319493` fixture passed on release `f35675457681`, with the same
+runtime and carrier sources as the landed tree. Rocq checked the paired
+repair predicate; 42 focused Store checks passed. This is a VM interruption
+result, not a physical power-loss or throughput qualification. CLI SHA-256:
+`e239b508eb8293c938288fa05730dea9500504f82c24a22ec2c0ceb20d25e4ce`.
+Receipt repair log SHA-256:
+`41bf9164d0dd66dd956333ed2c7f29007143bf8b6cdf30e7081a5ddee5c52098`.
 
 **Cold receipt repair preserves the last exact witness.** On ordinary
 named Linux ublk, the existing owner repairs a missing receipt selector
