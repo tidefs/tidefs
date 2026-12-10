@@ -3,7 +3,7 @@
 set -eu
 umask 077
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-case ${1-}:${2-}:${3-} in /*:/*:|/*:/*:race|/*:/*:reuse) ;; *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|reuse]' >&2; exit 2;; esac
+case ${1-}:${2-}:${3-} in /*:/*:|/*:/*:race|/*:/*:reuse|/*:/*:reuse-damaged) ;; *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|reuse|reuse-damaged]' >&2; exit 2;; esac
 test "${TIDEFS_TEST_ISOLATED_UBLK-}" = 1
 test "$(id -u)" = 0
 test "$(readlink /proc/self/ns/mnt)" != "$(readlink /proc/1/ns/mnt)"
@@ -24,15 +24,15 @@ mkdir "$tier/a" "$tier/b"
 chattr -p 21 +P "$tier/a"
 chattr -p 22 +P "$tier/b"
 cc -Wall -Wextra -Werror -o "$root/quota" "$here/quota.c"
-case ${3-} in reuse) left_kib=40;; *) left_kib=16;; esac
+case ${3-} in reuse) left_kib=40;; reuse-damaged) left_kib=52;; *) left_kib=16;; esac
 "$root/quota" "$dev" 21 "$left_kib"
 "$root/quota" "$dev" 22 40
 # Launch with CAP_SYS_RESOURCE. Only TideFS's pack writer should drop it.
 if [ "${3-}" = race ]; then
     cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-edquot.so" "$here/hold-edquot.c"
     python3 -I "$here/run.py" "$1" "$root" "$dev" race
-elif [ "${3-}" = reuse ]; then
-    python3 -I "$here/run.py" "$1" "$root" "$dev" reuse
+elif [ "${3-}" = reuse ] || [ "${3-}" = reuse-damaged ]; then
+    python3 -I "$here/run.py" "$1" "$root" "$dev" "$3"
 else
     python3 -I "$here/run.py" "$1" "$root" "$dev"
 fi
