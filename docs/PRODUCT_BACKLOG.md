@@ -4868,6 +4868,10 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
+**Taken — snajpagent, rebake physical read pin:** exercise a held
+predecessor read across raw checkpoint pressure and compare reuse after
+release. No raw geometry or generic space-reuse changes.
+
 **Rebake source-range reuse, private Linux FUSE trial:** on separate
 64 MiB raw singleton fixtures, the workload repeatedly overwrote and
 synced the same 1 MiB file. After snapshot release, two fresh records in
