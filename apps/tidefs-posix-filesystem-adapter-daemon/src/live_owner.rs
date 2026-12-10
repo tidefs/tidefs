@@ -3601,7 +3601,7 @@ fn pool_destroy_refusal_details(
     let force = request_arg_bool(&request.args, "force")?.unwrap_or(false);
     let zero_superblock = request_arg_bool(&request.args, "zero_superblock")?.unwrap_or(false);
     let safe_path = format!(
-        "tidefsctl pool export {}; tidefsctl pool destroy {} --devices <exported-device>...{}",
+        "tidefsctl pool export {}; tidefsctl pool destroy {} --devices <exported-device>... --confirm-uuid <pool-uuid>{}",
         manifest.pool_name,
         manifest.pool_name,
         if zero_superblock {

@@ -219,7 +219,11 @@ Print Assumptions overlapping_import_members_cannot_claim_or_activate.
    checks the same opened members it will use for writes. An idempotent
    force-export still writes labels; neither force nor zeroing waives
    admission. This models admission, not failure during either family. *)
-Inductive label_action := ExportLabels (force : bool) | DestroyLabels (zero : bool).
+Require Import Bool.
+
+Inductive label_action :=
+| ExportLabels (force : bool)
+| DestroyLabels (exact_uuid exported complete zero : bool).
 Inductive label_effect := PublishExport | PublishTombstones | ZeroLabelAreas.
 
 Definition label_effects present (owns_pool : bool) action :=
@@ -227,7 +231,10 @@ Definition label_effects present (owns_pool : bool) action :=
     if separate_members present then
       match action with
       | ExportLabels _ => cons PublishExport nil
-      | DestroyLabels zero => cons PublishTombstones (if zero then cons ZeroLabelAreas nil else nil)
+      | DestroyLabels exact_uuid exported complete zero =>
+          if andb exact_uuid (andb exported complete) then
+            cons PublishTombstones (if zero then cons ZeroLabelAreas nil else nil)
+          else nil
       end
     else nil
   else nil.
@@ -243,7 +250,7 @@ Proof.
 Qed.
 
 Example adjacent_members_can_be_destroyed_with_exclusion :
-  label_effects (cons (span 1 0 4) (cons (span 1 4 8) nil)) true (DestroyLabels true)
+  label_effects (cons (span 1 0 4) (cons (span 1 4 8) nil)) true (DestroyLabels true true true true)
   = cons PublishTombstones (cons ZeroLabelAreas nil).
 Proof. reflexivity. Qed.
 
@@ -252,3 +259,20 @@ Example force_export_cannot_bypass_exclusion :
 Proof. reflexivity. Qed.
 
 Print Assumptions overlapping_members_cannot_mutate_labels.
+
+
+(* The adapter compares the operator's UUID to the assembly under custody,
+   then reads the opened members. The complete predicate includes that all
+   exact members are present and all opened labels are exported. *)
+Theorem destroy_label_effect_requires_confirmed_exported_roster
+    present owns_pool exact_uuid exported complete zero :
+  label_effects present owns_pool (DestroyLabels exact_uuid exported complete zero) <> nil ->
+  owns_pool = true /\ separate_members present = true /\
+  exact_uuid = true /\ exported = true /\ complete = true.
+Proof.
+  unfold label_effects.
+  destruct owns_pool, (separate_members present), exact_uuid, exported, complete;
+    simpl; intuition congruence.
+Qed.
+
+Print Assumptions destroy_label_effect_requires_confirmed_exported_roster.

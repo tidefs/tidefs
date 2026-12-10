@@ -170,8 +170,8 @@ def test(row):
             print(f'{phase}: unchanged SHA-256 {after}', flush=True)
         for command, paths, flags in (
             ('export', (first, second), ('--force',)),
-            ('destroy', (second, first), ('--force', '--json')),
-            ('destroy', (first, second), ('--force', '--zero-superblock', '--json')),
+            ('destroy', (second, first), ('--force', '--confirm-uuid', pool_guid, '--json')),
+            ('destroy', (first, second), ('--force', '--confirm-uuid', pool_guid, '--zero-superblock', '--json')),
         ):
             proc = sp.run([cli, 'pool', command, pool, *flags, '--devices', *paths],
                           env=env, text=True, capture_output=True, timeout=30)
@@ -208,7 +208,8 @@ def test(row):
         ctl('pool', 'export', pool, '--force', '--devices', second, first)
         assert not claim.exists(), claim
         before_destroy = digest(merged)
-        result = ctl('pool', 'destroy', pool, '--force', '--zero-superblock', '--json',
+        result = ctl('pool', 'destroy', pool, '--force', '--confirm-uuid', pool_guid,
+                     '--zero-superblock', '--json',
                      '--devices', first, second)
         report = json.loads(result.stdout)
         assert report['ok'] is True and report['redundant_label_areas_zeroed'] is True

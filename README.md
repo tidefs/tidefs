@@ -468,8 +468,10 @@ scans current mounted content. Snapshot scrub does not verify volume snapshots
 or scan the whole Pool.
 
 The offline local carrier implements one bounded Pool-destroy row for an exact
-exported Pool supplied with all member paths. `tidefsctl pool destroy` writes
-and rereads a complete `Destroyed` trailing-label family before promoting and
+exported Pool supplied with all member paths. Run
+`tidefsctl pool destroy <pool> --devices <member>... --confirm-uuid <pool-uuid>`
+with the exact UUID reported by `tidefsctl pool scan --devices <member>...`.
+`--force` does not bypass confirmation or ownership. Destroy writes and rereads a complete `Destroyed` trailing-label family before promoting and
 rereading the primary family. With `--zero-superblock`, it then zeroes and
 verifies each full trailing label area before each primary label area, so
 success leaves no redundant label copy discoverable or importable. The command

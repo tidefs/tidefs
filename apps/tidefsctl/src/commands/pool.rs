@@ -169,7 +169,11 @@ pub enum PoolCommand {
         #[arg(short = 'd', long = "devices", num_args = 1..)]
         devices: Option<Vec<PathBuf>>,
 
-        /// Force destruction without confirmation
+        /// Confirm the exact Pool UUID reported by pool scan or inspect
+        #[arg(long, requires = "devices")]
+        confirm_uuid: Option<String>,
+
+        /// Request force; never bypasses UUID confirmation or ownership
         #[arg(long = "force")]
         force: bool,
 
@@ -547,9 +551,10 @@ pub fn handle_pool(cmd: PoolCommand) {
             pool_name,
             devices,
             force,
+            confirm_uuid,
             zero_superblock,
             json,
-        } => handle_pool_destroy(pool_name, devices, force, zero_superblock, json),
+        } => handle_pool_destroy(pool_name, devices, confirm_uuid, force, zero_superblock, json),
         PoolCommand::IntegrityCheck {
             pool,
             backing_dir,
@@ -1786,6 +1791,7 @@ fn handle_pool_export(pool_name: String, devices: Option<Vec<PathBuf>>, force: b
 fn handle_pool_destroy(
     pool_name: String,
     devices: Option<Vec<PathBuf>>,
+    confirm_uuid: Option<String>,
     force: bool,
     zero_superblock: bool,
     json: bool,
@@ -1811,8 +1817,20 @@ fn handle_pool_destroy(
         live_args,
     );
 
-    let lock_dir = PathBuf::from("/run/tidefs/import");
-    match tidefs_pool_import::pool_destroy(&devices, &lock_dir, zero_superblock) {
+    let printed_uuid = hex_guid(&config.pool_uuid);
+    let confirmed = confirm_uuid.as_deref().is_some_and(|uuid| {
+        uuid.eq_ignore_ascii_case(&printed_uuid)
+            || uuid.eq_ignore_ascii_case(&printed_uuid.replace('-', ""))
+    });
+    let result = if confirmed {
+        let lock_dir = PathBuf::from("/run/tidefs/import");
+        tidefs_pool_import::pool_destroy(&devices, &lock_dir, config.pool_uuid, zero_superblock)
+    } else {
+        Err(tidefs_pool_import::ImportError::Assembly {
+            msg: "destroy requires --confirm-uuid matching the exact Pool UUID from pool scan".into(),
+        })
+    };
+    match result {
         Ok(()) => {
             if json {
                 let out = serde_json::json!({

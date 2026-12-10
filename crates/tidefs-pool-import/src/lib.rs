@@ -1137,15 +1137,22 @@ fn export_pool_labels(
 
 /// Destroy a pool: transition every device label to [`PoolState::Destroyed`].
 ///
+/// Requires an exact operator-confirmed UUID and all exported local members.
 /// When `zero_superblock` is true, the label area on each device is also
 /// zeroed after the tombstone label is written, preventing accidental
 /// re-import.  After a successful destroy the pool cannot be imported again.
 pub fn pool_destroy(
     device_paths: &[PathBuf],
     lock_dir: &Path,
+    confirmed_pool_uuid: [u8; 16],
     zero_superblock: bool,
 ) -> Result<(), ImportError> {
     with_offline_pool_authority(device_paths, lock_dir, |pool_uuid| {
+        if pool_uuid != confirmed_pool_uuid {
+            return Err(ImportError::Assembly {
+                msg: "destroy devices do not match the confirmed Pool UUID".into(),
+            });
+        }
         destroy_pool_labels(device_paths, pool_uuid, zero_superblock)
     })
 }
@@ -1155,13 +1162,37 @@ fn destroy_pool_labels(
     pool_uuid: [u8; 16],
     zero_superblock: bool,
 ) -> Result<(), ImportError> {
+    let admitted = open_label_admin_devices(device_paths, pool_uuid)?;
+    let first = admitted.first().ok_or_else(|| ImportError::Assembly {
+        msg: "destroy requires every current Pool member".into(),
+    })?;
+    if device_paths.len() != admitted.len()
+        || first.label.device_count as usize != admitted.len()
+        || admitted.iter().enumerate().any(|(index, member)| {
+            member.label.device_index as usize != index
+        })
+    {
+        return Err(ImportError::Assembly {
+            msg: "destroy requires exactly every current Pool member".into(),
+        });
+    }
     let mut devices: Vec<PreparedDestroyDevice> = Vec::new();
     for AdmittedAdminLabel {
         mut handle,
         bytes: old_buf,
         label: old_label,
-    } in open_label_admin_devices(device_paths, pool_uuid)?
+    } in admitted
     {
+        if old_label.pool_state != tidefs_types_pool_label_core::PoolState::Exported {
+            return Err(ImportError::Assembly {
+                msg: "destroy requires an exported Pool on every member".into(),
+            });
+        }
+        if old_label.is_clustered() {
+            return Err(ImportError::Assembly {
+                msg: "offline destroy does not authorize destroying a clustered Pool".into(),
+            });
+        }
         let copy_offsets = handle.redundant_label_copy_offsets()?;
         let mut new_label = old_label;
         new_label.pool_state = tidefs_types_pool_label_core::PoolState::Destroyed;
@@ -3354,7 +3385,9 @@ mod tests {
             .truncate(true)
             .open(path)
             .unwrap();
-        write_test_label(&mut file, pool_name);
+        write_test_label_for_device(
+            &mut file, [0xAA; 16], [1; 16], pool_name, 0, 1, PoolState::Exported,
+        );
 
         let mut primary = vec![0u8; POOL_LABEL_SIZE];
         file.seek(SeekFrom::Start(0)).unwrap();
@@ -5033,7 +5066,7 @@ mod tests {
                 Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == pool_guid
             ));
             assert!(matches!(
-                pool_destroy(devices, &lock_dir, force),
+                pool_destroy(devices, &lock_dir, pool_guid, force),
                 Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == pool_guid
             ));
         }
@@ -5514,7 +5547,7 @@ mod tests {
             Err(ImportError::CarrierRecoveryRequired { pool_uuid }) if pool_uuid == uuid
         ));
         assert!(matches!(
-            pool_destroy(devices, &lock_dir, true),
+            pool_destroy(devices, &lock_dir, uuid, true),
             Err(ImportError::CarrierRecoveryRequired { pool_uuid }) if pool_uuid == uuid
         ));
         let wrong_claim = CarrierImportPredecessor { pool_uuid: uuid, process: process_fixture(other_pid) };
@@ -5639,12 +5672,15 @@ mod tests {
         let dev_path = dir.path().join("device0");
         {
             let mut f = File::create(&dev_path).unwrap();
-            write_test_label(&mut f, "destroy_me");
+            write_test_label_for_device(
+                &mut f, [0xAA; 16], [1; 16], "destroy_me", 0, 1, PoolState::Exported,
+            );
         }
 
         pool_destroy(
             std::slice::from_ref(&dev_path),
             &dir.path().join("locks"),
+            [0xAA; 16],
             false,
         )
         .unwrap();
@@ -5668,6 +5704,7 @@ mod tests {
         pool_destroy(
             std::slice::from_ref(&dev_path),
             &dir.path().join("locks"),
+            [0xAA; 16],
             false,
         )
         .unwrap();
@@ -5697,7 +5734,7 @@ mod tests {
         let (device_paths, backup_offset, expected_payload) =
             create_backup_lifecycle_pool(dir.path(), "destroy-selected-lifecycle");
 
-        pool_destroy(&device_paths, &dir.path().join("locks"), false).unwrap();
+        pool_destroy(&device_paths, &dir.path().join("locks"), [0xC7; 16], false).unwrap();
 
         for path in &device_paths {
             for offset in [0, backup_offset] {
@@ -5738,6 +5775,7 @@ mod tests {
         pool_destroy(
             std::slice::from_ref(&dev_path),
             &dir.path().join("locks"),
+            [0xAA; 16],
             true,
         )
         .unwrap();

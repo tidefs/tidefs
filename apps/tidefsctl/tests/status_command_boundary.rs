@@ -674,6 +674,8 @@ fn pool_destroy_zero_superblock_retires_redundant_labels() {
         .output()
         .expect("create exported Pool through tidefsctl");
     assert!(create.status.success(), "{create:?}");
+    let created: serde_json::Value = serde_json::from_slice(&create.stdout).unwrap();
+    let pool_uuid = created["pool_guid"].as_str().expect("created Pool GUID");
 
     let device_size = device.metadata().expect("stat Pool member").len();
     let label_size = tidefs_types_pool_label_core::POOL_LABEL_SIZE as u64;
@@ -696,6 +698,8 @@ fn pool_destroy_zero_superblock_retires_redundant_labels() {
             "destroy",
             &pool_name,
             "--zero-superblock",
+            "--confirm-uuid",
+            pool_uuid,
             "--json",
             "--devices",
             device.to_str().expect("UTF-8 device path"),
