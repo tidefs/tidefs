@@ -5426,6 +5426,10 @@ mod tests {
         drop(owner);
         let pool = Pool::open(config.clone(), PoolProperties::default(), &options).unwrap();
         let mut owner = PoolRuntime::open(pool).unwrap();
+        // A writable reopen burns the old lifetime lease. Start from the
+        // same funded state as a mounted writer after its first normal put.
+        owner.pool.put(DeviceIoClass::Data, ObjectKey::from_name(b"guard"), b"guard").unwrap();
+        owner.pool.sync_all().unwrap();
         let previous = owner.generation();
         let exact_update = DatasetRootUpdate {
             dataset_id: ROOT_DATASET_ID, kind: DatasetRootKind::Filesystem, semantic_generation: 2,
