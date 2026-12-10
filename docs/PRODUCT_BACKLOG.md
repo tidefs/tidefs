@@ -15837,11 +15837,21 @@ canonical root twice on the control and once with the fix, and reopened the
 exact page and hole. Store admission, semantic volume-root encoding, exact
 root validation and both selector barriers are unchanged.
 `RebakeCommitPreflight.dataset_root_replacement_quote_exact` checks the
-size rule under the fixed-width row assumption. The installed candidate
-passed the mixed pre-selection VM cut, recovered both previous writes,
-then advanced and reopened exactly. The exact landed package check is
-running; this removes serialization work, not a backing flush, and does
-not establish a throughput gain or OpenZFS parity.
+size rule under the fixed-width row assumption. The focused Pool Runtime
+suite passed all 97 tests with `root-sync-fault` enabled.
+
+The exact default Nix install from `d035ab196a183d58ac4d2342ae8d6053dfc4ee14`
+(CLI SHA-256 `2783c26d3e1affc585129a0d2da0e156c8997fd53cf336bb3906b5f0bd1748ad`)
+passed `--ordinary-ublk-prefix` and `--ordinary-ublk-receipt-witness` in
+Linux `7.0.0-44-generic` KVM. The mixed FUSE/ublk run cut before
+selection, recovered prior acknowledgements, then advanced and verified
+the exact successor in a fresh guest after clean export. Standalone ublk
+recovered exact live and snapshot data after the first selector committed
+and with either copy separately erased; loss of both selectors or damage
+to the selected body refused reopen. Gate log SHA-256:
+`5fb007e61eff5348ae22500dc1e79b556c0d79cb3b01f912b44e74cfc761d598`.
+This removes serialization work, not a backing flush. The gates do not
+qualify physical power loss or establish a throughput gain or OpenZFS parity.
 
 **Standalone sibling disks stay live while Linux refuses their stop.**
 The installed `de4914ab8` control removed a sibling with an open descriptor
