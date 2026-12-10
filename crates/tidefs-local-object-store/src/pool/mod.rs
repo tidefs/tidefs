@@ -1987,6 +1987,7 @@ struct PreparedMemberRead {
     payload: crate::store::LeasedRawRecord,
     copy: crate::store::LeasedRawRecord,
     receipt: PlacementReceipt,
+    speculative_receipt: bool,
 }
 
 enum MemberReadBinding {
@@ -2049,7 +2050,7 @@ impl DetachedMemberRead {
         if payload.stored_len() != receipt.payload_len {
             return Ok(None);
         }
-        Ok(Some(PreparedMemberRead { payload, copy, receipt }))
+        Ok(Some(PreparedMemberRead { payload, copy, receipt, speculative_receipt: false }))
     }
 
     /// Read a bounded manifest by its exact current singleton receipt.
@@ -2159,11 +2160,24 @@ impl PreparedMemberReads {
     ) -> Option<Vec<Result<T>>> {
         use rayon::prelude::*;
 
-        let read = |(index, plan): (usize, &PreparedMemberRead)| {
+        let verify = |(index, plan): (usize, &PreparedMemberRead)| -> Result<Option<T>> {
+            if plan.speculative_receipt {
+                // This was an expectation from the first verified manifest,
+                // not an observation made while selecting this lease.
+                let Some(copy) = self.accounting.observe(self.lease.read(&plan.copy))? else {
+                    return Ok(None);
+                };
+                if decode_strict_receipt(&copy, plan.receipt.object_key)? != plan.receipt {
+                    return Ok(None);
+                }
+            }
             let Some(payload) = self.accounting.observe(self.lease.read(&plan.payload))? else {
                 return Ok(None);
             };
             verify_detached_payload(&payload, &plan.receipt)?;
+            if plan.speculative_receipt {
+                return Ok(Some(consume(index, payload, &plan.receipt)));
+            }
             let Some(copy) = self.accounting.observe(self.lease.read(&plan.copy))? else {
                 return Ok(None);
             };
@@ -2173,6 +2187,13 @@ impl PreparedMemberReads {
                 });
             }
             Ok(Some(consume(index, payload, &plan.receipt)))
+        };
+        let read = |input: (usize, &PreparedMemberRead)| {
+            let speculative = input.1.speculative_receipt;
+            match verify(input) {
+                Err(_) if speculative => Ok(None), // The strict fallback decides the error.
+                result => result,
+            }
         };
         let rows: Vec<_> = if let Some(workers) = workers {
             workers.install(|| self.plans.par_iter().enumerate().map(read).collect())
@@ -10643,6 +10664,22 @@ impl Pool {
                 (key, MemberReadBinding::Generation(generation), len)
             }),
             MemberReadPin::Exclusive,
+            None,
+        )
+    }
+
+    /// Append a small, previously verified metadata receipt to the leased
+    /// chunk reads. Its indexed pair is read and verified only off-owner;
+    /// callers must fall back on refusal and recheck all live births at seal.
+    pub fn prepare_member_reads_with_metadata(
+        &self,
+        keys: &[(ObjectKey, u64, u64)],
+        metadata: &PlacementReceipt,
+    ) -> Result<Option<PreparedMemberReads>> {
+        self.prepare_bound_member_reads(
+            keys.iter().map(|&(key, generation, len)| (key, MemberReadBinding::Generation(generation), len)),
+            MemberReadPin::Exclusive,
+            Some(metadata),
         )
     }
 
@@ -10655,6 +10692,7 @@ impl Pool {
         self.prepare_bound_member_reads(
             keys.iter().map(|&(key, digest, len)| (key, MemberReadBinding::Digest(digest), len)),
             MemberReadPin::Shared,
+            None,
         )
     }
 
@@ -10684,6 +10722,7 @@ impl Pool {
         &self,
         keys: impl ExactSizeIterator<Item = (ObjectKey, MemberReadBinding, u64)>,
         pin: MemberReadPin,
+        metadata: Option<&PlacementReceipt>,
     ) -> Result<Option<PreparedMemberReads>> {
         let [device @ Device::Single(single)] = self.devices.as_slice() else {
             return Ok(None);
@@ -10695,7 +10734,7 @@ impl Pool {
             || self.requires_receipt_authority_recovery()
             || self.class_map.get(IoClass::Data) != [0]
             || !device.has_single_raw_receipt_slot()
-            || !(1..=8).contains(&keys.len())
+            || !(1..=8).contains(&(keys.len() + usize::from(metadata.is_some())))
         {
             return Ok(None);
         }
@@ -10708,7 +10747,7 @@ impl Pool {
             return Ok(None);
         };
         let mut budget = 2_u64 * 1024 * 1024;
-        let mut plans = Vec::with_capacity(keys.len());
+        let mut plans = Vec::with_capacity(keys.len() + usize::from(metadata.is_some()));
         for (key, binding, len) in keys {
             // This member has only one copy slot. The first strict
             // observation also reads that target's exact receipt copy.
@@ -10759,7 +10798,33 @@ impl Pool {
                 return Ok(None);
             };
             budget = remaining;
-            plans.push(PreparedMemberRead { payload, copy, receipt });
+            plans.push(PreparedMemberRead { payload, copy, receipt, speculative_receipt: false });
+        }
+        if let Some(receipt) = metadata {
+            let key = receipt.object_key;
+            if receipt.payload_len > 4096
+                || receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+                || receipt.epoch != self.placement_epoch
+                || self.raw_receipt_identity(IoClass::Data, key).is_none()
+            {
+                return Ok(None);
+            }
+            let [target] = receipt.targets.as_slice() else { return Ok(None); };
+            if self.resolve_receipt_target(target) != Some(0) {
+                return Ok(None);
+            }
+            let Some(payload) = member.leased_raw_record(key) else { return Ok(None); };
+            let Some(copy) = member.leased_raw_record(placement_receipt_object_key(key)) else { return Ok(None); };
+            if payload.stored_len() != receipt.payload_len
+                || copy.stored_len() > 4096
+                || !payload.precedes(&copy)
+                || payload.stored_len().saturating_add(copy.stored_len()) > budget
+            {
+                return Ok(None);
+            }
+            plans.push(PreparedMemberRead {
+                payload, copy, receipt: receipt.clone(), speculative_receipt: true,
+            });
         }
         Ok(Some(PreparedMemberReads {
             lease,
@@ -29682,6 +29747,23 @@ mod tests {
         let (bytes, pending) = pool.read_canonical_root_for_open().unwrap();
         assert_eq!(bytes.as_deref(), Some(&payload[..]));
         assert!(pending.is_none());
+    }
+
+    #[test]
+    fn speculative_manifest_receipt_must_match_the_live_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "manifest-receipt", 8 << 20);
+        let mut pool = Pool::create(config, PoolProperties::default(), &StoreOptions::default()).unwrap();
+        let key = ObjectKey::from_name(b"manifest");
+        let bytes = b"unchanged manifest payload";
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, bytes).unwrap();
+        pool.sync_all().unwrap();
+        let mut wrong = receipt.clone();
+        wrong.generation += 1;
+        let plan = pool.prepare_member_reads_with_metadata(&[], &wrong).unwrap().unwrap();
+        assert!(plan.read(None).is_none());
+        let plan = pool.prepare_member_reads_with_metadata(&[], &receipt).unwrap().unwrap();
+        assert_eq!(plan.read(None).unwrap().pop().unwrap().unwrap(), bytes);
     }
 
     #[test]

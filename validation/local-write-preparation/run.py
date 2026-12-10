@@ -213,7 +213,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                     )
                     if manifest_gate:
                         mounted_env["TIDEFS_TEST_STALL_MANIFEST"] = manifest_gate
-                        if manifest_gate == "receipt":
+                        if manifest_gate.startswith("receipt"):
                             mounted_env["TIDEFS_TEST_STALL_RECEIPT_OFFSET"] = str(row / "receipt-offset")
                 gate_chunk = {"shared-chunk": "1", "four": "2", "five": "2",
                               "overwrite-chunk": "1", "overwrite-chunk-zero": "1",
@@ -443,7 +443,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                 detail = "owner available" if mode == "ready-overlap" else "serial baseline held owner"
                 print(f"ready primary synced before held child; {detail}")
             elif mode != "plain":
-                if manifest_gate == "receipt":
+                if manifest_gate and manifest_gate.startswith("receipt"):
                     locate_predecessor_receipt(len(previous))
                 hold(child, "")
                 go(root)
@@ -562,8 +562,9 @@ if __name__ == "__main__":
                                              "fifo-baseline", "fifo-ordered", "siblings-serial", "siblings-overlap"))
         parser.add_argument("--child-sync", choices=("close", "fsync", "fdatasync"), default="close")
         parser.add_argument("--member-read-gate", type=Path, help="use local-read-progress/stall.c's pread gate")
-        parser.add_argument("--manifest-gate", nargs="?", const="second", choices=("first", "second", "receipt"),
-                            help="hold a manifest body read or its first exact receipt read (default: second body)")
+        parser.add_argument("--manifest-gate", nargs="?", const="second",
+                            choices=("first", "second", "receipt", "receipt-second"),
+                            help="hold a manifest body read or one of its exact receipt reads (default: second body)")
         geometry = parser.add_mutually_exclusive_group()
         geometry.add_argument("--sparse", action="store_true", help="write one child extent after a leading hole")
         geometry.add_argument("--extents", choices=(*EXTENTS_KIB, *OVERWRITES, *APPENDS, *EXTENSIONS),

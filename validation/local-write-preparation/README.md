@@ -105,8 +105,9 @@ With `overwrite-interior-chunk` or `overwrite-interior-crossing`, add
 `--manifest-gate` to pause the second read of the predecessor manifest.
 Use `--manifest-gate first` to pause the initial manifest read instead,
 including for `overwrite-interior-chunk`.
-Use `--manifest-gate receipt` to hold the exact predecessor manifest's
-placement receipt instead. The fixture finds its offset before arming.
+Use `--manifest-gate receipt` or `--manifest-gate receipt-second` to hold
+the first or second read of its exact placement receipt instead. The fixture
+finds its offset before arming.
 Reopen checks the whole file, including the untouched bytes on both sides.
 
 Use the encoder gate with `--extents overwrite-interior-hole` to patch a

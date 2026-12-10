@@ -59,4 +59,8 @@ Section Write.
     select_write_base base birth (verify_pinned_manifest receipt_ok payload_ok layout) = Some layout ->
     base = true /\ birth = true /\ receipt_ok = true /\ payload_ok = true.
   Proof. destruct base, birth, receipt_ok, payload_ok; cbn; intuition discriminate. Qed.
+
+  Theorem changed_second_receipt_requires_guarded_layout image version birth payload_ok loaded fresh :
+    seal_predecessor image version birth (false && payload_ok)%bool loaded fresh = fresh.
+  Proof. apply unread_write_layout_takes_guarded_read. Qed.
 End Write.
