@@ -3875,13 +3875,16 @@ pub(crate) fn short_tail_append(grain: u32, eof: u64, next: u64, start: u64, len
         && eof.checked_add(len as u64) == Some(next)).then_some(eof / grain)
 }
 
-// First admit one interior range, preserving both sides of one existing chunk.
+// Match a proper subrange of one existing chunk, including either edge.
 pub(crate) fn partial_existing_chunk(grain: u32, eof: u64, next: u64, start: u64, len: usize) -> Option<u64> {
     let grain = u64::from(grain);
     let end = start.checked_add(len as u64)?;
     let index = start / grain;
-    (eof == next && start % grain != 0 && len != 0 && end < eof && end / grain == index)
-        .then_some(index)
+    if eof != next || len == 0 || end > eof || (end - 1) / grain != index {
+        return None;
+    }
+    let chunk_end = (start - start % grain).saturating_add(grain).min(eof);
+    (start % grain != 0 || end < chunk_end).then_some(index)
 }
 
 pub(crate) fn partial_chunk_crossing(grain: u32, eof: u64, next: u64, start: u64, len: usize) -> Option<u64> {

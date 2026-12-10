@@ -375,6 +375,18 @@ fn detached_aligned_overwrite_retains_only_a_current_manifest() {
 }
 
 #[test]
+fn detached_one_sided_overwrites_reject_a_stale_image() {
+    let grain = content_chunk_size() as usize;
+    for (size, start, len) in [
+        (3 * grain, grain, grain / 4),
+        (3 * grain, 2 * grain - grain / 4, grain / 4),
+        (2 * grain + grain / 2, 2 * grain + grain / 4, grain / 4),
+    ] {
+        check_detached_overwrite_is_rejected_after_an_overlapping_write(size, &[(start, len)]);
+    }
+}
+
+#[test]
 fn detached_disjoint_overwrite_is_rejected_after_an_overlapping_write() {
     let chunk = content_chunk_size() as usize;
     check_detached_overwrite_is_rejected_after_an_overlapping_write(
