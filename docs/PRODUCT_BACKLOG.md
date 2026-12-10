@@ -1067,7 +1067,7 @@ Linux regression, a write crossed the 256 MiB radix boundary. FUSE synced
 while the parent encoder was paused after both child nodes were built. On
 `28ee5c9ab` and with a committed map on the candidate, it waited. The block
 flush did not reply early; both sides and adjacent holes survived reopen.
-Committed and deeper maps still use the guarded path.
+The two-level path still requires an empty map. Deeper maps stay guarded.
 
 **Detached semantic root for an empty mounted ublk map:** the same bounded
 flush encodes and hashes the volume root before taking the Pool lock. FUSE
@@ -1076,9 +1076,13 @@ or two-level map. On `2c569ca6c` and with a committed map on the candidate,
 it waited. No block flush replied early. Reopen verified exact bytes;
 predecessor, capacity, and publication checks still run under the Pool lock.
 
-**Taken — mounted ublk detached rewrite of a committed flat map (snajpagent):**
-capture one authenticated predecessor node, then apply bounded leaf edits
-and encode outside the Pool lock. Keep live publication and deeper maps unchanged.
+**Detached rewrite of a committed flat mounted ublk map:** authenticate one
+predecessor node under the Pool lock, then pack the bounded edits and encode
+the successor outside it. In the matched Linux regression, FUSE synced during
+held map encoding. On `04696f7de` and with a committed two-level map on the
+candidate, it waited. The block flush did not reply early. Direct reads and
+reopen verified the discarded leaf, untouched leaf, and new write. Live
+predecessor, capacity, and ordered publication checks remain in force.
 
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
