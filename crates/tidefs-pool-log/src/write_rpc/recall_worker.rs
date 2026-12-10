@@ -31,14 +31,14 @@ pub struct RecallWorker<'a> {
     backoff: Duration,
 }
 impl Client {
-    /// `first` is a hint in the pinned three-slot roster, not a claim about leadership.
+    /// `first` is a hint in the discovered service roster, not a claim about leadership.
     pub fn recall_worker<'a>(
         &'a self,
         h: &'a Holder,
         offer: GrantOffer,
         first: u64,
     ) -> io::Result<RecallWorker<'a>> {
-        index(first)?;
+        self.peer(first)?;
         let (scope, leaf) = h.principal();
         if scope != offer.scope
             || (scope.pool, scope.dataset, leaf)
@@ -70,7 +70,8 @@ impl RecallWorker<'_> {
             };
             sleep_until(self.not_before).await;
             let id = self.slot;
-            self.slot = id % 3 + 1;
+            self.slot = self.client.route_slots(id).expect("validated starting slot")
+                .nth(1).expect("at least two service routes");
             // Install retry state before the next await so cancelling a socket
             // call cannot discard a permit or cause a tight restart loop.
             self.not_before = Instant::now() + INTERVAL;

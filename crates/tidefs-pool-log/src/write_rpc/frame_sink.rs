@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Sink side of quorum-routed peer reads. No device, application buffer, or
 //! implicit post retry. A routing hint and a discard observer are not grants.
-use super::{block_witness, index, interrupted, Client};
+use super::{block_witness, interrupted, Client};
 use std::{
     io,
     net::{SocketAddr, TcpStream},
@@ -46,7 +46,7 @@ impl Client {
         source: PeerSource<'a>,
     ) -> io::Result<FrameSink<'a>> {
         block_witness::offset(&self.domain, 0)?;
-        index(first)?;
+        self.peer(first)?;
         self.check_read_offer(holder, offer)?;
         if source.scope.pool != offer.scope.pool
             || source.scope.dataset != offer.scope.dataset
