@@ -10,19 +10,29 @@ use std::thread::JoinHandle;
 mod rule;
 
 /// Safe wrapper around the POSIX sigwait shutdown pattern used by live ublk
-/// entrypoints.
+/// entrypoints. Drop wakes and joins the waiter; the serving command keeps
+/// its signal mask through process exit.
 pub struct SignalShutdownThread {
-    handle: JoinHandle<()>,
+    handle: Option<JoinHandle<()>>,
     finishing: Arc<AtomicBool>,
 }
 
 impl SignalShutdownThread {
     pub fn finish(self) {
+        drop(self);
+    }
+}
+
+impl Drop for SignalShutdownThread {
+    fn drop(&mut self) {
+        let Some(handle) = self.handle.take() else {
+            return;
+        };
         self.finishing.store(true, Ordering::Release);
         // SAFETY: this live join handle owns the waiter's pthread identity.
         // A process- or caller-directed wake is not a substitute for this.
-        let _ = unsafe { libc::pthread_kill(self.handle.as_pthread_t(), libc::SIGUSR1) };
-        let _ = self.handle.join();
+        let _ = unsafe { libc::pthread_kill(handle.as_pthread_t(), libc::SIGUSR1) };
+        let _ = handle.join();
     }
 }
 
@@ -104,5 +114,8 @@ fn install(
             }
             format!("start signal waiter: {error}")
         })?;
-    Ok(SignalShutdownThread { handle, finishing })
+    Ok(SignalShutdownThread {
+        handle: Some(handle),
+        finishing,
+    })
 }

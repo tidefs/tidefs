@@ -688,6 +688,7 @@ fn handle_attach(
         }
     };
 
+    use tidefs_block_volume_adapter_daemon::signal_shutdown::install_signal_shutdown_thread;
     use tidefs_block_volume_adapter_daemon::storage_backend::{
         PoolVolumeBackend, SharedPoolRuntime,
     };
@@ -696,6 +697,12 @@ fn handle_attach(
     };
     use tidefs_pool_runtime::PoolRuntime;
     use tidefs_posix_filesystem_adapter_daemon::live_owner::{start_block_owner, LiveOwnerConfig};
+
+    // Recovery can start checksum workers while opening the Pool. They must
+    // inherit the stop mask so process-wide TERM reaches the drain waiter.
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let _signal_thread =
+        install_signal_shutdown_thread("tidefsctl block attach", Arc::clone(&shutdown))?;
 
     // Make the startup record visible before acquiring a new Pool claim.
     // During takeover the predecessor's claim is still protecting the Pool.
@@ -768,23 +775,6 @@ fn handle_attach(
         eprintln!("tidefsctl block attach: launching ublk live device (queues={nr_hw_queues} depth={queue_depth})");
     }
 
-    let shutdown = Arc::new(AtomicBool::new(false));
-    let signal_thread =
-        match tidefs_block_volume_adapter_daemon::signal_shutdown::install_signal_shutdown_thread(
-            "tidefsctl block attach",
-            Arc::clone(&shutdown),
-        ) {
-            Ok(signal_thread) => signal_thread,
-            Err(error) => {
-                drop(backend);
-                drop(runtime);
-                return Err(finish_import_setup_error(
-                    error,
-                    import_owner,
-                    recovery_requested,
-                ));
-            }
-        };
     let owner_config = LiveOwnerConfig {
         pool_name: target.pool.clone(),
         pool_uuid: config.pool_uuid,
@@ -804,7 +794,6 @@ fn handle_attach(
     ) {
         Ok(owner) => owner,
         Err(error) => {
-            signal_thread.finish();
             drop(backend);
             drop(runtime);
             return Err(finish_import_setup_error(
@@ -863,7 +852,6 @@ fn handle_attach(
         worker.join().expect("standalone raw retirement worker");
         result
     });
-    signal_thread.finish();
     let carrier_result =
         carrier_result.map_err(|error| format!("ublk live device failed: {error}"));
     drop(backend);

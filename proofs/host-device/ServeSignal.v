@@ -23,3 +23,40 @@ Proof. destruct s as [i c p b w],e,f,b;reflexivity. Qed.
 Theorem signal_trace_preserves_devices xs s : let after:=fold_left (fun s x=>step s (fst x) (snd x)) xs s in
  (disk after,capacity after,peers after)=(disk s,capacity s,peers s).
 Proof. revert s;induction xs as [|[e f] xs IH];intros;cbn;[reflexivity|rewrite IH;destruct e,f;reflexivity]. Qed.
+
+(* Platform premises: a worker keeps the stop-signal mask it inherits at
+   creation. A process-directed stop can take the default path on any
+   unmasked worker; with all other threads masked, the waiter consumes it.
+   This models routing eligibility, not kernel scheduling or drain I/O. *)
+Definition masks_at_serve (before after : nat) : list bool :=
+  repeat false before ++ repeat true after.
+
+Inductive process_stop_route (worker_masks : list bool) :=
+| ToWaiter : process_stop_route worker_masks
+| BypassWaiter : In false worker_masks -> process_stop_route worker_masks.
+
+Definition routed_stop {masks} (route : process_stop_route masks) s e :=
+  match route with
+  | ToWaiter _ => Some (step s e false)
+  | BypassWaiter _ _ => None
+  end.
+
+Theorem mask_before_workers_latches_stop count s e
+    (route : process_stop_route (masks_at_serve 0 count)) :
+  e = Terminate \/ e = Interrupt ->
+  exists after, routed_stop route s e = Some after /\ stopping after = true.
+Proof.
+  intros [-> | ->]; destruct route as [| unmasked].
+  - eexists; split; [reflexivity | destruct s; reflexivity].
+  - exfalso. pose proof (repeat_spec count true false unmasked) as impossible. discriminate.
+  - eexists; split; [reflexivity | destruct s; reflexivity].
+  - exfalso. pose proof (repeat_spec count true false unmasked) as impossible. discriminate.
+Qed.
+
+Theorem worker_started_before_mask_can_bypass before after s :
+  exists route : process_stop_route (masks_at_serve (Datatypes.S before) after),
+    routed_stop route s Terminate = None.
+Proof.
+  assert (unmasked : In false (masks_at_serve (Datatypes.S before) after)) by (left; reflexivity).
+  exists (BypassWaiter _ unmasked). reflexivity.
+Qed.
