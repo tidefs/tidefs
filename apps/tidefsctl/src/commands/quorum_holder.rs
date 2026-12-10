@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Common fixed holder-service roster, credential loading and exact control retries.
-use super::cluster::quorum::{identity, read_der};
-use rustls::{
-    RootCertStore,
-    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName},
-};
-use serde::Deserialize;
+use rustls::{RootCertStore, pki_types::{CertificateDer, PrivateKeyDer}};
 use std::{
     fs, io,
     net::SocketAddr,
@@ -23,35 +18,6 @@ use tidefs_pool_log::{
 };
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct PeerConfig {
-    address: SocketAddr,
-    name: String,
-    incarnation: Nz,
-    certificate: PathBuf,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Quorum {
-    pub genesis: String,
-    pub volume_bytes: u64,
-    pub ca: PathBuf,
-    /// Fixed voter slots 1, 2, 3. Pin service leaves, not Raft leaves.
-    pub peers: [PeerConfig; 3],
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Credential {
-    pub id: String,
-    pub incarnation: Nz,
-    pub certificate: PathBuf,
-    pub key: PathBuf,
-    pub state_dir: PathBuf,
-}
-
 pub(super) struct Owner {
     pub scope: Scope,
     roots: RootCertStore,
@@ -63,54 +29,6 @@ pub(super) struct Owner {
 
 pub(super) fn bad(why: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, why)
-}
-
-impl Quorum {
-    pub fn open_domain(self, domain: Domain, credential: Credential) -> io::Result<Owner> {
-        if self.domain_values()? != (domain.root, domain.volume_bytes) {
-            return Err(bad(
-                "holder genesis/capacity does not match the canonical voter",
-            ));
-        }
-        let scope = peer_scope(&domain, &credential.id, credential.incarnation)?;
-        let mut roots = RootCertStore::empty();
-        roots
-            .add(read_der(&self.ca, false)?.into())
-            .map_err(io::Error::other)?;
-        let chain = vec![CertificateDer::from(read_der(
-            &credential.certificate,
-            false,
-        )?)];
-        let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(read_der(&credential.key, true)?));
-        let mut peers = Vec::with_capacity(3);
-        for p in self.peers {
-            check_address(p.address)?;
-            peers.push(Peer {
-                addr: p.address,
-                name: ServerName::try_from(p.name).map_err(io::Error::other)?,
-                incarnation: p.incarnation,
-                leaf: read_der(&p.certificate, false)?.into(),
-            });
-        }
-        Owner::prepare(
-            domain,
-            scope,
-            peers.try_into().map_err(|_| bad("expected three voters"))?,
-            roots,
-            chain,
-            key,
-            credential.state_dir,
-        )
-    }
-
-    fn domain_values(&self) -> io::Result<([u8; 32], u64)> {
-        let root = *self
-            .genesis
-            .parse::<blake3::Hash>()
-            .map_err(io::Error::other)?
-            .as_bytes();
-        Ok((root, self.volume_bytes))
-    }
 }
 
 impl Owner {
@@ -157,15 +75,6 @@ impl Owner {
             self.key.clone_key(),
         )
     }
-}
-
-pub(super) fn peer_scope(domain: &Domain, id: &str, incarnation: Nz) -> io::Result<Scope> {
-    Ok(Scope {
-        pool: domain.pool,
-        dataset: domain.dataset,
-        holder: identity(id).map_err(bad)?,
-        incarnation,
-    })
 }
 
 pub(super) fn check_address(addr: SocketAddr) -> io::Result<()> {
@@ -401,32 +310,6 @@ pub(super) async fn wait_for_handoff(
     Err(io::Error::other(format!(
         "writer handoff refused: {refusal}; {status}; {unattached}"
     )))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct RoutePeer {
-    pub id: String,
-    pub incarnation: Nz,
-    pub gid: std::net::Ipv6Addr,
-}
-
-impl Owner {
-    pub fn peer(
-        &self,
-        remote: &RoutePeer,
-        local_gid: std::net::Ipv6Addr,
-    ) -> io::Result<(Scope, [[u8; 16]; 2])> {
-        let peer = Scope {
-            holder: identity(&remote.id).map_err(bad)?,
-            incarnation: remote.incarnation,
-            ..self.scope
-        };
-        if peer.holder == self.scope.holder {
-            return Err(bad("expected distinct holders and unicast RDMA GIDs"));
-        }
-        Ok((peer, paired_gids(local_gid, remote.gid)?))
-    }
 }
 
 pub(super) fn paired_gids(

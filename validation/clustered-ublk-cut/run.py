@@ -113,7 +113,7 @@ def volume_deployment(cli, out, report, certs, consensus, services, writers, rea
 
 
 def stage(opts, report, tmp):
-    pool, dataset, genesis = (report[k] for k in ('pool_id', 'dataset_id', 'root'))
+    pool, dataset = (report[k] for k in ('pool_id', 'dataset_id'))
     base, certs = tmp / 'base', tmp / 'certs'
     base.mkdir(); certs.mkdir()
     for name in ('bin', 'dev', 'etc', 'proc', 'sys', 'run', 'state'):
@@ -192,21 +192,9 @@ def stage(opts, report, tmp):
     for slot in range(1, opts.guests + 1):
         role = tmp / f'role-{slot}'
         (role / 'cert').mkdir(parents=True)
-        for p in certs.glob('*.der'):
-            shutil.copyfile(p, role / 'cert' / p.name)
-        quorum = {
-            'genesis': genesis, 'volume_bytes': 64 << 20, 'ca': '/cert/ca.der',
-            'peers': [{'address': f'192.0.2.{i}:19202', 'name': f's{i}', 'incarnation': 1,
-                       'certificate': f'/cert/s{i}.der'} for i in (1, 2, 3)],
-        }
         source_ip = SOURCE_TEST_IP if opts.source_connect_cut else f'192.0.2.{SOURCE_SLOT}'
         readers = ''
         if opts.rxe_root:
-            def credentials(i, state='/state/private'):
-                return {'id': READERS[i-1], 'incarnation': 1, 'certificate': f'/cert/r{i}.der',
-                        'key': f'/cert/r{i}.key', 'state_dir': state}
-            def route(i, slot):
-                return {'id': READERS[i-1], 'incarnation': 1, 'gid': gid(slot)}
             routes = [(SOURCE_SLOT, source_ip, 1, 2)]
             if opts.same_dataset_peer_ram:
                 routes.extend(((SECOND_SOURCE, f'192.0.2.{SECOND_SOURCE}', 3, 4),
@@ -214,8 +202,9 @@ def stage(opts, report, tmp):
             for src, addr, sender, sink in routes:
                 if slot == src:
                     stage_key(f'r{sender}', role / f'cert/r{sender}.key')
-                    source = {'quorum': quorum, 'source': credentials(sender), 'sink': route(sink, 6),
-                              'local_gid': gid(slot), 'listen': f'{addr}:19203'}
+                    source = {'source': READERS[sender-1], 'private_key': f'/cert/r{sender}.key',
+                              'state_dir': '/state/private', 'sink': READERS[sink-1],
+                              'local_gid': gid(slot), 'sink_gid': gid(6), 'listen': f'{addr}:19203'}
                     (role / 'source.json').write_text(json.dumps(source))
                 if slot == 6:
                     stage_key(f'r{sink}', role / f'cert/r{sink}.key')

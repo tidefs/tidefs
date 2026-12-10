@@ -20,7 +20,7 @@ pub(in crate::commands) mod create;
 use std::{
     fs::File,
     io::{self, Read},
-    net::SocketAddr,
+    net::{Ipv6Addr, SocketAddr},
     num::NonZeroU64,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -42,8 +42,8 @@ pub struct Args {
     /// Local member slot (1, 2 or 3)
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..=3))]
     slot: u64,
-    /// Validate the deployment and local keys without opening devices, journals or sockets
-    #[arg(long, conflicts_with_all = ["create", "state_dir", "devices", "frame_source_config"])]
+    /// Validate the deployment, local keys and optional source route without opening devices, journals or sockets
+    #[arg(long, conflicts_with_all = ["create", "state_dir", "devices"])]
     check: bool,
     /// Create or finish pristine enrollment; only slot 1 performs genesis
     #[arg(long)]
@@ -60,9 +60,21 @@ pub struct Args {
     /// Local holder service PKCS#8 private key (DER, owner-only)
     #[arg(long)]
     holder_service_key: PathBuf,
-    /// Private configuration for a colocated read-only RDMA frame source
+    /// Owner-only JSON route for a colocated read-only RDMA frame source
     #[arg(long)]
     frame_source_config: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceRoute {
+    source: String,
+    private_key: PathBuf,
+    state_dir: PathBuf,
+    sink: String,
+    local_gid: Ipv6Addr,
+    sink_gid: Ipv6Addr,
+    listen: SocketAddr,
 }
 
 #[cfg(feature = "block-volume")]
@@ -222,6 +234,7 @@ struct Prepared {
     server: Server,
     peer_addr: SocketAddr,
     service_addr: SocketAddr,
+    source: Option<frame_source::Binding>,
 }
 
 struct Validated {
@@ -360,6 +373,11 @@ fn validate(path: &Path) -> io::Result<Validated> {
 
 impl Validated {
     fn prepare(self, args: &Args) -> io::Result<Prepared> {
+        let source = args
+            .frame_source_config
+            .as_deref()
+            .map(|path| self.frame_source(path))
+            .transpose()?;
         let Self {
             domain,
             volume,
@@ -399,7 +417,15 @@ impl Validated {
             server,
             peer_addr,
             service_addr: service.addr,
+            source,
         })
+    }
+
+    fn frame_source(&self, path: &Path) -> io::Result<frame_source::Binding> {
+        let route: SourceRoute = serde_json::from_slice(&read_der(path, true)?)?;
+        let (source, sink) = self.reader_pair(&route.source, &route.private_key, &route.sink)?;
+        let owner = self.owner(source, route.state_dir)?;
+        frame_source::Binding::new(owner, sink, route.listen, route.local_gid, route.sink_gid)
     }
 }
 
@@ -426,9 +452,9 @@ impl Validated {
         Ok(enrollment)
     }
 
-    fn holder(&self, args: &HolderIdentityArgs, role: Access) -> io::Result<HolderIdentity> {
-        let enrollment = self.enrollment(&args.holder, role)?;
-        let private_key = key(&args.private_key)?;
+    fn holder(&self, id: &str, private_key: &Path, role: Access) -> io::Result<HolderIdentity> {
+        let enrollment = self.enrollment(id, role)?;
+        let private_key = key(private_key)?;
         let chain = vec![enrollment.holder.leaf.clone()];
         let provider = rustls::crypto::ring::default_provider();
         rustls::sign::CertifiedKey::from_der(chain.clone(), private_key.clone_key(), &provider)
@@ -443,14 +469,33 @@ impl Validated {
         })
     }
 
-    #[cfg(feature = "block-volume")]
+    fn reader_pair(
+        &self,
+        local: &str,
+        private_key: &Path,
+        remote: &str,
+    ) -> io::Result<(HolderIdentity, Scope)> {
+        let local = self.holder(local, private_key, Access::Read)?;
+        let remote = self.enrollment(remote, Access::Read)?.holder.scope;
+        if local.scope == remote {
+            return Err(bad("expected distinct reader and source holders"));
+        }
+        Ok((local, remote))
+    }
+
     fn owner(
-        self,
+        &self,
         id: HolderIdentity,
         state_dir: PathBuf,
     ) -> io::Result<crate::commands::quorum_holder::Owner> {
         crate::commands::quorum_holder::Owner::prepare(
-            self.domain, id.scope, self.services, self.roots, id.chain, id.key, state_dir,
+            self.domain.clone(),
+            id.scope,
+            self.services.clone(),
+            self.roots.clone(),
+            id.chain,
+            id.key,
+            state_dir,
         )
         .map_err(|e| configuration_error("local holder identity or state", e))
     }
@@ -462,7 +507,11 @@ impl HolderArgs {
         self,
     ) -> io::Result<(crate::commands::quorum_holder::Owner, PathBuf)> {
         let deployment = validate(&self.identity.deployment)?;
-        let id = deployment.holder(&self.identity, Access::Write)?;
+        let id = deployment.holder(
+            &self.identity.holder,
+            &self.identity.private_key,
+            Access::Write,
+        )?;
         Ok((deployment.owner(id, self.state_dir)?, self.socket))
     }
 
@@ -471,18 +520,22 @@ impl HolderArgs {
         source: &str,
     ) -> io::Result<(crate::commands::quorum_holder::Owner, PathBuf, Scope)> {
         let deployment = validate(&self.identity.deployment)?;
-        let id = deployment.holder(&self.identity, Access::Read)?;
-        let source = deployment.enrollment(source, Access::Read)?.holder.scope;
-        if id.scope == source {
-            return Err(bad("expected distinct reader and source holders"));
-        }
+        let (id, source) = deployment.reader_pair(
+            &self.identity.holder,
+            &self.identity.private_key,
+            source,
+        )?;
         Ok((deployment.owner(id, self.state_dir)?, self.socket, source))
     }
 }
 
 pub(in crate::commands::cluster) fn status(args: StatusArgs) -> io::Result<bool> {
     let deploy = validate(&args.identity.deployment)?;
-    let HolderIdentity { scope, chain, key } = deploy.holder(&args.identity, Access::Write)?;
+    let HolderIdentity { scope, chain, key } = deploy.holder(
+        &args.identity.holder,
+        &args.identity.private_key,
+        Access::Write,
+    )?;
     let roster = roster_digest(&deploy.peers);
     let client = Arc::new(Client::new(
         deploy.domain,
@@ -581,6 +634,7 @@ pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
         server,
         peer_addr,
         service_addr,
+        source,
     } = validate(&args.deployment)?.prepare(&args)?;
     if args.check {
         println!("Deployment valid for slot {}: {} / {} ({volume}, {} bytes)\nSource: static configuration and local credentials; no device, journal or quorum checked.",
@@ -632,11 +686,7 @@ pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
         .block_on(async {
             let listener = TcpListener::bind(peer_addr).await?;
             let service = TcpListener::bind(service_addr).await?;
-            let source = args
-                .frame_source_config
-                .as_deref()
-                .map(|p| frame_source::Prepared::bind(p, &domain))
-                .transpose()?;
+            let source = source.map(frame_source::Binding::bind).transpose()?;
             let owner = import(&args.devices, false)?;
             let result = async {
                 let pool = open_pool(metadata_dir, &args.devices, domain.pool, &owner, false)?;

@@ -265,11 +265,15 @@ and source must be distinct read-only holders in the deployment. The
 optional `cache_frames` caps retained payloads at 0–32 canonical frames
 (default 32); a 4 KiB block uses two. Zero disables payload retention, not
 verification. The limit excludes in-flight buffers and applies per attachment.
-The source's separate configuration still takes `quorum`, `source`, `sink`,
-`local_gid`, and `listen`; its `quorum.peers` must describe the same three
-voter services. The fixture's `run.py` emits the JSON structures. Keep local
-keys and state private and durable. Do not delete activation markers to
-retry or infer a return from process exit.
+The source's owner-only JSON takes `source` and `sink` (distinct read-only
+holder IDs from the voter's own deployment), `private_key` (the source's
+owner-only PKCS#8 DER key), `state_dir` (the source's existing absolute
+owner-only holder state directory), `local_gid`, `sink_gid`, and `listen`.
+It does not repeat the voter roster, root, or certificates. Add
+`--frame-source-config /path/to/route.json` to `volume-voter --check` to
+validate the route and source key without opening a device, journal, or socket.
+The fixture's `run.py` emits both routes. Keep local keys and state private and
+durable. Do not delete activation markers to retry or infer a return from process exit.
 Control uses mutually authenticated TLS. Cold payloads require a working
 verbs route; there is no TCP payload fallback. RXE is not physical RNIC DMA
 qualification. An eight-block run is a smoke test, not a package or performance

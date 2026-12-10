@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! A single admitted peer source on the voter that already owns the Pool.
-use super::read_der;
 use crate::commands::quorum_holder::{
-    acquire, bad, check_address, return_grant, route, Credential, Quorum, RoutePeer,
+    acquire, check_address, paired_gids, return_grant, route, Owner,
 };
-use serde::Deserialize;
 use std::{
     io,
     net::{Ipv6Addr, SocketAddr, TcpListener},
-    path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -18,7 +15,7 @@ use std::{
 use tidefs_delegation_rpc::{Access, Scope};
 use tidefs_pool_log::{
     write_rpc::{CanonicalFrameSource, FrameSourceError, RecallPoll},
-    Domain, Voter,
+    Voter,
 };
 use tidefs_rdma_stage::peer::{Identity, IncomingDemand, Role};
 use tokio::{runtime::Handle, task::JoinHandle};
@@ -26,22 +23,47 @@ use tokio::{runtime::Handle, task::JoinHandle};
 const WAIT: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(50);
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Config {
-    quorum: Quorum,
-    source: Credential,
-    sink: RoutePeer,
-    local_gid: Ipv6Addr,
+pub(super) struct Binding {
     listen: SocketAddr,
+    owner: Owner,
+    identity: Identity,
+    sink: Scope,
+    gids: [[u8; 16]; 2],
+}
+
+impl Binding {
+    pub fn new(
+        owner: Owner,
+        sink: Scope,
+        listen: SocketAddr,
+        local_gid: Ipv6Addr,
+        sink_gid: Ipv6Addr,
+    ) -> io::Result<Self> {
+        check_address(listen)?;
+        let gids = paired_gids(local_gid, sink_gid)?;
+        let identity = owner.rdma_identity()?;
+        Ok(Self {
+            listen,
+            owner,
+            identity,
+            sink,
+            gids,
+        })
+    }
+
+    pub fn bind(self) -> io::Result<Prepared> {
+        let listener = TcpListener::bind(self.listen)?;
+        listener.set_nonblocking(true)?;
+        Ok(Prepared {
+            listener,
+            binding: self,
+        })
+    }
 }
 
 pub(super) struct Prepared {
     listener: TcpListener,
-    owner: crate::commands::quorum_holder::Owner,
-    identity: Identity,
-    sink: Scope,
-    gids: [[u8; 16]; 2],
+    binding: Binding,
 }
 
 pub(super) struct Worker {
@@ -56,26 +78,6 @@ impl Worker {
 }
 
 impl Prepared {
-    pub fn bind(path: &Path, domain: &Domain) -> io::Result<Self> {
-        if domain.volume_bytes == 0 {
-            return Err(bad("frame source requires a canonical Pool"));
-        }
-        let config: Config = serde_json::from_slice(&read_der(path, true)?)?;
-        check_address(config.listen)?;
-        let owner = config.quorum.open_domain(domain.clone(), config.source)?;
-        let identity = owner.rdma_identity()?;
-        let (sink, gids) = owner.peer(&config.sink, config.local_gid)?;
-        let listener = TcpListener::bind(config.listen)?;
-        listener.set_nonblocking(true)?;
-        Ok(Self {
-            listener,
-            owner,
-            identity,
-            sink,
-            gids,
-        })
-    }
-
     pub fn spawn(self, voter: Voter) -> Worker {
         let rt = Handle::current();
         let stop = Arc::new(AtomicBool::new(false));
@@ -92,13 +94,14 @@ impl Prepared {
 
     fn run(self, rt: &Handle, voter: &Voter, stop: &AtomicBool) -> io::Result<()> {
         use tidefs_delegation_rpc::authority::pairing::Lookup;
-        let Self {
-            listener,
+        let Self { listener, binding } = self;
+        let Binding {
             owner,
             identity,
             sink,
             gids,
-        } = self;
+            ..
+        } = binding;
         let (client, holder) = owner.start()?;
         // A newly bootstrapped or reopened voter may not yet see an election.
         // Repeat only the same attempt on interrupted routes. A complete Busy
