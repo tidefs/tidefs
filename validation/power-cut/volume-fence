@@ -342,14 +342,14 @@ witness-refuse|witness-refuse-body)
     esac
     exit 0
     ;;
-reuse-mirror-churn|reuse-mirror-cut|reuse-mirror-cold)
+reuse-mirror-churn|reuse-mirror-cut|reuse-mirror-resume|reuse-mirror-cold)
     $bb dmesg -n 1
     [ "$($bb cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
     for member in vda vdb; do
         [ "$($bb cat "/sys/block/$member/size")" = 32768 ]
     done
     scrub_peer=/dev/vdb
-    if [ "$phase" != reuse-mirror-cold ]; then
+    if [ "$phase" = reuse-mirror-churn ] || [ "$phase" = reuse-mirror-cut ]; then
         tidefsctl pool create "$pool" --no-mount --redundancy replicated=2 --devices /dev/vda /dev/vdb
         tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda /dev/vdb
         attach
@@ -365,6 +365,10 @@ reuse-mirror-churn|reuse-mirror-cut|reuse-mirror-cold)
     attach
     m2-consumer volume-reuse-mirror-verify /dev/ublkb0 "${completed:?missing completed write count}"
     echo M2:standalone-reuse-live-cold-exact
+    if [ "$phase" = reuse-mirror-resume ]; then
+        m2-consumer volume-reuse-mirror-resume /dev/ublkb0 "$completed"
+        exit 1
+    fi
     close_disk
     tidefsctl snapshot rollback "$volume@before" --devices /dev/vda /dev/vdb
     attach
