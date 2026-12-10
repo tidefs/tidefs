@@ -15484,9 +15484,9 @@ impl Pool {
             }
             Some(*request.finalize().as_bytes())
         };
-        if !self.devices[0].store_mut().begin_raw_online_checkpoint(retirement) {
+        let Some(attempt) = self.devices[0].store_mut().begin_raw_online_checkpoint(retirement) else {
             return Ok((0, Vec::new()));
-        }
+        };
         let candidates: Vec<_> = named.iter().copied().chain(files.iter().copied())
             .filter(|&key| key != root && Some(key) != latest
                 && !crate::is_pool_placement_scan_internal_key(key)
@@ -15530,7 +15530,7 @@ impl Pool {
             if verified.len() == plan.omitted_keys().len()
                 && named.iter().all(|key| plan.omitted_keys().binary_search(key).is_ok())
             {
-                return self.install_raw_retirement(plan, files);
+                return self.install_raw_retirement(plan, files, attempt);
             }
         } else if named.is_empty() {
             return Ok((0, Vec::new()));
@@ -15544,16 +15544,17 @@ impl Pool {
         let Some(plan) = self.devices[0].store().plan_raw_checkpoint(&[], true, &authorities, &verified, verified_ceiling, retire_store_usage)? else {
             return Ok((0, Vec::new()));
         };
-        self.install_raw_retirement(plan, files)
+        self.install_raw_retirement(plan, files, attempt)
     }
 
     fn install_raw_retirement(
         &mut self,
         plan: crate::store::RawCheckpointPlan,
         files: &[ObjectKey],
+        attempt: crate::store::RawCheckpointAttempt,
     ) -> Result<(u64, Vec<ObjectKey>)> {
         let mut retired = Vec::new();
-        let (bytes, _) = self.devices[0].store_mut().install_raw_checkpoint(plan, &mut retired)?;
+        let (bytes, _) = self.devices[0].store_mut().install_raw_checkpoint(plan, &mut retired, Some(attempt))?;
         retired.retain(|key| files.contains(key));
         Ok((bytes, retired))
     }

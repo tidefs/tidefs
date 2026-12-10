@@ -78,3 +78,30 @@ Proof. destruct fenced; reflexivity. Qed.
 Print Assumptions an_unfenced_read_failure_gets_a_bounded_retry.
 Print Assumptions a_fenced_checkpoint_never_retries.
 Print Assumptions exhausted_idle_read_budget_stops.
+
+(* Begin reserves one attempt under the owner. An incomplete read of the
+   exact predecessor happens before staging and proves neither no-fit nor
+   mutation uncertainty. Restore the exact previous history at this
+   frontier, including its initial absence. Other outcomes keep the new
+   attempt and cannot erase an earlier terminal refusal. *)
+Inductive checkpoint_observation := IncompletePredecessor | OtherOutcome.
+
+Definition finish_attempt {A : Type} (previous marked : option A) observed :=
+  match observed with IncompletePredecessor => previous | OtherOutcome => marked end.
+
+Theorem unobserved_predecessor_does_not_spend_an_idle_attempt marked :
+  @finish_attempt nat None marked IncompletePredecessor = None.
+Proof. reflexivity. Qed.
+
+Theorem incomplete_predecessor_preserves_exact_earlier_attempts
+    (previous marked : option (list nat)) :
+  finish_attempt previous marked IncompletePredecessor = previous.
+Proof. reflexivity. Qed.
+
+Theorem terminal_checkpoint_does_not_reopen_attempt previous marked :
+  @finish_attempt (list nat) previous marked OtherOutcome = marked.
+Proof. reflexivity. Qed.
+
+Print Assumptions unobserved_predecessor_does_not_spend_an_idle_attempt.
+Print Assumptions incomplete_predecessor_preserves_exact_earlier_attempts.
+Print Assumptions terminal_checkpoint_does_not_reopen_attempt.

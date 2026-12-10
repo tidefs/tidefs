@@ -107,6 +107,14 @@ struct RawCheckpointAttempts {
     retirements: Vec<[u8; 32]>,
 }
 
+// Only the attempt made by this caller can be refunded; a prior no-fit
+// at the same frontier must still suppress repetition.
+pub(crate) struct RawCheckpointAttempt {
+    frontier: (u64, u64),
+    previous: bool,
+    retirement: Option<[u8; 32]>,
+}
+
 /// A tentative inventory under the caller's exclusive Pool ownership.
 /// Geometry alone never authorizes omission. The Pool checks the exact
 /// pairs listed here before installing; offline callers nominate none.
@@ -9053,7 +9061,7 @@ impl LocalObjectStore {
                 self.read_location(*location)?;
             }
             let (raw_checkpoint_bytes, raw_omitted_reclaim_rows) =
-                self.checkpoint_raw_inventory(protected_exact_locations, false)?;
+                self.checkpoint_raw_inventory(protected_exact_locations)?;
             return Ok(StoreRetentionCompactionReport {
                 raw_checkpoint_bytes,
                 raw_omitted_reclaim_rows,
@@ -9856,45 +9864,55 @@ impl LocalObjectStore {
     }
 
     pub(crate) fn checkpoint_raw_online(&mut self) -> Result<u64> {
-        if !self.begin_raw_online_checkpoint(None) {
+        let Some(attempt) = self.begin_raw_online_checkpoint(None) else {
             return Ok(0);
-        }
-        self.checkpoint_raw_inventory(&[], true).map(|report| report.0)
+        };
+        let Some(plan) = self.plan_raw_checkpoint(&[], true, &[], &[], None, false)? else {
+            return Ok(0);
+        };
+        self.install_raw_checkpoint(plan, &mut Vec::new(), Some(attempt)).map(|report| report.0)
     }
 
-    pub(crate) fn begin_raw_online_checkpoint(&mut self, retirement: Option<[u8; 32]>) -> bool {
+    pub(crate) fn begin_raw_online_checkpoint(
+        &mut self, retirement: Option<[u8; 32]>,
+    ) -> Option<RawCheckpointAttempt> {
         if let Some(request) = retirement {
             if !self.raw_retirement_checkpoint_due()
                 || self.raw_checkpoint_attempts().is_some_and(|attempt| attempt.retirements.contains(&request))
             {
-                return false;
+                return None;
             }
         } else if !self.raw_online_checkpoint_due() {
-            return false;
+            return None;
         }
-        let Some(active) = self.raw_span else { return false; };
+        let active = self.raw_span?;
         let frontier = (self.next_sequence, active.epoch());
-        let attempt = self.raw_checkpoint_attempt.get_or_insert_with(|| RawCheckpointAttempts {
-            frontier,
-            retirements: Vec::new(),
-        });
-        if attempt.frontier != frontier {
-            attempt.frontier = frontier;
-            attempt.retirements.clear();
+        let previous = self.raw_checkpoint_attempts().is_some();
+        if !previous {
+            self.raw_checkpoint_attempt = Some(RawCheckpointAttempts { frontier, retirements: Vec::new() });
         }
-        attempt.retirements.extend(retirement);
-        true
+        self.raw_checkpoint_attempt.as_mut().unwrap().retirements.extend(retirement);
+        Some(RawCheckpointAttempt { frontier, previous, retirement })
+    }
+
+    fn refund_unread_raw_checkpoint_attempt(&mut self, attempt: RawCheckpointAttempt) {
+        let history = self.raw_checkpoint_attempt.as_mut().expect("begun checkpoint attempt");
+        assert_eq!(history.frontier, attempt.frontier);
+        if !attempt.previous {
+            self.raw_checkpoint_attempt = None;
+        } else if let Some(request) = attempt.retirement {
+            assert_eq!(history.retirements.pop(), Some(request));
+        }
     }
 
     fn checkpoint_raw_inventory(
         &mut self,
         protected_exact_locations: &[ObjectLocation],
-        online: bool,
     ) -> Result<(u64, usize)> {
-        let Some(plan) = self.plan_raw_checkpoint(protected_exact_locations, online, &[], &[], None, false)? else {
+        let Some(plan) = self.plan_raw_checkpoint(protected_exact_locations, false, &[], &[], None, false)? else {
             return Ok((0, 0));
         };
-        self.install_raw_checkpoint(plan, &mut Vec::new())
+        self.install_raw_checkpoint(plan, &mut Vec::new(), None)
     }
 
     pub(crate) fn plan_raw_checkpoint(
@@ -10112,6 +10130,7 @@ impl LocalObjectStore {
         &mut self,
         plan: RawCheckpointPlan,
         retired_keys: &mut Vec<ObjectKey>,
+        attempt: Option<RawCheckpointAttempt>,
     ) -> Result<(u64, usize)> {
         let active = self.raw_span.filter(|span| span.epoch() == plan.epoch)
             .filter(|_| (self.current_offset, self.next_sequence) == plan.frontier)
@@ -10143,7 +10162,6 @@ impl LocalObjectStore {
             transition, projected, index: projected_index, retained_retirements,
             completed, omitted_keys, omitted, copies, online, ..
         } = plan;
-        let empty = active.has_empty_checkpoint(self.current_offset);
         let lifetimes = build_receipt_bound_physical_lifetime_index(&projected)?;
         self.ensure_pool_raw_mutation_allowed()?;
         self.repair_raw_selectors()?;
@@ -10159,7 +10177,45 @@ impl LocalObjectStore {
         } else {
             RawPositionedIo::Recovery
         };
-        if !empty {
+        self.verify_raw_checkpoint_predecessor(active, online, check_live_predecessor, predecessor_read)
+            .inspect_err(|error| {
+                if matches!(error, StoreError::Io { .. }) {
+                    if let Some(attempt) = attempt {
+                        self.refund_unread_raw_checkpoint_attempt(attempt);
+                    }
+                }
+            })?;
+        let mut installed = Vec::with_capacity(copies.len());
+        for (from, to) in copies.iter().copied() {
+            installed.push(self.copy_raw_checkpoint_put(from, to)?);
+        }
+        let checkpoint_bytes = transition.checkpoint_bytes();
+        let path = self.root.clone();
+        self.sync_with_raw_transition(
+            &path, true, "sync raw member inventory", Some(transition), installed, predecessor_read,
+        )?;
+        // The fallible work above leaves the live index alone. Install the
+        // projection only after the two verified selector writes complete.
+        if !copies.is_empty() || !completed.is_empty() || !omitted_keys.is_empty() {
+            self.replace_index(projected_index);
+        }
+        retired_keys.extend(omitted_keys);
+        let removed = self.dead_object_reclaim_queue.ack_reclaimed(&completed);
+        debug_assert_eq!(removed, completed.len());
+        self.history = projected;
+        self.retired_raw_births = retained_retirements;
+        self.receipt_bound_physical_lifetimes = lifetimes;
+        Ok((checkpoint_bytes, omitted))
+    }
+
+    fn verify_raw_checkpoint_predecessor(
+        &mut self,
+        active: raw_span::Active,
+        online: bool,
+        check_live_predecessor: bool,
+        predecessor_read: RawPositionedIo,
+    ) -> Result<()> {
+        if !active.has_empty_checkpoint(self.current_offset) {
             self.verify_block_device_tail_terminator_with_read(self.current_offset, predecessor_read)
                 .inspect_err(|error| {
                     if online && matches!(error, StoreError::InvalidOptions {
@@ -10232,27 +10288,7 @@ impl LocalObjectStore {
         if index != *self.index.read().unwrap() {
             return Err(self.raw_checkpoint_prefix_changed(online));
         }
-        let mut installed = Vec::with_capacity(copies.len());
-        for (from, to) in copies.iter().copied() {
-            installed.push(self.copy_raw_checkpoint_put(from, to)?);
-        }
-        let checkpoint_bytes = transition.checkpoint_bytes();
-        let path = self.root.clone();
-        self.sync_with_raw_transition(
-            &path, true, "sync raw member inventory", Some(transition), installed, predecessor_read,
-        )?;
-        // The fallible work above leaves the live index alone. Install the
-        // projection only after the two verified selector writes complete.
-        if !copies.is_empty() || !completed.is_empty() || !omitted_keys.is_empty() {
-            self.replace_index(projected_index);
-        }
-        retired_keys.extend(omitted_keys);
-        let removed = self.dead_object_reclaim_queue.ack_reclaimed(&completed);
-        debug_assert_eq!(removed, completed.len());
-        self.history = projected;
-        self.retired_raw_births = retained_retirements;
-        self.receipt_bound_physical_lifetimes = lifetimes;
-        Ok((checkpoint_bytes, omitted))
+        Ok(())
     }
 
     fn raw_checkpoint_prefix_changed(&mut self, online: bool) -> StoreError {
@@ -15263,7 +15299,7 @@ mod block_device_open_tests {
         let guard = ObjectKey::from_name(b"committed ordinary put");
         writer.put(guard, b"predecessor").unwrap();
         writer.sync_strict_pool_authority().unwrap();
-        assert!(writer.checkpoint_raw_inventory(&[], false).unwrap().0 > 0);
+        assert!(writer.checkpoint_raw_inventory(&[]).unwrap().0 > 0);
         let active = writer.raw_span.unwrap();
         assert_ne!(active.epoch(), 0);
         let floor = writer.next_sequence;
@@ -15599,7 +15635,7 @@ mod block_device_open_tests {
         disk.sync_all().unwrap();
         assert_ne!(
             recovered
-                .checkpoint_raw_inventory(&[], false)
+                .checkpoint_raw_inventory(&[])
                 .unwrap()
                 .0,
             0
@@ -15676,10 +15712,10 @@ mod block_device_open_tests {
         owner.sync_data().unwrap();
         assert_eq!(owner.get(key).unwrap().unwrap(), b"successor");
         let epoch = owner.raw_span.unwrap().epoch();
-        assert_eq!(owner.checkpoint_raw_inventory(&[], false).unwrap(), (0, 0));
+        assert_eq!(owner.checkpoint_raw_inventory(&[]).unwrap(), (0, 0));
         assert_eq!(owner.raw_span.unwrap().epoch(), epoch);
         drop(other);
-        assert_eq!(owner.checkpoint_raw_inventory(&[], false).unwrap(), (0, 0));
+        assert_eq!(owner.checkpoint_raw_inventory(&[]).unwrap(), (0, 0));
         assert_eq!(owner.raw_span.unwrap().epoch(), epoch);
         assert_eq!(lease.read(&held).unwrap().as_deref(), Some(predecessor.as_slice()));
         assert_eq!(verify_one_unit(&lease).unwrap(), predecessor[UNIT..2 * UNIT]);
@@ -15702,7 +15738,7 @@ mod block_device_open_tests {
         let updated = source.record(key).unwrap();
         assert_eq!(next.read(&updated).unwrap().as_deref(), Some(&b"successor"[..]));
         drop(next);
-        assert!(owner.checkpoint_raw_inventory(&[], false).unwrap().0 > 0);
+        assert!(owner.checkpoint_raw_inventory(&[]).unwrap().0 > 0);
         assert!(owner.raw_span.unwrap().epoch() > epoch);
         assert!(source.pin_shared().is_none(), "a captured source cannot pin a successor window");
         assert_eq!(owner.get(key).unwrap().unwrap(), b"successor");
@@ -16118,7 +16154,7 @@ mod block_device_open_tests {
         let held_bytes = store.get_at_location(held).unwrap();
         let plan = store.plan_raw_checkpoint(&[held], false, &[], &[], None, true)
             .unwrap().unwrap();
-        assert!(store.install_raw_checkpoint(plan, &mut Vec::new()).unwrap().0 > 0);
+        assert!(store.install_raw_checkpoint(plan, &mut Vec::new(), None).unwrap().0 > 0);
         assert_eq!(store.version_locations_of(account), vec![held, current]);
         assert_eq!(store.version_locations_of(listing).len(), 1);
         assert_eq!(store.version_locations_of(receipted), receipt_history);
@@ -16291,15 +16327,15 @@ mod block_device_open_tests {
         store.sync_strict_pool_authority().unwrap();
 
         let request = [0; 32];
-        assert!(store.begin_raw_online_checkpoint(Some(request)));
+        assert!(store.begin_raw_online_checkpoint(Some(request)).is_some());
         for _ in 0..RAW_RETIREMENT_ATTEMPTS_PER_FRONTIER {
-            assert!(!store.begin_raw_online_checkpoint(Some(request)));
+            assert!(store.begin_raw_online_checkpoint(Some(request)).is_none());
         }
         for request in 1..RAW_RETIREMENT_ATTEMPTS_PER_FRONTIER as u8 {
-            assert!(store.begin_raw_online_checkpoint(Some([request; 32])));
+            assert!(store.begin_raw_online_checkpoint(Some([request; 32])).is_some());
         }
         assert!(!store.raw_retirement_checkpoint_due());
-        assert!(!store.begin_raw_online_checkpoint(Some([255; 32])));
+        assert!(store.begin_raw_online_checkpoint(Some([255; 32])).is_none());
 
         let frontier = (store.current_offset, store.next_sequence);
         let epoch = store.raw_span.unwrap().epoch();
@@ -16310,7 +16346,7 @@ mod block_device_open_tests {
         let lease = source.pin_shared().unwrap();
         let record = source.record(guard).unwrap();
         let before = std::fs::read(&image).unwrap();
-        assert_eq!(store.install_raw_checkpoint(plan, &mut Vec::new()).unwrap(), (0, 0));
+        assert_eq!(store.install_raw_checkpoint(plan, &mut Vec::new(), None).unwrap(), (0, 0));
         assert_eq!((store.current_offset, store.next_sequence), frontier);
         assert_eq!(store.raw_span.unwrap().epoch(), epoch);
         assert_eq!(std::fs::read(&image).unwrap(), before);
@@ -16361,7 +16397,7 @@ mod block_device_open_tests {
         assert_eq!(store.checkpoint_raw_online().unwrap(), 0);
         assert_eq!(store.raw_span.unwrap().epoch(), epoch);
         let retirement_attempts = (0..RAW_RETIREMENT_ATTEMPTS_PER_FRONTIER)
-            .filter(|&n| store.begin_raw_online_checkpoint(Some([n as u8; 32])))
+            .filter(|&n| store.begin_raw_online_checkpoint(Some([n as u8; 32])).is_some())
             .count();
         store.finish_prepublication_append_batch().unwrap();
         assert_eq!((store.current_offset, store.next_sequence), frontier);
@@ -16434,7 +16470,7 @@ mod block_device_open_tests {
         let window = plan.transition.next.start..plan.transition.next.end;
         assert!(window.start <= widest.start && widest.end <= window.end,
             "staging {staging:?}, selected {window:?}");
-        owner.install_raw_checkpoint(plan, &mut Vec::new()).unwrap();
+        owner.install_raw_checkpoint(plan, &mut Vec::new(), None).unwrap();
         drop(owner);
 
         let mut owner = open();
@@ -16690,7 +16726,7 @@ mod block_device_open_tests {
         let guard = ObjectKey::from_name(b"guard before divergent prefix");
         store.put_direct(guard, b"retained guard").unwrap();
         store.sync_strict_pool_authority().unwrap();
-        assert!(store.checkpoint_raw_inventory(&[], false).unwrap().0 > 0);
+        assert!(store.checkpoint_raw_inventory(&[]).unwrap().0 > 0);
         let retired = ObjectKey::from_name(b"retired in divergent prefix");
         store.put_direct(retired, &vec![0x83; 40 << 20]).unwrap();
         assert!(store.delete_and_retire_raw_current(retired).unwrap());
@@ -16800,7 +16836,7 @@ mod block_device_open_tests {
         let stale_copy = read_slot(&store.current_file, 0);
         store.put_pool_internal(receipt, body).unwrap();
         store.sync_strict_pool_authority().unwrap();
-        assert!(store.checkpoint_raw_inventory(&[], false).unwrap().0 > 0);
+        assert!(store.checkpoint_raw_inventory(&[]).unwrap().0 > 0);
         let exact = store.index_location(&receipt).unwrap();
         let guard = ObjectKey::from_name(b"retained through receipt location refusal");
         let retired = ObjectKey::from_name(b"retired before receipt location refusal");
@@ -16823,7 +16859,7 @@ mod block_device_open_tests {
             assert_ne!(stale_copy, current);
             let media = OpenOptions::new().read(true).write(true).open(&image).unwrap();
             raw_receipt_selection::Selection::overwrite_slot(&media, 0, &stale_copy);
-            assert!(matches!(store.install_raw_checkpoint(plan, &mut Vec::new()),
+            assert!(matches!(store.install_raw_checkpoint(plan, &mut Vec::new(), None),
                 Err(StoreError::InvalidOptions {
                     reason: raw_receipt_selection::CHECKPOINT_RECEIPT_SELECTION_CHANGED,
                 })));
@@ -16843,7 +16879,7 @@ mod block_device_open_tests {
             wrong.record_offset += 1;
             wrong.payload_offset += 1;
             store.set_index_location(receipt, wrong);
-            assert!(matches!(store.install_raw_checkpoint(plan, &mut Vec::new()),
+            assert!(matches!(store.install_raw_checkpoint(plan, &mut Vec::new(), None),
                 Err(StoreError::InvalidOptions { reason: CHECKPOINT_RECEIPT_LOCATION_CHANGED })));
             assert!(store.ensure_writable("test refused receipt location").is_err());
             assert!(gate.transition_requires_reopen());
@@ -16853,14 +16889,14 @@ mod block_device_open_tests {
             media.read_exact_at(&mut original, exact.payload_offset).unwrap();
             media.write_all_at(&[original[0] ^ 1], exact.payload_offset).unwrap();
             media.sync_data().unwrap();
-            assert!(matches!(store.install_raw_checkpoint(plan, &mut Vec::new()),
+            assert!(matches!(store.install_raw_checkpoint(plan, &mut Vec::new(), None),
                 Err(StoreError::ChecksumMismatch { offset, .. }) if offset == exact.payload_offset));
             assert!(store.ensure_writable("test refused changed receipt body").is_err());
             assert!(gate.transition_requires_reopen());
             media.write_all_at(&original, exact.payload_offset).unwrap();
             media.sync_data().unwrap();
         } else if let Some(operation) = injected_read {
-            assert!(matches!(store.install_raw_checkpoint(plan, &mut Vec::new()),
+            assert!(matches!(store.install_raw_checkpoint(plan, &mut Vec::new(), None),
                 Err(StoreError::Io { operation: actual, source, .. })
                     if actual == operation && source.kind() == io::ErrorKind::Interrupted));
             assert!(store.ensure_writable("test interrupted predecessor read").is_ok());
@@ -16872,7 +16908,7 @@ mod block_device_open_tests {
                 "selector" => ("verify raw span selector", io::ErrorKind::Interrupted),
                 _ => panic!("unknown publication fault"),
             };
-            assert!(matches!(store.install_raw_checkpoint(plan, &mut Vec::new()),
+            assert!(matches!(store.install_raw_checkpoint(plan, &mut Vec::new(), None),
                 Err(StoreError::Io { operation: actual, source, .. })
                     if actual == operation && source.kind() == kind));
             assert!(!gate.allows_mutation());
@@ -16900,7 +16936,7 @@ mod block_device_open_tests {
             }
             return;
         } else {
-            assert!(store.install_raw_checkpoint(plan, &mut Vec::new()).unwrap().0 > 0);
+            assert!(store.install_raw_checkpoint(plan, &mut Vec::new(), None).unwrap().0 > 0);
             assert!(gate.allows_mutation());
         }
         let installed = store.raw_span.unwrap().epoch() != epoch;
@@ -16971,7 +17007,7 @@ mod block_device_open_tests {
         store.put(retired, &vec![0x51; 8 << 20]).unwrap();
         store.delete_and_retire_raw_current(retired).unwrap();
         store.sync_strict_pool_authority().unwrap();
-        assert!(store.checkpoint_raw_inventory(&[], false).unwrap().0 > 0);
+        assert!(store.checkpoint_raw_inventory(&[]).unwrap().0 > 0);
         let selected = store.raw_span.unwrap();
         let later = ObjectKey::from_name(b"retired after selected inventory damage plan");
         store.put(later, &vec![0x62; 8 << 20]).unwrap();
@@ -16989,7 +17025,7 @@ mod block_device_open_tests {
         media.sync_data().unwrap();
         let gate = Arc::new(RawMutationGate::new(true));
         store.install_pool_raw_mutation_guard(Arc::clone(&gate));
-        assert!(matches!(store.install_raw_checkpoint(plan, &mut Vec::new()),
+        assert!(matches!(store.install_raw_checkpoint(plan, &mut Vec::new(), None),
             Err(StoreError::InvalidOptions {
                 reason: "selected raw checkpoint digest differs",
             })));
