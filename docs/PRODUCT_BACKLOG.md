@@ -15815,11 +15815,19 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
-**Taken — session six:** avoid a trial encoding of the canonical Pool root
-when flushing an ordinary named volume whose row and member-frontier count
-stay fixed. Share the existing serial filesystem rebake sizing rule in
-Pool Runtime; keep Store admission, selectors, barriers, and semantic
-volume-root encoding unchanged.
+**Named volume writeback reuses the selected Pool root size.** `d035ab196`
+shares the serial filesystem rebake sizing rule when the dataset and
+member-frontier row counts do not change. Changed row counts still need
+an exact size quote. A 4 KiB overwrite on a raw singleton encoded the
+canonical root twice on the control and once with the fix, and reopened the
+exact page and hole. Store admission, semantic volume-root encoding, exact
+root validation and both selector barriers are unchanged.
+`RebakeCommitPreflight.dataset_root_replacement_quote_exact` checks the
+size rule under the fixed-width row assumption. The installed candidate
+passed the mixed pre-selection VM cut, recovered both previous writes,
+then advanced and reopened exactly. The exact landed package check is
+running; this removes serialization work, not a backing flush, and does
+not establish a throughput gain or OpenZFS parity.
 
 **Standalone sibling disks stay live while Linux refuses their stop.**
 The installed `de4914ab8` control removed a sibling with an open descriptor
