@@ -181,7 +181,7 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-node-credit', 'detached-file-node-credit-control',
                     'detached-file-frame-cross-pool', 'detached-file-frame-provider-loss',
                     'detached-file-frame-owner-loss', 'detached-file-frame-predecessor',
-                    'detached-file-mounted-selector-queued',
+                    'detached-file-mounted-selector-queued', 'detached-file-mounted-selector-queued-loss',
                     'detached-file-mounted-selector-release', 'detached-file-mounted-selector-first-cut',
                     'detached-file-mounted-selector-second-cut', 'detached-file-mounted-selector-lose-first',
                     'detached-file-host-selector-release', 'detached-file-host-selector-first-cut',
@@ -195,7 +195,8 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-leaf', 'detached-file-leaf-control', 'detached-file-leaf-corrupt')
 detached_file = scenario.startswith('detached-file')
 mounted_selector = scenario.startswith('detached-file-mounted-selector')
-queued_selector = scenario.endswith('-selector-queued')
+queued_selector = '-selector-queued' in scenario
+queued_loss = scenario.endswith('-selector-queued-loss')
 host_selector = mounted_selector or scenario.startswith('detached-file-host-selector')
 selector_loss = scenario.endswith('-selector-lose-first')
 selector_hold = host_selector or scenario.startswith('detached-file-selector')
@@ -522,7 +523,8 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     assert mounted(other_dir)
                 first, other = a.mount / 'held', other_dir / 'other'
                 parked_paths = [other_dir / f'queued-{i}' for i in range(3)] if body_saturation else []
-                for path in [first, other, *parked_paths]:
+                queued_path = a.mount / 'queued-barrier'
+                for path in [first, other, *parked_paths, *([queued_path] if queued_selector else [])]:
                     path.touch(exist_ok=False)
                     fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
                     try:
@@ -644,9 +646,14 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         return proc
 
                     if queued_selector:
-                        waiter = start_barrier(other)
-                        interrupted = start_barrier(a.mount / 'guard')
-                        cancel_inode = (a.mount / 'guard').stat().st_ino
+                        # Linux serializes a WRITE and fsync on the same
+                        # inode before the owner can see the fsync. Use a
+                        # disjoint handle for the queued full barrier.
+                        waiter = start_barrier(queued_path)
+                        queued_inode = queued_path.stat().st_ino
+                        if not queued_loss:
+                            interrupted = start_barrier(a.mount / 'guard')
+                            cancel_inode = (a.mount / 'guard').stat().st_ino
                     held.stdin.write(b'g')
                     held.stdin.flush()
                     assert select([held.stdout], [], [], 6)[0] and held.stdout.readline() == b'write\n'
@@ -704,7 +711,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         waiter.stdin.flush()
                         parks = lambda ino: any('fuse file barrier parked' in line and f' ino={ino} ' in line
                                                 for line in a.log.read_text().splitlines())
-                        until(lambda: arrived(waiter, 20, b_inode) and parks(b_inode), waiter)
+                        until(lambda: arrived(waiter, 20, queued_inode) and parks(queued_inode), waiter)
                         assert not select([waiter.stdout], [], [], .15)[0] and choices() == current
                     peer_writer.stdin.write(b'g')
                     peer_writer.stdin.flush()
@@ -718,31 +725,47 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         assert not arrived(second, 16, b_inode), 'B reached the owner while A held the selector'
                         assert not sibling.exists(), 'B reached the member while A held the selector'
                     assert choices() == current
-                    if queued_selector:
+                    if queued_loss:
+                        worker.kill()
+                        assert worker.wait(timeout=5) == -signal.SIGKILL
+                        assert select([waiter.stdout], [], [], 5)[0] and waiter.stdout.readline() == b'error 5\n'
+                        assert held.wait(timeout=5) != 0 and second.wait(timeout=5) != 0
+                        assert choices() == prior
+                        a.kill()
+                        peer.kill()
+                        for lane in ('read', 'write'):
+                            (directory / lane).unlink()
+                        worker = sp.Popen([service, directory, '2', '2'], env=env)
+                        until(lambda: all((directory / lane).is_socket() for lane in ('read', 'write')), worker)
+                        a.start('--read-only')
+                        a.exact()
+                        assert all(path.read_bytes() == b'' for path in (first, other, queued_path))
+                        print('queued fsync returned EIO after provider loss; neither unselected file replayed', flush=True)
+                    elif queued_selector:
                         with os.fdopen(os.open(next_gate, os.O_RDWR | os.O_NONBLOCK), 'wb', buffering=0) as next_release:
                             release.write(b'g')
-                            until(lambda: next_ready.is_file() and next_ready.stat().st_size != 0, waiter)
-                            until(lambda: f'exact selector parked ino={b_inode}' in a.log.read_text(), waiter)
                             assert select([held.stdout], [], [], 5)[0] and held.stdout.readline() == b'sync\n'
                             assert select([second.stdout], [], [], 5)[0] and second.stdout.readline() == b'write\n'
-                            # B's first selector copy is held. A's choice is
-                            # identical in both positions; B still has no reply.
+                            assert select([waiter.stdout], [], [], 5)[0] and waiter.stdout.readline() == b'barrier\n'
                             selected_a = choices()
                             assert selected_a[0] == selected_a[1]
                             assert int.from_bytes(selected_a[0][:8], 'little') == int.from_bytes(prior[0][:8], 'little') + 1
-                            assert not select([waiter.stdout], [], [], .15)[0]
+                            second.stdin.write(b's')
+                            second.stdin.flush()
+                            until(lambda: next_ready.is_file() and next_ready.stat().st_size != 0, second)
+                            until(lambda: f'exact selector parked ino={b_inode}' in a.log.read_text(), second)
+                            assert choices() == selected_a and not select([second.stdout], [], [], .15)[0]
 
-                            # The owner consumes and interrupts another real
-                            # barrier while the *resumed* selector is held.
                             interrupted.stdin.write(b'g')
                             interrupted.stdin.flush()
                             until(lambda: arrived(interrupted, 20, cancel_inode) and parks(cancel_inode), interrupted)
                             interrupted.send_signal(signal.SIGUSR1)
                             assert select([interrupted.stdout], [], [], 4)[0]
                             assert interrupted.stdout.readline() == b'interrupted\n'
-                            assert choices() == selected_a and not select([waiter.stdout], [], [], .15)[0]
+                            assert choices() == selected_a and not select([second.stdout], [], [], .15)[0]
                             next_release.write(b'g')
-                            assert select([waiter.stdout], [], [], 5)[0] and waiter.stdout.readline() == b'barrier\n'
+                            out, err = second.communicate(timeout=6)
+                            assert second.returncode == 0 and out == b'sync\n', (out, err)
                             selected_b = choices()
                             assert selected_b[0] == selected_b[1]
                             assert int.from_bytes(selected_b[0][:8], 'little') == int.from_bytes(selected_a[0][:8], 'little') + 1
@@ -751,13 +774,9 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                                 proc.stdin.flush()
                                 out, err = proc.communicate(timeout=6)
                                 assert proc.returncode == 0 and not out, (out, err)
-                            second.stdin.write(b's')
-                            second.stdin.flush()
-                            out, err = second.communicate(timeout=6)
-                            assert second.returncode == 0 and out == b'sync\n', (out, err)
                             out, err = held.communicate(timeout=6)
                             assert held.returncode == 0 and not out, (out, err)
-                        print('queued B fsync parked and selected after A; another fsync was interrupted during B selection', flush=True)
+                        print('queued disjoint fsync resumed after A; another fsync was interrupted during B selection', flush=True)
                         a.export()
                         a.start('--read-only')
                         a.exact()
@@ -812,7 +831,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         a.exact()
                         assert first.read_bytes() == held_payload and other.read_bytes() == other_payload
                     a.export()
-                    if not (host_selector and scenario.endswith('-cut')):
+                    if not (queued_loss or (host_selector and scenario.endswith('-cut'))):
                         peer.export()
                     peer.start('--read-only')
                     peer.exact()
