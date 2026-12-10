@@ -580,7 +580,7 @@ not to a newer build or another carrier. No row qualifies a release yet.
 | --- | --- | --- |
 | Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), [sparse reopen after owner loss and offline snapshot rollback](#combined-installed-sparse-restore), one-member corruption repair on a mirror, [mounted quota refusal](#installed-filesystem-quota-and-nonvoting-block-learner), and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. [Secondary mount read-only checks on `b278c297`](#installed-four-carrier-recovery-cases). | Close the matched FUSE performance gaps. On [`87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c), `generic/001` took 7.84× as long as ext4 RAID1 (limit 1.25×), and the [fixed source-tree slice on `58c3fd46`](#the-mirrored-archive-gap-remains-on-the-named-volume-build) took 20.35× as long as OpenZFS. The [near-full FUSE refill](#mounted-admission-after-replay-split) still refuses the first 128 KiB replacement in both profiles. [Ordinary named virtiofs handoff](#ordinary-local-virtiofs-handoff) is unimplemented on the tested install; the passing pinned-worker reset is not a substitute. |
 | Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. [Read-only authority, cold span repair and mapped recovery](#local-and-clustered-recovery-on-the-same-installed-package) passed together on `eb03515e`. [Recreated clones, direct cross-leaf edits, and damaged-copy scrub](#one-installed-package-for-named-volumes-fuse-and-mirror-readmission) passed on `58c3fd46`. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the [combined `2927043d` build](#local-block-volume-and-shared-transaction-owner). [Guest handback and late receipt loss on `b278c297`](#installed-four-carrier-recovery-cases). [Selector-loss recovery and optional directory contention](#installed-selector-reader-and-capacity-cases). | The [matched ublk run on `87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c) reopened exactly but reached 39.79% of zvol throughput at 1.86× its p95 latency. [Shared prepare on `9c7a236f5`](#shared-prepare-for-mirrored-ublk) passed clean, crash, error and mixed FUSE/ublk recovery and cut backing flushes from 2,560 to 1,920 per 160 overwrites versus `da3fdeb72`. In the exact matched run it reached 50.42 vs 283.88 ops/s at 25.86 vs 5.93 ms p95. An [independent two-member loop comparison](#independent-local-mirror-sync-replay) also missed both targets. Retest after reducing durable write cost. |
-| Clustered mounted filesystem | [Installed `b278c297`](#installed-four-carrier-recovery-cases) refused minority read, write, and sync, and recovered the exact selected edits on all three original members after cold and warm lost-reply cuts. [Mounted capacity refusal and smaller-voter catch-up](#installed-selector-reader-and-capacity-cases). | Repeat capacity, replay, and fencing across the supported roster on the accepted build. The mounted rename improvement is not matched OpenZFS acceptance. |
+| Clustered mounted filesystem | [Installed `b278c297`](#installed-four-carrier-recovery-cases) refused minority read, write, and sync, and recovered the exact selected edits on all three original members after cold and warm lost-reply cuts. [Mounted capacity refusal and smaller-voter catch-up](#installed-selector-reader-and-capacity-cases). | Repeat capacity, replay, and fencing across the supported roster on the accepted build. The [overwrite diagnostic](#clustered-fuse-overwrite-openzfs-reference) is well below its OpenZFS reference; repeat with equivalent durability and topology for acceptance. |
 | Clustered block volume | [Installed `eb03515e`](#local-and-clustered-recovery-on-the-same-installed-package) used the deployment-based ublk reader to recover every block in the 8- and 1,024-block runs after all voters restarted. [Installed `b278c297`](#installed-four-carrier-recovery-cases) distinguished a lone voter’s unconfirmed attachment from committed busy and repeated the same-descriptor writer failover and the 1,024-block RXE recovery. [Direct Linux writer and voter-hosted RXE reader failover](#installed-direct-linux-ublk-failover) passed on `18577b24`. The [maintenance hold and exact resume](#integrated-filesystem-block-and-administration-checks) passed independently on `d3473f85`. The [nonvoting learner](#installed-filesystem-quota-and-nonvoting-block-learner) passed on `3034212a`. [Same-attempt RXE reader retry](#installed-selector-reader-and-capacity-cases). | Repeat sustained I/O and leader/route-loss tests on the accepted build. These runs do not explain every earlier healthy `EIO`. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
 
 Across all rows, record installation, administration, data and error behavior,
@@ -20620,6 +20620,35 @@ OpenZFS comparison or a physical cut.
 | Alternating runs and controls | `ca623bb86cce5b5432cfe37b7bfc390ae83fb9972cdacad2df5ce7cbec9bdf2d` |
 | Full-sync control trace | `b9b8ef315abacc612422fc8b17abaec644df0f6faa86b3106ecbbb6895d76951` |
 | Data-sync trace | `ec91e59ee9135c8799f759344c0876f3fa2aeb3e1fbd8094cff1694768f944bb` |
+
+<a id="clustered-fuse-overwrite-openzfs-reference"></a>
+
+**Clustered FUSE overwrite vs. a local OpenZFS reference.** Both sides
+ran the same 96 six-byte `pwrite` and `fsync` pairs at offset 7 on a
+442-byte file, after eight warmups. Three pairs alternated on Linux
+`7.0.0-44-generic`, using CPUs 0–5 and three preallocated 1 GiB member
+files on the same ext4 backing per arm. TideFS used the default Nix install
+from `tidefs/tidefs@b278c2977afa68b5432c2c3084d0f6ec5df91a43` with the
+`--mounted --measure-overwrite 96` workload. The OpenZFS 2.4.1 kernel
+module used a local three-member mirror with `sync=standard`, checksums
+on, and compression and deduplication off. The TideFS voters had separate
+TLS journals on the same host; every warm run kept its inode, and all six
+arms verified the exact cold file after export/import or under a new
+holder after all three voters reopened.
+
+| Pair | TideFS pairs/s | TideFS p95 (ms) | OpenZFS pairs/s | OpenZFS p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 27.611 | 46.326 | 170.014 | 13.483 |
+| 2 | 27.605 | 43.019 | 923.698 | 1.933 |
+| 3 | 11.876 | 132.296 | 717.500 | 3.729 |
+| Median | 27.605 | 46.326 | 717.500 | 3.729 |
+
+TideFS reached 3.85% of the reference throughput at 12.42× its p95. Even
+with the run-to-run spread, no TideFS arm matched any OpenZFS arm on
+throughput or p95. Use this same-host diagnostic to guide work on the
+journal and holder request path. It does not match topology, establish
+independent failure domains, or pass the performance acceptance gate.
+Run log SHA-256: `f0cc24805e4340d02001a292c19b8164ab95c94c39e3a76185c62c9d668a2b62`.
 
 **Installed clustered filesystem overwrite cost.** The package from
 `b9788312d5f1c6ee0d1203ece2cc0488050198d7` ran three untraced `--mounted --measure-overwrite 96`
