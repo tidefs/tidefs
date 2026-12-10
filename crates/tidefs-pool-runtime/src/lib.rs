@@ -3332,11 +3332,13 @@ struct VolumeLeafRange {
 impl<'volume, 'data> CapturedMountedVolumeWrite<'volume, 'data> {
     pub fn prepare(self) -> PlannedMountedVolumeWrite<'volume, 'data> {
         let Self { mut write, leaves } = self;
-        let MountedVolumeWrite::Data(data) = &write.operation else { unreachable!("checked bounded write") };
         let mut planned = write.planned.take().unwrap_or_default();
         for (range, leaf) in leaves {
             let changes = plan_volume_leaf_changes(&leaf, range.start, range.count, |i| {
-                data.block((range.consumed + i) * volume_ranges::BLOCK)
+                match &write.operation {
+                    MountedVolumeWrite::Data(data) => data.block((range.consumed + i) * volume_ranges::BLOCK),
+                    MountedVolumeWrite::Zero(_) => None,
+                }
             });
             planned.push((range.index, changes, Some(leaf)));
         }
@@ -3382,12 +3384,13 @@ fn plan_volume_leaf_changes<'a>(
 
 impl<'volume, 'data> PlannedMountedVolumeWrite<'volume, 'data> {
     fn fresh_leaf_ranges(&self) -> impl Iterator<Item = VolumeLeafRange> + '_ {
-        let ranges = match &self.operation {
-            MountedVolumeWrite::Data(data) if self.volume.root.map_root.is_some() && data.nonzero.is_some() => {
-                self.volume.bounded_leaf_ranges(self.start_block, (data.payload.len() / volume_ranges::BLOCK) as u64)
-            }
+        let count = match &self.operation {
+            MountedVolumeWrite::Data(data) if data.nonzero.is_some() => Some((data.payload.len() / volume_ranges::BLOCK) as u64),
+            MountedVolumeWrite::Zero(count) => Some(*count),
             _ => None,
         };
+        let ranges = count.filter(|_| self.volume.root.map_root.is_some())
+            .and_then(|count| self.volume.bounded_leaf_ranges(self.start_block, count));
         ranges.into_iter().flatten().filter(|range| range.count != 0
             && !self.planned.as_ref().is_some_and(|entries| entries.iter().any(|p| p.0 == range.index)))
     }
@@ -6981,11 +6984,16 @@ mod tests {
         volume.flush(&mut pool).unwrap();
         volume.write_blocks(&pool, start + 33, &[5; BLOCK]).unwrap();
 
-        assert!(volume.plan_mounted_zero(start + 1, 65).planned.is_none());
+        let oversized = volume.plan_mounted_zero(start + 1, 65);
+        assert!(oversized.planned.is_none());
+        assert!(!oversized.can_capture_fresh_leaves());
         let plan = volume.plan_mounted_zero(start + 1, 64);
         assert_eq!(plan.planned.as_ref().map(Vec::len), Some(1));
         assert_eq!(plan.planned.as_ref().unwrap()[0].0, 1);
-        plan.write_releasing_owner(&pool, |guard| *guard).unwrap();
+        let captured = plan.capture_fresh_leaves(&pool).unwrap();
+        assert_eq!(captured.leaves.len(), 1);
+        assert_eq!(captured.leaves[0].0.index, 0);
+        captured.prepare().write_releasing_owner(&pool, |guard| *guard).unwrap();
         let mut expected = old;
         expected[BLOCK..65 * BLOCK].fill(0);
         assert_eq!(volume.read_blocks(&pool, start, 66).unwrap(), expected);
@@ -6994,6 +7002,31 @@ mod tests {
         drop(volume);
         let pool = reopen(pool);
         assert_eq!(pool.open_volume("vol").unwrap().read_blocks(&pool, start, 66).unwrap(), expected);
+    }
+
+    #[test]
+    fn planned_mounted_committed_zero_pair_leaves_holes_unstaged() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        let edge = u64::from(BLOCKS);
+        volume.write_blocks(&pool, edge - 2, &[1; BLOCK]).unwrap();
+        volume.write_blocks(&pool, edge + 1, &[2; BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+
+        let capture = volume.plan_mounted_zero(edge - 1, 3).capture_fresh_leaves(&pool).unwrap();
+        assert_eq!(capture.leaves.len(), 2);
+        capture.prepare().write_releasing_owner(&pool, |guard| *guard).unwrap();
+        assert_eq!(volume.dirty_ranges.len(), 1);
+        assert_eq!(volume.dirty_ranges[&1].edits.len(), 1);
+        assert!(matches!(volume.dirty_ranges[&1].edits.get(&1), Some(None)));
+        volume.flush(&mut pool).unwrap();
+        drop(volume);
+        let pool = reopen(pool);
+        let expected = [[1; BLOCK], [0; BLOCK], [0; BLOCK], [0; BLOCK]].concat();
+        assert_eq!(pool.open_volume("vol").unwrap().read_blocks(&pool, edge - 2, 4).unwrap(), expected);
     }
 
     #[test]

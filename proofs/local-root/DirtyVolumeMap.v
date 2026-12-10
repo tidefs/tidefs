@@ -277,6 +277,19 @@ Theorem planned_zero_preserves_sparse_meaning in_base prior :
    end) = 0.
 Proof. destruct in_base; cbn; intuition congruence. Qed.
 
+(* The same live pair admission handles captured zero edits, including a
+   hole in either leaf. The capture must match the committed occupancy. *)
+Theorem captured_zero_pair_matches_guarded
+    live reserve left right old base_left base_right captured_left captured_right :
+  captured_left = base_left -> captured_right = base_right ->
+  admit_captured_pair live true reserve left right old
+    (if planned_zero captured_left is Some _ then 1 else 0,
+     if planned_zero captured_right is Some _ then 1 else 0) =
+  admit_private_pair live reserve left right old
+    (if planned_zero base_left is Some _ then 1 else 0,
+     if planned_zero base_right is Some _ then 1 else 0).
+Proof. intros -> ->. apply captured_pair_matches_guarded. Qed.
+
 (* A planned dirty fragment grants no authority over the other leaf.
    Authentication of that leaf and combined admission precede both edits. *)
 Definition admit_private_and_fresh live (fresh : option nat) reserve left old next :=

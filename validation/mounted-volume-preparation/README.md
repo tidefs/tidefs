@@ -108,9 +108,9 @@ For `plan-discard-serial` and `plan-zeroout-serial` on the baseline, and their
 `-overlap` counterparts on the candidate, instrument with `plan-zero`. The
 fixture checks that Linux `BLKDISCARD` and `BLKZEROOUT` reach the zero/discard
 callback rather than falling back to ordinary writes. FUSE must sync during
-the held leaf scan only on the candidate. `plan-discard-fresh` still waits;
-`plan-discard-plain` repeats the dirty case without instrumentation. Direct
-readback and reopen check the cleared range and adjacent data.
+the held leaf scan only on the candidate. `plan-discard-fresh` was the guarded
+control before fresh-leaf capture. `plan-discard-plain` repeats the dirty case
+without instrumentation. Readback and reopen check the cleared range and adjacent data.
 
 The `plan-discard-mixed-*` and `plan-zeroout-mixed-*` cases send one request
 across a leaf boundary with only the first leaf dirty. Use `-serial` on the
@@ -125,6 +125,13 @@ counterparts on the candidate. Each issues one 256 KiB cross-leaf request.
 `plan-discard-oversized` holds the Pool lock during a 260 KiB request;
 `plan-discard-wide-plain` checks the cleared range and adjacent blocks
 without instrumentation.
+
+For two fresh leaves with committed spans, use `plan-zero` with
+`plan-discard-committed-serial` and `plan-zeroout-committed-serial` on the
+baseline and the corresponding `-overlap` cases on the candidate. Each
+checks one 256 KiB callback, with committed data and holes in its range.
+The corresponding `-plain` cases verify the cleared range and retained
+neighbors after reopen.
 
 Use a disposable Linux 7.0 or newer guest with FUSE, `ublk_drv`, and no
 other ublk devices. Build `tidefsctl` with `--features block-volume`.

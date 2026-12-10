@@ -47,6 +47,7 @@ SCAN_WIDE = SCAN_PAYLOAD + bytes(47 * BLOCK) + DIRTY_BLOCK
 PLAN_WIDE_START = BOUNDARY - 32 * BLOCK
 ZERO_CROSSING = {'mixed': (MIXED_ZERO_START, 2 * BLOCK),
                  'wide': (PLAN_WIDE_START, 64 * BLOCK),
+                 'committed': (PLAN_WIDE_START, 64 * BLOCK),
                  'oversized': (PLAN_WIDE_START, 65 * BLOCK)}
 PLAN_WIDE_WRITES = {'plan-wide': SCAN_WIDE, 'plan-wide-fresh': SCAN_WIDE,
                     'plan-wide-oversized': SCAN_WIDE + b'Y' * BLOCK}
@@ -210,8 +211,9 @@ def actor(kind, path):
             # Replace a committed block and stage data over a hole.
             block_io(fd, 3 * BLOCK, PAYLOAD[:2 * BLOCK], write=True)
         elif kind.startswith(('plan-discard-', 'plan-zeroout-')) and kind.rsplit('-', 1)[-1] in ZERO_CROSSING:
-            start, _ = ZERO_CROSSING[kind.rsplit('-', 1)[-1]]
-            block_io(fd, start, DIRTY_BLOCK, write=True)
+            if not kind.endswith('-committed'):
+                start, _ = ZERO_CROSSING[kind.rsplit('-', 1)[-1]]
+                block_io(fd, start, DIRTY_BLOCK, write=True)
         elif kind.startswith('flush-discard-'):
             count = discard_flush_count(kind)
             fcntl.ioctl(fd, BLKDISCARD, struct.pack('=QQ', DISCARD_FLUSH_START, count * BLOCK))
@@ -955,6 +957,9 @@ if __name__ == '__main__':
                                              'plan-discard-wide-serial', 'plan-discard-wide-overlap',
                                              'plan-zeroout-wide-serial', 'plan-zeroout-wide-overlap',
                                              'plan-discard-wide-plain', 'plan-discard-oversized',
+                                             'plan-discard-committed-serial', 'plan-discard-committed-overlap',
+                                             'plan-discard-committed-plain', 'plan-zeroout-committed-serial',
+                                             'plan-zeroout-committed-overlap', 'plan-zeroout-committed-plain',
                                              'scan-serial', 'scan-overlap',
                                              'scan-wide-serial', 'scan-wide-overlap',
                                              'scan-oversized', 'scan-wide-plain'))

@@ -773,13 +773,7 @@ impl PoolVolumeBackend {
             }
             (PoolVolumeOwner::Mounted(owner), volume) => {
                 let zero = volume.plan_mounted_zero(start_block, block_count);
-                let owner = owner.borrow();
-                owner
-                    .ensure_mutation_allowed("zero Pool volume blocks")
-                    .map_err(map_filesystem_error)?;
-                zero
-                    .write_releasing_owner(owner, |guard| guard.pool_runtime())
-                    .map_err(map_pool_runtime_error)
+                apply_mounted_volume_edit(owner, zero, self.clustered_authority.is_none(), "zero Pool volume blocks")
             }
         }
     }
@@ -905,23 +899,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
             (PoolVolumeOwner::Mounted(owner), volume) => {
                 let write = tidefs_pool_runtime::ClassifiedVolumeWrite::classify(payload);
                 let write = volume.plan_mounted_write(start_block, write);
-                let write = if self.clustered_authority.is_none() && write.can_capture_fresh_leaves() {
-                    let captured = {
-                        let guard = owner.borrow();
-                        guard.ensure_mutation_allowed("write Pool volume blocks").map_err(map_filesystem_error)?;
-                        write.capture_fresh_leaves(guard.pool_runtime()).map_err(map_pool_runtime_error)?
-                    };
-                    captured.prepare()
-                } else {
-                    write
-                };
-                let owner = owner.borrow();
-                owner
-                    .ensure_mutation_allowed("write Pool volume blocks")
-                    .map_err(map_filesystem_error)?;
-                write
-                    .write_releasing_owner(owner, |guard| guard.pool_runtime())
-                    .map_err(map_pool_runtime_error)?;
+                apply_mounted_volume_edit(owner, write, self.clustered_authority.is_none(), "write Pool volume blocks")?;
             }
         }
         Ok(BackendWriteResult {
@@ -971,6 +949,28 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
     fn is_read_only(&self) -> bool {
         self.read_only
     }
+}
+
+fn apply_mounted_volume_edit(
+    owner: &tidefs_local_filesystem::SharedPoolDatasetOwner,
+    edit: tidefs_pool_runtime::PlannedMountedVolumeWrite<'_, '_>,
+    local: bool,
+    operation: &'static str,
+) -> Result<(), BackendError> {
+    let edit = if local && edit.can_capture_fresh_leaves() {
+        let captured = {
+            let guard = owner.borrow();
+            guard.ensure_mutation_allowed(operation).map_err(map_filesystem_error)?;
+            edit.capture_fresh_leaves(guard.pool_runtime()).map_err(map_pool_runtime_error)?
+        };
+        captured.prepare()
+    } else {
+        edit
+    };
+    let guard = owner.borrow();
+    guard.ensure_mutation_allowed(operation).map_err(map_filesystem_error)?;
+    edit.write_releasing_owner(guard, |guard| guard.pool_runtime())
+        .map_err(map_pool_runtime_error)
 }
 
 fn lock_pool_runtime(
