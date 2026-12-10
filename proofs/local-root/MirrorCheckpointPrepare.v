@@ -103,3 +103,74 @@ Proof. now intros ->. Qed.
 
 Print Assumptions volume_ack_requires_all_dependencies_and_selection.
 Print Assumptions failed_dependencies_withhold_selection.
+
+(* The shared prepare keeps separate member histories. The dependency list
+   names only newly staged immutable records; exact durable retries are
+   checked separately. Neither member's extra space can pay for the other. *)
+From Stdlib Require Import Arith Lia.
+
+Record shared_prefix := {
+  first_birth : nat;
+  dependency_count : nat;
+  root_birth : nat;
+  receipt_birth : nat;
+  exact_prefix : bool;
+  reclaim_sealed : bool;
+  data_budget : nat;
+  data_spent : nat;
+  held_data : nat
+}.
+
+Definition valid_prefix p :=
+  (root_birth p =? first_birth p + 2 * dependency_count p)%nat &&
+  (receipt_birth p =? S (root_birth p))%nat &&
+  exact_prefix p && reclaim_sealed p &&
+  (data_spent p + held_data p <=? data_budget p)%nat.
+
+Definition may_select_shared a b left right dependencies_exact :=
+  may_select a b && valid_prefix left && valid_prefix right && dependencies_exact.
+
+Lemma valid_prefix_covers_dependency_and_credit p :
+  valid_prefix p = true ->
+  (forall n, n < dependency_count p ->
+    first_birth p + 2 * n < root_birth p /\
+    S (first_birth p + 2 * n) < root_birth p) /\
+  receipt_birth p = S (root_birth p) /\
+  exact_prefix p = true /\ reclaim_sealed p = true /\
+  data_spent p + held_data p <= data_budget p.
+Proof.
+  unfold valid_prefix. intros T.
+  repeat rewrite andb_true_iff in T.
+  destruct T as [[[[R B] E] D] C].
+  apply Nat.eqb_eq in R, B. apply Nat.leb_le in C.
+  split; [intros; lia | tauto].
+Qed.
+
+Theorem mirror_shared_cut_requires_both_exact_prefixes a b left right deps :
+  may_select_shared a b left right deps = true ->
+  valid_prefix left = true /\ valid_prefix right = true /\ deps = true /\
+  reopen NoSelection a b = Previous /\ reopen ASelected a b = Successor.
+Proof.
+  unfold may_select_shared. intros T.
+  repeat rewrite andb_true_iff in T. destruct T as [[[S L] R] D].
+  simpl. now rewrite S.
+Qed.
+
+Definition may_ack_shared a b left right deps first second final :=
+  may_select_shared a b left right deps && first && second && final.
+
+Theorem mirror_shared_ack_requires_both_selectors_and_final_sync
+    a b left right deps first second final :
+  may_ack_shared a b left right deps first second final = true ->
+  first = true /\ second = true /\ final = true /\
+  valid_prefix left = true /\ valid_prefix right = true /\
+  reopen BothSelected a b = Successor.
+Proof.
+  unfold may_ack_shared, may_select_shared. intros T.
+  repeat rewrite andb_true_iff in T. destruct T as [[[[[[S L] R] D] F] G] H].
+  simpl. now rewrite S.
+Qed.
+
+Print Assumptions valid_prefix_covers_dependency_and_credit.
+Print Assumptions mirror_shared_cut_requires_both_exact_prefixes.
+Print Assumptions mirror_shared_ack_requires_both_selectors_and_final_sync.
