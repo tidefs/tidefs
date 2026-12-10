@@ -68,8 +68,10 @@ and file size after reopen. `--extents append-aligned` uses `O_APPEND` to
 add 64 KiB after a chunk boundary. Use `serial` on the baseline and
 `overlap` on the candidate. Use those same modes with `--extents
 append-unaligned` to append 64 KiB within the short final chunk on a raw
-singleton. `serial --extents append-unaligned-crossing` still waits on the
-candidate. Reopen checks the exact prefix and appended bytes.
+singleton. The same modes with `--extents append-unaligned-crossing` test a
+96 KiB append across one boundary. `serial --extents append-unaligned-wide`
+still waits: the 224 KiB append touches three chunks. Reopen checks the exact
+prefix and appended bytes.
 `--extents extend-sparse` writes 64 KiB at
 2 MiB after a chunk-aligned EOF. Use `serial` on the baseline and `overlap`
 on the candidate. `serial --extents extend-sparse-unaligned` still waits:

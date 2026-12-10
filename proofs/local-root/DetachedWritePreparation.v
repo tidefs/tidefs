@@ -437,3 +437,17 @@ Proof.
     assert (A : (eof <=? offset) = true) by now apply Nat.leb_le.
     now rewrite A.
 Qed.
+
+(* The next chunk begins after the old EOF. Its first byte is the append
+   byte at the split, not the beginning of the append or an old byte. *)
+Theorem captured_tail_append_next_chunk_matches_guarded
+    eof boundary next row_offset prior patch :
+  eof <= boundary -> boundary + row_offset < next ->
+  overwrite_range_byte eof next prior patch (boundary + row_offset) =
+    patch ((boundary - eof) + row_offset).
+Proof.
+  intros E N. unfold overwrite_range_byte.
+  assert (A : (eof <=? boundary + row_offset) = true) by (apply Nat.leb_le; lia).
+  assert (B : (boundary + row_offset <? next) = true) by now apply Nat.ltb_lt.
+  rewrite A, B. cbn. f_equal. lia.
+Qed.

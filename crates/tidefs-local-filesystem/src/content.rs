@@ -2669,16 +2669,32 @@ impl PreparedFileChunks {
         tail: CapturedAppendTail,
         suffix: &[u8],
         policy: &ContentCompressionPolicy,
-    ) -> Result<Self> {
+    ) -> Result<Option<Self>> {
         let CapturedAppendTail { reference, birth, mut bytes } = tail;
-        bytes.extend_from_slice(suffix);
-        let (payload, descriptor) = prepare_encoded_chunk(record, reference.chunk_index, &bytes, policy)?;
-        Ok(Self {
+        let room = content_chunk_size() as usize - bytes.len();
+        let (fill, next) = suffix.split_at(suffix.len().min(room));
+        bytes.extend_from_slice(fill);
+        let index = reference.chunk_index;
+        let (payload, descriptor) = prepare_encoded_chunk(record, index, &bytes, policy)?;
+        let mut prepared = Self {
             batch: vec![payload],
             descriptors: vec![descriptor],
             zero_chunks: Vec::new(),
             appended_tail: Some((reference, birth)),
-        })
+        };
+        if !next.is_empty() {
+            let zero = next.iter().all(|&byte| byte == 0);
+            let (payload, descriptor) = match prepare_encoded_chunk(record, index + 1, next, policy) {
+                Err(_) if zero => return Ok(None),
+                encoded => encoded?,
+            };
+            prepared.batch.push(payload);
+            prepared.descriptors.push(descriptor);
+            if zero {
+                prepared.zero_chunks.push(index + 1);
+            }
+        }
+        Ok(Some(prepared))
     }
 
     fn omit_zeros_over_holes(&mut self, old: &ContentManifestObject) {
@@ -3422,12 +3438,12 @@ pub(crate) fn detached_replacement_bytes(
     (tail_supplied && reaches_eof && total != 0).then_some(total)
 }
 
-// Only a single extent exactly filling the growth within the old short
-// chunk qualifies. Other partial rewrites can need additional old bytes.
+// Only a single extent exactly filling the growth, touching the old short
+// chunk and at most one new chunk, qualifies.
 pub(crate) fn short_tail_append(grain: u32, eof: u64, next: u64, start: u64, len: usize) -> Option<u64> {
     let grain = u64::from(grain);
     let prefix = eof % grain;
-    (prefix != 0 && start == eof && len != 0 && len as u64 <= grain - prefix
+    (prefix != 0 && start == eof && len != 0 && len as u64 <= 2 * grain - prefix
         && eof.checked_add(len as u64) == Some(next)).then_some(eof / grain)
 }
 

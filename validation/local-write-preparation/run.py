@@ -32,7 +32,7 @@ LARGE_OVERWRITE = hashlib.shake_256(b"a larger file image").digest(768 << 10)
 LARGE_PREVIOUS = hashlib.shake_256(b"the larger predecessor").digest(len(LARGE_OVERWRITE))
 TAIL_SIZE = 320 << 10
 TAIL_OVERWRITES = ("overwrite-tail", "overwrite-tail-partial")
-APPENDS = ("append-aligned", "append-unaligned", "append-unaligned-crossing")
+APPENDS = ("append-aligned", "append-unaligned", "append-unaligned-crossing", "append-unaligned-wide")
 APPEND_BYTES = CHILD[:64 << 10]
 DISJOINT_EXTENSIONS = ("extend-disjoint", "extend-disjoint-partial")
 MIXED_EXTENSIONS = ("extend-mixed", "extend-mixed-partial")
@@ -102,6 +102,8 @@ def extension(shape):
 
 
 def append_bytes(shape):
+    if shape == "append-unaligned-wide":
+        return CHILD[:224 << 10]
     return CHILD[:96 << 10] if shape == "append-unaligned-crossing" else APPEND_BYTES
 
 
@@ -186,7 +188,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
                               "overwrite-chunk": "1", "overwrite-chunk-zero": "1",
                               "overwrite-hole-zero": "2", "overwrite-tail": "2",
                               "overwrite-tail-partial": "2", "append-aligned": "3",
-                              "append-unaligned": "2", "append-unaligned-crossing": "2",
+                              "append-unaligned": "2", "append-unaligned-crossing": "2", "append-unaligned-wide": "2",
                               "extend-sparse": "16", "extend-sparse-unaligned": "16",
                               "extend-disjoint": "16", "extend-disjoint-partial": "16",
                               "extend-mixed": "16", "extend-mixed-partial": "16",
@@ -255,7 +257,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
             assert os.path.ismount(mnt / "child")
             child_path, root_path = mnt / "child" / "new", mnt / "root"
             if shape in (*APPENDS, *EXTENSIONS):
-                short = shape in ("append-unaligned", "append-unaligned-crossing", "extend-sparse-unaligned") or shape in TAIL_EXTENSIONS
+                short = shape.startswith("append-unaligned") or shape == "extend-sparse-unaligned" or shape in TAIL_EXTENSIONS
                 previous = PREVIOUS[:TAIL_SIZE] if short else PREVIOUS
                 child_path.write_bytes(previous)
                 fsync(child_path, os.O_RDONLY)

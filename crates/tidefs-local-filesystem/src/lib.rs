@@ -2559,7 +2559,7 @@ impl DetachedFileImage {
     fn encode(&mut self) -> Result<Option<PreparedFileChunks>> {
         if let Some(tail) = self.tail.take() {
             let (_, suffix) = self.extents.segments().next().expect("captured append extent");
-            return PreparedFileChunks::encode_tail_append(&self.record, tail, suffix, &self.policy).map(Some);
+            return PreparedFileChunks::encode_tail_append(&self.record, tail, suffix, &self.policy);
         }
         PreparedFileChunks::encode(&self.record, &self.extents, &self.policy, self.base_size != 0)
     }

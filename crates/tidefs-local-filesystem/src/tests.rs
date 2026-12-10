@@ -149,7 +149,7 @@ fn detached_append_is_rejected_after_an_overlapping_write() {
 
 #[test]
 #[cfg(not(feature = "policy-observation"))]
-fn detached_short_tail_append_preserves_prefix_and_rejects_stale_suffix() {
+fn detached_short_tail_append_keeps_new_hole_and_rejects_stale_suffix() {
     let dir = tempfile::tempdir().unwrap();
     let member = dir.path().join("member.img");
     fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
@@ -163,9 +163,10 @@ fn detached_short_tail_append_preserves_prefix_and_rejects_stale_suffix() {
     let mut expected = vec![0x31; eof];
     fs.write_file_by_inode(inode, 0, &expected).unwrap();
     fs.sync_inode(inode).unwrap();
-    let suffix = vec![0x52; grain / 4];
+    let mut suffix = vec![0; 3 * grain / 4];
+    suffix[..grain / 2].fill(0x52);
     fs.write_file_by_inode(inode, eof as u64, &suffix).unwrap();
-    assert_eq!(fs.detached_file_image_size(inode), Some((grain * 3 / 4) as u64));
+    assert_eq!(fs.detached_file_image_size(inode), Some((grain * 5 / 4) as u64));
     let mut stale = fs.pin_detached_file(inode).unwrap().unwrap();
     assert!(stale.tail.is_some());
     assert!(stale.encode().unwrap().is_some());
@@ -179,8 +180,13 @@ fn detached_short_tail_append_preserves_prefix_and_rejects_stale_suffix() {
     expected.extend_from_slice(&suffix);
     expected[eof..eof + 4096].fill(0x63);
     assert_eq!(fs.read_file("/file").unwrap(), expected);
-    assert_eq!(short_tail_append(grain as u32, eof as u64, (3 * grain + 1) as u64,
-        eof as u64, grain / 2 + 1), None);
+    let live = fs.inode(inode).unwrap();
+    let ContentLayout::Chunked(layout) = fs.mounted_content_reader().read_layout(inode, &live).unwrap() else {
+        panic!("expected chunked file layout");
+    };
+    assert!(find_chunk_in_manifest(&layout, 3).is_none());
+    assert_eq!(short_tail_append(grain as u32, eof as u64, (4 * grain + 1) as u64,
+        eof as u64, 3 * grain / 2 + 1), None);
 }
 
 #[test]
