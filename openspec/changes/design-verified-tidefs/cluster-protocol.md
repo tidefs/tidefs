@@ -55,7 +55,7 @@ Bound targets to 3 voters plus one learner in reference experiments. Cap in-flig
 
 Pool-wide quota, snapshot pins and replicated *logical* reservation limits participate in deterministic state-machine decisions. A follower's private ENOSPC, allocator layout or device failure must not make it apply a different short count or errno. It either durably stages the complete entry and acknowledges, or withholds acknowledgment and reports its degraded state. Reserve enough local headroom for the log plus later apply/checkpoint, or stop that voter and repair; a committed logical command is never rolled back just because one follower cannot realize it. The selected reply count is bound to the committed command/result. Thin-provisioned growth outside that envelope is a refusal, not replicated success based on one node's free-space reading.
 
-### Implemented fixed-voter control log
+### Implemented fixed voting quorum
 
 The [pool-log voter](../../../crates/tidefs-pool-log/src/voter.rs) embeds
 OpenRaft 0.9.24 with single-term leaders. It runs one fixed group of voters
@@ -76,14 +76,25 @@ is provisioned input: for arbitrary roots the log does not replicate the referen
 data. A block voter instead verifies a provisioned canonical Pool member.
 
 The reference [store](../../../crates/tidefs-pool-log/src/disk.rs) serializes
-votes and log writes, replaces a checksummed whole image, syncs file and parent,
-and only then acknowledges persistence. A failed write fences the live store.
-Only an uncommitted suffix may be truncated. The limits are 1,024 entries and
-8 MiB of serialized image; a full voter stops rather than discarding history.
-Whole-image rewriting is for this bounded control profile, not bulk performance.
-There is no checkpoint install, membership change, automatic replacement, or
-power-loss qualification. The file assumes private operator custody and a local
-filesystem that honors the sync and atomic rename contract.
+votes and log writes. It syncs the entry bytes before publishing the
+checksummed journal boundary, then syncs that boundary and its directory
+before acknowledging persistence. A failed write fences the live store.
+Only an uncommitted suffix may be truncated. The files require private
+operator custody and a local filesystem that honors their sync and atomic
+write contract.
+There is no checkpoint install, voter replacement, or physical power-loss
+qualification.
+
+For canonical block volumes only, the pinned operator may admit one
+nonvoting learner. Admission adds an exact consensus route and leaf digest to
+the Raft log without changing its voting sets. The leader checks the applied
+admission before sending any replication payload; OpenRaft's effective
+membership can start a replication task before the entry commits. TLS must
+then match the admitted leaf. The learner has its own bound journal and member
+but no vote, election, or holder listener. To confirm catch-up, a voter
+compares the learner's applied term, index and logical root between two fresh
+quorum barriers for the same maintenance hold. The result is an observation,
+not an epoch, promotion permission, or physical fence.
 
 `cargo test --locked -p tidefs-pool-log` exercises a minority leader with a
 real uncommitted suffix, election by the other majority, catch-up of the old
