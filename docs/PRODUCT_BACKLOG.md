@@ -10172,10 +10172,32 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, paired ready-content phase attribution:**
-measure the prior two-chunk candidate with grouping on and off in one
-instrumented build. Separate prepare, strict readback, and root selection.
-No runtime delivery from this claim.
+**Paired ready-content phase attribution:** `da17aacd9` changed only
+one- versus two-chunk group eligibility between the arms of a single
+instrumented Linux FUSE `2+1` build. On each fresh Pool, the first
+`fsync` staged its own inode, then drained seven other complete file
+images. All six alternating runs reopened with the exact 983,137 bytes.
+
+| First file sync phase | One-chunk eligibility (median ms) | Two-chunk eligibility (median ms) |
+| --- | ---: | ---: |
+| Ready-content drain | 658 | 187 |
+| Prepare barriers inside that drain | 489 (7 rounds) | 66 (1 round) |
+| Load and strictly verify readback inside that drain | 12 | 13 |
+| Root publication call | 353 | 345 |
+| Whole FUSE callback | 2,018 | 1,111 |
+
+The drain dropped in all three pairs. In the slow grouped pair the
+single prepare alone still took 775 ms, up from 40 and 66 ms in the
+other grouped runs. The drain there fell from 1,418 to 1,223 ms, but
+filesystem publication outside the drain rose from 271 to 627 ms and
+the callback grew from 2,438 to 2,659 ms. Root publication is nested
+inside filesystem publication, and the prepare/readback phases are
+nested inside the drain; do not add them. Guest CPU steal was 32–37%.
+This locates saved work inside the drain without qualifying latency or
+explaining the earlier negative timing as a code regression. Keep the
+batch private. The next design test should hold a real prepare or
+readback while independent work proceeds, preserving exact verification
+and the separate root selection barrier.
 
 **Two-chunk ready-content recheck:** candidate `977478561` retains
 64 potential leaves, 64 files and 4 MiB per drain group, counting even
