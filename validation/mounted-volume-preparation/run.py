@@ -32,6 +32,8 @@ BOUNDARY = 1 << 20
 RADIX_BOUNDARY = 256 * BOUNDARY
 OUTER_RADIX_BOUNDARY = 256 * RADIX_BOUNDARY
 RADIX_PAIR = b'L' * BLOCK + b'R' * BLOCK
+SHARED_PREFIX_WRITES = (BOUNDARY, 2 * BOUNDARY)
+DISJOINT_PREFIX_WRITES = (3 * OUTER_RADIX_BOUNDARY, 4 * OUTER_RADIX_BOUNDARY)
 CROSS_START = BOUNDARY - 8 * BLOCK
 MIXED_ZERO_START = BOUNDARY - BLOCK
 CROSS_PAYLOAD = PAYLOAD + b'R' * len(PAYLOAD)
@@ -226,16 +228,18 @@ def actor(kind, path):
         elif kind == 'flush-map-two':
             block_io(fd, RADIX_BOUNDARY - BLOCK, RADIX_PAIR, write=True)
             block_io(fd, RADIX_BOUNDARY - 2 * BLOCK, bytes(BLOCK) + RADIX_PAIR + bytes(BLOCK))
-        elif kind in ('flush-map-two-rewrite', 'flush-map-three-rewrite', 'flush-map-three-rewrite-wide'):
+        elif kind in ('flush-map-two-rewrite', 'flush-map-three-rewrite', 'flush-map-three-rewrite-wide',
+                      'flush-map-three-rewrite-disjoint'):
             boundary = RADIX_BOUNDARY if kind == 'flush-map-two-rewrite' else OUTER_RADIX_BOUNDARY
             block_io(fd, 0, PREFIX + bytes(BLOCK))
             block_io(fd, 2 * boundary, DIRTY_BLOCK + bytes(BLOCK))
             fcntl.ioctl(fd, BLKDISCARD, struct.pack('=QQ', 0, BLOCK))
             block_io(fd, boundary - BLOCK, RADIX_PAIR, write=True)
             if boundary == OUTER_RADIX_BOUNDARY:
-                block_io(fd, BOUNDARY, PREFIX, write=True)
-                if kind.endswith('-wide'):
-                    block_io(fd, 2 * BOUNDARY, PREFIX, write=True)
+                offsets = (DISJOINT_PREFIX_WRITES if kind.endswith('-disjoint') else
+                           SHARED_PREFIX_WRITES if kind.endswith('-wide') else SHARED_PREFIX_WRITES[:1])
+                for offset in offsets:
+                    block_io(fd, offset, PREFIX, write=True)
             block_io(fd, 0, bytes(2 * BLOCK))
             block_io(fd, boundary - 2 * BLOCK, bytes(BLOCK) + RADIX_PAIR + bytes(BLOCK))
         elif kind == 'flush-map-flat-rewrite':
@@ -335,6 +339,7 @@ def scenario(cli, work, mode):
     flat_rewrite = mode.startswith('flush-map-flat-rewrite-')
     two_level_rewrite = mode.startswith('flush-map-two-rewrite-')
     three_level_rewrite = mode.startswith('flush-map-three-rewrite-')
+    prefix_rewrite = mode.startswith('flush-map-three-rewrite-prefix-')
     rewrite_boundary = OUTER_RADIX_BOUNDARY if three_level_rewrite else RADIX_BOUNDARY
     first_map = mode.startswith('flush-map-') and not (mode.endswith('-existing') or '-rewrite-' in mode)
     two_level_map = mode.startswith('flush-map-two-')
@@ -504,7 +509,7 @@ def scenario(cli, work, mode):
             for volume in volumes:
                 size = RADIX_BOUNDARY + 2 * BLOCK if two_level_map else (12 if leaves > 8 else 8) << 20
                 if two_level_rewrite or three_level_rewrite:
-                    parents = 256 if mode.endswith('-deeper') else 2
+                    parents = 256 if mode.endswith('-deeper') else 4 if prefix_rewrite else 2
                     size = parents * rewrite_boundary + 2 * BLOCK
                 ok('volume', 'create', pool + '/' + volume, '--size',
                    str(size), '--devices', member)
@@ -587,7 +592,9 @@ def scenario(cli, work, mode):
             elif flush_discard:
                 block = start(mode, disks['volume'])
             elif three_level_rewrite:
-                kind = 'flush-map-three-rewrite-wide' if mode.endswith('-wide') else 'flush-map-three-rewrite'
+                kind = ('flush-map-three-rewrite-disjoint' if mode.endswith('-over-budget') else
+                        'flush-map-three-rewrite-wide' if prefix_rewrite or mode.endswith('-wide') else
+                        'flush-map-three-rewrite')
                 block = start(kind, disks['volume'])
             elif two_level_rewrite:
                 block = start('flush-map-two-rewrite', disks['volume'])
@@ -774,9 +781,12 @@ def scenario(cli, work, mode):
                         block_io(fd, rewrite_boundary - 2 * BLOCK, bytes(BLOCK) + RADIX_PAIR + bytes(BLOCK))
                         block_io(fd, 2 * rewrite_boundary - BLOCK, bytes(BLOCK) + DIRTY_BLOCK + bytes(BLOCK))
                         if three_level_rewrite:
-                            block_io(fd, BOUNDARY - BLOCK, bytes(BLOCK) + PREFIX + bytes(BLOCK))
-                            payload = PREFIX if mode.endswith('-wide') else bytes(BLOCK)
-                            block_io(fd, 2 * BOUNDARY - BLOCK, bytes(BLOCK) + payload + bytes(BLOCK))
+                            extra = (DISJOINT_PREFIX_WRITES if mode.endswith('-over-budget') else
+                                     SHARED_PREFIX_WRITES if prefix_rewrite or mode.endswith('-wide') else
+                                     SHARED_PREFIX_WRITES[:1])
+                            for offset in SHARED_PREFIX_WRITES + (DISJOINT_PREFIX_WRITES if prefix_rewrite else ()):
+                                payload = PREFIX if offset in extra else bytes(BLOCK)
+                                block_io(fd, offset - BLOCK, bytes(BLOCK) + payload + bytes(BLOCK))
                     elif two_level_map:
                         block_io(fd, 0, bytes(2 * BLOCK) if first_map else PREFIX + bytes(BLOCK))
                         block_io(fd, RADIX_BOUNDARY - 2 * BLOCK, bytes(BLOCK) + RADIX_PAIR + bytes(BLOCK))
@@ -836,6 +846,8 @@ if __name__ == '__main__':
                                              'flush-map-two-rewrite-deeper', 'flush-map-two-rewrite-plain',
                                              'flush-map-three-rewrite-serial', 'flush-map-three-rewrite-overlap',
                                              'flush-map-three-rewrite-wide', 'flush-map-three-rewrite-plain',
+                                             'flush-map-three-rewrite-prefix-serial', 'flush-map-three-rewrite-prefix-overlap',
+                                             'flush-map-three-rewrite-prefix-over-budget', 'flush-map-three-rewrite-prefix-plain',
                                              'flush-map-flat-rewrite-serial', 'flush-map-flat-rewrite-overlap',
                                              'flush-map-flat-rewrite-plain',
                                              'full-serial', 'full-overlap',

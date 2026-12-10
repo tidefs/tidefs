@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List Bool Lia.
+From Stdlib Require Import List Bool Arith Lia.
 Import ListNotations.
 
 (* Logical view of a fixed-height immutable map. A leaf delta is either a
@@ -189,6 +189,36 @@ Theorem three_level_capture_budget leaves upper lower :
   leaves <= 4 -> upper <= leaves -> lower <= leaves ->
   1 + upper + lower <= 9.
 Proof. lia. Qed.
+
+(* Sorted dirty leaf indices yield consecutive runs at each prefix depth.
+   A committed node is loaded for a run only when its path exists. *)
+Fixpoint prefix_runs (previous : option nat) (prefixes : list nat) : list nat :=
+  match prefixes with
+  | [] => []
+  | prefix :: rest =>
+      let runs := prefix_runs (Some prefix) rest in
+      match previous with
+      | Some last => if Nat.eqb last prefix then runs else prefix :: runs
+      | None => prefix :: runs
+      end
+  end.
+
+Definition prefix_budget upper lower :=
+  Nat.leb (length (prefix_runs None upper) + length (prefix_runs None lower)) 8.
+
+Lemma prefix_filter_length (present : nat -> bool) prefixes :
+  length (filter present prefixes) <= length prefixes.
+Proof. induction prefixes as [|p rest IH]; simpl; [lia | destruct (present p); simpl; lia]. Qed.
+
+Theorem three_level_prefix_budget_bounds_capture upper lower has_upper has_lower :
+  prefix_budget upper lower = true ->
+  1 + length (filter has_upper (prefix_runs None upper)) +
+      length (filter has_lower (prefix_runs None lower)) <= 9.
+Proof.
+  unfold prefix_budget. rewrite Nat.leb_le. intro H.
+  pose proof (prefix_filter_length has_upper (prefix_runs None upper)).
+  pose proof (prefix_filter_length has_lower (prefix_runs None lower)). lia.
+Qed.
 
 (* The Pool batch verifies dependencies before publication begins. An uncertain
    write ends this owner; recovery may select either complete root, never the

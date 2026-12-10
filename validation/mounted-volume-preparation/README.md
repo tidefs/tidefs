@@ -39,8 +39,14 @@ root encoding. Run `flush-map-three-rewrite-serial` on the two-level-only
 baseline and `flush-map-three-rewrite-overlap` on the candidate. A discard
 and three writes touch four leaves across the 64 GiB boundary; a third
 branch keeps its exact data. `flush-map-three-rewrite-wide` adds a fifth
-dirty leaf and must still wait. Run `flush-map-three-rewrite-plain` without
-instrumentation to check recovery.
+dirty leaf and was the guarded control before prefix accounting. Run
+`flush-map-three-rewrite-plain` without instrumentation to check recovery.
+
+With the same gate, use `flush-map-three-rewrite-prefix-serial` and
+`flush-map-three-rewrite-prefix-overlap` for five leaves whose ancestor
+prefixes fit the nine-node budget. `flush-map-three-rewrite-prefix-over-budget`
+touches the same number of leaves but needs ten possible map nodes, so
+FUSE still waits. Use `flush-map-three-rewrite-prefix-plain` without the gate.
 
 For `plan-serial`, `plan-overlap`, and `plan-fresh`, run `instrument.py
 SOURCE plan` before building. The gate holds the private leaf scan during

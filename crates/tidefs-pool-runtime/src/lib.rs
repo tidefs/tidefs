@@ -4319,8 +4319,24 @@ impl PoolVolume {
     pub fn can_capture_local_flush_map(&self) -> bool {
         self.root.map_root.is_some() && match self.root.geometry.map_level() {
             0 | 1 => true,
-            // Keep at most eight nodes below the root, even if none share a path.
-            2 => self.dirty_ranges.len() <= 4,
+            2 => {
+                // Each distinct ancestor prefix can require one authenticated
+                // node. Missing branches can only reduce the actual capture.
+                let mut last_upper = None;
+                let mut last_lower = None;
+                let mut nodes = 0;
+                for &leaf in self.dirty_ranges.keys() {
+                    let upper = Some(leaf >> 16);
+                    let lower = Some(leaf >> 8);
+                    nodes += usize::from(last_upper != upper) + usize::from(last_lower != lower);
+                    if nodes > 8 {
+                        return false;
+                    }
+                    last_upper = upper;
+                    last_lower = lower;
+                }
+                true
+            }
             _ => false,
         }
     }
@@ -9086,7 +9102,7 @@ mod tests {
 
     #[test]
     fn prepared_committed_three_level_map_caps_capture_at_nine_nodes() {
-        use volume_ranges::BLOCK;
+        use volume_ranges::{BLOCK, BLOCKS};
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
         let stride = 256 * 256 * VOLUME_CHUNK_SIZE as u64;
@@ -9105,6 +9121,9 @@ mod tests {
         for branch in 0..4 {
             volume.write_blocks(&owner, branch * blocks, &[2; BLOCK]).unwrap();
         }
+        // A fifth leaf shares both ancestor prefixes with the first leaf.
+        let next_leaf = u64::from(BLOCKS);
+        volume.write_blocks(&owner, next_leaf, &[4; BLOCK]).unwrap();
         let mut guarded = Vec::new();
         let generation = next_generation(volume.root.generation).unwrap();
         let expected = volume.prepare_volume_write(&owner, generation, &mut guarded).unwrap();
@@ -9117,6 +9136,7 @@ mod tests {
         let owner = reopen(owner);
         let mut volume = owner.open_volume("vol").unwrap();
         assert_eq!(volume.root.map_root, expected);
+        assert_eq!(volume.read_blocks(&owner, next_leaf, 1).unwrap(), [4; BLOCK]);
         for branch in 0..5 {
             let byte = if branch < 4 { 2 } else { 1 };
             assert_eq!(volume.read_blocks(&owner, branch * blocks, 1).unwrap(), [byte; BLOCK]);
