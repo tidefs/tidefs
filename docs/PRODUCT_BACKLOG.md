@@ -10087,6 +10087,10 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, bounded two-chunk ready-content recheck:** keep
+both the existing byte and leaf limits and repeat the mounted comparison
+on current master. Do not change member barrier or root selection.
+
 **Bounded two-chunk ready-content prepare, private candidate:**
 `fe13f000d` extends the existing drain-only file group to complete
 new-file images of up to two chunks. It keeps the 64-file and 4 MiB
