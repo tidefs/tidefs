@@ -201,6 +201,17 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
     assert!(operator_client(9).volume_maintenance(old, [0; 32], MaintenanceOp::Enter(0)).await.is_err());
     assert_eq!(nodes[&old].metrics().last_log_index, tip);
     let operator = operator_client(9);
+    assert!(operator_client(10).operator_volume_reservations(old, seal).await.is_err());
+    assert!(operator.operator_volume_reservations(old, [0; 32]).await.is_err());
+    assert!(operator_client(4).volume_reservations(old, reader_scopes[0], seal).await.is_err());
+    let operator_wire_scope = Scope { holder: [0; 16], ..scope };
+    let operator_handle = Holder::start(
+        dir, operator_wire_scope, roots.clone(), vec![creds[9].cert.clone()], creds[9].key.clone_key(),
+    ).unwrap();
+    assert!(operator.try_acquire(old, &operator_handle, Access::Read, Nz::MIN).await.is_err());
+    assert!(operator.try_acquire(old, &operator_handle, Access::Write, Nz::MIN).await.is_err());
+    assert!(operator.retire_block_holder(old, operator_wire_scope, seal).await.is_err());
+    assert!(operator.operator_volume_reservations(old, seal).await.unwrap().blockers.is_empty());
     let addr = "127.0.0.1:56001".parse().unwrap();
     let leaf = &creds[10].cert;
     let candidate = BlockLearner::verified(addr, "localhost".into(), leaf, &roster, roots.clone().into()).unwrap();
@@ -245,6 +256,13 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
     else {
         panic!("writer not granted")
     };
+    let last = nodes[&old].metrics().last_log_index;
+    let observed = operator.operator_volume_reservations(old, seal).await.unwrap();
+    assert_eq!(observed, client.volume_reservations(old, scope, seal).await.unwrap());
+    let [blocker] = observed.blockers.as_slice() else { panic!("expected one live writer") };
+    assert_eq!((blocker.holder, blocker.incarnation, blocker.serial, blocker.mode),
+        (scope.holder, scope.incarnation, grant.serial, Access::Write));
+    assert_eq!(nodes[&old].metrics().last_log_index, last);
     let mut bytes = [0xcb; 4096];
     bytes[MAX_PAYLOAD..].fill(0x71);
     let at = (8 << 20) + 4096;

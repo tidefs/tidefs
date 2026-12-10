@@ -956,6 +956,27 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
     if [ "$mode" = write-maintenance ]; then
         maintenance() { tidefsctl cluster volume-maintenance --deployment /deployment.toml \
             --private-key /cert/operator.key "$@"; }
+        reservations() { tidefsctl cluster volume-status --deployment /deployment.toml --json "$@"; }
+        operator_status() { reservations --operator --private-key /cert/operator.key; }
+        rc=0
+        reservations --operator --private-key /cert/writer.key >/status.log 2>&1 || rc=$?
+        cat /status.log
+        [ "$rc" = 1 ] && grep -Fq 'private key does not match' /status.log || fail 'writer key accepted for operator status'
+        operator_status >/status.log 2>&1 || { cat /status.log; fail 'no operator reservation view'; }
+        cat /status.log
+        reservations --holder "$writer_holder" --private-key /cert/writer.key >/writer-status.log 2>&1 || {
+            cat /writer-status.log; fail 'no writer reservation view';
+        }
+        grants=$(sed -n 's/.*"grants":\(\[[^]]*\]\).*/\1/p' /status.log)
+        [ "$grants" = "$(sed -n 's/.*"grants":\(\[[^]]*\]\).*/\1/p' /writer-status.log)" ] &&
+            grep -Fq '"status":"confirmed"' /status.log &&
+            printf '%s\n' "$grants" | grep -Eq '^\[\{[^{}]+\}\]$' &&
+            printf '%s\n' "$grants" | grep -Fq "\"holder\":\"$writer_holder\"" &&
+            printf '%s\n' "$grants" | grep -Eq '"incarnation":1[,}]' &&
+            printf '%s\n' "$grants" | grep -Fq '"mode":"write"' &&
+            printf '%s\n' "$grants" | grep -Eq '"serial":[1-9][0-9]*[,}]' ||
+            fail 'operator did not observe the same live writer grant'
+        echo 'CUT-OPERATOR-LIVE-GRANT'
         rc=0
         tidefsctl cluster volume-maintenance --deployment /deployment.toml --private-key /cert/writer.key \
             enter --revision 0 >/maintenance.log 2>&1 || rc=$?
@@ -1019,6 +1040,12 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         echo 'CUT-MAINTENANCE-RETURNED'
         IFS= read -r action </dev/ttyS0 && [ "$action" = MAINTENANCE-MINORITY ] || fail 'missing minority command'
         rc=0
+        operator_status >/status.log 2>&1 || rc=$?
+        cat /status.log
+        [ "$rc" = 2 ] && grep -Fq '"status":"unknown"' /status.log && ! grep -Fq '"grants"' /status.log ||
+            fail 'operator status confirmed a grant list from a minority'
+        echo 'CUT-OPERATOR-MINORITY-UNKNOWN'
+        rc=0
         maintenance status >/maintenance.log 2>&1 || rc=$?
         cat /maintenance.log
         [ "$rc" = 2 ] || fail 'minority confirmed status'
@@ -1044,6 +1071,10 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         maintenance status >/maintenance.log 2>&1 || { cat /maintenance.log; fail 'no status after restart'; }
         cat /maintenance.log
         grep -Fq "revision=0 hold=$hold " /maintenance.log || fail 'restart lost hold'
+        operator_status >/status.log 2>&1 && grep -Fq '"status":"confirmed"' /status.log &&
+            grep -Fq '"grants":[]' /status.log || { cat /status.log; fail 'no confirmed empty reservations after restart'; }
+        cat /status.log
+        echo 'CUT-OPERATOR-EMPTY-GRANTS'
         maintenance enter --revision 0 >/maintenance.log 2>&1 || { cat /maintenance.log; fail 'no original hold receipt'; }
         grep -Fq "hold=$hold " /maintenance.log || fail 'enter retry changed hold'
         rc=0
