@@ -605,12 +605,26 @@ def ordinary_ublk_fence(opts):
                 for slot in (274432, 278528):
                     image.seek(slot)
                     magic, selected, descriptor = struct.unpack('<8sQQ', image.read(24))
-                    if ((magic, selected) != (b'TFRAWSEL', epoch)
-                            or offset != descriptor + (4096 if metadata == 'inventory' else 0)):
+                    if (magic, selected) != (b'TFRAWSEL', epoch):
                         raise RuntimeError('fenced owner selected a new inventory')
+                    if (metadata != 'receipt-body'
+                            and offset != descriptor + (4096 if metadata == 'inventory' else 0)):
+                        raise RuntimeError('fault did not target the selected span')
+                if metadata == 'receipt-body':
+                    image.seek(offset - 96)
+                    header = image.read(96)
+                    birth = struct.unpack_from('<Q', header, 16)[0]
+                    image.seek(282624)
+                    choice = image.read(80)
+                    image.seek(286720)
+                    if (header[:8] != b'VLOSREC1' or header[56:64] != b'TFSPRCPT' or not birth
+                            or struct.unpack_from('<Q', choice, 8)[0] != birth
+                            or image.read(80) != choice):
+                        raise RuntimeError('receipt damage did not target the agreed selection')
             with disk.open('rb') as image:
                 before = hashlib.file_digest(image, 'sha256').digest()
-            boot(opts, 'volume-fence-selected-metadata-refuse', disk,
+            mode = 'selected-receipt-body' if metadata == 'receipt-body' else 'selected-metadata'
+            boot(opts, f'volume-fence-{mode}-refuse', disk,
                  expect=('M2:raw-inventory-selected-metadata-cold-refused',))
             with disk.open('r+b') as image:
                 if hashlib.file_digest(image, 'sha256').digest() != before:
@@ -866,8 +880,8 @@ def main():
                    help='erase the untouched live predecessor before the first span selector write')
     p.add_argument('--raw-inventory-fence', action='store_true',
                    help='with --ordinary-ublk-fence, inject a raw inventory selection error instead')
-    p.add_argument('--raw-inventory-metadata-fence', choices=('descriptor', 'inventory'),
-                   help='damage selected span metadata before successor staging')
+    p.add_argument('--raw-inventory-metadata-fence', choices=('descriptor', 'inventory', 'receipt-body'),
+                   help='damage selected predecessor metadata before successor staging')
     p.add_argument('--raw-inventory-receipt-fence', action='store_true',
                    help='with --raw-inventory-fence, replace one canonical receipt selector instead')
     p.add_argument('--standalone-export', choices=('busy', 'retired'),

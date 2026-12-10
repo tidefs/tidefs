@@ -643,7 +643,8 @@ static void volume_fence(const char *phase, const char *path)
     } else if (strcmp(phase, "volume-fence-inventory-churn") == 0) {
         const char *fault = !access("/damage-selected-span-inventory", F_OK) ?
             "/damage-selected-span-inventory" : !access("/damage-selected-span-descriptor", F_OK) ?
-            "/damage-selected-span-descriptor" : !access("/replace-inventory-receipt-selector", F_OK) ?
+            "/damage-selected-span-descriptor" : !access("/damage-selected-receipt-body", F_OK) ?
+            "/damage-selected-receipt-body" : !access("/replace-inventory-receipt-selector", F_OK) ?
             "/replace-inventory-receipt-selector" : "/fail-raw-inventory-selector";
         // Force inventory retirement while leaving both acknowledged guards
         // untouched. The fault can arrive on the idle worker or this writer.
