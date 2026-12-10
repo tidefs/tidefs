@@ -948,6 +948,10 @@ it waited. The 17-payload-block and 65-edit controls still took the
 guarded path. The flush did not reply early. Direct reads and reopen
 verified exact bytes. Ordered publication is unchanged.
 
+**Taken — mounted ublk first flush of an empty single-level volume map (snajpagent):**
+encode its separate immutable map before Pool entry; preserve live predecessor
+and capacity checks and the guarded path for a committed map.
+
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
