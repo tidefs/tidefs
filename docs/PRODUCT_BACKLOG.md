@@ -13261,6 +13261,11 @@ The runtime remains private. This validates overlap for a committed file
 beside a new-file append on direct 2+1 members, not concurrent allocator
 ownership, degraded EC reads or matched OpenZFS performance.
 
+**Taken — snajpagent, hosted EC `fdatasync` preflush:** route eligible
+ordinary data-only FUSE syncs through the existing bounded host dependency
+write path. Keep final data-only publication, error fencing, and recovery
+unchanged. This does not change singleton prepare or raw allocation.
+
 **Writable EC chunk receipts, private candidate:** fetch the three pinned
 receipt copies with both data shards. A held receipt no longer blocked the
 same mount. Damage to a current receipt returned `EIO`; obsolete damaged
