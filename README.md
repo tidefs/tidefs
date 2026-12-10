@@ -471,9 +471,10 @@ verifies named volume snapshots through a local FUSE or standalone ublk owner.
 Use `tidefsctl volume scrub <pool>/<volume>` (optionally `--json`) to verify
 one live local volume through its current Pool owner. It checks the committed
 generation selected when the scan starts, not unsynced writes or later commits.
-The scan does not detach the volume or attempt repairs. `pool scrub` still
-scans current mounted filesystem content; neither volume command is a
-whole-Pool scan.
+The scan verifies logical objects using the Pool's read policy. A passing
+scan does not mean every replica is healthy. It does not detach the volume or
+attempt repairs. `pool scrub` still scans current mounted filesystem content;
+neither volume command is a whole-Pool scan.
 
 The offline local carrier implements one bounded Pool-destroy row for an exact
 exported Pool supplied with all member paths. Run

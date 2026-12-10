@@ -94,10 +94,10 @@ pub(crate) fn route_with_format(command: &str, operation: &str, pool: &str, json
 /// Resolve a name-only operator request to one reachable Pool UUID before
 /// selecting an owner endpoint or constructing the request.
 ///
-/// This is for live-owner-only operations whose CLI has no device argument.  A pool name alone is not sufficient when two distinct
-/// reachable owners publish the same name, so ambiguity fails closed.  Once a
-/// unique UUID is established, the ordinary exact-UUID route revalidates both
-/// the selected manifest and the daemon request.
+/// This is for live-owner-only operations whose CLI has no device argument.
+/// When two reachable owners publish the same name, ambiguity fails closed.
+/// Once a unique UUID is established, the ordinary exact-UUID route revalidates
+/// both the selected manifest and the daemon request.
 pub(crate) fn route_unique_reachable_owner_with_format_and_args(
     command: &str,
     operation: &str,
