@@ -29,3 +29,9 @@ Read-only import must refuse without changing either member. Writable import
 must finish recovery without rewriting the clean source or the repaired target.
 After export, a fresh read-only import must return the exact live file and
 retained snapshot. This is a process cut, not a physical power cut.
+
+To cut while the copies disagree, use `--cut-after-first-receipt-sync`.
+The observer stops on the original successful sync of the first ordinary
+receipt append; unlike a canonical root receipt, this record has no separate
+selector. The fixture checks that exactly one copy advanced before recovery
+and that writable import converges both copies on that same generation.
