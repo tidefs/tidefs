@@ -1250,12 +1250,25 @@ Paired run log SHA-256:
 Integrated log SHA-256:
 `cabe98eaf1310222b6847dfbbaeaa9fb4a8f4f909a0fbf7279a8ca848d880e29`.
 
-**Taken — session three, mounted intent serialization:** remove redundant
-serialization and copying in namespace and metadata intent append. Use the
-canonical encoding for pressure accounting and keep the same prequeue checks,
-replay bytes, batch bounds, replies and barriers. Compare ordinary Linux FUSE
-create plus periodic directory sync and exact recovery. This does not claim
-read-only replay, close/writeback, or a new `fsyncdir` publication policy.
+**Mounted intent append encodes and charges the same bytes.** Namespace
+create and metadata setattr write the inode directly into the intent frame,
+without an intermediate inode buffer or a second prequeue serialization for
+pressure accounting. Admission, wire bytes, batch bounds, replies and
+barriers are unchanged. The deferred main-store flush still encodes its
+bounded batch rather than retaining a second in-memory copy of pending
+entries. Rocq checks abstract byte and charge equivalence; Rust tests check
+the actual framing and refusal of an invalid inode before queueing.
+
+One same-guest foreground FUSE pair at 158,192 names measured 53.096 s on
+`a11becfa` and 52.683 s on `99b32460` for create plus periodic `fsyncdir`.
+The first create and directory sync after reopen took 240 and 244 ms, with
+identical member write and flush counts. Both recovered 158,193 names and
+1 GiB exactly after two owner kills. This small difference does not establish
+an end-to-end speedup or OpenZFS parity. Read-only import still selects the
+canonical filesystem root without replaying namespace intents, so an
+intent-only `fsyncdir` is not a substitute for that commit. Paired log
+SHA-256: `ff12be8c165ce6be191fc0f0db4da109131197ab5a0d1bc8afecba1c19870c48`,
+`2ab5930498d4fe24e86463de0ad2865b7d7c4bd876733dd56ff9c2554fc255a0`.
 
 **Mounted create-intent replay preserves the parent directory change.** On a
 128 MiB Linux loop member, an ordinary FUSE owner stopped after the directory
