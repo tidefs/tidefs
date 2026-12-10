@@ -1579,16 +1579,34 @@ and periodic sync (control / candidate, repeated). All four recovered
 the patch off `master`. Log SHA-256:
 `61854e5440da79d3820e3e175c39199fd86cf98254b5b9e76d7474eaf41105d2`.
 
-**Taken — session three, wide filesystem inode publication.** A Linux
-profile over 48 directory syncs attributed 566 of 1,466 CPU samples to
-Pool prepublication and 415 to filesystem staging (overlapping call
-stacks). Test whether packing newly created empty file inodes into
-bounded, authenticated immutable records reduces actual placement and
-readback work. Update live publication, cold graph validation, retained
-roots and snapshot transfer together if a prototype proves worthwhile.
-Do not change Pool barriers, the raw append inventory, or the FUSE
-request protocol. Reproduce the timed workload and the predecessor and
-successor cuts before delivery.
+**Mounted commits pack adjacent empty file inodes.** An immutable inode
+object carries up to 64 consecutive inode records and at most 16 KiB.
+Files that need body or directory rows still use individual objects. A
+commit may retain a group only when its rows match the authenticated
+predecessor commitment. The new group goes through ordinary Pool placement
+and readback. Import checks canonical inode bytes, exact allocation and
+manifest order. The changed-record stream carries the whole inode object
+and refuses an omitted group; the receiver seals its own root.
+
+On Linux x86-64, two alternating raw-loop FUSE pairs for 158,192 creates
+and periodic sync took 42.487 / 29.490 / 41.623 / 31.237 s
+(control / packed, repeated). Wide-directory sync alone took 15.594 /
+4.597 / 15.623 / 4.620 s. All four runs recovered 158,193 names and
+128 MiB exactly after two owner kills. On the integrated delivery build,
+create and sync took 30.803 s, followed by 1.221 s writable and 0.917 s
+read-only reopen. A separate mounted test changed file bytes, removed a
+neighbor and changed another neighbor's mode after taking a snapshot of
+a packed group. Reopen recovered the live edits; snapshot scrub and offline
+rollback recovered the original inodes and bytes.
+
+The full-feature filesystem checks, focused persistence and recovery
+suites, and four full/incremental transfer tests passed. Rocq checks ordered
+rows, allocation and whole-object retention assuming a canonical round
+trip; it does not verify the Rust codec or member I/O. The largest remaining
+part of this workload is create/close, not directory sync. These results do
+not establish matched OpenZFS performance, near-full reuse, or physical
+power-loss durability. Delivery QA log SHA-256:
+`06b68cc4be089181b29477b7ae76d1c78071e784681220d261becf84e251fa8d`.
 
 **Cold singleton filesystem import reads metadata in bounded windows.**
 After authenticating the manifest, the filesystem reads up to 64 rows at
