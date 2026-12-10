@@ -1005,6 +1005,10 @@ map on the candidate, it waited. The block flush did not reply early, and
 exact bytes and neighboring holes survived reopen. Deeper maps and committed
 maps stay guarded; predecessor, capacity, and publication checks are unchanged.
 
+**Taken — mounted ublk first flush across an empty two-level volume map (snajpagent):**
+build both radix levels before Pool entry; keep the existing leaf budget,
+committed-map fallback, and unchanged live publication checks.
+
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
