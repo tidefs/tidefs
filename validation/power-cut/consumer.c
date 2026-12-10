@@ -71,6 +71,17 @@ static void ordinary_file_case(const char *point, const char *phase)
         create(dir, "live", original);
         create(dir, "guard", guard);
         CHECK(fsync(dir) == 0);
+    } else if (strcmp(phase, "fuse-fenced") == 0) {
+        int fd = openat(dir, "live", O_RDONLY);
+        content(fd, original);
+        // FUSE close can invoke the fenced flush path even on a read handle.
+        CHECK(close(fd) == 0 || errno == EIO);
+        fd = openat(dir, "guard", O_RDONLY);
+        content(fd, guard);
+        CHECK(close(fd) == 0 || errno == EIO);
+        errno = 0;
+        fd = openat(dir, "must-not-create", O_CREAT | O_EXCL | O_WRONLY, 0600);
+        CHECK(fd == -1 && errno == EIO);
     } else {
         int cut = strcmp(phase, "fuse-cut") == 0;
         int fd = openat(dir, "live", cut ? O_RDWR : O_RDONLY);

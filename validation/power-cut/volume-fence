@@ -48,7 +48,11 @@ fail_sibling_resize() {
     if tidefsctl volume resize "$pool/sibling" --size 12582912 >/resize.log 2>&1; then
         echo M2:owner-fence-unexpected-success; exit 1
     fi
-    $bb grep -q 'canonical Pool publication outcome is uncertain; reopen' /resize.log
+    case "$phase" in
+        fuse-inject) $bb grep -Fq 'publish outcome is uncertain after root commit written before root commit sync' /resize.log;;
+        inject) $bb grep -Fq 'canonical Pool publication outcome is uncertain; reopen' /resize.log;;
+        *) exit 1;;
+    esac
 }
 close_disk() {
     kill -TERM "$owner"; wait "$owner"
@@ -60,7 +64,7 @@ fuse-inject)
     m2-consumer fuse-seed /mnt
     check_pool_access ReadWrite
     fail_sibling_resize
-    m2-consumer fuse-first-readonly /mnt
+    m2-consumer fuse-fenced /mnt
     check_pool_access ReopenRequired
     echo M2:fuse-owner-status-fenced
     while :; do $bb sleep 30; done
