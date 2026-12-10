@@ -6301,13 +6301,17 @@ Two Linux ublk readers for the same Pool and dataset shared one host
 policy. Only the first retained data; the second fetched exact bytes
 over RXE on every probe. After the first drained and returned its grant,
 a separately enrolled reader took the allowance after a voter change.
-**Taken — Pool cache delivery, witnessed block cache publication:** stage only
-identities for verified misses. Admit and copy retained bytes after the live
-read gate and within the existing frame limit. Check eviction and late recall
-without changing witness, transport, or grant return.
-
 The bypassed reader kept fetching, and the successor's warm read needed
 no RXE payload. This checks a node-local limit, not a cluster-wide limit.
+
+Witnessed block misses now record identities until the live grant permits
+publication. The cache drops a full FIFO's oldest payload before copying its
+replacement. The allocation probe saw two payload buffers with the previous
+one-frame cache, one with the fix, and none when recall won. On Linux ublk
+with RXE, the two-reader host limit and reuse after a voter change still held;
+warm reads sent no payload, eviction fetched exact bytes, and losing the
+majority refused reads. This bounds retained payload, not request buffers,
+process RSS, or cluster-wide capacity. No latency claim.
 
 On Linux 7.0.0-44 with managed ublk and nested RXE, the exact last-block
 probe with a free slot sent no payload datagrams; the first-block and
