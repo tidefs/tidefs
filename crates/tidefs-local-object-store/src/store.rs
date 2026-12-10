@@ -10240,17 +10240,30 @@ impl LocalObjectStore {
         self.current_file
             .sync_data()
             .map_err(|source| io_error("sync raw records before checkpoint", &self.root, source))?;
+        let mut attempt = attempt;
         self.verify_raw_checkpoint_predecessor(active, online)
             .inspect_err(|error| {
                 if matches!(error, StoreError::Io { .. }) {
-                    if let Some(attempt) = attempt {
+                    if let Some(attempt) = attempt.take() {
                         self.refund_unread_raw_checkpoint_attempt(attempt);
                     }
                 }
             })?;
         let mut installed = Vec::with_capacity(copies.len());
         for (from, to) in copies.iter().copied() {
-            installed.push(self.copy_raw_checkpoint_put(from, to)?);
+            match self.copy_raw_checkpoint_put(from, to) {
+                Ok(copy) => installed.push(copy),
+                Err(error) => {
+                    // Earlier copies only occupy free staging space. Replan
+                    // all copies; neither the index nor selectors changed.
+                    if matches!(&error, StoreError::Io { operation, .. } if operation.starts_with("read")) {
+                        if let Some(attempt) = attempt {
+                            self.refund_unread_raw_checkpoint_attempt(attempt);
+                        }
+                    }
+                    return Err(error);
+                }
+            }
         }
         let checkpoint_bytes = transition.checkpoint_bytes();
         let path = self.root.clone();
