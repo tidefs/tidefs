@@ -16236,6 +16236,16 @@ refusal under minority or a wrong identity. Scope: the block CLI and its
 existing recall protocol, not FUSE, cross-holder administration, forced
 fencing, key rotation, or voter membership.
 
+**Taken — session nine, block admission roster:** seal the three holder
+service identities and the sorted holder identities, incarnations, and roles
+alongside the original voting identities. A single edited deployment must
+not expand admission, and an incompatible enrolled journal must refuse
+without changing media. Keep routes out of the roster. Scope: the canonical
+block quorum carrier, its enrollment tests, and `volume-voter`/`volume-status`;
+do not change FUSE or introduce an alternative membership authority. The
+initial cutover applies to the pre-release block format, not a released or
+operator-owned data set. It must not reset or silently re-enroll used media.
+
 **Taken — release integration agent:** qualify the first quorum-backed
 canonical FUSE mutation and readback. Use the same logical filesystem
 transaction and canonical member as the local carrier. Scope the first
