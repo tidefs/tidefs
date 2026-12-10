@@ -14943,6 +14943,28 @@ placement and receipt validation remain with session three. No runtime fix
 or cold recovery result. Range check SHA-256:
 `2f43f9b9ee0549113e11a709b86b9ef4cf5728821d85a613bf4e04923090daa5`.
 
+**Not shipped — smaller mounted manifest writes.** In the pinned copy,
+the existing closure still charged 137,848–144,854 bytes and 542 rows
+for measured 128 KiB writes after subtracting the inline body. This keeps
+the content parent, receipts, publication and accounting; it does not
+include the cost of new raw reference or release records. The private
+`2bf5216c` build reused short pages from the authenticated predecessor
+without changing the signed logical manifest. Both modes filled a 256 MiB
+loop member, then wrote the first 128 KiB immediately after truncate,
+without an intervening sync. After explicit sync, both recovered exact
+bytes, inode, ACL and unrelated guard through owner kill and cold reopen.
+
+The same build restored only 140 of 191 original complete files in the
+pinned strict copy and 131 of 191 in writeback, including exact metadata.
+The ordinary loop copy stopped on pass two in both modes, with 30 complete
+files and a metadata mismatch. Smaller control writes alone do not sustain
+reuse. The mounted integration needs session three's exact release and
+batched placement handoff: the verified bundle and its prerequisite, plus
+the selected receipt and pin rules the caller must enforce. Session five
+will use the exact current control price and test the ordinary unsynced
+copy. Rocq checked the conditional charge and logical page reconstruction;
+it did not verify the Rust implementation or sustained progress.
+
 A guarded foreground retry on the existing allocator settled the truncate
 but still refused the first aligned 128 KiB write in both 256 MiB loop-backed
 FUSE profiles. The checkpoint considered all 15 obsolete pairs. Its largest
