@@ -5391,6 +5391,11 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, mounted selector continuation:** carry the exact
+pending checkpoint through ordinary singleton `fsync`. Park the FUSE
+reply without keeping owner custody of the lock. Test same-mount body
+progress, ordered publication, and recovery on disposable media.
+
 **Shared checkpoint continuation, private candidate:** the Pool owner
 can retain the exact typed root until the hosted singleton selector
 completes. A second publication is refused; losing completion cannot
