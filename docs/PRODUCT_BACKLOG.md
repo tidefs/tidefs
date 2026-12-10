@@ -5770,6 +5770,11 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, existing raw singleton SpaceBook row:** test
+whether an already-synchronous replacement of one existing usage row can
+avoid opening an extra Store group. Preserve selected accounting,
+manifest creation, fallback, and prior open-group authority.
+
 **Current singleton FUSE prepublication:** combined preparation used
 fewer owner member sync calls than forcing the split. Most combined
 commits took the protected route: the single-prefix prepare fit but
