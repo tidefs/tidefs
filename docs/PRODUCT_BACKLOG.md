@@ -9767,9 +9767,17 @@ again on a quieter host against current master and retain the separate
 root barrier. Timing log SHA-256:
 `4f3e01cc5eeacad299829a53b6f86cabd713a3121981ea7a57e3e1007f2c92cb`.
 
-**Taken — snajpagent, scoped mounted feedback windows:** join the private
-read-receipt probe to the bounded observation harness. Check late delivery,
-ambiguous reads, and old-owner refusal without changing routing.
+The external feedback harness matched direct Linux FUSE reads to the
+private receipt probe one request at a time. It rejected a read that
+finished after its window closed, a window with missing or mixed receipt
+evidence, and an old mount's sample even when its receipt was unchanged.
+Two fresh windows qualified for the harness check; neither could be reused
+after acceptance. With the probe disabled, no pair qualified. Both arms
+returned exact results on 124 reads each and checked the full 384 KiB
+after reopen. This checks observation eligibility, not payback, concurrent
+request matching, or permission to serve from another route. No runtime
+changed. Result log SHA-256:
+`9401fd6bf0fd0b5090caf4cf80a0054f231814256ea42089e3d8e9585887a149`.
 
 A private Linux FUSE probe on `tidefs/tidefs@622977df6` recorded the scoped
 key, receipt generation, placement epoch, and digest already verified for a
