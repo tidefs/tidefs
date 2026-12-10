@@ -22,3 +22,10 @@ Worker admission is not a condition of the correctness check. To check a
 specific execution path, append `2` to require two verification workers or
 `0` to require inline verification. For paired timing, alternate the candidate
 and an otherwise matching reference build on the same guest.
+
+Run with `--cut-before-receipt` and a C compiler to kill the owner after it
+syncs an exact replacement payload, but before writing its placement receipt.
+Read-only import must refuse without changing either member. Writable import
+must finish recovery without rewriting the clean source or the repaired target.
+After export, a fresh read-only import must return the exact live file and
+retained snapshot. This is a process cut, not a physical power cut.
