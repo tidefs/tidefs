@@ -11627,6 +11627,10 @@ The held-append tests and all three unchanged four-client runs verified
 exact data after reopen. This fixes request admission, not performance;
 see the [rerun](../validation/performance/hosted-ec/RESULT.md#writable-open-follow-up).
 
+**Taken — snajpagent, hosted EC data barrier:** route the first
+data-dependency member syncs after a hosted append through the shared
+write provider, preserving readback, failure fencing and root ordering.
+
 **Bounded hosted READ waiting, private candidate:** a third ordinary
 read now waits behind two active hosted reads instead of returning
 `EAGAIN`. The mounted tests covered cancellation, owner death with
