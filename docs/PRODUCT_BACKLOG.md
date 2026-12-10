@@ -1541,6 +1541,11 @@ and after clean export and read-only reopen. Failed seeks at EOF returned
 checks passed, including on the debug build at `f8732bcbd` with immutable
 extent-map retention. This does not qualify FIEMAP or hardware power loss.
 
+**Taken — live-packs delivery agent, mirrored follow after a read-only auxiliary tier.**
+Test retry before the first local pack create, with the member and ublk
+attachment continuously available. Preserve strict one-shot failure and
+require a complete verified local view before any mirror upload.
+
 **Mirrored follow recovers local quota after a linked pack fails sync.**
 On Linux ublk with VersityGW `1.12.0` and a 16 KiB ext4 project, the old
 worker stopped with its failed inode still linked and charged. The new
