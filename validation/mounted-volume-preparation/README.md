@@ -7,6 +7,13 @@ on the candidate with the same empty, single-level volume. The
 still wait during map encoding. Run `flush-map-plain` without the gate
 to verify the write and its neighboring holes after reopen.
 
+Run `instrument.py SOURCE flush-map-top` for `flush-map-two-serial`
+and `flush-map-two-overlap`. The write crosses the 256 MiB radix
+boundary in a sparse volume. The gate holds the level-one parent,
+after both child nodes were prepared. `flush-map-two-existing` first
+commits a prefix and must still wait. `flush-map-two-plain` checks exact
+bytes on both sides of the boundary without the gate.
+
 For `plan-serial`, `plan-overlap`, and `plan-fresh`, run `instrument.py
 SOURCE plan` before building. The gate holds the private leaf scan during
 a positioned overwrite of an already staged range. FUSE sync waits on the

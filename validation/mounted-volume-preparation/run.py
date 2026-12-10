@@ -29,6 +29,8 @@ THIRD_PAYLOAD = b'E' * (8 * BLOCK)
 BLOCK_PAYLOADS = {'volume': PAYLOAD, 'sibling': SECOND_PAYLOAD, 'third': THIRD_PAYLOAD}
 LARGE_PAYLOAD = PAYLOAD * 3
 BOUNDARY = 1 << 20
+RADIX_BOUNDARY = 256 * BOUNDARY
+RADIX_PAIR = b'L' * BLOCK + b'R' * BLOCK
 CROSS_START = BOUNDARY - 8 * BLOCK
 MIXED_ZERO_START = BOUNDARY - BLOCK
 CROSS_PAYLOAD = PAYLOAD + b'R' * len(PAYLOAD)
@@ -220,6 +222,9 @@ def actor(kind, path):
             block_io(fd, 0, bytes(3 * BLOCK + len(BLOCK_PAYLOADS['volume'])))
             block_io(fd, 2 * BLOCK, BLOCK_PAYLOADS['volume'], write=True)
             block_io(fd, 0, bytes(2 * BLOCK) + BLOCK_PAYLOADS['volume'] + bytes(BLOCK))
+        elif kind == 'flush-map-two':
+            block_io(fd, RADIX_BOUNDARY - BLOCK, RADIX_PAIR, write=True)
+            block_io(fd, RADIX_BOUNDARY - 2 * BLOCK, bytes(BLOCK) + RADIX_PAIR + bytes(BLOCK))
         elif kind in ('cross', 'cross-large'):
             data = CROSS_PAYLOAD + DIRTY_BLOCK if kind == 'cross-large' else CROSS_PAYLOAD
             block_io(fd, CROSS_START, data, write=True)
@@ -307,7 +312,8 @@ def scenario(cli, work, mode):
                          else int(mode.startswith('block-read-pair-gap'))))
     cross = mode.startswith('cross-')
     flush_discard = mode.startswith('flush-discard-')
-    first_map = mode.startswith('flush-map-') and mode != 'flush-map-existing'
+    first_map = mode.startswith('flush-map-') and not mode.endswith('-existing')
+    two_level_map = mode.startswith('flush-map-two-')
     fragmented = mode == 'leaves-eight-fragmented'
     # Together with PREFIX, the first leaf has 65 committed spans.
     fragment_start = 16 * BLOCK
@@ -472,8 +478,9 @@ def scenario(cli, work, mode):
                         '-o', interposer, Path(__file__).parent.parent / 'local-read-progress/stall.c', '-ldl'],
                        check=True, timeout=30)
             for volume in volumes:
+                size = RADIX_BOUNDARY + 2 * BLOCK if two_level_map else (12 if leaves > 8 else 8) << 20
                 ok('volume', 'create', pool + '/' + volume, '--size',
-                   str((12 if leaves > 8 else 8) << 20), '--devices', member)
+                   str(size), '--devices', member)
             if cold:
                 mount('seed', attach=False)
                 ok('dataset', 'create', 'filesystem', pool + '/child')
@@ -548,6 +555,8 @@ def scenario(cli, work, mode):
                 block = start('cross-large' if mode == 'cross-guarded' else 'cross', disks['volume'])
             elif flush_discard:
                 block = start(mode, disks['volume'])
+            elif two_level_map:
+                block = start('flush-map-two', disks['volume'])
             elif first_map:
                 block = start('flush-map-first', disks['volume'])
             elif leaves:
@@ -722,6 +731,9 @@ def scenario(cli, work, mode):
                                  + right + bytes(BLOCK))
                     elif flush_discard:
                         block_io(fd, 0, PREFIX + bytes(BLOCK) + discard_flush_image(mode) + bytes(BLOCK))
+                    elif two_level_map:
+                        block_io(fd, 0, bytes(2 * BLOCK) if first_map else PREFIX + bytes(BLOCK))
+                        block_io(fd, RADIX_BOUNDARY - 2 * BLOCK, bytes(BLOCK) + RADIX_PAIR + bytes(BLOCK))
                     elif leaves:
                         block_io(fd, 0, PREFIX + bytes(BLOCK))
                         for offset, data in leaf_writes(leaves):
@@ -768,6 +780,8 @@ if __name__ == '__main__':
         parser.add_argument('mode', choices=('plain', 'serial', 'overlap', 'dual-serial', 'dual-overlap',
                                              'flush-map-serial', 'flush-map-overlap', 'flush-map-plain',
                                              'flush-map-existing',
+                                             'flush-map-two-serial', 'flush-map-two-overlap',
+                                             'flush-map-two-plain', 'flush-map-two-existing',
                                              'full-serial', 'full-overlap',
                                              'cold-serial', 'cold-overlap', 'cold-fallback',
                                              'cold-clean-serial', 'cold-clean-overlap',

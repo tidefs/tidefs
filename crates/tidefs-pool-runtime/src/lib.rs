@@ -4209,7 +4209,7 @@ impl PoolVolume {
     }
 
     /// Pack bounded edits across at most eight local leaves without touching the
-    /// Pool. An empty, single-level predecessor also needs no map reads.
+    /// Pool. An empty predecessor with up to two levels also needs no map reads.
     /// No append space, receipts, or root are selected here.
     pub fn prepare_local_flush(&mut self) -> Option<PreparedLocalVolumeFlush<'_>> {
         if !self.can_prepare_local_flush() {
@@ -4218,15 +4218,13 @@ impl PoolVolume {
         let generation = next_generation(self.root.generation).ok()?;
         let mut objects = Vec::new();
         let edits = self.pack_dirty_leaves(generation, volume_ranges::PAYLOAD_BLOCKS, &mut objects);
-        let map = if self.root.map_root.is_none() && self.root.geometry.map_level() == 0 {
-            // Leaf edits have distinct indices, all within this geometry.
-            let children = edits.iter().filter_map(|(index, child)| {
-                child.map(|reference| (*index as u8, reference))
-            }).collect();
-            PreparedVolumeMap::Ready(finish_volume_map(self.dataset_id, &VolumeMapNode {
-                level: 0,
-                children,
-            }, &mut objects))
+        let level = self.root.geometry.map_level();
+        let map = if self.root.map_root.is_none() && level <= 1 {
+            // With no committed predecessor there are no old children to load.
+            // Reuse the same bottom-up encoder without access to the Pool.
+            PreparedVolumeMap::Ready(prepare_volume_map(
+                None, self.dataset_id, None, level, &edits, &mut objects,
+            ).ok()?)
         } else {
             PreparedVolumeMap::Leaves(edits)
         };
@@ -4315,7 +4313,7 @@ impl PoolVolume {
             let map_root = match map {
                 PreparedVolumeMap::Ready(reference) => reference,
                 PreparedVolumeMap::Leaves(edits) => prepare_volume_map(
-                    runtime.pool(), self.dataset_id, self.root.map_root,
+                    Some(runtime.pool()), self.dataset_id, self.root.map_root,
                     self.root.geometry.map_level(), &edits, &mut objects,
                 )?,
             };
@@ -4394,7 +4392,7 @@ impl PoolVolume {
     ) -> Result<Option<ImmutableObjectRef>> {
         let edits = self.pack_dirty_leaves(generation, self.payload_limit(runtime), objects);
         prepare_volume_map(
-            runtime.pool(),
+            Some(runtime.pool()),
             self.dataset_id,
             self.root.map_root,
             self.root.geometry.map_level(),
@@ -4980,7 +4978,7 @@ fn lookup_volume_map(
 }
 
 fn prepare_volume_map(
-    pool: &Pool,
+    pool: Option<&Pool>,
     id: DatasetId,
     current: Option<ImmutableObjectRef>,
     level: u8,
@@ -4988,7 +4986,9 @@ fn prepare_volume_map(
     changed_nodes: &mut Vec<(ObjectKey, Vec<u8>)>,
 ) -> Result<Option<ImmutableObjectRef>> {
     let mut node = match current {
-        Some(reference) => load_volume_map_node(pool, reference, level)?,
+        Some(reference) => load_volume_map_node(pool.ok_or(PoolRuntimeError::CorruptRoot(
+            "detached volume map has a committed child",
+        ))?, reference, level)?,
         None => VolumeMapNode {
             level,
             children: BTreeMap::new(),
@@ -5018,20 +5018,12 @@ fn prepare_volume_map(
             }
         }
     }
-    Ok(finish_volume_map(id, &node, changed_nodes))
-}
-
-fn finish_volume_map(
-    id: DatasetId,
-    node: &VolumeMapNode,
-    changed_nodes: &mut Vec<(ObjectKey, Vec<u8>)>,
-) -> Option<ImmutableObjectRef> {
     if node.children.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let (reference, bytes) = encode_volume_map_ref(id, node);
+    let (reference, bytes) = encode_volume_map_ref(id, &node);
     changed_nodes.push((reference.object_key, bytes));
-    Some(reference)
+    Ok(Some(reference))
 }
 
 /// Growth adds zero digits to old indices. Shrink drops high digits: only
@@ -8751,6 +8743,36 @@ mod tests {
                 assert_eq!(staged.block(block * BLOCK), inline.block(block * BLOCK));
             }
         }
+    }
+
+    #[test]
+    fn prepared_empty_two_level_map_matches_guarded_tree() {
+        use volume_ranges::BLOCK;
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = DatasetId::from_bytes([6; 16]);
+        let boundary = 256 * VOLUME_CHUNK_SIZE as u64;
+        owner.create_volume(
+            "vol", id, boundary + 2 * BLOCK as u64, Vec::new(), DatasetFlags::NONE,
+            SyncGuarantee::Local,
+        ).unwrap();
+        let mut volume = owner.open_volume("vol").unwrap();
+        let high = boundary / BLOCK as u64;
+        volume.write_blocks(&owner, high, &[3; BLOCK]).unwrap();
+        volume.write_blocks(&owner, 0, &[2; BLOCK]).unwrap();
+        let mut guarded = Vec::new();
+        let root = volume.prepare_volume_write(&owner, next_generation(volume.root.generation).unwrap(),
+            &mut guarded).unwrap();
+        let prepared = volume.prepare_local_flush().unwrap();
+        assert!(matches!(prepared.prepared.map, PreparedVolumeMap::Ready(reference) if reference == root));
+        assert_eq!(prepared.prepared.objects, guarded);
+        prepared.flush(&mut owner).unwrap();
+        let owner = reopen(owner);
+        let volume = owner.open_volume("vol").unwrap();
+        assert_eq!(volume.root.map_root, root);
+        assert_eq!(volume.read_blocks(&owner, 0, 2).unwrap(), [[2; BLOCK], [0; BLOCK]].concat());
+        assert_eq!(volume.read_blocks(&owner, high - 1, 3).unwrap(),
+            [[0; BLOCK], [3; BLOCK], [0; BLOCK]].concat());
     }
 
     #[test]

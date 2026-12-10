@@ -8,7 +8,7 @@ path = Path(sys.argv[1]) / 'crates/tidefs-pool-runtime/src/lib.rs'
 text = path.read_text()
 mode = sys.argv[2:]
 assert mode in ([], ['copy'], ['scan'], ['scan-wide'], ['plan'], ['plan-zero'], ['plan-wide'],
-                ['flush-discard'], ['flush-map']), 'unknown gate mode'
+                ['flush-discard'], ['flush-map'], ['flush-map-top']), 'unknown gate mode'
 if mode == ['copy']:
     cut = text.index('leaf.edits.insert(block, bytes.map(Box::<[u8]>::from));')
 elif mode in (['plan'], ['plan-zero'], ['plan-wide']):
@@ -17,7 +17,7 @@ elif mode in (['plan'], ['plan-zero'], ['plan-wide']):
     cut = text.index('let previous_edits = source.edits.len();')
 elif mode == ['flush-discard']:
     cut = text.index('let mut spans = dirty.base.clone();', text.index('    fn prepare_dirty_leaf('))
-elif mode == ['flush-map']:
+elif mode in (['flush-map'], ['flush-map-top']):
     cut = text.index('let bytes = encode_volume_map_node(node);', text.index('fn encode_volume_map_ref('))
 elif not mode:
     cut = text.index('let digest = *blake3::hash(&payload).as_bytes();', text.index('    fn prepare_volume_write('))
@@ -44,6 +44,8 @@ if mode:
     start = hook.index('    let suffix = match')
     end = hook.index('    let named', start)
     hook = hook[:start] + '    let suffix = "";\n' + hook[end:]
+if mode == ['flush-map-top']:
+    hook = 'if node.level == 1 {\n' + ''.join('    ' + line for line in hook.splitlines(keepends=True)) + '}\n'
 if mode in (['scan'], ['scan-wide']):
     signature = 'fn volume_block_has_data(bytes: &[u8]) -> bool {\n'
     scan = 'bytes.iter().any(|&v| v != 0)'

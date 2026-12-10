@@ -57,6 +57,32 @@ Proof.
 Qed.
 End EmptyFlatMap.
 
+(* An empty branch has no old child to load. With two radix levels,
+   route each edit to its parent, then apply the same empty flat fold. *)
+Section EmptyTwoLevelMap.
+Context {Digit Ref : Type}.
+Variable equal_digit : Digit -> Digit -> bool.
+Definition RadixEdit := ((Digit * Digit) * option Ref)%type.
+Definition branch_edits (parent : Digit) (edits : list RadixEdit) :=
+  map (fun d => (snd (fst d), snd d))
+      (filter (fun d => equal_digit parent (fst (fst d))) edits).
+Definition equal_path (a b : Digit * Digit) :=
+  equal_digit (fst a) (fst b) && equal_digit (snd a) (snd b).
+
+Theorem detached_empty_two_levels_match_guarded edits parent slot :
+  flat_children equal_digit (branch_edits parent edits) slot =
+  batch equal_path empty edits (parent, slot).
+Proof.
+  induction edits as [|[[high low] value] rest IH]; [reflexivity |].
+  change (flat_children equal_digit (branch_edits parent (((high, low), value) :: rest)) slot =
+    (if equal_digit parent high && equal_digit slot low then value
+     else batch equal_path empty rest (parent, slot))).
+  unfold branch_edits at 1. cbn [filter fst].
+  destruct (equal_digit parent high); cbn [map flat_children andb fst snd];
+    fold (branch_edits parent rest); [now destruct (equal_digit slot low) | exact IH].
+Qed.
+End EmptyTwoLevelMap.
+
 (* The Pool batch verifies dependencies before publication begins. An uncertain
    write ends this owner; recovery may select either complete root, never the
    new root over failed preparation. Device barriers are assumed, not proved. *)
