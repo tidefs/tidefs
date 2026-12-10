@@ -19633,14 +19633,34 @@ Preview and exact timing log SHA-256:
 `dd5d9e83b429a5ab8fbf452e8f11e659f8be22b4589141e21292b1f1ce44e317`,
 `091a393a04b9d94c8aa0a3f9f33c2e5dafb4df69936c9679d1916ec9b524b736`.
 
-**Taken — session six, one strict-prepare barrier for the pending mirror row.**
-Keep the predecessor's receiptless row outside the combined root prefix.
-On the unchanged, healthy direct mirror, test whether the same member's
-existing strict prepare can seal this one new row without a second sync.
-Require exact row and prefix readback on both members before either
-selector moves. Exercise cuts, faults on each member, mixed FUSE/ublk and
-matched timing. This does not claim reclaim folding, selector or layout
-changes, or the earlier combined-prefix candidate below.
+**Not shipped — seal the separate pending mirror row at strict prepare.**
+The installed `5406c33e7` preview kept the two writes separate but waited
+for only the existing full sync on each member. Two Linux KVM cuts (before
+that sync and after both row and prefix checks, before selection) and an
+injected `EIO` on each member left the previous receipt selected. Both failed
+flushes fenced retry. All four fresh boots verified the 64 MiB volume and
+its retained snapshot. Mixed FUSE/ublk recovery, clean export, and the
+held-credit case passed. The checked model is in `0effd8dd7`; these VM cuts
+do not demonstrate physical power-loss behavior.
+
+For 160 queue-depth-one, direct 4 KiB overwrites followed by `fdatasync`,
+all three matched arms reduced backing flushes from 1,600 to 1,280 and
+writes from 2,880 to 2,560; sectors stayed at 17,664. All nine benchmark
+arms reopened exact. The preview lost two of three rounds to the
+`893aadee9` control: medians were 48.219 writes/s and 27.325 ms p95 vs.
+64.499 and 20.677. OpenZFS measured 85.863 and 25.959 in this noisy set
+(26.784–279.872 writes/s). Do not ship the preview or count it as parity.
+The existing strict prepare remains. A lower flush count alone is not a
+sufficient reason for another version of this change.
+
+| Exact preview evidence, Linux `7.0.0-44-generic` | Identity |
+| --- | --- |
+| Default installed CLI SHA-256 | `47fccea4743d59e090b5d409e172766caf45cb3032f8fe75d54916d99a559af9` |
+| Workspace NAR | `sha256-iSKQdWfjW5/bPk6K1HyuVxqsJOFokF8CIapM7HP+N9w=` |
+| Control CLI SHA-256 | `391cade5f4e56e430607cbcd808aa18f13b91fc4246cacbd7c39d55875aad901` |
+| Cut and fault log SHA-256 | `611fd70e84da70dae82f0f1af9f2f558657fec31c80b27fb67997699828d9bd9` |
+| Matched timing log SHA-256 | `69ff3a416db288a33224834157354d2b8a46958b26eb77d53889880cc08ce049` |
+| Mixed cut and pressure log SHA-256 | `9841eefed26357d6c2ea1633538636b983d527436685c6322372b068c19a8084`, `a065823bcdd0c2ab6a9af84450fd08a75fa4f668c10fbc10fb324f0fbabf7d5b` |
 
 **Not shipped — append the pending predecessor row with the mirror root.**
 The `b7de814c3` preview saved a write and flush per member per request:
