@@ -12517,6 +12517,14 @@ block device appeared. This is not a physical-power or pinned-kernel test.
 | Instrumented post-seal fault module SHA-256 | `e53cede87ccce0fafc1a8b946a4442df1fe0835f3453b577d1e03f2c464f53e9` |
 | Evidence manifest SHA-256 | `b21bf5ac285c39ac5e7b30d7405912b37f0c4ae545bfabdb51a01514bc2a8f68` |
 
+**Taken — release integration (b851), native block ext4 cut and ublk recovery.**
+Run a mounted ext4 workload on the bounded replayable canonical volume
+under the installed native block driver. Create and close it through ublk,
+sync an ext4 file change through native block, cut the VM, and check exact
+files, metadata and ext4 consistency through cold ublk. This tests that
+filesystem-generated writes and barriers work beyond the raw-sector gate.
+It does not change ordinary Pool admission or overlapping FUSE work.
+
 ### M3/M7: reduce scalar kernel digest work during verification
 
 Do not land the fixed-round scalar BLAKE3 prototype. The proof checked
