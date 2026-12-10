@@ -10492,10 +10492,14 @@ The detach report counts the bypass even after recovery. This verifies
 recovery under an external ext4 limit, not a TideFS quota option, physical
 NVMe performance, or cluster-wide accounting.
 
-**Taken — Pool cache delivery, canonical local auxiliary capacity:** handle
-filesystem `ENOSPC` before a pack gets a name. Test a full disposable ext4
-tier, a live sibling, and recovery after space returns and the head advances.
-Keep link, directory sync, and retirement failures terminal.
+The canonical local follow worker can recover from `ENOSPC` during
+anonymous pack preparation. On a [full ext4 tier](../validation/auxiliary-project-quota/README.md#fill-the-shared-filesystem),
+the old worker stopped; the new worker withdrew its stale pack and cached
+the successor on the same live ublk device once space returned and the head
+advanced. The refused view stayed uncached. A held descriptor kept the
+retired inode charged, the sibling stayed cached, and both volumes reopened
+exact. The report distinguishes filesystem space from project quota.
+Link, directory sync, and retirement failures remain terminal.
 
 On anonymous `EDQUOT`, the follow worker withdraws its stale installed
 copy. The ordinary retirement checks

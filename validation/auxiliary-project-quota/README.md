@@ -73,3 +73,14 @@ Append `reuse-damaged` instead to corrupt a body frame before committing
 the change. At a 52 KiB limit, the read must fall back to the member and
 the next refresh must replace both packs. These are external ext4 limits,
 not native cache accounting or physical NVMe performance results.
+
+## Fill the shared filesystem
+
+Append `full` to exhaust the disposable ext4 tier without exceeding either
+project's limit. An overwrite on the first live ublk device must still
+commit to its member. The worker withdraws its stale pack, but the project
+still counts that inode while an independent descriptor holds it open.
+Freeing space does not retry the refused view. A later commit installs a
+pack on the same live device; the sibling stays cached and both members
+reopen with exact bytes. The detach report counts the filesystem refusal
+as `space_bypasses`, not `quota_bypasses`.
