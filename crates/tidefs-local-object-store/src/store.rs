@@ -9971,12 +9971,14 @@ impl LocalObjectStore {
         from: ObjectLocation,
         to: ObjectLocation,
     ) -> Result<InventoryInstall> {
-        let decoded = Self::read_raw_record_with_header(
-            &self.current_file, &self.root, self.capacity_bytes(), from,
+        let source = Self::read_raw_record_tail(
+            &self.current_file,
+            &self.root,
+            self.capacity_bytes(),
+            from,
         )?;
-        Self::write_inventory_only_put(
-            &self.current_file, &self.root, to, decoded.header, &decoded.payload,
-        )
+        let (payload, _) = source.verify(&self.root, from)?;
+        Self::write_inventory_only_put(&self.current_file, &self.root, to, source.header, payload)
     }
 
     /// Install one complete frame outside the replay stream. The allocator
@@ -11432,6 +11434,26 @@ impl LocalObjectStore {
         data_end: u64,
         location: ObjectLocation,
     ) -> Result<DecodedStoredRecord> {
+        let tail = Self::read_raw_record_tail(file, path, data_end, location)?;
+        let mut framing = io::Cursor::new(tail.bytes);
+        let decoded = decode_stored_record_after_header(
+            &mut framing,
+            path,
+            location.segment_id,
+            location.record_offset,
+            data_end,
+            tail.header_bytes,
+        )?;
+        validate_location_header(location, decoded.header)?;
+        Ok(decoded)
+    }
+
+    fn read_raw_record_tail(
+        file: &File,
+        path: &Path,
+        data_end: u64,
+        location: ObjectLocation,
+    ) -> Result<RawRecordTail> {
         let mut header = [0_u8; RECORD_HEADER_LEN];
         file
             .read_exact_at(&mut header, location.record_offset)
@@ -11464,17 +11486,12 @@ impl LocalObjectStore {
         file
             .read_exact_at(&mut tail, range.payload_offset)
             .map_err(|source| io_error("read_exact_at record", path, source))?;
-        let mut tail = io::Cursor::new(tail);
-        let decoded = decode_stored_record_after_header(
-            &mut tail,
-            path,
-            location.segment_id,
-            location.record_offset,
-            data_end,
-            header,
-        )?;
-        validate_location_header(location, decoded.header)?;
-        Ok(decoded)
+        Ok(RawRecordTail {
+            header: record,
+            header_bytes: header,
+            range,
+            bytes: tail,
+        })
     }
 
     fn read_location(&self, location: ObjectLocation) -> Result<Vec<u8>> {
@@ -12461,10 +12478,9 @@ struct InventoryInstall {
 
 impl InventoryInstall {
     fn verify_readback(self, file: &File, path: &Path, data_end: u64) -> Result<()> {
-        let observed = LocalObjectStore::read_raw_record_with_header(
-            file, path, data_end, self.destination,
-        )?;
-        if observed.record_digest != Some(self.digest) {
+        let observed = LocalObjectStore::read_raw_record_tail(file, path, data_end, self.destination)?;
+        let (_, digest) = observed.verify(path, self.destination)?;
+        if digest != Some(self.digest) {
             return Err(StoreError::InvalidOptions {
                 reason: "inventory-only record differs after sync",
             });
@@ -12473,11 +12489,41 @@ impl InventoryInstall {
     }
 }
 
+// Own the exact positioned read, not a second copy of its payload.
+struct RawRecordTail {
+    header: RecordHeader,
+    header_bytes: [u8; RECORD_HEADER_LEN],
+    range: CheckedRecordRange,
+    bytes: Vec<u8>,
+}
+
+impl RawRecordTail {
+    fn verify(
+        &self,
+        path: &Path,
+        location: ObjectLocation,
+    ) -> Result<(&[u8], Option<ProductionIntegrityDigest>)> {
+        // The entire range already fit in usize and was read exactly.
+        let len = (self.range.payload_end_offset - self.range.payload_offset) as usize;
+        let (payload, mut framing) = self.bytes.split_at(len);
+        let digest = verify_stored_record_tail(
+            &mut framing,
+            path,
+            location.segment_id,
+            self.header,
+            &self.header_bytes,
+            self.range,
+            payload,
+        )?;
+        validate_location_header(location, self.header)?;
+        Ok((payload, digest))
+    }
+}
+
 struct DecodedStoredRecord {
     header: RecordHeader,
     range: CheckedRecordRange,
     payload: Vec<u8>,
-    record_digest: Option<ProductionIntegrityDigest>,
 }
 
 fn checked_record_offset(base: u64, len: u64, segment_id: u64, record_offset: u64) -> Result<u64> {
@@ -12573,7 +12619,24 @@ fn decode_stored_record_after_header(
     let mut payload = vec![0_u8; payload_len];
     file.read_exact(&mut payload)
         .map_err(|source| io_error("read_exact payload", path, source))?;
-    let actual = checksum64(&payload);
+    verify_stored_record_tail(file, path, segment_id, header, &header_bytes, range, &payload)?;
+    Ok(DecodedStoredRecord {
+        header,
+        range,
+        payload,
+    })
+}
+
+fn verify_stored_record_tail(
+    file: &mut impl Read,
+    path: &Path,
+    segment_id: u64,
+    header: RecordHeader,
+    header_bytes: &[u8; RECORD_HEADER_LEN],
+    range: CheckedRecordRange,
+    payload: &[u8],
+) -> Result<Option<ProductionIntegrityDigest>> {
+    let actual = checksum64(payload);
     if actual != header.payload_checksum {
         return Err(StoreError::ChecksumMismatch {
             segment_id,
@@ -12592,6 +12655,7 @@ fn decode_stored_record_after_header(
     } else {
         None
     };
+    let record_offset = range.payload_offset - RECORD_HEADER_LEN_U64;
     let record_digest = if record_has_production_integrity_trailer(header.format_version) {
         let mut trailer = [0_u8; INTEGRITY_TRAILER_V2_LEN];
         file.read_exact(&mut trailer)
@@ -12605,8 +12669,8 @@ fn decode_stored_record_after_header(
         let actual = verify_integrity_trailer_v2(
             &decoded_trailer,
             header,
-            &header_bytes,
-            &payload,
+            header_bytes,
+            payload,
             &footer,
             segment_id,
             range
@@ -12622,12 +12686,7 @@ fn decode_stored_record_after_header(
         None
     };
 
-    Ok(DecodedStoredRecord {
-        header,
-        range,
-        payload,
-        record_digest,
-    })
+    Ok(record_digest)
 }
 
 fn validate_location_record(
@@ -14773,10 +14832,15 @@ mod block_device_open_tests {
                 .unwrap()
         };
         let expected = install(header);
+        let end = block_bootstrap_data_end();
+        let tail = LocalObjectStore::read_raw_record_tail(&file, &image, end, location).unwrap();
+        let (borrowed, digest) = tail.verify(&image, location).unwrap();
+        assert_eq!(borrowed, payload);
+        assert!(std::ptr::eq(borrowed.as_ptr(), tail.bytes.as_ptr()));
+        assert_eq!(digest, Some(expected.digest));
         header.compression_algorithm = 1;
         let other = install(header);
         file.sync_data().unwrap();
-        let end = block_bootstrap_data_end();
         // Both images are internally valid stored frames with the same
         // key, birth and payload. The codec field changes interpretation.
         assert!(other.verify_readback(&file, &image, end).is_ok());

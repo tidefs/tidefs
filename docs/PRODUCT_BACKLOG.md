@@ -4023,10 +4023,17 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
-**Taken — snajpagent, raw relocation readback copy:** verify the source and
-staged inventory-only destination from the positioned read buffer, without
-copying the payload into another allocation. Leave placement, failure
-admission, selectors, barriers, and ordinary raw reads unchanged.
+Raw inventory relocation now verifies the source and the staged destination
+from their positioned-read buffers. It no longer allocates and copies a
+second payload for either check. Baseline and candidate Linux loop-device
+runs used the same 384 KiB frame range. A damaged staged destination still
+refused selection and reopened the exact predecessor. A separate test
+confirmed that the verifier borrows the original bytes and refuses a
+different valid frame with the same key and birth. Ordinary raw reads,
+placement, barriers, and selectors retain their existing behavior. This
+removes userspace copies; it does not establish a throughput gain.
+Result log SHA-256:
+`f0c84b97fdbc083c2a93e8c2b52068b3a08eec1ec1a0bed4cf1c7a39a97e8425`.
 
 Linux raw inventory relocation writes the four shared frame slices without
 packing a second buffer. On a fresh loop device, the before/after trace

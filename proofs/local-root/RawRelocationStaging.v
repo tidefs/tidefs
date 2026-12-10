@@ -41,6 +41,33 @@ Theorem one_verified_selector_does_not_grant_append :
   ~ can_append AfterFirstSelector.
 Proof. discriminate. Qed.
 
+(* The positioned read returns a complete checked range. Both decoders
+   authenticate the same payload and framing before observing the digest.
+   This abstracts allocation, not byte decoding or media behavior. *)
+Section Readback.
+  Context {Byte Digest : Type}.
+  Variable verify : list Byte -> list Byte -> option Digest.
+  Variable equal : Digest -> Digest -> bool.
+
+  Definition inspect expected payload framing :=
+    match verify payload framing with
+    | Some observed => equal expected observed
+    | None => false
+    end.
+
+  Theorem borrowing_the_positioned_read_preserves_witness expected payload framing :
+    inspect expected (map (fun b => b) payload) framing =
+    inspect expected payload framing.
+  Proof. now rewrite map_id. Qed.
+
+  Theorem invalid_readback_cannot_select expected payload framing metadata :
+    verify payload framing = None ->
+    ~ selectable (advance true true (inspect expected payload framing) metadata).
+  Proof. intros Invalid. unfold inspect. now rewrite Invalid. Qed.
+End Readback.
+
 Print Assumptions staging_does_not_change_predecessor.
 Print Assumptions selection_requires_the_whole_durable_verified_stage.
 Print Assumptions one_verified_selector_does_not_grant_append.
+Print Assumptions borrowing_the_positioned_read_preserves_witness.
+Print Assumptions invalid_readback_cannot_select.
