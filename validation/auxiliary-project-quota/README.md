@@ -93,6 +93,14 @@ that limit the first replacement cannot fit alongside both existing
 packs. The worker must recover after one quota refusal by retiring the
 changed pack, keeping the later inode, and retrying on the same device.
 
+Append `selective-pressure-s3` and pass `TIDEFS_TEST_VERSITYGW` through
+`sudo` as the absolute path to the executable. This runs the same local
+quota pressure with a signed S3 mirror. The changed inode still occupies
+quota after unlink while a descriptor holds it. After close, the same
+ublk device uses the replacement without another write. The test checks
+all remote objects and restarts the member separately with the gateway
+stopped to check live and snapshot bytes.
+
 ## Share one project limit across two Pools
 
 Append `shared-project` to give both auxiliary directories the same ext4
