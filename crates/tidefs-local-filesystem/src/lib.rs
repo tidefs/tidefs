@@ -1095,16 +1095,10 @@ struct MutationDelta {
     intent_log_seq_at_begin: u64,
 }
 
-#[derive(Debug)]
-struct CoalescedBufferedWritePatch<'a> {
-    offset: u64,
-    bytes: &'a [u8],
-}
-
 fn dirty_patch_batch_allocation_bytes(
     grain: u32,
     new_size: u64,
-    patches: &[CoalescedBufferedWritePatch<'_>],
+    patches: &[ContentOverlayPatch<'_>],
 ) -> Result<u64> {
     if new_size == 0 || patches.is_empty() {
         return Ok(0);
@@ -11101,11 +11095,11 @@ impl PoolDatasetOwner {
 
     fn coalesced_write_buffer_patches<'a>(
         segments: impl ExactSizeIterator<Item = (u64, &'a [u8])>,
-    ) -> Vec<CoalescedBufferedWritePatch<'a>> {
+    ) -> Vec<ContentOverlayPatch<'a>> {
         let mut patches = Vec::with_capacity(segments.len());
         for (offset, bytes) in segments {
             debug_assert!(!bytes.is_empty());
-            patches.push(CoalescedBufferedWritePatch { offset, bytes });
+            patches.push(ContentOverlayPatch { offset, bytes });
         }
         patches
     }
@@ -11160,7 +11154,7 @@ impl PoolDatasetOwner {
 
     fn coalesced_patch_ranges(
         &self,
-        patches: &[CoalescedBufferedWritePatch<'_>],
+        patches: &[ContentOverlayPatch<'_>],
     ) -> Result<Vec<(u64, u64)>> {
         let mut ranges = Vec::with_capacity(patches.len());
         for patch in patches {
@@ -11223,7 +11217,7 @@ impl PoolDatasetOwner {
         &mut self,
         inode_id: InodeId,
         old_record: InodeRecord,
-        patches: &[CoalescedBufferedWritePatch<'_>],
+        patches: &[ContentOverlayPatch<'_>],
         new_size: u64,
         pending_record: Option<InodeRecord>,
         mut detached: Option<PreparedFileChunks>,
@@ -11239,13 +11233,6 @@ impl PoolDatasetOwner {
             planned_record.data_version = planned_tick;
             planned_record.metadata_version = planned_tick;
         }
-        let content_patches: Vec<ContentOverlayPatch<'_>> = patches
-            .iter()
-            .map(|patch| ContentOverlayPatch {
-                offset: patch.offset,
-                bytes: &patch.bytes,
-            })
-            .collect();
         Self::ensure_file_like_content(inode_id, &old_record)?;
         let reader = self.mounted_content_reader();
         let retained = detached.as_mut().and_then(|prepared| prepared.retained_manifest.take());
@@ -11257,7 +11244,7 @@ impl PoolDatasetOwner {
         let planned_entries = planned_chunk_allocation_entries_for_patch_batch_layout(
             old_layout,
             &planned_record,
-            &content_patches,
+            patches,
             true,
         )?;
         #[cfg(feature = "policy-observation")]
@@ -11300,7 +11287,7 @@ impl PoolDatasetOwner {
                             inode_id,
                             old_record: &old_record,
                             new_record: &record,
-                            patches: &content_patches,
+                            patches,
                             allow_holes: true,
                             dedup_index: &mut dedup,
                             #[cfg(feature = "quorum-write")]
@@ -11322,7 +11309,7 @@ impl PoolDatasetOwner {
                 record.metadata_version = record.data_version;
                 if self.filesystem.allocator_policy.content_capacity_bytes != u64::MAX {
                     let entries = planned_chunk_allocation_entries_for_patch_batch_layout(
-                        old_layout, &record, &content_patches, true,
+                        old_layout, &record, patches, true,
                     )?;
                     self.ensure_content_capacity_with_planned_inode(Some(inode_id), entries)?;
                 }
