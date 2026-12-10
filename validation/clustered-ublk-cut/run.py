@@ -638,7 +638,7 @@ class Lab:
                                 segment and segment[1] == 19201 and segment[2] == 2):
                             self.learner_dials[slot] += 1
                         if (self.require_candidate_leader and slot == 1 and dest == 6 and
-                                tcp and tcp[1] == 19201):
+                                segment and segment[1] == 19201):
                             # The remaining original cannot solicit the candidate's vote,
                             # but can vote for it and accept entries on its connections.
                             continue
