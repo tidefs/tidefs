@@ -13699,14 +13699,24 @@ writer returned. `VolumeEnrollment.v` checks the transitions assuming
 ordered durable publication; the tests did not cut at an individual storage
 instruction or qualify physical RDMA.
 
-**Taken — session nine, clustered block roster:** seal the exact three
-authenticated voter identities at canonical block enrollment. Reopen only
-with the sealed roster, and require the same seal on peer control messages
-before they can reach Raft. Scope: fixed canonical block roster,
-canonical journal startup, peer control binding, proof and installed tests.
-Do not treat an address change as a new member nor editing identities as
-replacement. FUSE, holder admission, append/commit scheduling and dynamic
-membership are outside this slice.
+**Canonical block journals seal the initial roster.** `098353ee2` refuses
+roster drift on reopen and rejects consensus messages from conflicting
+rosters even when two voters still pin each other. The installed package
+from `efc33d717` refused a changed incarnation on reopen and on `--create`.
+Separate Linux kernels recovered eight exact blocks after restart via RXE
+and refused a live minority write without discarding the old grant. This
+does not authorize membership changes or qualify physical RDMA.
+
+**Taken — session nine, clustered block deployment:** replace independent
+canonical block voter start arguments with one validated deployment file
+for the seed, peers, holder services and public holder enrollments. Require
+an explicitly selected slot and local device, journal and private-key
+paths; do not copy private keys into the deployment document or give it
+authority to replace a sealed member. Provide a non-mutating check and
+cut over real block voter startup and its active callers. Keep control-only
+and FUSE commands and holder/data-plane behavior unchanged. Device
+installation, generation of production credentials, live status and
+membership changes are subsequent slices.
 
 **Taken — release integration agent:** qualify the first quorum-backed
 canonical FUSE mutation and readback. Use the same logical filesystem
