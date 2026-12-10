@@ -66,3 +66,16 @@ Theorem unselected_parent_never_changes_file old new checked :
   recover_file old new false checked = Some old.
 Proof. reflexivity. Qed.
 Print Assumptions complete_parent_bundle_needs_the_same_stable_frontier.
+
+(* Adapter transitions for an ordinary write-through reply. A stable
+   append is not yet a filesystem write, and neither is a cache update. *)
+Inductive write_reply := WaitWrite | RefuseWrite | AckWrite.
+Definition reply_write_through (handle_current accepted projected : bool) :=
+  if handle_current then
+    if accepted && projected then AckWrite else WaitWrite
+  else RefuseWrite.
+
+Theorem write_through_ack_requires_current_accepted_and_projected h a p :
+  reply_write_through h a p = AckWrite -> h = true /\ a = true /\ p = true.
+Proof. destruct h, a, p; cbn; try discriminate; auto. Qed.
+Print Assumptions write_through_ack_requires_current_accepted_and_projected.

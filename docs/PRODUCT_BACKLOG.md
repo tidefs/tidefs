@@ -3165,10 +3165,24 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, ordinary FUSE write-through first chunk:** test the
-non-`O_DIRECT` carrier against the detached append. Preserve ordinary
-adapter dirty-range and cache reconciliation, and leave negotiated
-kernel writeback-cache and buffered-close batching unchanged.
+**Ordinary FUSE write-through first chunk, private candidate:** Linux
+runtime `3cc0860d5` accepted 64 KiB `pwrite` without `O_DIRECT` on the
+same single-member detached route. While A's combined manifest append
+was held, B reached the same member. On a second Pool, B also completed
+`fsync` before A's release. Ordinary cached reads saw the exact bytes
+after each WRITE reply and before file sync. Clean reopen matched both
+files. A process cut with the entire append durable but no root selection
+recovered both predecessors. Three buffered candidate runs, a same-binary
+control with detachment disabled, and four direct-path regression runs
+passed (fixture `729a9b3a8`).
+
+The control replied to WRITE after buffering; its later `fsync` held the
+owner and blocked B from the member until release. This comparison shows
+independent member progress, not a WRITE latency gain: the trial moves
+body materialization earlier. It leaves negotiated kernel writeback-cache,
+small writes and overwrites, ordinary buffered-close batching, and root
+selection unchanged. Keep the runtime off `master` and compare at matched
+durability before drawing a performance conclusion.
 
 **Detached first-chunk manifest append, private candidate:** Linux FUSE
 runtime `65b823c8a` carried the body locator, its receipt, the manifest,

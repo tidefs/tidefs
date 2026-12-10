@@ -1874,6 +1874,17 @@ selected root. [DetachedReceiptFrontier.v](../../proofs/local-root/DetachedRecei
 models ticket retirement and the separate selection decision. The trial
 leaves normal manifest fallback and root selection on their existing paths.
 
+Allow an ordinary write-through request to use the qualified first-chunk
+route without requiring `O_DIRECT`. After filesystem acceptance, run the
+same adapter dirty-range and cache transition as the synchronous
+write-through path before publishing the FUSE reply. Do not use the
+ordinary append admission gate for a detached body: it can run on a
+reserved disjoint range while another append holds the frontier. The
+body still needs writable authority and capacity admission. Keep requests
+that depend on kernel writeback-cache, cache fill, append or synchronous
+open flags on their existing paths. Moving body materialization to WRITE
+changes its latency boundary; compare both modes through explicit sync.
+
 On the local Linux import path, pass the provider a shared lock on the
 exact admitted import record. Takeover and clean export require the
 conflicting exclusive lock. The provider must retain that open file
