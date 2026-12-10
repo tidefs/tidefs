@@ -2750,6 +2750,33 @@ checks that an incomplete selector read cannot authorize descriptor access
 or cause fencing without mismatch evidence. It does not model the kernel or
 media.
 
+#### Reuse named-volume space on a standalone direct raw mirror
+
+The Pool Runtime traces the current root, its retained snapshots and clones,
+its pending reclaim plans, and the exact detached volume views. The Pool checks
+both live canonical receipt selectors and the exact indexed root and receipt
+on each member. Only roots from the authenticated selected ancestry nominate
+obsolete records. A cut can leave ancestry on just one member, so scan both;
+a prepare without selection does not nominate anything.
+
+Each Store plans and selects its own inventory with the existing raw barriers.
+Only exact payload/receipt pairs outside the retained graph can disappear. An
+unselected member can keep its old inventory, including obsolete pairs, without
+changing the selected Pool root. A later canonical publication still requires
+the successor to prove the lagging member's exact current receipt as its parent;
+the lagging receipt's own parent need not survive the inventory change.
+
+[PoolCheckpointRetention.v](../../proofs/local-root/PoolCheckpointRetention.v)
+checks the omission and parent-match rules given authenticated ancestry, exact
+roster observations and a complete protected set. It does not show that the Rust
+walk found all references or that a real device honored its barriers. The ublk
+cut-and-resume gate checks those boundaries for a fixed working set on Linux
+virtio block. Mounted FUSE retirement and administrative topology changes are
+outside that gate. An administrative readmission that enumerates obsolete
+placement receipts can still refuse a mixed inventory; it must not ignore a
+missing copy of a live object. This needs a separate reachability-aware check
+through the mounted owner, not a weaker strict receipt read.
+
 #### Admit standalone idle retirement without spending the pressure path
 
 Standalone ublk currently calls the same retirement operation from its idle

@@ -19496,12 +19496,39 @@ were omitted. Live and reopened volume bytes matched. This bounds retry
 memory, not remote occupancy or durability; the test used the canonical
 volume owner and signed HTTP requests, not a mounted ublk device.
 
-**Taken — session six, standalone named-volume reuse on a direct raw mirror.**
-Run the existing fixed-working-set ublk cut and cold-reopen gate with two
-raw members. Keep the original attachment and a retained snapshot while
-writes cross the append window. If reuse fails, isolate the standalone
-named-volume retirement and admission path before changing it. This does
-not claim mounted refill, raw geometry, selector redesign, or live packs.
+**Shipped — standalone named-volume space reuse on a direct raw mirror.**
+The default Nix install from `9468c632d2f1477662e3d89af6a67e30515b1f0c`
+completed 4,096 synced 4 KiB overwrites through the original ublk descriptor
+on Linux `7.0.0-44-generic` KVM. The 8 MiB named volume, retained snapshot,
+and two 16 MiB virtio raw members matched the failing control. It also wrote a
+previously empty block after write 3,072. Both member inventories reached epoch
+9. A whole-VM cut and a fresh boot verified the exact acknowledged bytes, guard,
+unwritten block, exact snapshot rollback, and both `EXPORTED` labels.
+
+A second arm cut after both new inventory selectors were durable on the first
+member, before the second member advanced. The inventories were at epochs 2
+and 1, with 671 writes acknowledged. A fresh standalone attachment verified
+those bytes, continued with write 672, and completed all 4,096 writes. Both
+inventories converged at epoch 9. A second cut and cold boot again verified
+exact data, snapshot rollback and clean export. The singleton arm also passed.
+The focused canonical-receipt regression covers a later cut during root
+publication when the lagging member's own parent has already been pruned.
+
+| Installed master evidence | Identity |
+| --- | --- |
+| Source archive SHA-256 | `ae64b1f0ab97192dcd02f1e81dc7880801248c1636c3cc0601ff7c93a1d23e4c` |
+| CLI SHA-256 | `ad30eb24b927fcfd495e2fd9ed0505dc8a1b5a17eb42530fd129d1c670f26bfe` |
+| Workspace NAR | `sha256-BNOhdoE5R/p9MtyCH1GryKBkrW3i/d+TSS5tiKz9iRE=` |
+| Three-arm gate log SHA-256 | `cea09647dbd18b0e402f71d2589c12e863a1dbc0a1b21add6b676ee39dab425b` |
+
+This verifies reuse and recovery on the standalone two-member path at this
+working set, not physical power loss, sustained mixed mounted refill, or
+OpenZFS performance parity. **Open — administrative readmission after mixed
+inventory:** the strict mounted `device online` path enumerates discoverable
+receipts and may refuse if a lagging member still lists a pair the other member
+retired. The standalone resume check converges the inventories, but does not
+exercise that path. Reproduce stand-alone to mounted handoff on a mixed pair;
+keep missing reachable data a hard refusal when admitting obsolete remnants.
 
 The default Nix install from `afc020411` returned write-time `ENOSPC`
 on overwrite 1,298 of 32 fixed 4 KiB pages (sync after each overwrite).
