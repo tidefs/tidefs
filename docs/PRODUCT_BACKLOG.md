@@ -13450,10 +13450,41 @@ performance and physical recovery remain open.
 | `7.0.0-44-generic` module SHA-256 | `07905fdce198bce9e9e352564dc1d9d58783f2f97efe0b168f6cc38f6776d11d` |
 | Comparison and build manifest SHA-256 | `49b67969f749321415146a4fa78d995cd8d3d6bf98c635985c51274da9273b53` |
 
-**Taken — release integration (b851), native checkpoint worker runtime attribution.**
-Split the native replayable checkpoint command into launch/exit, ioctl
-wait, and worker CPU/wall time on the same cold-verified workload. Keep
-instrumentation off the production path and retain both durability steps.
+### M3/M7: native checkpoint worker is CPU-bound in repeatable samples
+
+Six alternating TideFS/OpenZFS pairs with the installed package and a
+scratch diagnostic module cold-verified all 2,048 blocks and reopened
+the exact native root. The command queue and wake spans were each below
+0.06 ms. The worker spent a median 12.372 ms on CPU. The measurement did
+not reproduce the earlier 29–32 ms native command outliers.
+
+| Native command span | Median (ms) | Trial range (ms) |
+| --- | ---: | ---: |
+| Entire command | 17.784 | 17.586–17.939 |
+| Dispatch to worker entry | 0.039 | 0.034–0.045 |
+| In worker, wall time | 13.363 | 13.201–13.448 |
+| In worker, CPU time | 12.372 | 12.086–12.677 |
+| In worker, wall minus CPU | 0.953 | 0.699–1.300 |
+| Worker completion to ioctl wake | 0.053 | 0.050–0.056 |
+| Rest of command (outside dispatch/wake span) | 4.312 | 4.195–4.497 |
+
+The worker CPU figure uses the kernel's adjusted task CPU time. The
+remaining command time includes process startup, CLI work, ioctl
+entry/exit outside the measured span, and process exit; it is not pure
+launch overhead. The follow-up backing sync took 1.592 vs. 1.553 ms
+(TideFS vs. OpenZFS), and the combined time was 19.355 vs. 5.722 ms.
+Do not change the ordered worker or the backing sync on this evidence.
+The worker and BLAKE3 costs support reducing independently authenticated
+frame work within a single inspection only if the existing checks still
+hold. This does not qualify performance or explain the prior outliers.
+
+| Exact artifact | Identity |
+| --- | --- |
+| Source | `tidefs/tidefs@129c582f284425f70529238f2c0650052a5b72ac` |
+| Workspace NAR | `sha256-XQtxP858kWkclM3znfdIVdegAHKIxsu20nugWhzyGWU=` |
+| Installed CLI SHA-256 | `d312f16db0b8e8a2572e97745d90a5246586052f224691ec818a5b4bfd4931b3` |
+| Diagnostic `7.0.0-44-generic` module SHA-256 | `a056062af16be19c2fc6253f3901dd5ca8b5fea66d84c92aeff4b8abc046e538` |
+| Comparison, build and instrumentation manifest SHA-256 | `1c5a6f592eca3b5f7a3fa0f4653906f5dfe887bacf6c3bc694890faf8309c6fd` |
 
 ### M3/M7: reduce scalar kernel digest work during verification
 
