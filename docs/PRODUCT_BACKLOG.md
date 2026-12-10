@@ -15653,6 +15653,12 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
+**Taken — session six:** avoid a trial encoding of the canonical Pool root
+when flushing an ordinary named volume whose row and member-frontier count
+stay fixed. Share the existing serial filesystem rebake sizing rule in
+Pool Runtime; keep Store admission, selectors, barriers, and semantic
+volume-root encoding unchanged.
+
 **Standalone sibling disks stay live while Linux refuses their stop.**
 The installed `de4914ab8` control removed a sibling with an open descriptor
 when the original owner received `SIGTERM`. `9930419d9` makes each sibling
