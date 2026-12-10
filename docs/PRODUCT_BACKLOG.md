@@ -6902,6 +6902,13 @@ checks correspondence, not electrical loss or execution on an FPGA.
 
 ### M2: mirror replacement after VM loss on the installed guest-carrier package
 
+**Taken — release integration (b851), real-loop overlap through foreground import.**
+Move the real-loop initial-import and live replacement/rebuild fixtures to
+`pool import --foreground`. Check overlap refusal before writes, including
+remapping a pending replacement at the same locator after owner loss, and
+verify the original disjoint mapping can resume. Scope: these two validation
+runners and their documentation, not owner lifecycle implementation.
+
 **Mirror rebuild through supervised import.** Both whole-VM cuts passed
 with the offline default package from
 `tidefs/tidefs@b0b8fe2a6716182468a50ef3c5cfefa4d111cc90` installed in a fresh
