@@ -194,12 +194,12 @@ volume|clone)
     ;;
 resize)
     # Spend the remaining unclaimed credit through the existing catalog gate.
-    # Then try a partial-chunk shrink of a detached volume with a written tail.
+    # Then shrink a detached volume with a hole after its last written page.
     "$0" volume
     for member in $member_disks; do $bb sync "/dev/$member"; done
     before=$(member_sectors)
     rc=0
-    tidefsctl volume resize "$pool/spare" --size 1052672 > /resize.log 2>&1 || rc=$?
+    tidefsctl volume resize "$pool/spare" --size 1056768 > /resize.log 2>&1 || rc=$?
     after=$(member_sectors)
     $bb cat /resize.log
     [ "$rc" = 1 ]; $bb grep -Fiq 'no space left on device' /resize.log

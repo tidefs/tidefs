@@ -1756,11 +1756,8 @@ impl PoolRuntime {
 
     /// Commit new exact geometry for one named volume.
     ///
-    /// Shrink rewrites the sparse map before the new volume root becomes
-    /// reachable. Every chunk beyond the new end is removed, and bytes after
-    /// a partial final chunk are zeroed so a later grow cannot expose the
-    /// discarded tail. Grow changes only committed geometry; newly admitted
-    /// sparse ranges therefore read as zeroes.
+    /// Shrink only an unexported volume whose removed range has no mappings.
+    /// A later grow exposes sparse zeroes without changing retained bytes.
     pub fn resize_volume(&mut self, path: &str, capacity_bytes: u64) -> Result<VolumeResizeResult> {
         self.ensure_publishable()?;
         if self.pending_metadata.is_some() {
@@ -1778,10 +1775,14 @@ impl PoolRuntime {
             ));
         }
 
+        if capacity_bytes < volume.root.geometry.capacity_bytes {
+            check_volume_shrink_tail(&self.pool, &volume.root, capacity_bytes)?;
+        }
+
         let generation = next_generation(volume.root.generation)?;
         let resize_generation = next_generation(volume.root.resize_generation)?;
         let mut objects = Vec::new();
-        let mut map_root = prepare_volume_map_depth(
+        let map_root = prepare_volume_map_depth(
             &self.pool,
             volume.dataset_id,
             volume.root.map_root,
@@ -1789,20 +1790,6 @@ impl PoolRuntime {
             geometry.map_level(),
             &mut objects,
         )?;
-        if geometry.capacity_bytes < volume.root.geometry.capacity_bytes {
-            let last_chunk = geometry.chunk_count() - 1;
-            let tail_blocks = (geometry.capacity_bytes % VOLUME_CHUNK_SIZE as u64)
-                / volume_ranges::BLOCK as u64;
-            map_root = prepare_volume_map_shrink(
-                &self.pool,
-                volume.dataset_id,
-                map_root,
-                geometry.map_level(),
-                last_chunk,
-                (tail_blocks != 0).then_some(tail_blocks as u16),
-                &mut objects,
-            )?;
-        }
 
         let next_root = VolumeRoot {
             geometry,
@@ -5326,9 +5313,8 @@ fn rewrite_volume_map_node(
     Ok(Some(reference))
 }
 
-/// Growth adds zero digits to old indices. Shrink drops high digits: only
-/// child zero can contain any retained index. The caller must still prune
-/// the retained subtree to the exact new capacity before publication.
+/// Growth adds zero digits to old indices. After the shrink admission check,
+/// only child zero can exist at each removed level.
 fn prepare_volume_map_depth(
     pool: &Pool,
     id: DatasetId,
@@ -5359,65 +5345,36 @@ fn prepare_volume_map_depth(
     Ok(Some(reference))
 }
 
-/// Rewrite only the boundary path; complete subtrees to its left retain
-/// their exact references, and subtrees to its right are never read.
-fn prepare_volume_map_shrink(
-    pool: &Pool,
-    id: DatasetId,
-    current: Option<ImmutableObjectRef>,
-    level: u8,
-    last_chunk: u64,
-    tail_blocks: Option<u16>,
-    objects: &mut Vec<(ObjectKey, Vec<u8>)>,
-) -> Result<Option<ImmutableObjectRef>> {
-    let Some(reference) = current else {
-        return Ok(None);
+/// Walk only the rightmost authenticated path. An internal node has at
+/// least one child and a leaf at least one ordered, nonempty span. The end
+/// of the last span therefore bounds every committed mapping, even if its
+/// payload bytes are all zero. No map edits are prepared on refusal.
+fn check_volume_shrink_tail(pool: &Pool, root: &VolumeRoot, capacity_bytes: u64) -> Result<()> {
+    let Some(mut reference) = root.map_root else {
+        return Ok(());
     };
-    let mut node = load_volume_map_node(pool, reference, level)?;
-    let shift = u32::from(level) * 8;
-    let slot = ((last_chunk >> shift) & 0xff) as u8;
-    let before = node.children.len();
-    node.children.retain(|&digit, _| digit <= slot);
-    let mut changed = node.children.len() != before;
-    if let Some(&child) = node.children.get(&slot) {
-        let replacement = if level > 0 {
-            let boundary_subtree_is_full = last_chunk & ((1_u64 << shift) - 1) == (1_u64 << shift) - 1;
-            if boundary_subtree_is_full && tail_blocks.is_none() {
-                Some(child)
-            } else {
-                prepare_volume_map_shrink(
-                    pool, id, Some(child), level - 1, last_chunk, tail_blocks, objects,
-                )?
-            }
-        } else if let Some(end) = tail_blocks {
-            let mut spans = volume_leaf_spans(pool, child)?;
-            if spans.last().is_some_and(|span| span.end() > end) {
-                volume_ranges::replace(&mut spans, end, volume_ranges::BLOCKS, None);
-                prepare_volume_leaf(id, &spans, objects)
-            } else {
-                Some(child)
-            }
-        } else {
-            Some(child)
-        };
-        if replacement != Some(child) {
-            changed = true;
-            if let Some(replacement) = replacement {
-                node.children.insert(slot, replacement);
-            } else {
-                node.children.remove(&slot);
-            }
-        }
+    let mut chunk = 0;
+    for level in (0..=root.geometry.map_level()).rev() {
+        let node = load_volume_map_node(pool, reference, level)?;
+        let (&digit, &child) = node.children.last_key_value().ok_or(
+            PoolRuntimeError::InvalidVolume("empty volume-map node"),
+        )?;
+        chunk = (chunk << 8) | u64::from(digit);
+        reference = child;
     }
-    if !changed {
-        return Ok(Some(reference));
+    let spans = volume_leaf_spans(pool, reference)?;
+    let span = spans.last().ok_or(PoolRuntimeError::InvalidVolume("empty volume leaf"))?;
+    let last_end = chunk
+        .checked_mul(VOLUME_CHUNK_SIZE as u64)
+        .and_then(|offset| offset.checked_add(u64::from(span.end()) * volume_ranges::BLOCK as u64))
+        .ok_or(PoolRuntimeError::InvalidVolume("volume map exceeds maximum capacity"))?;
+    if last_end > root.geometry.capacity_bytes {
+        return Err(PoolRuntimeError::InvalidVolume("volume map extends past committed capacity"));
     }
-    if node.children.is_empty() {
-        return Ok(None);
+    if last_end > capacity_bytes {
+        return Err(PoolRuntimeError::InvalidVolume("shrink would remove mapped tail blocks; discard the tail first"));
     }
-    let (reference, bytes) = encode_volume_map_ref(id, &node);
-    objects.push((reference.object_key, bytes));
-    Ok(Some(reference))
+    Ok(())
 }
 
 fn encode_volume_map_ref(id: DatasetId, node: &VolumeMapNode) -> (ImmutableObjectRef, Vec<u8>) {
@@ -7583,7 +7540,7 @@ mod tests {
     }
 
     #[test]
-    fn volume_resize_shrink_regrow_preserves_prefix_and_zeroes_removed_tail() {
+    fn volume_resize_refuses_mapped_tail_then_shrinks_an_unmapped_tail() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
         create_volume(&mut owner, "vol", 8);
@@ -7599,6 +7556,10 @@ mod tests {
         volume.flush(&mut owner).unwrap();
 
         let shrink_bytes = VOLUME_CHUNK_SIZE as u64 + 4096;
+        assert!(owner.resize_volume("vol", shrink_bytes).is_err());
+        volume.zero_blocks(&owner, blocks_per_chunk as u64 + 4, 1).unwrap();
+        volume.zero_blocks(&owner, 2 * blocks_per_chunk as u64, 1).unwrap();
+        volume.flush(&mut owner).unwrap();
         let result = owner.resize_volume("vol", shrink_bytes).unwrap();
         assert_eq!(result.geometry.capacity_bytes, shrink_bytes);
         assert_eq!(result.resize_generation, 2);
@@ -7710,6 +7671,10 @@ mod tests {
         volume.flush(&mut owner).unwrap();
         owner.create_volume_snapshot("vol@large").unwrap();
 
+        assert!(owner.resize_volume("vol", boundary - 4096).is_err());
+        let mut volume = owner.open_volume("vol").unwrap();
+        volume.zero_blocks(&owner, high - 1, 2).unwrap();
+        volume.flush(&mut owner).unwrap();
         owner.resize_volume("vol", boundary - 4096).unwrap();
         let mut owner = reopen(owner);
         let volume = owner.open_volume("vol").unwrap();
@@ -10077,7 +10042,7 @@ mod tests {
                 "create" => owner.create_volume("refused", DatasetId::from_bytes([13; 16]),
                     4 << 20, Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).map(|_| ()),
                 "clone" => owner.create_volume_clone("refused", "source@kept").map(|_| ()),
-                "resize" => owner.resize_volume("source", 1024 * 1024 + 4096).map(|_| ()),
+                "resize" => owner.resize_volume("source", 1024 * 1024 + 2 * 4096).map(|_| ()),
                 _ => unreachable!(),
             };
             let after = owner.pool().raw_member_next_records();
@@ -10123,7 +10088,7 @@ mod tests {
         let selected = *owner.dataset_root(id).unwrap();
         let capacity = owner.open_volume("vol").unwrap().geometry();
         let births = owner.pool().raw_member_next_records();
-        let next = VOLUME_CHUNK_SIZE as u64 + 4096;
+        let next = 2 * VOLUME_CHUNK_SIZE as u64 + 4096;
         assert!(matches!(
             owner.resize_volume("vol", next),
             Err(PoolRuntimeError::Store(StoreError::NoSpace))

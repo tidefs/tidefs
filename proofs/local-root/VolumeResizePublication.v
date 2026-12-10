@@ -220,3 +220,33 @@ Proof. reflexivity. Qed.
 Print Assumptions unselected_release_starts_no_reclaim.
 Print Assumptions selected_release_defers_reclaim_with_live_credit.
 Print Assumptions selected_release_allows_reclaim_without_live_credit.
+
+(* A verified sparse map presents the highest mapped block, independently of
+   its payload. The removed interval is a hole iff that block is below the
+   new end. Retained snapshots have their own immutable maps and geometry. *)
+Definition shrink_ready (limit : nat) (highest : option nat) : bool :=
+  match highest with Some block => block <? limit | None => true end.
+
+Lemma protected_tail_cannot_append credit protected maps semantic root limit block selected :
+  limit <= block ->
+  appended (step credit protected maps semantic root (shrink_ready limit (Some block)) selected) = false.
+Proof.
+  intro H. unfold shrink_ready. rewrite (proj2 (Nat.ltb_ge _ _) H).
+  unfold step. destruct (admission credit protected maps semantic root); reflexivity.
+Qed.
+
+Lemma protected_tail_keeps_predecessor credit protected maps semantic root limit block old next selected :
+  limit <= block ->
+  visible (step credit protected maps semantic root (shrink_ready limit (Some block)) selected) old next = old.
+Proof.
+  intro H. unfold shrink_ready. rewrite (proj2 (Nat.ltb_ge _ _) H).
+  apply refused_plan_leaves_predecessor.
+Qed.
+
+Lemma admitted_shrink_keeps_all_mappings limit highest block :
+  block <= highest -> shrink_ready limit (Some highest) = true -> block < limit.
+Proof. simpl. intros H S. apply Nat.ltb_lt in S. lia. Qed.
+
+Print Assumptions protected_tail_cannot_append.
+Print Assumptions protected_tail_keeps_predecessor.
+Print Assumptions admitted_shrink_keeps_all_mappings.

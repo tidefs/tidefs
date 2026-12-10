@@ -2,10 +2,12 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/fs.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -293,6 +295,10 @@ static void volume_map(const char *phase, const char *path)
         map_page(fd, boundary, 0, 0);
         map_page(fd, boundary - FRAME, 0x28, 1);
         map_page(fd, boundary, 0x39, 1);
+        CHECK(fsync(fd) == 0);
+    } else if (!strcmp(phase, "volume-map-discard-tail")) {
+        uint64_t discard[] = {boundary - FRAME, 2 * FRAME};
+        CHECK(ioctl(fd, BLKDISCARD, discard) == 0);
         CHECK(fsync(fd) == 0);
     } else {
         map_page(fd, 0, 0x17, 0);

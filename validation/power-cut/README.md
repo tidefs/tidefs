@@ -413,8 +413,8 @@ reused space or that the workload can run indefinitely.
 Run `--mixed-resize-pressure` to check a detached-volume shrink under the
 same FUSE Pool owner. After `vol detach` acknowledges close, add volumes
 until catalog admission refuses without writing. Then request a shrink
-from 8 MiB to 1 MiB plus one 4 KiB block. The shrink must return `ENOSPC`
-without writing any member sectors. After export and a fresh boot, verify
+from 8 MiB to 1 MiB plus two 4 KiB blocks, keeping the last mapped page.
+The shrink must return `ENOSPC` without writing any member sectors. After export and a fresh boot, verify
 the exact admitted catalog, the original 8 MiB geometry, and the synced
 bytes and holes on both carriers.
 Use `--ordinary-ublk-map` for successful resize, regrowth and rollback.
@@ -471,8 +471,9 @@ With `--mixed-pressure-mirror --mixed-hold-pressure resize`, fill the catalog
 up to its first refusal, then try to shrink a detached 8 MiB sibling while
 the FUSE write is still held. Require `ENOSPC` before any writes to either
 member. After syncing the original FUSE descriptor, attach the sibling and
-check its Linux disk size and the page that the refused shrink would have
-removed. Repeat those checks in the fresh guest.
+check its Linux disk size and the last mapped page. The shrink target
+leaves that page in bounds so the refusal exercises Pool space admission,
+not the mapped-tail check. Repeat those checks in the fresh guest.
 
 ## Local import after PID reuse
 

@@ -504,7 +504,8 @@ if [ "$mode" = pressure-resize ]; then
     sectors_written() { $bb awk '{print $7}' /sys/block/vda/stat; }
     before=$(sectors_written)
     rc=0
-    tidefsctl volume resize "$pool/v" --size 1052672 >/resize.log 2>&1 || rc=$?
+    # Keep the guard at page 257. This test must reach space admission.
+    tidefsctl volume resize "$pool/v" --size 1056768 >/resize.log 2>&1 || rc=$?
     $bb cat /resize.log
     after=$(sectors_written)
     [ "$rc" = 1 ]; $bb grep -Fiq 'no space left on device' /resize.log

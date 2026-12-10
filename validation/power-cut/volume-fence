@@ -792,6 +792,14 @@ map-reopen)
     m2-consumer volume-map-exact /dev/ublkb0
     close_disk
     tidefsctl snapshot create "$volume@large" --devices /dev/vda
+    if tidefsctl volume resize "$volume" --size 268431360 --devices /dev/vda >/resize.log 2>&1; then
+        echo M2:ublk-volume-map-shrank-mapped-tail; exit 1
+    fi
+    $bb grep -Fq 'shrink would remove mapped tail blocks' /resize.log
+    attach
+    m2-consumer volume-map-exact /dev/ublkb0
+    m2-consumer volume-map-discard-tail /dev/ublkb0
+    close_disk
     tidefsctl volume resize "$volume" --size 268431360 --devices /dev/vda
     tidefsctl volume resize "$volume" --size 268439552 --devices /dev/vda
     attach
