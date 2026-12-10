@@ -12411,6 +12411,15 @@ hashes match the comparison.
 | Backup fault module SHA-256 | `d2780f20b752b0b5a9946f541529bd39ba31435efe3604cec4afd714e2747d2c` |
 | Evidence manifest SHA-256 | `f60e2b161a0af96093ba5977bd5ddad07067e06f8594bf8f53274a5d77a8e275` |
 
+**Taken — release integration (b851), native replayable post-seal graph verification.**
+Try retaining the exact edge set from the fully inspected prospective graph.
+After the seal, re-read the labels, both retained roots, their redo rows and
+intent banks, and authenticate all witnessed frames against fresh member
+reads. Save only reconstruction of the same graph. Keep cold admission,
+append-only publication, barriers and fencing unchanged. Compare clean
+and cut runs, and exercise an unchanged frame damaged after prospective
+validation. This does not change ordinary Pool replay or receipt selection.
+
 ### M3/M7: reduce scalar kernel digest work during verification
 
 Do not land the fixed-round scalar BLAKE3 prototype. The proof checked
