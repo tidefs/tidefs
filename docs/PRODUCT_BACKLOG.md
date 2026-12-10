@@ -256,6 +256,12 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
+**Taken — session 926a, authoritative pack-bank stage sync.** Exercise
+failed directory sync after the bank stage is created and advances past
+its original retained cut. A fresh node job must finish on the original
+ublk attachment without adopting deletion rights for inherited stages.
+No mirrored or ordinary named Pool write-path changes.
+
 **A failed pack-bank promotion no longer strands its own stale stage.**
 After the selected cut advances, a fresh job may drop the verified stage
 held by the same writer. It first checks the current retained marks, the
@@ -18847,14 +18853,6 @@ The delegated TideFS client terminated before the serving owner; the
 owner completed its final flush and left no disk, control slot or
 backing loop allocated. Evidence manifest SHA-256:
 `7b3ad528242d4578034c8be97cf5bf85872326580604f60733584ccb5dfd3428`.
-
-**Taken — session 926a, named ublk dataset `sync=disabled`.** Durable sync
-remains the default. An explicit dataset setting may acknowledge FLUSH and
-FUA without persisting the new writes; those writes may be lost in a crash.
-Keep background checkpointing, clean shutdown and runtime write fencing in
-force. Drain previously acknowledged durable intent before switching policy.
-Do not treat this opt-out as durable-write parity. Other carriers must fail
-closed on unsupported policy rather than silently changing the contract.
 
 The installed shared-prepare candidate `655345aca` against its exact parent
 `8ea37b019` removed one backing flush per durable overwrite without changing
