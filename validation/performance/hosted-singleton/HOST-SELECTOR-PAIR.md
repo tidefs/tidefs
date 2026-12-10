@@ -94,3 +94,46 @@ body exception into general mutation admission. No performance rerun.
 | Exact application | `c9fa9f6be5263b985c4b59be4d91ca61449863d6cfdd105999c29a2ef5d1e0bd` |
 | Stale completion | `9da8c40877a932153ea49dd70cfd7f248435cf9483a1d6b871aa60cafc05ca4c` |
 | Abandoned completion | `2e37fc19f2236ef7446fe23df1383cef8476fa520f9a5ed3146c46b978b0306f` |
+
+## Pool checkpoint continuation
+
+On a qualified raw singleton, the existing bounded shared checkpoint
+prepare can return a pending selector after appending and verifying the
+immutable dependencies, canonical root and exact receipt. The pending
+value retains the typed candidate at the owner; retaining it does not
+publish anything. Completion verifies the exact member ticket, receipt
+and final barrier before installing that candidate. A second canonical
+publication is refused while the ticket is live. A failure after the
+prepare started is not eligible for serial fallback. Existing synchronous
+callers, protected transactions and externally leased owners retain their
+serial behavior. The [Rocq model](../../../proofs/local-root/SharedSelectorCompletion.v)
+covers these control states, not the physical barrier or filesystem.
+
+The funded singleton witness uses the real shared write provider and typed
+Pool root. While the provider was held, the owner returned Pending,
+returned the exact prior filesystem root, and refused another publication.
+Clean completion advanced the live root exactly once. Dropping verified
+completion or erasing the first selector copy left the live owner fenced
+at the prior root. Fresh read-only open recovered the exact successor in
+all three cases. The writable-reopen setup needed one ordinary put to
+fund its existing receipt-generation lease; an unfunded shared prepare
+fell back to the synchronous path and did not qualify for the hold test.
+
+Mounted controls for both process cuts, first-copy loss, release and
+buffered body overlap also passed on this build. They did not opt in to
+pending metadata publication. The open gate is the FUSE path: park the
+exact filesystem transaction and its reply, allow a different reserved
+body to finish stable media, then retire only the selected transaction's
+state after Pool acceptance. Re-running `fsync` after a parked prepare
+would not test this. No performance rerun or release claim.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Runtime source | `f05cc23dea15bda7a897298acef012dbd3292f1e` |
+| Typed witness and runner | `0db74598c56a8bf6e270863b366094983e976ab2` |
+| CLI | `8e11ad279e0b6ec5d4d159800c9865169454ede05e670aedd56876a7d5e404f6` |
+| Provider | `e385b173d775615a59aeec8e4bc1f8b784e1cb48b91ac6b3cc62f6f77e8daea3` |
+| Pool test binary | `09e96489cd02a7444462858e9d469454d19b775db4e212b847e2600febc140b6` |
+| Apply | `05b5e77127f846c1ad7411b67b7c0e83c2f368ef89d67ceb34d0cf0ecfc9ab52` |
+| Drop | `4ed4424249254439e08286bc1c5f68492191015133c24c4fbfe5f2a61df131a3` |
+| Lost copy | `9f2361d1b352babd51a22bf69f227525b3016ccc672ae4fb8f89a3fdc889baa2` |

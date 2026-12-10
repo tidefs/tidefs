@@ -5391,10 +5391,11 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, shared checkpoint selector continuation:**
-return a pending exact selector from a qualified raw singleton prepare.
-Retain the typed candidate at the Pool owner; keep the serial fallback
-and preserve the final barrier contract. No claim over reclaim or refill.
+**Shared checkpoint continuation, private candidate:** the Pool owner
+can retain the exact typed root until the hosted singleton selector
+completes. A second publication is refused; losing completion cannot
+advance the live root. The mounted caller still joins. See the
+[Pool checkpoint evidence](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#pool-checkpoint-continuation).
 
 **Selector frontier, private candidate:** exact completion releases the
 existing member append gate. A disjoint 64 KiB body reached stable media
