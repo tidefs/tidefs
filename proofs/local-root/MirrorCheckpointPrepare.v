@@ -174,3 +174,68 @@ Qed.
 Print Assumptions valid_prefix_covers_dependency_and_credit.
 Print Assumptions mirror_shared_cut_requires_both_exact_prefixes.
 Print Assumptions mirror_shared_ack_requires_both_selectors_and_final_sync.
+
+(* The pending predecessor row can follow the selecting receipt in the same
+   raw prefix. Its replacement field must remain empty before selection:
+   persisting the row is not permission to reclaim. All observations here
+   refer to exact decoded births and identity under one changed owner state;
+   a successful platform barrier and readback are assumptions. *)
+Record shared_handoff := {
+  handoff_birth : nat;
+  prefix_end : nat;
+  exact_old_id : bool;
+  pending_generation : nat;
+  replacement_attached : bool
+}.
+
+Definition valid_handoff p row replacement_generation :=
+  (handoff_birth row =? S (receipt_birth p))%nat &&
+  (prefix_end row =? S (handoff_birth row))%nat &&
+  exact_old_id row && (pending_generation row =? replacement_generation)%nat &&
+  negb (replacement_attached row).
+
+Definition shared_handoff_gate a b left right lrow rrow generation deps :=
+  may_select_shared a b left right deps && valid_handoff left lrow generation &&
+  valid_handoff right rrow generation.
+
+Lemma valid_handoff_names_only_the_pending_exact_predecessor p row g :
+  valid_handoff p row g = true ->
+  handoff_birth row = S (receipt_birth p) /\ prefix_end row = S (handoff_birth row) /\
+  exact_old_id row = true /\ pending_generation row = g /\ replacement_attached row = false.
+Proof.
+  unfold valid_handoff. intros V. repeat rewrite andb_true_iff in V.
+  destruct V as [[[[B E] I] G] A].
+  apply Nat.eqb_eq in B, E, G. apply negb_true_iff in A. tauto.
+Qed.
+
+Theorem mirror_handoff_selects_only_after_both_pending_rows
+    a b left right lrow rrow generation deps :
+  shared_handoff_gate a b left right lrow rrow generation deps = true ->
+  valid_prefix left = true /\ valid_prefix right = true /\
+  valid_handoff left lrow generation = true /\ valid_handoff right rrow generation = true /\
+  replacement_attached lrow = false /\ replacement_attached rrow = false /\
+  reopen NoSelection a b = Previous /\ reopen ASelected a b = Successor.
+Proof.
+  unfold shared_handoff_gate. intros V. repeat rewrite andb_true_iff in V.
+  destruct V as [[S L] R].
+  pose proof (valid_handoff_names_only_the_pending_exact_predecessor _ _ _ L) as EL.
+  pose proof (valid_handoff_names_only_the_pending_exact_predecessor _ _ _ R) as ER.
+  apply mirror_shared_cut_requires_both_exact_prefixes in S. tauto.
+Qed.
+
+Definition may_ack_shared_handoff a b left right lrow rrow generation deps first second final :=
+  shared_handoff_gate a b left right lrow rrow generation deps && first && second && final.
+
+Theorem mirror_pending_handoff_does_not_replace_a_selector_or_final_sync
+    a b left right lrow rrow generation deps first second final :
+  may_ack_shared_handoff a b left right lrow rrow generation deps first second final = true ->
+  first = true /\ second = true /\ final = true /\ reopen BothSelected a b = Successor.
+Proof.
+  unfold may_ack_shared_handoff, shared_handoff_gate, may_select_shared. intros V.
+  repeat rewrite andb_true_iff in V. destruct V as [[[[[[[[S L] R] D] E] G] F] H] B].
+  simpl. now rewrite S.
+Qed.
+
+Print Assumptions valid_handoff_names_only_the_pending_exact_predecessor.
+Print Assumptions mirror_handoff_selects_only_after_both_pending_rows.
+Print Assumptions mirror_pending_handoff_does_not_replace_a_selector_or_final_sync.
