@@ -1423,6 +1423,7 @@ impl PoolRuntime {
         &mut self,
         reference: DatasetRootRef,
         dependencies: &[(ObjectKey, &[u8])],
+        protected_data: u64,
         before_unscoped: &mut dyn FnMut(),
     ) -> Result<()> {
         let mut next = self.next_dataset_root(reference)?;
@@ -1430,7 +1431,7 @@ impl PoolRuntime {
         let len = self.quote_dataset_root_replacement(&mut next);
         let mut started = false;
         match self.pool.try_put_canonical_root_with_shared_dependencies(
-            dependencies, len, &mut started, before_unscoped, |frontiers| {
+            dependencies, len, protected_data, &mut started, before_unscoped, |frontiers| {
                 next.member_next_records = frontiers;
                 encode_pool_root(&next)
             },
@@ -4650,18 +4651,8 @@ impl PoolVolume {
                 .map(|(key, bytes)| (*key, bytes.as_slice()))
                 .collect();
             dependencies.push((reference.object_key, bytes.as_slice()));
-            if mirror_batch {
-                // Seal and read back the immutable graph on both members
-                // under ordinary Data credit. Publication still owns the
-                // independent checkpoint and its final barrier.
-                before_unscoped();
-                let next = runtime.next_dataset_root(reference)?;
-                runtime.validate_root_publication(&next)?;
-                runtime.stage_immutable_dependencies(&dependencies)?;
-                runtime.publish_root(next)?;
-            } else {
-                runtime.publish_volume_writeback(reference, &dependencies, before_unscoped)?;
-            }
+            let protected_data = runtime.pending_payload.total() - self.claim.reserved_bytes();
+            runtime.publish_volume_writeback(reference, &dependencies, protected_data, before_unscoped)?;
         } else {
             before_unscoped();
             append_volume_dependencies(&mut runtime.pool, &objects)?;
