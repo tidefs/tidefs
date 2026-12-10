@@ -910,7 +910,7 @@ mod replication_encoding {
                 decode_superblock(payload)?;
             }
             ChangedRecordObjectRole::TransactionInode => {
-                decode_inode(payload)?;
+                crate::transaction_inodes::decode_object(payload)?;
             }
             ChangedRecordObjectRole::TransactionDirectory => {
                 crate::directory_table::validate_root_record(payload)?;

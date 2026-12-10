@@ -1075,6 +1075,7 @@ pub(crate) fn load_state_from_superblock_changed_records(
     // The manifest is the authoritative source for which keys belong to
     // which logical objects.
     let mut inode_key_map: BTreeMap<InodeId, ObjectKey> = BTreeMap::new();
+    let mut inode_rows = BTreeMap::new();
     let mut dir_key_map: BTreeMap<InodeId, ObjectKey> = BTreeMap::new();
     for entry in manifest_entries {
         match entry.role {
@@ -1085,8 +1086,15 @@ pub(crate) fn load_state_from_superblock_changed_records(
                         object: "local filesystem send/receive root",
                         reason: "manifest inode entry is missing from changed-record stream",
                     })?;
-                let inode = decode_inode(&record.payload)?;
-                inode_key_map.insert(inode.inode_id, entry.object_key);
+                for inode in crate::transaction_inodes::decode_object(&record.payload)? {
+                    let id = inode.inode_id;
+                    if inode_rows.insert(id, inode).is_some() {
+                        return Err(FileSystemError::CorruptState {
+                            reason: "stream contains multiple objects for a transaction inode",
+                        });
+                    }
+                    inode_key_map.insert(id, entry.object_key);
+                }
             }
             TransactionManifestObjectRole::TransactionDirectory => {
                 // Decode the directory payload to find its owning inode_id.
@@ -1111,21 +1119,10 @@ pub(crate) fn load_state_from_superblock_changed_records(
             let bit = bits.trailing_zeros();
             bits &= bits - 1;
             let inode_id = InodeId::new((word_idx * 64 + bit as usize + 1) as u64);
-            let inode_key =
-                inode_key_map
-                    .get(&inode_id)
-                    .copied()
-                    .ok_or(FileSystemError::Decode {
-                        object: "local filesystem send/receive root",
-                        reason: "inode allocated in superblock has no corresponding manifest entry",
-                    })?;
-            let inode = decode_inode(changed_record_payload(records, inode_key)?)?;
-            if inode.inode_id != inode_id {
-                return Err(FileSystemError::Decode {
-                    object: "local filesystem send/receive root",
-                    reason: "inode record id does not match superblock",
-                });
-            }
+            let inode = inode_rows.remove(&inode_id).ok_or(FileSystemError::Decode {
+                object: "local filesystem send/receive root",
+                reason: "inode allocated in superblock has no corresponding manifest entry",
+            })?;
             if inode.kind() == NodeKind::Dir {
                 let directory_key =
                     dir_key_map
@@ -1150,6 +1147,9 @@ pub(crate) fn load_state_from_superblock_changed_records(
             Ok(record.payload.clone())
         },
     )?;
+    if !inode_rows.is_empty() {
+        return Err(FileSystemError::CorruptState { reason: "stream contains an unallocated inode" });
+    }
     validate_loaded_state_changed_records(records, &inodes, &directories, is_incremental)?;
     // v3+: snapshots are stored as separate catalog objects, not in the superblock.
     // Send/receive transports the catalog entries separately via changed records.
@@ -1242,6 +1242,7 @@ pub(crate) fn validate_transaction_manifest_matches_changed_records(
     is_incremental: bool,
 ) -> Result<()> {
     let mut expected = Vec::new();
+    let mut previous_inode_key = None;
     for inode in state.inodes.values() {
         if inode.is_file_like() {
             expected.extend(transaction_manifest_entries_for_content_changed_records(
@@ -1259,11 +1260,14 @@ pub(crate) fn validate_transaction_manifest_matches_changed_records(
                     object: "local filesystem send/receive root",
                     reason: "inode has no corresponding key in manifest",
                 })?;
-        expected.push(TransactionManifestEntry {
-            role: TransactionManifestObjectRole::TransactionInode,
-            object_key: inode_key,
-            checksum: checksum64(changed_record_payload(records, inode_key)?),
-        });
+        if previous_inode_key != Some(inode_key) {
+            expected.push(TransactionManifestEntry {
+                role: TransactionManifestObjectRole::TransactionInode,
+                object_key: inode_key,
+                checksum: checksum64(changed_record_payload(records, inode_key)?),
+            });
+        }
+        previous_inode_key = Some(inode_key);
 
         if inode.kind() == NodeKind::Dir {
             let directory_key =
@@ -1406,6 +1410,12 @@ pub(crate) fn read_content_from_changed_records(
     inode_id: InodeId,
     record: &InodeRecord,
 ) -> Result<Vec<u8>> {
+    // Empty files have no required body in the canonical manifest.
+    if record.size == 0
+        && !records.contains_key(&content_object_key_for_version(inode_id, record.data_version))
+    {
+        return Ok(Vec::new());
+    }
     match read_content_layout_from_changed_records(records, inode_id, record)? {
         ContentLayout::Inline(content) => Ok(content.bytes),
         ContentLayout::Chunked(manifest) => {

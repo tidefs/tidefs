@@ -4660,6 +4660,11 @@ fn changed_record_send_receive_round_trips_current_root_and_snapshot() {
             .expect("grow indexed directory across several pages");
     }
     let changed_name = format!("/docs/000-{}", "x".repeat(160));
+    source.set_auto_commit(false).unwrap();
+    let packed = ["/docs/empty-first", "/docs/empty-second", "/docs/empty-third"];
+    for path in packed {
+        source.create_file(path, 0o640).unwrap();
+    }
     source.sync_all().expect("sync baseline");
     source
         .create_snapshot("baseline")
@@ -4677,6 +4682,8 @@ fn changed_record_send_receive_round_trips_current_root_and_snapshot() {
         .write_file("/docs/current-only.txt", 0, b"current-only")
         .expect("write current-only file");
 
+    source.write_file(packed[1], 0, b"outgrows its inode page").unwrap();
+    source.sync_all().expect("sync changed packed inode");
     let export = source
         .export_changed_records()
         .expect("export changed records");
@@ -4687,6 +4694,16 @@ fn changed_record_send_receive_round_trips_current_root_and_snapshot() {
         assert!(root.records.iter().filter(|r| r.role == ChangedRecordObjectRole::DirectoryPage).count() > 2);
         assert!(root.records.iter().filter(|r| r.role == ChangedRecordObjectRole::DirectoryPage).all(|r| r.payload.len() <= 4096));
     }
+    let packed_at = export.roots.iter().find_map(|root| {
+        root.records.iter().position(|record| {
+            record.role == ChangedRecordObjectRole::TransactionInode
+                && crate::transaction_inodes::decode_object(&record.payload)
+                    .is_ok_and(|rows| rows.len() == packed.len())
+        }).map(|at| (root, at))
+    }).expect("snapshot stream carries the exact inode page");
+    let mut missing_inodes = packed_at.0.clone();
+    missing_inodes.records.remove(packed_at.1);
+    assert!(crate::send_receive::prepare_changed_record_root(&missing_inodes, false).is_err());
     let mut missing_page = export.roots[0].clone();
     let at = missing_page.records.iter().position(|r| r.role == ChangedRecordObjectRole::DirectoryPage).unwrap();
     missing_page.records.remove(at);
@@ -4760,12 +4777,18 @@ fn changed_record_send_receive_round_trips_current_root_and_snapshot() {
         b"shared by snapshot and current root".to_vec()
     );
     assert_eq!(received.list_snapshots().len(), 1);
+    assert_eq!(received.read_file(packed[0]).unwrap(), b"");
+    assert_eq!(received.read_file(packed[1]).unwrap(), b"outgrows its inode page");
+    assert_eq!(received.read_file(packed[2]).unwrap(), b"");
     assert_eq!(received.read_file("/docs/renamed-baseline-child").unwrap(), b"shared by snapshot and current root");
     assert!(received.read_file(&changed_name).is_err());
     let rollback = received
         .rollback_to_snapshot("baseline")
         .expect("rollback received snapshot");
     assert_eq!(rollback.snapshot.name, "baseline");
+    for path in packed {
+        assert_eq!(received.read_file(path).unwrap(), b"");
+    }
     assert_eq!(
         received
             .read_file("/docs/data.bin")

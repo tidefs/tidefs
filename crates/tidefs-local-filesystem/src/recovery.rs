@@ -515,7 +515,7 @@ pub(crate) fn recover_canonical_committed_state_for_dataset(
             state.record_sealed_metadata_writes(
                 FilesystemObjectKeyspace::new(dataset_id),
                 root.transaction_id,
-                &publication.inode_write_ids,
+                &publication.inode_writes,
                 &publication.directory_write_ids,
                 &publication.extent_map_write_ids,
             );
@@ -5052,6 +5052,7 @@ fn validate_transaction_manifest_matches_loaded_state_with_content(
 ) -> Result<()> {
     let state = &materialized.state;
     let mut expected = Vec::new();
+    let mut previous_inode_key = None;
     for inode in state.inodes.values() {
         if inode.is_file_like() {
             expected.extend(content_entries(inode)?);
@@ -5062,21 +5063,19 @@ fn validate_transaction_manifest_matches_loaded_state_with_content(
                 reason: "transaction manifest validation expected a missing inode object",
             },
         )?;
-        let inode_bytes = recovery_object_bytes(store, candidate_objects, inode_key)?.ok_or(
-            FileSystemError::CorruptState {
-                reason: "transaction manifest validation expected a missing inode object",
-            },
-        )?;
-        if try_encode_inode(inode)?.as_slice() != inode_bytes.as_ref() {
-            return Err(FileSystemError::CorruptState {
-                reason: "transaction manifest inode object does not match loaded state",
+        if previous_inode_key != Some(inode_key) {
+            let inode_bytes = recovery_object_bytes(store, candidate_objects, inode_key)?.ok_or(
+                FileSystemError::CorruptState {
+                    reason: "transaction manifest validation expected a missing inode object",
+                },
+            )?;
+            expected.push(TransactionManifestEntry {
+                role: TransactionManifestObjectRole::TransactionInode,
+                object_key: inode_key,
+                checksum: checksum64(&inode_bytes),
             });
         }
-        expected.push(TransactionManifestEntry {
-            role: TransactionManifestObjectRole::TransactionInode,
-            object_key: inode_key,
-            checksum: checksum64(&inode_bytes),
-        });
+        previous_inode_key = Some(inode_key);
 
         if inode.carries_child_namespace() {
             if let Some(rows) = materialized.candidate_directory_rows.as_ref() {
@@ -5235,43 +5234,37 @@ fn directory_page_bytes<'a>(
     })
 }
 
-fn manifest_transaction_object_key_maps(
+fn manifest_namespace_rows(
     store: &LocalObjectStore,
     entries: &[TransactionManifestEntry],
     candidate_objects: Option<&BTreeMap<ObjectKey, Vec<u8>>>,
-) -> Result<(BTreeMap<InodeId, ObjectKey>, BTreeMap<InodeId, ObjectKey>)> {
-    let mut inode_keys = BTreeMap::new();
+) -> Result<(BTreeMap<InodeId, (ObjectKey, InodeRecord)>, BTreeMap<InodeId, ObjectKey>)> {
+    let mut inode_rows = BTreeMap::new();
     let mut directory_keys = BTreeMap::new();
-    for entry in entries {
-        let target = match entry.role {
-            TransactionManifestObjectRole::TransactionInode => &mut inode_keys,
-            TransactionManifestObjectRole::TransactionDirectory => &mut directory_keys,
-            _ => continue,
-        };
+    let duplicate = || FileSystemError::CorruptState {
+        reason: "transaction manifest contains duplicate namespace objects for an inode",
+    };
+    for entry in entries.iter().filter(|entry| matches!(entry.role,
+        TransactionManifestObjectRole::TransactionInode | TransactionManifestObjectRole::TransactionDirectory)) {
         let bytes = recovery_object_bytes(store, candidate_objects, entry.object_key)?.ok_or(
-            FileSystemError::CorruptState {
-                reason: "transaction manifest references a missing namespace object",
-            },
+            FileSystemError::CorruptState { reason: "transaction manifest references a missing namespace object" },
         )?;
         if checksum64(&bytes) != entry.checksum {
             return Err(FileSystemError::CorruptState {
                 reason: "transaction manifest namespace object checksum mismatch",
             });
         }
-        let inode_id = match entry.role {
-            TransactionManifestObjectRole::TransactionInode => decode_inode(&bytes)?.inode_id,
-            TransactionManifestObjectRole::TransactionDirectory => {
-                directory_inode(&bytes)?
+        if entry.role == TransactionManifestObjectRole::TransactionInode {
+            for inode in crate::transaction_inodes::decode_object(&bytes)? {
+                if inode_rows.insert(inode.inode_id, (entry.object_key, inode)).is_some() {
+                    return Err(duplicate());
+                }
             }
-            _ => unreachable!("non-namespace roles were skipped"),
-        };
-        if target.insert(inode_id, entry.object_key).is_some() {
-            return Err(FileSystemError::CorruptState {
-                reason: "transaction manifest contains duplicate namespace objects for an inode",
-            });
+        } else if directory_keys.insert(directory_inode(&bytes)?, entry.object_key).is_some() {
+            return Err(duplicate());
         }
     }
-    Ok((inode_keys, directory_keys))
+    Ok((inode_rows, directory_keys))
 }
 
 fn manifest_snapshot_records(
@@ -5362,14 +5355,15 @@ fn load_state_from_superblock_with_content_validation(
     candidate_objects: Option<&BTreeMap<ObjectKey, Vec<u8>>>,
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<MaterializedFilesystem> {
-    let (manifest_inode_keys, manifest_directory_keys) = manifest_entries
-        .map(|entries| manifest_transaction_object_key_maps(store, entries, candidate_objects))
+    let (mut manifest_inode_rows, manifest_directory_keys) = manifest_entries
+        .map(|entries| manifest_namespace_rows(store, entries, candidate_objects))
         .transpose()?
         .map_or((None, None), |(inode_keys, directory_keys)| {
             (Some(inode_keys), Some(directory_keys))
         });
     let mut known_inode_ids = BTreeSet::new();
     let mut inodes = BTreeMap::new();
+    let mut inode_keys = BTreeMap::new();
     let mut directories = BTreeMap::new();
     let mut candidate_directory_rows = candidate_objects.map(|_| BTreeMap::new());
     for (word_idx, word) in superblock.inode_allocation_bitmap.iter().enumerate() {
@@ -5379,22 +5373,20 @@ fn load_state_from_superblock_with_content_validation(
             bits &= bits - 1;
             let inode_id = InodeId::new((word_idx * 64 + bit as usize + 1) as u64);
             known_inode_ids.insert(inode_id);
-            let inode_key = match manifest_inode_keys.as_ref() {
-                Some(keys) => *keys.get(&inode_id).ok_or(FileSystemError::CorruptState {
+            let inode = if let Some(rows) = manifest_inode_rows.as_mut() {
+                let (key, inode) = rows.remove(&inode_id).ok_or(FileSystemError::CorruptState {
                     reason: "superblock references an inode id not present in the manifest",
-                })?,
-                None => match transaction_id {
-                    Some(tx) => find_inode_key(store, tx, inode_id, keyspace)
-                        .unwrap_or_else(|| keyspace.inode(inode_id)),
-                    None => keyspace.inode(inode_id),
-                },
+                })?;
+                inode_keys.insert(inode_id, key);
+                inode
+            } else {
+                let key = transaction_id.and_then(|tx| find_inode_key(store, tx, inode_id, keyspace))
+                    .unwrap_or_else(|| keyspace.inode(inode_id));
+                let bytes = recovery_object_bytes(store, candidate_objects, key)?.ok_or(
+                    FileSystemError::CorruptState { reason: "superblock references a missing inode object" },
+                )?;
+                decode_inode(&bytes)?
             };
-            let bytes = recovery_object_bytes(store, candidate_objects, inode_key)?.ok_or(
-                FileSystemError::CorruptState {
-                    reason: "superblock references a missing inode object",
-                },
-            )?;
-            let inode = decode_inode(&bytes)?;
             if inode.inode_id != inode_id {
                 return Err(FileSystemError::CorruptState {
                     reason: "inode object id does not match superblock",
@@ -5434,6 +5426,11 @@ fn load_state_from_superblock_with_content_validation(
             }
             inodes.insert(inode_id, inode);
         }
+    }
+    if manifest_inode_rows.is_some_and(|rows| !rows.is_empty()) {
+        return Err(FileSystemError::CorruptState {
+            reason: "transaction manifest contains an unallocated inode object",
+        });
     }
     if validate_file_content {
         validate_loaded_state(store, &inodes, &directories)?;
@@ -5515,7 +5512,7 @@ fn load_state_from_superblock_with_content_validation(
         space_accounting: SpaceAccounting::empty(),
         known_inode_ids,
         corrupted_inodes: BTreeSet::new(),
-        committed_inode_keys: manifest_inode_keys.unwrap_or_default(),
+        committed_inode_keys: inode_keys,
         committed_directory_keys: manifest_directory_keys.unwrap_or_default(),
         change_streams: BTreeMap::new(),
         extent_maps: Arc::new(Mutex::new(extent_maps)),
@@ -7050,7 +7047,7 @@ mod receipt_validation_tests {
         fs.stop_background_scheduler();
         fs.set_auto_commit(false).unwrap();
         for i in 0..(2 * TRANSACTION_METADATA_READ_WINDOW) {
-            fs.create_file(format!("/file-{i:04}"), 0o640).unwrap();
+            fs.create_dir(format!("/dir-{i:04}"), 0o750).unwrap();
         }
         fs.sync_all().unwrap();
         let keyspace = fs.object_keyspace();

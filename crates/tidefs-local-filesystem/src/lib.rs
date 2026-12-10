@@ -312,6 +312,7 @@ mod fuse_statfs;
 mod helpers;
 mod inode_authority;
 mod inode_cache;
+mod transaction_inodes;
 mod intent_log;
 mod namespace;
 mod object_keys;
@@ -1240,14 +1241,11 @@ impl FileSystemState {
         &mut self,
         keyspace: FilesystemObjectKeyspace,
         transaction_id: u64,
-        inode_write_ids: &BTreeSet<InodeId>,
+        inode_writes: &BTreeMap<InodeId, ObjectKey>,
         directory_write_ids: &BTreeSet<InodeId>,
         extent_map_write_ids: &[InodeId],
     ) {
-        for &id in inode_write_ids {
-            self.committed_inode_keys
-                .insert(id, keyspace.transaction_inode(transaction_id, id));
-        }
+        self.committed_inode_keys.extend(inode_writes);
         for &id in directory_write_ids {
             self.committed_directory_keys
                 .insert(id, keyspace.transaction_directory(transaction_id, id));
@@ -4327,7 +4325,7 @@ impl PoolDatasetOwner {
         self.filesystem.state.record_sealed_metadata_writes(
             keyspace,
             publication.root.transaction_id,
-            &publication.inode_write_ids,
+            &publication.inode_writes,
             &publication.directory_write_ids,
             &publication.extent_map_write_ids,
         );
@@ -17323,7 +17321,7 @@ impl PoolDatasetOwner {
             );
             self.mark_metalogue_committed(
                 publication.root.transaction_id,
-                &publication.inode_write_ids,
+                &publication.inode_writes,
                 &publication.directory_write_ids,
                 &publication.extent_map_write_ids,
             )?;
@@ -17703,7 +17701,7 @@ impl PoolDatasetOwner {
     fn mark_metalogue_committed(
         &mut self,
         transaction_id: u64,
-        inode_write_ids: &BTreeSet<InodeId>,
+        inode_writes: &BTreeMap<InodeId, ObjectKey>,
         directory_write_ids: &BTreeSet<InodeId>,
         extent_map_write_ids: &[InodeId],
     ) -> Result<()> {
@@ -17711,7 +17709,7 @@ impl PoolDatasetOwner {
         self.filesystem.state.record_sealed_metadata_writes(
             keyspace,
             transaction_id,
-            inode_write_ids,
+            inode_writes,
             directory_write_ids,
             extent_map_write_ids,
         );

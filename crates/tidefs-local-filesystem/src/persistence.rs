@@ -460,7 +460,7 @@ fn validate_staged_runtime_successor(
 #[derive(Debug)]
 pub(crate) struct FilesystemStatePublication {
     pub(crate) root: RootCommitRecord,
-    pub(crate) inode_write_ids: BTreeSet<InodeId>,
+    pub(crate) inode_writes: BTreeMap<InodeId, ObjectKey>,
     pub(crate) directory_write_ids: BTreeSet<InodeId>,
     pub(crate) extent_map_write_ids: Vec<InodeId>,
     pub(crate) sealed_metadata: Vec<TransactionManifestEntry>,
@@ -712,7 +712,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
                     *queue = candidate;
                     return Ok(FilesystemStatePublication {
                         root: signed,
-                        inode_write_ids: writes.inodes,
+                        inode_writes: writes.inodes,
                         directory_write_ids: writes.directories,
                         extent_map_write_ids: writes.extent_maps,
                         sealed_metadata,
@@ -751,7 +751,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     )?;
     Ok(FilesystemStatePublication {
         root: signed,
-        inode_write_ids: writes.inodes,
+        inode_writes: writes.inodes,
         directory_write_ids: writes.directories,
         extent_map_write_ids: writes.extent_maps,
         sealed_metadata,
@@ -824,7 +824,7 @@ pub(crate) fn prepare_vacant_snapshot_transaction(
 
 #[derive(Default)]
 struct TransactionMetadataWrites {
-    inodes: BTreeSet<InodeId>,
+    inodes: BTreeMap<InodeId, ObjectKey>,
     directories: BTreeSet<InodeId>,
     extent_maps: Vec<InodeId>,
 }
@@ -1473,8 +1473,55 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
         prior_manifest.is_some() || matches!(content, ManifestContent::Prevalidated(_));
     let mut manifest_entries = Vec::new();
     let mut current_bytes = Vec::new();
-    for inode in state.inodes.values() {
+    let mut inodes = state.inodes.values().peekable();
+    while let Some(inode) = inodes.next() {
         encode_inode_into(inode, &mut current_bytes)?;
+        // Only the canonical mounted publication installs a new key for every
+        // inode in a pack. Raw fixture writers still own standalone records.
+        if let Some(prior) = prior_manifest.filter(|_| crate::transaction_inodes::can_pack(inode)) {
+            let old = state.committed_inode_keys.get(&inode.inode_id).copied();
+            // Avoid allocating a pack buffer for the steady-state singleton case.
+            let pack_next = |next: &InodeRecord| {
+                crate::transaction_inodes::can_pack(next)
+                    && state.committed_inode_keys.get(&next.inode_id).copied() == old
+            };
+            if inodes.peek().is_some_and(|next| {
+                inode.inode_id.get().checked_add(1) == Some(next.inode_id.get()) && pack_next(next)
+            }) {
+                let mut pack = crate::transaction_inodes::InodeObject::new(
+                    inode.inode_id, current_bytes.as_slice(),
+                );
+                let mut dirty = state.dirty_inodes.contains(&inode.inode_id);
+                while let Some(&next) = inodes.peek() {
+                    if !pack.can_append(next.inode_id) || !pack_next(next) {
+                        break;
+                    }
+                    encode_inode_into(next, &mut current_bytes)?;
+                    if !pack.append(next.inode_id, &current_bytes) {
+                        break;
+                    }
+                    dirty |= state.dirty_inodes.contains(&next.inode_id);
+                    inodes.next();
+                }
+                if let Some(entry) = old.filter(|_| !dirty).map(|key| {
+                    prior.matching_metadata_entry(key, TransactionInode, pack.finish(),
+                        "clean inode page reference is missing from committed manifest")
+                }).transpose()?.flatten() {
+                    manifest_entries.push(entry);
+                } else {
+                    let key = keyspace.transaction_inode(transaction_id, inode.inode_id);
+                    let bytes = pack.finish();
+                    store.put_transaction_metadata(key, bytes)?;
+                    manifest_entries.push(TransactionManifestEntry {
+                        role: TransactionInode, object_key: key, checksum: checksum64(bytes),
+                    });
+                    if let Some(writes) = writes.as_deref_mut() {
+                        writes.inodes.extend(pack.ids.into_iter().map(|id| (id, key)));
+                    }
+                }
+                continue;
+            }
+        }
         let clean_key = if !reuse_namespace || state.dirty_inodes.contains(&inode.inode_id) {
             None
         } else {
@@ -1547,7 +1594,7 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
                 let inode_key = keyspace.transaction_inode(transaction_id, inode.inode_id);
                 store.put_transaction_metadata(inode_key, &current_bytes)?;
                 if let Some(writes) = writes.as_deref_mut() {
-                    writes.inodes.insert(inode.inode_id);
+                    writes.inodes.insert(inode.inode_id, inode_key);
                 }
                 TransactionManifestEntry {
                     role: TransactionInode,
@@ -2604,7 +2651,7 @@ mod prior_manifest_tests {
         let new = first + FILESYSTEM_ROOT_SLOT_COUNT;
         assert_eq!(staged.signed.transaction_id, new);
         let id = state.inodes.keys().copied().next().unwrap();
-        assert_eq!(staged.writes.inodes, BTreeSet::from([id]));
+        assert_eq!(staged.writes.inodes, BTreeMap::from([(id, keyspace.transaction_inode(new, id))]));
         assert_eq!(staged.writes.directories, BTreeSet::from([id]));
         for (role, key) in [
             (
