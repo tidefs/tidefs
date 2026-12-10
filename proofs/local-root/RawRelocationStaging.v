@@ -222,6 +222,32 @@ Section PredecessorWindow.
   Proof. unfold trace_width. destruct trace as [|[p b|] rest]; cbn; intros H W; [reflexivity|lia|lia]. Qed.
 End PredecessorWindow.
 
+(* The online owner already knows the exact span selection. Check both
+   decoded copies before using either as a descriptor address. Cold recovery
+   has no such owner-held expectation and is outside this model. *)
+Section ExpectedPredecessor.
+  Context {Selection : Type}.
+  Variable equal : Selection -> Selection -> bool.
+  Hypothesis equal_exact : forall a b, equal a b = true -> a = b.
+
+  Definition follow expected (first second : option Selection) :=
+    match first, second with
+    | Some a, Some b => if equal a expected && equal b expected then Some a else None
+    | _, _ => None
+    end.
+
+  Theorem online_follows_only_the_expected_predecessor expected first second observed :
+    follow expected first second = Some observed ->
+    first = Some expected /\ second = Some expected /\ observed = expected.
+  Proof.
+    destruct first as [a|], second as [b|]; cbn; try discriminate.
+    destruct (equal a expected && equal b expected) eqn:Match; try discriminate.
+    intros H. inversion H; subst observed.
+    apply andb_true_iff in Match as [A B].
+    apply equal_exact in A, B. now subst a b.
+  Qed.
+End ExpectedPredecessor.
+
 Print Assumptions staging_does_not_change_predecessor.
 Print Assumptions selection_requires_the_whole_durable_verified_stage.
 Print Assumptions one_verified_selector_does_not_grant_append.
@@ -237,3 +263,4 @@ Print Assumptions bad_descriptor_cannot_spend_selector_writes.
 Print Assumptions replay_fit_bounds_clean_window.
 Print Assumptions replay_fit_bounds_record_count.
 Print Assumptions empty_selected_window_reads_no_frames.
+Print Assumptions online_follows_only_the_expected_predecessor.

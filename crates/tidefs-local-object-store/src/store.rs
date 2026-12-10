@@ -119,6 +119,7 @@ pub(crate) struct RawCheckpointPlan {
     omitted_keys: Vec<ObjectKey>,
     omitted: usize,
     copies: Vec<(ObjectLocation, ObjectLocation)>,
+    online: bool,
     epoch: u64,
     frontier: (u64, u64),
 }
@@ -9820,7 +9821,7 @@ impl LocalObjectStore {
         }
         Ok(Some(RawCheckpointPlan {
             transition, projected, index: projected_index, retained_retirements,
-            completed, omitted_keys, omitted, copies, epoch: active.epoch(),
+            completed, omitted_keys, omitted, copies, online, epoch: active.epoch(),
             frontier: (self.current_offset, self.next_sequence),
         }))
     }
@@ -9858,7 +9859,7 @@ impl LocalObjectStore {
         }
         let RawCheckpointPlan {
             transition, projected, index: projected_index, retained_retirements,
-            completed, omitted_keys, omitted, copies, ..
+            completed, omitted_keys, omitted, copies, online, ..
         } = plan;
         let empty = active.has_empty_checkpoint(self.current_offset);
         let lifetimes = build_receipt_bound_physical_lifetime_index(&projected)?;
@@ -9875,12 +9876,21 @@ impl LocalObjectStore {
         }
         // In an untouched checkpoint window the old header may be stale,
         // not zero. Replay below verifies that it cannot belong to this epoch.
-        let (selected, sealed, previous) = raw_span::Active::recover(
-            &self.current_file,
-            &self.root,
-            active.identity(),
-            self.capacity_bytes(),
-        )?;
+        let (selected, sealed, previous) = if online && active.epoch() != 0 {
+            active.verify_checkpoint_predecessor(&self.current_file, &self.root, self.capacity_bytes())
+                .inspect_err(|error| {
+                    if matches!(error, StoreError::InvalidOptions {
+                        reason: raw_span::CHECKPOINT_PREDECESSOR_CHANGED,
+                    }) {
+                        self.raw_span_transition_uncertain = true;
+                        if let Some(gate) = &self.pool_raw_mutation_allowed {
+                            gate.fence_transition();
+                        }
+                    }
+                })?
+        } else {
+            raw_span::Active::recover(&self.current_file, &self.root, active.identity(), self.capacity_bytes())?
+        };
         let (mut index, history, retired, sequence, end) = Self::scan_block_device_for_index(
             &self.current_file,
             &self.root,
@@ -16165,10 +16175,25 @@ mod block_device_open_tests {
 
     #[test]
     fn raw_checkpoint_packs_an_untouched_fragmented_window_and_reopens() {
+        raw_checkpoint_untouched_window_case(false);
+    }
+
+    #[test]
+    fn raw_checkpoint_fences_a_changed_predecessor_before_following_it() {
+        raw_checkpoint_untouched_window_case(true);
+    }
+
+    fn raw_checkpoint_untouched_window_case(change_predecessor: bool) {
         const MIB: usize = 1 << 20;
         let dir = tempdir().unwrap();
-        let image = dir.path().join("member.img");
+        let mut image = dir.path().join("member.img");
         File::create(&image).unwrap().set_len(64 * MIB as u64).unwrap();
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_CHECKPOINT_PREDECESSOR_MEMBER") {
+            use std::os::unix::fs::FileTypeExt;
+            image = PathBuf::from(path);
+            assert!(image.metadata().unwrap().file_type().is_block_device());
+        }
         let id = block_test_identity();
         LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
         let open = || {
@@ -16193,10 +16218,46 @@ mod block_device_open_tests {
         store.put(tail, &dead_bytes).unwrap();
         store.delete_and_retire_raw_current(tail).unwrap();
         store.sync_strict_pool_authority().unwrap();
+        let old_selector = store.raw_span.unwrap().selector_bytes();
         assert!(store.checkpoint_raw_online().unwrap() > 0);
         let selected = store.raw_span.unwrap();
         assert!(selected.has_empty_checkpoint(store.current_offset));
         assert!(selected.end - selected.start < 32 * MIB as u64);
+        if change_predecessor {
+            let gate = Arc::new(RawMutationGate::new(true));
+            store.install_pool_raw_mutation_guard(Arc::clone(&gate));
+            let frontier = (store.current_offset, store.next_sequence);
+            let media = OpenOptions::new().read(true).write(true).open(&image).unwrap();
+            let current_selector = selected.selector_bytes();
+            assert_ne!(old_selector, current_selector);
+            // Leave an authentic adjacent pair. A cold owner can select the
+            // newer descriptor, but this live installer must not follow it
+            // with only one copy of its expected predecessor remaining.
+            media.write_all_at(&old_selector, raw_span::SELECTOR).unwrap();
+            media.sync_data().unwrap();
+            assert!(matches!(store.checkpoint_raw_online(), Err(StoreError::InvalidOptions {
+                reason: raw_span::CHECKPOINT_PREDECESSOR_CHANGED,
+            })));
+            assert_eq!((store.current_offset, store.next_sequence), frontier);
+            assert_eq!(store.raw_span.unwrap().epoch(), selected.epoch());
+            assert!(store.ensure_writable("test refused predecessor").is_err());
+            assert!(gate.transition_requires_reopen());
+            let mut observed = current_selector;
+            media.read_exact_at(&mut observed, raw_span::SELECTOR).unwrap();
+            assert_eq!(observed, old_selector);
+            media.read_exact_at(&mut observed, raw_span::SELECTOR + raw_span::ALIGN).unwrap();
+            assert_eq!(observed, current_selector);
+            drop(store);
+            let cold = LocalObjectStore::open_block_device_read_only_existing(
+                &image, block_options(raw_span::TARGET), id.pool_guid, id.device_guid,
+            ).unwrap();
+            assert_eq!(cold.raw_span.unwrap().epoch(), selected.epoch());
+            assert_eq!((cold.current_offset, cold.next_sequence), frontier);
+            for (i, &guard) in guard_keys.iter().enumerate() {
+                assert_eq!(cold.get(guard).unwrap().unwrap(), [i as u8; 321]);
+            }
+            return;
+        }
         assert!(store.checkpoint_raw_online().unwrap() > 0);
         let after = store.raw_span.unwrap();
         assert!(after.has_empty_checkpoint(store.current_offset));

@@ -1711,15 +1711,17 @@ optional receipt, and initial barrier remain. Do not turn zero append work
 into a claim of zero verification.
 
 This is a no-retry bound on requested I/O, not elapsed time, memory, or CPU.
-Short reads, fallback from paired framing reads, or an unexpected predecessor
-can spend more operations or revisit a range. Before using this for admission,
-the executor must check the expected span before following it and compare
-the replayed receipt location to the quoted location before its body read.
-It also needs a separate allowance for fallbacks and retries, which the
-current path does not enforce. Keep mandatory recovery and repair on their
-existing path. For optional work, prefer the empty-window case and defer if
-the width bound is too large. For a tighter bound on wide windows, keep the
-selected inventory's starting sequence when installing or reopening it.
+Short reads and fallback from paired framing reads can spend more operations
+or revisit a range. The online selected-inventory installer checks both span
+selectors against the live owner's selection before following the descriptor.
+A mismatch fences the owner; cold recovery still selects from the on-media
+copies. Before using the budget for admission, also compare the replayed
+receipt location to the quoted location before reading its body, and enforce
+a separate allowance for fallbacks and retries. Keep mandatory recovery and
+repair on their existing path. For optional work, prefer the empty-window
+case and defer if the width bound is too large. For a tighter bound on wide
+windows, keep the selected inventory's starting sequence when installing or
+reopening it.
 The difference from the admitted next sequence then bounds frame count
 without another scan. This requires binding the starting sequence to the
 exact inventory and capping the scan at that count, not inferring it from

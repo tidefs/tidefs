@@ -26,6 +26,7 @@ const DESCRIPTOR_MAGIC: &[u8; 8] = b"TFRAWDES";
 const DIGEST_LEN: usize = 32;
 const SELECTOR_LEN: usize = 8 + 8 + POINTER_LEN + DIGEST_LEN;
 pub(super) const MAX_CHECKPOINT_BYTES: usize = 32 * 1024 * 1024;
+pub(super) const CHECKPOINT_PREDECESSOR_CHANGED: &str = "raw checkpoint predecessor selection changed";
 const DESCRIPTOR_BODY_LEN: usize = 8 + 8 + 8 + 8 + POINTER_LEN + 8 + DIGEST_LEN;
 const DESCRIPTOR_LEN: usize = DESCRIPTOR_BODY_LEN + DIGEST_LEN;
 
@@ -144,6 +145,25 @@ impl Active {
         id: BlockStoreIdentity,
         limit: u64,
     ) -> Result<(Self, Vec<Range<u64>>, Option<Checkpoint>)> {
+        Self::recover_with_expected_selection(file, path, id, limit, None)
+    }
+
+    pub(super) fn verify_checkpoint_predecessor(
+        self,
+        file: &File,
+        path: &Path,
+        limit: u64,
+    ) -> Result<(Self, Vec<Range<u64>>, Option<Checkpoint>)> {
+        Self::recover_with_expected_selection(file, path, self.id, limit, Some(self.selection))
+    }
+
+    fn recover_with_expected_selection(
+        file: &File,
+        path: &Path,
+        id: BlockStoreIdentity,
+        limit: u64,
+        expected: Option<Selector>,
+    ) -> Result<(Self, Vec<Range<u64>>, Option<Checkpoint>)> {
         let mut copies = [None; 2];
         let mut read_error = None;
         for (i, offset) in [SELECTOR, SELECTOR + ALIGN].into_iter().enumerate() {
@@ -154,6 +174,11 @@ impl Active {
                     read_error.get_or_insert(source);
                 }
             }
+        }
+        // The live owner must not follow a different descriptor or accept
+        // a degraded pair once its normal repair step has completed.
+        if expected.is_some_and(|expected| copies != [Some(expected); 2]) {
+            return Err(invalid(CHECKPOINT_PREDECESSOR_CHANGED));
         }
         let (selection, predecessor) = match copies {
             [None, None] => {
@@ -289,6 +314,11 @@ impl Active {
 
     pub(super) fn identity(self) -> BlockStoreIdentity {
         self.id
+    }
+
+    #[cfg(test)]
+    pub(super) fn selector_bytes(self) -> [u8; SELECTOR_LEN] {
+        self.selection.encode(self.id)
     }
 
     pub(super) fn repair_if_needed(&mut self, file: &File, path: &Path) -> Result<()> {
