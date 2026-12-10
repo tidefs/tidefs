@@ -48,6 +48,12 @@ is still below its OpenZFS target; no performance waiver or M4 exit is claimed.
 | Named FUSE and pinned reset manifest SHA-256 | `ccb5a1c0ac9b4e06047e5d36a123ce664a02f101c6309ea954355058555a94b1` |
 | Ordinary GUID refusal manifest SHA-256 | `1561757ca9e7afdf42feb3c93beaac1be3f3b09211295e723eeb1310478ec79e` |
 
+**Taken — release integration (b851), ordinary guest receipt-selector failure.**
+After the first selecting receipt is durable, fail before the second copy
+changes. Require guest write EIO, owner relinquishment and exact cold ublk
+recovery of the selected successor. Scope: guest receipt publication, not
+the raw span selector or the ordinary ublk fault work.
+
 **M4/M7: three ordered member syncs dominate guest write I/O.**
 On the same installed `tidefs/tidefs@53151381d74f70b582998d980da15046121edcc2` binary as the
 comparison below, a test observer timed member calls and grouped them by
