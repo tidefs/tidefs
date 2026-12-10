@@ -1503,6 +1503,13 @@ full-manifest work and serialized create path instead.
 QA log SHA-256:
 `48714e12a347cb94425c186ba7d12ad41f25025420654204e534914b59adb9f1`.
 
+**Taken — session three, wide-directory create sync.** Use the existing
+committed-root barrier directly for a directory's memory-only create batch
+when it owns no durable replay or payload state. Compare real foreground FUSE
+sync, owner loss before and after the barrier, exact namespace recovery and
+read-only reopen. No change to Pool publication, data intents, flush for mixed
+or already persisted prefixes, or read-only recovery policy.
+
 **Not shipped — materialize inodes from the captured candidate decode.**
 The private build (`dbbfdddb`) decoded each captured inode once and used
 that record during allocation bitmap traversal. Raw fallback still read
