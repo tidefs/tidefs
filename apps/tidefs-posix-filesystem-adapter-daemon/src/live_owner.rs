@@ -29,7 +29,7 @@ use tidefs_block_volume_adapter_daemon::storage_backend::{
 };
 #[cfg(feature = "block-volume")]
 use tidefs_block_volume_adapter_daemon::ublk_control_open::{
-    run_attached_ublk_device, StandaloneExportRequest,
+    check_attached_export_host, run_attached_ublk_device, StandaloneExportRequest,
 };
 use tidefs_dataset_lifecycle::{DatasetCatalog, DatasetType};
 use tidefs_local_filesystem::SharedPoolDatasetOwner;
@@ -2081,6 +2081,20 @@ fn block_attach(
         return LivePoolAdminResponse::error(1, "live owner is shutting down");
     }
 
+    // Local graceful stop must exclude openers. Clustered shutdown can
+    // signal loss of authority and must not wait for block users.
+    let shutdown_needs_safe_stop = match admin {
+        LiveOwnerAdmin::Fuse { local_shutdown_needs_safe_stop, .. } => *local_shutdown_needs_safe_stop,
+        LiveOwnerAdmin::StandaloneBlock { .. } => true,
+    };
+    if shutdown_needs_safe_stop {
+        // A host refusal is not a failed close: check before registering
+        // an attachment that can contribute to the Pool's shutdown result.
+        if let Err(error) = check_attached_export_host() {
+            return LivePoolAdminResponse::error(1, format!("block attach for {}/{}: {error}", manifest.pool_name, volume));
+        }
+    }
+
     let export_shutdown = Arc::new(AtomicBool::new(false));
     let (stop, stop_requests) = std::sync::mpsc::channel();
     if let Err(message) = reserve_block_export(
@@ -2093,18 +2107,11 @@ fn block_attach(
     ) {
         return LivePoolAdminResponse::error(1, message);
     }
-    // Service stop under a local owner must exclude openers before drain.
-    // Clustered FUSE shutdown can signal loss of authority and must not wait
-    // for block users before stopping that carrier.
-    let (open, shutdown_needs_safe_stop) = match admin {
-        LiveOwnerAdmin::Fuse { pool_owner, local_shutdown_needs_safe_stop, .. } => (
+    let open = match admin {
+        LiveOwnerAdmin::Fuse { pool_owner, .. } =>
             PoolVolumeBackend::open_mounted(pool_owner.clone(), volume, manifest.read_only),
-            *local_shutdown_needs_safe_stop,
-        ),
-        LiveOwnerAdmin::StandaloneBlock { runtime } => (
+        LiveOwnerAdmin::StandaloneBlock { runtime } =>
             PoolVolumeBackend::open_shared(runtime.clone(), volume, manifest.read_only),
-            true,
-        ),
     };
     let mut backend = match open {
         Ok(backend) => backend,

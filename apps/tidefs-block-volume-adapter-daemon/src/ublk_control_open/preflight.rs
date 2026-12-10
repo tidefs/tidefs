@@ -16,6 +16,11 @@ pub fn check_standalone_export_host() -> Result<(), AppError> {
     require_safe_stop(check_export_host(TIDEFS_UBLK_ADD_DEV_REQUIRED_FEATURES)?)
 }
 
+/// Check a local owner's attach profile before registering an attachment.
+pub fn check_attached_export_host() -> Result<(), AppError> {
+    require_safe_stop(check_export_host(TIDEFS_UBLK_FIXED_FEATURES)?)
+}
+
 pub(super) fn require_safe_stop(available: UblkFeatureFlags) -> Result<(), AppError> {
     if !available.contains(UblkFeatureFlags::SAFE_STOP_DEV) {
         return Err(AppError::new(

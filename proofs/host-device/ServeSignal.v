@@ -126,7 +126,9 @@ Definition named_attach route (preflight serving_fd : bool) :=
   | StandaloneNamed =>
       if preflight then if serving_fd then AdmitNamedDisk else RefuseBeforeDisk
       else RefuseBeforeCustody
-  | OwnerNamed => if serving_fd then AdmitNamedDisk else RefuseBeforeDisk
+  | OwnerNamed =>
+      if preflight then if serving_fd then AdmitNamedDisk else RefuseBeforeDisk
+      else RefuseBeforeCustody
   end.
 
 Theorem unsupported_standalone_keeps_pool_unclaimed serving_fd :
@@ -136,3 +138,12 @@ Proof. reflexivity. Qed.
 Theorem named_disk_requires_safe_stop_on_serving_fd route preflight serving_fd :
   named_attach route preflight serving_fd = AdmitNamedDisk -> serving_fd = true.
 Proof. destruct route, preflight, serving_fd; simpl; congruence. Qed.
+
+(* The live owner checks support before recording an attachment. Only a
+   reserved carrier can contribute a later close result to Pool export. *)
+Definition reserve_named_attachment (safe_stop : bool) (active : nat) :=
+  if safe_stop then Datatypes.S active else active.
+
+Theorem unsupported_owner_probe_keeps_attachment_roster active :
+  reserve_named_attachment false active = active.
+Proof. reflexivity. Qed.

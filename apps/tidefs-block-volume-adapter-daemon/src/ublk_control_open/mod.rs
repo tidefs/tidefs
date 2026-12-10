@@ -340,7 +340,8 @@ pub use data_queue_worker::{
 pub use fetch_req::run_ublk_data_queue_fetch_req_readiness_boundary;
 pub use fetch_req_submission::run_ublk_data_queue_fetch_req_submission_boundary;
 pub use preflight::{
-    check_fixed_export_host, check_standalone_export_host, run_ublk_control_open_preflight,
+    check_attached_export_host, check_fixed_export_host, check_standalone_export_host,
+    run_ublk_control_open_preflight,
 };
 pub use readonly_probe::run_ublk_control_readonly_probe;
 pub use resize_smoke::run_ublk_control_resize_smoke_boundary;
