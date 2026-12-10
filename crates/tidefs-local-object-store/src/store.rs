@@ -10318,7 +10318,10 @@ impl LocalObjectStore {
         if let Some(active) = self.raw_span.as_mut() {
             // Repair only under a live writer, not during Pool preflight or
             // read-only inspection. The surviving current copy is untouched.
-            active.repair_if_needed(&self.current_file, &self.root)?;
+            if let Err(error) = active.repair_if_needed(&self.current_file, &self.root) {
+                self.fence_raw_checkpoint_predecessor();
+                return Err(error);
+            }
         }
         if let Some(selection) = self.raw_receipt_selection.as_mut() {
             if let Err(error) = selection.repair(&self.current_file, &self.root) {

@@ -345,6 +345,19 @@ impl Active {
 
     pub(super) fn repair_if_needed(&mut self, file: &File, path: &Path) -> Result<()> {
         if let Some(offset) = self.repair_copy {
+            // Cold recovery authorizes reconstructing this mate from the
+            // observed survivor. Do not retain that authority across a later
+            // media change: the repair would otherwise manufacture the only
+            // authenticated selector from memory.
+            let survivor = SELECTOR + ((offset - SELECTOR) ^ ALIGN);
+            let expected = self.selection.encode(self.id);
+            let mut observed = [0; SELECTOR_LEN];
+            RawPositionedIo::SingleAttempt
+                .read_at(file, &mut observed, survivor)
+                .map_err(|source| io_error("read raw span repair survivor", path, source))?;
+            if observed != expected {
+                return Err(invalid(CHECKPOINT_PREDECESSOR_CHANGED));
+            }
             write_selector(file, path, self.selection, self.id, offset, RawPositionedIo::Recovery)?;
             self.repair_copy = None;
         }
@@ -997,6 +1010,38 @@ mod checkpoint_activation_tests {
             .0
             .repair_copy
             .is_none());
+    }
+
+    #[test]
+    fn repair_refuses_after_the_observed_survivor_disappears() {
+        let file = tempfile::tempfile().unwrap();
+        let path = Path::new("span repair member");
+        let limit = DATA_START + 4 * ALIGN;
+        file.set_len(limit).unwrap();
+        let id = BlockStoreIdentity {
+            pool_guid: [5; 16],
+            device_guid: [6; 16],
+        };
+        Active::initialize(&file, path, id).unwrap();
+        let erased = [0; SELECTOR_LEN];
+        file.write_all_at(&erased, SELECTOR).unwrap();
+        file.sync_data().unwrap();
+        let (mut current, _, _) = Active::recover(&file, path, id, limit).unwrap();
+        assert_eq!(current.repair_copy, Some(SELECTOR));
+
+        file.write_all_at(&erased, SELECTOR + ALIGN).unwrap();
+        file.sync_data().unwrap();
+        assert!(matches!(
+            current.repair_if_needed(&file, path),
+            Err(StoreError::InvalidOptions {
+                reason: CHECKPOINT_PREDECESSOR_CHANGED,
+            })
+        ));
+        for offset in [SELECTOR, SELECTOR + ALIGN] {
+            let mut observed = [1; SELECTOR_LEN];
+            file.read_exact_at(&mut observed, offset).unwrap();
+            assert_eq!(observed, erased);
+        }
     }
 
     #[test]

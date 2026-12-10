@@ -23,6 +23,33 @@ Proof. destruct first_matches, untouched_matches; simpl; intuition congruence. Q
 Print Assumptions first_span_write_preserves_untouched_witness.
 Print Assumptions span_publication_refuses_either_lost_witness.
 
+(* A cold observation authorizes repair of the mate only. Immediately
+   before repair, None means no exact witness was read, including a short
+   read or I/O error. Selectors stand for exact, identity-bound bytes. The
+   survivor remains outside the write set. *)
+Definition repair_span_mate (survivor mate : option nat) (selected : nat) :=
+  match survivor with
+  | Some observed =>
+      if Nat.eqb observed selected then (survivor, Some selected) else (survivor, mate)
+  | None => (survivor, mate)
+  end.
+
+Theorem span_repair_without_exact_survivor_leaves_pair survivor mate selected :
+  survivor <> Some selected ->
+  repair_span_mate survivor mate selected = (survivor, mate).
+Proof.
+  destruct survivor as [observed|]; simpl; [|reflexivity].
+  intros H. destruct (Nat.eqb observed selected) eqn:E; [|reflexivity].
+  apply Nat.eqb_eq in E. subst. contradiction.
+Qed.
+
+Theorem span_repair_with_exact_survivor_restores_only_mate mate selected :
+  repair_span_mate (Some selected) mate selected = (Some selected, Some selected).
+Proof. simpl. now rewrite Nat.eqb_refl. Qed.
+
+Print Assumptions span_repair_without_exact_survivor_leaves_pair.
+Print Assumptions span_repair_with_exact_survivor_restores_only_mate.
+
 (* Old records can intersect the selected future window. Only the inventory
    is staged early. The member writer cannot enter that window until both
    selector copies confirm selection. The new epoch makes its initial bytes
