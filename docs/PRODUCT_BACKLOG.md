@@ -19003,18 +19003,40 @@ both mixed write orders on the exact build with serial selection. This is
 test-fixture work only; session six retains selector scheduling and its
 validation.
 
-**Taken — session six, overlap direct mirror receipt selection.** On the
-bounded shared ublk checkpoint after both prepared prefixes verify, test
-running the existing two-copy selector sequence independently per member.
-Keep copy order, readback, failure fencing and the final acknowledgement
-barrier. Cold import must recover the same successor from either member
-selecting first, or refuse if the exact lagging prepare is unavailable.
-Check both cut directions and matched throughput and p95. This work does
-not change the singleton's write provider or FUSE scheduling. A separate
-160-operation trace on `9c7a236f5` measured 0.893 seconds in selector
-`fdatasync` calls across the run (four per operation, 3.051 seconds total). This is cost attribution, not an alternative's
-performance. Trace SHA-256:
-`d0604017b5566d040d1f93c23b323f407ed6aa3d24bc102cd1dfe0572c804442`.
+**Overlap direct mirror receipt selection.** After verifying both
+prepared prefixes on the bounded shared ublk checkpoint, the Pool can
+run the two independent member selections concurrently. Each member
+keeps its existing copy order and readbacks. The owner joins both
+outcomes, then checks the exact roster receipt and retains the final
+Pool barrier. The serial path still serves other publications and is the
+fallback if no worker is available. The Coq model
+`MirrorCheckpointPrepare.v` checks this ordering and recovery from either
+first selector, given exact prepared members; it does not prove the
+Rust implementation or the Linux persistence assumptions.
+
+The installed `8514188a4` preview (CLI SHA-256
+`f5dd125f89f2f8d231df423b738adf96454e94e1bf1dde2a076e21f537c11d01`)
+recovered all 64 MiB after a VM cut with either member's first selector
+on disk. In both cases, a damaged lagging prepare caused attach to
+refuse without changing either image. An injected selector write error
+on A and selector sync error on B returned `EIO` and fenced the retry;
+the other member finished and verified both copies before the error
+returned, and the fresh owner recovered the exact successor. Mixed
+FUSE/ublk cuts in both write orders passed, as did clean export and cold
+reopen after a held FUSE write survived catalog refusal under pressure.
+These are Linux/KVM results, not physical power-cut evidence. The fault
+and cut fixture is retained in `c114f43f8`.
+
+In three matched, rotated runs (160 queue-depth-one 4 KiB overwrites,
+one `fdatasync` each), all nine arms reopened byte-exact. The preview
+reached 79.723 writes/s at 16.582 ms p95, versus 65.755 at 20.934 ms for
+its serial control `f3c218cb6`, and 283.006 at 5.308 ms for OpenZFS.
+Both TideFS arms issued 3,200 writes, 17,664 sectors and 1,920 backing
+flushes per run; OpenZFS issued 324 flushes. The overlap helps but does
+not close the performance gate. Exact integrated rerun is pending.
+Direction log SHA-256:
+`315ffc244c47a629539f792a5e786e3f46002417cdf2b91a68564ac70cce7677`;
+paired log: `ac97d549eb9c0176a7b4f5d71896d75916fd3ac91767d473b960042287354bba`.
 
 **Taken — session six:** reproduce and reduce the cost of a flush-acknowledged
 4 KiB overwrite on ordinary named ublk. Compare both throughput and p95 on
