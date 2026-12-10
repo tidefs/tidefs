@@ -11023,6 +11023,10 @@ provider response; this does not prove same-mount progress under a
 held ordinary read, general EC or transformed reads, or a matched
 OpenZFS speedup.
 
+**Taken — snajpagent, FUSE readiness during hosted appends:** keep
+same-mount reads available while a provider write holds a reserved EC
+span. Verify mutation refusal, failure and exact recovery.
+
 **Mounted EC appends on the host write pool, private candidate:**
 `b7ab859d6` delegates the exact coalesced member spans for eligible
 immutable Data batches from mounted `fsync`. Each group covers at most
