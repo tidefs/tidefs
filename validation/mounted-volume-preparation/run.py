@@ -362,7 +362,8 @@ def scenario(cli, work, mode):
             elif instrument:
                 mounted_env = dict(env, TIDEFS_QA_VOLUME_PREPARE=row)
             with path.open('xb') as log:
-                owner = sp.Popen([cli, 'pool', 'mount', pool, mnt, '--devices', member],
+                owner = sp.Popen([cli, 'pool', 'import', pool, '--foreground',
+                                  '--mountpoint', mnt, '--devices', member], stdin=sp.DEVNULL,
                                  env=mounted_env, stdout=log, stderr=sp.STDOUT)
             wait_until(lambda: os.path.ismount(mnt) and ctl('pool', 'status', pool).returncode == 0, [owner])
             disks.clear()
