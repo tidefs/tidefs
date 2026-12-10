@@ -40,7 +40,9 @@ impl Default for View {
 #[derive(Clone, Debug, Default)]
 struct Leaf {
     seal: PageSeal,
-    rows: Vec<NamespaceEntry>,
+    // A rollback or read view can hold the old leaf during an edit. Share
+    // unchanged immutable rows rather than copying all their name buffers.
+    rows: Vec<Arc<NamespaceEntry>>,
     bytes: usize,
 }
 
@@ -54,11 +56,12 @@ impl Leaf {
         let at = self.search(&row.name);
         self.seal.clear();
         self.bytes += row_bytes(&row);
+        let row = Arc::new(row);
         match at {
             Ok(at) => {
                 let prior = std::mem::replace(&mut self.rows[at], row);
                 self.bytes -= row_bytes(&prior);
-                Some(prior)
+                Some(Arc::unwrap_or_clone(prior))
             }
             Err(at) => {
                 self.rows.insert(at, row);
@@ -71,7 +74,7 @@ impl Leaf {
         self.seal.clear();
         let row = self.rows.remove(at);
         self.bytes -= row_bytes(&row);
-        row
+        Arc::unwrap_or_clone(row)
     }
 
     fn split(&mut self) -> Self {
@@ -158,7 +161,7 @@ impl Node {
 
     fn get(&self, name: &[u8]) -> Option<&NamespaceEntry> {
         match self {
-            Self::Leaf(l) => l.search(name).ok().map(|at| &l.rows[at]),
+            Self::Leaf(l) => l.search(name).ok().map(|at| l.rows[at].as_ref()),
             Self::Branch(b) => {
                 if name < b.pivot.as_slice() {
                     b.left.get(name)
@@ -297,7 +300,7 @@ impl DirectoryTable {
             View::Indexed(root) => {
                 let removed = Node::remove(root, name)?;
                 if root.bytes() <= INLINE_RETURN {
-                    let rows = Rows::at(root, 0).cloned().collect();
+                    let rows = Rows::at(root, 0).map(|row| Arc::new(row.clone())).collect();
                     self.view = View::Inline(Leaf {
                         seal: PageSeal::default(),
                         rows,
@@ -311,7 +314,7 @@ impl DirectoryTable {
 
     pub(crate) fn get(&self, name: &[u8]) -> Option<&NamespaceEntry> {
         match &self.view {
-            View::Inline(l) => l.search(name).ok().map(|at| &l.rows[at]),
+            View::Inline(l) => l.search(name).ok().map(|at| l.rows[at].as_ref()),
             View::Indexed(root) => root.get(name),
         }
     }
@@ -370,7 +373,7 @@ impl FromIterator<(Vec<u8>, NamespaceEntry)> for DirectoryTable {
 }
 
 pub(crate) struct Rows<'a> {
-    leaf: std::slice::Iter<'a, NamespaceEntry>,
+    leaf: std::slice::Iter<'a, Arc<NamespaceEntry>>,
     next: Vec<&'a Node>,
 }
 
@@ -412,11 +415,11 @@ impl<'a> Iterator for Rows<'a> {
     type Item = &'a NamespaceEntry;
     fn next(&mut self) -> Option<Self::Item> {
         if let Some(row) = self.leaf.next() {
-            return Some(row);
+            return Some(row.as_ref());
         }
         let node = self.next.pop()?;
         self.seek(node, 0);
-        self.leaf.next()
+        self.leaf.next().map(Arc::as_ref)
     }
 }
 
@@ -450,7 +453,10 @@ mod tests {
             Node::Leaf(l) => {
                 assert!(!l.rows.is_empty());
                 assert!(l.rows.windows(2).all(|p| p[0].name < p[1].name));
-                assert_eq!(l.bytes, l.rows.iter().map(row_bytes).sum::<usize>());
+                assert_eq!(
+                    l.bytes,
+                    l.rows.iter().map(|row| row_bytes(row)).sum::<usize>()
+                );
                 assert!(l.bytes <= LEAF_MAX);
                 (&l.rows[0].name, &l.rows.last().unwrap().name)
             }

@@ -73,7 +73,7 @@ fn read_name(decoder: &mut Decoder<'_>) -> Result<Vec<u8>> {
     Ok(name)
 }
 
-fn push_rows(out: &mut Vec<u8>, rows: &[NamespaceEntry]) {
+fn push_rows(out: &mut Vec<u8>, rows: &[Arc<NamespaceEntry>]) {
     for row in rows {
         push_name(out, &row.name);
         push_u64(out, row.inode_id.get());
@@ -107,7 +107,7 @@ fn read_rows(decoder: &mut Decoder<'_>, count: usize, limit: usize) -> Result<Le
         if leaf.bytes > limit {
             return Err(corrupt("directory entries exceed page byte limit"));
         }
-        leaf.rows.push(entry);
+        leaf.rows.push(Arc::new(entry));
     }
     Ok(leaf)
 }
