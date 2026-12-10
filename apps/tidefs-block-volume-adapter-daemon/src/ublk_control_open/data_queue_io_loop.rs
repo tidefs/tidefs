@@ -180,17 +180,14 @@ fn pop_data_cqe(
     Some(cqe)
 }
 
-// A timeout is a completed empty poll, not proof by itself that the whole
-// observation window was idle. Live loops use the same wait to check signals.
+// A timeout completes an empty poll. An interrupted wait still permits
+// draining real CQEs but cannot certify a completed idle observation.
 fn poll_data_queue(
     runtime: &mut tidefs_block_volume_adapter_ublk_control_runtime::UblkDataQueueRuntime,
-) -> io::Result<usize> {
+) -> io::Result<bool> {
     let ts = io_uring::types::Timespec::from(UBLK_DATA_QUEUE_SHUTDOWN_POLL);
     let args = io_uring::types::SubmitArgs::new().timespec(&ts);
-    match runtime.ring_mut().submitter().submit_with_args(1, &args) {
-        Err(e) if e.raw_os_error() == Some(libc::ETIME) => Ok(0),
-        result => result,
-    }
+    poll_budget::poll_completed(runtime.ring_mut().submitter().submit_with_args(1, &args))
 }
 
 // Opening a block device can wait on partition I/O. Keep draining
@@ -1221,11 +1218,12 @@ fn run_ublk_data_queue_io_loop_impl(
                                                         break 'io_loop;
                                                     }
                                                     match poll_data_queue(&mut data_queue_runtime) {
-                                                        Ok(_) => {
+                                                        Ok(true) => {
                                                             io_loop_completed_iterations =
                                                                 io_loop_completed_iterations
                                                                     .saturating_add(1);
                                                         }
+                                                        Ok(false) => {}
                                                         Err(e) => {
                                                             io_loop_failure_class =
                                                                 UblkDataQueueIoLoopFailureClass::IoLoopErrno;
@@ -1561,9 +1559,10 @@ fn run_ublk_data_queue_io_loop_impl(
                                                         match poll_data_queue(
                                                             &mut data_queue_runtime,
                                                         ) {
-                                                            Ok(_) => {
+                                                            Ok(true) => {
                                                                 drain_iterations += 1;
                                                             }
+                                                            Ok(false) => {}
                                                             Err(error) => {
                                                                 io_loop_failure_class = UblkDataQueueIoLoopFailureClass::IoLoopErrno;
                                                                 io_loop_errno =

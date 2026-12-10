@@ -21,3 +21,24 @@ Definition evidence start limit polls cqes healthy := Seen start (match limit wi
 Theorem idle_exact s l p c h : idle(evidence s l p c h)=true <->
  s=true /\ l=Some p /\ 0<p /\ c=0 /\ h=true.
 Proof. destruct l as [n|];unfold idle,evidence,gates;cbn [forallb ok started complete positive quiet healthy];rewrite !andb_true_iff,?negb_true_iff,?Nat.eqb_neq,?Nat.eqb_eq;split;intros H;intuition (try congruence;try lia). Qed.
+
+(* The wait is not a request receipt. An interruption permits the same CQE
+   drain as an empty timeout but is not evidence of a completed observation. *)
+Inductive poll_result := Ready | TimedOut | Interrupted | Failed.
+Definition completed_poll r : option bool :=
+  match r with
+  | Ready | TimedOut => Some true
+  | Interrupted => Some false
+  | Failed => None
+  end.
+
+Theorem interrupted_drains_without_counting :
+  completed_poll Interrupted = Some false.
+Proof. reflexivity. Qed.
+
+Theorem completed_poll_exact r :
+  completed_poll r = Some true <-> r = Ready \/ r = TimedOut.
+Proof. destruct r; simpl; intuition discriminate. Qed.
+
+Theorem fatal_poll_exact r : completed_poll r = None <-> r = Failed.
+Proof. destruct r; simpl; intuition discriminate. Qed.

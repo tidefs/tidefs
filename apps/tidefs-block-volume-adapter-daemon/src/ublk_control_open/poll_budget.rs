@@ -19,3 +19,11 @@ pub(super) fn idle(
 ) -> bool {
     started && limit.map(u64::from) == Some(polls) && polls > 0 && cqes == 0 && healthy
 }
+pub(super) fn poll_completed(result: std::io::Result<usize>) -> std::io::Result<bool> {
+    match result {
+        Ok(_) => Ok(true),
+        Err(e) if e.raw_os_error() == Some(libc::ETIME) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Ok(false),
+        Err(e) => Err(e),
+    }
+}

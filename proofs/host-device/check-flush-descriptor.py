@@ -62,7 +62,8 @@ check('RuntimeByteSpan', 'crates/tidefs-block-volume-adapter-ublk-control-runtim
 check('DiagnosticArgs', 'apps/tidefs-block-volume-adapter-daemon/src/diagnostic_args/scan.rs',
       ('scan_sound', 'scan_exact'))
 check('PollBudget', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_control_open/poll_budget.rs',
-      ('bounded', 'live', 'idle_exact'))
+      ('bounded', 'live', 'idle_exact', 'interrupted_drains_without_counting',
+       'completed_poll_exact', 'fatal_poll_exact'))
 check('Ext4Smoke', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_control_open/ext4_steps.rs',
       ('pass_exact', 'readonly_steps', 'compare_required', 'writes_only_seed'), ('DeviceReceipt', 'AcceptanceReopen'))
 check('CommandTail', 'apps/tidefs-block-volume-adapter-daemon/src/command_tail.rs',
