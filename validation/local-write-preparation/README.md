@@ -94,8 +94,9 @@ raw member. The three-chunk control still uses `serial`.
 
 With the same member read gate, `--extents overwrite-interior-chunk` patches
 64 KiB in the middle of a committed 128 KiB chunk. Compare `serial` on the
-baseline and `overlap` on the candidate. Use `serial --extents
-overwrite-interior-crossing` for the guarded rewrite spanning two chunks.
+baseline and `overlap` on the candidate. `overwrite-interior-crossing`
+does the same for two materialized chunks. Use `serial --extents
+overwrite-interior-wide` for the guarded rewrite spanning three chunks.
 Reopen checks the whole file, including the untouched bytes on both sides.
 
 Use the encoder gate with `--extents overwrite-interior-hole` to patch a
@@ -103,8 +104,7 @@ committed hole. `plain --extents overwrite-interior-hole-zero` checks that a
 zero-only patch leaves the hole unmapped after reopening. For a patch that
 crosses from a hole into data, use the actual member read gate with
 `--extents overwrite-interior-hole-crossing`: `serial` on the baseline and
-`overlap` on the candidate. Keep `overwrite-interior-crossing` as the
-guarded control with two materialized chunks.
+`overlap` on the candidate.
 
 `--extents extend-sparse` writes 64 KiB at
 2 MiB after a chunk-aligned EOF. Use `serial` on the baseline and `overlap`

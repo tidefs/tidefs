@@ -902,7 +902,7 @@ impl<'a> MountedContentReadAuthority<'a> {
         base: &InodeRecord,
         index: u64,
         crossing: bool,
-    ) -> Result<Option<(CapturedChunkPredecessor, Option<CapturedChunkPredecessor>)>> {
+    ) -> Result<Option<CapturedChunkPredecessors>> {
         let ContentLayout::Chunked(layout) = self.read_layout(inode, base)? else {
             return Ok(None);
         };
@@ -912,19 +912,36 @@ impl<'a> MountedContentReadAuthority<'a> {
         }
         if crossing {
             // Choose both predecessors from the same verified manifest.
-            if !self.pool.has_single_raw_checkpoint_inventory()
-                || find_chunk_in_manifest(&layout, index).is_some_and(|r| !r.is_hole())
-                || find_chunk_in_manifest(&layout, index + 1).is_none_or(ContentChunkRef::is_hole)
-            {
+            if !self.pool.has_single_raw_checkpoint_inventory() {
                 return Ok(None);
+            }
+            let Some(right) = find_chunk_in_manifest(&layout, index + 1).filter(|r| !r.is_hole()) else {
+                return Ok(None);
+            };
+            if let Some(left) = find_chunk_in_manifest(&layout, index).filter(|r| !r.is_hole()) {
+                let keys = [left, right].map(|row| self.keyspace.scope(content_chunk_object_key_for_version(
+                    inode, row.data_version, row.chunk_index,
+                )));
+                let [Some(left_birth), Some(right_birth)] = keys.map(|key| self.pool.raw_receipt_identity(DeviceIoClass::Data, key)) else {
+                    return Ok(None);
+                };
+                let [left_key, right_key] = keys;
+                let reads = [
+                    (left_key, left.placement_receipt_generation, plain_content_frame_len(left)),
+                    (right_key, right.placement_receipt_generation, plain_content_frame_len(right)),
+                ];
+                return Ok(self.pool.prepare_member_reads(&reads)?.map(|read| CapturedChunkPredecessors::LeasedPair {
+                    rows: [(left.clone(), left_birth), (right.clone(), right_birth)],
+                    read,
+                }));
             }
             let Some(right) = self.capture_chunk_from_layout(inode, &layout, index + 1, true)? else {
                 return Ok(None);
             };
             let hole = CapturedChunkPredecessor::Hole { index, len: grain as usize };
-            return Ok(Some((hole, Some(right))));
+            return Ok(Some(CapturedChunkPredecessors::HoleToData(hole, right)));
         }
-        Ok(self.capture_chunk_from_layout(inode, &layout, index, false)?.map(|chunk| (chunk, None)))
+        Ok(self.capture_chunk_from_layout(inode, &layout, index, false)?.map(CapturedChunkPredecessors::One))
     }
 
     fn capture_chunk_from_layout(
@@ -2653,6 +2670,37 @@ struct ChunkPredecessorProof {
     materialized: Option<(ContentChunkRef, RawReceiptIdentity)>,
 }
 
+pub(crate) enum CapturedChunkPredecessors {
+    One(CapturedChunkPredecessor),
+    HoleToData(CapturedChunkPredecessor, CapturedChunkPredecessor),
+    LeasedPair {
+        rows: [(ContentChunkRef, RawReceiptIdentity); 2],
+        read: PreparedMemberReads,
+    },
+}
+
+impl CapturedChunkPredecessors {
+    pub(crate) fn resolve(self) -> Result<Option<(CapturedChunkPredecessor, Option<CapturedChunkPredecessor>)>> {
+        match self {
+            Self::One(chunk) => Ok(Some((chunk, None))),
+            Self::HoleToData(left, right) => Ok(Some((left, Some(right)))),
+            Self::LeasedPair { rows: [left, right], read } => {
+                // Consume both exact reads and release their common lease
+                // before either encoder runs. A refusal on either side
+                // leaves no prepared image eligible for publication.
+                let Some(payloads) = read.read(None) else { return Ok(None); };
+                let Ok([left_bytes, right_bytes]) = <[_; 2]>::try_from(payloads) else {
+                    return Ok(None);
+                };
+                let materialized = |(reference, birth), bytes| CapturedChunkPredecessor::Materialized {
+                    reference, birth, payload: PredecessorChunkPayload::Owned(bytes),
+                };
+                Ok(Some((materialized(left, left_bytes?), Some(materialized(right, right_bytes?)))))
+            }
+        }
+    }
+}
+
 pub(crate) enum CapturedChunkPredecessor {
     Hole { index: u64, len: usize },
     Materialized {
@@ -2673,7 +2721,7 @@ impl PredecessorChunkPayload {
             Self::Owned(bytes) => Ok(Some(bytes)),
             Self::Leased(read) => {
                 let Some(mut rows) = read.read(None) else { return Ok(None); };
-                Ok(Some(rows.pop().expect("one leased append tail")?))
+                Ok(Some(rows.pop().expect("one leased predecessor")?))
             }
         }
     }
@@ -3671,7 +3719,7 @@ pub(crate) fn write_mounted_content_with_patch_batch(
                         partial_chunk_crossing(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
                             == Some(first.index)
                             && right.index == first.index + 1
-                            && first.materialized.is_none() && right.materialized.is_some()
+                            && right.materialized.is_some()
                             && matches_live(first) && matches_live(right)
                     } else {
                         short_tail_append(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
@@ -4585,17 +4633,17 @@ mod tests {
         let live = fs.inode(inode).unwrap();
         // A busy lease is not a reason to block while owning the Pool.
         let reader = fs.mounted_content_reader();
-        let Some((CapturedChunkPredecessor::Materialized { payload: held, .. }, None)) = reader.capture_chunk_predecessors(inode, &committed, 2, false).unwrap() else {
+        let Some(CapturedChunkPredecessors::One(CapturedChunkPredecessor::Materialized { payload: held, .. })) = reader.capture_chunk_predecessors(inode, &committed, 2, false).unwrap() else {
             panic!("expected a materialized tail");
         };
         assert!(matches!(held, PredecessorChunkPayload::Leased(_)));
-        let Some((CapturedChunkPredecessor::Materialized { payload: guarded, .. }, None)) = reader.capture_chunk_predecessors(inode, &committed, 2, false).unwrap() else {
+        let Some(CapturedChunkPredecessors::One(CapturedChunkPredecessor::Materialized { payload: guarded, .. })) = reader.capture_chunk_predecessors(inode, &committed, 2, false).unwrap() else {
             panic!("expected a materialized tail");
         };
         assert!(matches!(guarded, PredecessorChunkPayload::Owned(_)));
         assert_eq!(held.read().unwrap(), guarded.read().unwrap());
         for recalculate_checksum in [false, true] {
-            let Some((CapturedChunkPredecessor::Materialized { mut reference, birth, payload }, None)) = reader
+            let Some(CapturedChunkPredecessors::One(CapturedChunkPredecessor::Materialized { mut reference, birth, payload })) = reader
                 .capture_chunk_predecessors(inode, &committed, 2, false).unwrap() else {
                 panic!("expected a materialized tail");
             };
