@@ -671,6 +671,8 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                             peer.kill()
                             for lane in ('read', 'write'):
                                 (directory / lane).unlink()
+                            worker = sp.Popen([service, directory, '2', '2'], env=env)
+                            until(lambda: all((directory / lane).is_socket() for lane in ('read', 'write')), worker)
                             print(f'{scenario}: takeover refused until the held provider died', flush=True)
                         a.start('--read-only')
                         a.exact()
