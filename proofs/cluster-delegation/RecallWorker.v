@@ -170,3 +170,27 @@ Proof. intros N H. unfold replay_effect.
      split; [exact A|]. split; [exact (WriterWait.holding_blocks _ _ _ _ A)|discriminate].
    + split; [exact H|]. split; [now apply (WriterWait.holding_blocks _ who current)|discriminate].
 Qed.
+
+(* The marker and MAC checks represent the trusted directory's on-disk
+   evidence. The operator's scope and serial are selectors, never evidence. *)
+Definition operator_replay (marker authenticated exact_scope:bool)
+    (serial_of:permit -> nat) requested (slot:option permit) :=
+  if marker && authenticated && exact_scope then
+    match slot with
+    | Some p => if serial_of p =? requested then Some p else None
+    | None => None
+    end
+  else None.
+
+Theorem operator_replays_only_exact_drained_checkpoint es mark auth scope serial requested p :
+  operator_replay mark auth scope serial requested (disk (local_step (local_run es) Died)) = Some p ->
+  mark=true /\ auth=true /\ scope=true /\ serial p=requested /\ In (Drained p) es.
+Proof.
+  intros E. unfold operator_replay in E.
+  destruct mark, auth, scope; simpl in E; try discriminate.
+  destruct (disk (local_run es)) as [saved|] eqn:D; try discriminate.
+  destruct (serial saved =? requested) eqn:S; inversion E; subst p.
+  repeat split.
+  - now apply Nat.eqb_eq in S.
+  - now apply recovered_return_requires_drain.
+Qed.
