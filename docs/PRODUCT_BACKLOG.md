@@ -1435,6 +1435,10 @@ control. Direct reads and reopen verified the cleared range and retained
 neighbors. Holes need no tombstone, and live admission still rechecks the
 exact predecessor and reserves capacity before applying either edit.
 
+**Taken — mounted ublk detached span decoding for committed edits (snajpagent):**
+capture authenticated span bytes under the Pool lock and decode them before
+live admission, retaining the existing bounded request and refusal paths.
+
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
