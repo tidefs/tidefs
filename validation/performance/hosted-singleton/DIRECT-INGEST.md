@@ -401,3 +401,49 @@ claim.
 | Instrumented CLI | `a558d1af96789e5c221a80cb2128da4e1dbf432f23efddec3267d77420b2fc80` |
 | Fixture | `45d034867ad1ff40a1b8490c0870835248a0253196b620d8f56bfc484cee9bd3` |
 | Six-run log | `3f5d6ad4ba8c785da6e93bf7aef6f4ce74e6e7f73371834a5976caf4992b2b63` |
+
+## Make the reservation best-effort
+
+The next private candidate treated pre-sizing as a hint for an empty
+append buffer on the plain raw singleton Data path. A reservation error
+left the buffer untouched and let the existing append allocate as before.
+The hint did not issue I/O, change media admission, or report `ENOSPC`.
+The [allocation model](../../../proofs/local-root/PlainAppendScratch.v)
+checks that the placement debit recovers the payload frame lengths and
+that the hint does not advance the frontier or receipt generation.
+It does not prove that the fallback allocator can obtain memory under
+genuine memory pressure.
+
+The probe forced the optional reservation to fail with a capacity
+overflow in two runs. Both completed `fsync` through the usual append.
+The fixture then killed the owner before descriptor close. In those
+two runs and one cut each on the sizing and control paths, the trace
+showed one append of 16,880,609 bytes, a member `fdatasync`, and a fresh
+readback of exactly that range. All four cold reopens verified the
+file and guard. These are owner cuts, not power cuts.
+
+The clean comparison used the same private CLI for both TideFS arms
+and three alternating runs per arm. Each ran the same 128 buffered
+128 KiB writes, one file `fsync`, export, and exact read-only reopen
+on fresh 512 MiB file-backed members. OpenZFS used the settings in
+the clean comparison above. The TideFS build used `tidefs/tidefs@c7c5c66e2`
+with the candidate Pool and Store code and a test-only mode switch.
+
+| Clean comparison (median over three runs per arm) | Grow on append | Pre-size | OpenZFS |
+| --- | ---: | ---: | ---: |
+| Time through file `fsync` (s) | 1.061 | 1.090 | 0.222 |
+| Buffered write p95 (ms) | 8.662 | 9.758 | 0.372 |
+| `fsync` alone (ms) | 491.0 | 479.5 | 20.9 |
+| Time through export (s) | 2.213 | 2.082 | 0.610 |
+
+Variation exceeded 5%. The candidate did not show a reliable
+end-to-end improvement over the control and took about 4.9 times as
+long as OpenZFS through `fsync`. Keep the release path unchanged. The
+earlier capacity reduction remains a reason to consider sizing as
+part of a measured memory-budget change, not as a throughput fix.
+
+| Best-effort test artifact | SHA-256 |
+| --- | --- |
+| Instrumented CLI | `8e88ace16585c758c4aac7c31a2a130a8aaee6114fbeee697c4dc61dd1a571b7` |
+| Fixture | `d8dbd93518858e3d6c6521a7c6568daee8bec330d485814fc3e04addb4e82cb5` |
+| Clean and cut log | `5a1613f4ae964c072dc7c9eab7136717e3fe85abd4c9ea72212971b7fd53c738` |
