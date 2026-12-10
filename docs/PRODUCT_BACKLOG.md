@@ -15432,6 +15432,18 @@ witness was made durable. An unchanged old record cannot distinguish those
 histories. This does not rule out a qualified atomic operation or separately
 durable freshness evidence. No recovery rule or carrier changed.
 
+The [ordinary named receipt witness](../validation/power-cut/README.md#standalone-named-ublk-lose-receipt-selectors-after-acknowledgement)
+now cuts the guest after the first selector becomes durable and before
+acknowledgement. On Linux `7.0.0-44-generic`, the `bc51c8acf` release
+recovered exact live and snapshot bytes with the old and new selectors
+both present. With only the new receipt body damaged, two attaches
+refused without exposing a disk or changing the member, even though the
+old selector still authenticated. `ReceiptedCheckpoint.v` checks this
+no-fallback rule. Combining prepare and the first selector with no new
+ordering guarantee could make an ordinary crash look like that damage.
+The test does not change write latency or exercise actual torn media.
+Run log SHA-256: `d70c71c5c7238ea6861a507c18e879e2680b9af87d7768f1a4690083af9d06cd`.
+
 The existing standalone canonical replayable carrier is not a substitute
 for the ordinary named ublk path. On Linux `7.0.0-44-generic`, the
 `848af0d0e` CLI completed a new direct 4 KiB ublk overwrite. A VM kill

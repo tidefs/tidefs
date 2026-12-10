@@ -453,13 +453,20 @@ physical disk is changed.
 python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --ordinary-ublk-receipt-witness
 ```
 
-Kill the whole guest with the standalone owner still running after a direct
-volume write and sync. Check live and snapshot bytes in fresh boots from the
-intact image and two copies with either receipt selector erased. Erase both
-selectors on a separate copy. Two standalone attach attempts must report that
-no selector authenticates, publish no disk, and leave the member byte-for-byte
-unchanged. This test does not erase the raw span selectors or remove physical
-power.
+Kill two guests starting from the same formatted member and snapshot. Cut
+one after a direct volume write and sync, and the other after its first
+new selector is durable but before the second selector is written or the
+write is acknowledged. Both must recover the exact live and snapshot
+bytes. On a copy of the interrupted member, damage only the selected
+receipt body: the previous selector still authenticates, but TideFS must
+refuse rather than fall back to it.
+
+From the acknowledged member, check the exact live and snapshot bytes
+with either selector erased independently. With both erased, require an
+error that no selector authenticates. For both refusal cases, two
+standalone attach attempts must publish no disk and leave the member
+byte-for-byte unchanged. These tests do not erase the raw span selectors
+or remove physical power.
 
 ## Interrupted standalone ublk startup
 

@@ -74,7 +74,7 @@ def stage(opts, dst):
             injector = 'checkpoint-cut'
         elif opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness:
             files.append((here / 'volume-fence', 'volume-fence'))
-            injector = None
+            injector = 'checkpoint-cut' if opts.ordinary_ublk_receipt_witness else None
         elif opts.ordinary_ublk_fence or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse:
             files.append((here / 'volume-fence', 'volume-fence'))
             injector = 'checkpoint-cut'
@@ -196,41 +196,84 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_
 
 
 def ordinary_ublk_receipt_witness(opts):
-    disk = opts.artifacts / 'singleton.raw'
-    with disk.open('xb') as image:
+    seed = opts.artifacts / 'seed.raw'
+    with seed.open('xb') as image:
         image.truncate(16 << 20)
-    boot(opts, 'volume-fence-witness-write', disk,
-         cut_when=('M2:ublk-receipt-witness-acked',))
+    boot(opts, 'volume-fence-witness-seed', seed, expect=('M2:ublk-receipt-witness-seed',))
+    disk = opts.artifacts / 'singleton.raw'
+    split = opts.artifacts / 'split.raw'
+    shutil.copyfile(seed, disk)
+    shutil.copyfile(seed, split)
+    ack = 'M2:ublk-receipt-witness-acked'
+    boot(opts, 'volume-fence-witness-write', disk, cut_when=(ack,))
+    marker = 'M2:mixed-first-member-selected '
+    seen = boot(opts, 'volume-fence-witness-cut-first', split, cut_when=(marker,), forbid=(ack,))
+    cut = dict(field.split('=') for line in seen if line.startswith(marker)
+               for field in line.removeprefix(marker).split())
     # The canonical receipt selectors are separate from the span selectors.
     offsets = (282624, 286720)
     length = 80
-    pristine = disk.read_bytes()
+    pristine, before, interrupted = (path.read_bytes() for path in (disk, seed, split))
     first, second = [pristine[start:start + length] for start in offsets]
-    if first != second or not all(struct.unpack_from('<QQ', first)):
+    generation, birth = struct.unpack_from('<QQ', first)
+    if first != second or not generation or not birth:
         raise RuntimeError('acknowledged seed did not converge its nonempty receipt selectors')
+    ahead, behind = offsets[generation & 1], offsets[(generation & 1) ^ 1]
+    old = before[behind:behind + length]
+    if (int(cut['offset']) != ahead or int(cut['generation']) != generation
+            or before[ahead:ahead + length] != old
+            or struct.unpack_from('<Q', old)[0] + 1 != generation
+            or interrupted[ahead:ahead + length] != first
+            or interrupted[behind:behind + length] != old):
+        raise RuntimeError('first selector cut did not leave the exact predecessor and successor')
+
+    def write_arm(name, content):
+        arm = opts.artifacts / f'{name}.raw'
+        with arm.open('xb') as image:
+            image.write(content)
+            image.flush()
+            os.fdatasync(image.fileno())
+        return arm
+
+    def recover(name, arm):
+        boot(opts, f'volume-fence-witness-cold-{name}', arm, expect=(
+            'M2:ublk-receipt-witness-live-exact', 'M2:ublk-receipt-witness-snapshot-exact'))
+
+    def refuse(mode, arm, content, expect):
+        boot(opts, mode, arm, expect=(expect,))
+        if arm.read_bytes() != content:
+            raise RuntimeError(f'{mode}: refused standalone attach changed the member')
+
+    recover('split', split)
+    # Damage the selected receipt body, not the selectors, frame, or old
+    # receipt. The two selectors still authenticate, but the only selected
+    # successor body fails authentication. The old selector is not a fallback.
+    frame = b'VLOSREC1'
+    positions = []
+    at = interrupted.find(frame, offsets[-1] + 4096)
+    while at != -1:
+        if (interrupted[at+56:at+64] == b'TFSPRCPT'
+                and interrupted[at+16:at+24] == struct.pack('<Q', birth)
+                and interrupted[at+96:at+104] == b'TFSPRC3\0'):
+            positions.append(at)
+        at = interrupted.find(frame, at + len(frame))
+    if len(positions) != 1:
+        raise RuntimeError('could not locate one exact selected receipt frame from the first cut')
+    damaged = bytearray(interrupted)
+    damaged[positions[0] + 96 + 76] ^= 0x80
+    refuse('volume-fence-witness-refuse-body', write_arm('split-damaged-body', damaged),
+           damaged, 'M2:ublk-selected-body-damage-refused')
+
     for name, erased in [('intact', ()), ('first', offsets[:1]),
                          ('second', offsets[1:]), ('all', offsets)]:
         image = bytearray(pristine)
         for start in erased:
             image[start:start + length] = bytes(length)
-        arm = opts.artifacts / f'{name}.raw'
-        with arm.open('xb') as output:
-            output.write(image)
-            output.flush()
-            os.fdatasync(output.fileno())
+        arm = write_arm(name, image)
         if name == 'all':
-            boot(opts, 'volume-fence-witness-refuse', arm,
-                 expect=('M2:ublk-no-receipt-witness-refused',))
-            present = arm.read_bytes()
-            if len(present) != len(image):
-                raise RuntimeError('refused standalone attach resized the member')
-            if present != image:
-                where = next(i for i, (a, b) in enumerate(zip(image, present)) if a != b)
-                raise RuntimeError(f'refused standalone attach changed the member at byte {where}')
+            refuse('volume-fence-witness-refuse', arm, image, 'M2:ublk-no-receipt-witness-refused')
         else:
-            boot(opts, f'volume-fence-witness-cold-{name}', arm,
-                 expect=('M2:ublk-receipt-witness-live-exact',
-                         'M2:ublk-receipt-witness-snapshot-exact'))
+            recover(name, arm)
 
 
 def mirror_rebuild(opts):
