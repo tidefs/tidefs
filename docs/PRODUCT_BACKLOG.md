@@ -3283,10 +3283,25 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, detached FUSE input credit:** charge the owned
-request copy before allocation, share the bound across filesystems in a
-Pool, and prove release and retry through the mounted ingress. This does
-not change the clean read cache or general buffered writeback.
+**Detached FUSE input credit, private candidate:** `19b44ef46`
+charges a Pool-wide byte budget before copying an eligible request.
+The owned payload stays charged through pending work and reply
+reconciliation. It is not copied on refusal. The existing per-Pool
+parked-request count and the node body budget remain separate.
+
+Two Linux FUSE runs shared a three-chunk cap across the root and an
+attached filesystem. A fourth 64 KiB write returned `EAGAIN` before
+copying or reaching the member. Canceling a parked write allowed a new
+request to park before the held receipt completed. The surviving writes
+synced and reopened byte-exact; canceled and unused files reopened empty
+(`4efd200e7`). The prior build parked the fourth request under the same
+configuration. Existing attached saturation, cross-Pool buffered and
+frame progress, and one-slot owner-loss rows passed. A separate
+same-inode `setxattr` during held frame preparation timed out on both
+builds; neither qualifies that path. The limit covers detached request
+copies, not the kernel input buffer, clean cache, ordinary buffered
+writeback, or total node memory. No performance claim; the runtime
+remains private.
 
 **Detached body node credit, private candidate:** `ce73abaaf` uses a
 fixed shared set of file locks. The mounted detached write takes a slot

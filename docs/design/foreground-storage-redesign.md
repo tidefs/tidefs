@@ -1939,6 +1939,12 @@ under separate admission, and revalidate the Pool predecessor when a
 request retries. A node credit grants neither media range nor root
 authority.
 
+From FUSE, keep incoming bytes borrowed until the Pool can charge
+an owned detached payload. Share that budget across attached datasets.
+Keep the same copy through reply reconciliation or fallback; cancellation
+returns the charge only when it discards the copy. This charge does not
+replace the node charge for transfer buffers retained by the provider.
+
 On the local Linux import path, pass the provider a shared lock on the
 exact admitted import record. Takeover and clean export require the
 conflicting exclusive lock. The provider must retain that open file
