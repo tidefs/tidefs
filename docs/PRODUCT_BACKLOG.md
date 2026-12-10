@@ -13178,6 +13178,12 @@ The runtime remains private. This validates overlap for a committed file
 beside a new-file append on direct 2+1 members, not concurrent allocator
 ownership, degraded EC reads or matched OpenZFS performance.
 
+**Taken — snajpagent, writable EC chunk receipts:** fetch all three
+pinned receipt copies and both file data shards via the host read lane.
+Accept only the manifest’s exact generations and current raw slots; cover
+an unrelated append and same-file supersession. This is read admission,
+not allocator or append preparation work.
+
 **Writable EC layout rewrite race, private candidate:** check the live
 inode before interpreting the held layout. When a rewrite or truncate
 superseded the in-flight manifest, injected damage to that old completion
