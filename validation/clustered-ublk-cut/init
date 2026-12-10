@@ -107,9 +107,9 @@ if [ "$mode" = source ] || [ "$source" != 0 ]; then
     ibv_devinfo -d rxe0 | grep PORT_ACTIVE || fail 'RXE provider inactive'
 fi
 case "$mode" in
-create|seed-interrupt|reopen|reopen-minority|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume)
+create|seed-interrupt|reopen|reopen-minority|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-wrong|learner-create|learner-reopen)
     [ -b /dev/vdb ] || fail pool-disk
-    if [ "$mode" = create ] || [ "$mode" = seed-interrupt ]; then
+    if [ "$mode" = create ] || [ "$mode" = seed-interrupt ] || [ "$mode" = learner-create ] || [ "$mode" = learner-wrong ]; then
         [ -b /dev/vdc ] || fail offline-seed-disk
         install_seed() { tidefsctl cluster volume-install-seed tidecutseed/test --source /dev/vdc \
             --seed-report "$1" --target-device /dev/vdb; }
@@ -161,6 +161,15 @@ create|seed-interrupt|reopen|reopen-minority|source|reject-roster|reordered-rost
         set --
     fi
     if [ "$mode" = source ]; then set -- "$@" --frame-source-config /source.json; fi
+    case "$mode" in
+    learner-*)
+        leaf=l1
+        [ "$mode" != learner-wrong ] || leaf=l2
+        exec tidefsctl cluster volume-learner --deployment /deployment.toml serve \
+            --address 192.0.2.6:19201 --name "$leaf" --certificate "/cert/$leaf.der" \
+            --private-key "/cert/$leaf.key" --state-dir /state/private/learner --devices /dev/vdb "$@"
+        ;;
+    esac
     deployment=/deployment.toml
     voter() { exec tidefsctl cluster volume-voter "$@" --slot "$slot" \
         --deployment "$deployment" --state-dir /state/private/voter --devices /dev/vdb \
@@ -268,7 +277,7 @@ recover-return)
     echo 'CUT-RETURN-REPLAY-DONE'
     poweroff -f
     ;;
-write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-retire|write-maintenance|write-successor|probe|probe-busy|probe-maintenance|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-maintenance|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     writer() { exec tidefsctl block attach-writer --deployment /deployment.toml \
@@ -882,7 +891,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         consumer write-one "$socket" "$count" || { cat /holder.log; fail 'successor write or flush'; }
     elif [ "$mode" = write-leader-cut ]; then
         consumer writer-leader-cut /dev/ublkb0 </dev/ttyS0 || { cat /holder.log; fail 'direct I/O across writer leader cut'; }
-    elif [ "$mode" = write ] || [ "$mode" = write-return-crash ] || [ "$mode" = write-retire ] || [ "$mode" = write-maintenance ]; then
+    elif [ "$mode" = write ] || [ "$mode" = write-return-crash ] || [ "$mode" = write-retire ] || [ "$mode" = write-maintenance ] || [ "$mode" = write-learner ]; then
         consumer write "$socket" "$count" || { cat /holder.log; fail 'managed ublk write or flush'; }
     fi
     consumer read "$socket" "$count" || { cat /holder.log; fail 'managed ublk readback'; }
@@ -1006,6 +1015,72 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         [ "$rc" = 3 ] && grep -Fq 'stale revision or hold' /maintenance.log || fail 'old enter reopened hold'
         maintenance status >/maintenance.log 2>&1 && grep -Fq "revision=$revision hold=none " /maintenance.log || fail 'exact resume not visible'
         echo 'CUT-MAINTENANCE-RESUMED'
+    fi
+    if [ "$mode" = write-learner ]; then
+        operator() { tidefsctl cluster volume-learner --deployment /deployment.toml "$@" --private-key /cert/operator.key; }
+        maintain() { tidefsctl cluster volume-maintenance --deployment /deployment.toml --private-key /cert/operator.key "$@"; }
+        admit() { operator admit --address 192.0.2.6:19201 --name "$1" --certificate "/cert/$1.der"; }
+        action() { IFS= read -r cmd </dev/ttyS0 && [ "$cmd" = "$1" ] || fail "missing $1 command"; }
+        refused_confirmation() {
+            rc=0
+            operator confirm --hold "$1" >/learner.log 2>&1 || rc=$?
+            cat /learner.log
+            [ "$rc" = 2 ] || fail 'unproved learner confirmation'
+        }
+        admission_index() { sed -n 's/^learner admitted: slot=4 admission=\([0-9][0-9]*\) voter=.*/\1/p' "$1"; }
+        readiness() {
+            i=0
+            until operator confirm --hold "$hold" >/learner.log 2>&1; do
+                i=$((i+1)); [ "$i" -lt 12 ] || { cat /learner.log; fail 'no applied learner frontier'; }
+                sleep 1
+            done
+            cat /learner.log
+            grep -Fq "learner ready: slot=4 hold=$hold admission=$admission " /learner.log || fail 'wrong hold or admission'
+            root=$(sed -n 's/.* root=\([0-9a-f]*\) voter=.*/\1/p' /learner.log)
+            [ "${#root}" = 64 ] || fail 'missing applied volume root'
+        }
+        echo 'CUT-LEARNER-WRITTEN'
+        action LEARNER-MINORITY-ADMIT
+        rc=0
+        admit l1 >/learner.log 2>&1 || rc=$?
+        cat /learner.log
+        [ "$rc" = 2 ] || fail 'minority admitted learner'
+        echo 'CUT-LEARNER-MINORITY-ADMIT'
+        action LEARNER-ADMIT
+        i=0
+        until maintain enter --revision 0 >/held 2>&1; do
+            i=$((i+1)); [ "$i" -lt 12 ] || { cat /held; fail 'no quorum hold'; }
+            sleep 1
+        done
+        cat /held
+        hold=$(sed -n 's/^maintenance held: hold=\([0-9][0-9]*\) voter=.*/\1/p' /held)
+        [ -n "$hold" ] || fail 'missing maintenance hold'
+        admit l1 >/admitted 2>&1 || { cat /admitted; fail 'no learner admission'; }
+        cat /admitted
+        admission=$(admission_index /admitted)
+        [ -n "$admission" ] || fail 'missing learner admission index'
+        admit l1 >/retry 2>&1 && [ "$admission" = "$(admission_index /retry)" ] || fail 'exact admission retry changed receipt'
+        rc=0
+        admit l2 >/learner.log 2>&1 || rc=$?
+        cat /learner.log
+        [ "$rc" = 3 ] || fail 'conflicting learner accepted'
+        refused_confirmation "$hold"
+        echo 'CUT-LEARNER-ADMITTED'
+        action LEARNER-READY
+        readiness
+        initial_root=$root
+        refused_confirmation "$((hold+1))"
+        echo 'CUT-LEARNER-READY'
+        action LEARNER-MINORITY-READY
+        refused_confirmation "$hold"
+        echo 'CUT-LEARNER-MINORITY-READY'
+        action LEARNER-RECOVER
+        readiness
+        [ "$root" = "$initial_root" ] || fail 'learner root changed across restart'
+        admit l1 >/retry 2>&1 && [ "$admission" = "$(admission_index /retry)" ] || fail 'restart changed admission receipt'
+        maintain resume --hold "$hold" || fail 'no exact maintenance resume'
+        refused_confirmation "$hold"
+        echo 'CUT-LEARNER-RECOVERED'
     fi
     printf 'CUT-HOLDER-DONE %s\n' "$mode"
     poweroff -f
