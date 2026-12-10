@@ -4,16 +4,18 @@
 
 use super::{
     raw_span, IntegrityDigest64, LocalObjectStore, ObjectLocation, Result, StoreError,
-    StoreHistory, StoreIndex, RECORD_HEADER_LEN_U64,
+    RawMirrorOmissions, StoreHistory, StoreIndex, RECORD_HEADER_LEN_U64,
 };
 use crate::ObjectKey;
 use std::collections::{BTreeMap, BTreeSet};
 
-const HEADER: usize = 8;
+const HEADER: usize = 16;
+const OMISSION_ENTRY: usize = 64;
 const ENTRY: usize = 65;
 
-pub(super) fn encoded_len(history: &StoreHistory) -> Option<usize> {
-    history.values().try_fold(HEADER, |bytes, records| {
+pub(super) fn encoded_len(history: &StoreHistory, omissions: &RawMirrorOmissions) -> Option<usize> {
+    let header = HEADER.checked_add(omissions.len().checked_mul(OMISSION_ENTRY)?)?;
+    history.values().try_fold(header, |bytes, records| {
         bytes.checked_add(records.len().checked_mul(ENTRY)?)
     }).filter(|&size| size <= raw_span::MAX_CHECKPOINT_BYTES)
 }
@@ -23,8 +25,9 @@ pub(super) fn encode(
     history: &StoreHistory,
     retired: &BTreeSet<u64>,
     next_sequence: u64,
+    omissions: &RawMirrorOmissions,
 ) -> Result<Option<Vec<u8>>> {
-    let Some(capacity) = encoded_len(history) else {
+    let Some(capacity) = encoded_len(history, omissions) else {
         return Ok(None);
     };
     let canonical_receipt = crate::pool::canonical_root_receipt_key();
@@ -42,6 +45,14 @@ pub(super) fn encode(
     }
     let mut bytes = Vec::with_capacity(capacity);
     bytes.extend_from_slice(&next_sequence.to_le_bytes());
+    bytes.extend_from_slice(&(omissions.len() as u64).to_le_bytes());
+    for (key, digest) in omissions {
+        if history.contains_key(key) || history.contains_key(&crate::pool::placement_receipt_object_key(*key)) {
+            return Err(invalid("raw checkpoint omission still has a physical slot"));
+        }
+        bytes.extend_from_slice(key.as_bytes());
+        bytes.extend_from_slice(digest);
+    }
     for (key, records) in history {
         for record in records {
             bytes.extend_from_slice(key.as_bytes());
@@ -61,11 +72,28 @@ pub(super) fn encode(
 
 pub(super) fn decode(
     checkpoint: raw_span::Checkpoint,
-) -> Result<(StoreIndex, StoreHistory, BTreeSet<u64>, u64)> {
+) -> Result<(StoreIndex, StoreHistory, BTreeSet<u64>, u64, RawMirrorOmissions)> {
     let Some((header, entries)) = checkpoint.payload.split_at_checked(HEADER) else {
         return Err(invalid("truncated raw checkpoint header"));
     };
-    let next_sequence = read_u64(header);
+    let next_sequence = read_u64(&header[..8]);
+    let omission_bytes = usize::try_from(read_u64(&header[8..])).ok()
+        .and_then(|count| count.checked_mul(OMISSION_ENTRY))
+        .ok_or_else(|| invalid("raw checkpoint omission count overflows"))?;
+    let (omissions, entries) = entries.split_at_checked(omission_bytes)
+        .ok_or_else(|| invalid("truncated raw checkpoint omissions"))?;
+    let mut omitted = RawMirrorOmissions::new();
+    for entry in omissions.chunks_exact(OMISSION_ENTRY) {
+        let key = ObjectKey::from_bytes32(entry[..32].try_into().unwrap());
+        if omitted.last_key_value().is_some_and(|(last, _)| *last >= key)
+            || key == crate::pool::Pool::canonical_root_key()
+            || crate::is_pool_placement_scan_internal_key(key)
+            || super::is_pool_pending_deletion_key(key)
+        {
+            return Err(invalid("invalid raw checkpoint omission key"));
+        }
+        omitted.insert(key, entry[32..].try_into().unwrap());
+    }
     if entries.len() % ENTRY != 0 || next_sequence == 0 {
         return Err(invalid("invalid raw checkpoint size or sequence"));
     }
@@ -123,7 +151,11 @@ pub(super) fn decode(
     if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
         return Err(invalid("overlapping raw checkpoint record ranges"));
     }
-    Ok((index, history, retired, next_sequence))
+    if omitted.keys().any(|key| history.contains_key(key)
+        || history.contains_key(&crate::pool::placement_receipt_object_key(*key))) {
+        return Err(invalid("raw checkpoint omission still has a physical slot"));
+    }
+    Ok((index, history, retired, next_sequence, omitted))
 }
 
 fn read_u64(bytes: &[u8]) -> u64 {

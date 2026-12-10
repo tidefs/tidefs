@@ -278,10 +278,14 @@ static void verify_idle_checkpoint_retry(int raw, int omission)
         CHECK(!memcmp(descriptor, "TFRAWDES", 8));
         memcpy(&length, descriptor + 72, sizeof length);
         length = le64toh(length);
-        CHECK(length >= 8 && length < (16 << 20) && (length - 8) % 65 == 0);
+        CHECK(length >= 16 && length < (16 << 20));
         unsigned char *inventory = malloc(length);
         CHECK(inventory && pread(raw, inventory, length, tip + FRAME) == (ssize_t)length);
-        for (uint64_t at = 8; at < length; at += 65) {
+        uint64_t witnesses;
+        memcpy(&witnesses, inventory + 8, sizeof witnesses);
+        witnesses = le64toh(witnesses);
+        CHECK(witnesses == 0 && (length - 16) % 65 == 0); // singleton has no mirror omissions
+        for (uint64_t at = 16; at < length; at += 65) {
             uint64_t sequence;
             memcpy(&sequence, inventory + at + 48, sizeof sequence);
             CHECK(le64toh(sequence) != omitted);
