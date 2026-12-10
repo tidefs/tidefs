@@ -13076,6 +13076,14 @@ exercise native writes, flush, and cold ublk recovery of the same volume.
 | Native module SHA-256 | `15b69535f8d65adc9148f432fd30224d7f969b174f43ee0583a943f22509dc37` |
 | Two-run refusal evidence manifest SHA-256 | `09d9174f7ab9cb9d28836fc7cb6ef4d1d7b7af3bea46c7dbe92513e3afb25ec0` |
 
+**Taken — release integration (b851), native end-of-window checkpoint phase attribution.**
+Re-measure the 48-write replayable native block checkpoint on the installed
+candidate. Separate authenticated staging, prospective graph checks, seal
+I/O and post-seal recovery checks before choosing the next performance fix.
+Keep the ordinary Pool selector, raw userspace authority and FUSE work out
+of this slice. Compare against the same OpenZFS device and prove exact
+cold readback; use the trace for attribution, not for latency acceptance.
+
 ### M3/M7: reduce scalar kernel digest work during verification
 
 Do not land the fixed-round scalar BLAKE3 prototype. The proof checked
