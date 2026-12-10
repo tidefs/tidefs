@@ -67,3 +67,33 @@ Print Assumptions ordered_pages_reconstruct_exact_bytes.
 Print Assumptions staged_read_matches_sealed_read.
 Print Assumptions no_fallback_to_unselected_pages.
 Print Assumptions any_selected_root_protects_its_pages.
+
+(* Publication owns the exact logical bytes from which it computed the
+   signed commitment. Compare selected page bodies against that sequence,
+   without first allocating the concatenation. The page reader still
+   checks bounds and the order in the marker. MAC/digest collision
+   resistance, Rust byte ranges and the immutable Pool seal are trusted. *)
+Definition body_eq := list_eq_dec Nat.eq_dec.
+
+Fixpoint matches_pages (pages : list body) (expected : body) : bool :=
+  match pages with
+  | [] => if body_eq expected [] then true else false
+  | page :: rest =>
+      if body_eq page (firstn (length page) expected)
+      then matches_pages rest (skipn (length page) expected)
+      else false
+  end.
+
+Theorem staged_page_comparison_exact pages expected :
+  matches_pages pages expected = true <-> concat pages = expected.
+Proof.
+  revert expected. induction pages as [|page rest IH]; intros expected; simpl.
+  - destruct (body_eq expected []) as [->|H]; split; congruence.
+  - destruct (body_eq page (firstn (length page) expected)) as [H|H].
+    + rewrite IH. split.
+      * intro E. rewrite H, E. apply firstn_skipn.
+      * intro E. rewrite <- E. now rewrite skipn_app, Nat.sub_diag, skipn_all.
+    + split; [discriminate|]. intro E. exfalso. apply H.
+      rewrite <- E, firstn_app, Nat.sub_diag, firstn_all. now rewrite app_nil_r.
+Qed.
+Print Assumptions staged_page_comparison_exact.
