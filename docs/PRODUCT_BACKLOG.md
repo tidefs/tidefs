@@ -5624,17 +5624,15 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, hosted singleton dependency recovery:** test the
-private cumulative FUSE carrier after accepting the member barrier but
-before the Store anchor, and at both selector copies. This does not
-claim changes to the Store anchor or its batching.
-
 **Hosted singleton dependency drain, private candidate:** moving only
 its initial member `fsync` to the shared write service let a disjoint
 write reach stable media on the same mount without changing the selector
 or replying early. Owner and provider loss recovered the predecessor.
 Reclaim preparation and anchor installation remain owner work, and the
-OpenZFS gate did not pass. See the [dependency drain evidence](../validation/performance/hosted-singleton/DEPENDENCY-DRAIN.md).
+OpenZFS gate did not pass. Follow-up process cuts recovered the
+predecessor after barrier acceptance or before the first selector write,
+and the exact successor after one durable selector copy. See the
+[dependency drain evidence](../validation/performance/hosted-singleton/DEPENDENCY-DRAIN.md#recovery-after-acceptance-and-during-selection).
 
 **Hosted singleton checkpoint prepare, private candidate:** while the
 shared write service held the exact checkpoint record-and-tail batch,
