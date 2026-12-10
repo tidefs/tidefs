@@ -3074,6 +3074,11 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, detached first-chunk receipt consumption:**
+Check whether the mounted first-chunk route can carry exact verified leaf
+identity into manifest construction without a second member-body read.
+Preserve strict user reads, conflicting-key refusal and root selection.
+
 **Detached frame revalidation, private candidate:** `53c09c18b` separates
 frame completion from member submission. The mounted owner checks the
 predecessor and mutation authority before the first nonblocking post and
