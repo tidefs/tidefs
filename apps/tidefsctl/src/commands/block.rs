@@ -570,12 +570,9 @@ fn attach_canonical(
             return Err(e.to_string());
         }
     };
-    let res = daemon::ublk_control_open::run_ublk_live_device(
-        None,
+    let res = daemon::ublk_control_open::run_canonical_ublk_device(
         &mut backend,
         shutdown,
-        false,
-        1,
         queue_depth,
         drain_deadline_secs,
     );

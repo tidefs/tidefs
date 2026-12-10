@@ -48,7 +48,7 @@ struct UblkDataQueueIoLoopConfig<'a> {
     shutdown_needs_safe_stop: bool,
     publish_disk: Option<PublishUblkDisk<'a>>,
     require_no_openers: bool,
-    no_reissue: bool,
+    owned_fresh_slot: bool,
     initial_probe_blocks: Option<usize>,
     reconnect_device: Option<&'a UblkDiskIncarnation>,
     max_iterations: Option<u32>,
@@ -310,7 +310,7 @@ pub fn run_ublk_live_device(
     queue_depth: u16,
     drain_deadline_secs: u64,
 ) -> Result<UblkDataQueueIoLoopReport, AppError> {
-    run_pool_ublk_live_device(
+    run_serving_ublk_device(
         reconnect_device.map(PoolUblkDisk::Recover),
         false,
         backend,
@@ -321,6 +321,29 @@ pub fn run_ublk_live_device(
         None,
         io_uring_enabled,
         nr_hw_queues,
+        queue_depth,
+        drain_deadline_secs,
+    )
+}
+
+/// Serve a canonical member on a new disk; reopen it from media after owner loss.
+pub fn run_canonical_ublk_device(
+    backend: &mut crate::storage_backend::CanonicalVolumeBackend,
+    shutdown: Arc<AtomicBool>,
+    queue_depth: u16,
+    drain_deadline_secs: u64,
+) -> Result<UblkDataQueueIoLoopReport, AppError> {
+    run_serving_ublk_device(
+        None,
+        true,
+        backend,
+        shutdown,
+        None,
+        None,
+        false,
+        None,
+        false,
+        1,
         queue_depth,
         drain_deadline_secs,
     )
@@ -338,7 +361,7 @@ pub fn run_attached_ublk_device(
     drain_deadline_secs: u64,
     serving: &mut dyn FnMut(u32),
 ) -> Result<UblkDataQueueIoLoopReport, AppError> {
-    run_pool_ublk_live_device(
+    run_serving_ublk_device(
         None,
         true,
         backend,
@@ -365,7 +388,7 @@ pub fn run_standalone_ublk_device<'a>(
     drain_deadline_secs: u64,
     serving: &'a mut dyn FnMut(u32),
 ) -> Result<UblkDataQueueIoLoopReport, AppError> {
-    run_pool_ublk_live_device(
+    run_serving_ublk_device(
         Some(disk),
         false,
         backend,
@@ -382,9 +405,9 @@ pub fn run_standalone_ublk_device<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_pool_ublk_live_device<'a>(
+fn run_serving_ublk_device<'a>(
     disk: Option<PoolUblkDisk<'a>>,
-    no_reissue: bool,
+    owned_fresh_slot: bool,
     backend: &mut dyn BlockVolumeStorageBackend,
     shutdown: Arc<AtomicBool>,
     export_requests: Option<mpsc::Receiver<StandaloneExportRequest>>,
@@ -411,7 +434,7 @@ fn run_pool_ublk_live_device<'a>(
             shutdown_needs_safe_stop,
             publish_disk,
             require_no_openers: false,
-            no_reissue,
+            owned_fresh_slot,
             initial_probe_blocks: None,
             reconnect_device,
             max_iterations: None,
@@ -448,7 +471,7 @@ pub(crate) fn run_delegated_ublk_device(
             shutdown_needs_safe_stop: false,
             publish_disk: None,
             require_no_openers: true,
-            no_reissue: false,
+            owned_fresh_slot: false,
             initial_probe_blocks: None,
             reconnect_device: None,
             max_iterations: None,
@@ -523,7 +546,7 @@ pub(super) fn inspect_private_image<T: Send>(
                 shutdown_needs_safe_stop: false,
                 publish_disk: None,
                 require_no_openers: false,
-                no_reissue: false,
+                owned_fresh_slot: false,
                 initial_probe_blocks,
                 reconnect_device: None,
                 max_iterations: None,
@@ -564,7 +587,7 @@ pub fn run_ublk_data_queue_io_loop_boundary(
             shutdown_needs_safe_stop: false,
             publish_disk: None,
             require_no_openers: false,
-            no_reissue: false,
+            owned_fresh_slot: false,
             initial_probe_blocks: None,
             reconnect_device,
             max_iterations: Some(max_iterations),
@@ -589,7 +612,7 @@ fn run_ublk_data_queue_io_loop_impl(
         shutdown_needs_safe_stop,
         mut publish_disk,
         require_no_openers,
-        no_reissue,
+        owned_fresh_slot,
         initial_probe_blocks,
         reconnect_device,
         max_iterations,
@@ -627,7 +650,7 @@ fn run_ublk_data_queue_io_loop_impl(
         add_dev_input.flags =
             tidefs_block_volume_adapter_ublk_control_runtime::TIDEFS_UBLK_FIXED_FEATURES;
     }
-    if no_reissue {
+    if owned_fresh_slot {
         // Reuse the nonrecovery flag set, not the fixed device's I/O geometry.
         add_dev_input.flags =
             tidefs_block_volume_adapter_ublk_control_runtime::TIDEFS_UBLK_FIXED_FEATURES;
@@ -849,7 +872,7 @@ fn run_ublk_data_queue_io_loop_impl(
                 {
                     add_dev_attempted = should_issue_fresh_device_setup(from_reconnect);
                     // This guard outlives startup, the queue, and device cleanup.
-                    let mut _mounted_slot = None;
+                    let mut _fresh_slot_guard = None;
                     let current_add_dev_result = if from_reconnect {
                         // START_USER_RECOVERY retained this exact device and its
                         // existing queue geometry; never create a replacement.
@@ -858,14 +881,14 @@ fn run_ublk_data_queue_io_loop_impl(
                         ))
                     } else {
                         use tidefs_block_volume_adapter_ublk_control_runtime::control_slot_guard::{
-                            allocate_delegated, allocate_local, allocate_mounted,
+                            allocate_delegated, allocate_fresh_owned, allocate_local,
                         };
                         // The allocation lock ends before the device starts serving.
                         let allocation = open_control_device_file(&inputs.control_path)
                             .map_err(|e| AppError::new(format!("open ublk allocation: {}", e.as_str())))?;
-                        let result = if no_reissue {
-                            allocate_mounted(allocation, add_dev_input).map(|(disk, guard)| {
-                                _mounted_slot = Some(guard);
+                        let result = if owned_fresh_slot {
+                            allocate_fresh_owned(allocation, add_dev_input).map(|(disk, guard)| {
+                                _fresh_slot_guard = Some(guard);
                                 disk
                             })
                         } else if let Some(publication) = &publish_disk {
