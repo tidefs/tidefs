@@ -68,7 +68,7 @@ def certificates(out, readers=0):
         run('pkcs8', '-topk8', '-nocrypt', '-in', 'leaf.pem', '-outform', 'DER', '-out', f'{name}.key')
 
 
-def block_credentials(cli, out, readers, operator=False, learners=0):
+def block_credentials(cli, out, readers, operator=False, learners=0, replacement=False):
     # Each role gets its own request and key. Only the public request goes
     # through the issuer, and only the leaf and the public CA go back.
     def credential(*args):
@@ -82,7 +82,8 @@ def block_credentials(cli, out, readers, operator=False, learners=0):
     shutil.copyfile(ca / 'ca.der', out / 'ca.der')
     for prefix, role, count in (('v', 'consensus', 3), ('s', 'service', 3),
                                 ('w', 'holder', len(WRITERS)), ('r', 'frame-source', readers),
-                                ('o', 'operator', int(operator)), ('l', 'consensus', learners)):
+                                ('o', 'operator', int(operator)), ('l', 'consensus', learners),
+                                ('ls', 'service', int(replacement))):
         for i in range(1, count + 1):
             name = f'{prefix}{i}'
             cert_role = 'holder' if prefix == 'r' and i % 2 == 0 else role
@@ -185,9 +186,10 @@ def stage(opts, report, tmp):
     base_gz = tmp / 'base.gz'
     archive(base, base_gz)
     reader_count = 6 if opts.same_dataset_peer_ram else 2
-    operator = opts.maintenance_hold or opts.block_learner
+    learner = opts.block_learner or opts.block_replace
+    operator = opts.maintenance_hold or learner
     host_credentials = block_credentials(opts.cli, certs, reader_count, operator=operator,
-                                         learners=2 if opts.block_learner else 0)
+                                         learners=2 if learner else 0, replacement=opts.block_replace)
 
     def stage_key(name, destination):
         shutil.copyfile(host_credentials / name / 'private.key', destination)
@@ -241,16 +243,21 @@ def stage(opts, report, tmp):
             stage_key(f'w{slot - 3}', role / 'cert/writer.key')
         if operator and slot == 4:
             stage_key('o1', role / 'cert/operator.key')
-        if opts.block_learner and slot in (4, 6):
+        if learner and slot in (4, 6):
             for i in (1, 2):
                 shutil.copyfile(certs / f'l{i}.der', role / 'cert' / f'l{i}.der')
                 if slot == 6:
                     stage_key(f'l{i}', role / 'cert' / f'l{i}.key')
+            if opts.block_replace:
+                shutil.copyfile(certs / 'ls1.der', role / 'cert/ls1.der')
+                if slot == 6:
+                    stage_key('ls1', role / 'cert/ls1.key')
             if slot == 6:
                 (role / 'seed-report.json').write_text(json.dumps(report))
         (role / 'role.env').write_text(f'slot={slot}\npool={pool}\ndataset={dataset}\ncount={opts.blocks}\n'
                                       f'writer_holder={WRITERS[slot - 4] if slot > 3 else ""}\n'
                                       f'rxe={int(bool(opts.rxe_root))}\n'
+                                      f'block_replace={int(opts.block_replace)}\n'
                                       f'second_source={SECOND_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'successor_source={SUCCESSOR_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'host_ram={opts.reader_host_ram if slot == 6 else "none"}\n'
@@ -380,7 +387,7 @@ class Lab:
                     '-netdev', f'socket,id=n,fd={guest.fileno()}',
                     '-device', f'virtio-net-pci,netdev=n,mac={self.mac[slot].hex(":")}' ]
             for i, path in enumerate([self.opts.out / f'state-{slot}.raw'] +
-                                     ([self.opts.out / f'pool-{slot}.raw'] if slot <= 3 or (self.opts.block_learner and slot == 6) else [])):
+                                     ([self.opts.out / f'pool-{slot}.raw'] if slot <= 3 or ((self.opts.block_learner or self.opts.block_replace) and slot == 6) else [])):
                 require(path.stat().st_ino == self.disks[path], 'test disk replaced')
                 args += ['-drive', f'if=none,id=d{i},file={path},format=raw,cache=none',
                          '-device', f'virtio-blk-pci,drive=d{i},serial=cut-{i}']
@@ -393,7 +400,7 @@ class Lab:
                                     'read-source-return', 'read-reply-cut', 'read-fragment-recall',
                                     'handoff-fragment', 'read-same-dataset-ram', 'write-recall', 'write-successor')
             serial_input |= successor_probe or mode in (
-                'write-return-crash', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner')
+                'write-return-crash', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner', 'replace-control')
             p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if serial_input else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
         if p.stdin:
@@ -505,8 +512,8 @@ class Lab:
         src, dst, _, payload = tcp
         successor = 5 if (self.opts.writer_handoff or self.opts.return_recovery or
                           self.opts.planned_recall or self.opts.roster_drift or
-                          self.opts.holder_retirement or self.opts.member_rebuild or self.opts.maintenance_hold or self.opts.block_learner) else 8 if self.opts.issue_cut else 7
-        if slot == successor and dest <= 3 and dst == 19202 and offers_alpn(payload, b'tidefs-write/1'):
+                          self.opts.holder_retirement or self.opts.member_rebuild or self.opts.maintenance_hold or self.opts.block_learner or self.opts.block_replace) else 8 if self.opts.issue_cut else 7
+        if slot == successor and (dest <= 3 or (self.opts.block_replace and dest == 6)) and dst == 19202 and offers_alpn(payload, b'tidefs-write/1'):
             self.successor_write_calls.add((dest, src))
 
     def cut_write_reply(self, slot, dest, tcp):
@@ -620,7 +627,7 @@ class Lab:
                         if slot in self.isolated_voters or dest in self.isolated_voters:
                             self.dropped_isolated[slot, dest] += 1
                             continue
-                        if (self.opts.block_learner and dest == 6 and slot <= 3 and
+                        if ((self.opts.block_learner or self.opts.block_replace) and dest == 6 and slot <= 3 and
                                 segment and segment[1] == 19201 and segment[2] == 2):
                             self.learner_dials[slot] += 1
                         if roce and self.cut_rxe and {slot, dest} == {SOURCE_SLOT, 6}:
@@ -693,7 +700,7 @@ class Lab:
                                 self.observe_write_call(slot, dest, tcp)
                             if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.planned_recall or
                                 self.opts.roster_drift or self.opts.holder_retirement or self.opts.member_rebuild or
-                                self.opts.maintenance_hold or self.opts.block_learner or self.opts.issue_cut or self.opts.handoff or self.opts.source_return or self.opts.idle_reader_return or
+                                self.opts.maintenance_hold or self.opts.block_learner or self.opts.block_replace or self.opts.issue_cut or self.opts.handoff or self.opts.source_return or self.opts.idle_reader_return or
                                     self.opts.minority_read or self.opts.source_reply_cut or self.opts.sink_ready_cut or
                                     self.opts.fragment_recall):
                                 self.observe_successor_write(slot, dest, tcp)
@@ -906,6 +913,31 @@ def block_learner(lab, votes, elected):
     lab.wait('majority and learner reopened on original journals',
              lambda: lab.has(6, 'listening on') and all(lab.has(s, 'holder service on') for s in votes) and
              any(lab.has(s, 'confirmed a fresh majority') for s in votes), 90)
+    if lab.opts.block_replace:
+        command('LEARNER-REPLACE', 'CUT-REPLACEMENT-COMMITTED')
+        # Never let the original three form a successor majority without
+        # both survivors. Slot 3 is the retired original voter.
+        for slot in (*votes, 6):
+            lab.take_down(slot, cut=True)
+        lab.isolated_voters.update({2, 6})
+        for slot in votes:
+            lab.spawn(slot, 'reopen-minority')
+        lab.spawn(6, 'learner-final')
+        lab.wait('replacement and two original slots on the network',
+                 lambda: all(lab.has(s, 'holder service on') for s in (*votes, 6)), 90)
+        command('REPLACEMENT-OLD-MAJORITY', 'CUT-REPLACEMENT-OLD-MAJORITY-REFUSED')
+        require(lab.dropped_isolated[1, 2] or lab.dropped_isolated[1, 6],
+                'no cross-partition voting traffic withheld')
+        lab.isolated_voters.clear()
+        lab.isolated_voters.update({2, 3})
+        command('REPLACEMENT-RESUME', 'CUT-REPLACEMENT-RESUMED')
+        lab.wait('operator node stopped', lambda: 4 not in lab.vm, 30, holders=(4,))
+        lab.spawn(5, 'write-after-recovery')
+        lab.wait('only the successor majority can complete exact I/O', lambda: 5 not in lab.vm, 150, holders=(5,))
+        check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
+        require(len(lab.boot_ids) == 15, 'missing independent replacement kernel restart')
+        print('PASS: stale old majority refused after full restart; one surviving original and promoted voter recovered exact blocks', flush=True)
+        return
     command('LEARNER-RECOVER', 'CUT-LEARNER-RECOVERED')
     lab.wait('operator node stopped', lambda: 4 not in lab.vm, 30, holders=(4,))
     require(not lab.has(6, 'holder service on') and not lab.has(6, 'confirmed a fresh majority'),
@@ -1179,7 +1211,7 @@ def run(opts, tmp):
         require(all(lab.has(s, 'CUT-SEED-INSTALLED') for s in votes),
                 'each voter must install and reopen its seed before enrollment')
         original_leader = leader()
-        if opts.block_learner:
+        if opts.block_learner or opts.block_replace:
             block_learner(lab, votes, original_leader)
             return
         if opts.maintenance_hold:
@@ -1914,6 +1946,8 @@ def main():
                         help='retire a drained holder, restart all voters and reject the retired identity')
     parser.add_argument('--block-learner', action='store_true',
                         help='admit and confirm the exact nonvoting learner across minority and full restart')
+    parser.add_argument('--block-replace', action='store_true',
+                        help='replace one held voter, then exercise old and successor majorities')
     parser.add_argument('--maintenance-hold', action='store_true',
                         help='hold block acquisition under the sealed operator key across voter restart')
     parser.add_argument('--member-rebuild', action='store_true',
@@ -2077,7 +2111,7 @@ def main():
         require(not conflicting and not opts.rxe_root and opts.reader_host_ram == 'none',
                 '--seed-install-interrupt is a separate provisioning check')
     offline_check = next((name for name in ('return_recovery', 'roster_drift', 'holder_retirement', 'member_rebuild',
-                                            'maintenance_hold', 'block_learner')
+                                            'maintenance_hold', 'block_learner', 'block_replace')
                           if getattr(opts, name)), None)
     if offline_check:
         selected = offline_check
@@ -2086,13 +2120,13 @@ def main():
         require(opts.blocks == 2 and not conflicting and not opts.rxe_root and
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 f'--{selected.replace("_", "-")} requires --blocks 2 without other scenarios or RXE')
-    opts.guests = (1 if opts.seed_install_interrupt else 6 if opts.maintenance_hold or opts.block_learner else
+    opts.guests = (1 if opts.seed_install_interrupt else 6 if opts.maintenance_hold or opts.block_learner or opts.block_replace else
                    5 if opts.minority_write or opts.writer_handoff or opts.planned_recall or offline_check else 8 if opts.issue_cut else
                    7 if opts.same_dataset_peer_ram or opts.idle_reader_return or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
     # Account for guest state, retained trial members and staging.
-    estimate = (((opts.guests + int(opts.block_learner)) * 384 + (3 + 2 * int(opts.block_learner)) * opts.member_mib + 128) << 20) + 10 * opts.cli.stat().st_size
+    estimate = (((opts.guests + int(opts.block_learner or opts.block_replace)) * 384 + (3 + 2 * int(opts.block_learner or opts.block_replace)) * opts.member_mib + 128) << 20) + 10 * opts.cli.stat().st_size
     require(shutil.disk_usage(opts.out.parent).free > estimate, 'insufficient space for private VM images')
     os.umask(0o077)
     opts.out.mkdir(mode=0o700)
@@ -2114,7 +2148,7 @@ def main():
             with state.open('xb') as f:
                 f.truncate(384 << 20)
             quiet('mkfs.ext4', '-q', '-F', state)
-            if slot <= 3 or (opts.block_learner and slot == 6):
+            if slot <= 3 or ((opts.block_learner or opts.block_replace) and slot == 6):
                 pool_disk = opts.out / f'pool-{slot}.raw'
                 with pool_disk.open('xb') as f:
                     f.truncate(opts.member_mib << 20)

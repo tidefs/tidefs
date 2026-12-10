@@ -107,7 +107,7 @@ if [ "$mode" = source ] || [ "$source" != 0 ]; then
     ibv_devinfo -d rxe0 | grep PORT_ACTIVE || fail 'RXE provider inactive'
 fi
 case "$mode" in
-create|seed-interrupt|reopen|reopen-minority|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-wrong|learner-create|learner-reopen)
+create|seed-interrupt|reopen|reopen-minority|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-wrong|learner-create|learner-reopen|learner-final)
     [ -b /dev/vdb ] || fail pool-disk
     if [ "$mode" = create ] || [ "$mode" = seed-interrupt ] || [ "$mode" = learner-create ] || [ "$mode" = learner-wrong ]; then
         [ -b /dev/vdc ] || fail offline-seed-disk
@@ -165,6 +165,9 @@ create|seed-interrupt|reopen|reopen-minority|source|reject-roster|reordered-rost
     learner-*)
         leaf=l1
         [ "$mode" != learner-wrong ] || leaf=l2
+        if [ "$block_replace" = 1 ] && [ "$mode" != learner-wrong ]; then
+            set -- "$@" --service-address 192.0.2.6:19202 --service-name ls1 --service-certificate /cert/ls1.der --service-private-key /cert/ls1.key
+        fi
         tidefsctl cluster volume-learner --deployment /deployment.toml serve \
             --address 192.0.2.6:19201 --name learner --certificate "/cert/$leaf.der" \
             --private-key "/cert/$leaf.key" --state-dir /state/private/learner --devices /dev/vdb "$@" || fail learner-serve
@@ -1088,6 +1091,54 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         action LEARNER-MINORITY-READY
         refused_confirmation "$hold"
         echo 'CUT-LEARNER-MINORITY-READY'
+        if [ "$block_replace" = 1 ]; then
+            action LEARNER-REPLACE
+            readiness
+            [ "$root" = "$initial_root" ] || fail 'replacement frontier root changed across restart'
+            term=$(sed -n 's/.* term=\([0-9][0-9]*\) applied=.*/\1/p' /learner.log)
+            applied=$(sed -n 's/.* applied=\([0-9][0-9]*\) root=.*/\1/p' /learner.log)
+            replace() { operator replace --address 192.0.2.6:19201 --name learner --certificate /cert/l1.der \
+                --service-address 192.0.2.6:19202 --service-name ls1 --service-certificate /cert/ls1.der \
+                --retire-slot "$1" --hold "$hold" --admission "$admission" --term "$term" --applied "$applied" --root "$root"; }
+            intent_index() { sed -n 's/^voter replacement committed: retired=3 incoming=4 intent=\([0-9][0-9]*\) .*/\1/p' "$1"; }
+            i=0
+            until replace 3 >/replaced 2>&1; do
+                i=$((i+1)); [ "$i" -lt 6 ] || { cat /replaced; fail 'exact replacement did not commit'; }
+                sleep 1
+            done
+            cat /replaced
+            receipt=$(intent_index /replaced)
+            [ -n "$receipt" ] || fail 'missing final voter replacement receipt'
+            rc=0
+            replace 2 >/conflict 2>&1 || rc=$?
+            cat /conflict
+            [ "$rc" = 3 ] || fail 'conflicting replacement was not rejected'
+            echo 'CUT-REPLACEMENT-COMMITTED'
+            action REPLACEMENT-OLD-MAJORITY
+            rc=0
+            maintain status >/maintenance.log 2>&1 || rc=$?
+            cat /maintenance.log
+            [ "$rc" = 2 ] || fail 'two original nodes including retired voter supplied fresh status'
+            rc=0
+            maintain resume --hold "$hold" >/maintenance.log 2>&1 || rc=$?
+            cat /maintenance.log
+            [ "$rc" = 2 ] || fail 'old majority resumed acquisition'
+            echo 'CUT-REPLACEMENT-OLD-MAJORITY-REFUSED'
+            action REPLACEMENT-RESUME
+            i=0
+            until maintain status >/maintenance.log 2>&1; do
+                i=$((i+1)); [ "$i" -lt 8 ] || { cat /maintenance.log; fail 'no fresh successor quorum'; }
+                sleep 1
+            done
+            cat /maintenance.log
+            grep -Fq "hold=$hold " /maintenance.log || fail 'replacement lost the original hold'
+            replace 3 >/retry 2>&1 && [ "$receipt" = "$(intent_index /retry)" ] || { cat /retry; fail 'replacement replay changed the receipt'; }
+            maintain resume --hold "$hold" || fail 'no exact successor resume'
+            echo 'CUT-REPLACEMENT-RESUMED'
+            echo "CUT-HOLDER-DONE $mode"
+            poweroff -f
+            exit 0
+        fi
         action LEARNER-RECOVER
         readiness
         [ "$root" = "$initial_root" ] || fail 'learner root changed across restart'
