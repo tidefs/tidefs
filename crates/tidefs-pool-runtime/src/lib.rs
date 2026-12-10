@@ -4155,19 +4155,25 @@ impl PoolVolume {
     /// Whether this handle can prepare its current image without the Pool.
     #[must_use]
     pub fn can_prepare_local_flush(&self) -> bool {
-        // Keep the existing small-batch path. For wider batches, copying
-        // the base maps must also fit a separate aggregate budget.
         const MAX_WIDE_BASE_SPANS: usize = 64;
+        const MAX_TOMBSTONES: usize = 64;
         let leaves = self.dirty_ranges.len();
-        (1..=8).contains(&leaves)
-            && self.root.generation < u64::MAX
-            && self.dirty_ranges.values().map(|dirty| dirty.edits.len()).sum::<usize>()
-                <= volume_ranges::PAYLOAD_BLOCKS
-            && (leaves <= 5 || self.dirty_ranges.values().map(|dirty| dirty.base.len()).sum::<usize>()
-                <= MAX_WIDE_BASE_SPANS)
+        if !(1..=8).contains(&leaves) || self.root.generation == u64::MAX {
+            return false;
+        }
+        let edits = self.dirty_ranges.values().map(|dirty| dirty.edits.len()).sum::<usize>();
+        let spans_fit = || self.dirty_ranges.values().map(|dirty| dirty.base.len()).sum::<usize>()
+            <= MAX_WIDE_BASE_SPANS;
+        if edits <= volume_ranges::PAYLOAD_BLOCKS {
+            return leaves <= 5 || spans_fit();
+        }
+        // Tombstones carry no payload. Bound both the edit scan and the
+        // existing span work; one payload block keeps the ordinary limit.
+        edits <= MAX_TOMBSTONES && spans_fit()
+            && self.dirty_ranges.values().all(|dirty| dirty.edits.values().all(Option::is_none))
     }
 
-    /// Pack up to 64 KiB across at most eight local leaves without touching the
+    /// Pack bounded edits across at most eight local leaves without touching the
     /// Pool. No append space, receipts, or root are selected here.
     pub fn prepare_local_flush(&mut self) -> Option<PreparedLocalVolumeFlush<'_>> {
         if !self.can_prepare_local_flush() {
@@ -8752,6 +8758,38 @@ mod tests {
         }
         assert_eq!(volume.dirty_ranges[&0].base.len(), 65);
         assert!(volume.prepare_local_flush().is_none());
+    }
+
+    #[test]
+    fn prepared_discard_only_flush_has_a_separate_budget() {
+        use volume_ranges::BLOCK;
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        create_volume(&mut owner, "vol", 5);
+        let mut volume = owner.open_volume_export("vol").unwrap();
+        volume.write_blocks(&owner, 0, &vec![1; 67 * BLOCK]).unwrap();
+        volume.flush(&mut owner).unwrap();
+        volume.zero_blocks(&owner, 1, 65).unwrap();
+        assert!(volume.prepare_local_flush().is_none());
+        volume.write_blocks(&owner, 65, &[2; BLOCK]).unwrap();
+        assert!(volume.prepare_local_flush().is_none());
+        volume.flush(&mut owner).unwrap();
+
+        volume.write_blocks(&owner, 1, &vec![1; 64 * BLOCK]).unwrap();
+        volume.flush(&mut owner).unwrap();
+        volume.zero_blocks(&owner, 1, 64).unwrap();
+        volume.write_blocks(&owner, 1, &[3; BLOCK]).unwrap();
+        assert!(volume.prepare_local_flush().is_none());
+        volume.zero_blocks(&owner, 1, 1).unwrap();
+        volume.prepare_local_flush().unwrap().flush(&mut owner).unwrap();
+        drop(volume);
+        let owner = reopen(owner);
+        let live = owner.open_volume("vol").unwrap();
+        let mut expected = vec![0; 67 * BLOCK];
+        expected[..BLOCK].fill(1);
+        expected[65 * BLOCK..66 * BLOCK].fill(2);
+        expected[66 * BLOCK..].fill(1);
+        assert_eq!(live.read_blocks(&owner, 0, 67).unwrap(), expected);
     }
 
     #[test]

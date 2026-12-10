@@ -55,26 +55,37 @@ Proof. unfold select_leaf. intros [-> | ->]; [reflexivity | now destruct current
 Definition batch_cost (cost : Image -> nat) (images : list Image) :=
   fold_right (fun image total => cost image + total) 0 images.
 
-Definition pack_bounded (edits spans : Image -> nat) budget (images : list Image) :=
+Definition pack_bounded (edits spans : Image -> nat) (tombstones : Image -> bool)
+    budget (images : list Image) :=
   if ((1 <=? length images) && (length images <=? 8)) &&
-     ((batch_cost edits images <=? budget) &&
-      ((length images <=? 5) || (batch_cost spans images <=? 64)))
+     (((batch_cost edits images <=? budget) &&
+       ((length images <=? 5) || (batch_cost spans images <=? 64))) ||
+      (((batch_cost edits images <=? 64) && (batch_cost spans images <=? 64)) &&
+       forallb tombstones images))
   then Some (map pack images) else None.
 
-Theorem bounded_preparation_keeps_order_and_budget edits spans budget images leaves :
-  pack_bounded edits spans budget images = Some leaves ->
+Theorem bounded_preparation_keeps_order_and_budget edits spans tombstones budget images leaves :
+  pack_bounded edits spans tombstones budget images = Some leaves ->
   leaves = map pack images /\ 1 <= length images <= 8 /\
-  batch_cost edits images <= budget /\
-  (length images <= 5 \/ batch_cost spans images <= 64).
+  ((batch_cost edits images <= budget /\
+    (length images <= 5 \/ batch_cost spans images <= 64)) \/
+   (batch_cost edits images <= 64 /\ batch_cost spans images <= 64 /\
+    Forall (fun image => tombstones image = true) images)).
 Proof.
   unfold pack_bounded. destruct (_ && _) eqn:Bound; [|discriminate].
   intro H. inversion H. apply andb_true_iff in Bound as [Bounds Costs].
   apply andb_true_iff in Bounds as [Nonempty Count].
-  apply andb_true_iff in Costs as [Edits Spans].
-  apply orb_true_iff in Spans as [Small|Sparse].
-  all: repeat split; try now apply Nat.leb_le.
-  - left. now apply Nat.leb_le.
-  - right. now apply Nat.leb_le.
+  repeat split; try now apply Nat.leb_le.
+  apply orb_true_iff in Costs as [Ordinary|Discard].
+  - left. apply andb_true_iff in Ordinary as [Edits Spans].
+    split; [now apply Nat.leb_le|].
+    apply orb_true_iff in Spans as [Small|Sparse].
+    + left. now apply Nat.leb_le.
+    + right. now apply Nat.leb_le.
+  - right. apply andb_true_iff in Discard as [Both Clean].
+    apply andb_true_iff in Both as [Edits Spans].
+    repeat split; try now apply Nat.leb_le.
+    apply Forall_forall. exact (proj1 (forallb_forall _ _) Clean).
 Qed.
 End PreparedLeaf.
 

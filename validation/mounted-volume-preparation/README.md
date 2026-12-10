@@ -211,6 +211,15 @@ must let FUSE sync during packing. `leaves-eight-fragmented` has 65 committed
 spans in its first leaf, and `leaves-nine-guarded` has an extra leaf at the
 same byte count: both still wait. Run `leaves-eight-plain` without the gate.
 
+For discard-only flushes, use `instrument.py SOURCE flush-discard` to hold
+leaf packing before it copies the committed spans. `flush-discard-serial`
+and `flush-discard-overlap` remove 64 committed blocks on the baseline and
+candidate, respectively. `flush-discard-oversized` removes 65 blocks;
+`flush-discard-mixed` replaces one of the discard markers with a pending
+write. Both controls must still wait. `flush-discard-plain` checks the same
+64-block discard without instrumentation. Check the discarded range and
+neighboring data before flush and after reopen.
+
 Run `instrument.py SOURCE copy` in a disposable source copy before building
 for `copy-serial` (baseline) or `copy-overlap` (candidate). The gate pauses an
 ordinary block write just after admission, before it copies into the private
