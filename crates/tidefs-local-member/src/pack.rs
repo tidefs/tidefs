@@ -70,12 +70,13 @@ pub struct PackDirectory {
     pid: u32,
 }
 
+fn is_capacity_error(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::EDQUOT | libc::ENOSPC))
+}
+
 fn prepare_error(error: io::Error) -> Error {
-    // Only the Linux temporary file is anonymous. A failure at or after
-    // link must retain the existing terminal/custody behavior.
-    if cfg!(target_os = "linux")
-        && matches!(error.raw_os_error(), Some(libc::EDQUOT | libc::ENOSPC))
-    {
+    // Only the Linux temporary file is anonymous.
+    if cfg!(target_os = "linux") && is_capacity_error(&error) {
         return Error::AnonymousPackCapacity(error);
     }
     error.into()
@@ -260,14 +261,21 @@ impl PackDirectory {
                         use std::os::fd::AsRawFd;
                         // Publish without replacing a name. The proc fd bridge
                         // works without CAP_DAC_READ_SEARCH.
-                        linkat(
+                        if let Err(cause) = linkat(
                             CWD,
                             format!("/proc/self/fd/{}", f.as_raw_fd()),
                             &self.dir,
                             id.name(),
                             AtFlags::SYMLINK_FOLLOW,
-                        )
-                        .map_err(io::Error::from)?;
+                        ) {
+                            let error = io::Error::from(cause);
+                            // Directory growth can be refused after the file
+                            // itself fits. Do not retry if custody is uncertain.
+                            if is_capacity_error(&error) && f.metadata().is_ok_and(|m| m.nlink() == 0) {
+                                return Err(Error::AnonymousPackCapacity(error));
+                            }
+                            return Err(error.into());
+                        }
                     }
                 }
             }

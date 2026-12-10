@@ -61,6 +61,23 @@ Theorem capacity_bypass_requires_anonymous_follow follow anonymous error :
   follow = true /\ anonymous = true /\ (error = ProjectQuota \/ error = NoSpace).
 Proof. destruct follow, anonymous, error; simpl; intuition discriminate. Qed.
 
+(* An error at the link boundary is recoverable only when the original
+   descriptor confirms zero links. A failed stat is not that evidence. *)
+Definition failed_link_bypass follow (links : option nat) error :=
+  capacity_bypass follow (match links with Some 0 => true | _ => false end) error.
+
+Theorem failed_link_bypass_requires_unlinked_inode follow links error :
+  failed_link_bypass follow links error = true ->
+  follow = true /\ links = Some 0 /\ (error = ProjectQuota \/ error = NoSpace).
+Proof.
+  destruct links as [[|n]|]; simpl.
+  - intros H. apply capacity_bypass_requires_anonymous_follow in H as (F & _ & E).
+    auto.
+  - now destruct follow.
+  - now destruct follow.
+Qed.
+Print Assumptions failed_link_bypass_requires_unlinked_inode.
+
 Theorem quota_bypass_waits_for_new_root prior root :
   quota_stage (Some prior) root = true <-> prior <> root.
 Proof. unfold quota_stage. now rewrite negb_true_iff, Nat.eqb_neq. Qed.
