@@ -453,6 +453,13 @@ write. CLI SHA-256:
 These are local guest and host-kernel results, not physical-drive power loss,
 cluster qualification, or performance acceptance.
 
+**Taken — release integration (b851), installed volume resize and recovery.**
+Run `--ordinary-ublk-map` and `--mixed-resize-pressure` on one installed
+package. Check successful geometry changes across a VM cut, and a shrink
+that refuses without writes after FUSE and ublk share the remaining space.
+This covers two acceptance cases, not resize implementation or block flush
+preparation.
+
 **Ordinary singleton resize under pressure.** The installed baseline
 `570505e77` returned `ENOSPC` on a shrink but wrote 48 sectors to the one
 16 MiB raw member first. `2f4088469` builds only the final boundary map in
