@@ -503,11 +503,35 @@ owner recovers the acknowledged live and snapshot bytes. The transition adds
 exact pair reads before selector overwrite; it adds no layout bit or durable
 wait. `RawCheckpointActivation.v` checks the paired-witness rule.
 
-**Taken — live-packs delivery agent, standalone raw omission read.**
-The Linux guest stack shows the failing 4 KiB frame read is exact retirement
-verification before staging, not relocation. Keep only the interrupted
-Pool attempt eligible, and verify exact retirement without another write.
-This covers pre-staging verification, not mirror retirement or placement.
+**An incomplete raw omission read no longer stalls standalone ublk reuse.**
+The Pool restores only the attempt it just recorded when planning ends
+with an incomplete read, before any installation. No-fit, completed
+refusals and late publication failures keep their existing handling.
+`RawCheckpointRetry.interrupted_pool_planning_restores_only_that_attempt`
+checks the attempt-history rule, not device durability.
+
+On one 16 MiB raw member, the `f35675457681` control stalled at inventory
+epoch 1 after the fixture returned one `EIO` on an exact 4 KiB omission
+payload. The stack traced the failure to Pool retirement verification,
+not relocation or stage readback. With `207c4cbd71a0`, idle retry advanced
+to epoch 2, omitted frame birth 3416, and kept both receipt selectors on
+birth 7515 without another foreground write. The original descriptor
+then completed 4,096 synced overwrites in total and allocated a new block.
+After a whole-guest cut, a separate boot recovered the live working set,
+guard, new block and the pre-churn snapshot exactly. The predecessor-read
+control also passed. Run `validation/power-cut/run.py` with
+`--ordinary-ublk-reuse --raw-omission-read-retry` on an isolated guest.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Tested source archive | `286b97884679402a5312e3f51aca02f16c05727fe17c91fa3b267a3a8ca7adfa` |
+| Tested CLI | `ada69c0485c0c5c54572b168b1d9e77e1f76028afe835f0f5b7ede6274f1f944` |
+| Old refusal console | `827737cb38c321146092510129077560d17a81812cfa0d8f12553766090fc352` |
+| Omission retry and cold recovery | `98c7ac0ae766cf335ed0fcaf05e9a8016442bf09f948de501e3029cb5a834800` |
+| Predecessor-read control | `407d67b2740c926e4690a6ce49493bf0ed6665af57f2e5e4955e96d18a468af5` |
+
+This test does not qualify mirror retirement, physical power loss or the
+OpenZFS timing gate.
 
 **A transient receipt read no longer stops standalone idle retirement.**
 The old ordinary named ublk owner stopped the background worker after one
