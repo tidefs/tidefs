@@ -18117,6 +18117,16 @@ Store work, near-full boundaries, and incomplete rosters. Verify through
 ordinary local Linux ublk with FUSE sharing the Pool; do not change raw
 reclaim, FUSE close, clustered apply, or any disk format.
 
+**Taken — session six, mirror prepare and pending reclaim.** On the quiet
+raw mirror path in `9c7a236f`, append the staged receiptless predecessor
+reclaim row immediately after each member's selecting receipt in the same
+verified prefix. Keep predecessor protection, exact per-member credit,
+ordered selectors, post-selection attachment and final Pool sync. The
+separate reclaim append and barrier are on the current durable-write path;
+measure the result on ordinary Linux ublk with the same durability and
+check mixed FUSE/ublk recovery and held credit. Leave near-full, repair and
+unrelated pending work on their existing paths.
+
 **Taken — session six:** reproduce and reduce the cost of a flush-acknowledged
 4 KiB overwrite on ordinary named ublk. Compare both throughput and p95 on
 the same QA host and media, and verify exact data after reopen. Keep the
