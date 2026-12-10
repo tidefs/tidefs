@@ -12447,6 +12447,11 @@ The held-append tests and all three unchanged four-client runs verified
 exact data after reopen. This fixes request admission, not performance;
 see the [rerun](../validation/performance/hosted-ec/RESULT.md#writable-open-follow-up).
 
+**Taken — snajpagent, replay extent maps:** clone or rebuild only the
+extent maps touched by replay, preserving the global locator floor and
+refusal semantics. Check the exact mounted recovery carrier on disposable
+media.
+
 **Replay collision budget, private candidate:** sixteen identity advances
 can recover; an occupied seventeenth candidate refuses writable import
 without losing the selected root, intent, or conflicting objects. See the
