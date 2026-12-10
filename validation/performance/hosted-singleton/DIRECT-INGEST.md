@@ -242,3 +242,44 @@ unchanged. No release runtime change or new authority.
 | Clean comparison log (also retains the first cut parser stop) | `f627cfbca4378909880a82dd6998f6381f92c790ce4d4b0f49d57713ce89a9c0` |
 | Corrected cut fixture | `41a46ae586acdd379ba22c98771f8b5585bf55a94f091f37e68c8b40fe6c029f` |
 | Two-cut log | `ff7df283a7f99e079fb28f85fa06e585e40f7e092763be48b8d211764aee1438` |
+
+## Repeat the loan and fail the read
+
+Six separate file-backed singleton runs used the same private build.
+On each mount, one client wrote and synced a 16 MiB file, a 256 KiB
+file, then another 16 MiB file. The loan worked for both large
+batches in the reuse arm. The small batch allocated a 264,611-byte
+read buffer; after the second large batch, the Store retained that
+buffer plus its 33,647,616-byte append allocation. The control
+retained 50,528,225 bytes across both buffers on the same sequence.
+
+| Allocation path | Fourth batch | Result on cold read-only reopen |
+| --- | --- | --- |
+| Separate buffers and reuse, one run each | Not written | All previously synced bytes exact |
+| Separate buffers and reuse, one run each | Injected read `EIO` | Failed `fsync`; exact predecessor and earlier files |
+| Reuse | Read a 4 KiB prefix, then report unexpected EOF | Failed `fsync`; exact predecessor and earlier files |
+| Reuse | Read the entire range, then flip one body byte in the read buffer | Failed `fsync`; exact predecessor and earlier files |
+
+The probe injected faults at the Store's post-barrier read or before
+its real integrity check, not at the physical device. In each fault
+case, `fsync` returned `EIO`. The Store cleared the readback range,
+record index, and buffer length before the reply. The loan returned
+the large allocation to append scratch. The fixture killed the owner
+before descriptor close could retry. Reopen verified the three synced
+files, an unchanged guard, and the 37-byte predecessor of the failed
+16 MiB overwrite. These are owner cuts after a failed `fsync`, not
+device-failure tests, power cuts, or tests of retry on that mount.
+
+The reuse saves one large read allocation but does not bound idle
+retention: each Store could still keep a large buffer after one burst.
+Test a retention limit with the live batch's existing admission and
+the same post-barrier read. Compare many idle Stores after a burst with
+repeated checkpoint-sized writes on a busy Store; shrinking after
+every batch could turn saved capacity into allocation churn. No runtime
+change or timing claim.
+
+| Fault test artifact | SHA-256 |
+| --- | --- |
+| Instrumented CLI | `94e21f268c21b02b995b59887796af8888ee77cc81a24e30d31358ede510e97d` |
+| Fixture | `9cd8802eda3958bd5e5b191753916b8cd8fa0e718f0b8d2eeaa88487ea88e40f` |
+| Six-run log | `75ec1b21d2cb506b0c3c65b687b16bd1fd32f5baeb95c585b3fd0fffdd1db168` |
