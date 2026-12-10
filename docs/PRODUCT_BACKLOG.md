@@ -509,11 +509,22 @@ Five activation and 33 raw checkpoint tests passed on this revision.
 This verifies idle recovery on one local member, not physical power loss
 or OpenZFS timing.
 
-**Taken — session three, live selected sealed-stream framing.** Fence the
-raw Store and Pool writer when a complete record framing observation fails
-in cached predecessor replay, including the serial seals before the first
-inventory. Keep read errors retryable and cold recovery unchanged. Verify
-on the original ordinary ublk descriptor, then an independent cold boot.
+**Live writes fence on divergent sealed-stream framing.** `5ab4c6e1a`
+fences the raw Store and shared Pool gate if a completed predecessor scan
+finds corrupt framing, including a serial seal before the first inventory.
+A failed read stays retryable; cold replay, format, and barriers are unchanged.
+
+`2675ed3fa` runs the real raw Store on a 64 MiB Linux loop device. It damages
+a sealed header, observes `CorruptHeader`, and verifies that the writer and
+both selectors stop. Removing only the new fence reproduces the writable
+gate. After restoring the exact header, a fresh writer recovers the retained
+object and confirms the retired object is absent; a subsequent read-only open
+verifies both retained and newly synced data. The 37 focused checkpoint tests
+and the release all-target build check passed. The full crate suite had the
+same four failures with and without the patch. Rocq checked the observation
+classification, not the Rust scanner or Linux I/O. The ordinary named ublk
+workload did not drive this exact sealed-to-inventory fault; the loop result
+does not qualify that workflow, physical power loss, or mounted refill.
 
 **An incomplete predecessor read no longer spends the raw checkpoint attempt.**
 The Store makes just that attempt eligible again. Earlier no-fit results,
