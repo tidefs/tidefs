@@ -18696,11 +18696,18 @@ CLI SHA-256 `e55fac2f66a9238041725cfb3ef6dab6d0cf004518b4ee15887c7d77526d7d7c`;
 exact and timing logs `b28eaaef463af93d9824307984de3b6254766c06cd0ddfc606bb255271135e9a`
 and `281bbd9d5e2bd660f12ea15532bed069ddbd11fc3ff07701f0c4c1295b56b185`.
 
-**Taken — session four, mixed mirror cut witness.** The volume-first
-shared prepare can place dependency and receipt pairs before the root.
-Update `validation/power-cut/checkpoint-cut.c` to recognize this exact
-prefix without weakening the two member-sync checks. Repeat both write
-orders and selector cuts; no production or mirror scheduling changes.
+**Mixed mirror cut witness.** On the installed `9c7a236f5` binary, the
+old volume-first test exited before the intended cut: it had recorded
+neither prepared write because it expected the root first. With only
+`validation/power-cut/checkpoint-cut.c` corrected to recognize framed
+dependency/receipt pairs, both write orders showed both successful member
+syncs before selection. The two selector cuts recovered exact data;
+damaged prepare and missing standalone target refused without changing
+either member, and the valid standalone target reopened the exact 8 MiB.
+The ordinary singleton prepared-root and raw span selector-loss checks
+also passed. This fixture result does not qualify the later concurrent
+prepare implementation or change the mirror performance result.
+Combined run log SHA-256: `517e6b86235f7f26aadb4bcd131963edf658b68eccb0f878e0aa002da130cfd5`.
 
 **Overlap the two direct mirror member prepares.** `c0645bf24` uses one
 extra worker under the existing budget for independently funded strict
