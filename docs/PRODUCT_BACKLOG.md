@@ -9761,9 +9761,21 @@ again on a quieter host against current master and retain the separate
 root barrier. Timing log SHA-256:
 `4f3e01cc5eeacad299829a53b6f86cabd713a3121981ea7a57e3e1007f2c92cb`.
 
-**Taken — snajpagent, mounted read source attribution:** test a private
-single-frame observer using the receipt already verified by ordinary direct
-FUSE reads. No routing, cache, delegation, or persistent telemetry changes.
+A private Linux FUSE probe on `tidefs/tidefs@622977df6` recorded the scoped
+key, receipt generation, placement epoch, and digest already verified for a
+single-frame direct read on a read-only mount. It issued no additional Pool
+lookup. Two reads of the same frame reported the same identity, including
+after clean reopen. After a partial overwrite and another reopen, the
+rewritten frame reported a new identity and the retained frame kept its
+original one. The probe emitted no sample for a hole-only read, an EOF read,
+or the tested read spanning two data frames. Both the probe and the
+unmodified control returned exact results on all 18 reads per build.
+
+This identifies a logical receipt, not a physical birth, owner incarnation,
+or authority to serve from another route. The observation and feedback-window
+checks remain separate. No runtime, cache, or performance claim changed.
+Result log SHA-256:
+`70ad3e0c08e0e7fa38a2836ff17c28332614141dbfdfee5381015ccbe5475494`.
 
 An external observer tested the feedback window on two read-only Linux
 FUSE trials with `tidefs/tidefs@622977df6`. In both, a direct read held past
