@@ -91,6 +91,10 @@ stall.c -ldl`. Pass `--member-read-gate /absolute/path/to/stall.so` to the
 same `serial` and `overlap` commands, using uninstrumented binaries.
 The gate ignores small receipt and manifest reads and matches the exact
 raw member. The three-chunk control still uses `serial`.
+For `append-unaligned-crossing`, add `--manifest-gate first` or
+`--manifest-gate second` to hold that read of the predecessor manifest
+instead of the chunk. Use `append-unaligned-wide` with the first-read gate
+as the guarded control.
 
 With the same member read gate, `--extents overwrite-interior-chunk` patches
 64 KiB in the middle of a committed 128 KiB chunk. Compare `serial` on the

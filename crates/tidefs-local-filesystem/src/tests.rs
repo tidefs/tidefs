@@ -347,9 +347,10 @@ fn detached_short_tail_append_keeps_new_hole_and_rejects_stale_suffix() {
     suffix[..grain / 2].fill(0x52);
     fs.write_file_by_inode(inode, eof as u64, &suffix).unwrap();
     assert_eq!(fs.detached_file_image_size(inode), Some((grain * 5 / 4) as u64));
-    let mut stale = fs.pin_detached_file(inode, None).unwrap().unwrap();
-    assert!(stale.predecessors.is_some());
-    assert!(stale.encode().unwrap().is_some());
+    let first = fs.prepare_initial_detached_manifest(inode).unwrap().unwrap();
+    let mut stale = fs.pin_detached_file(inode, first.read().unwrap()).unwrap().unwrap();
+    assert!(matches!(stale.predecessors, Some(CapturedChunkPredecessors::LeasedOneWithManifest { hole: None, .. })));
+    assert!(stale.encode().unwrap().unwrap().retained_manifest.is_some());
     fs.write_file_by_inode(inode, eof as u64, &[0x63; 4096]).unwrap();
     assert!(!fs.detached_file_image_is_current(inode, &stale));
     let mut current = fs.pin_detached_file(inode, None).unwrap().unwrap();
@@ -391,9 +392,10 @@ fn detached_sparse_tail_append_preserves_holes_and_rejects_stale_suffix() {
     let boundary = 3 * grain;
     let suffix = vec![0; boundary - eof + 4096];
     fs.write_file_by_inode(inode, eof as u64, &suffix).unwrap();
-    let mut stale = fs.pin_detached_file(inode, None).unwrap().unwrap();
-    assert!(matches!(stale.predecessors, Some(CapturedChunkPredecessors::One(CapturedChunkPredecessor::Hole { index: 2, .. }))));
-    assert!(stale.encode().unwrap().is_some());
+    let first = fs.prepare_initial_detached_manifest(inode).unwrap().unwrap();
+    let mut stale = fs.pin_detached_file(inode, first.read().unwrap()).unwrap().unwrap();
+    assert!(matches!(stale.predecessors, Some(CapturedChunkPredecessors::LeasedHoleWithManifest { index: 2, .. })));
+    assert!(stale.encode().unwrap().unwrap().retained_manifest.is_some());
     fs.write_file_by_inode(inode, boundary as u64, &[0x52; 4096]).unwrap();
     assert!(!fs.detached_file_image_is_current(inode, &stale));
     let mut current = fs.pin_detached_file(inode, None).unwrap().unwrap();
@@ -500,11 +502,15 @@ fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, 
     assert_eq!(fs.detached_file_image_size(inode), Some(prepared_bytes));
     let initial = fs.prepare_initial_detached_manifest(inode).unwrap();
     let initial = initial.and_then(|read| read.read().unwrap());
-    assert_eq!(initial.is_some(), partial.is_some());
+    let tail_append = match extents {
+        [(start, len)] => short_tail_append(grain, size as u64, bytes.len() as u64, *start as u64, *len).is_some(),
+        _ => false,
+    };
+    assert_eq!(initial.is_some(), partial.is_some() || tail_append);
     let mut image = fs.pin_detached_file(inode, initial).unwrap().unwrap();
     assert_eq!(image.base_size, size as u64);
     let prepared = image.encode().unwrap().unwrap();
-    assert_eq!(prepared.retained_manifest.is_some(), partial.is_some());
+    assert_eq!(prepared.retained_manifest.is_some(), partial.is_some() || tail_append);
     assert!(fs.detached_file_image_is_current(inode, &image));
 
     let &(start, len) = extents.last().unwrap();

@@ -2560,15 +2560,15 @@ impl DetachedFileImage {
         if let Some(predecessors) = self.predecessors.take() {
             let Some((first, right, retained_manifest)) = predecessors.resolve()? else { return Ok(None); };
             let (start, bytes) = self.extents.segments().next().expect("captured write extent");
-            return if self.record.size == self.base_size {
-                Ok(PreparedFileChunks::encode_partial_chunks(&self.record, first, right, start, bytes, &self.policy)?
-                    .map(|mut prepared| {
-                        prepared.retained_manifest = retained_manifest;
-                        prepared
-                    }))
+            let prepared = if self.record.size == self.base_size {
+                PreparedFileChunks::encode_partial_chunks(&self.record, first, right, start, bytes, &self.policy)?
             } else {
-                PreparedFileChunks::encode_tail_append(&self.record, first, bytes, &self.policy)
+                PreparedFileChunks::encode_tail_append(&self.record, first, bytes, &self.policy)?
             };
+            return Ok(prepared.map(|mut prepared| {
+                prepared.retained_manifest = retained_manifest;
+                prepared
+            }));
         }
         PreparedFileChunks::encode(&self.record, &self.extents, &self.policy, self.base_size != 0)
     }
@@ -11420,9 +11420,7 @@ impl PoolDatasetOwner {
         let base = &self.filesystem.buffered_write_base_records[&inode];
         let current = &self.filesystem.state.inodes[&inode];
         let buffer = &self.filesystem.write_buffers[&inode];
-        if base.size != current.size
-            || Self::detached_predecessor_range(base.size, current.size, buffer).is_none()
-        {
+        if Self::detached_predecessor_range(base.size, current.size, buffer).is_none() {
             return Ok(None);
         }
         self.ensure_mutation_allowed("flush inode write buffer")?;
@@ -11441,9 +11439,8 @@ impl PoolDatasetOwner {
         let record = self.filesystem.state.inodes[&inode].clone();
         let predecessors = if let Some((index, crossing)) = Self::detached_predecessor_range(base.size, record.size, &self.filesystem.write_buffers[&inode]) {
             self.ensure_mutation_allowed("flush inode write buffer")?;
-            // While the first manifest was being read, the write could have
-            // grown into an append. Keep that shape on its existing path.
-            let initial = initial.filter(|_| base.size == record.size);
+            // Choose the range again: the speculative read only proved the
+            // immutable base, not the shape or contents of this dirty write.
             let Some(predecessors) = self.mounted_content_reader().capture_chunk_predecessors(inode, base, index, crossing, initial)? else {
                 return Ok(None);
             };
