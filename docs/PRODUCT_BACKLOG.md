@@ -4345,11 +4345,27 @@ The run does not isolate a handoff cost or qualify a default change. Keep
 existing lanes and repeat on less contended capacity before promoting a
 shared codec pool.
 
-**Taken — release integration (b851), second cut during mirror repair.**
-After the first owner leaves one advanced receipt, kill writable recovery
-as it syncs the missing copy, before it publishes a mount. Verify that a
-fresh import finishes with the same receipt and payload, and that read-only
-refusal preserves both members. Excludes physical power loss.
+**Installed mirror repair interrupted again during recovery.** The
+[process-cut fixture](../validation/mounted-repair-workers) passed on the
+offline `.#default` package from `tidefs/tidefs@a0805c30f`, Linux
+`7.0.0-44-generic`. The first cut left one advanced receipt. The second
+killed writable import as soon as the missing copy synced, before the
+mount appeared or reconciliation could publish. After each cut, read-only
+import refused and both member hashes were unchanged. The final writable
+import kept both exact generation-42 receipts and both payloads without
+appending another copy. After export, a fresh read-only import returned
+the exact 1 MiB live file and retained snapshot; both scrub checks passed.
+The pre-receipt cut, split-receipt cut without a second interruption, and
+uninterrupted repair also passed on this package. This uses process cuts,
+not power interruption on persistent media.
+
+Guest staging `mounted-repair-recovery-rebased.vm47xn` retains logs, not the
+closure or media. Source pin: `integration/evidence-mounted-repair-recovery-rebased`.
+Archive SHA-256 `19aa3ae6e44d55de603994eb43950948a959eb97653072e6e6342b79252d3947`,
+CLI SHA-256 `504862ff815c50b51884027970c5eaba5aeeffea04aa80e346c0ec6f2f542590`,
+NAR hash `sha256-gKhhuR6/rw8ssDxZ+NsHnaBQ1QDud7RUFaQTUvZxMds=`,
+and evidence manifest SHA-256
+`3daf0cbb4082b77eb7750f1bbf2b11ee668df230b30ced95342ccbe7d7a1bd44`.
 
 **Installed mirror repair interrupted with one advanced receipt.** The
 [process-cut fixture](../validation/mounted-repair-workers) passed on the
@@ -4363,8 +4379,8 @@ it did not append another payload to either member. Recovery can append
 an identical receipt to the member that already has it, not allocate a new
 generation. After export, a fresh read-only import returned the exact 1 MiB
 live file and 1 MiB retained snapshot. Both scrub checks, the pre-receipt
-cut, and uninterrupted repair passed on the same package. A second cut
-during recovery and physical power loss remain untested here.
+cut, and uninterrupted repair passed on the same package. This run does
+not cover a second cut during recovery or physical power loss.
 
 Guest staging `mounted-repair-converged.SqzJTs` retains logs, not the
 closure or media. Source pin: `integration/evidence-mounted-repair-converged`.
