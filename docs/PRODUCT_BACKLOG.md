@@ -25,11 +25,30 @@ clone, mirror, or physical power-loss evidence.
 | Candidate evidence SHA-256 | `2a7a44ebbb15e2a689d473569e4f2ab3903f385894f7c26b21d65c88ce6d1b75` |
 | Negative-control evidence SHA-256 | `c6e9c56f8079dbc752dcde89a5fdc3e7c29de66c4291f17597639b6e1d1ed866` |
 
-**Taken — release integration (b851), protected tail on local named volume shrink.**
-Check the ordinary named-volume CLI against the revision-2 requirement to
-refuse offline shrink across mapped tail blocks. Verify the refused geometry
-and bytes through installed ublk. This does not claim the canonical-member
-CLI, clustered resize, online geometry change, or general reclaim work.
+**Local named-volume shrink refuses mapped tail blocks.** Installed
+`tidefs/tidefs@646542a77ea94cfcac8989d39f3d2120f09e0f71` truncated synced
+blocks at a partial chunk and across the 256 MiB radix boundary. Installed
+`tidefs/tidefs@e491a78d9c0f2072b945b4f1198b032dc8f55dac` refused both before changing a member byte. Linux
+ublk verified the old size and bytes. Explicit discard allowed each shrink;
+regrowth preserved the prefix and exposed zeroes in the discarded range.
+
+The same package passed `--ordinary-ublk-map`, including abrupt loss of the
+nested VM after a synced grow and exact restoration of the retained snapshot.
+Single-member and mirrored resize pressure still returned `ENOSPC` without
+writing sectors when the requested shrink kept all mapped blocks in bounds.
+The accepted FUSE write synced and the old volume geometry and bytes
+survived reopen. Coq 8.18 checked the protected-tail lemmas in
+[VolumeResizePublication](../proofs/local-root/VolumeResizePublication.v).
+See the [installed fixture](../validation/local-volume-shrink/README.md).
+This does not qualify clustered resize or physical power loss.
+
+| Exact default Nix install, Linux `7.0.0-44-generic` | Digest |
+| --- | --- |
+| Source archive SHA-256 | `6e2386657180549d747ff7c2549dbd23ec316dcf64253d33f406fb159468c8d6` |
+| CLI SHA-256 | `4268be892c0d64b9cf8c41c78748a397fb18aa3a8b1eaf1a6269d824583d9a0a` |
+| Workspace NAR | `sha256-+qkME/FSfLrhzD7zwsJuHgOWr9Y0ToaMxNZURA9oql4=` |
+| Candidate evidence SHA-256 | `e2793d3bd5bcfde633c8d237ab56afa1cc78f5c18d64bdd0f1fd3e1c2d35020b` |
+| Negative-control evidence SHA-256 | `744152a4c92ab9c844fac433188928ca9a6538bec5e2e7fba0f5ec9975e6005a` |
 
 ## Delivery order
 
