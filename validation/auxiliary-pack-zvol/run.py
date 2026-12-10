@@ -367,6 +367,39 @@ def expect_io_error(fd, page, at=0):
     else:
         raise AssertionError('damaged or fenced binding still served bytes')
 
+def damage_live_root(cli, work):
+    member, packs, args, data = fixture(cli, work, False)
+    log, trace = work / 'root-damaged.log', work / 'root-damaged.trace'
+    with attach(args, log, packs, trace, expect_fenced=True) as disk:
+        wait_for_packs(packs, log)
+        with direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, BLOCK) as page, \
+                member.open('r+b', buffering=0) as backing:
+            assert os.preadv(fd, [page], 0) == BLOCK and page[:] == data[:BLOCK]
+            def generation(at):
+                return int.from_bytes(os.pread(backing.fileno(), 8, at + 56), 'little')
+            tip = max((BLOCK, 2 * BLOCK), key=generation)
+            backup = member.stat().st_size - (1 << 20) + tip
+            assert generation(tip) > 1
+            assert os.pread(backing.fileno(), BLOCK, tip) == os.pread(backing.fileno(), BLOCK, backup)
+            at = backup + BLOCK - 32
+            byte = os.pread(backing.fileno(), 1, at)
+            try:
+                assert os.pwrite(backing.fileno(), bytes([byte[0] ^ 1]), at) == 1
+                start = time.time_ns()
+                expect_io_error(fd, page)
+                interval = (start, time.time_ns())
+            finally:
+                assert os.pwrite(backing.fileno(), byte, at) == 1
+            expect_io_error(fd, page)
+    [counts] = backing_counts(member, packs, trace, [interval], False)
+    assert counts == {'root_pair': 2}, counts
+    with attach(args, work / 'root-reopened.log') as disk, direct(disk, os.O_RDONLY) as fd, \
+            mmap.mmap(-1, BLOCK) as page:
+        assert os.preadv(fd, [page], 0) == BLOCK and page[:] == data[:BLOCK]
+    print('damaged tip copy fenced the live packed reader before catalog or pack I/O; fresh reopen read exact bytes',
+          flush=True)
+
+
 def flat_map_allocations(cli, work, probe):
     seed_bytes = 7 * BLOCK  # eight rows in a single flat volume manifest
     member, packs, args, data = fixture(cli, work, False, seed_bytes)
@@ -557,7 +590,12 @@ if __name__ == '__main__':
     parser.add_argument('--control', nargs=2, metavar=('CLI', 'SHA256'),
                         help='interleave a second pinned pack build with this build and the zvol')
     parser.add_argument('--samples', type=int, help='exact reads per timed batch (256 to 65536)')
+    parser.add_argument('--damage-live-root', action='store_true',
+                        help='check packed ublk refusal after damage to one current descriptor copy')
     opts = parser.parse_args()
+    if opts.damage_live_root and (opts.replayable or opts.trace_reads or opts.control or
+                                  opts.samples is not None):
+        parser.error('--damage-live-root requires a separate append-only run')
     if opts.samples is not None and (opts.trace_reads or not SAMPLES <= opts.samples <= 65536):
         parser.error('--samples requires a timing comparison and 256 to 65536 reads')
     if opts.flat_map_alloc_probe and (not opts.trace_reads or any((
@@ -603,7 +641,9 @@ if __name__ == '__main__':
         print('pack-before', opts.control[1], flush=True)
     work.mkdir(mode=0o700)
     print(opts.sha, command('uname', '-r'), 'replayable' if opts.replayable else 'append-only', flush=True)
-    if opts.flat_map_alloc_probe:
+    if opts.damage_live_root:
+        damage_live_root(cli, work)
+    elif opts.flat_map_alloc_probe:
         flat_map_allocations(cli, work, opts.flat_map_alloc_probe)
     elif opts.fail_first_pack_pair:
         fail_first_pack_pair(cli, work, opts.replayable, opts.fail_first_pack_pair)
