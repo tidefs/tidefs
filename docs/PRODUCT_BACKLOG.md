@@ -874,13 +874,16 @@ flush did not reply early, and both carriers reopened with exact bytes.
 **Bounded five-leaf preparation on mounted ublk:** within the same 64 KiB
 edit budget, five dirty leaves now pack outside the Pool owner. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
-FUSE synced during the held hash; on `22f36a429`, with six leaves, and over
-the edit budget it waited. The block flush did not reply early. The file,
-volume edits, and surrounding holes reopened with exact bytes.
+FUSE synced during the held hash; on `22f36a429` it waited. The block
+flush did not reply early, and both carriers reopened with exact bytes.
 
-**Taken — mounted ublk flush preparation for wider sparse batches (snajpagent):**
-allow up to eight leaves within the existing edit limit and a separate span
-budget. Keep publication checks and verify progress and fallback on Linux.
+**Wider sparse flush preparation on mounted ublk:** six to eight leaves
+can pack outside the Pool owner when the committed maps have at most 64
+spans in total and the edits fit the existing 64 KiB budget. FUSE synced
+during the held hash for eight sparse leaves. On `230a2d4ff`, with 65
+committed spans, with nine leaves, and over the edit budget it waited.
+The block flush did not reply early. Reopen verified the file, volume
+edits, surrounding holes, and untouched fragmented data.
 
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
