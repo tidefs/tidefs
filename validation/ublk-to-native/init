@@ -24,9 +24,11 @@ mode=flat
 replayable=
 checkpoint_digest=
 submit=measure
+shape_refusal=
 for arg in $($bb cat /proc/cmdline); do case "$arg" in
     tidefs_m3b=*) mode=${arg#*=};;
     tidefs_m3b_replayable=1) replayable=--replayable;;
+    tidefs_m3b_shape_refusal=1) shape_refusal=1;;
     tidefs_m3b_aio=1) submit=measure-aio;;
     tidefs_m3b_digest=*) checkpoint_digest=${arg#*=};;
 esac; done
@@ -56,6 +58,7 @@ if [ "$mode" = native-flush-error ] || [ "$mode" = native-checkpoint-error-cut ]
 fi
 $bb mount -t ext4 "$lower" /work
 case "$mode" in
+    native-ext4-*) space=67108864; capacity=25165824; sectors=49152 ;;
     flat|native-rw|native-cut|native-flush-error|ublk-recovery) space=8388608; capacity=131072; sectors=256 ;;
     native-flush-trace|native-replay-trace|native-checkpoint-error-*|compare-*) space=67108864; capacity=8388608; sectors=16384 ;;
     cost-small-*|cost-large-*) space=50331648; capacity=8388608; sectors=16384 ;;
@@ -204,6 +207,25 @@ if [ "$mode" = compare-native-clean-reopen ]; then
     $bb umount /work
     exit 0
 fi
+if [ "$mode" = native-ext4-recovery ]; then
+    [ -f "$v" ]
+    run_block & srv=$!
+    wait_for block_exists
+    # Let Linux recover the inner journal, then check the unmounted device.
+    $bb mount -t ext4 -o rw /dev/ublkb0 /mnt
+    $bb grep -Fq ' /mnt ' /proc/self/mountinfo
+    $bb umount /mnt
+    echo M3B:ext4-journaled-volume-remounted
+    e2fsck -fn /dev/ublkb0
+    echo M3B:ext4-fsck-clean
+    $bb mount -t ext4 -o ro,noload /dev/ublkb0 /mnt
+    ext4-files verify /mnt
+    $bb umount /mnt
+    kill -TERM "$srv"
+    wait "$srv"
+    $bb umount /work
+    exit 0
+fi
 if [ "${mode##*-}" = recovery ]; then
     [ -f "$v" ]
     if [ "$mode" = native-checkpoint-error-recovery ]; then
@@ -228,15 +250,15 @@ if [ "${mode##*-}" = recovery ]; then
 fi
 umask 077
 set --
-case "$mode" in native-replay-trace|native-checkpoint-error-cut) replayable=--replayable;; esac
+case "$mode" in native-replay-trace|native-checkpoint-error-cut|native-ext4-cut) replayable=--replayable;; esac
 if [ -n "$replayable" ]; then
-    case "$mode" in compare-native-cut|compare-native-checkpoint|native-replay-trace|native-checkpoint-error-cut) ;; *) exit 3;; esac
+    case "$mode" in compare-native-cut|compare-native-checkpoint|native-replay-trace|native-checkpoint-error-cut|native-ext4-cut) ;; *) exit 3;; esac
     set -- "$replayable"
 fi
 tidefsctl pool create "$pool" --canonical-member "$member" --file-devices --member-bytes "$space" --devices "$v" "$@"
 tidefsctl volume create "$pool/$dataset" --size "$capacity" --canonical-member "$member" --devices "$v"
 old=$(tidefsctl pool status "$pool" --canonical-member "$member" --devices "$v" | $bb sed -n 's/^Root digest: //p')
-if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-flush-error ] || [ "$mode" = native-indexed-cut ] || [ "$mode" = native-indexed-corrupt ] || [ -n "$cost" ]; then
+if [ "$mode" = native-ext4-cut ] || [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-flush-error ] || [ "$mode" = native-indexed-cut ] || [ "$mode" = native-indexed-corrupt ] || [ -n "$cost" ]; then
     spec="${pool}/${member}/${dataset}/${old}"
     # The caller only supplies an identifying read descriptor, not the
     # writable descriptor or lock that the controller must own itself.
@@ -245,7 +267,15 @@ if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-flu
     expect_refusal 'Stale file handle' canonical_member_fd=9 canonical_writable=1         "canonical_spec=${pool}/${member}/${dataset}/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
     run_block & srv=$!
     wait_for block_exists
-    if [ -n "$cost" ]; then
+    if [ "$mode" = native-ext4-cut ]; then
+        mkfs.ext4 -q -F -b 4096 -O has_journal -J size=4 -E nodiscard,lazy_itable_init=0,lazy_journal_init=0 /dev/ublkb0 4096
+        # Make the map indexed without pre-populating ext4 free data blocks.
+        $bb dd if=/dev/urandom of=/dev/ublkb0 bs=4096 seek=5120 count=64 conv=notrunc,fsync
+        echo M3B:ublk-indexed-tail-beyond-inner-ext4
+        $bb mount -t ext4 -o rw /dev/ublkb0 /mnt
+        ext4-files seed /mnt
+        $bb umount /mnt
+    elif [ -n "$cost" ]; then
         indexed-cost seed /dev/ublkb0 "$cost"
     elif [ "$mode" = native-indexed-cut ] || [ "$mode" = native-indexed-corrupt ]; then
         check_volume write /dev/ublkb0
@@ -255,6 +285,10 @@ if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-flu
     expect_refusal 'Device or resource busy' canonical_member_fd=9 canonical_writable=1 "canonical_spec=$spec"
     kill -TERM "$srv"
     wait "$srv"
+    if [ "$mode" = native-ext4-cut ]; then
+        [ ! -e /sys/class/block/ublkb0 ]
+        echo M3B:ublk-ext4-unmounted-and-detached
+    fi
     old=$(tidefsctl pool status "$pool" --canonical-member "$member" --devices "$v" | $bb sed -n 's/^Root digest: //p')
     if [ "$mode" = compare-native-checkpoint ] && [ -n "$replayable" ]; then
         before_native=$(pool_status | $bb sed -n 's/^Verified generation: //p')
@@ -270,6 +304,22 @@ if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-flu
     if tidefsctl pool status "$pool" --canonical-member "$member" --devices /work/alias.member; then exit 29; fi
     echo M3B:native-writer-excludes-alternate-name
     if [ -n "$replayable" ]; then echo M3B:native-replayable-volume; fi
+    if [ "$mode" = native-ext4-cut ]; then
+        $bb mount -t ext4 -o rw /dev/tidefs /mnt
+        $bb grep -Fq ' /mnt ' /proc/self/mountinfo
+        if [ -n "$shape_refusal" ]; then
+            echo 1 > /proc/sys/kernel/printk
+            rc=0
+            ext4-files replace /mnt || rc=$?
+            [ "$rc" = 42 ]
+            $bb dmesg | $bb grep -Eq 'operation not supported error, dev tidefs, sector [1-9][0-9]* op 0x1:'
+            echo M3B:native-ext4-refused-allocation
+            exit 0
+        fi
+        ext4-files replace /mnt
+        echo M3B:native-ext4-rename-synced
+        while :; do $bb sleep 10; done
+    fi
     if [ "$mode" = native-indexed-corrupt ]; then
         # Destroy an unchanged data frame after admission. The corruption
         # fixture deliberately ignores the cooperative flock; never do this

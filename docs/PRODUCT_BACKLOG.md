@@ -12541,13 +12541,37 @@ block device appeared. This is not a physical-power or pinned-kernel test.
 | Instrumented post-seal fault module SHA-256 | `e53cede87ccce0fafc1a8b946a4442df1fe0835f3453b577d1e03f2c464f53e9` |
 | Evidence manifest SHA-256 | `b21bf5ac285c39ac5e7b30d7405912b37f0c4ae545bfabdb51a01514bc2a8f68` |
 
-**Taken — release integration (b851), native block ext4 cut and ublk recovery.**
-Run a mounted ext4 workload on the bounded replayable canonical volume
-under the installed native block driver. Create and close it through ublk,
-sync an ext4 file change through native block, cut the VM, and check exact
-files, metadata and ext4 consistency through cold ublk. This tests that
-filesystem-generated writes and barriers work beyond the raw-sector gate.
-It does not change ordinary Pool admission or overlapping FUSE work.
+### M3: native block rejects mounted ext4 allocation
+
+The [mounted native block gate](../validation/ublk-to-native/README.md#mounted-ext4-on-native-block)
+reproduces `EOPNOTSUPP` on file `fsync`. On the installed package from
+`tidefs/tidefs@bb7424aa513063f6a94c8e06e5eca06602ccec10`, Linux `7.0.0-44-generic`
+created and verified journaled ext4 through ublk, closed ublk, and mounted
+the same indexed replayable volume through native block. Ext4 allocated
+blocks for the new file, but native block rejected those writes before
+ext4 could rename it. Both fixture arms reached the same failure: the
+ordinary gate refused to cut without the acknowledgment, and the explicit
+negative control required the syscall and native write errors. A separate
+raw indexed overwrite still acknowledged and recovered through ublk after
+a QEMU cut. The mounted gate is still failing; no ext4 cut or cold remount
+was qualified.
+
+| Exact artifact | Identity |
+| --- | --- |
+| Installed workspace NAR | `sha256-Qf6MdcOX7nW4OYmReVICTdZEola8qAGk1fIoDlrtLTo=` |
+| Installed CLI SHA-256 | `3786f98e97762320e22cb5d8996db123d5e451a45ee932a11174ee6d97b63536` |
+| Native module SHA-256 | `e1c84e2f752aa0da108c56f1479ae7880e0825964c8f0fadfd9f4089815c754b` |
+| Negative-control evidence SHA-256 | `469e77fd8c432a58ee6e89c65ca40abefd9c10ea05bed3146526c4d2e3f019bb` |
+
+**Taken — release integration (b851), shape-changing replayable native block writes.**
+Fix the bounded indexed canonical replayable checkpoint path, not
+ordinary Pool publication. Today it reserves a replacement-only path
+and rejects all-zero to nonzero edits before storing an intent. Admit
+new extents only when the complete accepted prefix can still fold into
+canonical indexed pages, and preserve the existing media witness,
+checkpoint verification, and failure fencing. Check insertions across
+child boundaries and overwrites at the old OpenZFS gate. Re-run the
+mounted fixture without masking allocation by pre-filling free blocks.
 
 ### M3/M7: reduce scalar kernel digest work during verification
 

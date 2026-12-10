@@ -21,9 +21,10 @@ HERE = Path(__file__).resolve().parent
 
 def stage(opts, dst):
     runtime = runpy.run_path(str(HERE.parent / 'power-cut' / 'run.py'))['elf_runtime_paths']
+    ext4 = opts.profile and "native-ext4-cut" in opts.profile
     with tempfile.TemporaryDirectory(prefix='initrd-', dir=dst) as tmp:
         out = Path(tmp)
-        for name in ('bin', 'dev', 'proc', 'sys', 'work', 'etc'):
+        for name in ('bin', 'dev', 'proc', 'sys', 'work', 'etc', 'mnt'):
             (out / name).mkdir()
         files = [(opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'),
                  (opts.module, 'block.ko'), (HERE / 'init', 'init')]
@@ -48,11 +49,22 @@ def stage(opts, dst):
                 dest = src.relative_to('/')
                 (out / dest).parent.mkdir(parents=True, exist_ok=True)
                 files.append((src, dest))
+        if ext4:
+            (out / 'etc/mtab').symlink_to('/proc/self/mounts')
+            for exe in opts.ext4_tools:
+                files.append((exe, f'bin/{exe.name}'))
+                for src in system_runtime(exe, Path('/')):
+                    dest = src.relative_to('/')
+                    (out / dest).parent.mkdir(parents=True, exist_ok=True)
+                    files.append((src, dest))
         for candidate, name in files:
             shutil.copyfile(candidate, out / name)
             (out / name).chmod(0o755)
         (out / 'bin/sh').symlink_to('busybox')
-        for name in ('consumer', 'indexed', 'denywrite', 'damage', 'indexed-cost'):
+        consumers = ('consumer', 'indexed', 'denywrite', 'damage', 'indexed-cost')
+        if ext4:
+            consumers += ('ext4-files',)
+        for name in consumers:
             source = HERE / (name + '.c') if name != 'consumer' else HERE.parent / 'power-cut' / 'consumer.c'
             sp.run(['cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-static',
                     source, '-o', out / 'bin' / name], check=True)
@@ -103,7 +115,10 @@ def main():
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut'))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut'))
+    p.add_argument('--ext4-tools', type=Path, help='directory containing mkfs.ext4 and e2fsck')
+    p.add_argument('--expect-native-shape-refusal', action='store_true',
+                   help='reproduce the native ext4 fsync refusal instead of accepting the gate')
     p.add_argument('--dmsetup', type=lambda s: Path(s).resolve())
     p.add_argument('--dm-flakey', type=lambda s: s if s == 'builtin' else Path(s).resolve(),
                    help="matching dm-flakey module file, or 'builtin' for CONFIG_DM_FLAKEY=y")
@@ -119,6 +134,15 @@ def main():
     fault = bool({'native-flush-error', 'native-checkpoint-error-cut'}.intersection(opts.profile or ()))
     if fault != bool(opts.dmsetup) or fault != bool(opts.dm_flakey):
         p.error('supply --dmsetup and --dm-flakey exactly when testing a native I/O fault profile')
+    ext4 = 'native-ext4-cut' in (opts.profile or ())
+    if opts.expect_native_shape_refusal and not ext4:
+        p.error('--expect-native-shape-refusal requires --profile native-ext4-cut')
+    if ext4 != bool(opts.ext4_tools):
+        p.error('supply --ext4-tools exactly when testing native-ext4-cut')
+    if ext4:
+        opts.ext4_tools = tuple(opts.ext4_tools.resolve() / name for name in ('mkfs.ext4', 'e2fsck'))
+        if any(not exe.is_file() or not os.access(exe, os.X_OK) for exe in opts.ext4_tools):
+            p.error('--ext4-tools must contain executable mkfs.ext4 and e2fsck')
     dst = opts.artifacts
     if ',' in str(dst):
         p.error('QEMU disk path cannot contain a comma')
@@ -193,6 +217,8 @@ def measure_indexed(opts, dst):
 def exercise(opts, dst, profile):
     disk = dst / f'{profile}.raw'
     disk_mib = 128 if profile.startswith('compare-') or profile in ('native-flush-trace', 'native-replay-trace', 'native-checkpoint-error-cut') else 96 if profile.startswith('cost-') else 64
+    if profile == 'native-ext4-cut':
+        disk_mib = 128
     with disk.open('xb') as image:
         image.truncate(disk_mib * 1024 * 1024)
     sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
@@ -203,6 +229,8 @@ def exercise(opts, dst, profile):
         boot(opts, dst, disk, 'compare-zvol-clean-reopen')
     if profile == 'native-cut':
         boot(opts, dst, disk, 'ublk-recovery')
+    if profile == 'native-ext4-cut' and not opts.expect_native_shape_refusal:
+        boot(opts, dst, disk, 'native-ext4-recovery')
     if profile == 'native-checkpoint-error-cut':
         boot(opts, dst, disk, 'native-checkpoint-error-recovery')
     if profile == 'native-indexed-cut':
@@ -220,13 +248,16 @@ def boot(opts, dst, disk, profile, expected_root=None):
             '-monitor', 'none', '-serial', 'stdio', '-no-reboot', '-kernel', opts.kernel,
             '-initrd', opts.boot_image, '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 tidefs_m3b={profile}'
             + (' tidefs_m3b_replayable=1' if opts.replayable else '')
+            + (' tidefs_m3b_shape_refusal=1' if opts.expect_native_shape_refusal and profile == 'native-ext4-cut' else '')
             + (' tidefs_m3b_aio=1' if opts.aio_dsync else '')
             + (f' tidefs_m3b_digest={expected_root}' if expected_root else ''),
             '-drive', f'if=none,id=member,format=raw,file={disk},cache=none',
             '-device', 'virtio-blk-pci,drive=member,serial=tidefs-m3b-test']
-    if profile.endswith('-cut'):
+    cut = profile.endswith('-cut') and not (profile == 'native-ext4-cut' and opts.expect_native_shape_refusal)
+    if cut:
         ack = {
             'compare-zvol-cut': b'M3B:zvol-write-flush-acked',
+            'native-ext4-cut': b'M3B:native-ext4-rename-synced',
             'native-checkpoint-error-cut': b'M3B:native-checkpoint-failed-and-fenced',
         }.get(profile, b'M3B:native-write-flush-acked')
         cut_at_ack(argv, console, ack, checkpoint_error=profile == 'native-checkpoint-error-cut')
@@ -242,7 +273,7 @@ def boot(opts, dst, disk, profile, expected_root=None):
     if profile.endswith('-cut'):
         markers = ['M3B:native-writer-excludes-alternate-name', 'M3B:native-write-flush-acked',
                    'M3B-host: SIGKILL QEMU after block flush']
-        if any(line.startswith('M3B:exit=') for line in lines):
+        if cut and any(line.startswith('M3B:exit=') for line in lines):
             raise SystemExit(f'native writer exited before cut; see {console}')
     if profile == 'native-checkpoint-error-cut':
         markers = ['M3B:native-replayable-volume', 'M3B:native-checkpoint-failed-and-fenced',
@@ -283,6 +314,18 @@ def boot(opts, dst, disk, profile, expected_root=None):
                         r'M3B:checkpoint-lower sectors_read=\d+ sectors_written=\d+ flushes=\d+'):
             if sum(re.fullmatch(pattern, line) is not None for line in lines) != 1:
                 raise SystemExit(f'checkpoint did not complete exactly once; see {console}')
+    if profile == 'native-ext4-cut':
+        markers = ['M3B:ublk-indexed-tail-beyond-inner-ext4', 'M3B:ext4-seed-files-exact',
+                   'M3B:ublk-ext4-unmounted-and-detached',
+                   'M3B:native-writer-excludes-alternate-name', 'M3B:native-replayable-volume']
+        if opts.expect_native_shape_refusal:
+            markers += ['M3B:native-ext4-refused-allocation', 'M3B:exit=0']
+        else:
+            markers += ['M3B:ext4-replace-files-exact', 'M3B:native-ext4-rename-synced',
+                        'M3B-host: SIGKILL QEMU after block flush']
+    if profile == 'native-ext4-recovery':
+        markers = ['M3B:ext4-journaled-volume-remounted', 'M3B:ext4-fsck-clean',
+                   'M3B:ext4-verify-files-exact', 'M3B:exit=0']
     if profile == 'compare-native-clean-reopen':
         markers = [f'M3B:cold-clean-native={expected_root}',
                    'M3B:write-cost-exact seeds=240 blocks=2048', 'M3B:exit=0']
@@ -322,6 +365,8 @@ def boot(opts, dst, disk, profile, expected_root=None):
             inputs.append(opts.dmsetup)
             if opts.dm_flakey != 'builtin':
                 inputs.append(opts.dm_flakey)
+        if profile in ('native-ext4-cut', 'native-ext4-recovery'):
+            inputs.extend((*opts.ext4_tools, HERE / 'ext4-files.c', opts.boot_image))
         for image in inputs:
             with image.open('rb') as src:
                 print(hashlib.file_digest(src, 'sha256').hexdigest(), image, file=out)

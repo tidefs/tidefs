@@ -89,3 +89,29 @@ With the same fault dependencies, `--profile native-checkpoint-error-cut`
 rejects backing writes during the explicit checkpoint, checks that the
 kernel writer fences, then kills QEMU. The unchanged pending prefix must
 replay through ublk on the next boot and verify the whole volume.
+
+## Mounted ext4 on native block
+
+Run the mounted gate with e2fsprogs from the development guest:
+
+```sh
+python3 validation/ublk-to-native/run.py \
+    "$cli" "$kernel" "$busybox" "$scratch/kmod/tidefs_block_kmod.ko" \
+    "$modules/ublk_drv.ko" "$artifacts" --accel kvm \
+    --profile native-ext4-cut --ext4-tools /usr/sbin
+```
+
+The fixture creates a journaled ext4 filesystem on ublk and puts an
+unrelated pattern beyond the end of ext4 to select an indexed volume
+without filling ext4's free blocks. It closes ublk before mounting the
+same volume through native block. After file and directory `fsync`, the
+expected path cuts QEMU without unmounting. A new boot attaches via ublk,
+lets Linux recover the ext4 journal, then checks the unmounted filesystem
+with `e2fsck -fn` and verifies both files on a read-only mount.
+
+The bounded replayable native writer currently rejects newly allocated
+ext4 file data during `fsync`. Add `--expect-native-shape-refusal` to
+reproduce that specific failure: the fixture requires `EOPNOTSUPP` at
+ext4 file `fsync` and a matching native write refusal in the kernel log.
+This mode does not pass the mounted cut gate. Keep the fixture sparse;
+pre-filling its free blocks would hide the failure.
