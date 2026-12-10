@@ -7810,6 +7810,10 @@ No runtime change. The renewal and the existing signed serial test
 both passed on repeat. Repeat log SHA-256:
 `53ea138637082fb5568900af33ff177e52eb4463fa01512f52dba5a5c37a13dc`.
 
+**Taken — snajpagent, live rebake range quote.** Test an in-memory
+projection of the clean singleton's prepared append and selector ranges.
+Keep the remaining authority reads separate. No runtime or caller change.
+
 **Bounded signed rebake must charge the tail write before root append.**
 Two retained Linux loop traces showed a 96-byte tail write before the
 canonical append marker and a reread of the first selector copy after
