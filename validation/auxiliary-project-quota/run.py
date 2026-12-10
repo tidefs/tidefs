@@ -21,7 +21,8 @@ CLI, ROOT, DEVICE = sys.argv[1:4]
 RACE = sys.argv[4:] == ['race']
 DAMAGE = sys.argv[4:] == ['reuse-damaged']
 REUSE = sys.argv[4:] == ['reuse'] or DAMAGE
-SELECTIVE = sys.argv[4:] == ['selective-pressure']
+SELECTIVE_S3 = sys.argv[4:] == ['selective-pressure-s3']
+SELECTIVE = sys.argv[4:] == ['selective-pressure'] or SELECTIVE_S3
 REUSE_BOUNDARY = sys.argv[4:] == ['reuse-boundary'] or SELECTIVE
 SHORT_REUSE = sys.argv[4:] == ['reuse-short'] or REUSE_BOUNDARY
 FULL = sys.argv[4:] == ['full']
@@ -534,13 +535,20 @@ def follow_reuse_short(left, right):
     tail = 2 * BLOCK
     head_value = 0x21
     failure = None
-    with left.attached('reuse-short', follow=True, pack_bytes=4 * BLOCK) as (a, alog), \
+    snapshot = left.target + '@' + '1a' * 16
+    if SELECTIVE_S3:
+        sp.run([CLI, 'snapshot', 'create', snapshot, *left.common], check=True, timeout=30)
+    with versity_gateway(SELECTIVE_S3) as (mirror, remote), \
+            left.attached('reuse-short', follow=True, pack_bytes=4 * BLOCK,
+                          mirror=mirror, crash=SELECTIVE_S3) as (a, alog), \
             right.attached('reuse-short', follow=True) as (b, blog):
         before = installed(left, a, 0x21)
         sibling = installed(right, b, 0x32)
         inode = before.stat().st_ino
         seq = left.diskseq, right.diskseq
         assert before.stat().st_size == 3 * BLOCK and quota(21) == 4 * BLOCK
+        if remote is not None:
+            assert (remote / before.name).read_bytes() == before.read_bytes()
         write(a, 0x78, tail)
         exact(a, 0x21)
         exact(a, 0x78, tail)
@@ -554,12 +562,24 @@ def follow_reuse_short(left, right):
             assert before.stat().st_ino == inode and new.stat().st_size == 3 * BLOCK
             assert_pack_reads(before, a, 0x21)
             assert_pack_reads(new, a, 0x78, tail)
+            if remote is not None:
+                kept = new.read_bytes()
+                assert {p.name for p in remote.glob('*.tpack')} == {before.name, new.name}
+                assert (remote / new.name).read_bytes() == kept
             if REUSE_BOUNDARY:
                 tail_inode = new.stat().st_ino
                 head_value = 0x63
-                write(a, head_value)
-                exact(a, head_value)
-                exact(a, 0x78, tail)
+                with before.open('rb') if remote is not None else contextlib.nullcontext() as pin:
+                    write(a, head_value)
+                    exact(a, head_value)
+                    exact(a, 0x78, tail)
+                    if pin is not None:
+                        until(lambda: not before.exists(), alog.read_text)
+                        assert os.fstat(pin.fileno()).st_nlink == 0
+                        assert left.packs() == {new} and quota(21) == 7 * BLOCK
+                        assert {p.name for p in remote.glob('*.tpack')} == {before.name, new.name}
+                        exact(a, head_value)
+                        assert_pack_reads(new, a, 0x78, tail)
 
                 def boundary_replaced():
                     packs = left.packs()
@@ -570,14 +590,24 @@ def follow_reuse_short(left, right):
                 assert new.stat().st_ino == tail_inode and replaced.stat().st_size == 3 * BLOCK
                 assert_pack_reads(replaced, a, head_value)
                 assert_pack_reads(new, a, 0x78, tail)
+                if remote is not None:
+                    assert {p.name for p in remote.glob('*.tpack')} == {before.name, new.name, replaced.name}
+                    assert (remote / new.name).read_bytes() == kept
+                    assert (remote / replaced.name).read_bytes() == replaced.read_bytes()
         except AssertionError as error:
+            if SELECTIVE_S3:
+                raise
             failure = error
         assert_pack_reads(sibling, b, 0x32)
         assert (left.diskseq, right.diskseq) == seq
 
     report = alog.read_text()
     print(report, end='', flush=True)
-    assert not left.packs() and not right.packs() and (quota(21), quota(22)) == (BLOCK, BLOCK)
+    if SELECTIVE_S3:
+        assert left.packs() == {new, replaced} and quota(21) == 7 * BLOCK
+        assert not right.packs() and quota(22) == BLOCK
+    else:
+        assert not left.packs() and not right.packs() and (quota(21), quota(22)) == (BLOCK, BLOCK)
     with left.attached('reuse-short-reopen', readonly=True) as (a, _):
         exact(a, head_value)
         exact(a, 0, BLOCK)
@@ -586,6 +616,15 @@ def follow_reuse_short(left, right):
         exact(b, 0x32)
     if failure:
         raise failure
+    if SELECTIVE_S3:
+        sp.run([CLI, 'snapshot', 'rollback', snapshot, *left.common], check=True, timeout=30)
+        with left.attached('reuse-short-snapshot', readonly=True) as (a, _):
+            exact(a, 0x21)
+            exact(a, 0, BLOCK)
+            exact(a, 0, tail)
+        print('PASS: unchanged inode and exact S3 mirrors across local quota reuse; cold live and snapshot exact',
+              flush=True)
+        return
     retired = 3 if REUSE_BOUNDARY else 2
     expect_bypasses = 1 if SELECTIVE else 0
     assert f' retired={retired} ' in report and f' quota_bypasses={expect_bypasses} error=None' in report, report
@@ -749,8 +788,8 @@ def retry_retirement_sync(left, right):
 
 
 @contextlib.contextmanager
-def retirement_mirror():
-    if not HEADER_S3:
+def versity_gateway(enabled):
+    if not enabled:
         yield (), None
         return
     gateway = ROOT / 'gateway'
@@ -795,7 +834,7 @@ def retry_retirement_header(left, right):
     with right.attached('retire-header', follow=True) as (b, _):
         sibling = installed(right, b, 0x32)
         seq_b = right.diskseq
-        with retirement_mirror() as (mirror, remote), left.attached(
+        with versity_gateway(HEADER_S3) as (mirror, remote), left.attached(
             'retire-header', follow=True, crash=not HEADER_REFUSAL,
             retire_header_gate=gate, mirror=mirror,
         ) as (a, log):
