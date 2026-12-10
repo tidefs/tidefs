@@ -94,6 +94,7 @@ pub enum Error {
     StalePackCopy,
     AnonymousPackCapacity(io::Error),
     UnconfirmedPackRetirement,
+    PackRetirementSync(io::Error),
     InvalidCapacity,
     LabelMismatch {
         offset: u64,
@@ -250,7 +251,9 @@ impl Error {
     /// Preserve the underlying errno when a transport only returns an I/O status.
     pub fn into_io(self) -> io::Error {
         match self {
-            Self::Io(error) | Self::AnonymousPackCapacity(error) => error,
+            Self::Io(error)
+            | Self::AnonymousPackCapacity(error)
+            | Self::PackRetirementSync(error) => error,
             Self::RootCopyUnconfirmed { ref cause, .. } => match cause.as_ref() {
                 Self::Io(error) => match error.raw_os_error() {
                     Some(errno) => io::Error::from_raw_os_error(errno),
@@ -266,6 +269,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(e) | Self::AnonymousPackCapacity(e) => write!(f, "member I/O: {e}"),
+            Self::PackRetirementSync(e) => write!(f, "sync auxiliary pack retirement: {e}"),
             Self::UnconfirmedPackRetirement => {
                 f.write_str("auxiliary pack retirement could not be confirmed")
             }
@@ -314,7 +318,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Io(e) | Self::AnonymousPackCapacity(e) => Some(e),
+            Self::Io(e) | Self::AnonymousPackCapacity(e) | Self::PackRetirementSync(e) => Some(e),
             Self::RootCopyUnconfirmed { cause, .. }
             | Self::RepairUnconfirmed { cause, .. }
             | Self::SnapshotUnconfirmed { cause, .. }

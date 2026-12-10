@@ -33,6 +33,8 @@ pub struct PackProgress {
     pub retired_packs: u64,
     pub retired_bytes: u64,
     pub refused_retirements: u64,
+    pub retirement_sync_failures: u64,
+    pub retirement_sync_last_error: Option<String>,
     pub quota_bypasses: u64,
     pub space_bypasses: u64,
     pub detach_retirement_error: Option<String>,
@@ -162,6 +164,22 @@ impl CapacityRetry {
     }
 }
 
+struct RetirementRetry {
+    not_before: Instant,
+    delay: Duration,
+}
+impl RetirementRetry {
+    fn after_failure(previous: Option<&Self>, now: Instant) -> Self {
+        let delay = previous.map_or(Duration::from_millis(250), |p| {
+            (p.delay * 2).min(Duration::from_secs(30))
+        });
+        Self {
+            not_before: now + delay,
+            delay,
+        }
+    }
+}
+
 struct CopyService {
     owner: Weak<Mutex<AttachedVolume>>,
     store: Arc<PackDirectory>,
@@ -170,6 +188,7 @@ struct CopyService {
     follow: bool,
     plan: Option<VolumePackPlan>,
     capacity_retry: Option<CapacityRetry>,
+    retirement_retry: Option<RetirementRetry>,
     target: PackTarget,
     stop: Arc<AtomicBool>,
     progress: Arc<Mutex<PackProgress>>,
@@ -195,7 +214,26 @@ impl CopyService {
         if self.follow {
             // Inspect at most one retirement or stage one pack per tick. Do not
             // produce another candidate while the retire queue is making progress.
-            let retired = self.store.retire_one()?;
+            if self.retirement_retry.as_ref().is_some_and(|retry| {
+                Instant::now() < retry.not_before
+            }) {
+                return Ok(r);
+            }
+            let retired = match self.store.retire_one() {
+                Err(error @ Error::PackRetirementSync(_)) => {
+                    self.retirement_retry = Some(RetirementRetry::after_failure(
+                        self.retirement_retry.as_ref(), Instant::now(),
+                    ));
+                    let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
+                    p.retirement_sync_failures = p.retirement_sync_failures.saturating_add(1);
+                    p.retirement_sync_last_error = Some(error.to_string());
+                    r.items_consumed = 1;
+                    r.bytes_consumed = BLOCK;
+                    return Ok(r);
+                }
+                result => result?,
+            };
+            self.retirement_retry = None;
             if retired != crate::PackRetirement::Idle {
                 let unconfirmed = matches!(
                     retired,
@@ -444,6 +482,7 @@ impl PackWorker {
             owner: Arc::downgrade(owner),
             plan: Some(plan),
             capacity_retry: None,
+            retirement_retry: None,
             store,
             mirror,
             repairs: Repairs::default(),

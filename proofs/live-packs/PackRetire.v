@@ -17,6 +17,31 @@ Proof. intro H;inversion H;reflexivity. Qed.
 Theorem after_unlink_no_reunlink s : step Unlinked s -> s=Synced \/ s=Unlinked.
 Proof. intro H;inversion H;auto. Qed.
 
+(* The same queued inode stays at the head after unlink, and the worker
+   neither stages data nor credits it while the directory sync is pending.
+   Retrying requires reaching the monotonic deadline; it cannot re-unlink. *)
+Inductive retirement_action := Wait | SyncDirectory | Release | NoRetirement.
+Definition resume_retirement (pending due synced : bool) : retirement_action :=
+  if pending then
+    if synced then Release else if due then SyncDirectory else Wait
+  else NoRetirement.
+
+Theorem unconfirmed_retirement_cannot_release due :
+  resume_retirement true due false <> Release.
+Proof. now destruct due. Qed.
+
+Theorem retirement_retry_keeps_unlinked_inode due :
+  resume_retirement true due false = if due then SyncDirectory else Wait.
+Proof. reflexivity. Qed.
+
+Theorem only_confirmed_retirement_releases pending due synced :
+  resume_retirement pending due synced = Release -> pending = true /\ synced = true.
+Proof. now destruct pending, due, synced. Qed.
+
+Print Assumptions unconfirmed_retirement_cannot_release.
+Print Assumptions retirement_retry_keeps_unlinked_inode.
+Print Assumptions only_confirmed_retirement_releases.
+
 (* The carrier has already drained and the copy/mirror worker joined. Only
    the installed reference belonging to this directory session is released;
    an independent pin still prevents enqueue. Close does not list the store. *)

@@ -90,11 +90,13 @@ impl PackDirectory {
         };
         let result = self.retire(&mut c);
         if result.is_err() {
-            self.pending
-                .0
-                .lock()
-                .map_err(|_| Error::WriterFenced)?
-                .push_back(c)
+            let mut queue = self.pending.0.lock().map_err(|_| Error::WriterFenced)?;
+            if c.unlinked {
+                // Retry the same directory sync before any later retirement.
+                queue.push_front(c);
+            } else {
+                queue.push_back(c);
+            }
         }
         result
     }
@@ -124,7 +126,7 @@ impl PackDirectory {
             unlinkat(&self.dir, name, AtFlags::empty()).map_err(io::Error::from)?;
             c.unlinked = true;
         }
-        self.dir.sync_all()?;
+        self.dir.sync_all().map_err(Error::PackRetirementSync)?;
         Ok(Retirement::Unlinked { bytes: c.bytes })
     }
 }
