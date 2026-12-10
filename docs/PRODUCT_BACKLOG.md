@@ -2386,6 +2386,10 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
+**Taken — detached regrowth manifest reads (snajpagent):** move verification
+of a persisted zero-length predecessor manifest out of the Pool owner for
+bounded FUSE regrowth. Preserve the existing guarded absence and error checks.
+
 **Detached aligned-growth manifest reads:** bounded FUSE aligned appends and
 sparse extensions reuse the verified predecessor manifest at seal, subject
 to the existing dirty-image and exact-allocation checks. Linux root fsync
