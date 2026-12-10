@@ -3106,6 +3106,11 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, detached first-chunk manifest append:** keep the
+body locator, receipt and first-chunk manifest on one delegated frontier
+ticket. Check that the prepared manifest cannot select a file on reopen.
+This does not take canonical selector or ordinary buffered-close work.
+
 **Detached first-chunk receipt consumption, private candidate:** the Linux
 runtime `7b0b04837` passed the exact applied leaf receipt and current raw
 identity to the manifest builder instead of submitting the leaf again.
