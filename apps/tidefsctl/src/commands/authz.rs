@@ -211,6 +211,15 @@ const UNGUARDED_COMMANDS: &[&str] = &[
     "kernel status",
     "cluster status",
     "cluster volume-status",
+    // These local CLI handlers validate their own inputs and access. They do
+    // not call LocalOnlyGuard and are not remote privileged-action entries.
+    "cluster volume-voter",
+    #[cfg(target_os = "linux")]
+    "cluster volume-credentials init-ca",
+    #[cfg(target_os = "linux")]
+    "cluster volume-credentials request",
+    #[cfg(target_os = "linux")]
+    "cluster volume-credentials issue",
     "device get",
     "device status",
     "diag",
@@ -584,6 +593,28 @@ mod tests {
             command_admission("filesystem set-strategy"),
             Some(CommandAdmission::LocalOnlyWhenMutating)
         );
+    }
+
+    #[cfg(feature = "cluster")]
+    #[test]
+    fn block_voter_and_credentials_do_not_enter_remote_privileged_admission() {
+        for command in [
+            "cluster volume-voter",
+            #[cfg(target_os = "linux")]
+            "cluster volume-credentials init-ca",
+            #[cfg(target_os = "linux")]
+            "cluster volume-credentials request",
+            #[cfg(target_os = "linux")]
+            "cluster volume-credentials issue",
+        ] {
+            assert_eq!(command_admission(command), Some(CommandAdmission::Unguarded));
+            let evidence = allowed_remote_evidence(command);
+            assert!(matches!(
+                remote_privileged_admission(command, Some(&evidence)),
+                Err(RemoteAdmissionRefusal::CommandNotPrivileged { command: refused })
+                    if refused == command
+            ));
+        }
     }
 
     #[test]
