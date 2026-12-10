@@ -5617,6 +5617,11 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, hosted singleton dependency drain:** qualify the
+initial member barrier in the earlier Store drain as a host write-lane
+continuation. Preserve reclaim preparation, Store anchor installation
+and selector order. This does not claim anchor batching or native I/O.
+
 **Hosted singleton checkpoint prepare, private candidate:** while the
 shared write service held the exact checkpoint record-and-tail batch,
 a disjoint write reached stable media without a receipt or reply. The
