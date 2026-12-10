@@ -343,7 +343,9 @@ with the Pool members and the same root authentication key used to mount it.
 Use `root` for the Pool's root filesystem. Rollback discards filesystem
 changes after the snapshot. The offline procedure also works for filesystems
 mounted with `--writeback-cache`, which refuse live rollback. Reopen the Pool
-with `tidefsctl pool import` to use the restored filesystem.
+with `tidefsctl pool import` to use the restored filesystem. `snapshot receive`
+does not restore streams into a Pool. Rollback uses a snapshot already retained
+on the selected Pool; it is not a way to import a stream.
 
 To repair a damaged copy in a mounted local mirror, keep the writable root
 mounted and close other filesystem mounts and block attachments. Run

@@ -512,9 +512,9 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
     #[cfg(feature = "replication-io")]
     CommandSurface {
         path: "snapshot receive",
-        class: CommandClass::PublicOperator,
-        routing: RoutingSemantics::LiveOwner,
-        summary: "receive snapshot streams through the live owner; offline receive is unsupported",
+        class: CommandClass::RemovedOrUnsupported,
+        routing: RoutingSemantics::Removed,
+        summary: "snapshot stream receive is unavailable; use snapshot rollback for a retained local snapshot",
     },
     CommandSurface {
         path: "device remove",
@@ -1250,12 +1250,11 @@ mod tests {
 
     #[test]
     #[cfg(feature = "replication-io")]
-    fn snapshot_receive_classification_is_live_owner_only() {
+    fn snapshot_receive_classification_is_unsupported() {
         let surface = find_surface("snapshot receive").expect("snapshot receive classified");
-        assert_eq!(surface.routing, RoutingSemantics::LiveOwner);
-        assert!(surface.summary.contains("live owner"));
-        assert!(surface.summary.contains("offline receive is unsupported"));
-        assert!(!surface.summary.contains("explicit offline devices"));
+        assert_eq!(surface.class, CommandClass::RemovedOrUnsupported);
+        assert_eq!(surface.routing, RoutingSemantics::Removed);
+        assert!(!surface.visible_in_root_help());
     }
 
     #[test]

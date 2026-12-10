@@ -279,7 +279,7 @@ The claims gate checks the exact registry/admission table below against
 | `snapshot scrub` | `public-operator` | `live-owner` | `unguarded` | `visible` | verify one authenticated retained filesystem snapshot without repair |
 | `snapshot rollback` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | roll back through the live owner or explicit offline devices |
 | `snapshot send` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | export snapshot streams through owner authority or explicit offline devices |
-| `snapshot receive` | `public-operator` | `live-owner` | `local-only` | `visible` | receive snapshot streams through the live owner; offline receive is unsupported |
+| `snapshot receive` | `removed-or-unsupported` | `removed` | `unguarded` | `hidden` | snapshot stream receive is unavailable; use snapshot rollback for a retained local snapshot |
 | `device remove` | `public-operator` | `live-owner` | `local-only` | `visible` | require live-owner authority but refuse dispatch until evacuation receipts and topology/label updates are durable |
 | `device replace` | `public-operator` | `live-owner` | `local-only` | `visible` | rebuild a present readable replicated member through the live owner before same-cardinality topology commit |
 | `device rebuild` | `public-operator` | `live-owner` | `local-only` | `visible` | rebuild one exact absent two-copy Pool member through a recovery-only read-only mounted owner |

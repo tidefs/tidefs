@@ -148,7 +148,7 @@ pub enum SnapshotCommand {
     /// Export a changed-record snapshot stream from the current filesystem root
     #[cfg(feature = "replication-io")]
     Send(SnapshotSendArgs),
-    /// Receive a changed-record snapshot stream through the live pool owner
+    /// Report that snapshot stream receive is unavailable
     #[cfg(feature = "replication-io")]
     Receive(SnapshotReceiveArgs),
     /// Rollback the dataset to a named snapshot state
@@ -658,7 +658,7 @@ pub struct SnapshotSendArgs {
 #[cfg(feature = "replication-io")]
 #[derive(Args, Debug)]
 pub struct SnapshotReceiveArgs {
-    /// Pool name for imported-pool snapshots routed through the live owner
+    /// Requested target Pool
     pub pool: String,
 
     /// Retired directory object-store backing mode.
@@ -675,7 +675,7 @@ pub struct SnapshotReceiveArgs {
     pub input: Option<PathBuf>,
 
     #[cfg(feature = "remote-snapshot")]
-    /// Pull a stream from a remote storage-node via transport.
+    /// Requested source storage-node address.
     #[arg(
         long = "source-addr",
         requires = "node_id",
@@ -691,11 +691,7 @@ pub struct SnapshotReceiveArgs {
     #[arg(long = "server-node-id", requires = "source_addr")]
     pub server_node_id: Option<u64>,
 
-    /// Operator merge policy for conflicting non-empty receive targets.
-    ///
-    /// Governs how diverged objects are resolved: keep-local (target wins),
-    /// keep-remote (stream wins), merge-latest (higher-txg wins, target-wins
-    /// tiebreak), or manual (refuse, report conflict inventory).
+    /// Requested merge policy; no policy runs while receive is unavailable.
     #[arg(long = "merge-policy", value_parser = ["keep-local", "keep-remote", "merge-latest", "manual"])]
     pub merge_policy: Option<String>,
 }
@@ -2766,8 +2762,6 @@ fn handle_send(args: SnapshotSendArgs) {
 
 #[cfg(feature = "replication-io")]
 fn handle_receive(args: SnapshotReceiveArgs) {
-    let _guard = super::authz::require_local_only("snapshot receive");
-
     if let Some(path) = args.backing_dir.as_ref() {
         eprintln!(
             "tidefsctl snapshot receive: {}",
@@ -2776,42 +2770,11 @@ fn handle_receive(args: SnapshotReceiveArgs) {
         process::exit(1);
     }
 
-    let live_args = snapshot_receive_live_args(&args);
-
-    super::live_owner::route_with_args("snapshot", "receive", &args.pool, live_args);
-}
-
-#[cfg(feature = "replication-io")]
-fn snapshot_receive_live_args(args: &SnapshotReceiveArgs) -> LivePoolAdminArgs {
-    super::live_owner::live_admin_args([
-        (
-            "input",
-            super::live_owner::live_admin_optional_string(
-                args.input.as_ref().map(|path| path.display().to_string()),
-            ),
-        ),
-        #[cfg(feature = "remote-snapshot")]
-        (
-            "source_addr",
-            super::live_owner::live_admin_optional_string(
-                args.source_addr.map(|addr| addr.to_string()),
-            ),
-        ),
-        #[cfg(feature = "remote-snapshot")]
-        (
-            "node_id",
-            super::live_owner::live_admin_optional_u64(args.node_id),
-        ),
-        #[cfg(feature = "remote-snapshot")]
-        (
-            "server_node_id",
-            super::live_owner::live_admin_optional_u64(args.server_node_id),
-        ),
-        (
-            "merge_policy",
-            super::live_owner::live_admin_optional_string(args.merge_policy.clone()),
-        ),
-    ])
+    eprintln!(
+        "tidefsctl snapshot receive: stream receive is unavailable for Pool '{}'; no changes made",
+        args.pool
+    );
+    process::exit(1);
 }
 
 #[cfg(test)]
@@ -3033,32 +2996,6 @@ mod tests {
         assert_eq!(args.input, Some(PathBuf::from("/tmp/stream.vfssend1")));
         #[cfg(feature = "remote-snapshot")]
         assert!(args.source_addr.is_none());
-    }
-
-    #[cfg(all(feature = "replication-io", feature = "remote-snapshot"))]
-    #[test]
-    fn snapshot_receive_live_args_exclude_offline_media() {
-        let args = SnapshotReceiveArgs {
-            pool: "mypool".into(),
-            backing_dir: None,
-            input: Some(PathBuf::from("/tmp/stream.vfssend1")),
-            source_addr: "127.0.0.1:9000".parse().ok(),
-            node_id: Some(7),
-            server_node_id: Some(9),
-            merge_policy: None,
-        };
-
-        let live_args = snapshot_receive_live_args(&args);
-        assert_eq!(
-            live_args.0.get("input"),
-            Some(&LivePoolAdminArg::String("/tmp/stream.vfssend1".into()))
-        );
-        assert_eq!(
-            live_args.0.get("source_addr"),
-            Some(&LivePoolAdminArg::String("127.0.0.1:9000".into()))
-        );
-        assert!(!live_args.0.contains_key("devices"));
-        assert!(!live_args.0.contains_key("backing_dir"));
     }
 
     #[test]

@@ -1212,7 +1212,7 @@ mod tests {
 
     #[test]
     #[cfg(feature = "replication-io")]
-    fn cli_help_snapshot_receive_is_live_owner_only() {
+    fn cli_help_snapshot_receive_reports_unavailable() {
         #[derive(clap::Parser)]
         struct SnapshotHelpCli {
             #[command(subcommand)]
@@ -1224,6 +1224,7 @@ mod tests {
             .map(|command| render_long_help(command.clone()))
             .expect("snapshot receive help exists");
 
+        assert!(receive_help.contains("snapshot stream receive is unavailable"));
         assert!(receive_help.contains("--input"));
         assert!(receive_help.contains("POOL"));
         assert!(!receive_help.contains("--devices"));

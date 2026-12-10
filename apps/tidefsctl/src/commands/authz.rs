@@ -104,8 +104,6 @@ const LOCAL_ONLY_COMMANDS: &[&str] = &[
     "snapshot rollback",
     #[cfg(feature = "replication-io")]
     "snapshot send",
-    #[cfg(feature = "replication-io")]
-    "snapshot receive",
     "snapshot clone create",
     "snapshot clone delete",
     "snapshot clone promote",
@@ -225,6 +223,8 @@ const UNGUARDED_COMMANDS: &[&str] = &[
     "device get",
     "device status",
     "diag",
+    #[cfg(feature = "replication-io")]
+    "snapshot receive",
     "cluster pool create",
     "cluster placement exercise",
     "cluster heal exercise",
@@ -617,6 +617,19 @@ mod tests {
                     if refused == command
             ));
         }
+    }
+
+    #[cfg(feature = "replication-io")]
+    #[test]
+    fn unavailable_snapshot_receive_is_not_remote_privileged() {
+        let command = "snapshot receive";
+        assert_eq!(command_admission(command), Some(CommandAdmission::Unguarded));
+        let evidence = allowed_remote_evidence(command);
+        assert!(matches!(
+            remote_privileged_admission(command, Some(&evidence)),
+            Err(RemoteAdmissionRefusal::CommandNotPrivileged { command: refused })
+                if refused == command
+        ));
     }
 
     #[test]
