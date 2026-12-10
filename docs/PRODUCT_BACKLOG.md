@@ -9721,6 +9721,10 @@ two chunks. Preserve strict readback, dirty credit, and root selection.
 This does not change standalone buffered close, startup scans, or the
 raw-singleton receipt readback path.
 
+**Taken — snajpagent, mounted read source attribution:** test a private
+single-frame observer using the receipt already verified by ordinary direct
+FUSE reads. No routing, cache, delegation, or persistent telemetry changes.
+
 An external observer tested the feedback window on two read-only Linux
 FUSE trials with `tidefs/tidefs@622977df6`. In both, a direct read held past
 window close returned exact bytes after the owner resumed. The observer
