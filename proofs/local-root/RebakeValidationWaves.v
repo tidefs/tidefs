@@ -1,0 +1,67 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Arith.PeanoNat List Lia.
+Import ListNotations.
+
+(* One interval for metadata, one for content, and one for control. Counts
+   and bytes do not trade. A wave's charge includes issued work whose result
+   was unsatisfactory. Decoded memory and physical custody are separate. *)
+Inductive dimension :=
+| MetadataReads | MetadataBytes | ContentReads | ContentBytes
+| ControlReads | ControlBytes.
+Definition credit := dimension -> nat.
+Definition fits (cost limit : credit) := forall d, cost d <= limit d.
+Definition minus (a b : credit) : credit := fun d => a d - b d.
+
+Fixpoint spent (waves : list credit) (d : dimension) : nat :=
+  match waves with
+  | [] => 0
+  | cost :: rest => cost d + spent rest d
+  end.
+
+Inductive run : credit -> list credit -> credit -> Prop :=
+| NoWave (available : credit) : run available [] available
+| SpendWave (available cost left : credit) (rest : list credit) :
+    fits cost available -> run (minus available cost) rest left ->
+    run available (cost :: rest) left.
+
+Lemma issued_credit_is_conserved available waves left :
+  run available waves left -> forall d, spent waves d + left d = available d.
+Proof.
+  intro Run. induction Run as [available|available cost left rest Fits Run IH].
+  - reflexivity.
+  - intro d. specialize (IH d). specialize (Fits d).
+    unfold minus in IH. cbn. lia.
+Qed.
+
+Theorem waves_and_final_read_fit_original_grant
+    original reserved waves left final :
+  fits reserved original -> run (minus original reserved) waves left ->
+  fits final reserved -> forall d,
+    spent waves d + final d + left d <= original d.
+Proof.
+  intros Reserve Run Final d.
+  pose proof (issued_credit_is_conserved _ _ _ Run d) as Sum.
+  specialize (Reserve d). specialize (Final d). unfold minus in Sum. lia.
+Qed.
+
+(* Collected results may free their buffers, but only [left] governs the
+   next wave. Filling one class cannot borrow either the final reserve or
+   spare credit from any other class. *)
+Theorem exhausted_dimension_refuses_next_wave original reserved waves left next rest end_grant d :
+  fits reserved original -> run (minus original reserved) waves left ->
+  spent waves d + reserved d = original d -> 0 < next d ->
+  ~ run left (next :: rest) end_grant.
+Proof.
+  intros Reserve Run Full Positive Append.
+  pose proof (issued_credit_is_conserved _ _ _ Run d) as Sum.
+  pose proof (issued_credit_is_conserved _ _ _ Append d) as Next.
+  specialize (Reserve d). unfold minus in Sum. cbn in Next. lia.
+Qed.
+
+Theorem final_cannot_borrow_unused_worker_credit reserved final d :
+  reserved d < final d -> ~ fits final reserved.
+Proof. intros TooLarge Fits. specialize (Fits d). lia. Qed.
+
+Print Assumptions waves_and_final_read_fit_original_grant.
+Print Assumptions exhausted_dimension_refuses_next_wave.
+Print Assumptions final_cannot_borrow_unused_worker_credit.

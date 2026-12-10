@@ -5221,10 +5221,13 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
-**Taken — snajpagent, complete rebake validation waves:** trace the real
-signed loader's root, manifest, metadata, content and dedup reads; define a
-single bounded wave ledger with final-root reserve. Design and Rocq only;
-no cold-reader or publisher implementation.
+**Complete rebake validation waves:** the design reuses the signed loader's
+checks with a bounded receipt reader and candidate bytes, without falling
+back to ordinary recovery reads. The root, manifest, metadata, and content
+waves share one shrinking grant; none can spend the final typed-root
+reserve. The first detached trial refuses dedup redirects. Rocq checks the
+cumulative budget and reserve; the carrier still needs an end-to-end
+implementation and request trace. The cold-import path is unchanged.
 
 **Mounted rebake slot handoff, private Linux FUSE trial:** after signed
 validation, the fixture reissued the staged destination's identical receipt

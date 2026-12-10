@@ -1339,6 +1339,74 @@ before selection must keep the corresponding fresh reads in its final
 validation grant, or leave this lane disabled. Do not claim a fresh
 whole-graph media scrub at selection.
 
+**Discover complete validation in bounded waves.** The signed manifest
+enumerates metadata, content layouts, and materialized chunks. It does not
+encode each body's length, and a dedup redirect can name another body. Reuse
+the existing decoders, namespace and content checks, and final comparison
+against the authenticated manifest. Change how they get verified bytes,
+not what they accept.
+
+1. **Typed root.** Read and authenticate the staged root before trusting
+   its counts. Withhold credit for the final typed-root reread before
+   dispatch. Bind that quote to the staged receipt and its exact frames.
+   At handoff, defer if the observation changed or the quote no longer fits.
+2. **Manifest.** Read the superblock and manifest record. For a paged
+   manifest, bound the page list, assembled length, and decoded entry count
+   before allocating the assembled buffer or dispatching a page. Charge
+   the marker, pages, and superblock to metadata. Authenticate the assembled
+   manifest before admitting reads named by its rows. The marker may name
+   only the format's pages for this transaction, never arbitrary keys.
+3. **Metadata.** Use the authenticated rows to check the minimum remaining
+   read count by class before issuing bodies. Do not count the superblock
+   again for its manifest row. Read the inode, directory, page, snapshot
+   catalog, and extent-map rows in bounded batches. Materialize from these
+   verified bytes only: a missing row must not trigger a raw-primary or
+   historical lookup. This checks catalog rows, not retained snapshot trees.
+4. **Content.** Follow the loaded file inodes to their content layouts, then
+   each non-hole chunk. Check the expected key, role, and checksum against
+   the signed rows. Bind the encoded bytes to the current receipt; for
+   chunks also check the layout's receipt generation and decoded length.
+   Holes issue no reads. The first detached trial refuses a dedup redirect
+   before reading its target. A later trial may
+   follow it only through the same content grant, checking the target's own
+   receipt and fingerprint. The redirect's checksum is not the target's.
+   Return an install delta only after the existing ordered comparison
+   accounts for every signed row.
+
+Reuse `validate_pool_transaction_metadata_entry_with` and the content
+callback in `validate_transaction_manifest_matches_loaded_state_with_content`.
+Route the manifest marker and pages through the same bounded reader. Give
+materialization candidate bytes without a Store fallback. Do not use the
+borrowed cold-import probe: it holds the owner and permits an ordinary read
+on failure. Do not change the ordinary import or recovery contract.
+
+Keep one non-replenishing issue ledger. The owner withholds final-root
+credit and gives workers only what remains. Start with one incremental
+maintenance job per Pool, not a worker pool inside each traversal. Each
+wave draws from the remaining metadata, content, and control credit.
+Release the physical read pin at terminal collection of each wave. A
+changed generation on dispatch defers the attempt; it cannot switch to
+a new source. The Pool checks control credit before the first receipt read,
+then derives the body charge from that receipt and indexed record. Reserve
+disjoint shares if rows run concurrently. Never refund issued work on
+error or collection. Do not borrow the final-root credit for a dependency.
+Release raw buffers when no remaining check needs them. Bound scratch
+and decoded state separately. Recheck the returned physical pairs at
+handoff without rereading the graph under the owner.
+
+For the carrier trial, compare charged reads with actual member requests,
+including both typed-root observations. Use a fitting signed successor and
+the same successor with one less content byte, one less control submission,
+and one less metadata read. Verify that a short metadata grant cannot spend
+the reserved final read. Test an oversized manifest marker and a refused
+redirect. No refusal may issue an unadmitted body or enter the selector.
+The fitting control must reopen the exact successor and retain prior bytes.
+
+[RebakeValidationWaves.v](../../proofs/local-root/RebakeValidationWaves.v)
+checks that cumulative waves and the final-read reserve stay within the
+original grant. It assumes exact per-issue costs; it does not derive
+coverage, frame sizes, or device latency.
+
 **Is this good enough?** For a cheap device, reuse exact read results for
 semantic decode rather than issue a second body read solely to recompute
 the same check. Use a short synchronous preparation when it fits the
@@ -1346,10 +1414,13 @@ owner hold budget; use the existing bounded executor when it does not, not
 a new thread pool. On a wide system, partition grants and completion slots
 per Pool. Check at most one pair of indexed slots per evidence row; do not
 walk the namespace under the owner. Never make foreground `fsync` wait
-for preparation or fund it from protected headroom. The real-carrier gate
+for preparation or fund it from protected headroom. Avoid a sizing scan
+and a second semantic pass on every candidate. A large flat manifest can
+still exceed the attempt budget. Do not solve that with a wider owner
+hold: scale by proving bounded authenticated reuse. The real-carrier gate
 must distinguish a clean commit, a stale root, same-root physical
-displacement, missing coverage, and pre-read
-damage; check exact cold recovery or no selector change as appropriate.
+displacement, missing coverage, and pre-read damage. Check exact cold
+recovery or no selector change as appropriate.
 Measure owner hold, foreground p95, and all charged validation and
 discarded staging through actual reuse before claiming parity. If the
 candidate cannot meet those limits, disable the optional lane, not the
