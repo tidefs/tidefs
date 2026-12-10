@@ -14768,6 +14768,15 @@ independently usable control space *before* accepting the data that fills the
 member. Installed candidate SHA-256:
 `f36b4d5eb9e96af8c4e8e95c32d3da98f7b7539690aaa96417c9ee96b63e5783`.
 
+**Taken — session three, superseded raw Store usage records.** Reclaim old
+versions of the Store's current-name usage listing and listed per-dataset
+counters at a raw checkpoint. Keep the selected values, all exact holds,
+and any validated Pool-owned reference. This does not change mounted
+accounting or admission, the raw selectors, or namespace and volume
+retirement. Verify the retained counters and unrelated bytes after cold
+reopen on Linux loop media, and measure the reclaimed framed bytes. It is
+one reduction in checkpoint pressure, not a complete refill fix.
+
 **Not shipped — fixed control banks before the first fill.** The private
 `239c277c9` build kept a separate 8 MiB recovery bank, but each 256 MiB
 loop-backed profile filled only 250,478,592 bytes (59 complete files),
