@@ -10119,6 +10119,11 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, paired ready-content phase attribution:**
+measure the prior two-chunk candidate with grouping on and off in one
+instrumented build. Separate prepare, strict readback, and root selection.
+No runtime delivery from this claim.
+
 **Two-chunk ready-content recheck:** candidate `977478561` retains
 64 potential leaves, 64 files and 4 MiB per drain group, counting even
 zero chunks against the leaf cap. Against `a4738230f` it again reduced
