@@ -2628,7 +2628,17 @@ impl PoolRuntime {
         files: &[ObjectKey],
         permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
     ) -> Result<(u64, Vec<ObjectKey>)> {
-        match volume_retirement::checkpoint(self, latest, files, permits_file_payload) {
+        self.checkpoint_raw_retirement(latest, files, permits_file_payload, false)
+    }
+
+    fn checkpoint_raw_retirement(
+        &mut self,
+        latest: Option<ObjectKey>,
+        files: &[ObjectKey],
+        permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
+        standalone: bool,
+    ) -> Result<(u64, Vec<ObjectKey>)> {
+        match volume_retirement::checkpoint(self, latest, files, permits_file_payload, standalone) {
             // Write admission may be the caller that discovers the fence.
             // Preserve its cause, but report it as a storage failure on
             // this request as well as on all subsequent mutations.
@@ -2645,11 +2655,11 @@ impl PoolRuntime {
         if self.external_mutation_deadline.is_some()
             || self.publication_requires_reopen()
             || self.pending_payload.total() != 0
-            || !self.pool.has_single_raw_checkpoint_inventory()
+            || !(self.pool.has_single_raw_checkpoint_inventory() || self.pool.has_complete_raw_protection_mirror())
         {
             return Ok(());
         }
-        self.checkpoint_mounted_raw_retirement(None, &[], |_, _| false)?;
+        self.checkpoint_raw_retirement(None, &[], |_, _| false, true)?;
         Ok(())
     }
 
