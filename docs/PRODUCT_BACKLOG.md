@@ -15196,13 +15196,16 @@ and 61 full files; both still refused the first aligned 128 KiB write
 after successful truncate. A smaller funded handoff does not release a
 body inside the active replay window.
 
-**Taken — session three, activate the first raw split at publication.**
-Try the pressure-time cut after an ordinary mounted commit has selected
-its root and completed the required maintenance. The runtime checks for
-outstanding payload claims and durable file grants; the Pool and Store
-keep the exact predecessor and selector checks. No change to write
-admission, retry, or publication quotes, which stay with session five.
-Check the unchanged ordinary copy, selector cuts and exact cold recovery.
+**Taken — session three, activate the first raw split at file flush.**
+The quiescent commit hook in private `d31739e32` reached the Store only
+at initial setup and again with 7,821,791 (Strict) or 7,821,775 (Writeback)
+append bytes left, below the existing reserve even before staging an
+inventory. Both 256 MiB loop cases kept the serial selector and refused
+128 KiB after truncate. Try the earlier buffered-file flush, at which the
+file's append claim is released. Preserve all selected and retained data
+and decline if any other payload claim or durable file grant is live.
+Write admission, retries, and publication quotes stay with session five.
+Check ordinary copy and exact cold recovery without adding a sync to fill.
 
 **Not shipped — first raw replay split near pressure.** The private
 `b92238186` build stages the first inventory at the far end of the unwritten
