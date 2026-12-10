@@ -122,3 +122,26 @@ Proof. now split. Qed.
 
 Print Assumptions divergent_selected_receipt_stops_online_mutation.
 Print Assumptions missing_selected_receipt_read_does_not_fence.
+
+(* The framing scan operates on the predecessor already supplied by the
+   owner, before staging copies or selectors. An invalid completed sealed
+   stream is divergence, not a short read or a clean allocator refusal.
+   This classification applies before the first inventory too. *)
+Definition writer_after_frame_scan (live was_open : bool) (observed : replay) :=
+  if live then match observed with Diverged => false | _ => was_open end else was_open.
+
+Theorem completed_bad_live_frame_closes_writer was_open :
+  inspect Diverged <> Select /\ writer_after_frame_scan true was_open Diverged = false.
+Proof. split; [discriminate | reflexivity]. Qed.
+
+Theorem incomplete_frame_does_not_close_writer live was_open :
+  writer_after_frame_scan live was_open ReadFailed = was_open.
+Proof. now destruct live. Qed.
+
+Theorem cold_frame_scan_does_not_change_live_custody was_open observed :
+  writer_after_frame_scan false was_open observed = was_open.
+Proof. reflexivity. Qed.
+
+Print Assumptions completed_bad_live_frame_closes_writer.
+Print Assumptions incomplete_frame_does_not_close_writer.
+Print Assumptions cold_frame_scan_does_not_change_live_custody.

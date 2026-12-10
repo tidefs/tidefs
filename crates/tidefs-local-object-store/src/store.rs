@@ -10317,7 +10317,14 @@ impl LocalObjectStore {
             previous,
             true,
             predecessor_read,
-        )?;
+        ).inspect_err(|error| {
+            // A sealed stream can report corruption instead of returning a
+            // short logical replay for the exact comparison below. A failed
+            // transfer is not evidence that the cached predecessor changed.
+            if online && !matches!(error, StoreError::Io { .. }) {
+                self.fence_raw_checkpoint_predecessor();
+            }
+        })?;
         if end != self.current_offset
             || history != self.history
             || retired != self.retired_raw_births
