@@ -25,10 +25,17 @@ parser.add_argument('clients', type=int, choices=(1, 4))
 parser.add_argument('--routing', action='store_true', help='record routing separately from timing rows')
 parser.add_argument('--phase-trace', type=lambda path: Path(path).resolve(),
                     help='write FUSE and raw-member boundary records to a new directory')
+parser.add_argument('--sync-stacks', action='store_true', help='include member sync call sites in the phase trace')
+parser.add_argument('--clean-flush', action='store_true', help='enable the private clean FLUSH candidate')
 args = parser.parse_args()
 
 if args.phase_trace and args.mode == 'zfs':
     parser.error('--phase-trace is for the TideFS roles')
+
+if args.sync_stacks and not args.phase_trace:
+    parser.error('--sync-stacks requires --phase-trace')
+if args.clean_flush and args.mode not in ('detached', 'selector'):
+    parser.error('--clean-flush requires detached mounted admission')
 
 RUNTIME = Path('/run/tidefs')
 assert os.geteuid() == 0
@@ -45,6 +52,10 @@ for flag in ('TIDEFS_TEST_DETACHED_FILE_WRITES', 'TIDEFS_TEST_DEFER_FILE_BARRIER
     tide_env.pop(flag, None)
     if args.mode in ('selector', 'detached'):
         tide_env[flag] = '1'
+tide_env.pop('TIDEFS_TEST_CLEAN_FILE_FLUSH', None)
+tide_env.pop('TIDEFS_QA_SYNC_STACKS', None)
+if args.clean_flush:
+    tide_env['TIDEFS_TEST_CLEAN_FILE_FLUSH'] = '1'
 tide_env.pop('TIDEFS_TEST_DEFER_SELECTOR', None)
 tide_env.pop('TIDEFS_FUSE_OP_DIAGNOSTICS', None)
 if args.mode == 'selector':
@@ -196,8 +207,11 @@ shim = root / 'trace.so'
 def trace_env(role):
     if not args.phase_trace:
         return tide_env
-    return {**tide_env, 'LD_PRELOAD': str(shim), 'TIDEFS_QA_MEMBER': str(images[0]),
-            'TIDEFS_QA_TRACE': str(args.phase_trace / f'{role}.bin')}
+    env = {**tide_env, 'LD_PRELOAD': str(shim), 'TIDEFS_QA_MEMBER': str(images[0]),
+           'TIDEFS_QA_TRACE': str(args.phase_trace / f'{role}.bin')}
+    if args.sync_stacks:
+        env['TIDEFS_QA_SYNC_STACKS'] = str(args.phase_trace / f'{role}.stacks')
+    return env
 
 
 zfs_live = False
@@ -241,7 +255,7 @@ try:
     directory_sync(point)
     log = root / 'owner.log'
     log_start = log.stat().st_size if args.routing and log.exists() else 0
-    result = {'mode': args.mode, 'clients': args.clients, 'routing': args.routing,
+    result = {'mode': args.mode, 'clients': args.clients, 'routing': args.routing, 'clean_flush': args.clean_flush,
               'durable_write': timed(write, rows, lambda: directory_sync(point))}
     if args.mode != 'zfs' and args.routing:
         with log.open('rb') as handle:
