@@ -2290,6 +2290,10 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
+**Taken — detached aligned-overwrite manifest reads (snajpagent):** move the
+bounded existing same-size aligned FUSE overwrite's predecessor manifest read
+before encoding. Preserve guarded fallback, allocation checks and publication.
+
 **Detached chunk receipt verification for bounded FUSE writes:** verify each
 materialized predecessor chunk's placement receipt under its manifest-backed
 singleton lease. The receipt must match the manifest's object key, generation
