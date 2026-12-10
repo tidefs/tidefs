@@ -362,7 +362,7 @@ static void volume_scrub_live_damage(const char *path)
 {
     int fd = open(path, O_RDONLY | O_DIRECT | O_NOFOLLOW);
     CHECK(fd >= 0);
-    unsigned char buf[FRAME] __attribute__((aligned(FRAME)));
+    _Alignas(FRAME) unsigned char buf[FRAME];
     errno = 0;
     CHECK(pread(fd, buf, sizeof(buf), 0) == -1 && errno == EIO);
     map_page(fd, 8 * FRAME, 'N', 0);

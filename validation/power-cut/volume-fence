@@ -411,6 +411,7 @@ snapshot-scrub-*)
     [ "$seq" = "$($bb cat /sys/class/block/ublkb0/diskseq)" ]
     if [ "$arm" = live-damaged ]; then
         m2-consumer volume-scrub-live-damage /dev/ublkb0
+        ! $bb dmesg | $bb grep -Fq 'invalid error, dev ublkb0'
     else
         m2-consumer volume-sibling-check /dev/ublkb0 M
     fi
