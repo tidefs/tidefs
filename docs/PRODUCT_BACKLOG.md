@@ -9721,9 +9721,18 @@ two chunks. Preserve strict readback, dirty credit, and root selection.
 This does not change standalone buffered close, startup scans, or the
 raw-singleton receipt readback path.
 
-**Taken — snajpagent, mounted read observation windows:** privately exercise
-bounded off-path observation of ordinary read-only FUSE reads, rejection of
-late completions, and owner-incarnation changes. No cache or routing changes.
+An external observer tested the feedback window on two read-only Linux
+FUSE trials with `tidefs/tidefs@622977df6`. In both, a direct read held past
+window close returned exact bytes after the owner resumed. The observer
+did not count it in the next window. After export and reopen, the observer
+rejected a delayed sample from the previous mount and accepted two fresh
+windows. The harness retained two completed windows with at most four
+samples each. It refused overflowed, expired, and consumed windows and
+withheld eligibility under simulated pressure. Both trials read the exact
+256 KiB after reopen. This checks an external observer,
+not an in-owner sampler, actual resource pressure, or a routing change.
+Result log SHA-256:
+`b4f53fb35e148847741ee3ba5bd0d3979f52aa55421f5eff288571f97835d423`.
 
 The [adaptive feedback design](design/foreground-storage-redesign.md#require-fresh-demand-after-a-change)
 requires two consecutive fresh demand windows before an optional read
