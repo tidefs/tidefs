@@ -428,19 +428,19 @@ snapshot-scrub-*)
             $bb grep -Eq '"volume_generation"[[:space:]]*:[[:space:]]*[1-9]' /scrub.out
         else
             [ "$code" = 1 ]; $bb grep -Eq '"pass"[[:space:]]*:[[:space:]]*false' /scrub.out
-            $bb grep -Eqi 'checksum|corrupt|digest' /scrub.out
+            $bb grep -Eqi 'checksum|corrupt|digest|receipt' /scrub.out
             if tidefsctl "$@" >/scrub-text.out 2>&1; then exit 1; fi
             $bb grep -q 'pass: no' /scrub-text.out
         fi
     }
     scrub_both() {
-        if [ "$arm" = damaged ]; then
+        if [ "$arm" = damaged ] || [ "$arm" = retained-receipt-damaged ]; then
             scrub fail snapshot scrub "$target"
         else
             scrub pass snapshot scrub "$target"
         fi
         if [ -f /check-live-volume ]; then
-            if [ "$arm" = live-damaged ]; then
+            if [ "$arm" = live-damaged ] || [ "$arm" = live-receipt-damaged ]; then
                 scrub fail volume scrub "$volume"
             else
                 scrub pass volume scrub "$volume"
@@ -448,9 +448,32 @@ snapshot-scrub-*)
             fi
         fi
     }
+    receipt_offset=; original=
+    case "$arm" in
+        *-receipt-damaged)
+            [ -z "$scrub_peer" ] && [ -f /check-live-volume ]
+            for arg in $($bb cat /proc/cmdline); do
+                case "$arg" in
+                    tidefs_scrub_fault=*) fault=${arg#*=}; receipt_offset=${fault%:*}; original=${fault#*:};;
+                esac
+            done
+            [ "$receipt_offset" -gt 0 ] && [ "$original" -ge 0 ] && [ "$original" -lt 256 ]
+            printf "\\$(printf '%03o' "$original")" > /original-receipt-byte
+            printf "\\$(printf '%03o' "$((original ^ 1))")" > /damaged-receipt-byte
+            ;;
+    esac
+    set_receipt_byte() {
+        $bb dd of=/dev/vda if="$1" bs=1 seek="$receipt_offset" count=1 conv=notrunc,fsync 2>/dev/null
+        $bb dd if=/dev/vda bs=1 skip="$receipt_offset" count=1 2>/dev/null | $bb cmp "$1" -
+    }
     attach
     ! mounted
     seq=$($bb cat /sys/class/block/ublkb0/diskseq)
+    if [ -n "$receipt_offset" ]; then
+        set_receipt_byte /damaged-receipt-byte
+        m2-consumer volume-scrub-check /dev/ublkb0 M
+        echo "M2:volume-ordinary-read-exact-with-damaged-receipt $arm"
+    fi
     before=$(member_hash)
     scrub_both
     [ "$before" = "$(member_hash)" ]
@@ -462,9 +485,11 @@ snapshot-scrub-*)
     else
         m2-consumer volume-scrub-check /dev/ublkb0 M
     fi
+    if [ -n "$receipt_offset" ]; then set_receipt_byte /original-receipt-byte; fi
     close_disk
     echo "M2:volume-snapshot-scrub-$arm-standalone"
     mount_fs --read-only
+    if [ -n "$receipt_offset" ]; then set_receipt_byte /damaged-receipt-byte; fi
     before=$(member_hash)
     scrub_both
     tidefsctl snapshot scrub "$pool@fs-guard" --json > /scrub-fs.out
@@ -472,6 +497,7 @@ snapshot-scrub-*)
     $bb grep -q 'source_transaction_id' /scrub-fs.out
     [ "guard" = "$($bb cat /mnt/guard)" ]
     [ "$before" = "$(member_hash)" ]
+    if [ -n "$receipt_offset" ]; then set_receipt_byte /original-receipt-byte; fi
     export_fs
     echo "M2:volume-snapshot-scrub-$arm-fuse"
     exit 0

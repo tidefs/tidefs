@@ -1063,16 +1063,21 @@ def main():
         for member in (disk, *members):
             with member.open('xb') as image:
                 image.truncate(128 << 20)
-        def scrub_boot(arm):
+        def scrub_boot(arm, fault=''):
             boot(opts, f'volume-fence-snapshot-scrub-{arm}', disk,
                  expect=(f'M2:volume-snapshot-scrub-{arm}-standalone',
-                         f'M2:volume-snapshot-scrub-{arm}-fuse'), members=members)
+                         f'M2:volume-snapshot-scrub-{arm}-fuse'), members=members,
+                 extra_cmdline=fault)
         scrub_boot('seed')
         # Locate the exact payload on every member before damaging one copy.
         import mmap
-        for arm, value in (('damaged', b'G'), ('live-damaged', b'M')):
-            if arm == 'live-damaged' and not opts.volume_scrub:
-                break
+        faults = [('damaged', b'G', False)]
+        if opts.volume_scrub:
+            faults.append(('live-damaged', b'M', False))
+            if not members:
+                faults.extend((('retained-receipt-damaged', b'G', True),
+                               ('live-receipt-damaged', b'M', True)))
+        for arm, value, receipt in faults:
             locations = {}
             for member in (disk, *members):
                 with member.open('rb') as image, mmap.mmap(image.fileno(), 0, access=mmap.ACCESS_READ) as media:
@@ -1080,18 +1085,44 @@ def main():
                     offset = media.find(needle)
                     if offset < 0 or media.find(needle, offset + 1) != -1:
                         raise RuntimeError(f'{arm}: payload does not have one exact location on {member.name}')
-                    locations[member] = offset + 2048
+                    if receipt:
+                        # Match the raw payload header to the logical key in
+                        # one ordinary placement receipt. Do not select by
+                        # magic alone or modify a canonical selector/receipt.
+                        header = media[offset - 96:offset]
+                        if (header[:8] != b'VLOSREC1' or header[15] != 0
+                                or int.from_bytes(header[24:32], 'little') != len(needle)):
+                            raise RuntimeError(f'{arm}: target is not an exact payload frame')
+                        key = header[56:88]
+                        encoded = b'TFSPRC3\0' + key
+                        target = media.find(encoded)
+                        receipt_header = media[target - 96:target]
+                        if (target < 96 or media.find(encoded, target + 1) != -1
+                                or receipt_header[:8] != b'VLOSREC1' or receipt_header[15] != 0
+                                or receipt_header[56:64] != b'TFSPRCPT'
+                                or int.from_bytes(receipt_header[24:32], 'little') <= 76):
+                            raise RuntimeError(f'{arm}: could not isolate one ordinary receipt frame')
+                        offset = target + 76
+                    else:
+                        offset += 2048
+                    locations[member] = (offset, media[offset])
             # Exercise either member as the damaged copy, one object at a time.
             member = members[0] if members and arm == 'live-damaged' else disk
+            offset, original = locations[member]
+            if receipt:
+                # Cold import already refuses bad placement receipts. Inject
+                # only after the current owner has opened the healthy Pool.
+                scrub_boot(arm, f'tidefs_scrub_fault={offset}:{original}')
+                continue
             with member.open('r+b') as image:
-                image.seek(locations[member])
-                image.write(bytes([value[0] ^ 1]))
+                image.seek(offset)
+                image.write(bytes([original ^ 1]))
                 image.flush()
                 os.fsync(image.fileno())
             scrub_boot(arm)
             with member.open('r+b') as image:
-                image.seek(locations[member])
-                image.write(value)
+                image.seek(offset)
+                image.write(bytes([original]))
                 image.flush()
                 os.fsync(image.fileno())
         return
