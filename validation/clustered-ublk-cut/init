@@ -1041,6 +1041,14 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         maintain() { tidefsctl cluster volume-maintenance --deployment /deployment.toml --private-key /cert/operator.key "$@"; }
         admit() { operator admit --address 192.0.2.6:19201 --name learner --certificate "/cert/$1.der"; }
         action() { IFS= read -r cmd </dev/ttyS0 && [ "$cmd" = "$1" ] || fail "missing $1 command"; }
+        retry_unconfirmed() (
+            for attempt in 1 2 3; do
+                rc=0
+                "$@" || rc=$?
+                [ "$rc" = 2 ] && [ "$attempt" != 3 ] || exit "$rc"
+                sleep 1
+            done
+        )
         refused_confirmation() {
             rc=0
             operator confirm --hold "$1" >/learner.log 2>&1 || rc=$?
@@ -1077,15 +1085,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         [ -n "$hold" ] || fail 'missing maintenance hold'
         # A fresh hold does not promise that its voter will still lead the
         # next RPC. An unknown admission permits retry of this exact leaf only.
-        i=0
-        while :; do
-            rc=0
-            admit l1 >/admitted 2>&1 || rc=$?
-            [ "$rc" = 0 ] && break
-            cat /admitted
-            i=$((i+1)); [ "$rc" = 2 ] && [ "$i" -lt 3 ] || fail 'no learner admission'
-            sleep 1
-        done
+        retry_unconfirmed admit l1 >/admitted 2>&1 || { cat /admitted; fail 'no confirmed learner admission'; }
         cat /admitted
         admission=$(admission_index /admitted)
         [ -n "$admission" ] || fail 'missing learner admission index'
@@ -1149,9 +1149,9 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             joint_intent=$(sed -n 's/.* replacement=joint intent=\([0-9][0-9]*\) retire_slot=3 incoming=4$/\1/p' /joint-status)
             [ -n "$joint_intent" ] && grep -Fq "hold=$hold " /joint-status || fail 'joint replay lost exact intent or hold'
             rc=0
-            maintain resume --hold "$hold" >/joint-resume 2>&1 || rc=$?
+            retry_unconfirmed maintain resume --hold "$hold" >/joint-resume 2>&1 || rc=$?
             cat /joint-resume
-            [ "$rc" = 3 ] && grep -Fq 'committed voter replacement still owns the hold' /joint-resume || fail 'joint quorum resumed acquisitions'
+            [ "$rc" = 3 ] && grep -Fq 'committed voter replacement still owns the hold' /joint-resume || fail 'no committed refusal to resume in joint configuration'
             echo 'CUT-REPLACEMENT-JOINT-HELD'
             action REPLACEMENT-RETRY
             i=0
@@ -1186,7 +1186,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             cat /maintenance.log
             grep -Fq "hold=$hold " /maintenance.log && grep -Fq "replacement=committed intent=$receipt retired=3 incoming=4" /maintenance.log || fail 'replacement lost the committed intent or original hold'
             replace 3 >/retry 2>&1 && [ "$receipt" = "$(intent_index /retry)" ] || { cat /retry; fail 'replacement replay changed the receipt'; }
-            maintain resume --hold "$hold" || fail 'no exact successor resume'
+            retry_unconfirmed maintain resume --hold "$hold" || fail 'no confirmed successor resume'
             echo 'CUT-REPLACEMENT-RESUMED'
             echo "CUT-HOLDER-DONE $mode"
             poweroff -f
