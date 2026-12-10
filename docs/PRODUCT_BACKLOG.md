@@ -2071,6 +2071,10 @@ both births. Root fsync completed during the held member read for a 128 KiB
 overwrite. On `ba2ace308` and for the three-chunk control it waited. The
 child did not reply early, and reopen verified the whole file.
 
+**Taken — detached mounted FUSE overwrite crossing from data into a hole (snajpagent):**
+lease the left chunk, assemble the right hole outside the Pool owner, and
+recheck both predecessors before sealing. Leave zero-only holes unmapped.
+
 **Detached mounted FUSE overwrite crossing a hole into data:** on a raw
 singleton, root fsync completed while the successor chunk's member read
 was held for a 128 KiB overwrite. On `87b758dcd` and for the control with
