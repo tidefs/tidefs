@@ -6192,6 +6192,12 @@ claims, and Pool admission before appending. `PoolPayloadAdmission.v`
 media durability. The EC cleanup in `d92ab157` and the fresh-device queue
 limits in `879d92de` address different parts of this same failure.
 
+**Taken — session six, shared radix parents at local volume write admission.**
+Use the already checked shared-parent upper bound before admitting a local
+volume write, not just after a later flush refuses. Preserve sibling and
+filesystem reservations and the clean error path. This does not claim raw
+placement, dataset intent, clustered apply, or any change to flush barriers.
+
 On a single 96 MiB member, recovery also passed with two mounted
 filesystems competing with a named volume, and with a file overwrite that
 had to retain its old suffix. These results cover owner-process loss, not
