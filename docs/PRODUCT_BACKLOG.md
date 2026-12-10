@@ -6415,10 +6415,11 @@ times, so these counts do not measure untraced media cost. Repeated
 addresses alone do not prove that a read is redundant. Trace summary
 SHA-256: `c809ccda07ad8bb23f072dd3f9145253b1c940d8f1dba5802686ece12f57d4e2`.
 
-**Taken — snajpagent, FUSE reclaim-page verification fanout:** identify
-how much of the file-sync work comes from verifying the selected reclaim
-index and its pages. Keep the existing selected-root and receipt checks;
-leave overwrite acknowledgement, replay split, and idle retirement to
+**Taken — snajpagent, shared prepare for the ordinary singleton FUSE
+checkpoint:** test whether the bounded filesystem dependency batch and
+the canonical root can use the existing shared prepare barrier. Preserve
+held Data credit, both selector barriers, and the final scoped sync.
+Leave overwrite acknowledgement, replay split, and idle retirement to
 their existing owners.
 
 Two scoped Linux FUSE traces attributed 88% of member reads during
@@ -6433,6 +6434,17 @@ Keep the wider pages off `master`: fewer reads did not make this workload
 faster. Attribute the remaining publication and barrier work without
 relaxing the acknowledgement boundary. Matched run log SHA-256:
 `3a8e27c60d3dc9f1e43eb34e690f213b38bf4f55a36177de0c9348086550e1f5`.
+
+Two separately instrumented runs on `tidefs/tidefs@01fa56488` attributed
+63 of 64 file syncs in each run to the same sequence: one member sync in
+adapter flush, two to prepare the filesystem commit, two for the receipt
+selector copies, and one final full sync. The first file sync also wrote
+and synced a receipt-generation extension. The separate intent-flush
+branch did not run. A third run cross-checked all 386 member sync calls
+against syscalls; all three runs reopened with the exact bytes. This
+identifies an opportunity to share a prepare barrier, not permission to
+remove a selector or final acknowledgement barrier. Summary SHA-256:
+`9a7b104da4fc560c0c2fe9d96ccdb97607b6e86a342e2e4bada01e235faa9c98`.
 
 **The mounted path that rebake would share misses the OpenZFS gate.**
 Release `tidefs/tidefs@acb41b073` and OpenZFS ran the same 64 pairs of a
