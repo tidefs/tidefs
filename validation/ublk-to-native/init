@@ -23,6 +23,8 @@ echo "M3B:ublk-driver=$driver"
 mode=flat
 replayable=
 checkpoint_digest=
+height_recut=
+height_base=
 submit=measure
 shape_refusal=
 without_tail=
@@ -36,6 +38,8 @@ for arg in $($bb cat /proc/cmdline); do case "$arg" in
     tidefs_m3b_flat_refusal=1) flat_refusal=1;;
     tidefs_m3b_shape_refusal=1) shape_refusal=1;;
     tidefs_m3b_aio=1) submit=measure-aio;;
+    tidefs_m3b_height_recut=*) height_recut=${arg#*=};;
+    tidefs_m3b_height_base=*) height_base=${arg#*=};;
     tidefs_m3b_digest=*) checkpoint_digest=${arg#*=};;
 esac; done
 if [ "$mode" = ordinary-native-refusal ]; then
@@ -135,7 +139,7 @@ pool_status() {
 }
 run_block() {
     exec tidefsctl block attach "$pool/$dataset" --canonical-member "$member" \
-        --queue-depth 8 --devices "$v" > /block-carrier.log 2>&1
+        --queue-depth 8 --devices "$v" "$@" > /block-carrier.log 2>&1
 }
 check_volume() {
     case "$mode" in
@@ -283,19 +287,55 @@ if [ "$mode" = native-ext4-recovery ]; then
     exit 0
 fi
 case "$mode" in native-height-mixed-*) export M3B_HEIGHT_MIXED=1;; esac
-case "$mode" in native-height-pending-recovery|native-height-mixed-pending-recovery)
-    [ "${#checkpoint_digest}" = 64 ]
+case "$mode" in
+native-height-pending-recovery-recut|native-height-mixed-pending-recovery-recut)
+    [ "${#checkpoint_digest}" = 64 ] && [ -n "$height_base" ] && [ -n "$height_recut" ]
     if pool_status >/pending 2>&1; then exit 35; fi
     $bb grep -Fq 'VolumeIntentNeedsReplay' /pending
     echo M3B:height-intent-was-pending
-    run_block & srv=$!
+    export M3B_HEIGHT_RECUT="$height_recut" M3B_HEIGHT_BASE="$height_base" M3B_HEIGHT_MEMBER="$v"
+    export M3B_HEIGHT_PARENT="$checkpoint_digest"
+    LD_PRELOAD=/height-recut.so run_block --expected-root-digest "$checkpoint_digest" & srv=$!
+    # The shim stops the replaying owner, never the VM. The host cuts it.
+    # A running ublk device here means the shim missed the publication.
+    while kill -0 "$srv" 2>/dev/null && [ ! -e /sys/class/block/ublkb0 ]; do $bb sleep 0.1; done
+    $bb cat /block-carrier.log
+    exit 37;;
+native-height-pending-recovery|native-height-mixed-pending-recovery)
+    [ "${#checkpoint_digest}" = 64 ]
+    if [ "$height_recut" = after ]; then
+        report=$(pool_status)
+        recovered=$(printf '%s\n' "$report" | $bb sed -n 's/^Verified generation: //p')
+        [ "$recovered" = "$((height_base + 1))" ]
+        echo "M3B:height-recovered-generation=$recovered"
+        grown=$(printf '%s\n' "$report" | $bb sed -n 's/^Root digest: //p')
+        [ "${#grown}" = 64 ] && [ "$grown" != "$checkpoint_digest" ]
+        run_block --read-only --expected-root-digest "$grown" & srv=$!
+    else
+        if pool_status >/pending 2>&1; then exit 35; fi
+        $bb grep -Fq 'VolumeIntentNeedsReplay' /pending
+        echo M3B:height-intent-was-pending
+        if [ "$height_recut" = before ]; then
+            run_block --expected-root-digest "$checkpoint_digest" & srv=$!
+        else
+            run_block & srv=$!
+        fi
+    fi
     wait_for block_exists
     indexed-cost height-verify-grown /dev/ublkb0
     kill -TERM "$srv"
     wait "$srv"
     [ ! -e /sys/class/block/ublkb0 ]
-    grown=$(pool_status | $bb sed -n 's/^Root digest: //p')
-    [ "${#grown}" = 64 ] && [ "$grown" != "$checkpoint_digest" ]
+    report=$(pool_status)
+    selected=$(printf '%s\n' "$report" | $bb sed -n 's/^Root digest: //p')
+    [ "${#selected}" = 64 ] && [ "$selected" != "$checkpoint_digest" ]
+    if [ "$height_recut" = after ]; then [ "$grown" = "$selected" ]; fi
+    if [ "$height_recut" = before ]; then
+        recovered=$(printf '%s\n' "$report" | $bb sed -n 's/^Verified generation: //p')
+        [ "$recovered" = "$((height_base + 1))" ]
+        echo "M3B:height-recovered-generation=$recovered"
+    fi
+    grown=$selected
     exec 9<"$v"
     $bb insmod /block.ko canonical_member_fd=9 "canonical_spec=${pool}/${member}/${dataset}/${grown}"
     exec 9<&-
@@ -405,6 +445,11 @@ if [ "$mode" = native-height-refusal ] || [ "$mode" = native-height-cut ] || [ "
         before_native=$(pool_status | $bb sed -n 's/^Verified generation: //p')
         [ "$before_native" -gt 0 ]
     fi
+    height_seed=
+    if [ -n "$height_recut" ]; then
+        height_seed=$(pool_status --expected-root-digest "$old" | $bb sed -n 's/^Verified generation: //p')
+        [ "$height_seed" -gt 0 ]
+    fi
     spec="${pool}/${member}/${dataset}/${old}"
     if [ -n "$flat_refusal" ]; then
         expect_refusal 'Operation not supported' canonical_member_fd=9 canonical_writable=1 "canonical_spec=$spec"
@@ -485,6 +530,22 @@ if [ "$mode" = native-height-refusal ] || [ "$mode" = native-height-cut ] || [ "
     fi
     if [ "$mode" = native-height-cut ] || [ "$mode" = native-height-mixed-cut ] ||
         [ "$mode" = native-height-pending-cut ] || [ "$mode" = native-height-mixed-pending-cut ]; then
+        if [ -n "$height_recut" ]; then
+            # The native admission publishes a zero-row redo seal before
+            # accepting writes. Its envelope checksum is the plain digest.
+            height_epoch=$((height_seed + 1))
+            at=$(((3 + 51 * (height_epoch % 3)) * 4096))
+            a=$((space - 1048576 + at))
+            hex() { $bb od -An -tx1 -v -j "$1" -N "$2" "$v" | $bb tr -d ' \n'; }
+            [ "$(hex "$at" 8)" = 54494445524f4f54 ]
+            [ "$($bb od -An -tu8 -j "$((at + 56))" -N 8 "$v" | $bb tr -d ' \n')" = "$height_epoch" ]
+            [ "$(hex "$((at + 72))" 32)" = "$old" ] && [ "$(hex "$((at + 328))" 1)" = 00 ]
+            height_parent=$(hex "$((at + 4064))" 32)
+            [ "${#height_parent}" = 64 ] && [ "$(hex "$((a + 4064))" 32)" = "$height_parent" ]
+            [ "$height_parent" != "$old" ]
+            echo "M3B:height-base-generation=$height_epoch"
+            echo "M3B:height-intent-base-root=$height_parent"
+        fi
         if [ -n "${M3B_HEIGHT_MIXED:-}" ]; then
             indexed-cost height-grow-mixed /dev/tidefs
         else
