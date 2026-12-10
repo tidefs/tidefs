@@ -11528,6 +11528,9 @@ The held-append tests and all three unchanged four-client runs verified
 exact data after reopen. This fixes request admission, not performance;
 see the [rerun](../validation/performance/hosted-ec/RESULT.md#writable-open-follow-up).
 
+**Taken — snajpagent, natural hosted EC batching:** count naturally
+formed sync groups and attribute the remaining serialized member barriers.
+
 **Hosted EC commit batching, private candidate:** two already-ready
 ordinary `fsync`s shared a physical hosted append and one selected root.
 The real mounted tests recovered both predecessors before selection and
