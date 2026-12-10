@@ -119,6 +119,13 @@ verifies a file from each dataset. This passed on Linux
 `7.0.0-44-generic` with the optimized Cargo build `tidefs/tidefs@0842ae0af`.
 The test checks retained daemon payload, not process RSS or latency.
 
+Use `--refused-refill` to test an occupied working set at the same Pool
+ceiling. The third dataset holds 256 small files. A read of a larger file
+would replace one small entry but grow the total charge, so the read
+returns exact bytes without dropping the small entry. After unmounting
+the full sibling, the same descriptor reads again and replaces one
+4 KiB entry with the 64 KiB file. A read-only reopen verifies the data.
+
 Add `--sibling-inodes` to test the 4 MiB inode allowance on the same
 pair of mounts. The runner reads 93 distinct 48 KiB extended attributes
 from the root dataset, checking the per-dataset charges after every
