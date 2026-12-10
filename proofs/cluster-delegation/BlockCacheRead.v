@@ -18,6 +18,27 @@ Theorem staged_fill_is_verified_miss retain hit verified :
   stage_fill retain hit verified = true -> retain = true /\ hit = false /\ verified = true.
 Proof. destruct retain, hit, verified; cbn; intuition discriminate. Qed.
 
+(* A verified miss only names a slice of the private result. The cache
+   allocates after checking the live gate, current limit, and duplicate key.
+   If full, it drops an owned buffer before allocating the new one. *)
+Definition allocate_fill open staged duplicate limit :=
+  open && staged && negb duplicate && (0 <? limit).
+Definition before_fill occupied limit := if occupied =? limit then pred occupied else occupied.
+
+Theorem no_allocation_after_closed_gate staged duplicate limit :
+  allocate_fill false staged duplicate limit = false.
+Proof. reflexivity. Qed.
+
+Theorem admitted_fill_fits_before_allocation open staged duplicate occupied limit :
+  occupied <= limit -> allocate_fill open staged duplicate limit = true ->
+  S (before_fill occupied limit) <= limit.
+Proof.
+  unfold allocate_fill, before_fill. rewrite !andb_true_iff, Nat.ltb_lt.
+  intros Bound [_ Positive]. destruct (occupied =? limit) eqn:E.
+  - apply Nat.eqb_eq in E. subst. destruct limit; [inversion Positive | apply Nat.le_refl].
+  - apply Nat.eqb_neq in E. apply Nat.lt_eq_cases in Bound as [Less | Equal]; auto; contradiction.
+Qed.
+
 Theorem complete_block_exact h g root view need present refs :
  complete_block h g root view need present=Some refs <->
  need=Some refs /\ Forall (fun n=>present n=true) refs /\ publishable h g root view=true.
