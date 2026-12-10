@@ -12810,6 +12810,11 @@ The runtime remains private. This validates overlap for a committed file
 beside a new-file append on direct 2+1 members, not concurrent allocator
 ownership, degraded EC reads or matched OpenZFS performance.
 
+**Taken — snajpagent, hosted read framing:** move the pinned payload
+record's header read out of mounted read admission and onto the existing
+host read lane. Keep index bounds, receipt checks, and exact FUSE failure
+and reopen behavior. This does not change receipt selection or placement.
+
 **Short hosted reads, private candidate:** 1 KiB EOF tails on healthy
 raw singleton and 2+1 Pools, and a 512-byte 2+1 direct read, used the host
 read lane. The preceding build bypassed it. Unrelated requests on the
