@@ -101,3 +101,12 @@ Theorem prepare_completion_matches_current_batch owner batch captured_owner capt
   owner = captured_owner /\ batch = captured_batch.
 Proof. unfold accept_prepare_completion. rewrite andb_true_iff, !Nat.eqb_eq. auto. Qed.
 Print Assumptions prepare_completion_matches_current_batch.
+
+(* Posting and physical completion are distinct. Releasing another
+   member's read cannot certify the whole admitted group. *)
+Definition all_readback_ready (results : list bool) := forallb (fun done => done) results.
+
+Theorem one_incomplete_member_prevents_readback prefix suffix :
+  all_readback_ready (prefix ++ false :: suffix) = false.
+Proof. unfold all_readback_ready. rewrite forallb_app. simpl. now rewrite andb_false_r. Qed.
+Print Assumptions one_incomplete_member_prevents_readback.

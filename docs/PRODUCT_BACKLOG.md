@@ -10518,10 +10518,21 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, EC prepare readback fan-out:** post disjoint
-member reads before collecting any results, with a byte and request cap.
-Keep the existing barrier, receipt checks and root selector. This does
-not yet move the mounted `fsync` wait out of the Pool owner.
+**EC prepare readback fan-out, private candidate:** `ff8ae5376` posts
+up to four member reads for an eligible data batch (8 MiB of prefixes
+total) before collecting any result. It reserves each response buffer
+and raw-window pin first. A failed submission drains the earlier posts;
+there is no serial retry of a partly posted group.
+
+Two Linux FUSE `2+1` runs observed a different physical member read
+finish while the first read was held. After release, `fsync` succeeded
+and all 983,137 bytes reopened exactly. The serial control could not
+advance a peer until release. A provider EOF returned `EIO`; an owner
+kill refused reimport while the provider held the import description.
+Both failure cases recovered the exact predecessors (`cd6c9a8ec`).
+The FUSE owner still collects results inline. This proves overlap within
+one request, not progress of unrelated FUSE requests, a node-wide byte
+budget, or a speedup. Runtime stays off master.
 
 **Host EC prepare readback, private candidate:** `a99fdb573` sends a
 bounded, pinned member prefix to the existing host read protocol with the
