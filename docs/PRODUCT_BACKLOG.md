@@ -930,15 +930,17 @@ edits, surrounding holes, and untouched fragmented data.
 markers can pack outside the Pool owner when the batch touches at most
 eight leaves and their committed maps contain at most 64 spans total.
 In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
-FUSE synced during the held leaf packing. On `b13349561`, with 65
-markers, and with one pending write in a 64-block batch it waited.
+FUSE synced during the held leaf packing; on `b13349561` it waited.
 The block flush did not reply early. Direct reads and reopen verified
-the discarded range and its neighbors. The mixed and payload edit limit
-and ordered publication are unchanged.
+the discarded range and its neighbors.
 
-**Taken — mounted ublk mixed write/discard flush preparation (snajpagent):**
-permit bounded mixed batches by counting payload blocks separately from
-total edits. Keep the span and publication bounds and test on Linux.
+**Mixed write/discard flush preparation on mounted ublk:** within eight
+leaves and 64 committed spans, up to 64 edits can pack before taking the
+Pool lock as long as writes contribute at most 64 KiB of payload. FUSE
+synced during held packing for one write and 63 discards; on `267e01bfa`
+it waited. The 17-payload-block and 65-edit controls still took the
+guarded path. The flush did not reply early. Direct reads and reopen
+verified exact bytes. Ordered publication is unchanged.
 
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
