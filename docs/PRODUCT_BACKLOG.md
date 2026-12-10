@@ -20,7 +20,7 @@ not to a newer build or another carrier. No row qualifies a release yet.
 
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
-| Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), exact sparse reopen and offline snapshot rollback across owner cuts, one-member corruption repair on a mirror, and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. | Close the matched FUSE performance gaps: [`generic/001` on `a001c5fa`](#mirrored-copy-chain) was 4.94× ext4 RAID1 (limit 1.25×), and the fixed source-tree slice on `57a9b70b` was 20.10× OpenZFS by elapsed medians. The six-pass near-full FUSE test still fails on pass two in strict and writeback mode. Repeat reuse and recovery on the accepted build. |
+| Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), exact sparse reopen and offline snapshot rollback across owner cuts, one-member corruption repair on a mirror, and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. | Close the matched FUSE performance gaps: [`generic/001` on `a001c5fa`](#mirrored-copy-chain) was 4.94× ext4 RAID1 (limit 1.25×), and the fixed source-tree slice on `f6cee443` was 19.70× OpenZFS by elapsed medians. The six-pass near-full FUSE test still fails on pass two in strict and writeback mode. Repeat reuse and recovery on the accepted build. |
 | Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the [combined `2927043d` build](#local-block-volume-and-shared-transaction-owner). | The [matched named ublk run](#local-block-volume-and-shared-transaction-owner) reopened exactly but reached 38.3% of OpenZFS throughput and 2.28× its p95 latency. Retest after reducing durable write cost. |
 | Clustered mounted filesystem | A real FUSE holder read exact committed data after leader loss; the small reclaimable voter caught up on its original media. Separate VM cuts checked rename, overwrite, and reopen. | Bound capacity refusal, replay, and fencing across the supported roster; repeat on the combined build. The mounted rename improvement is not matched OpenZFS acceptance. |
 | Clustered block volume | A real Linux ublk holder verified lost-reply recovery and minority refusal. An independent installed run on `0ddaf677` read back all 1,024 blocks before an all-voter VM cut and after recovery over software RoCE. | Repeat sustained I/O and leader/route-loss tests on the combined build. The passing run does not explain every earlier healthy `EIO`. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
@@ -5689,7 +5689,20 @@ recheck it after the buffered-close work rather than expanding the load.
 
 Comparison log SHA-256: `82672d3d2b122090cf6042f457dac8760cc1bfd58d45067eb56c146b5e45770b`.
 
-**The same installed package still misses the ext4 copy-chain limit.**
+On the default install from `tidefs/tidefs@f6cee443`, supervised import
+preserved that comparison. All six arms verified 5,198 paths and 25,128,021
+bytes twice after clean reopen. The three matched pairs used fresh thick
+mirrors, no atime updates, and equal explicit file and directory syncs.
+TideFS took 35.660, 35.016, and 35.022 s to extract and sync; OpenZFS took
+1.860, 1.718, and 1.777 s. The medians were 35.022 and 1.777 s (**19.70×**).
+TideFS spent 31.386 s in extraction and 3.725 s in explicit sync by the
+separate medians. Clean export and reopened reads are outside those times.
+The diagnostic still misses the OpenZFS target and does not qualify the
+full archive, physical durability, or a speedup over the previous run.
+
+Comparison log SHA-256: `384a251883a014198b50066eaefb5f16aef2e4badf6fe5b24d73375a2ed62260`.
+
+**The ext4 copy-chain test on `tidefs/tidefs@6ad64bc1` also missed its limit.**
 On Linux `7.4.0-070400rc6-generic`, `tidefs/tidefs@6ad64bc1` and
 ext4 RAID1 each ran the pinned `generic/001` on fresh, fully allocated
 2 × 1 GiB loop members. All three alternating pairs passed the row, the
