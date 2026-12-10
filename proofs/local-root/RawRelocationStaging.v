@@ -267,6 +267,32 @@ Section ExpectedReceiptLocation.
   Qed.
 End ExpectedReceiptLocation.
 
+(* One call per framing range. A speculative pair may fail, in which
+   case its exact footer is submitted once. Its speculative next header
+   might then also have to be read again. No retry loop is modeled here. *)
+Section BoundedFraming.
+  Variables header framing footer : nat.
+  Hypothesis footer_fits : footer <= framing.
+  Inductive framing_path := HeaderAndFooter | Paired | PairedThenFooter | DeleteTail.
+
+  Definition requested_bytes path :=
+    match path with
+    | HeaderAndFooter => header + footer
+    | Paired | PairedThenFooter => header + framing + header + footer
+    | DeleteTail => header + framing
+    end.
+
+  Theorem bounded_framing_request_charge path :
+    requested_bytes path <= header + framing + (header + footer).
+  Proof. destruct path; cbn; lia. Qed.
+
+  Definition calls path := match path with PairedThenFooter => 3 | _ => 2 end.
+
+  Theorem bounded_framing_call_charge paths :
+    fold_right Nat.add 0 (map calls paths) <= 3 * length paths.
+  Proof. induction paths as [|[] rest IH]; cbn in *; lia. Qed.
+End BoundedFraming.
+
 Print Assumptions staging_does_not_change_predecessor.
 Print Assumptions selection_requires_the_whole_durable_verified_stage.
 Print Assumptions one_verified_selector_does_not_grant_append.
@@ -284,3 +310,5 @@ Print Assumptions replay_fit_bounds_record_count.
 Print Assumptions empty_selected_window_reads_no_frames.
 Print Assumptions online_follows_only_the_expected_predecessor.
 Print Assumptions online_receipt_read_requires_exact_location.
+Print Assumptions bounded_framing_request_charge.
+Print Assumptions bounded_framing_call_charge.

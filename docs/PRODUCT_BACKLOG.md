@@ -4152,9 +4152,14 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
-**Taken — snajpagent, bounded raw checkpoint append replay reads:** limit
-online append framing reads without changing the paired-read fast path or
-cold recovery. Verify failure and retry on the existing raw carrier.
+Online raw checkpoints with a selected inventory now submit each append
+framing read once. On a fresh 64 MiB Linux loop device, injecting `EINTR`
+into a 224-byte paired read led to one 16-byte footer read and a separate
+96-byte next header, not a resubmission of the pair. The healthy control
+kept paired reads. Cold recovery and receipt verification keep their
+existing paths. This limits append framing, not overall checkpoint I/O.
+Trace and test report SHA-256:
+`38fdf7bb7d76a231ccc1a023527b00ceb7ca95847964b312f8cb84426e84999a`.
 
 Online raw checkpoints with a selected inventory now compare the replayed
 canonical receipt location with the live index before reading its body.

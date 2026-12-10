@@ -135,6 +135,26 @@ enum RawReceiptLocationCheck {
     Expect(raw_receipt_selection::Selection, Option<ObjectLocation>),
 }
 
+#[derive(Clone, Copy)]
+enum RawFramingRead {
+    Recovery,
+    SingleAttempt,
+}
+
+impl RawFramingRead {
+    fn read_at(self, file: &File, dest: &mut [u8], offset: u64) -> io::Result<()> {
+        match self {
+            Self::Recovery => file.read_exact_at(dest, offset),
+            Self::SingleAttempt => {
+                if file.read_at(dest, offset)? != dest.len() {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 const CHECKPOINT_RECEIPT_LOCATION_CHANGED: &str =
     "raw checkpoint predecessor receipt location changed";
 
@@ -1677,6 +1697,7 @@ impl LocalObjectStore {
         device_end: u64,
         checkpoint: Option<raw_span::Checkpoint>,
         pool_bound: bool,
+        framing_read: RawFramingRead,
     ) -> Result<BlockIndexScan> {
         let (mut index, mut history, mut retired_raw_births, next_sequence) = checkpoint
             .map(raw_inventory::decode)
@@ -1698,7 +1719,7 @@ impl LocalObjectStore {
                     Some(header) => header,
                     None => {
                         let mut header = [0; RECORD_HEADER_LEN];
-                        file.read_exact_at(&mut header, cursor).map_err(|source| {
+                        framing_read.read_at(file, &mut header, cursor).map_err(|source| {
                             io_error("read raw member record header", path, source)
                         })?;
                         header
@@ -1741,12 +1762,15 @@ impl LocalObjectStore {
                         record_range,
                         Some(range.end),
                         &mut next_header,
+                        framing_read,
                     ),
                     RecordKind::Put => Ok(()),
                     // A header is not a deletion: in particular, a torn
                     // reclaim tombstone must not clear an outstanding row.
                     RecordKind::Delete | RecordKind::Retire => {
-                        Self::verify_raw_delete(file, path, location, record, header, record_range)
+                        Self::verify_raw_delete(
+                            file, path, location, record, header, record_range, framing_read,
+                        )
                     }
                 };
                 if let Err(error) = framed {
@@ -1858,6 +1882,7 @@ impl LocalObjectStore {
         range: CheckedRecordRange,
         span_end: Option<u64>,
         next_header: &mut Option<[u8; RECORD_HEADER_LEN]>,
+        framing_read: RawFramingRead,
     ) -> Result<()> {
         if record.format_version != RECORD_FORMAT_VERSION {
             return Err(StoreError::CorruptHeader {
@@ -1867,7 +1892,7 @@ impl LocalObjectStore {
             });
         }
         let (footer, paired_header) = read_raw_put_framing(
-            |dest, offset| file.read_exact_at(dest, offset),
+            |dest, offset| framing_read.read_at(file, dest, offset),
             range,
             span_end,
         )
@@ -2932,6 +2957,7 @@ impl LocalObjectStore {
                 device_end,
                 checkpoint,
                 expected_identity.is_some(),
+                RawFramingRead::Recovery,
             )?;
         Self::apply_raw_receipt_selection(
             &file, &device_path, device_end, RawReceiptLocationCheck::Recover(receipt_selection),
@@ -9920,6 +9946,11 @@ impl LocalObjectStore {
         } else {
             raw_span::Active::recover(&self.current_file, &self.root, active.identity(), self.capacity_bytes())?
         };
+        let framing_read = if check_live_predecessor {
+            RawFramingRead::SingleAttempt
+        } else {
+            RawFramingRead::Recovery
+        };
         let (mut index, history, retired, sequence, end) = Self::scan_block_device_for_index(
             &self.current_file,
             &self.root,
@@ -9928,6 +9959,7 @@ impl LocalObjectStore {
             self.current_offset,
             previous,
             true,
+            framing_read,
         )?;
         let receipt_selection = self.raw_receipt_selection.expect("bound raw receipt selector");
         let receipt_check = if check_live_predecessor {
@@ -10951,6 +10983,7 @@ impl LocalObjectStore {
             record,
             header,
             range,
+            RawFramingRead::Recovery,
         )
     }
 
@@ -10961,6 +10994,7 @@ impl LocalObjectStore {
         record: RecordHeader,
         header: [u8; RECORD_HEADER_LEN],
         range: CheckedRecordRange,
+        framing_read: RawFramingRead,
     ) -> Result<()> {
         let bad_delete = || StoreError::CorruptHeader {
             segment_id: location.segment_id,
@@ -10979,7 +11013,7 @@ impl LocalObjectStore {
         }
         let trailer_offset = range.integrity_trailer_offset.ok_or_else(bad_delete)?;
         let mut tail = [0; RECORD_FOOTER_LEN + INTEGRITY_TRAILER_V2_LEN];
-        file.read_exact_at(&mut tail, range.footer_offset)
+        framing_read.read_at(file, &mut tail, range.footer_offset)
             .map_err(|source| io_error("read raw delete footer and trailer", path, source))?;
         let (footer, trailer) = tail.split_at(RECORD_FOOTER_LEN);
         let footer = footer.try_into().unwrap();
@@ -12545,8 +12579,8 @@ struct CheckedRecordRange {
 
 /// Join the exact framing reads for a current PUT and the following header.
 /// The intervening integrity trailer is not used as authority here. Only
-/// import uses this pair; never carry it across a span or a scan, or into a
-/// strict record/receipt read. The live checkpoint asks for an exact footer.
+/// replay uses this pair; never carry it across a span or a scan, or into a
+/// strict record/receipt read. A failed pair falls back to the exact footer.
 fn read_raw_put_framing(
     mut read_exact: impl FnMut(&mut [u8], u64) -> std::io::Result<()>,
     range: CheckedRecordRange,

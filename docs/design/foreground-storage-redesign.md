@@ -1724,30 +1724,37 @@ window. With `W = 0`, charge zero for the scan: the inventory, selectors,
 optional receipt, and initial barrier remain. Do not turn zero append work
 into a claim of zero verification.
 
-This is a no-retry bound on requested I/O, not elapsed time, memory, or CPU.
-Short reads and fallback from paired framing reads can spend more operations
-or revisit a range. The online selected-inventory installer checks both span
+The clean bound counts requested I/O, not elapsed time, memory, or CPU.
+The live selected-inventory scan submits each framing read once. If a
+speculative pair fails or returns short, it tries the exact footer once and
+fetches the next header separately if replay advances. If a required read
+fails or returns short, the checkpoint fails before staging. For a window
+of width `W`, charge at most three calls and 336 requested bytes per frame
+using `floor(W / 224)` frames, plus at most one trailing 96-byte header.
+The wider allowance counts failed paired reads and the exact footer fallback;
+the empty-window scan still issues no framing reads. Cold recovery retains
+its exact-read loops. The online selected-inventory installer checks both span
 selectors against the live owner's selection before following the descriptor.
 A selector mismatch fences the owner; cold recovery still selects from the
 on-media copies. The online installer also compares the replayed receipt's
 exact location to the live index before reading the frame. A location
 mismatch fences the owner; a match still requires strict body verification.
-Before using the budget for admission, enforce a separate allowance for
-fallbacks and retries. Keep mandatory recovery and
-repair on their existing path. For optional work, prefer the empty-window
-case and defer if the width bound is too large. For a tighter bound on wide
-windows, keep the selected inventory's starting sequence when installing or
-reopening it.
-The difference from the admitted next sequence then bounds frame count
+Before using the budget for admission, also bound retries outside append
+framing: predecessor metadata, receipt verification, copy, and publication.
+Keep mandatory recovery and repair on their existing path. For optional
+work, prefer the empty-window case and defer if the width bound is too large.
+For a tighter bound on wide windows, keep the selected inventory's starting
+sequence when installing or reopening it. The difference from the admitted
+next sequence then bounds frame count
 without another scan. This requires binding the starting sequence to the
 exact inventory and capping the scan at that count, not inferring it from
 live keys: DELETE and RETIRE also consume replay entries. Neither bound
 makes large replay cheap; count that work in checkpoint-scale comparisons.
 
 [RawRelocationStaging.v](../../proofs/local-root/RawRelocationStaging.v)
-checks the clean window byte bound, the minimum-frame count, and the empty
-window case. It does not prove that the live predecessor or storage device
-meets the clean-path assumptions.
+checks the clean window byte bound, minimum-frame count, empty window, and
+conservative byte and submission charges for paired-read fallback. It does
+not model the kernel, media, or the checkpoint's other I/O.
 
 ### Check erasure placement against the losses the policy names
 
