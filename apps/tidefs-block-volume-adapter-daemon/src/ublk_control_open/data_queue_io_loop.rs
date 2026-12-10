@@ -375,7 +375,7 @@ pub fn run_standalone_ublk_device<'a>(
         shutdown,
         Some(export_requests),
         Some(signal_requested),
-        false,
+        true,
         Some(serving),
         false,
         nr_hw_queues,
@@ -603,6 +603,7 @@ fn run_ublk_data_queue_io_loop_impl(
         drain_deadline_secs,
     } = config;
 
+    let require_safe_stop = shutdown_needs_safe_stop || require_no_openers;
     let mut inputs = UblkControlOpenInputs::read_host()?;
     let mut add_dev_input =
         UblkControlAddDevInput::from_nr_hw_queues_and_depth(nr_hw_queues, queue_depth);
@@ -717,11 +718,6 @@ fn run_ublk_data_queue_io_loop_impl(
     let mut recovery_pin = None;
     if let Some(expected) = reconnect_device {
         let reconnect_id = expected.dev_id;
-        recovery_pin = Some(expected.pin().map_err(|e| {
-            AppError::new(format!(
-                "recover ublk device {reconnect_id}: recorded disk incarnation: {e}"
-            ))
-        })?);
         if !inputs.should_attempt_control_open() {
             return Err(AppError::new(format!(
                 "recover ublk device {reconnect_id}: host control device is not admitted"
@@ -734,6 +730,17 @@ fn run_ublk_data_queue_io_loop_impl(
             ))
         })?;
         inputs.control_open_result = Some(Ok(()));
+        if require_safe_stop {
+            let features = issue_get_features(ctrl_dev.as_fd()).map_err(|error| {
+                AppError::new(format!("recover ublk device {reconnect_id}: GET_FEATURES failed: {}", error.as_str()))
+            })?;
+            super::preflight::require_safe_stop(features.features)?;
+        }
+        recovery_pin = Some(expected.pin().map_err(|e| {
+            AppError::new(format!(
+                "recover ublk device {reconnect_id}: recorded disk incarnation: {e}"
+            ))
+        })?);
         let dev_info = tidefs_block_volume_adapter_ublk_control_runtime::issue_get_dev_info2(
             ctrl_dev.as_fd(),
             reconnect_id,
@@ -821,12 +828,8 @@ fn run_ublk_data_queue_io_loop_impl(
                 match &current_probe_result {
                     Ok(outcome) => {
                         feature_probe_completed = true;
-                        if require_no_openers
-                            && !outcome.features.contains(UblkFeatureFlags::SAFE_STOP_DEV)
-                        {
-                            return Err(AppError::new(
-                                "delegated ublk requires kernel TRY_STOP_DEV support",
-                            ));
+                        if require_safe_stop {
+                            super::preflight::require_safe_stop(outcome.features)?;
                         }
                         feature_mask = Some(outcome.features.bits());
                         required_features_available =
@@ -1164,13 +1167,13 @@ fn run_ublk_data_queue_io_loop_impl(
                                                         }
                                                     }
                                                     if standalone_stop.is_none() {
-                                                        // On older kernels, the operator must quiesce all block users
-                                                        // before shutdown. Mounted and delegated paths own their stops.
+                                                        // Only carriers outside ordinary local named attachment
+                                                        // can reach the manual fallback without safe-stop support.
                                                         let shutdown_pending = shutdown.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire));
                                                         if let Some(flag) = &shutdown {
-                                                            let manual_stop = !supports_safe_stop && stop_requested.as_ref()
+                                                            let manual_stop = !require_safe_stop && !supports_safe_stop && stop_requested.as_ref()
                                                                 .is_some_and(|signal| signal.load(Ordering::Acquire));
-                                                            if (shutdown_pending && (!shutdown_needs_safe_stop || !supports_safe_stop)) || manual_stop {
+                                                            if (shutdown_pending && !shutdown_needs_safe_stop) || manual_stop {
                                                                 flag.store(true, Ordering::Release);
                                                                 eprintln!("tidefs ublk-serve: shutdown signal received, draining I/O loop");
                                                                 io_loop_failure_class = UblkDataQueueIoLoopFailureClass::None;

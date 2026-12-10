@@ -7,16 +7,25 @@ use tidefs_block_volume_adapter_ublk_control_runtime::{
 
 /// Check the fixed profile without creating a device or opening a volume.
 pub fn check_fixed_export_host() -> Result<(), AppError> {
-    check_export_host(TIDEFS_UBLK_FIXED_FEATURES)
+    check_export_host(TIDEFS_UBLK_FIXED_FEATURES).map(|_| ())
 }
 
 /// Check the recovery-capable named profile before acquiring Pool custody.
 /// The serving loop must still check its actual control fd.
 pub fn check_standalone_export_host() -> Result<(), AppError> {
-    check_export_host(TIDEFS_UBLK_ADD_DEV_REQUIRED_FEATURES)
+    require_safe_stop(check_export_host(TIDEFS_UBLK_ADD_DEV_REQUIRED_FEATURES)?)
 }
 
-fn check_export_host(required: UblkFeatureFlags) -> Result<(), AppError> {
+pub(super) fn require_safe_stop(available: UblkFeatureFlags) -> Result<(), AppError> {
+    if !available.contains(UblkFeatureFlags::SAFE_STOP_DEV) {
+        return Err(AppError::new(
+            "kernel does not support ublk TRY_STOP_DEV; cannot safely exclude block openers",
+        ));
+    }
+    Ok(())
+}
+
+fn check_export_host(required: UblkFeatureFlags) -> Result<UblkFeatureFlags, AppError> {
     let inputs = UblkControlOpenInputs::read_host()?;
     if let Some(reason) =
         inputs.preliminary_refusal(UblkControlOpenInputs::kernel_below_baseline_allowed())
@@ -44,7 +53,7 @@ fn check_export_host(required: UblkFeatureFlags) -> Result<(), AppError> {
             available.bits()
         )));
     }
-    Ok(())
+    Ok(available)
 }
 
 pub fn run_ublk_control_open_preflight() -> Result<UblkControlOpenReport, AppError> {

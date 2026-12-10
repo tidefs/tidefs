@@ -243,9 +243,11 @@ kernel request.
 To serve a block volume through the imported pool owner, run
 `tidefsctl vol attach <pool>/<volume>` in the foreground. In a separate
 terminal, `tidefsctl vol detach <pool>/<volume>` requests a normal stop
-and waits for the selected device to drain and close. Close block users
-first; if the kernel cannot safely stop the device, detach refuses.
-Neither operation changes the mount state or exports the pool.
+and waits for the selected device to drain and close. Both local attach
+modes require a Linux ublk driver that advertises `TRY_STOP_DEV`: without it,
+attach refuses instead of exposing a disk that cannot stop safely. Close
+block users before detach; a busy disk stays attached. Neither operation
+changes the mount state or exports the pool.
 
 Use `pool import --no-mount` and `vol attach` for a userspace pool with no
 mounted filesystems. In the separate standalone block-owner mode, start

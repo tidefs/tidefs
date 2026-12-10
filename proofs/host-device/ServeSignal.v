@@ -114,3 +114,25 @@ Proof.
       + destruct e; cbn; auto. exfalso. apply missing. left. reflexivity. }
   intros absent. apply live; auto.
 Qed.
+
+(* The standalone CLI probes before obtaining Pool custody. Both named
+   routes also check their own serving control fd before device creation or
+   recovery. These observations refer to host capabilities, not disk flags.
+   Refusal itself neither opens a new disk nor claims a Pool. *)
+Inductive named_route := StandaloneNamed | OwnerNamed.
+Inductive named_admission := RefuseBeforeCustody | RefuseBeforeDisk | AdmitNamedDisk.
+Definition named_attach route (preflight serving_fd : bool) :=
+  match route with
+  | StandaloneNamed =>
+      if preflight then if serving_fd then AdmitNamedDisk else RefuseBeforeDisk
+      else RefuseBeforeCustody
+  | OwnerNamed => if serving_fd then AdmitNamedDisk else RefuseBeforeDisk
+  end.
+
+Theorem unsupported_standalone_keeps_pool_unclaimed serving_fd :
+  named_attach StandaloneNamed false serving_fd = RefuseBeforeCustody.
+Proof. reflexivity. Qed.
+
+Theorem named_disk_requires_safe_stop_on_serving_fd route preflight serving_fd :
+  named_attach route preflight serving_fd = AdmitNamedDisk -> serving_fd = true.
+Proof. destruct route, preflight, serving_fd; simpl; congruence. Qed.
