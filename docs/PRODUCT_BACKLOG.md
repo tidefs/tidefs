@@ -10600,6 +10600,10 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, resumable filesystem preflush:** apply an owned
+EC readback only to the same buffered file image. Keep the mounted
+filesystem owner available during provider readback.
+
 **Resumable EC data batch, private candidate:** `07ceb7572` returns
 an owned transaction for eligible immutable leaf-and-parent Data batches.
 It carries exact payloads, expected receipts and ordered output keys
