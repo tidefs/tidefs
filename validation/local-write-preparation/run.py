@@ -32,6 +32,7 @@ LARGE_OVERWRITE = hashlib.shake_256(b"a larger file image").digest(768 << 10)
 LARGE_PREVIOUS = hashlib.shake_256(b"the larger predecessor").digest(len(LARGE_OVERWRITE))
 TAIL_SIZE = 320 << 10
 TAIL_OVERWRITES = ("overwrite-tail", "overwrite-tail-partial")
+INTERIOR_OVERWRITES = ("overwrite-interior-chunk", "overwrite-interior-crossing")
 SPARSE_APPENDS = ("append-sparse-tail", "append-sparse-tail-zero", "append-sparse-tail-wide")
 APPENDS = ("append-aligned", "append-unaligned", "append-unaligned-crossing", "append-unaligned-wide", *SPARSE_APPENDS)
 APPEND_BYTES = CHILD[:64 << 10]
@@ -46,7 +47,7 @@ LARGE_OVERWRITES = ("overwrite-large-chunk", "overwrite-large-full", "overwrite-
                     "overwrite-disjoint-unaligned")
 DISJOINT_OVERWRITES = ("overwrite-disjoint", "overwrite-disjoint-unaligned")
 OVERWRITES = ("overwrite", "overwrite-partial", "overwrite-zero", "overwrite-chunk",
-              "overwrite-chunk-zero", "overwrite-hole-zero", *LARGE_OVERWRITES, *TAIL_OVERWRITES)
+              "overwrite-chunk-zero", "overwrite-hole-zero", *LARGE_OVERWRITES, *TAIL_OVERWRITES, *INTERIOR_OVERWRITES)
 NEW_FILES = {"child": CHILD, "root-new": NEW_ROOT, "extra-new": EXTRA, "later-new": LATER,
              "peer-new": PEER}
 
@@ -56,6 +57,10 @@ def ranges(shape):
 
 
 def overwrite(shape):
+    if shape in INTERIOR_OVERWRITES:
+        start = 160 << 10
+        end = (288 if shape == "overwrite-interior-crossing" else 224) << 10
+        return [(start, CHILD[start:end])]
     if shape in TAIL_OVERWRITES:
         start = 256 << 10
         end = TAIL_SIZE if shape == "overwrite-tail" else 288 << 10
@@ -192,7 +197,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None):
                         LD_PRELOAD=str(member_read_gate),
                         TIDEFS_TEST_STALL_MEMBER=str(member),
                         TIDEFS_TEST_STALL_READ="1",
-                        TIDEFS_TEST_STALL_READ_MIN=str(60 << 10),
+                        TIDEFS_TEST_STALL_READ_MIN=str((126 if shape in INTERIOR_OVERWRITES else 60) << 10),
                         TIDEFS_TEST_STALL_ARM=str(row / "arm"),
                         TIDEFS_TEST_STALL_READY=str(row / "held"),
                         TIDEFS_TEST_STALL_RELEASE=str(row / "release"),
@@ -531,8 +536,8 @@ if __name__ == "__main__":
         if (args.child_sync != "close" or args.sparse or args.extents) and args.mode not in ("plain", "serial", "overlap"):
             parser.error("--child-sync, --sparse and --extents apply to plain, serial, and overlap")
         if args.member_read_gate and (args.mode not in ("serial", "overlap")
-                                      or args.extents not in ("append-unaligned-crossing", "append-unaligned-wide")):
-            parser.error("--member-read-gate applies to the crossing or wide append with serial or overlap")
+                                      or args.extents not in ("append-unaligned-crossing", "append-unaligned-wide", *INTERIOR_OVERWRITES)):
+            parser.error("--member-read-gate requires serial or overlap with a supported append or interior overwrite")
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
                  args.child_sync, args.sparse, args.extents,
                  args.member_read_gate.resolve(strict=True) if args.member_read_gate else None)

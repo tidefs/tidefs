@@ -92,6 +92,12 @@ same `serial` and `overlap` commands, using uninstrumented binaries.
 The gate ignores small receipt and manifest reads and matches the exact
 raw member. The three-chunk control still uses `serial`.
 
+With the same member read gate, `--extents overwrite-interior-chunk` patches
+64 KiB in the middle of a committed 128 KiB chunk. Compare `serial` on the
+baseline and `overlap` on the candidate. Use `serial --extents
+overwrite-interior-crossing` for the guarded rewrite spanning two chunks.
+Reopen checks the whole file, including the untouched bytes on both sides.
+
 `--extents extend-sparse` writes 64 KiB at
 2 MiB after a chunk-aligned EOF. Use `serial` on the baseline and `overlap`
 on the candidate. `serial --extents extend-sparse-unaligned` still waits:

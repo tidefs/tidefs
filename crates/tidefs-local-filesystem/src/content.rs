@@ -896,12 +896,13 @@ impl<'a> MountedContentReadAuthority<'a> {
         })
     }
 
-    pub(crate) fn capture_append_tail(
+    pub(crate) fn capture_chunk_predecessor(
         &self,
         inode: InodeId,
         base: &InodeRecord,
         index: u64,
-    ) -> Result<Option<CapturedAppendTail>> {
+        allow_hole: bool,
+    ) -> Result<Option<CapturedChunkPredecessor>> {
         let ContentLayout::Chunked(layout) = self.read_layout(inode, base)? else {
             return Ok(None);
         };
@@ -909,12 +910,12 @@ impl<'a> MountedContentReadAuthority<'a> {
         if layout.chunk_size != grain {
             return Ok(None);
         }
-        let prefix_len = (base.size % u64::from(grain)) as usize;
+        let chunk_len = content_chunk_len(grain, base.size, index)? as usize;
         let Some(reference) = find_chunk_in_manifest(&layout, index).filter(|row| !row.is_hole()) else {
-            return Ok(self.pool.has_single_raw_checkpoint_inventory()
-                .then_some(CapturedAppendTail::Hole { index, prefix_len }));
+            return Ok((allow_hole && self.pool.has_single_raw_checkpoint_inventory())
+                .then_some(CapturedChunkPredecessor::Hole { index, prefix_len: chunk_len }));
         };
-        if reference.len as usize != prefix_len {
+        if reference.len as usize != chunk_len {
             return Ok(None);
         }
         let key = content_chunk_object_key_for_version(inode, reference.data_version, index);
@@ -925,8 +926,8 @@ impl<'a> MountedContentReadAuthority<'a> {
         if let Some(read) = self.pool.prepare_member_reads(&[(
             scoped_key, reference.placement_receipt_generation, plain_content_frame_len(reference),
         )])? {
-            return Ok(Some(CapturedAppendTail::Materialized {
-                reference: reference.clone(), birth, payload: AppendTailPayload::Leased(read),
+            return Ok(Some(CapturedChunkPredecessor::Materialized {
+                reference: reference.clone(), birth, payload: PredecessorChunkPayload::Leased(read),
             }));
         }
         let Some((bytes, receipt)) = self.read_current_object(key)? else {
@@ -940,8 +941,8 @@ impl<'a> MountedContentReadAuthority<'a> {
         if bytes.len() > 2 * grain as usize {
             return Ok(None);
         }
-        Ok(Some(CapturedAppendTail::Materialized {
-            reference: reference.clone(), birth, payload: AppendTailPayload::Owned(bytes),
+        Ok(Some(CapturedChunkPredecessor::Materialized {
+            reference: reference.clone(), birth, payload: PredecessorChunkPayload::Owned(bytes),
         }))
     }
 
@@ -2616,29 +2617,29 @@ pub(crate) struct PreparedFileChunks {
     batch: Vec<ChunkPayload>,
     descriptors: Vec<ChunkDescriptor>,
     zero_chunks: Vec<u64>,
-    appended_tail: Option<AppendTailProof>,
+    chunk_predecessor: Option<ChunkPredecessorProof>,
 }
 
-struct AppendTailProof {
+struct ChunkPredecessorProof {
     index: u64,
     materialized: Option<(ContentChunkRef, RawReceiptIdentity)>,
 }
 
-pub(crate) enum CapturedAppendTail {
+pub(crate) enum CapturedChunkPredecessor {
     Hole { index: u64, prefix_len: usize },
     Materialized {
         reference: ContentChunkRef,
         birth: RawReceiptIdentity,
-        payload: AppendTailPayload,
+        payload: PredecessorChunkPayload,
     },
 }
 
-pub(crate) enum AppendTailPayload {
+pub(crate) enum PredecessorChunkPayload {
     Owned(Vec<u8>),
     Leased(PreparedMemberReads),
 }
 
-impl AppendTailPayload {
+impl PredecessorChunkPayload {
     fn read(self) -> Result<Option<Vec<u8>>> {
         match self {
             Self::Owned(bytes) => Ok(Some(bytes)),
@@ -2647,6 +2648,17 @@ impl AppendTailPayload {
                 Ok(Some(rows.pop().expect("one leased append tail")?))
             }
         }
+    }
+
+    fn decode(self, inode: InodeId, reference: &ContentChunkRef) -> Result<Option<Vec<u8>>> {
+        let Some(encoded) = self.read()? else { return Ok(None); };
+        if is_dedup_redirect(&encoded) {
+            return Ok(None);
+        }
+        let Some((chunk, _)) = try_validate_chunk_bytes_with_get(inode, reference, &encoded, |_| Ok(None))? else {
+            return Err(FileSystemError::CorruptState { reason: "invalid predecessor chunk" });
+        };
+        Ok(Some(chunk.bytes))
     }
 }
 
@@ -2704,33 +2716,25 @@ impl PreparedFileChunks {
             }
             index += 1;
         }
-        Ok(Some(Self { batch, descriptors, zero_chunks, appended_tail: None }))
+        Ok(Some(Self { batch, descriptors, zero_chunks, chunk_predecessor: None }))
     }
 
     pub(crate) fn encode_tail_append(
         record: &InodeRecord,
-        tail: CapturedAppendTail,
+        tail: CapturedChunkPredecessor,
         suffix: &[u8],
         policy: &ContentCompressionPolicy,
     ) -> Result<Option<Self>> {
         let grain = content_chunk_size() as usize;
         let (proof, mut bytes) = match tail {
-            CapturedAppendTail::Hole { index, prefix_len } => {
+            CapturedChunkPredecessor::Hole { index, prefix_len } => {
                 let mut bytes = Vec::with_capacity(grain.min(prefix_len + suffix.len()));
                 bytes.resize(prefix_len, 0);
-                (AppendTailProof { index, materialized: None }, bytes)
+                (ChunkPredecessorProof { index, materialized: None }, bytes)
             }
-            CapturedAppendTail::Materialized { reference, birth, payload } => {
-                let Some(encoded) = payload.read()? else { return Ok(None); };
-                if is_dedup_redirect(&encoded) {
-                    return Ok(None);
-                }
-                let Some((chunk, _)) = try_validate_chunk_bytes_with_get(
-                    record.inode_id, &reference, &encoded, |_| Ok(None),
-                )? else {
-                    return Err(FileSystemError::CorruptState { reason: "invalid predecessor append chunk" });
-                };
-                (AppendTailProof { index: reference.chunk_index, materialized: Some((reference, birth)) }, chunk.bytes)
+            CapturedChunkPredecessor::Materialized { reference, birth, payload } => {
+                let Some(bytes) = payload.decode(record.inode_id, &reference)? else { return Ok(None); };
+                (ChunkPredecessorProof { index: reference.chunk_index, materialized: Some((reference, birth)) }, bytes)
             }
         };
         let room = grain - bytes.len();
@@ -2742,7 +2746,7 @@ impl PreparedFileChunks {
             batch: Vec::new(),
             descriptors: Vec::new(),
             zero_chunks: Vec::new(),
-            appended_tail: Some(proof),
+            chunk_predecessor: Some(proof),
         };
         for (index, chunk, sparse) in [(index, bytes.as_slice(), sparse), (index + 1, next, true)] {
             if chunk.is_empty() {
@@ -2760,6 +2764,32 @@ impl PreparedFileChunks {
             }
         }
         Ok(Some(prepared))
+    }
+
+    pub(crate) fn encode_partial_chunk(
+        record: &InodeRecord,
+        predecessor: CapturedChunkPredecessor,
+        offset: u64,
+        patch: &[u8],
+        policy: &ContentCompressionPolicy,
+    ) -> Result<Option<Self>> {
+        let CapturedChunkPredecessor::Materialized { reference, birth, payload } = predecessor else {
+            return Ok(None);
+        };
+        let Some(mut bytes) = payload.decode(record.inode_id, &reference)? else {
+            return Ok(None);
+        };
+        let grain = content_chunk_size();
+        let start = (offset % u64::from(grain)) as usize;
+        bytes[start..start + patch.len()].copy_from_slice(patch);
+        let index = reference.chunk_index;
+        let (payload, descriptor) = prepare_encoded_chunk(record, index, &bytes, policy)?;
+        Ok(Some(Self {
+            batch: vec![payload],
+            descriptors: vec![descriptor],
+            zero_chunks: Vec::new(),
+            chunk_predecessor: Some(ChunkPredecessorProof { index, materialized: Some((reference, birth)) }),
+        }))
     }
 
     fn omit_zeros_over_holes(&mut self, old: &ContentManifestObject) {
@@ -3512,6 +3542,15 @@ pub(crate) fn short_tail_append(grain: u32, eof: u64, next: u64, start: u64, len
         && eof.checked_add(len as u64) == Some(next)).then_some(eof / grain)
 }
 
+// First admit one interior range, preserving both sides of one existing chunk.
+pub(crate) fn partial_existing_chunk(grain: u32, eof: u64, next: u64, start: u64, len: usize) -> Option<u64> {
+    let grain = u64::from(grain);
+    let end = start.checked_add(len as u64)?;
+    let index = start / grain;
+    (eof == next && start % grain != 0 && len != 0 && end < eof && end / grain == index)
+        .then_some(index)
+}
+
 pub(crate) fn write_mounted_content_with_patch_batch(
     request: WriteChunkedContentPatchBatch<'_, FilesystemContentWriteStore<PoolStoreMut<'_>>>,
     predecessor: &MountedPatchPredecessor,
@@ -3544,9 +3583,10 @@ pub(crate) fn write_mounted_content_with_patch_batch(
                 covered_end = end;
                 range
             });
-            let exact = match (&prepared.appended_tail, request.patches) {
+            let exact = match (&prepared.chunk_predecessor, request.patches) {
                 (Some(tail), [patch]) => {
                     short_tail_append(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
+                        .or_else(|| partial_existing_chunk(grain, predecessor.file_size, size, patch.offset, patch.bytes.len()))
                         == Some(tail.index)
                         && match &tail.materialized {
                             Some((reference, birth)) => {
@@ -4463,30 +4503,30 @@ mod tests {
         let live = fs.inode(inode).unwrap();
         // A busy lease is not a reason to block while owning the Pool.
         let reader = fs.mounted_content_reader();
-        let Some(CapturedAppendTail::Materialized { payload: held, .. }) = reader.capture_append_tail(inode, &committed, 2).unwrap() else {
+        let Some(CapturedChunkPredecessor::Materialized { payload: held, .. }) = reader.capture_chunk_predecessor(inode, &committed, 2, true).unwrap() else {
             panic!("expected a materialized tail");
         };
-        assert!(matches!(held, AppendTailPayload::Leased(_)));
-        let Some(CapturedAppendTail::Materialized { payload: guarded, .. }) = reader.capture_append_tail(inode, &committed, 2).unwrap() else {
+        assert!(matches!(held, PredecessorChunkPayload::Leased(_)));
+        let Some(CapturedChunkPredecessor::Materialized { payload: guarded, .. }) = reader.capture_chunk_predecessor(inode, &committed, 2, true).unwrap() else {
             panic!("expected a materialized tail");
         };
-        assert!(matches!(guarded, AppendTailPayload::Owned(_)));
+        assert!(matches!(guarded, PredecessorChunkPayload::Owned(_)));
         assert_eq!(held.read().unwrap(), guarded.read().unwrap());
         for recalculate_checksum in [false, true] {
-            let Some(CapturedAppendTail::Materialized { mut reference, birth, payload }) = reader
-                .capture_append_tail(inode, &committed, 2).unwrap() else {
+            let Some(CapturedChunkPredecessor::Materialized { mut reference, birth, payload }) = reader
+                .capture_chunk_predecessor(inode, &committed, 2, true).unwrap() else {
                 panic!("expected a materialized tail");
             };
-            assert!(matches!(payload, AppendTailPayload::Leased(_)));
+            assert!(matches!(payload, PredecessorChunkPayload::Leased(_)));
             let mut encoded = payload.read().unwrap().unwrap();
             encoded[0] ^= 1;
             if recalculate_checksum {
                 reference.checksum = checksum64(&encoded);
             }
-            let tail = CapturedAppendTail::Materialized { reference, birth, payload: AppendTailPayload::Owned(encoded) };
+            let tail = CapturedChunkPredecessor::Materialized { reference, birth, payload: PredecessorChunkPayload::Owned(encoded) };
             assert!(matches!(PreparedFileChunks::encode_tail_append(
                 &live, tail, &suffix, &ContentCompressionPolicy::default(),
-            ), Err(FileSystemError::CorruptState { reason: "invalid predecessor append chunk" })));
+            ), Err(FileSystemError::CorruptState { reason: "invalid predecessor chunk" })));
         }
         assert!(fs.has_buffered_file_state(inode));
         assert_eq!(fs.inode(inode).unwrap().data_version, live.data_version);

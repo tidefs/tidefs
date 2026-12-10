@@ -127,6 +127,14 @@ fn detached_chunk_overwrite_is_rejected_after_an_overlapping_write() {
 }
 
 #[test]
+fn detached_partial_chunk_overwrite_preserves_both_sides_after_a_stale_capture() {
+    let chunk = content_chunk_size() as usize;
+    check_detached_overwrite_is_rejected_after_an_overlapping_write(
+        3 * chunk, &[(chunk + chunk / 4, chunk / 2)],
+    );
+}
+
+#[test]
 fn detached_disjoint_overwrite_is_rejected_after_an_overlapping_write() {
     let chunk = content_chunk_size() as usize;
     check_detached_overwrite_is_rejected_after_an_overlapping_write(
@@ -168,7 +176,7 @@ fn detached_short_tail_append_keeps_new_hole_and_rejects_stale_suffix() {
     fs.write_file_by_inode(inode, eof as u64, &suffix).unwrap();
     assert_eq!(fs.detached_file_image_size(inode), Some((grain * 5 / 4) as u64));
     let mut stale = fs.pin_detached_file(inode).unwrap().unwrap();
-    assert!(stale.tail.is_some());
+    assert!(stale.predecessor.is_some());
     assert!(stale.encode().unwrap().is_some());
     fs.write_file_by_inode(inode, eof as u64, &[0x63; 4096]).unwrap();
     assert!(!fs.detached_file_image_is_current(inode, &stale));
@@ -212,7 +220,7 @@ fn detached_sparse_tail_append_preserves_holes_and_rejects_stale_suffix() {
     let suffix = vec![0; boundary - eof + 4096];
     fs.write_file_by_inode(inode, eof as u64, &suffix).unwrap();
     let mut stale = fs.pin_detached_file(inode).unwrap().unwrap();
-    assert!(matches!(stale.tail, Some(CapturedAppendTail::Hole { index: 2, .. })));
+    assert!(matches!(stale.predecessor, Some(CapturedChunkPredecessor::Hole { index: 2, .. })));
     assert!(stale.encode().unwrap().is_some());
     fs.write_file_by_inode(inode, boundary as u64, &[0x52; 4096]).unwrap();
     assert!(!fs.detached_file_image_is_current(inode, &stale));
@@ -308,7 +316,14 @@ fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, 
         bytes[start..start + len].fill(0x24);
         fs.write_file_by_inode(inode, start as u64, &bytes[start..start + len]).unwrap();
     }
-    assert_eq!(fs.detached_file_image_size(inode), Some(extents.iter().map(|&(_, len)| len as u64).sum()));
+    let grain = content_chunk_size();
+    let prepared_bytes = match extents {
+        [(start, len)] if partial_existing_chunk(grain, size as u64, size as u64, *start as u64, *len).is_some() => {
+            u64::from(grain).min((size - (start / grain as usize) * grain as usize) as u64)
+        }
+        _ => extents.iter().map(|&(_, len)| len as u64).sum(),
+    };
+    assert_eq!(fs.detached_file_image_size(inode), Some(prepared_bytes));
     let mut image = fs.pin_detached_file(inode).unwrap().unwrap();
     assert_eq!(image.base_size, size as u64);
     assert!(image.encode().unwrap().is_some());

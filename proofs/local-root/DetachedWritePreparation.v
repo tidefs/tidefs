@@ -491,3 +491,17 @@ Theorem sparse_tail_requires_live_hole_and_keeps_zero sparse pending :
   (live_hole_prefix sparse pending = Some pending -> sparse = true) /\
   live_hole_prefix true 0 = Some 0.
 Proof. destruct sparse; cbn; intuition discriminate. Qed.
+
+Definition partial_chunk_byte (old patch : nat -> nat) start len i :=
+  if (start <=? i) && (i <? start + len) then patch (i - start) else old i.
+
+Theorem detached_partial_chunk_matches_guarded
+    old captured patch start len i verified live_birth :
+  (verified && live_birth)%bool = true ->
+  (verified = true -> live_birth = true -> captured i = old i) ->
+  partial_chunk_byte captured patch start len i = partial_chunk_byte old patch start len i.
+Proof.
+  intros Verified Exact. apply andb_true_iff in Verified as [Read Birth].
+  unfold partial_chunk_byte. destruct ((start <=? i) && (i <? start + len))%bool;
+    auto.
+Qed.

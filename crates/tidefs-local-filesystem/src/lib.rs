@@ -2552,14 +2552,18 @@ struct DetachedFileImage {
     record: InodeRecord,
     extents: PinnedWriteExtents,
     policy: ContentCompressionPolicy,
-    tail: Option<CapturedAppendTail>,
+    predecessor: Option<CapturedChunkPredecessor>,
 }
 
 impl DetachedFileImage {
     fn encode(&mut self) -> Result<Option<PreparedFileChunks>> {
-        if let Some(tail) = self.tail.take() {
-            let (_, suffix) = self.extents.segments().next().expect("captured append extent");
-            return PreparedFileChunks::encode_tail_append(&self.record, tail, suffix, &self.policy);
+        if let Some(tail) = self.predecessor.take() {
+            let (start, bytes) = self.extents.segments().next().expect("captured write extent");
+            return if self.record.size == self.base_size {
+                PreparedFileChunks::encode_partial_chunk(&self.record, tail, start, bytes, &self.policy)
+            } else {
+                PreparedFileChunks::encode_tail_append(&self.record, tail, bytes, &self.policy)
+            };
         }
         PreparedFileChunks::encode(&self.record, &self.extents, &self.policy, self.base_size != 0)
     }
@@ -11356,21 +11360,25 @@ impl PoolDatasetOwner {
             detached_replacement_bytes(
                 grain, base.size, record.size,
                 buffer.segments().map(|(start, bytes)| (start, bytes.len())),
-            ).or_else(|| Self::detached_tail_index(base.size, record.size, buffer)
-                .map(|index| record.size - index * u64::from(grain)))?
+            ).or_else(|| Self::detached_predecessor_index(base.size, record.size, buffer)
+                .map(|index| {
+                    let bytes = record.size - index * u64::from(grain);
+                    if record.size == base.size { bytes.min(u64::from(grain)) } else { bytes }
+                }))?
         } else {
             return None;
         };
         (bytes < PREPARATION_LIMIT).then_some(bytes)
     }
 
-    fn detached_tail_index(eof: u64, next: u64, buffer: &WriteBuffer) -> Option<u64> {
+    fn detached_predecessor_index(eof: u64, next: u64, buffer: &WriteBuffer) -> Option<u64> {
         let mut segments = buffer.segments();
         let (start, bytes) = segments.next()?;
         if segments.len() != 0 {
             return None;
         }
         short_tail_append(content_chunk_size(), eof, next, start, bytes.len())
+            .or_else(|| partial_existing_chunk(content_chunk_size(), eof, next, start, bytes.len()))
     }
 
     fn pin_detached_file(&mut self, inode: InodeId) -> Result<Option<DetachedFileImage>> {
@@ -11379,9 +11387,9 @@ impl PoolDatasetOwner {
         }
         let base = &self.filesystem.buffered_write_base_records[&inode];
         let record = self.filesystem.state.inodes[&inode].clone();
-        let tail = if let Some(index) = Self::detached_tail_index(base.size, record.size, &self.filesystem.write_buffers[&inode]) {
+        let tail = if let Some(index) = Self::detached_predecessor_index(base.size, record.size, &self.filesystem.write_buffers[&inode]) {
             self.ensure_mutation_allowed("flush inode write buffer")?;
-            let Some(tail) = self.mounted_content_reader().capture_append_tail(inode, base, index)? else {
+            let Some(tail) = self.mounted_content_reader().capture_chunk_predecessor(inode, base, index, record.size > base.size)? else {
                 return Ok(None);
             };
             Some(tail)
@@ -11396,7 +11404,7 @@ impl PoolDatasetOwner {
             record,
             extents,
             policy: self.filesystem.content_compression_policy.clone(),
-            tail,
+            predecessor: tail,
         }))
     }
 
