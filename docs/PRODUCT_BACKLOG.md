@@ -6501,6 +6501,11 @@ read the relevant map metadata and receipts. All nine timed batches
 returned exact bytes, but none of the three workloads met the 5% timing
 noise allowance. No read authority changed.
 
+**Taken — Pool cache delivery, volume-map point lookup:** validate each
+immutable radix node and select one child without building an owned map.
+Keep full format, checksum, duplicate, level, and receipt checks. Validate
+populated and sparse standalone ublk reads; leave map writes unchanged.
+
 The warm zvol alone still fails the timing noise gate on shared Linux QA.
 Four batches of 4,096 exact direct reads each used a 512 KiB working set,
 4 KiB volume blocks, checksums on, compression off, and `sync=standard`.
