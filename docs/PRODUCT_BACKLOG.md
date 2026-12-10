@@ -14655,6 +14655,11 @@ log SHA-256 is `de786e5f818ee3f708c024b09900c36f71412c49fa9b14ac89129b09fb99f049
 Rocq checked the pending-sync transition, not the kernel's allocation or power
 loss. This is auxiliary local space reuse; the member remains authoritative.
 
+**Taken — Pool cache delivery:** check whether a synced but unnamed
+auxiliary stage consumes shared ext4 project quota until owner death.
+Verify exact uncached ublk reads under pressure, then verified pack use
+on the same surviving attachment. No quota or pack policy change.
+
 The [shared ext4 project test](../validation/auxiliary-project-quota/README.md#share-one-project-limit-across-two-pools)
 gave two independent auxiliary pack directories one 20 KiB hard limit.
 The second Pool read exact member bytes while its pack allocation returned
