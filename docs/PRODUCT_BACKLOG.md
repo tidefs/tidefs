@@ -12810,10 +12810,11 @@ The runtime remains private. This validates overlap for a committed file
 beside a new-file append on direct 2+1 members, not concurrent allocator
 ownership, degraded EC reads or matched OpenZFS performance.
 
-**Taken — snajpagent, hosted short reads:** route clean short file reads
-and EOF tails through the host read lane on the existing healthy raw EC
-and singleton candidates. Check exact FUSE bytes, corruption and sibling
-progress, without changing write placement or receipt authority.
+**Short hosted reads, private candidate:** 1 KiB EOF tails on healthy
+raw singleton and 2+1 Pools, and a 512-byte 2+1 direct read, used the host
+read lane. The preceding build bypassed it. Unrelated requests on the
+same mount and in another Pool finished before release; a corrupted
+shard returned `EIO`. See the [mounted checks](../validation/performance/hosted-ec/SHORT-READS.md).
 
 **Ordinary hosted EC reads, private candidate:** `7776cef2a` routes
 clean file chunks on healthy, direct 2+1 Pools through the host read lane.

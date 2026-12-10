@@ -116,3 +116,6 @@ without retries and verified both 2 MiB read passes. Values are throughput
 Write-phase CPU steal was 36.0–36.3%. These were hosted-only reruns against
 the same workload, not a fresh alternating OpenZFS comparison. They show
 that the request completes, not that the performance target is met.
+
+The [short-read checks](SHORT-READS.md) isolate host-lane routing at EOF
+without making a throughput claim.
