@@ -520,6 +520,7 @@ impl<P: ExclusiveMember> CleanWriter<P> {
                 g,
                 edits: &edits,
                 insert: false,
+                removed: &[],
                 hash: &hash,
             }
             .rewrite(
@@ -530,6 +531,7 @@ impl<P: ExclusiveMember> CleanWriter<P> {
                 scratch,
                 &mut batch,
             )?;
+            let manifest = manifest.ok_or(GraphError::InvalidGraph)?;
             if replaced != edits.iter().flatten().count() {
                 return Err(GraphError::InvalidGraph.into());
             }
@@ -892,6 +894,7 @@ struct IndexEdit<'a, H> {
     g: NonZeroU64,
     edits: &'a [Option<leaf_wire::Edge>],
     insert: bool,
+    removed: &'a [u64],
     hash: &'a H,
 }
 
@@ -908,7 +911,7 @@ impl<H: Fn(&[u8]) -> [u8; 32]> IndexEdit<'_, H> {
         pages: &mut [Sector],
         scratch: &mut Sector,
         batch: &mut Batch<'_, impl ExclusiveMember>,
-    ) -> Result<(leaf_wire::Edge, usize), GraphError> {
+    ) -> Result<(Option<leaf_wire::Edge>, usize), GraphError> {
         let (page, rest) = pages.split_first_mut().ok_or(GraphError::Workspace)?;
         let bytes = if let Some(old) = old {
             Some(read_payload(
@@ -934,14 +937,21 @@ impl<H: Fn(&[u8]) -> [u8; 32]> IndexEdit<'_, H> {
         }
         let header = leaf_wire::HEADER;
         let mut updated = 0;
-        for row in page[header..len].chunks_exact_mut(tree.stride()) {
+        let stride = tree.stride();
+        let mut kept = header;
+        for at in (header..len).step_by(stride) {
+            let row = &mut page[at..at + stride];
             let q = leaf_wire::u64_at(row, 0);
-            let replacement = if node.level == 0 {
-                self.edits
-                    .iter()
-                    .flatten()
-                    .find(|p| p.frame.key.ordinal == q)
-                    .map(|p| (*p, 1))
+            let changed = if node.level == 0 {
+                if self.removed.binary_search(&q).is_ok() {
+                    Some((None, 1))
+                } else {
+                    self.edits
+                        .iter()
+                        .flatten()
+                        .find(|p| p.frame.key.ordinal == q)
+                        .map(|p| (Some(*p), 1))
+                }
             } else {
                 let child = node.child(q, None).ok_or(GraphError::InvalidGraph)?;
                 if self
@@ -949,6 +959,7 @@ impl<H: Fn(&[u8]) -> [u8; 32]> IndexEdit<'_, H> {
                     .iter()
                     .flatten()
                     .any(|p| child.contains(p.frame.key.ordinal))
+                    || self.removed.iter().any(|&q| child.contains(q))
                 {
                     let prior = row_err(leaf_wire::decode_ref(
                         &row[8..],
@@ -961,11 +972,20 @@ impl<H: Fn(&[u8]) -> [u8; 32]> IndexEdit<'_, H> {
                     None
                 }
             };
-            if let Some((edge, count)) = replacement {
+            if let Some((edge, changes)) = changed {
+                updated += changes;
+                let Some(edge) = edge else {
+                    count -= 1;
+                    continue;
+                };
                 row[8..].copy_from_slice(&leaf_wire::encode_ref(&edge));
-                updated += count;
             }
+            if kept != at {
+                page.copy_within(at..at + stride, kept);
+            }
+            kept += stride;
         }
+        len = kept;
         if self.insert {
             let stride = tree.stride();
             let mut last = None;
@@ -990,8 +1010,9 @@ impl<H: Fn(&[u8]) -> [u8; 32]> IndexEdit<'_, H> {
                 let (edge, n) = if let Some(child) = child {
                     self.rewrite(child, false, None, rest, scratch, batch)?
                 } else {
-                    (*edit, 1)
+                    (Some(*edit), 1)
                 };
+                let edge = edge.ok_or(GraphError::InvalidGraph)?;
                 let at = header + at * stride;
                 page.copy_within(at..len, at + stride);
                 page[at..at + 8].copy_from_slice(&key.to_le_bytes());
@@ -1001,7 +1022,10 @@ impl<H: Fn(&[u8]) -> [u8; 32]> IndexEdit<'_, H> {
                 updated += n;
             }
         }
-        if updated == 0 {
+        if count == 0 {
+            return Ok((None, updated));
+        }
+        if updated == 0 && !manifest {
             return Err(GraphError::InvalidGraph);
         }
         page[..header].copy_from_slice(&row_err(tree.header(count))?);
@@ -1010,7 +1034,7 @@ impl<H: Fn(&[u8]) -> [u8; 32]> IndexEdit<'_, H> {
         } else {
             node.page_key(self.volume.id, self.g)
         };
-        Ok((batch.stage(key, &page[..len], self.hash)?, updated))
+        Ok((Some(batch.stage(key, &page[..len], self.hash)?), updated))
     }
 }
 
