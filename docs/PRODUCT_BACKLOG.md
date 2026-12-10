@@ -19064,13 +19064,17 @@ standalone and mixed logs:
 `bd9d1b1ca93146813db9d2864920104614e5a60e230b326526ed7f663ad85ba0`,
 `9841eefed26357d6c2ea1633538636b983d527436685c6322372b068c19a8084`.
 
-**Taken — session four, independent concurrent prepare witness.** The
-existing Linux mixed FUSE/ublk cut fixture keeps both members' syncs in
-thread-local state, so it cannot verify the joined prepare on the public
-build. Record successful same-batch member syncs across threads and test
-both mixed write orders on the exact build with serial selection. This is
-test-fixture work only; session six retains selector scheduling and its
-validation.
+**Independent concurrent prepare witness.** The installed `9021ffb4`
+package cut both mixed FUSE/ublk write orders before the first selector
+and after the first member selected. With one extra worker available,
+the ublk-first checkpoint synced the exact prepared receipt generation
+on two distinct threads before selection; FUSE-first synced inline.
+With no extra worker, both orders synced inline and recovered exactly
+after the pre-selector cut. The damaged lagging prepare and missing
+standalone target refused without changing the members; the valid target
+reopened and advanced. The fixture records successful member syncs,
+not simultaneous execution or exact readback in the worker. This build
+still selected the two members serially. Run log SHA-256: `ef42039820c45e2252f0d1f618214ec2ad7713e2d5b97f07332eeabf9c17823b`.
 
 **Overlap direct mirror receipt selection.** After verifying both
 prepared prefixes on the bounded shared ublk checkpoint, the Pool can
