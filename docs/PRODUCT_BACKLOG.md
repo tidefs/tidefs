@@ -624,6 +624,12 @@ Rocq checked the fence decision, not Rust or I/O. This is not a physical
 power-loss or media-repair result. Integrated carrier log SHA-256:
 `c93f141f41e479a1b9809eb7f89c7d4d8b84ed1664948dc2f3be9e9aa76ff10e`.
 
+**Taken — live-packs delivery agent, cold receipt repair without a successor.**
+Check the ordinary named ublk clean flush when a recovered receipt selector
+loses its original witness during repair sync. A repair must not succeed
+with only its new copy, whether or not a successor activation follows.
+This covers receipt-selector repair, not healthy flush or mirror retirement.
+
 **Cold receipt repair preserves the last exact witness.** On ordinary
 named Linux ublk, the existing owner repairs a missing receipt selector
 and rechecks the full predecessor pair before selecting a successor.
