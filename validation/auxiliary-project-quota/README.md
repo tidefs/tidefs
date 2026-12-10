@@ -86,7 +86,7 @@ Another open descriptor keeps that inode charged at the limit. The next
 allocation also gets `EDQUOT` before the test closes the descriptor.
 
 On Linux `7.0.0-44-generic` with the optimized Cargo build
-`tidefs/tidefs@3c1d6297c`, the second worker reported two quota refusals
+`tidefs/tidefs@0842ae0af`, the second worker reported two quota refusals
 and then installed a verified pack on the same ublk attachment, without
 a write or a quota change. Both members reopened with exact bytes.
 This verifies an aggregate limit configured in ext4, not a TideFS
