@@ -17907,10 +17907,18 @@ inventory selection first left the prior frontier unchanged: the first
 candidate would omit 4,236,197 bytes and open an 8,462,336-byte window, but
 the planner required at least the previous 8,487,934-byte tail. Both mounted
 variants failed the repeated copy. The smaller window is not a proven grant.
-This cut makes total append bytes the wrong sole comparison: test complete
-placement of the detached body, selecting publication, and next continuation
-above the unchanged recovery reserve. Session three retains placement;
-session five owns the exact mounted charge and post-selection recheck.
+On the 256 MiB loop carrier, a private fixture selected that shorter window
+and opened 32 detached body slots with 90,912 ordinary append bytes. Strict
+and Writeback each replaced the first 4 MiB file and recovered exact data and
+metadata after killing the mount owner. The next truncate published but the
+next projected window had 34 body slots and no ordinary append credit. Both
+repeated copies failed at the second file. In a separate run, an intervening
+idle checkpoint widened the first window but took three of its body slots
+before the first write. Do not ship the fixture's fixed price or disable idle
+reclaim. The paired plan must cover both complete refills and revalidate the
+first placement before another checkpoint supplants it, without spending the
+recovery reserve. Session three retains placement; session five owns the
+exact mounted charges and post-selection recheck.
 
 **Taken — session three, paired placement for mounted refill:** build a
 bounded raw allocator search for two complete framed demands. The second
