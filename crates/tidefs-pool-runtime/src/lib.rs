@@ -1433,6 +1433,63 @@ impl PoolRuntime {
         reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
         protected_transaction: Option<&[(ObjectKey, Vec<u8>)]>,
     ) -> Result<()> {
+        let has_reclaim = reclaim.is_some();
+        let (next, mut encoded_updates) = self.next_metadata_with_roots_and_reclaim(updates, reclaim)?;
+        if let Some(transaction) = protected_transaction {
+            let protected = self.protected_coupled_raw_root_bytes()?.ok_or(
+                PoolRuntimeError::CorruptRoot("protected filesystem transaction lost its Pool authority"),
+            )?;
+            // Both classes share this complete replica roster. Price the
+            // whole transaction before staging any immutable dependencies.
+            encoded_updates.extend(transaction.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
+            self.validate_root_publication(&next)?;
+            self.publish_root_with_required_dependencies(next, &encoded_updates, Some(protected))?;
+        } else {
+            self.publish_with_dependencies(
+                next,
+                &encoded_updates,
+                has_reclaim || updates.iter().any(|update| update.kind == DatasetRootKind::Filesystem),
+            )?;
+        }
+        self.pending_metadata = None;
+        Ok(())
+    }
+
+    /// Try the bounded ordinary filesystem publisher. A false result is a
+    /// read-only refusal; errors from the attempted publication never retry.
+    pub fn try_publish_combined_filesystem_checkpoint(
+        &mut self,
+        update: &DatasetRootUpdate<'_>,
+        reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
+        transaction: &[(ObjectKey, Vec<u8>)],
+    ) -> Result<bool> {
+        if !self.can_protect_ordinary_root() || self.pending_metadata.is_some()
+            || update.dataset_id != ROOT_DATASET_ID || update.kind != DatasetRootKind::Filesystem
+            || reclaim.as_ref().is_some_and(|queue| queue.dataset_id != update.dataset_id)
+            || update.unwritten_bytes != self.filesystem_reserved_bytes(update.dataset_id)
+        {
+            return Ok(false);
+        }
+        let (mut next, mut entries) = self.next_metadata_with_roots_and_reclaim(
+            std::slice::from_ref(update), reclaim,
+        )?;
+        entries.extend(transaction.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
+        self.validate_root_publication(&next)?;
+        next.member_next_records = self.pool.raw_member_next_records();
+        let len = encode_pool_root(&next).len();
+        let protected = self.held_administrative_payload_bytes()?;
+        if !self.pool.can_append_combined_filesystem_checkpoint(&entries, len, protected)? {
+            return Ok(false);
+        }
+        self.publish_root_with_required_dependencies(next, &entries, Some(protected))?;
+        Ok(true)
+    }
+
+    fn next_metadata_with_roots_and_reclaim<'a>(
+        &self,
+        updates: &[DatasetRootUpdate<'a>],
+        reclaim: Option<FilesystemReclaimQueueUpdate<'a>>,
+    ) -> Result<(CanonicalPoolRoot, Vec<(ObjectKey, &'a [u8])>)> {
         self.ensure_publishable()?;
         let mut next = self.root.clone();
         next.generation = next_generation(next.generation)?;
@@ -1474,28 +1531,10 @@ impl PoolRuntime {
             // Do not install a new promise over a previously admitted writer.
             self.ensure_physical_capacity(self.file_append_floor(floor)?)?;
         }
-        let has_reclaim = reclaim.is_some();
         if let Some(update) = reclaim {
             append_reclaim_update(&mut next, update, &mut encoded_updates)?;
         }
-        if let Some(transaction) = protected_transaction {
-            let protected = self.protected_coupled_raw_root_bytes()?.ok_or(
-                PoolRuntimeError::CorruptRoot("protected filesystem transaction lost its Pool authority"),
-            )?;
-            // Both classes share this complete replica roster. Price the
-            // whole transaction before staging any immutable dependencies.
-            encoded_updates.extend(transaction.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
-            self.validate_root_publication(&next)?;
-            self.publish_root_with_required_dependencies(next, &encoded_updates, Some(protected))?;
-        } else {
-            self.publish_with_dependencies(
-                next,
-                &encoded_updates,
-                has_reclaim || updates.iter().any(|update| update.kind == DatasetRootKind::Filesystem),
-            )?;
-        }
-        self.pending_metadata = None;
-        Ok(())
+        Ok((next, encoded_updates))
     }
 
     /// Publish only filesystem maintenance state, without selecting staged
@@ -9502,6 +9541,59 @@ mod tests {
             n += 1;
         }
         assert_eq!(owner.pool().raw_data_append_credit().unwrap(), Some(0));
+    }
+
+    #[test]
+    fn combined_filesystem_checkpoint_declines_before_writes_and_keeps_selected_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        owner.create_dataset_with_root(
+            "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local, 1, b"previous",
+        ).unwrap();
+        let previous_frontier = owner.pool().raw_member_next_records();
+        let generation = owner.generation();
+        let update = DatasetRootUpdate {
+            dataset_id: ROOT_DATASET_ID,
+            kind: DatasetRootKind::Filesystem,
+            semantic_generation: 2,
+            bytes: b"next",
+            unwritten_bytes: 0,
+        };
+        let key = ObjectKey::from_name(b"combined filesystem test dependency");
+        let oversized = [(key, vec![0x67; 256 * 1024])];
+        assert!(!owner.try_publish_combined_filesystem_checkpoint(&update, None, &oversized).unwrap());
+        assert!(!owner.pool().can_append_combined_filesystem_checkpoint(&[], 64, u64::MAX).unwrap());
+        owner.pool_mut().set_low_watermark_bytes(1);
+        assert!(!owner.try_publish_combined_filesystem_checkpoint(&update, None, &[]).unwrap());
+        owner.pool_mut().set_low_watermark_bytes(0);
+        assert_eq!(owner.pool().raw_member_next_records(), previous_frontier);
+        assert_eq!(owner.generation(), generation);
+        assert!(!owner.publication_requires_reopen());
+        assert!(owner.pool().get(DeviceIoClass::Data, key).unwrap().is_none());
+        assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), b"previous");
+
+        let transaction = [(key, b"immutable dependency".to_vec())];
+        assert!(owner.try_publish_combined_filesystem_checkpoint(&update, None, &transaction).unwrap());
+        assert_eq!(owner.generation(), generation + 1);
+
+        let frontier = owner.pool().raw_member_next_records();
+        let conflict = [(key, b"different bytes".to_vec())];
+        let newer = DatasetRootUpdate { semantic_generation: 3, bytes: b"newer", ..update };
+        // A fresh raw import advances to the end of the last reserved
+        // generation interval. Exercise an admissible collision before
+        // reopen, where the intentional no-extension guard cannot decline.
+        let conflict_result = owner.try_publish_combined_filesystem_checkpoint(&newer, None, &conflict);
+        assert!(matches!(
+            conflict_result,
+            Err(PoolRuntimeError::Store(StoreError::ImmutableKeyOccupied { key: found })) if found == key
+        ), "{conflict_result:?}");
+        assert_eq!(owner.pool().raw_member_next_records(), frontier);
+        assert_eq!(owner.generation(), generation + 1);
+
+        let owner = reopen(owner);
+        assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), b"next");
+        assert_eq!(owner.pool().get(DeviceIoClass::Data, key).unwrap().as_deref(), Some(transaction[0].1.as_slice()));
     }
 
     #[test]

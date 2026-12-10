@@ -92,3 +92,55 @@ Example post_commit_manifest_can_make_the_old_delta_insufficient :
   admit_refill (Verified 2 4) 1 0 4 0 0 = false /\
   admit_refill (Verified 2 4) 2 0 5 0 0 = false.
 Proof. repeat split; reflexivity. Qed.
+
+(* The bounded singleton publisher charges every candidate dependency as
+   new, even when the exact plan will reuse some. The Pool retains the
+   owner and selected frontier between the bound and the actual plan.
+   Metadata receives no exception to the held Data floor on this path. *)
+Definition quote_combined (free limit held root : nat) (possible : list nat) :=
+  let demand := root + fold_right Nat.add 0 possible in
+  (demand <=? limit) && (demand + held <=? free).
+
+Inductive actual_costs : list nat -> list nat -> Prop :=
+  | actual_empty : actual_costs [] []
+  | actual_covered cost bound spent quoted :
+      cost <= bound -> actual_costs spent quoted ->
+      actual_costs (cost :: spent) (bound :: quoted).
+
+Lemma sum_actual_costs spent quoted : actual_costs spent quoted ->
+  fold_right Nat.add 0 spent <= fold_right Nat.add 0 quoted.
+Proof. induction 1; simpl; lia. Qed.
+
+Theorem admitted_combined_preserves_held_credit
+    free limit held root actual_root possible spent :
+  quote_combined free limit held root possible = true ->
+  actual_root <= root -> actual_costs spent possible ->
+  held <= free - (actual_root + fold_right Nat.add 0 spent).
+Proof.
+  unfold quote_combined. rewrite andb_true_iff, !Nat.leb_le.
+  intros [_ Fit] Root Costs. apply sum_actual_costs in Costs. lia.
+Qed.
+
+(* Only the read-only quote can decline to the serial publisher. After an
+   append is attempted, an error is returned, even if it is ENOSPC. A
+   seal does not acknowledge the new filesystem until selection is verified.
+   This model takes authentication, I/O and selector evidence as inputs. *)
+Inductive combined_result := Serial | Failed | Published.
+
+Definition combined_attempt admitted prepared selected :=
+  if admitted : bool then
+    if prepared && selected then Published else Failed
+  else Serial.
+
+Theorem only_unattempted_combined_publication_falls_back admitted prepared selected :
+  combined_attempt admitted prepared selected = Serial -> admitted = false.
+Proof. destruct admitted, prepared, selected; simpl; congruence. Qed.
+
+Theorem combined_publication_requires_prepare_and_selection admitted prepared selected :
+  combined_attempt admitted prepared selected = Published ->
+  admitted = true /\ prepared = true /\ selected = true.
+Proof. destruct admitted, prepared, selected; simpl; intuition discriminate. Qed.
+
+Print Assumptions admitted_combined_preserves_held_credit.
+Print Assumptions only_unattempted_combined_publication_falls_back.
+Print Assumptions combined_publication_requires_prepare_and_selection.

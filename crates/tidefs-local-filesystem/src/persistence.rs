@@ -581,7 +581,14 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         chunk_evidence,
         retain_reclaim_evidence,
     )?;
-    if protect_snapshot_append {
+    let try_combined = !protect_snapshot_append
+        && source_dataset_id == tidefs_pool_runtime::ROOT_DATASET_ID
+        && expected_snapshot_predecessors.is_empty()
+        && state.snapshots.is_empty()
+        && mounted_reclaim_queue.is_some()
+        && crate::checkpoint_retirement_enabled(runtime.pool())
+        && runtime.can_protect_ordinary_root();
+    if protect_snapshot_append || try_combined {
         maybe_inject_sync_failure_after_boundary(
             runtime.pool().raw_primary_store(),
             FilesystemCommitBoundary::TransactionObjectsWritten,
@@ -666,14 +673,57 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
             )?;
             obsolete.push(prior.object_key);
         }
+        let enqueue = |queue: &mut BPlusTreeReclaimQueue| {
+            for key in &obsolete {
+                queue.insert(crate::ReclaimQueueEntry::new(
+                    crate::ReclaimObjectKey(*key.as_bytes()),
+                    -1,
+                    crate::ReclaimQueueFamily::FilesystemMetadata,
+                ));
+            }
+        };
         let mut queue = queue.lock().unwrap();
-        for key in obsolete {
-            queue.insert(crate::ReclaimQueueEntry::new(
-                crate::ReclaimObjectKey(*key.as_bytes()),
-                -1,
-                crate::ReclaimQueueFamily::FilesystemMetadata,
-            ));
+        if try_combined {
+            // Bound the tentative queue copy and encoding separately from
+            // Pool append credit. The predecessor queue remains untouched
+            // unless the new checkpoint was selected.
+            if queue.encoded_len() <= 64 * 1024 && obsolete.len() <= 256 {
+                let mut candidate = queue.clone();
+                enqueue(&mut candidate);
+                let pending = crate::reclaim_persistence::pending_checkpoint(
+                    runtime, keyspace, &candidate,
+                )?;
+                let reclaim = match &pending {
+                    Some(crate::reclaim_persistence::PendingQueue::Paged { index, pages }) => {
+                        Some(tidefs_pool_runtime::FilesystemReclaimQueueUpdate {
+                            dataset_id: source_dataset_id,
+                            index,
+                            pages,
+                        })
+                    }
+                    Some(crate::reclaim_persistence::PendingQueue::Inline(..)) => {
+                        return Err(FileSystemError::CorruptState {
+                            reason: "combined checkpoint prepared a mutable reclaim queue",
+                        });
+                    }
+                    None => None,
+                };
+                if runtime.try_publish_combined_filesystem_checkpoint(&updates[0], reclaim, &entries)? {
+                    *queue = candidate;
+                    return Ok(FilesystemStatePublication {
+                        root: signed,
+                        inode_write_ids: writes.inodes,
+                        directory_write_ids: writes.directories,
+                        extent_map_write_ids: writes.extent_maps,
+                        sealed_metadata,
+                    });
+                }
+            }
+            // The quote declined before writing. Retain the old metadata
+            // barrier before installing or writing the ordinary queue.
+            runtime.pool_mut().put_prepublication_metadata_batch(&entries)?;
         }
+        enqueue(&mut queue);
         // The predecessor can still be selected if publication fails. Its
         // authenticated manifest protects these queued candidates until then.
         if protect_snapshot_append {

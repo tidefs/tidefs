@@ -9620,6 +9620,71 @@ impl Pool {
         ObjectKey::from_name(b"tidefs:canonical-pool-root:v1")
     }
 
+    /// Conservatively price a bounded filesystem checkpoint on the existing
+    /// raw singleton. The caller must retain this owner and publish the same
+    /// bytes with `protected_data` if admitted. A false result has not written
+    /// a receipt, dependency, or selector.
+    pub fn can_append_combined_filesystem_checkpoint(
+        &self,
+        entries: &[(ObjectKey, &[u8])],
+        root_len: usize,
+        protected_data: u64,
+    ) -> Result<bool> {
+        const MAX_FRAMED_BYTES: u64 = 256 * 1024;
+        let key = Self::canonical_root_key();
+        let count = entries.len() + 1;
+        if count > 128
+            || !self.has_single_raw_checkpoint_inventory()
+            || !self.has_complete_raw_canonical_roster(IoClass::Data, key, &[0])
+            // Legacy metadata and the combined Data batch otherwise check
+            // different deletion namespaces even on this common roster.
+            || !self.pending_deletions.is_empty()
+            || self.devices[0].status().state != DeviceState::Online
+            || self.persisted_label_epoch != Some(self.placement_epoch)
+            || self.properties.low_watermark_bytes != 0
+            || self.next_placement_receipt_generation == 0
+            || self.next_placement_receipt_generation.checked_add(entries.len() as u64)
+                .is_none_or(|last| last == u64::MAX || last > self.reserved_placement_receipt_generation_through)
+        {
+            return Ok(false);
+        }
+        self.ensure_writable("price combined filesystem checkpoint")?;
+        let member = &self.devices[0];
+        let Some((capacity, free)) = member.store().pool_member_append_capacity() else {
+            return Ok(false);
+        };
+        let receipts = self.placement_receipt_record_bytes()?.saturating_mul(count as u64);
+        let bodies = entries.iter().fold(0u64, |sum, (_, bytes)| {
+            sum.saturating_add(member.payload_append_cost(bytes.len() as u64))
+        });
+        let framed = bodies.saturating_add(receipts)
+            .saturating_add(member.payload_append_cost(root_len as u64));
+        if framed > MAX_FRAMED_BYTES {
+            return Ok(false);
+        }
+        // Use the ordinary root planner so framing, current Store work and
+        // fail-closed predecessor checks agree with execution. Charge all
+        // input bodies and receipts, even if some exact receipts are reused.
+        let mut plan = RootAppendPlan {
+            key, len: root_len, predecessor: None, placement: None,
+            protected_data: Some(protected_data),
+        };
+        let left = (|| {
+            let mut credit = self.batch_member_credit(IoClass::Data, &[0], count, true)?;
+            self.reserve_root_append(&mut plan, &[0], &mut credit)?;
+            Ok(credit[&0])
+        })();
+        match left {
+            Ok(left) => Ok(plan.predecessor.is_some()
+                && free.checked_sub(left)
+                    .and_then(|spent| spent.checked_add(bodies))
+                    .and_then(|spent| spent.checked_add(protected_data))
+                    .is_some_and(|spent| spent <= data_append_credit(capacity, free))),
+            Err(StoreError::NoSpace) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Prepare a root's immutable objects and publish the planned root under
     /// one mutable Pool borrow. The owner encodes the final root with the
     /// prepared member record frontiers at the size used before preparation. Only this
@@ -29992,6 +30057,29 @@ mod tests {
         drop(pool);
         let reopened = Pool::open(config, properties, &options).unwrap();
         assert_eq!(reopened.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"new"[..]));
+    }
+
+    #[test]
+    fn combined_filesystem_checkpoint_declines_class_qualified_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let mut pool = Pool::create(config, PoolProperties::default(), &StoreOptions::default())
+            .unwrap();
+        let root = Pool::canonical_root_key();
+        let key = ObjectKey::from_name(b"filesystem metadata with pending deletion");
+        let (_, receipt) = pool.put_with_receipt(IoClass::Metadata, key, b"retained").unwrap();
+        pool.put(IoClass::Data, root, b"prior").unwrap();
+        pool.sync_all().unwrap();
+        let entries = [(key, &b"retained"[..])];
+        assert!(pool.can_append_combined_filesystem_checkpoint(&entries, 4, 0).unwrap());
+        stage_pending_deletion_for_test(
+            &mut pool, IoClass::Metadata, &receipt, PendingDeletionPhase::Prepared,
+        );
+        let frontier = pool.raw_member_next_records();
+        assert!(pool.pending_deletion_for_subject(IoClass::Data, key).is_none());
+        assert!(!pool.can_append_combined_filesystem_checkpoint(&entries, 4, 0).unwrap());
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"prior"[..]));
     }
 
     #[test]

@@ -1805,23 +1805,29 @@ recovered the slice exactly twice. Leave admission policy unchanged.
 Trace summary SHA-256:
 `7c5a46b40436d0515fa3d8f0b60f942286b164630297556fd35a601e336ccee2`.
 
-**Taken — session eight, seal ordinary singleton filesystem publication.**
-Test one verified immutable dependency seal for transaction metadata and the
-new typed root on healthy default FUSE. Work in the local filesystem
-publisher and existing Pool dependency path; keep admission and reservation
-checks, exact readback, both selector syncs, and post-publication duties.
-Leave pressured refill, overwrite intent, mirror/EC, and VM-cut work with
-their owners. If the combined plan cannot preserve the existing admission
-and error boundary, keep the separate seals.
+**Seal ordinary singleton filesystem dependencies together.**
+The healthy default filesystem can write its transaction metadata, typed
+root, and immutable reclaim index and pages in one dependency batch. The
+Pool prices all candidate writes against append space and held reservations
+before writing. Ineligible work keeps the serial path; an attempted write
+failure does not retry through that path. Both selector syncs, exact
+readback, and the filesystem completion work remain in place.
 
-On installed `230a2d4f`, TideFS took 5.021 s through 128 file `fsync`s and
-eight directory `fsync`s versus OpenZFS 0.414 s (medians of three alternating
-runs on each). All six runs verified 135 paths and 631,857 bytes twice.
-TideFS used owner loss and OpenZFS used clean export/import, after timing.
-In a separate lossless trace, 127 of 128 file syncs made 21 member sync
-calls; filesystem-state publication accounted for 2.358 of the 3.972 s
-inside member sync calls. This motivates testing the dependency seal; it is
-not a result for the full archive or a matched crash comparison.
+The guarded trace took 15 member sync calls for 127 of 128 file `fsync`s,
+compared with 21 on the separate publisher. The trace saw both selector
+syncs for each publication. The 128-file run and a stock `tar` slice
+recovered both byte passes after immediate owner kill. The stock run checked
+1,064 paths, 6,195,882 bytes, and one symlink. A failed prepare and a failed
+second selector sync each returned `EIO` and preserved earlier acknowledgements
+on fresh mount. This tests exact owner loss, not VM or electrical loss.
+[FilesystemPublicationCredit.v](../proofs/local-root/FilesystemPublicationCredit.v)
+checks the conservative credit bound and refusal before attempt, not I/O.
+
+In the earlier alternating clean-parent bracket, median time through 128
+file and eight directory syncs moved from 3.85 to 3.32 seconds; individual
+runs overlapped. Stock `tar` plus sync was unchanged (5.73 versus 5.74
+seconds). The ordinary close bottleneck and OpenZFS gap remain. This is
+not a full archive or parity result.
 
 **Reuse the verified selector barrier for ordinary singleton roots.**
 After the root and its dependencies are written, the Pool reuses the second
