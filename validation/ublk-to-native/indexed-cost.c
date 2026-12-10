@@ -123,8 +123,42 @@ static int expect_io_error(const char *mode, const char *path)
     return 0;
 }
 
+// More than the 55 flat rows, spread across radix leaves. Keep the
+// original ublk data, a durable promoted prefix, and one new intent.
+static int promotion(const char *mode, const char *path)
+{
+    const int seed = !strcmp(mode, "promotion-seed");
+    const int grow = !strcmp(mode, "promotion-grow");
+    const int final = !strcmp(mode, "promotion-final");
+    const int verify_grow = !strcmp(mode, "promotion-verify-grown");
+    const int verify_final = !strcmp(mode, "promotion-verify-final");
+    if (!seed && !grow && !final && !verify_grow && !verify_final) return 2;
+    int fd = open(path, (seed || grow || final ? O_RDWR | O_DSYNC : O_RDONLY) |
+                         O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("promotion open");
+    uint64_t bytes;
+    if (ioctl(fd, BLKGETSIZE64, &bytes) || bytes != CAPACITY) fail("promotion size");
+    if (seed || grow || final) {
+        unsigned start = seed ? 0 : grow ? 20 : 80;
+        unsigned end = seed ? 20 : grow ? 80 : 81;
+        for (unsigned i = start; i < end; i++) put(fd, i * 4, i + 1);
+        if (fdatasync(fd)) fail("promotion fdatasync");
+    } else {
+        unsigned end = verify_grow ? 80 : 81;
+        for (unsigned b = 0; b < CAPACITY / BLOCK; b++) {
+            memset(expected, b % 4 == 0 && b / 4 < end ? b / 4 + 1 : 0, BLOCK);
+            if (pread(fd, actual, BLOCK, (off_t)b * BLOCK) != BLOCK ||
+                memcmp(expected, actual, BLOCK)) fail("promotion readback");
+        }
+        printf("M3B:promotion-exact rows=%u blocks=%u\n", end, CAPACITY / BLOCK);
+    }
+    if (close(fd)) fail("promotion close");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 3 && !strncmp(argv[1], "promotion-", 10)) return promotion(argv[1], argv[2]);
     if (argc >= 3 && !strcmp(argv[1], "checkpoint")) return checkpoint(argv + 2);
     if (argc == 3 && (!strcmp(argv[1], "reject-flush") || !strcmp(argv[1], "reject-read")))
         return expect_io_error(argv[1], argv[2]);
