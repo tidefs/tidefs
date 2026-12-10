@@ -1268,6 +1268,11 @@ block write replied. It waited on `f9f9aafc0` and on the two-fresh-leaf
 control. Direct reads and reopen verified the retained prefix, overwrite,
 and holes. Live admission rechecks the exact predecessor and capacity.
 
+**Taken — mounted ublk committed cross-leaf write planning (snajpagent):**
+capture only the fresh sources of a bounded write crossing one leaf boundary.
+Keep combined capacity admission and live predecessor checks; oversized,
+standalone, and clustered writes are unchanged.
+
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
