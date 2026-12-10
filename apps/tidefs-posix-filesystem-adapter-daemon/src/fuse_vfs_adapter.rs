@@ -5800,7 +5800,8 @@ impl FuseVfsAdapter {
         let raw_flags = attr.flags.to_raw_flags();
         enforce_immutable_guard(raw_flags)?;
         enforce_append_only_write_guard(raw_flags, attr.posix.size == 0)?;
-        engine.check_write_admission(data.len() as u64)?;
+        // The detached admission checks policy and writable authority without
+        // claiming the append frontier. Normal fallback checks its own gate.
         let data = Arc::<[u8]>::from(data);
         Ok(engine.begin_deferred_write(&handle, Arc::clone(&data))?
             .map(|pending| HostFileWrite { pending, data, handle, direct }))
