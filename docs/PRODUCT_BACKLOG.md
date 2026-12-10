@@ -15526,11 +15526,30 @@ advance one pinned pack per tick; exact remote readback and bounded retry
 remain in force. This does not collect old remote objects, qualify a remote
 authoritative tier, or improve ordinary durable-write performance.
 
-**Taken — session 926a, live auxiliary recovery after link sync fails.**
-On Linux named ublk local `--pack-follow`, retain the unconfirmed pack's
-create-time inode for retirement without detach, then recover the current
-view at the same project quota. No change to one-shot output, remote
-custody or authoritative packs.
+**Live local follow recovers after a failed pack link sync.** A Linux
+`--pack-follow` worker now retires its own unconfirmed inode after a
+post-link directory `EIO`, then retries the current root with backoff.
+The failed pack supplies no read receipt. A missing or replaced name
+still stops the worker. One-shot copies, S3 mirroring, and the authority
+of the member are unchanged.
+
+On Linux `7.0.0-44-generic`, the original ublk descriptor accepted a
+synced overwrite while the directory sync was held. The control stopped
+with the failed pack still charged at the 16 KiB ext4 project limit.
+The fix unlinked it live. An independent descriptor kept the charge
+until closed; the same ublk device then read from the newly allocated
+pack without another write. After owner `SIGKILL`, separate attaches
+verified the live and retained snapshot bytes. The sibling stayed open
+and exact. The existing unlink-sync and quota controls also passed.
+Rocq checked custody and exclusion of a failed pack from readable
+placement; ext4 provided the actual allocation boundary.
+
+Verified build `65ce534438cf`; CLI SHA-256
+`f1004aa2e9e19a0126640550190224a145dd41f77e78b8281ccf83e4f6d6ae37`.
+Link-sync log SHA-256
+`320312ece591edd578efa4475171ce38fffdd059662a739397e2ff5d0470bf66`.
+This covers auxiliary reuse and owner loss, not physical power loss or
+an authoritative S3 tier.
 
 **Live auxiliary retirement survives a failed directory sync.** On Linux
 `7.0.0-44-generic`, the old ublk follow worker stopped after a single
