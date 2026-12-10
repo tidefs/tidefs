@@ -4211,6 +4211,10 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
+**Taken — snajpagent, bounded raw checkpoint publication:** cap positioned
+transfers for online inventory metadata and span selection. Preserve the
+publication fence, mandatory selector repair, and cold recovery.
+
 The serial raw checkpoint relocator now submits each copy transfer once.
 Fresh 32 MiB Linux loop-device runs kept the healthy 384 KiB write and exact
 read ranges. An interrupted source read, a simulated 100-byte result from
