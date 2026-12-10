@@ -1242,6 +1242,13 @@ Paired run log SHA-256:
 Integrated log SHA-256:
 `cabe98eaf1310222b6847dfbbaeaa9fb4a8f4f909a0fbf7279a8ca848d880e29`.
 
+**Taken — session three, mounted intent serialization:** remove redundant
+serialization and copying in namespace and metadata intent append. Use the
+canonical encoding for pressure accounting and keep the same prequeue checks,
+replay bytes, batch bounds, replies and barriers. Compare ordinary Linux FUSE
+create plus periodic directory sync and exact recovery. This does not claim
+read-only replay, close/writeback, or a new `fsyncdir` publication policy.
+
 **Mounted create-intent replay preserves the parent directory change.** On a
 128 MiB Linux loop member, an ordinary FUSE owner stopped after the directory
 intent prefix was synced but before the full filesystem root was published.
