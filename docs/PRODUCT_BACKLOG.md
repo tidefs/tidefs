@@ -5816,10 +5816,14 @@ receipt; dirty close and provider-loss fencing stayed on their existing
 paths. The matched sample reduced close latency but remained well
 behind OpenZFS. See the [clean close controls and timing](../validation/performance/hosted-singleton/CLEAN-FLUSH.md).
 
-**Taken — snajpagent, current singleton scratch reservation.** Test the
-placement-derived size and a failed reservation on the current ordinary
-mounted Data path. Do not change combined checkpoint preparation,
-allocation policy, or publication.
+**The current ordinary singleton can refuse scratch before writing.**
+On a private build from `tidefs/tidefs@c7c5c66e2`, the placement plan
+matched the 16,880,609-byte append with and without pre-sizing. In two
+forced reservation failures, `fsync` returned `ENOSPC`, the full member
+image hash stayed unchanged, and cold reopen recovered the predecessor.
+See the [current-source reservation checks](../validation/performance/hosted-singleton/DIRECT-INGEST.md#check-the-reservation-on-the-current-source).
+The probe did not change release behavior or choose a public allocation
+failure policy.
 
 **The plain direct-ingest plan sized append scratch exactly in QA.**
 A private FUSE build reserved 16,880,609 bytes from the existing payload
