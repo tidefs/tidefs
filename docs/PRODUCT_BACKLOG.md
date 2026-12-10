@@ -15390,6 +15390,13 @@ and a damaged staged copy could not displace its predecessor. The CLI/FUSE
 regression recovered the live file, guard and snapshot after 128 synced
 1 MiB overwrites and owner kill. No new capacity or performance claim.
 
+**Taken — session three, fence a checkpoint on a divergent raw prefix.**
+If a completed online predecessor replay disagrees with the live index,
+retirement set, or append frontier, require reopen before more writes. A
+transient positioned-read error is still retryable. Verify both on a Linux
+loop member without changing selector order or geometry. Other owners retain
+ublk selector error reporting and shared mounted prepare.
+
 **Completed — funded partial raw deletion (`3f2de55ae`).** A plain raw
 singleton now completes the longest verified prefix that fits its existing
 handoff and retirement records. The remainder stays queued. With exactly
