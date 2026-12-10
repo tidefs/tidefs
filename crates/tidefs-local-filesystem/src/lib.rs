@@ -23805,6 +23805,58 @@ mod recovery_integration_tests {
         assert_eq!(fs.filesystem.intent_log.pending_flush_count(), 0);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cached_grouped_intent_anchor_does_not_authorize_a_durable_flush() {
+        use std::os::unix::fs::FileExt;
+
+        let tmp = TempDir::new().unwrap();
+        let image = tmp.path().join("member.img");
+        let disk = std::fs::File::create(&image).unwrap();
+        disk.set_len(64 << 20).unwrap();
+        drop(disk);
+        let mut fs = LocalFileSystem::open_with_block_devices(
+            tmp.path().join("meta"),
+            std::slice::from_ref(&image),
+            StoreOptions::durable(),
+            RootAuthenticationKey::demo_key(),
+        ).unwrap();
+        let (entry, inode) = namespace_create_fixture(&mut fs, "buffered-anchor");
+        fs.set_auto_commit(false).unwrap();
+        fs.filesystem.intent_log = IntentLog::with_config(IntentLogConfig {
+            max_batch_entries: 3,
+            pressure_depth_threshold: 4,
+            ..IntentLogConfig::default()
+        });
+        assert_eq!(fs.namespace_create_group_commit_intent(
+            ROOT_INODE_ID, entry.clone(), &inode, 1,
+        ).unwrap(), IntentLogReplyState::ReplyEligible);
+        let cached = fs.filesystem.grouped_intent_anchor.as_ref().unwrap();
+        let key = cached.root.object_key;
+        let offset = fs.store.pool().raw_primary_store().location_of(key).unwrap().payload_offset;
+        let disk = std::fs::OpenOptions::new().read(true).write(true).open(image).unwrap();
+        let mut original = [0];
+        disk.read_exact_at(&mut original, offset).unwrap();
+        disk.write_all_at(&[original[0] ^ 1], offset).unwrap();
+        disk.sync_data().unwrap();
+
+        // The live index has not observed the media fault. The second
+        // request can be buffered, but cannot create durable replay state.
+        assert_eq!(fs.namespace_create_group_commit_intent(
+            ROOT_INODE_ID, entry.clone(), &inode, 2,
+        ).unwrap(), IntentLogReplyState::ReplyEligible);
+        assert_eq!(fs.filesystem.intent_log.pending_flush_count(), 2);
+        assert!(fs.namespace_create_group_commit_intent(ROOT_INODE_ID, entry, &inode, 3).is_err());
+        assert!(fs.flush_mounted_intents(true).is_err());
+        assert_eq!(fs.filesystem.intent_log.pending_flush_count(), 2);
+        assert!(fs.filesystem.grouped_intent_anchor.is_none());
+
+        disk.write_all_at(&original, offset).unwrap();
+        disk.sync_data().unwrap();
+        fs.flush_mounted_intents(true).unwrap();
+        assert_eq!(fs.filesystem.intent_log.pending_flush_count(), 0);
+    }
+
     #[test]
     fn mounted_deferred_mutation_limit_sets_intent_bounds() {
         let tmp = TempDir::new().expect("tempdir");
