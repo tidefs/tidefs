@@ -5460,6 +5460,11 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, queued mounted selector barriers:** send a woken
+full `fsync` through the same continuation as fresh ingress, keeping its
+reply credit through completion. Verify ordered selection on two held
+selectors; no claim over standby, reclaim, or kernel writeback.
+
 **Mounted selector continuation, private candidate:** with the exact
 `fsync` reply parked, a second ordinary 64 KiB WRITE on the same raw
 singleton reached stable media without publishing a receipt or replying.
