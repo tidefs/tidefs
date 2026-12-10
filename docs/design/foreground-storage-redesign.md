@@ -216,23 +216,108 @@ readback of all inherited debt before each acknowledgement, bound and
 move the strict read work outside the owner instead; do not hide the
 change in a cache hit.
 
-**Is this good enough?** Charge both bytes and rows to each dataset and
-the Pool, with separate progress credit for folding. Set a hard replay
-bound and pace additions before reaching it. An idle fold is not a
-progress guarantee; verify it under sustained writes and under an
-unavailable member. Do not silently drop debt or make a foreground sync
-perform an unbounded fold. The cheap-host target is work proportional
-to the changed rows without new threads or an unbounded hot cache. The
-wide-system target is independent progress across pools and datasets,
-with bounded extra replay work per Pool; megabytes of new debt in one
-operation still need admitted space and ordered publication. A per-dataset
-limit alone does not bound total replay: charge both batches to a Pool
-limit, and the jobs that fold them to the host worker budget. Give a
-fold a turn before the active batch fills, and refuse rather than
-spin if repeated same-key updates keep a lifetime ineligible to retire.
-Reserve for a base path split as well as the new delta. An immutable
-tree only helps if the cost of the new paths fits the grant even when
-the inserts land in different leaves.
+#### Fund replay and fold separately
+
+Before issuing a debt-producing write, charge the exact worst-case
+addition in rows and encoded bytes. Include selected frozen and active
+rows and unselected grants in both the dataset and Pool replay limits.
+On selection, move the grant to the selected charge; do not count it
+twice. Begin scheduling freeze or fold when less than one maximum
+admitted addition remains under any applicable limit: active batch,
+dataset, or Pool. Recheck all hard limits at admission. Freeze changes
+which batch owns the charge, not its total. Only a selected fold drops
+the charge for its exact prefix.
+
+At a freeze, close that batch to new grants. Collect the grants already
+bound to it before selecting the freeze; do not silently reparent a
+posted addition. This waits off the owner and need not stop admissions
+on other routes. If the freeze cannot complete, its replay and placement
+obligations still hold.
+
+Replay credit is not reusable space. Before granting a new addition,
+the Pool must cover the foreground append and existing holds, and still
+fund the freeze and **every admitted fold row** at a conservative
+one-row turn cost. Reserve actual legal placements on each required
+member in the initial singleton design, not just a Pool-wide sum. For
+an insertion-only immutable tree with a maximum admitted input height
+`H` (levels on a root-to-leaf path), budget up to two output nodes per
+old level and one new root. Price pending rows at that ceiling even if
+the tree is currently shorter. Prove the height ceiling from the key
+space or from node occupancy and the maximum admitted base cardinality;
+do not discover at fold time that admitted rows can no longer fit the
+tree. Also charge frames, receipts, commit and selector work, and any
+span transition. Charge each occupied or admitted batch separately,
+including a future freeze for the active batch. The Pool withholds
+append credit in a legal window; it does not leave holes for raw replay
+to cross. Keep that credit tied to the current layout until a successor
+can cover the same obligations and any retained predecessor. Bound
+authenticated reads and scratch separately. Use an authenticated batch
+directory and cursor so the fold can open its oldest chunk without
+rereading the others. A multi-row turn may share work but cannot spend
+the suffix's reserve. If the quote does not fit, admit a smaller batch
+or decline before issue. Check arithmetic and revalidate the plan at
+selection.
+
+One funded step cannot guarantee a second. A fold spends bytes; it does
+not mint reusable space. After a successful turn, release the folded
+prefix's replay charge. Count old nodes or delta frames as reusable only
+after the Pool verifies retirement, retained-root and pin release, and
+the placement allocator exposes that space. A clean pre-issue refusal
+returns unused grants. A posted failure keeps its charge and custody
+until collected. Collection returns only credit the allocator can prove
+unspent; an uncertain selection keeps replay charged and requires
+recovery. Reconstruct the charge and legal placements before resuming
+admission; do not recreate claims on a new roster by scaling a byte sum.
+If preparation spent part of a turn without selecting, reprice the
+remaining batch against the new window. Do not retry on the original
+quote. An active append does not invalidate a prepared fold. It cannot
+race the final Pool selection: capture the current active head there and
+publish both changes in the Pool's established order.
+
+Use the existing host lanes, with at most one fold in flight per Pool.
+An eligible Pool gets a maintenance turn before more debt is admitted
+past its soft limit; rotate among eligible datasets so a hot dataset
+cannot claim every turn. Issue only with a completion slot and a grant
+that covers a nonempty prefix. On a stalled member stop new debt on
+that route once the grant no longer fits. Do not retry in a busy loop or
+release posted I/O's pins before terminal collection. Leave an issue
+and completion slot for an unrelated ready Pool when the host budget
+permits; one stalled member must not own every slot. On a host with
+only one eligible slot, do not claim independent media progress while
+that slot is held. Writes sharing a blocked member or a depleted Pool
+limit may also wait. Keep pending foreground admissions bounded, and
+report resource pressure rather than acknowledge unadmitted work.
+
+If repeated same-key updates stop an otherwise eligible retirement,
+defer only new debt additions naming that exact key before they issue.
+Drain already admitted same-key additions, fold the remaining rows for
+that key in order, and run the live retirement check. Release the key
+after success, a clean refusal, or timeout before issue. After issue,
+timeout cancels the waiter, not the exclusion needed by the posted
+operation; keep it through terminal collection or recovery. A snapshot
+or live reader may make the key ineligible even after the fold. A key
+fence proves no absence and grants no right to retire; it is not a
+Pool-wide pause.
+
+[ReclaimFoldAdmission.v](../../proofs/local-root/ReclaimFoldAdmission.v)
+checks aggregate replay charges, protection of held append credit,
+funding for the frozen suffix, decreasing rank on successful turns and
+the scope of a hot-key refusal. It assumes a valid placement price and
+does not prove scheduling fairness, device completion, or steady-state
+physical reuse.
+
+**Is this good enough?** This removes work proportional to the old
+queue from ordinary debt-producing writes, but it can overprice sparse
+updates on a cheap small member. For example, with three tree levels
+and 2 KiB maximum node bodies, reserving 64 rows at seven nodes per
+row charges 896 KiB for node bodies alone. That is a quote example, not
+the format or a measured threshold. If it is too costly, batch nearby
+keys under one proved joint path price or lower the active limit. Never
+discount shared paths based only on typical key locality. Measure held
+bytes per admitted row and test sustained pressure on one member. A
+wide Pool needs placement-bound credits, independent host lanes, and
+bounded replay; a local-only result cannot establish an EC or Ceph
+win. Do not use a larger reserve to hide a deficit in physical reuse.
 
 For a mounted trial, hold a fold after it authenticates a frozen
 prefix. Append a newer value for the same key and debt for a different
@@ -241,8 +326,12 @@ must recover the same effective rows, and retirement evidence for the
 old value must not remove the replacement. Corrupt an untouched base
 page on a disposable image and check that ordinary reopen refuses
 without picking a predecessor. Use a healthy control to show that this
-refusal was not caused by the fixture. Measure foreground p95, fold and
-retirement progress, and cold reopen as old debt grows. Re-run the
+refusal was not caused by the fixture. Withhold a member completion
+until one Pool reaches its hard limit; check no new unfunded append,
+no fold credit returned early, and progress on a distinct live Pool.
+Replenish physical credit through verified reuse, then show that debt
+returns below the soft limit. Measure foreground p95, held bytes, fold
+and retirement progress, and cold reopen as old debt grows. Re-run the
 matched OpenZFS gate; fewer calls alone are not acceptance. Coordinate
 the mounted trial with the overwrite receipt owner rather than creating
 another selecting path.

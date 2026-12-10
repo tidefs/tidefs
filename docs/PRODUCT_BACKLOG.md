@@ -6696,10 +6696,12 @@ and `ReclaimDebtFold.v` check ordered replacement, bounded admission,
 concurrent additions during a fold, and selected-state refusal. The
 mounted writer, allocator, selector, and shipped recovery are unchanged.
 
-**Taken — snajpagent, reclaim fold progress admission (design only).**
-Check aggregate replay limits and reserve the next bounded fold turn
-without spending held foreground space. This does not claim the mounted
-overwrite receipt, raw placement, selector, or retirement implementation.
+**Reclaim fold progress admission, design only.**
+[The fold admission design](design/foreground-storage-redesign.md#fund-replay-and-fold-separately)
+and `ReclaimFoldAdmission.v` separate replay limits from safe physical
+placements. One funded turn does not fund the batch; reserve the freeze
+and remaining rows before admitting debt. Neither model nor design changes
+the existing writer, selector, or retirement implementation.
 
 **Shipped reclaim recovery baseline.** On Linux FUSE, after 64
 acknowledged overwrites and owner loss, the unmodified shared-prepare
