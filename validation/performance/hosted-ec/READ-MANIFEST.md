@@ -55,3 +55,6 @@ or attached datasets. Inode and namespace admission still use the owner.
 | Manifest damage | `db65605c1f33b264c51410bb2cbffb58ca33961c5787afb609c5dc228a97451a` |
 | Manifest cancellation | `be9bf11da623b80df139841830ccce67cc947116b409ab6eafe595facd410915` |
 | Ordinary comparison | `9dcf642d2571758eb2e50f043f2f19339cea4920ece37a0416557ece20dfa576` |
+
+The [layout-only follow-up](READ-LAYOUT-ONLY.md) checks reads that need
+no chunk after the manifest has been verified.
