@@ -15586,11 +15586,28 @@ advance one pinned pack per tick; exact remote readback and bounded retry
 remain in force. This does not collect old remote objects, qualify a remote
 authoritative tier, or improve ordinary durable-write performance.
 
-**Taken — session 926a, local auxiliary retiring header read.** Test an
-`EIO` before unlink while checking the header of the held create-time inode.
-Keep the original Linux ublk attachment and ext4 quota fixed, retry exact
-inspection with bounded pacing, and confirm reuse and separate cold recovery.
-No change to completed mismatch, namespace authority, or S3 behavior.
+**Live local pack retirement retries a header read `EIO`.** Linux local
+follow keeps the original inode queued and backs off before checking it
+again. Unlink still requires an exact name, inode, length, link count and
+header. A completed mismatch stops the worker and credits no space.
+
+The Linux `7.0.0-44-generic` ublk control accepted a synced overwrite but
+stopped after one injected header read error. The fix retried three times
+with the old pack still named and charged at the 16 KiB ext4 project
+limit. A successful read authorized exact retirement; the replacement
+fit after the last external descriptor closed, on the same ublk device
+and without another write. After owner `SIGKILL`, separate attaches
+verified live and snapshot bytes. A second run corrupted the header
+before retry succeeded: zero retirements were credited and the old inode
+stayed named. Both runs left the sibling open and exact. The post-link
+and post-unlink sync controls passed as well. This does not change S3
+retirement, authoritative allocation, or the on-disk format.
+
+Verified build `a111f9a4ff33`; CLI SHA-256
+`30fe00dfed638c25fa61cde23138832a23c98ea99b8aeffb224bd2966ba852a0`.
+Header retry and mismatch logs SHA-256:
+`949f0dbe3f2095327d0c56af815593578858821172077b9ec76c3afcf54f4faa`,
+`9a1cb58a5cbd3152b57e8555d1043bf30c8a180ce70f9244abb446e1559f7049`.
 
 **Live local follow recovers after a failed pack link sync.** A Linux
 `--pack-follow` worker now retires its own unconfirmed inode after a
