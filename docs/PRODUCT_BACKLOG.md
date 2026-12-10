@@ -12634,6 +12634,14 @@ retirement still stopped at copy two on the 256 MiB Linux loop gate:
 257,687,552 first-copy bytes and zero replacement bytes in both profiles.
 Neither run reached cold copy recovery.
 
+**Taken — session three, compact raw inventory staging:** remove the
+fixed eight-byte charge for addresses, lengths and births that need fewer
+bytes. Keep the existing authenticated inventory, exact index and recovery
+checks, with no predecessor-page dependency and no change to the working
+reserve or mounted admission. Verify the staging difference and refusal of
+damaged inventory on Linux loop media, then run the ordinary full-copy gate.
+This does not overlap predecessor read submission or selector ownership.
+
 **Not shipped — inventory pages grouped by record address.** The private
 `4a7a4cd2` trial selected 23 paged checkpoints in strict mode and 28 in
 writeback on the unchanged 256 MiB Linux loop gate. The first paged
