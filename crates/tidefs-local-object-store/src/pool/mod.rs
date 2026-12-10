@@ -23104,6 +23104,31 @@ mod tests {
     }
 
     #[test]
+    fn direct_raw_receipt_publication_requires_exact_wire_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let mut pool = Pool::create(config, PoolProperties::default(), &StoreOptions::default())
+            .unwrap();
+        assert!(pool.devices[0].has_single_raw_receipt_slot());
+        let key = ObjectKey::from_name(b"single raw publication readback");
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, b"published").unwrap();
+        pool.verify_placement_receipt_publication(&[0], &receipt).unwrap();
+
+        let receipt_key = placement_receipt_object_key(key);
+        let mut different_wire = receipt.encode().unwrap();
+        // The replicated policy's reserved byte is ignored during decode.
+        let reserved = PLACEMENT_RECEIPT_MAGIC_V3.len() + 32 + 8 + 8 + 3;
+        assert_eq!(different_wire[reserved], 0);
+        different_wire[reserved] = 1;
+        assert_eq!(PlacementReceipt::decode(&different_wire), Some(receipt.clone()));
+        pool.devices[0].put_pool_internal(receipt_key, &different_wire).unwrap();
+        assert_invalid_options_reason_contains(
+            pool.verify_placement_receipt_publication(&[0], &receipt),
+            "did not converge across physical copies",
+        );
+    }
+
+    #[test]
     fn receipt_publication_verifier_requires_every_write_time_copy() {
         let root = temp_dir("receipt-publication-all-copies");
         let _ = std::fs::remove_dir_all(&root);
