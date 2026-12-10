@@ -1404,8 +1404,9 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
     let reuse_namespace =
         prior_manifest.is_some() || matches!(content, ManifestContent::Prevalidated(_));
     let mut manifest_entries = Vec::new();
+    let mut current_bytes = Vec::new();
     for inode in state.inodes.values() {
-        let current_bytes = try_encode_inode(inode)?;
+        encode_inode_into(inode, &mut current_bytes)?;
         let clean_key = if !reuse_namespace || state.dirty_inodes.contains(&inode.inode_id) {
             None
         } else {

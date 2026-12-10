@@ -1048,28 +1048,35 @@ fn decode_xattr_btree_root_v1(decoder: &mut Decoder) -> Result<BTreeMap<Vec<u8>,
 
 pub(crate) fn try_encode_inode(inode: &InodeRecord) -> Result<Vec<u8>> {
     let mut out = Vec::new();
+    encode_inode_into(inode, &mut out)?;
+    Ok(out)
+}
+
+/// Encode only this inode, replacing any bytes left by the preceding use.
+pub(crate) fn encode_inode_into(inode: &InodeRecord, out: &mut Vec<u8>) -> Result<()> {
+    out.clear();
     out.extend_from_slice(&INODE_MAGIC);
-    push_u16(&mut out, FILESYSTEM_FORMAT_VERSION);
-    push_u16(&mut out, u16::from(inode.xattr_storage_kind));
-    push_u64(&mut out, inode.inode_id.get());
-    push_u64(&mut out, inode.generation.get());
-    push_u32(&mut out, inode.kind().as_u32());
-    push_u32(&mut out, inode.mode);
-    push_u32(&mut out, inode.uid);
-    push_u32(&mut out, inode.gid);
-    push_u32(&mut out, inode.nlink);
-    push_u32(&mut out, u32::from(inode.dir_storage_kind));
-    push_u64(&mut out, inode.size);
-    push_u64(&mut out, inode.data_version);
-    push_u64(&mut out, inode.metadata_version);
-    push_u32(&mut out, inode.rdev);
-    push_i64(&mut out, inode.posix_time.atime_ns);
-    push_i64(&mut out, inode.posix_time.mtime_ns);
-    push_i64(&mut out, inode.posix_time.ctime_ns);
-    push_i64(&mut out, inode.posix_time.btime_ns);
+    push_u16(out, FILESYSTEM_FORMAT_VERSION);
+    push_u16(out, u16::from(inode.xattr_storage_kind));
+    push_u64(out, inode.inode_id.get());
+    push_u64(out, inode.generation.get());
+    push_u32(out, inode.kind().as_u32());
+    push_u32(out, inode.mode);
+    push_u32(out, inode.uid);
+    push_u32(out, inode.gid);
+    push_u32(out, inode.nlink);
+    push_u32(out, u32::from(inode.dir_storage_kind));
+    push_u64(out, inode.size);
+    push_u64(out, inode.data_version);
+    push_u64(out, inode.metadata_version);
+    push_u32(out, inode.rdev);
+    push_i64(out, inode.posix_time.atime_ns);
+    push_i64(out, inode.posix_time.mtime_ns);
+    push_i64(out, inode.posix_time.ctime_ns);
+    push_i64(out, inode.posix_time.btime_ns);
     match inode.xattr_storage_kind {
-        0 => encode_xattr_bundle_v1(&mut out, &inode.xattrs),
-        1 => encode_xattr_btree_root_v1(&mut out, &inode.xattrs)?,
+        0 => encode_xattr_bundle_v1(out, &inode.xattrs),
+        1 => encode_xattr_btree_root_v1(out, &inode.xattrs)?,
         _ => {
             return Err(FileSystemError::Decode {
                 object: "local filesystem inode",
@@ -1077,9 +1084,9 @@ pub(crate) fn try_encode_inode(inode: &InodeRecord) -> Result<Vec<u8>> {
             })
         }
     }
-    push_u64(&mut out, inode.subtree_rev);
-    push_u64(&mut out, inode.dir_rev);
-    Ok(out)
+    push_u64(out, inode.subtree_rev);
+    push_u64(out, inode.dir_rev);
+    Ok(())
 }
 pub(crate) fn decode_inode(bytes: &[u8]) -> Result<InodeRecord> {
     let mut decoder = Decoder::new("local filesystem inode", bytes);
