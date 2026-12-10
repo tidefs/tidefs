@@ -143,3 +143,10 @@ a disposable raw virtio disk and verifies the seeded volume across a clean
 ublk detach and reopen. It then requires the CLI and module to leave the
 native device unregistered. A successful refusal check is not a native
 handoff pass.
+
+To reproduce the native indexed-height refusal, run `--profile
+native-height-refusal`. It seeds a shallow index through ublk, attempts
+an in-capacity write past the old index span through the native block
+device, and requires `EOPNOTSUPP`. It then checks all blocks and the
+unchanged digest before and after reopening through ublk. This profile
+is a negative baseline, not a passing product gate.
