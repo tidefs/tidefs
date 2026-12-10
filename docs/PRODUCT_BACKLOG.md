@@ -13390,6 +13390,11 @@ ordinary native Pool import.
 | Native module SHA-256 | `9a3f5bc77b16750c65ad90100d0464b3f2b55b214f6b3a64b098bc962714843d` |
 | Installed zero-write, cut, fault and comparison evidence SHA-256 | `f70ed7b6d898f671f61254feb2c3895a58e61c18cab8d204cc42633b0fbc5d35` |
 
+**Taken — release integration (b851), cold replay before native index growth is sealed.**
+Cut after the first acknowledged height-growing intent, before any native
+checkpoint. Verify that ublk replays the pending write and can reopen the
+sealed successor. Include a prefix that also removes an old index row.
+
 ### M3: grow the native replayable index on an in-capacity write
 
 The native writer reserves the new base-zero index pages before it
