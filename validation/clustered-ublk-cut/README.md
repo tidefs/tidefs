@@ -35,6 +35,11 @@ libc. Use `--accel tcg` only when hardware acceleration is unavailable.
 The output directory must not exist; keep several GiB free on the test host.
 The default 1,536 MiB member size is independent of the exported 64 MiB
 volume. `--blocks 8 --member-mib 192` is a smoke test, not the gate.
+Before a run with `--seed-install-interrupt`, `--member-rebuild`, or
+`--rebuild-promoted-member`, check that `strace -V` succeeds in the
+same `PATH` that launches the runner. The runner stages that tracer
+and its shared libraries in the guest. Without it, the scenario stops
+before any guest boots and provides no recovery evidence.
 
 Keep the CLI checksum, timings and console logs with the package provenance.
 A passing console ends with `PASS: 1024 exact blocks after all three voter
@@ -42,9 +47,9 @@ machines restarted`. Do not count a Cargo-built CLI as installed-package
 evidence; pass the actual package output without stripping or modifying it.
 
 Run the same command with `--seed-install-interrupt --blocks 1 --member-mib
-192` to check interrupted provisioning on one disposable Linux voter. This
-scenario requires `strace`. It kills the installed installer at the payload
-sync, then requires seed discovery and a retry on the nonblank disk to fail.
+192` to check interrupted provisioning on one disposable Linux voter. The
+runner kills the installed installer at the payload sync, then checks that
+seed discovery and a retry on the nonblank disk fail.
 
 ## Prepare the initial voter media
 
