@@ -2386,6 +2386,10 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
+**Taken — detached aligned-growth manifest reads (snajpagent):** move the
+predecessor manifest read out of the Pool owner for already-admitted bounded
+FUSE appends and extensions. Do not change write eligibility or publication.
+
 **Detached aligned-overwrite manifest reads:** bounded, same-size aligned
 FUSE overwrites can verify the predecessor manifest under a lease before
 encoding. Seal uses it only if the dirty image, base and exact allocation
