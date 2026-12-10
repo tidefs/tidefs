@@ -1640,12 +1640,28 @@ and periodic sync (control / candidate, repeated). All four recovered
 the patch off `master`. Log SHA-256:
 `61854e5440da79d3820e3e175c39199fd86cf98254b5b9e76d7474eaf41105d2`.
 
-**Taken — session three, mounted clean close.** Remove redundant FUSE
-inode attribute invalidation after an ordinary close whose flush did not
-change filesystem metadata. Keep dirty and errored flush behavior, lock
-release, directory fsync and writeback ownership intact. Measure the
-installed Linux wide-create path on both arms and cold-recover the exact
-namespace. This is separate from optional reply-cache admission.
+**Mounted clean close skips redundant inode invalidation.** The selected
+filesystem owner reports whether the flush materialized buffered writes.
+Only an unchanged flush can keep cached attributes. Other engines still
+invalidate unless they can report the same fact. Dirty ownership, lock
+release and the explicit fsync barrier are unchanged.
+
+The Linux FUSE trace observed one attribute invalidation before the change
+and none after a clean close. A dirty close sent one notification on both
+builds. Closing a duplicate descriptor released a POSIX lock, and the
+synced names and bytes were exact after the owner was killed. Two paired
+158,192-name create-and-sync runs took 31.676 / 30.144 / 30.843 / 30.566 s
+(control / candidate, repeated). All four recovered 158,193 names and
+128 MiB exactly after two owner kills. On the integration build, the same
+workload took 30.399 s and recovered exactly. The change removes an observed
+kernel round trip; its end-to-end gain was 0.9–4.8% in these two pairs.
+
+The full-feature filesystem check and focused mounted flush suites passed.
+`MountedCloseFlush.v` checks when the adapter may skip invalidation and
+that flush does not retire dirty ownership, not the Rust or kernel.
+Create and close still dominate this workload. This does not establish
+OpenZFS parity or physical power-loss durability. Delivery QA log SHA-256:
+`b3c27bbef03adf201e4e80534a541aad0d41aabd93fcce474c1e4c1ba1f84e51`.
 
 **Mounted commits pack adjacent empty file inodes.** An immutable inode
 object carries up to 64 consecutive inode records and at most 16 KiB.
