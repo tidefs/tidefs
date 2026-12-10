@@ -14936,10 +14936,26 @@ either receipt selector erased, refused without writes with both erased,
 and recovered from two standalone owner losses during startup. The focused
 Pool regression also read exact bytes through a pending replacement without
 changing the member images. `MountLabelActivation.v` checks the admission and
-read-only rules; it does not model device durability. The landed revision
-adds a concurrent online checkpoint transfer change to that tested build.
-These are nested-VM cuts and a startup fix, not physical power-cut or
-OpenZFS performance qualification.
+read-only rules; it does not model device durability. The exact landed
+`bc51c8acf` release (CLI SHA-256
+`b260c658c51e46672efbd8bf256cb45eac0398fbc9d754a0397be8234bff58e6`)
+passed the same tests including the concurrent online checkpoint transfer
+change. These are nested-VM cuts and a startup fix, not physical power-cut
+or OpenZFS performance qualification.
+
+A separate six-arm diagnostic on that landed release alternated 160 direct
+4 KiB QD1 writes with `fsync` after each write on ordinary standalone ublk
+and OpenZFS, using the same nested NVMe setup. All arms verified exact bytes
+before close and after reopen. TideFS lost in each pair: its median run
+reached 63.83 writes/s at 25.948 ms p95, versus 170.59 writes/s and 13.922 ms
+for OpenZFS. TideFS issued 487 backing flushes per arm; OpenZFS issued 165.
+The large timing variation rules out using this run to infer a regression
+against the previous baseline. The summed scheduled runtime of the TideFS
+owner threads was 2.80–7.71 ms per request. This includes all owner threads,
+not execution time on one request’s critical path. Reducing runnable queue
+wait or eliminating one flush alone is not demonstrated to close the gap.
+Exact crash and diagnostic output manifest SHA-256:
+`5b4ed8d24ac4aa3997632042b67fb0aae5814a9e2cf83e0d7e0cd3ad5ffcaf3d`.
 
 **Taken — session 926a, per-dataset intent for ordinary named ublk.** The
 standalone singleton experiment measures the durable-write path; its one
