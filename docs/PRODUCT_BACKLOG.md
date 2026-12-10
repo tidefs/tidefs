@@ -18535,6 +18535,30 @@ five owns the exact mounted charge and its revalidation after the first
 publication, including the accounting suffix. Keep the current reserve
 until the corresponding banks are actually selected and verified.
 
+**Private paired refill — select and recover the inventory workspace.**
+`323767c14` authenticates the exact following inventory range in the
+first descriptor. After following selection the old inventory becomes
+the standby. Body allocation and replay exclude the selected standby
+without treating it as a recovered continuation quote. The current flat
+control reserve and both selector barriers are unchanged. This branch
+changes the private descriptor encoding, not the format on `master`.
+
+`72625a2d5` passed on fresh 32 MiB Linux loop devices. After staging and
+syncing the next inventory, the old selection still read its own bytes.
+After one selector write, recovery read the new inventory, kept the old
+bank out of allocation, and repaired the selector mate. Removing the
+standby exclusion reproduced the bad allocation range in this test.
+The paired Store and Pool cases also passed on loop: cold Store opens
+saw the actual standby addresses, both appends, the detached body and
+held records. Six paired, three extent and 32 raw checkpoint tests and
+release all-targets checking passed. Rocq checked interval arithmetic;
+selector recovery and I/O were tested, not proved. These cases do not
+qualify the mounted six-copy workload or justify a reserve cut. The
+mounted path still needs its exact publication charge and accounting
+suffix at the selected frontier. Handoff (base `820e83b43`):
+`~/tidefs-session-handoffs/refill-selected-workspace-72625a2d5.bundle`,
+SHA-256 `6f728863b471ede2ba5b9acc062b3597bc0bea7efd5916cb180ac9340f1c45bd`.
+
 **Private paired refill — keep the following publication out of body
 placement.** `45cf58a39` holds the following append, inventory and copy
 destinations when the first selector is installed. It keeps those bytes
