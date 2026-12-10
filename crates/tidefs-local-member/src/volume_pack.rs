@@ -245,6 +245,54 @@ impl VolumePackPlan {
         })
     }
 
+    /// Withdraw one obsolete pack after a capacity refusal on this exact
+    /// batch. The remaining rows still name the old cut, and readers must
+    /// match them against the live map. Only retirement can free space.
+    pub(crate) fn withdraw_failed_pack(
+        &self,
+        v: &mut AttachedVolume,
+        count: usize,
+    ) -> Result<Option<Vec<PackedFrame>>, Error> {
+        let current = v.pack_current_root()?;
+        if current != self.cut.root || v.packed_root() == Some(current) {
+            return Ok(None);
+        }
+        let Some(old) = self.reuse_source(v) else {
+            return Ok(None);
+        };
+        let start = self.done.len();
+        let Some((ord, changed)) = self.rows[start..start + count]
+            .iter()
+            .find_map(|(q, p)| old.rows.get(q).filter(|r| r.frame != p.frame).map(|r| (*q, r)))
+        else {
+            return Ok(None);
+        };
+        let Some((&first_ord, first)) = old.rows.range(..=ord).rev().nth(changed.slot() as usize)
+        else {
+            return Ok(None);
+        };
+        if first.slot() != 0 || !first.adjacent_at(changed, changed.slot()) {
+            return Ok(None);
+        }
+        // A pack's rows are consecutive in this map even across holes.
+        // Validate the entire run before removing any of its references.
+        let width = first.pack_frames();
+        let ords: Vec<_> = old.rows
+            .range(first_ord..)
+            .take(width)
+            .enumerate()
+            .take_while(|(i, (_, r))| first.adjacent_at(r, *i as u32))
+            .map(|(_, (&q, _))| q)
+            .collect();
+        if ords.len() != width {
+            return Ok(None);
+        }
+        let old = v.packed.as_mut().expect("held pack map");
+        Ok(Some(ords.into_iter()
+            .map(|q| old.rows.remove(&q).expect("checked pack row"))
+            .collect()))
+    }
+
     // A row match only identifies a candidate, not an accepted receipt.
     fn reusable_width(&self, old: &PackedVolume, start: usize, limit: usize) -> Option<usize> {
         let (q, p) = self.rows.get(start)?;
