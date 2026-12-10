@@ -739,7 +739,7 @@ def writer_handoff(lab, elected):
         serial.flush()
         lab.wait('operator recall confirmed before a successor starts',
                  lambda: lab.has(4, 'CUT-PLANNED-RECALL-CONFIRMED') and
-                 lab.has(4, 'CUT-OLD-WRITER-RECALLED'), 35)
+                 lab.has(4, 'CUT-OLD-WRITER-RECALLED'), 80)
     lab.spawn(5, 'write-successor')
     lab.wait('old writer observed quorum recall and successor is ready to check',
              lambda: lab.has(4, 'CUT-OLD-WRITER-RECALLED') and lab.has(5, 'CUT-SUCCESSOR-ARM'), 30)

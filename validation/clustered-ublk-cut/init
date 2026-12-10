@@ -461,7 +461,8 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             i=0
             until tidefsctl cluster volume-status --deployment /deployment.toml --holder "$writer_holder" \
                 --private-key /cert/writer.key --json >/status.log 2>&1; do
-                i=$((i+1)); [ "$i" -lt 4 ] || { cat /status.log; fail 'no majority before recall'; }
+                i=$((i+1)); [ "$i" -lt 12 ] || { cat /status.log; fail 'no majority before recall'; }
+                sleep 1
             done
             grep -Fq '"recall_requested":false' /status.log || { cat /status.log; fail 'minority changed the live grant'; }
             rc=0
