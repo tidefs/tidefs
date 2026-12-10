@@ -115,7 +115,7 @@ def main():
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-refusal'))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-refusal', *PENDING_HEIGHT_CUTS))
     p.add_argument('--ext4-tools', type=Path, help='directory containing mkfs.ext4 and e2fsck')
     p.add_argument('--without-index-seeding', action='store_true',
                    help='do not write outside the inner ext4 filesystem to force a radix index')
@@ -245,11 +245,15 @@ def measure_indexed(opts, dst):
         print(f'{size}: median {throughput:.4f} MiB/s, p95 {tail:.3f} ms, trials {trials}')
 
 
+PENDING_HEIGHT_CUTS = ('native-height-pending-cut', 'native-height-mixed-pending-cut')
+PENDING_HEIGHT_REOPENS = tuple(p.removesuffix('cut') + 'recovery' for p in PENDING_HEIGHT_CUTS)
+
+
 def exercise(opts, dst, profile):
     disk = dst / f'{profile}.raw'
     disk_mib = 128 if profile.startswith('compare-') or profile in ('native-flush-trace', 'native-replay-trace', 'native-checkpoint-error-cut') else 96 if profile.startswith('cost-') else 64
     if profile in ('native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut',
-                   'native-height-cut', 'native-height-mixed-cut'):
+                   'native-height-cut', 'native-height-mixed-cut', *PENDING_HEIGHT_CUTS):
         disk_mib = 128
     if profile == 'ordinary-native-refusal':
         disk_mib = 768
@@ -258,7 +262,9 @@ def exercise(opts, dst, profile):
     if profile != 'ordinary-native-refusal':
         sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
     root = boot(opts, dst, disk, profile)
-    if root is not None:
+    if profile in PENDING_HEIGHT_CUTS:
+        boot(opts, dst, disk, profile.removesuffix('cut') + 'recovery', root)
+    elif root is not None:
         boot(opts, dst, disk, 'compare-native-clean-reopen', root)
     if opts.replayable and profile == 'compare-zvol-checkpoint':
         boot(opts, dst, disk, 'compare-zvol-clean-reopen')
@@ -310,6 +316,7 @@ def boot(opts, dst, disk, profile, expected_root=None):
             'native-height-mixed-cut': b'M3B:native-height-final-flush-acked',
             'native-flat-promotion-cut': b'M3B:native-promotion-final-flush-acked',
             'native-checkpoint-error-cut': b'M3B:native-checkpoint-failed-and-fenced',
+            **dict.fromkeys(PENDING_HEIGHT_CUTS, b'M3B:native-height-first-flush-acked'),
         }.get(profile, b'M3B:native-write-flush-acked')
         event = b'M3B-host: SIGKILL QEMU after ext4 file and directory fsync' if profile == 'native-ext4-cut' else None
         cut_at_ack(argv, console, ack, checkpoint_error=profile == 'native-checkpoint-error-cut', event_label=event)
@@ -393,6 +400,19 @@ def boot(opts, dst, disk, profile, expected_root=None):
                    'M3B-host: SIGKILL QEMU after block flush']
     if profile in ('native-height-recovery', 'native-height-mixed-recovery'):
         markers = ['M3B:height-final-exact blocks=2048', 'M3B:exit=0']
+    if profile in PENDING_HEIGHT_CUTS:
+        roots = [m[1] for line in lines if (m := re.fullmatch(r'M3B:height-before-growth-root=([a-f0-9]{64})', line))]
+        if len(roots) != 1:
+            raise SystemExit(f'height growth did not report the seed root; see {console}')
+        root = roots[0]
+        markers = ['M3B:height-exact rows=80 blocks=2048', 'M3B:native-replayable-volume',
+                   f'M3B:height-before-growth-root={root}', 'M3B:native-height-first-flush-acked',
+                   'M3B-host: SIGKILL QEMU after block flush']
+    if profile in PENDING_HEIGHT_REOPENS:
+        roots = [m[1] for line in lines if (m := re.fullmatch(r'M3B:height-replayed-root=([a-f0-9]{64})', line))]
+        if len(roots) != 1 or roots[0] == expected_root or lines.count('M3B:height-grown-exact blocks=2048') != 2:
+            raise SystemExit(f'height replay did not reopen the exact successor through both carriers; see {console}')
+        markers = ['M3B:height-intent-was-pending', f'M3B:height-replayed-root={roots[0]}', 'M3B:exit=0']
     if profile == 'native-height-refusal':
         if lines.count('M3B:height-exact rows=80 blocks=2048') != 3:
             raise SystemExit(f'height refusal did not preserve all blocks across carriers; see {console}')
