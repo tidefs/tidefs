@@ -12867,6 +12867,11 @@ The runtime remains private. This validates overlap for a committed file
 beside a new-file append on direct 2+1 members, not concurrent allocator
 ownership, degraded EC reads or matched OpenZFS performance.
 
+**Taken — snajpagent, hosted initial EC receipts:** on clean read-only
+2+1 raw mounts, fetch all three pinned receipt copies with their data
+shards. Validate the complete receipt and member binding before reply.
+Keep writable and degraded authority unchanged.
+
 **Hosted completion receipt rereads, private candidate:** fetch the pinned
 copy alongside its payload on the host read lane. Holding the reread no
 longer blocked unrelated reads on the same mount. Damage returned `EIO`;
