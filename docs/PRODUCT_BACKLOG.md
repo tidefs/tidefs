@@ -1577,9 +1577,12 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
-**Taken — leased FUSE append predecessor payload read (snajpagent):**
-move one plain raw singleton tail payload read outside the Pool owner with
-the existing generation lease and exact live birth check.
+**Leased FUSE append predecessor payload read:** on a raw singleton, read
+the plain tail payload outside the Pool lock with the existing generation
+lease. Root fsync completed during the actual member read for a 96 KiB
+append; on `069c17e6c` and for the three-chunk control, it waited. The child
+did not reply early, and uninstrumented reopen verified exact bytes. A busy
+lease keeps the guarded read, and publication still checks the exact birth.
 
 **Detached FUSE append predecessor decoding:** capture receipt-bound bytes
 under the Pool lock, then check the filesystem checksum and decode outside
