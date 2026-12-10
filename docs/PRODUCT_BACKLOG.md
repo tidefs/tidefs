@@ -690,11 +690,21 @@ passed these independent checks on Linux `7.0.0-44-generic`:
   This puts the observed reset before authenticated frame transfer on
   that connection, but does not explain why the source reset it. This
   remains an integrated reproduction for the session-nine transport and
-  readcheck work, not a closed gate.
+  readcheck work, not a closed gate. A second default Nix install from
+  `tidefs/tidefs@f3a7f9b6ced76f8b5927960a016e9c01725f6a38` read all
+  1,024 blocks exactly after restarting the same three voter VMs. The
+  lone voter refused attachment, the switch saw RoCEv2 in both directions,
+  and both holders returned their grants. None of the 2,056 frame-control
+  connections closed with a reset from the source. This repeat does not
+  establish the cause of the earlier failure.
 - **Clustered FUSE:** The warm reply-cut run stopped because the fixture
   could not establish that the dropped edit reply used the already
   authenticated connection. It did not qualify same-connection cut
-  recovery on this install.
+  recovery on this install. With the original fixture on `f3a7f9b6`, one
+  warm cut recovered both committed edits on all three original members
+  and returned the grant. An identical second run again failed the
+  same-connection assertion. The fixture therefore does not qualify
+  repeatable warm-cut recovery.
 
 **Taken — session four, warm FUSE cut witness.** Separate edit-stream
 expiry from a fixture timing failure. Keep the two durable writes,
@@ -722,6 +732,9 @@ acceptance.
 | Cold RXE TCP switch trace | `c35d68e104cea7b9bcfc18044ed6f4d9905c7edf6c4f3394ceb92b0333d53265` |
 | Warm FUSE run | `e103a9501548e0426332424545b7f1f1c661ec486d97714fa668fc20c8a08492` |
 | Promoted-voter rebuild rerun | `8023c973bf8eae5909f58ae608c820445c2865517c835aee8c6b0f8ed481993c` |
+| `f3a7f9b6` installed CLI | `e1c24d173569c3e9ad788d9eef022b84ba52837245d4cef88f03a486b0d8fc78` |
+| `f3a7f9b6` cold RXE repeat | `c03afbaba146184ad8d104789070023bf04108999d6757ba9b67eabd8ed5b0a3` |
+| `f3a7f9b6` original warm FUSE fixture, pass / fail | `7831ce932b448bd151b04d2b1a59066208fdb7628ea5318e291d12b6501cf49c` / `7d0915ed00dee8cf61094a2ebd5269cb6382286281add6f77959c1334e991d91` |
 
 <a id="installed-four-carrier-recovery-cases"></a>
 
