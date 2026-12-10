@@ -14200,6 +14200,13 @@ unmount still retained the unresolved grant across voter restart.
 | Lost reply and refusal log | `6e9d6c62d5eac5554a5e8444b602c25fb3d5b929a3996468c54b3a5e8f650c71` |
 | Fixed development CLI | `a0374e7af93e67ea6772aaa73f85523b4bf0775e035c3ae0511cab63c9299e7d` |
 
+**Taken — release integration (b851), retry a lost virtiofs edit reply.**
+Use an existing installed CLI, the actual ARM64 virtiofs guest, and the
+mounted filesystem voter fixture. After quorum commits an overwrite but
+the guest gets EIO, let guest fsync resolve exactly that request. Check
+that retry does not append or republish the edit and that an authenticated
+successor sees the exact result. Do not change the voter or media format.
+
 **Installed clustered virtiofs handback.** A sandboxed offline Nix build
 of `.#default` from `6bf25d1cad3912bb2cce842c411a926fed735207` installed
 into a fresh profile and passed all three ARM64 guest cases using that
