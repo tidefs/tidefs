@@ -342,22 +342,23 @@ witness-refuse|witness-refuse-body)
     esac
     exit 0
     ;;
-reuse-mirror-churn|reuse-mirror-cold)
+reuse-mirror-churn|reuse-mirror-cut|reuse-mirror-cold)
     $bb dmesg -n 1
     [ "$($bb cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
     for member in vda vdb; do
         [ "$($bb cat "/sys/block/$member/size")" = 32768 ]
     done
     scrub_peer=/dev/vdb
-    if [ "$phase" = reuse-mirror-churn ]; then
+    if [ "$phase" != reuse-mirror-cold ]; then
         tidefsctl pool create "$pool" --no-mount --redundancy replicated=2 --devices /dev/vda /dev/vdb
         tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda /dev/vdb
         attach
         m2-consumer volume-reuse-seed /dev/ublkb0
         close_disk
         tidefsctl snapshot create "$volume@before" --devices /dev/vda /dev/vdb
+        if [ "$phase" = reuse-mirror-cut ]; then export LD_PRELOAD=/checkpoint-cut.so; fi
         attach
-        m2-consumer volume-reuse-mirror-churn /dev/ublkb0
+        m2-consumer "volume-$phase" /dev/ublkb0
         exit 1
     fi
     for arg in $($bb cat /proc/cmdline); do case "$arg" in tidefs_reuse_count=*) completed=${arg#*=};; esac; done
