@@ -5221,6 +5221,11 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
+**Taken — snajpagent, bounded signed rebake carrier:** exercise an explicit
+body and control grant through the signed mounted loader and final typed-root
+reread on a private singleton FUSE fixture. No cold-import, selector-writing,
+or release changes.
+
 **Complete rebake validation waves:** the design reuses the signed loader's
 checks with a bounded receipt reader and candidate bytes, without falling
 back to ordinary recovery reads. The root, manifest, metadata, and content
