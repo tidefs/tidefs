@@ -717,6 +717,11 @@ rows; on `6cf012b09` both waited. Retry returned both mounted datasets and
 current capacity. The cold child read still completed during the hold; both
 files matched after reopen. Catalog mutation and offline listing are unchanged.
 
+**Taken — local operator delivery: dataset listing under write load.** Serve
+committed dataset and live mount identities independently of FUSE engine and
+Pool writer contention. Do not retry or report guessed capacity. Verify the
+operator CLI with the member barrier held.
+
 **Independent ready new-file closes:** one preparation credit is reserved
 for the primary mount and one for attached mounts. An excess eligible close
 waits without the Pool owner and rechecks its image after admission. In the
