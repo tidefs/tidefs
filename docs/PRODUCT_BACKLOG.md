@@ -433,6 +433,15 @@ shutdown and write barriers are unchanged. Gate log SHA-256 (mounted, standalone
 `fb474e1ad99daf01cb96004c59e5ccb5dd5228ffe6bc9c8a5f56e520078f103d`,
 `70cf1a9a6a5adf8d613d4008ba88445f833209da3be052746e7cf7729975b2fb`.
 
+**Taken — session six, scrub the committed root of a named local volume.**
+Expose read-only verification of the currently committed named block volume
+through its existing standalone ublk or local FUSE Pool owner. A scan pins
+one exact generation for its duration while the carrier keeps serving; an
+integrity failure returns a nonzero result and never writes a repair. Keep
+the scope distinct from retained snapshots and whole-Pool scrub. Reuse the
+bounded volume snapshot walker and the installed corruption gate; do not
+claim clustered scrub or verify uncommitted block writes.
+
 **Interrupted standalone ublk startup.** The installed `c961f5854`
 refused a named retry if the owner died after claiming the Pool but before
 allocating a slot. The exact installed `8bb65e59ba4fb5b7f15a81ce1d6f9a1755d21347`
