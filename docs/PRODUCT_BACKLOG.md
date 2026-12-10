@@ -11989,6 +11989,14 @@ VM cut; a boot without either built-in ublk or the module correctly fails
 before exercising the volume. A positive run on the pinned kernel remains
 outstanding.
 
+**Taken — release integration (b851), native VFS overwrite and drain on the installed package.**
+Use alternating matched OpenZFS runs, including the final durability drain,
+with the existing immediate-loss gate as a separate control. Compare sparse
+native media with a bounded prefix of already written append capacity;
+account for setup I/O and verify exact cold bytes. Scope is the canonical
+native VFS comparison and backing allocation diagnostic, not FUSE speed,
+ordinary native Pool support, or admission changes.
+
 ### M3/M7: current native VFS durable overwrite performance
 
 The matched overwrite gate remains below target on `4e68459c2eaf1c96d65dbd5f940e57424314963c`.
