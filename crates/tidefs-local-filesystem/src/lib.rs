@@ -17307,6 +17307,7 @@ impl PoolDatasetOwner {
         // writes are silently dropped.
         let had_intent_log_entries = !self.filesystem.intent_log.is_empty();
         let mut intent_log_requires_commit = false;
+        let mut replayed_data_inodes = Vec::new();
         if had_intent_log_entries {
             // Namespace and metadata mutations are already reflected in the
             // live state. Fold only data payloads, and do so through the Pool
@@ -17315,12 +17316,13 @@ impl PoolDatasetOwner {
             let committed_base = IntentLogRootAnchor::from_committed_root_summary(&committed_root);
             intent_log_requires_commit =
                 intent_log_requires_commit_after(&self.filesystem.intent_log, &committed_base);
-            replay_live_data_with_pool(
+            replayed_data_inodes = replay_live_data_with_pool(
                 &self.filesystem.intent_log,
                 &mut self.filesystem.state,
                 self.store.pool_mut(),
                 &committed_base,
-            )?;
+            )?
+            .data_inodes;
         }
         let must_persist =
             self.is_state_dirty() || intent_log_requires_commit || flushed_write_buffers;
@@ -17435,6 +17437,14 @@ impl PoolDatasetOwner {
                 });
             }
             check_crash_hook(CrashInjectionPoint::CommitGroupAfterCommit);
+            // The live fold replaces inode records without going through
+            // writeback's cache invalidation. Retire only nodes published here.
+            if !replayed_data_inodes.is_empty() {
+                let mut cache = self.filesystem.inode_cache.borrow_mut();
+                for inode in replayed_data_inodes {
+                    cache.invalidate(inode);
+                }
+            }
             let keyspace = self.object_keyspace();
             self.filesystem.idle_reclaim_evidence.record_sealed_metadata(
                 self.store.pool(), keyspace, publication.sealed_metadata,

@@ -3258,6 +3258,13 @@ pub(crate) fn replay_uncommitted_with_pool(
         PoolReplaySelection::AfterCommittedBase,
         committed_base,
     )
+    .map(|result| result.entries)
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct PoolReplayResult {
+    pub(crate) entries: u64,
+    pub(crate) data_inodes: Vec<InodeId>,
 }
 
 /// Fold only data intents into the already-mutated live state before a normal
@@ -3267,7 +3274,7 @@ pub(crate) fn replay_live_data_with_pool(
     state: &mut crate::FileSystemState,
     pool: &mut Pool,
     committed_base: &IntentLogRootAnchor,
-) -> Result<u64> {
+) -> Result<PoolReplayResult> {
     replay_with_pool(
         log,
         state,
@@ -3322,14 +3329,14 @@ fn replay_with_pool(
     pool: &mut Pool,
     selection: PoolReplaySelection,
     committed_base: &IntentLogRootAnchor,
-) -> Result<u64> {
+) -> Result<PoolReplayResult> {
     let selected: Vec<&IntentLogEntry> = log
         .entries
         .iter()
         .filter(|entry| selected_for_pool_replay(entry, selection, committed_base))
         .collect();
     if selected.is_empty() {
-        return Ok(0);
+        return Ok(PoolReplayResult::default());
     }
     let replay_plan = plan_pool_replay(&selected, state, committed_base)?;
 
@@ -3441,7 +3448,13 @@ fn replay_with_pool(
         });
     }
     state.generation = state.generation.max(replay_plan.state_generation);
-    Ok(replayed)
+    Ok(PoolReplayResult {
+        entries: replayed,
+        data_inodes: match selection {
+            PoolReplaySelection::AfterCommittedBase => Vec::new(),
+            PoolReplaySelection::LiveDataOnly => data_transitions.into_keys().collect(),
+        },
+    })
 }
 
 /// Replay uncommitted intent-log entries with bounded cost under
