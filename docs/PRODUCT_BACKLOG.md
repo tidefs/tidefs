@@ -1473,6 +1473,14 @@ recovered the slice exactly twice. Leave admission policy unchanged.
 Trace summary SHA-256:
 `7c5a46b40436d0515fa3d8f0b60f942286b164630297556fd35a601e336ccee2`.
 
+**Taken — release integration (b851), installed singleton selector VM cuts.**
+After the verified selector barrier reuse, run the existing ordinary FUSE
+predecessor, first-publication and receipt-damage cases from
+`validation/power-cut` on the same offline default package. Check both
+interrupted prepare recovery and refusal after damage to acknowledged data.
+This does not take on the raw placement, online receipt reader or operator
+lifecycle changes, and does not qualify drive power loss.
+
 **Reuse the verified selector barrier for ordinary singleton roots.**
 After the root and its dependencies are written, the Pool reuses the second
 selector sync only if this publication selected the receipt at the current
