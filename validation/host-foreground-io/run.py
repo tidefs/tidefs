@@ -167,12 +167,16 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-node-credit', 'detached-file-node-credit-control',
                     'detached-file-frame-cross-pool', 'detached-file-frame-provider-loss',
                     'detached-file-frame-owner-loss', 'detached-file-frame-predecessor',
+                    'detached-file-buffered-body', 'detached-file-buffered-body-cut',
+                    'detached-file-buffered-body-control',
                     'detached-file-receipt-buffered', 'detached-file-receipt-buffered-cut',
                     'detached-file-receipt-buffered-cross-pool', 'detached-file-receipt-buffered-control',
                     'detached-file-leaf', 'detached-file-leaf-control', 'detached-file-leaf-corrupt')
 detached_file = scenario.startswith('detached-file')
-buffered = scenario.startswith('detached-file-receipt-buffered')
-buffered_control = buffered and scenario.endswith('-control')
+buffered_body = scenario.startswith('detached-file-buffered-body')
+buffered = buffered_body or scenario.startswith('detached-file-receipt-buffered')
+buffered_control = scenario == 'detached-file-receipt-buffered-control'
+single_write_worker = scenario == 'detached-file-buffered-body-control'
 buffered_cross_pool = buffered and scenario.endswith('-cross-pool')
 leaf_receipt = scenario.startswith('detached-file-leaf')
 leaf_control = scenario == 'detached-file-leaf-control'
@@ -437,7 +441,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
             service_env.update(TIDEFS_TEST_STALL_WORKER='tidefs-write-',
                                TIDEFS_TEST_STALL_MEMBER=str(row / 'a/member'),
                                TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / 'b/member'))
-        if buffered:
+        if buffered and not buffered_body:
             service_env.update(TIDEFS_TEST_STALL_WRITE_TAG=(tag.decode() if buffered_control else 'TFSPRC3' if receipt_media_cut else 'VFSCMAN2'),
                                TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / ('b' if buffered_cross_pool else 'a') / 'member'))
         if manifest_hold:
@@ -448,7 +452,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
             service_env.update(TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / 'a/replica'),
                                TIDEFS_TEST_OBSERVE_WRITE_DONE=str(sibling))
         worker = sp.Popen([service, directory, '1' if scenario == 'read-single-worker' else '2',
-                           '2' if mirror or detached_file else '1',
+                           '2' if (mirror or detached_file) and not single_write_worker else '1',
                            *(['1' if frame_single else '2'] if frame_compute else [])], env=service_env)
         pools = []
         writers = []
@@ -1022,6 +1026,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     else:
                         raise AssertionError('serial control let B finish while A held')
                     assert not sibling.exists(), 'serial control let B reach the member'
+                    assert held.poll() is None, 'control released the first worker early'
                     release.write(b'g')
                     for writer in (held, second):
                         out, err = writer.communicate(timeout=10)
@@ -1036,6 +1041,18 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     assert start + length <= other_start or other_start + other_length <= start
                     assert other.read_bytes() == other_payload
                     assert first.stat().st_size == 0, 'unacknowledged body changed A size'
+                    if buffered_body:
+                        # B's application fsync has returned. Verify the same
+                        # member carries B at its observed location and still
+                        # does not carry A at the provider's blocked offset.
+                        with a.member.open('rb', buffering=0) as member:
+                            assert observe_tag in os.pread(member.fileno(), other_length, other_start)
+                            assert tag not in os.pread(member.fileno(), length, start)
+                        a.exact()
+                        assert held.poll() is None, 'A escaped before B select and guard read'
+                        assert not select([held.stdout], [], [], .08)[0], 'A replied before its body'
+                        print(f'{scenario}: B fsynced a disjoint body on the same member; A and its WRITE reply still held',
+                              flush=True)
                     if preopened:
                         preopened.stdin.write(b'g')
                         preopened.stdin.flush()
