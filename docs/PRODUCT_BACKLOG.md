@@ -8219,6 +8219,11 @@ slot after its owner exported and the policy was restored. The check is
 shared with managed clustered readers, but this run did not exercise that
 carrier or coordinate separate policies across mount namespaces.
 
+**Taken — Pool cache delivery:** exercise the mounted FUSE payload cap
+with two filesystem datasets in one Pool owner. Fill one dataset past its
+allowance, verify the sibling keeps its cached bytes, and check charge
+release on unmount and exact recovery on remount. No policy change.
+
 Ordinary FUSE positive and negative name replies now share the mounted
 dataset's inode allowance. The live FUSE regression measured 596 bytes
 of positive name weight and 227 bytes of negative name weight on the
