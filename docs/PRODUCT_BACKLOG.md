@@ -1146,9 +1146,14 @@ and with five leaves whose paths could require ten nodes on the candidate.
 The block flush did not reply early, and direct reads and reopen verified
 updated ranges, discarded data, neighboring holes, and an untouched branch.
 
-**Taken — mounted ublk committed deep-map prefix budget (snajpagent):**
-use the nine-node limit at every supported map depth. Exercise a committed
-four-level map and guarded over-budget control on mounted ublk.
+**Prefix budget at every committed mounted ublk map depth:** authenticate
+only touched paths and keep the total at nine nodes, including the root.
+In the matched Linux regression, FUSE synced during held four-level root
+encoding for a write crossing the 16 TiB boundary. On `51af4448e` and
+with the same number of dirty leaves requiring ten possible nodes on the
+candidate, it waited. The block flush did not reply early; reopen verified
+the discard, updated ranges, holes, and an untouched branch. Publication
+still checks the exact live predecessor and capacity.
 
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
