@@ -225,6 +225,13 @@ def actor(kind, path):
         elif kind == 'flush-map-two':
             block_io(fd, RADIX_BOUNDARY - BLOCK, RADIX_PAIR, write=True)
             block_io(fd, RADIX_BOUNDARY - 2 * BLOCK, bytes(BLOCK) + RADIX_PAIR + bytes(BLOCK))
+        elif kind == 'flush-map-flat-rewrite':
+            block_io(fd, 0, PREFIX + bytes(BLOCK))
+            block_io(fd, BOUNDARY, SECOND_PAYLOAD[:BLOCK] + bytes(BLOCK))
+            fcntl.ioctl(fd, BLKDISCARD, struct.pack('=QQ', 0, BLOCK))
+            block_io(fd, 2 * BOUNDARY, PAYLOAD, write=True)
+            block_io(fd, 0, bytes(2 * BLOCK))
+            block_io(fd, 2 * BOUNDARY - BLOCK, bytes(BLOCK) + PAYLOAD + bytes(BLOCK))
         elif kind in ('cross', 'cross-large'):
             data = CROSS_PAYLOAD + DIRTY_BLOCK if kind == 'cross-large' else CROSS_PAYLOAD
             block_io(fd, CROSS_START, data, write=True)
@@ -312,7 +319,8 @@ def scenario(cli, work, mode):
                          else int(mode.startswith('block-read-pair-gap'))))
     cross = mode.startswith('cross-')
     flush_discard = mode.startswith('flush-discard-')
-    first_map = mode.startswith('flush-map-') and not mode.endswith('-existing')
+    flat_rewrite = mode.startswith('flush-map-flat-rewrite-')
+    first_map = mode.startswith('flush-map-') and not (mode.endswith('-existing') or flat_rewrite)
     two_level_map = mode.startswith('flush-map-two-')
     fragmented = mode == 'leaves-eight-fragmented'
     # Together with PREFIX, the first leaf has 65 committed spans.
@@ -499,6 +507,8 @@ def scenario(cli, work, mode):
                 try:
                     if not first_map:
                         block_io(fd, 0, PREFIX, write=True)
+                    if flat_rewrite:
+                        block_io(fd, BOUNDARY, SECOND_PAYLOAD[:BLOCK], write=True)
                     if flush_discard:
                         block_io(fd, 2 * BLOCK, DISCARD_FLUSH_SEED, write=True)
                     if fragmented:
@@ -557,6 +567,8 @@ def scenario(cli, work, mode):
                 block = start(mode, disks['volume'])
             elif two_level_map:
                 block = start('flush-map-two', disks['volume'])
+            elif flat_rewrite:
+                block = start('flush-map-flat-rewrite', disks['volume'])
             elif first_map:
                 block = start('flush-map-first', disks['volume'])
             elif leaves:
@@ -734,6 +746,10 @@ def scenario(cli, work, mode):
                     elif two_level_map:
                         block_io(fd, 0, bytes(2 * BLOCK) if first_map else PREFIX + bytes(BLOCK))
                         block_io(fd, RADIX_BOUNDARY - 2 * BLOCK, bytes(BLOCK) + RADIX_PAIR + bytes(BLOCK))
+                    elif flat_rewrite:
+                        block_io(fd, 0, bytes(2 * BLOCK))
+                        block_io(fd, BOUNDARY - BLOCK, bytes(BLOCK) + SECOND_PAYLOAD[:BLOCK] + bytes(BLOCK))
+                        block_io(fd, 2 * BOUNDARY - BLOCK, bytes(BLOCK) + PAYLOAD + bytes(BLOCK))
                     elif leaves:
                         block_io(fd, 0, PREFIX + bytes(BLOCK))
                         for offset, data in leaf_writes(leaves):
@@ -782,6 +798,8 @@ if __name__ == '__main__':
                                              'flush-map-existing',
                                              'flush-map-two-serial', 'flush-map-two-overlap',
                                              'flush-map-two-plain', 'flush-map-two-existing',
+                                             'flush-map-flat-rewrite-serial', 'flush-map-flat-rewrite-overlap',
+                                             'flush-map-flat-rewrite-plain',
                                              'full-serial', 'full-overlap',
                                              'cold-serial', 'cold-overlap', 'cold-fallback',
                                              'cold-clean-serial', 'cold-clean-overlap',

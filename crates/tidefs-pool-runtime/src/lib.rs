@@ -3545,6 +3545,26 @@ pub struct PreparedLocalVolumeFlush<'a> {
     prepared: PreparedVolumeObjects,
 }
 
+/// One verified flat predecessor. The exclusive handle borrow binds the
+/// captured node to the edits until the prepared flush consumes it.
+#[must_use]
+pub struct CapturedLocalFlatFlush<'a> {
+    volume: &'a mut PoolVolume,
+    node: VolumeMapNode,
+}
+
+impl<'a> CapturedLocalFlatFlush<'a> {
+    pub fn prepare(self) -> Result<PreparedLocalVolumeFlush<'a>> {
+        let Self { volume, node } = self;
+        let generation = next_generation(volume.root.generation)?;
+        let mut objects = Vec::new();
+        let edits = volume.pack_dirty_leaves(generation, volume_ranges::PAYLOAD_BLOCKS, &mut objects);
+        let map_root = rewrite_volume_map_node(None, volume.dataset_id, node, &edits, &mut objects)?;
+        let successor = PreparedVolumeSuccessor::Ready(volume.encode_successor(generation, map_root));
+        Ok(PreparedLocalVolumeFlush { volume, prepared: PreparedVolumeObjects { successor, objects } })
+    }
+}
+
 enum PreparedVolumeSuccessor {
     Leaves(Vec<(u64, Option<ImmutableObjectRef>)>),
     Ready(EncodedVolumeRoot),
@@ -4287,6 +4307,24 @@ impl PoolVolume {
                 .nth(volume_ranges::PAYLOAD_BLOCKS).is_none()
     }
 
+    #[must_use]
+    pub fn has_committed_flat_map(&self) -> bool {
+        self.root.map_root.is_some() && self.root.geometry.map_level() == 0
+    }
+
+    /// Capture one authenticated node while the caller owns the live Pool.
+    /// The caller can then release it before packing and encoding the update.
+    pub fn capture_local_flat_flush(&mut self, runtime: &PoolRuntime) -> Result<CapturedLocalFlatFlush<'_>> {
+        if !self.can_prepare_local_flush() || !self.has_committed_flat_map() {
+            return Err(PoolRuntimeError::InvalidVolume("flush requires a bounded committed flat map"));
+        }
+        self.check_flush_predecessor(runtime, false)?;
+        self.check_dirty_flush_capacity(runtime, false)?;
+        let reference = self.root.map_root.expect("committed flat map");
+        let node = load_volume_map_node(runtime.pool(), reference, 0)?;
+        Ok(CapturedLocalFlatFlush { volume: self, node })
+    }
+
     /// Pack bounded edits across at most eight local leaves without touching the
     /// Pool. An empty predecessor with up to two levels also needs no map reads,
     /// so the successor map and semantic object can both be encoded here.
@@ -4315,14 +4353,8 @@ impl PoolVolume {
         })
     }
 
-    fn flush_inner(
-        &mut self,
-        runtime: &mut PoolRuntime,
-        replicated: Option<CommittedVolumeWrite>,
-        prepared: Option<PreparedVolumeObjects>,
-        before_unscoped: &mut dyn FnMut(),
-    ) -> Result<()> {
-        if replicated.is_some()
+    fn check_flush_predecessor(&self, runtime: &PoolRuntime, replicated: bool) -> Result<()> {
+        if replicated
             != runtime
                 .root
                 .replicated_volume
@@ -4351,6 +4383,17 @@ impl PoolVolume {
         if *current != self.committed_reference {
             return Err(PoolRuntimeError::StaleVolumeHandle(self.dataset_id));
         }
+        Ok(())
+    }
+
+    fn flush_inner(
+        &mut self,
+        runtime: &mut PoolRuntime,
+        replicated: Option<CommittedVolumeWrite>,
+        prepared: Option<PreparedVolumeObjects>,
+        before_unscoped: &mut dyn FnMut(),
+    ) -> Result<()> {
+        self.check_flush_predecessor(runtime, replicated.is_some())?;
         if self.dirty_ranges.is_empty() {
             if let Some(write) = replicated {
                 // A zero write to a hole still needs an exact durable receipt.
@@ -4367,25 +4410,7 @@ impl PoolVolume {
             return Ok(());
         }
 
-        if runtime.pending_metadata.is_some() {
-            return Err(PoolRuntimeError::CorruptRoot(
-                "pending metadata must publish before volume flush",
-            ));
-        }
-        match self.claim.check_flush(runtime) {
-            Err(PoolRuntimeError::PhysicalNoSpace { .. }) if replicated.is_none() => {
-                // The Pool root can have shrunk after admission. Check the
-                // current price without releasing this claim or using a sibling's.
-                let map_and_roots = self.commit_bound(runtime, self.dirty_ranges.len() as u64)?;
-                let planned = self
-                    .range_append_bytes
-                    .checked_add(map_and_roots)
-                    .ok_or(PoolRuntimeError::Bounds)?;
-                self.claim.check_planned_flush(runtime, planned)?;
-            }
-            other => other?,
-        }
-
+        self.check_dirty_flush_capacity(runtime, replicated.is_some())?;
         let next_volume_generation = next_generation(self.root.generation)?;
         let batch = replicated.is_none()
             && runtime.pool.redundancy_policy() == (PoolRedundancyPolicy::Replicated { copies: 1 })
@@ -4436,6 +4461,25 @@ impl PoolVolume {
         self.range_append_bytes = 0;
         self.claim.clear();
         Ok(())
+    }
+
+    fn check_dirty_flush_capacity(&self, runtime: &PoolRuntime, replicated: bool) -> Result<()> {
+        if runtime.pending_metadata.is_some() {
+            return Err(PoolRuntimeError::CorruptRoot(
+                "pending metadata must publish before volume flush",
+            ));
+        }
+        match self.claim.check_flush(runtime) {
+            Err(PoolRuntimeError::PhysicalNoSpace { .. }) if !replicated => {
+                // The Pool root can have shrunk after admission. Check the
+                // current price without releasing this claim or using a sibling's.
+                let map_and_roots = self.commit_bound(runtime, self.dirty_ranges.len() as u64)?;
+                let planned = self.range_append_bytes.checked_add(map_and_roots)
+                    .ok_or(PoolRuntimeError::Bounds)?;
+                self.claim.check_planned_flush(runtime, planned)
+            }
+            other => other,
+        }
     }
 
     fn encode_successor(&self, generation: u64, map_root: Option<ImmutableObjectRef>) -> EncodedVolumeRoot {
@@ -5060,7 +5104,7 @@ fn prepare_volume_map(
     edits: &[(u64, Option<ImmutableObjectRef>)],
     changed_nodes: &mut Vec<(ObjectKey, Vec<u8>)>,
 ) -> Result<Option<ImmutableObjectRef>> {
-    let mut node = match current {
+    let node = match current {
         Some(reference) => load_volume_map_node(pool.ok_or(PoolRuntimeError::CorruptRoot(
             "detached volume map has a committed child",
         ))?, reference, level)?,
@@ -5069,6 +5113,17 @@ fn prepare_volume_map(
             children: BTreeMap::new(),
         },
     };
+    rewrite_volume_map_node(pool, id, node, edits, changed_nodes)
+}
+
+fn rewrite_volume_map_node(
+    pool: Option<&Pool>,
+    id: DatasetId,
+    mut node: VolumeMapNode,
+    edits: &[(u64, Option<ImmutableObjectRef>)],
+    changed_nodes: &mut Vec<(ObjectKey, Vec<u8>)>,
+) -> Result<Option<ImmutableObjectRef>> {
+    let level = node.level;
     let digit = |index: u64| ((index >> (u32::from(level) * 8)) & 0xff) as u8;
     for group in edits.chunk_by(|a, b| digit(a.0) == digit(b.0)) {
         let slot = digit(group[0].0);
@@ -8908,6 +8963,42 @@ mod tests {
             for block in 0..blocks {
                 assert_eq!(staged.block(block * BLOCK), inline.block(block * BLOCK));
             }
+        }
+    }
+
+    #[test]
+    fn prepared_committed_flat_map_preserves_untouched_leaf_and_refuses_stale_capture() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = create_volume(&mut owner, "vol", 6);
+        let stride = u64::from(BLOCKS);
+        let mut seed = owner.open_volume("vol").unwrap();
+        for (start, byte) in [(0, 1), (stride, 2), (2 * stride, 3)] {
+            seed.write_blocks(&owner, start, &[byte; BLOCK]).unwrap();
+        }
+        seed.flush(&mut owner).unwrap();
+
+        let mut live = owner.open_volume("vol").unwrap();
+        let mut stale = owner.open_volume("vol").unwrap();
+        stale.write_blocks(&owner, stride, &[9; BLOCK]).unwrap();
+        let captured = stale.capture_local_flat_flush(&owner).unwrap();
+        live.zero_blocks(&owner, 0, 1).unwrap();
+        live.write_blocks(&owner, 2 * stride, &[4; BLOCK]).unwrap();
+        let prepared = live.capture_local_flat_flush(&owner).unwrap().prepare().unwrap();
+        assert!(matches!(prepared.prepared.successor, PreparedVolumeSuccessor::Ready(_)));
+        prepared.flush(&mut owner).unwrap();
+        let selected = *owner.dataset_root(id).unwrap();
+        let frontier = owner.pool().raw_member_next_records();
+        assert!(matches!(captured.prepare().unwrap().flush(&mut owner),
+            Err(PoolRuntimeError::StaleVolumeHandle(stale_id)) if stale_id == id));
+        assert_eq!(*owner.dataset_root(id).unwrap(), selected);
+        assert_eq!(owner.pool().raw_member_next_records(), frontier);
+
+        let owner = reopen(owner);
+        let live = owner.open_volume("vol").unwrap();
+        for (start, byte) in [(0, 0), (stride, 2), (2 * stride, 4)] {
+            assert_eq!(live.read_blocks(&owner, start, 2).unwrap(), [[byte; BLOCK], [0; BLOCK]].concat());
         }
     }
 

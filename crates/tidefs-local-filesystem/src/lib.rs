@@ -2993,21 +2993,30 @@ impl SharedPoolDatasetOwner {
     /// Publish a mounted ublk flush under the selected authority. Eligible
     /// flushes wait for a preparation credit without holding the Pool owner.
     pub fn flush_mounted_volume(&self, volume: &mut tidefs_pool_runtime::PoolVolume) -> Result<()> {
+        let mut withdraw = || self.open_file_reads.lock().unwrap().fill(None);
         if volume.can_prepare_local_flush() {
             let credits = &self.volume_preparation;
             let (ticket, permit) = credits.reserve();
             let _permit = permit.unwrap_or_else(|| credits.wait(ticket));
             // This callback holds the volume exclusively through the wait.
-            let prepared = volume.prepare_local_flush().expect("unchanged flush image");
+            let prepared = if volume.has_committed_flat_map() {
+                let captured = {
+                    let mut owner = self.lock_selected();
+                    let runtime = owner.pool_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
+                    volume.capture_local_flat_flush(runtime)
+                        .inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?
+                };
+                captured.prepare().inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?
+            } else {
+                volume.prepare_local_flush().expect("unchanged flush image")
+            };
             let mut owner = self.lock_selected();
-            let mut withdraw = || self.open_file_reads.lock().unwrap().fill(None);
             let runtime = owner.pool_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
             // A verified singleton append changes only this volume's binding.
             // The read generation still fences physical reuse independently.
             return prepared.flush_with_withdrawal(runtime, &mut withdraw).map_err(FileSystemError::PoolRuntime);
         }
         let mut owner = self.lock_selected();
-        let mut withdraw = || self.open_file_reads.lock().unwrap().fill(None);
         let runtime = owner.pool_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
         volume.flush_local_with_withdrawal(runtime, &mut withdraw).map_err(FileSystemError::PoolRuntime)
     }

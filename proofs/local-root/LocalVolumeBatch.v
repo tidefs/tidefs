@@ -35,6 +35,32 @@ Proof.
 Qed.
 End Overlay.
 
+Section CapturedFlatMap.
+Context {Slot Ref : Type}.
+Variable equal_slot : Slot -> Slot -> bool.
+Hypothesis equal_slot_spec : forall a b, equal_slot a b = true <-> a = b.
+
+Definition captured_flat_delta authenticated current
+    (captured : Slot -> option Ref) (edits : list (Slot * option Ref)) slot :=
+  if authenticated && current then Some (batch equal_slot captured edits slot) else None.
+
+Theorem captured_flat_delta_matches_live authenticated current captured live edits slot :
+  authenticated = true -> current = true -> captured = live ->
+  captured_flat_delta authenticated current captured edits slot =
+  Some (fold_right (fun d view => apply equal_slot view d) live edits slot).
+Proof. intros -> -> ->. unfold captured_flat_delta. simpl. now rewrite one_batch_matches_sequential. Qed.
+
+Theorem captured_flat_delta_refuses_bad_source authenticated current captured edits slot :
+  authenticated = false \/ current = false ->
+  captured_flat_delta authenticated current captured edits slot = None.
+Proof. intros [-> | ->]; [reflexivity | now destruct authenticated]. Qed.
+
+Theorem captured_flat_delta_retains_untouched_slot captured edits slot :
+  Forall (fun d => fst d <> slot) edits ->
+  captured_flat_delta true true captured edits slot = Some (captured slot).
+Proof. intro H. unfold captured_flat_delta. simpl. now rewrite disjoint_slot_retains_reference. Qed.
+End CapturedFlatMap.
+
 (* An empty level-zero map starts with no children. Its packed leaves are
    the complete successor bindings; a tombstone leaves the slot empty. *)
 Section EmptyFlatMap.

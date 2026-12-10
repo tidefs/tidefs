@@ -17,7 +17,15 @@ bytes on both sides of the boundary without the gate.
 Run the same `flush-map-two-*` cases with `instrument.py SOURCE
 flush-semantic` to pause encoding the volume root after map preparation.
 Only the candidate with an empty map should let FUSE finish during the
-hold. Use an uninstrumented build for `flush-map-two-plain`.
+hold in those two-level cases. Use an uninstrumented build for
+`flush-map-two-plain`.
+
+Use the `flush-map` gate with `flush-map-flat-rewrite-serial` and
+`flush-map-flat-rewrite-overlap`. Both start with a committed flat map,
+discard the only populated block in one leaf, and write into a third leaf.
+The untouched leaf must retain its data. Run `flush-map-two-existing`
+with the same gate as the guarded control, and run
+`flush-map-flat-rewrite-plain` without instrumentation to check recovery.
 
 For `plan-serial`, `plan-overlap`, and `plan-fresh`, run `instrument.py
 SOURCE plan` before building. The gate holds the private leaf scan during
