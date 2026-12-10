@@ -215,7 +215,7 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
     }
     assert_eq!(nodes[&old].metrics().last_log_index, tip);
 
-    let MaintenanceReply::Status(_, state) = operator.volume_maintenance(old, seal, MaintenanceOp::Status).await.unwrap() else {
+    let MaintenanceReply::Status(_, state, tidefs_pool_log::write_rpc::ReplacementStatus::Original) = operator.volume_maintenance(old, seal, MaintenanceOp::Status).await.unwrap() else {
         panic!("operator did not receive current status")
     };
     assert_eq!(state, Default::default());

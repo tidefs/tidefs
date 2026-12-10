@@ -486,14 +486,26 @@ impl Machine {
 
     pub(super) fn volume_maintenance_status(
         &self,
-    ) -> std::io::Result<(Nz, tidefs_delegation_rpc::authority::MaintenanceState)> {
+    ) -> std::io::Result<crate::write_rpc::MaintenanceReply> {
+        use crate::write_rpc::{MaintenanceReply, ReplacementStatus};
         use std::io::ErrorKind;
         let s = self.0.try_lock().map_err(|_| ErrorKind::WouldBlock)?;
         let index = s.last.and_then(|id| Nz::new(id.index)).ok_or(ErrorKind::WouldBlock)?;
         if s.table.applied_index() != Some(index) {
             return Err(ErrorKind::WouldBlock.into());
         }
-        Ok((index, s.table.maintenance()))
+        let replacement = match &s.replacement {
+            None => ReplacementStatus::Original,
+            Some((intent, plan)) => {
+                let (intent, retired) = (*intent, plan.seat.retiring().0);
+                match s.voting {
+                    BlockVoting::Original => ReplacementStatus::Prepared { intent, retired },
+                    BlockVoting::Joint(_) => ReplacementStatus::Joint { intent, retired },
+                    BlockVoting::Successor(_) => ReplacementStatus::Committed { intent, retired },
+                }
+            }
+        };
+        Ok(MaintenanceReply::Status(index, s.table.maintenance(), replacement))
     }
 }
 fn unsupported() -> ErrStore {

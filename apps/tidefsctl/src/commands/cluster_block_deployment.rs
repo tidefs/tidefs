@@ -1058,7 +1058,7 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
 
 pub(in crate::commands::cluster) fn maintenance(args: MaintenanceArgs) -> io::Result<i32> {
     use crate::commands::{authz::require_local_only, quorum_holder::route};
-    use tidefs_pool_log::write_rpc::{MaintenanceOp, MaintenanceReply};
+    use tidefs_pool_log::write_rpc::{MaintenanceOp, MaintenanceReply, ReplacementStatus};
 
     let _local = require_local_only("cluster volume-maintenance");
     let deploy = validate(&args.deployment)?;
@@ -1075,9 +1075,15 @@ pub(in crate::commands::cluster) fn maintenance(args: MaintenanceArgs) -> io::Re
             route(&client, 1, async |slot| client.volume_maintenance(slot, seal, op).await).await
         });
     Ok(match result {
-        Ok((slot, MaintenanceReply::Status(index, state))) => {
+        Ok((slot, MaintenanceReply::Status(index, state, replacement))) => {
             let hold = state.hold.map_or_else(|| "none".into(), |h| h.to_string());
-            println!("maintenance confirmed: revision={} hold={hold} applied={index} voter={slot}", state.revision);
+            let replacement = match replacement {
+                ReplacementStatus::Original => "replacement=none".into(),
+                ReplacementStatus::Prepared { intent, retired } => format!("replacement=prepared intent={intent} retire_slot={retired} incoming=4"),
+                ReplacementStatus::Joint { intent, retired } => format!("replacement=joint intent={intent} retire_slot={retired} incoming=4"),
+                ReplacementStatus::Committed { intent, retired } => format!("replacement=committed intent={intent} retired={retired} incoming=4"),
+            };
+            println!("maintenance confirmed: revision={} hold={hold} applied={index} voter={slot} {replacement}", state.revision);
             0
         }
         Ok((slot, MaintenanceReply::Held(hold))) => {

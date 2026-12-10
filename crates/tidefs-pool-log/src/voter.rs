@@ -380,8 +380,7 @@ impl Voter {
         self.barrier().await?;
         let cmd = match op {
             MaintenanceOp::Status => {
-                let (index, state) = self.applied.volume_maintenance_status()?;
-                return Ok(MaintenanceReply::Status(index, state));
+                return self.applied.volume_maintenance_status();
             }
             MaintenanceOp::Enter(revision) => self.inspect(|t| t.hold_volume(revision)),
             MaintenanceOp::Resume(hold) => self.inspect(|t| t.resume_volume(hold)),

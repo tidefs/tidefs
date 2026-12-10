@@ -46,9 +46,18 @@ pub enum MaintenanceOp {
     Enter(u64),
     Resume(Nz),
 }
+/// Replacement phase applied by a voter after a fresh quorum check.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReplacementStatus {
+    Original,
+    Prepared { intent: Nz, retired: u64 },
+    Joint { intent: Nz, retired: u64 },
+    Committed { intent: Nz, retired: u64 },
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MaintenanceReply {
-    Status(Nz, MaintenanceState),
+    Status(Nz, MaintenanceState, ReplacementStatus),
     Held(Nz),
     Resumed(Nz),
     Busy,
@@ -191,7 +200,8 @@ impl Server {
             if let Some((_, plan)) = v.published_replacement() { reply.extend(plan.encode()); }
             return send(s, &header(scope.pool, server_id(self.id), self.inc, round, REPLY, reply.len()), &reply).await;
         }
-        if !v.holds_service() && (!is_operator || b[40] != REPLACEMENT) {
+        if !v.holds_service()
+            && (!is_operator || !matches!(b[40], REPLACEMENT | MAINT_STATUS | MAINT_RESUME)) {
             return Err(denied());
         }
         if b[40] == REPLACEMENT {
@@ -268,7 +278,17 @@ impl Server {
             let mut reply = [0; RESULT];
             reply[..32].copy_from_slice(&hash);
             let (kind, index) = match decision {
-                MaintenanceReply::Status(index, state) => {
+                MaintenanceReply::Status(index, state, replacement) => {
+                    use ReplacementStatus::*;
+                    let (phase, intent, retired) = match replacement {
+                        Original => (0, 0, 0),
+                        Prepared { intent, retired } => (1, intent.get(), retired),
+                        Joint { intent, retired } => (2, intent.get(), retired),
+                        Committed { intent, retired } => (3, intent.get(), retired),
+                    };
+                    reply[57] = phase;
+                    reply[58] = retired as u8;
+                    reply[59..67].copy_from_slice(&intent.to_le_bytes());
                     reply[41..49].copy_from_slice(&state.revision.to_le_bytes());
                     reply[49..57].copy_from_slice(&state.hold.map_or(0, Nz::get).to_le_bytes());
                     (8, index.get())
@@ -449,14 +469,28 @@ impl Client {
         };
         let b = self.acquire_exchange(id, operator_scope(&self.domain), opcode, operand, Some(roster)).await?;
         Ok(match (op, b[32]) {
-            (MaintenanceOp::Status, 8) if b[57..].iter().all(|&x| x == 0) => {
+            (MaintenanceOp::Status, 8) if b[67..].iter().all(|&x| x == 0) => {
                 let index = nz(&b, 33)?;
                 let revision = n(&b, 41);
                 let hold = Nz::new(n(&b, 49));
                 if revision > index.get() || hold.is_some_and(|h| h.get() <= revision || h > index) {
                     return Err(bad());
                 }
-                MaintenanceReply::Status(index, MaintenanceState { revision, hold })
+                let retired = u64::from(b[58]);
+                let replacement = match (b[57], retired, n(&b, 59)) {
+                    (0, 0, 0) => ReplacementStatus::Original,
+                    (phase @ 1..=3, 1..=3, intent) => {
+                        let intent = Nz::new(intent).filter(|i| *i <= index).ok_or_else(bad)?;
+                        if phase != 3 && !hold.is_some_and(|h| h < intent) { return Err(bad()); }
+                        match phase {
+                            1 => ReplacementStatus::Prepared { intent, retired },
+                            2 => ReplacementStatus::Joint { intent, retired },
+                            _ => ReplacementStatus::Committed { intent, retired },
+                        }
+                    }
+                    _ => return Err(bad()),
+                };
+                MaintenanceReply::Status(index, MaintenanceState { revision, hold }, replacement)
             }
             (MaintenanceOp::Enter(revision), 9) if b[41..].iter().all(|&x| x == 0) && n(&b, 33) > revision => {
                 MaintenanceReply::Held(nz(&b, 33)?)
