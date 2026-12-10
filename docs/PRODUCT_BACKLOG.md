@@ -10,12 +10,31 @@ checks the release before publication, a surviving file across child creation,
 and exact state after export/reopen. The accounting and admission paths are
 unchanged.
 
-**Taken — release integration (b851), local named guest block handoff.**
-Exercise M4 with an ordinary `POOL/VOLUME`: host ublk seeds the volume, a
-real guest uses the same object via vhost-user-blk under local Pool custody,
-and ublk recovers it after guest disconnect. Enforce direct and inherited
-read-only authority in the guest. Scope: standalone local named volumes and
-shared guest transport, not clustered, native, or mounted-owner exports.
+**M4: hand an ordinary local volume from ublk to guest block and back.**
+Installed `tidefs/tidefs@58b2265bb196d52fbb5bc56d12ee4f6b0ee91ff7` had no guest command
+for `POOL/VOLUME`; the pinned-member writer rejected that target and did not
+publish a socket. Baseline manifest SHA-256 `c1152720767880c2c21d9f7699d72d93e16028a7c09f2f9f3a29344e79c05f87`.
+
+The default Nix package from `tidefs/tidefs@e51fac4d5f59d455de0406df0e73c206f10c3321`
+installed in a fresh profile. `validation/guest-block/named.py` seeded a named
+volume via ublk. The named guest command refused an absent volume without
+changing the member and refused a second owner without publishing a socket.
+Linux 7.0.0-44-generic guests reported read-only and refused a write for
+both direct and inherited `access.readonly=on`; both runs left the member
+byte-for-byte unchanged. With the property cleared, a guest wrote and
+completed a Linux block flush. After a QMP machine reset, it recovered the
+page and completed a second write without a guest flush. After disconnect,
+ublk reopened the original named volume and read both pages, the seeded page
+and the expected holes. The pinned-member `reset.py` regression also passed.
+Coq 8.20.1 checked and rechecked `NamedGuestBlock` and `NamedUblkAccess`.
+
+Evidence manifest SHA-256 `4939fb9fa7bb5a42c86ad89bc8ebfd05102c90cc21edd4c30d365ca052be763c`.
+CLI SHA-256 `4da4b0d4aaef90afe39b947308223ca062f5b8bfe8d6c23244b44bb847a458ba`;
+package NAR `sha256-oTNPSsw+Nzef9vv81GQvMoE0PGBrL25Z0avXJGQMWS4=`. The named
+serving and test code is unchanged by the landing rebase; this package
+predates that rebase. This checks one guest queue with aligned 4 KiB I/O on a
+single local member. It does not qualify mounted-owner or clustered guest
+handoff, in-flight reset, physical cuts, or multi-carrier release acceptance.
 
 **FUSE refuses live read-only changes on every attached filesystem.**
 Installed `tidefs/tidefs@453ace176222f5a4f4e76ecfb4c29424286a09db` accepted
