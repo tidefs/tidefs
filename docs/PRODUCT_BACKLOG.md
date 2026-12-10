@@ -18,10 +18,23 @@ snapshots, clone writes under load, cluster, resize, or reclaim.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
-**Taken — session 926a, native read-only pack-move completion.** Check
-whether Linux has dropped the previous sealed file before this existing
-job reports idle. Use the same open direct block and allocation descriptors
-under ext4 capacity pressure. No new placement, reclaim or import authority.
+**Native read-only pack-move release completion.** `c395dc6d1` completes
+the module's exact old file release before successful idle; `574d4065b`
+requires the same held allocation descriptor to allocate immediately after
+that status. On Linux 7.0 the source-built red helper observed idle and then
+`ENOSPC` in all five runs. The fixed module passed five matched runs plus the
+post-rebase integrated run. Every fixed run kept the original direct block
+descriptor readable, overwrote and synced 24,576 bytes of the retired pack's
+physical extents, then completed 32 more replica moves.
+
+`NativeReplicaMove.success_after_own_release` separates the RCU grace period
+from owned-file release; Rocq reports no additional axioms for the model. The exact
+integrated module SHA-256 was
+`95fed09e0d1df1b2c10dafdd59c5be2c69df489038150a3a17e7951537583c19`;
+the integrated console SHA-256 was
+`57b63d6b3c4bdcd551e12d631a4fc50fa368821677686308081b0cdeac190555`.
+Other lower-filesystem names and references remain outside this job. This
+change adds no durable Pool placement, import, unlink or S3 authority.
 
 ## Operator acceptance
 
