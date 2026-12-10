@@ -13990,6 +13990,11 @@ fallbacks during the timing. Wide reads improved in each pair (median
 and guest CPU steal ranged from 31% to 38%. This does not qualify small
 reads, OpenZFS parity, or a cache tier.
 
+**Taken — Pool cache delivery:** test a no-allocation held-root check for
+live append-only auxiliary reads with matching descriptor pairs. Keep
+both media reads and the full scanner for all other cases. Do not change
+replayable members, publication, repair, or clustered authority.
+
 The [sustained auxiliary-pack comparison](../validation/auxiliary-pack-zvol/README.md#sustained-comparison-and-pack-lifecycle)
 checked 147,456 exact direct reads across packed ublk, the same member
 without packs, and a zvol. At 128 KiB, packs lowered member preads from
