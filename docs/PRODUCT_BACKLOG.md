@@ -4814,8 +4814,9 @@ clustered creation, physical power loss, or cross-Pool ID uniqueness.
 Coq 8.18 checked all three statements in
 [NamedDatasetIdentity](../proofs/local-root/NamedDatasetIdentity.v); the
 model assumes exact selected-root recovery and proves generation-based
-separation within one Pool. Product `tidefs/tidefs@3bd03cc64212bb651537e821587d32bad3fff10c` kept the
-tested product paths. Exact default Nix install, Linux `7.0.0-44-generic`:
+separation within one Pool. The landed commit `tidefs/tidefs@221e1f2be5fc0a29dfcc2c0d5140bc86346a2d0a`
+kept the tested product paths. Exact default Nix install, Linux
+`7.0.0-44-generic`:
 
 | Artifact | Digest |
 | --- | --- |
