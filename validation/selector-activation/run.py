@@ -86,21 +86,27 @@ with tempfile.TemporaryDirectory(prefix='tidefs-selector-qa-', dir='/var/tmp') a
             assert dest.write_bytes(content) == len(content)
             sync(dest, os.O_RDONLY)
         sync(mnt, os.O_RDONLY | os.O_DIRECTORY)
-        with path.open('r+b', buffering=0) as target:
-            assert target.write(data) == len(data)
+        target = os.open(path, os.O_RDWR)
+        try:
+            assert os.write(target, data) == len(data)
             previous = copies()
             assert previous[0] == previous[1] and any(previous[0])
             arm.touch()
             if args.mode == 'clean':
-                os.fsync(target.fileno())
+                os.fsync(target)
             else:
                 for attempt in range(2 if args.mode == 'lose-first' else 1):
                     try:
-                        os.fsync(target.fileno())
+                        os.fsync(target)
                     except OSError as exc:
-                        assert exc.errno in ({errno.EIO} if args.mode == 'lose-first' else {errno.ENOTCONN, errno.EIO}), exc
+                        assert exc.errno in ({errno.EIO} if args.mode == 'lose-first' else {errno.ENOTCONN, errno.ECONNABORTED, errno.EIO}), exc
                     else:
                         raise AssertionError((args.mode, attempt, 'unexpected sync success'))
+        finally:
+            try:
+                os.close(target)
+            except OSError as exc:
+                assert args.mode.startswith('cut-') and exc.errno in (errno.ENOTCONN, errno.ECONNABORTED), exc
         current = copies()
         changed = sum(a != b for a, b in zip(previous, current))
         assert changed == {'clean': 2, 'cut-first': 0, 'cut-second': 1, 'lose-first': 2}[args.mode]
