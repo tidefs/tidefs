@@ -327,7 +327,7 @@ impl CopyService {
             let count = b.len() as u64;
             let receipt = match b.seal() {
                 Err(error @ Error::ReadOnlyPackCreate(_))
-                    if self.follow && self.mirror.is_none() && !plan.has_staged_prefix() =>
+                    if self.follow && !plan.has_staged_prefix() =>
                 {
                     let refused = plan.stamp();
                     self.stage_retry = Some(StageRetry::after_refusal(
