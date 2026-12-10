@@ -3229,10 +3229,20 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, bounded host media-worker scratch:** reduce the
-private provider's resident scratch for positioned reads and writes.
-Keep immutable write input, exact stable readback and import custody;
-this is not an admission-credit or member-prepare scheduling change.
+**Bounded host media-worker scratch, private candidate:** `21ecd7644`
+limits the provider's read/write scratch to 512 KiB per worker, plus
+16 KiB for stable write readback. A 16 MiB request runs in pieces. The
+worker requires immutable, length-checked input before touching the
+member and verifies every piece after the stable barrier. Small writes
+still keep their comparison bytes in scratch. In three paired Linux
+runs with one read and one write worker, median provider RSS after the
+same 16 MiB stable write and reordered read fell from 35,324 KiB to
+3,708 KiB. Unsealed input was refused without touching the member; a
+one-byte change near the tail after the real barrier also returned
+`EIO`. Eight mounted progress, saturation and recovery rows passed
+(fixture `e8205099f`). This bounds provider scratch, not queued requests,
+client memory, or the whole node. Large requests issue more syscalls;
+no latency claim. Keep the runtime private.
 
 **Ordinary FUSE write-through first chunk, private candidate:** Linux
 runtime `3cc0860d5` accepted 64 KiB `pwrite` without `O_DIRECT` on the

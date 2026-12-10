@@ -70,3 +70,23 @@ Proof.
   now apply post_from_compute_requires_exact_live_reservation in H.
 Qed.
 Print Assumptions a_new_post_requires_fresh_predecessor.
+
+(* Stable media verifies pieces from the same immutable input after the
+   write barrier. Complete equality, not just a matching prefix, is needed. *)
+From Stdlib Require Import List.
+Section FixedScratchReadback.
+  Context {Byte : Type}.
+  Definition complete_readback (input media : list Byte)
+      (expected observed : list (list Byte)) :=
+    concat expected = input /\ concat observed = media /\
+    Forall2 (@eq (list Byte)) expected observed.
+
+  Lemma equal_pieces_concatenate (expected observed : list (list Byte)) :
+    Forall2 (@eq (list Byte)) expected observed -> concat expected = concat observed.
+  Proof. induction 1; cbn; congruence. Qed.
+
+  Theorem complete_piecewise_readback_checks_every_byte input media expected observed :
+    complete_readback input media expected observed -> input = media.
+  Proof. intros [<- [<- H]]. now apply equal_pieces_concatenate. Qed.
+End FixedScratchReadback.
+Print Assumptions complete_piecewise_readback_checks_every_byte.

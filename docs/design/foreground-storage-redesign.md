@@ -1921,6 +1921,15 @@ that depend on kernel writeback-cache, cache fill, append or synchronous
 open flags on their existing paths. Moving body materialization to WRITE
 changes its latency boundary; compare both modes through explicit sync.
 
+Do not retain a maximum-sized request buffer on each media worker.
+Bound scratch independently of request size and use positioned pieces
+for large requests. A stable write takes immutable, length-checked input
+and compares the entire member range after the barrier. A failed or
+interrupted piece is not a terminal success, and the same import custody
+covers the entire request. This does not account for queued or client-owned
+bytes; reserve those separately. Measure the extra syscall and input-read
+cost before adopting a scratch size for production.
+
 On the local Linux import path, pass the provider a shared lock on the
 exact admitted import record. Takeover and clean export require the
 conflicting exclusive lock. The provider must retain that open file
