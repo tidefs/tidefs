@@ -19269,15 +19269,38 @@ improvement. It verifies recovery, not parity or a stable speedup.
 Integrated paired log SHA-256:
 `1818bad0d05327c07317a68d69c9eb28e680c3d69e44661963326402de3b0c8c`.
 
-**Taken — session six, final barriers on the bounded direct mirror.** Test
-running the unchanged final member drains independently after canonical
-selection and reclaim handoff staging. Keep the same receipt ceiling check,
-member barriers and readbacks, and wait for both results before returning.
-Cut after either member's final drain; refusals must fence after a started
-checkpoint, and reopens must preserve the exact selected graph and retained
-payloads even if reclaim credit is not yet attached on the other member.
-Do not change reclaim rows, append admission, the format, singleton provider,
-or the public Pool-wide sync path. Re-run the matched ublk comparison.
+**Not shipped — overlap the final drains on the bounded direct mirror.**
+The `157912f65` preview joined both existing Store drains after ordered
+selection, exact roster verification and staging the ordinary reclaim
+handoff. It did not remove a flush. The model (`5b9488e9d`) checked that
+both Store outcomes are required and that completing only one handoff
+does not change the selected graph. The fixture targets the bounded
+warm overwrite: the first publication after snapshot and reopen used
+serial general publication in the traced run.
+
+On the exact installed preview, each post-selection VM cut left an exact
+receipt-bound handoff on one member and only the pending row on its peer.
+Each fresh guest verified the entire 64 MiB live image, then restored and
+verified the retained 64 MiB snapshot. Injecting final sync `EIO` on either
+member let the peer finish its readback before the error reached the
+caller; the flush and fenced retry failed. Both mixed FUSE/ublk recovery
+orders, the low-space held-write case and clean export/reopen passed.
+
+All nine matched QD1 4 KiB durable overwrite arms reopened byte-exact.
+Preview, serial control (`5f3aa7b9b`) and OpenZFS medians were 40.375,
+27.973 and 192.384 writes/s, with p95s of 46.323, 71.343 and 9.005 ms.
+The preview lost two of three individual pairs, with very large spreads
+in both TideFS arms and slower OpenZFS in the second round as well. Keep
+the serial final drain: the run does not show a reliable performance
+win. Target fewer persistence round trips rather than more worker jobs.
+
+| Artifact | Exact identity |
+| --- | --- |
+| Preview CLI SHA-256 | `bb8dbfa5c5b4c01478f3ca570a87c847b308818b27eb37ae96574ab7767e88e1` |
+| Control CLI SHA-256 | `e1c24d173569c3e9ad788d9eef022b84ba52837245d4cef88f03a486b0d8fc78` |
+| Cut and fault log SHA-256 | `fdafb7dc2c6614c76d4820da78ffc6e85ec3706876b0a845e45905acbf045927` |
+| Paired log SHA-256 | `7986964806fb5536ff968ed25d94f99e62c7b0036163844f83910296c22cfebd` |
+| Fixture Git revision | `445ed962f203418578b133028ebcc8a9e548bc20` (`session6/mirror-selection-fixture`) |
 
 **Taken — session six:** reproduce and reduce the cost of a flush-acknowledged
 4 KiB overwrite on ordinary named ublk. Compare both throughput and p95 on
