@@ -12258,6 +12258,10 @@ The held-append tests and all three unchanged four-client runs verified
 exact data after reopen. This fixes request admission, not performance;
 see the [rerun](../validation/performance/hosted-ec/RESULT.md#writable-open-follow-up).
 
+**Taken — snajpagent, mounted intent recovery:** exercise writable and
+read-only Linux import around exact selection and intent retirement on
+fresh 2+1 file devices; keep the recovery instrumentation private.
+
 **Intent replay ledger, private candidate:** exact write growth, overlap,
 reservation conversion, and receipted truncation on the Linux Pool replay
 path. Ordinary mounted controls passed; mounted replay and a media transition
