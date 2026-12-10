@@ -19921,12 +19921,16 @@ publication when the lagging member's own parent has already been pruned.
 
 This verifies reuse and recovery on the standalone two-member path at this
 working set, not physical power loss, sustained mixed mounted refill, or
-OpenZFS performance parity. **Taken — session six, administrative readmission after mixed
-inventory:** the strict mounted `device online` path enumerates discoverable
-receipts and may refuse if a lagging member still lists a pair the other member
-retired. The standalone resume check converges the inventories, but does not
-exercise that path. Reproduce stand-alone to mounted handoff on a mixed pair;
-keep missing reachable data a hard refusal when admitting obsolete remnants.
+OpenZFS performance parity. The installed integration candidate `5feda9798` completed
+mounted `offline`/`online`, clean export, cold ublk verification of 671
+acknowledged writes, and snapshot rollback. The fix is on `master` at
+`89d64ab0f`; verification of that exact installation is running.
+**Taken — session six, sustained reuse after administrative readmission:**
+continuing the same fixed-page writes after the mounted handoff hit `ENOSPC`
+after 1,288 acknowledgments on `5feda9798` instead of reaching 4,096. Retain the
+cold close/rollback check and extend the same carrier gate through continued
+writes; verify retirement resumes without treating older history as current
+publication authority.
 
 The default Nix install from `afc020411` returned write-time `ENOSPC`
 on overwrite 1,298 of 32 fixed 4 KiB pages (sync after each overwrite).
