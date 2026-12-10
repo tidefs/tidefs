@@ -142,3 +142,49 @@ append and look for smaller, measured savings within it.
 | Instrumented CLI (same source as above, plus Store phase probes) | `7f9140c8644f75c9a208acb518e57dfa29fd4a181b3b87854a54323e6fc7f325` |
 | Fixture | `082486f7755d4af806cc49139726bde7184eeb971a15b4cf80933d9dad5d7f7d` |
 | Four-run log | `0563e855e74c9c78ce73326696268b2b89448ddc11b07a0b4cb351be5f8eb864` |
+
+## Replay the exact append with borrowed bodies
+
+Two fresh runs captured the ordinary append range after file `fsync`
+and an owner kill. A scratch replay rewrote that range at the same
+offset in a disposable copy of each member. Packing the bytes between
+the 128 large bodies left **257 descriptors**, below the test guest's
+limit of 1,024. Of the 16,880,609 bytes in the write, the replay
+borrowed 16,777,216 and copied 103,393, including the small records,
+framing, and zero tail. One `pwritev`, followed by `fdatasync` and an
+exact readback of that range, reproduced the original bytes. Ordinary
+read-only mount of each rewritten copy verified the exact file and guard.
+
+| Scratch replay, eight alternating pairs | Contiguous | Gather |
+| --- | ---: | ---: |
+| Prepare existing frame bytes, median thread CPU (ms) | 3.434 | 0.385 |
+| Positioned write, median thread CPU (ms) | 4.046 | 4.202 |
+| Prepare and write, median thread CPU (ms) | 7.231 | 4.594 |
+
+These are warm replay timings. Neither arm constructs frames, runs the
+Pool planner, or measures sync or recovery latency. The replay borrows
+from an already assembled image; the live path would have to borrow
+from the real encoder outputs. The 2.6 ms difference does not explain
+the 40–129 ms measured while instrumenting live buffer assembly. It
+does not justify changing the mounted append path by itself.
+
+One-short descriptor and byte limits refused in the harness before
+any provider call. A real prefix write on the scratch member returned
+short, and an injected provider `EIO` returned an error; neither case
+retried or ran the success-path barrier. These checks cover the scratch
+adapter only. The source Pool had already selected its root before the
+replay, so cold reopen proves byte equivalence, not recovery from
+selection of a vectored write or from an interrupted gather.
+
+Keep the contiguous path until a live comparison can retain the real
+payloads through issue and terminal collection without another copy.
+First compare its append cost against sizing or reusing the existing
+contiguous buffer under the same memory cap. If gather still pays, test
+the real tail, readback, and selector path with short I/O and an owner
+cut before selection. Do not retry through the contiguous path once
+the gather has issued.
+
+| Replay artifact | SHA-256 |
+| --- | --- |
+| Fixture | `93344cfc04b951351694fbdb9c249cc1841f48f91b84468caec14b326f68c359` |
+| Two-cut and replay log | `8861a0fddd6f09e168affc1282b98c692445a1366999e2317b06e30fb07b65a6` |

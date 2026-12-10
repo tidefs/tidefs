@@ -5674,9 +5674,14 @@ receipt; dirty close and provider-loss fencing stayed on their existing
 paths. The matched sample reduced close latency but remained well
 behind OpenZFS. See the [clean close controls and timing](../validation/performance/hosted-singleton/CLEAN-FLUSH.md).
 
-**Taken — snajpagent, one bounded gather for direct ingest.** Compare
-the exact raw append image with the same bytes presented as borrowed
-payloads and packed framing. No change to Pool publication or recovery.
+**One bounded gather fits the captured direct-ingest batch.** On two
+disposable copies of the 16 MiB streaming member, one vectored write
+used 257 descriptors and copied 103,393 non-body bytes. Exact range
+readback and cold mount passed on both copies. Eight paired scratch
+replays saved about 2.6 ms of thread CPU through the write; this excludes
+live frame construction, durability time, and Pool publication. Keep
+the contiguous path pending a measured live gain and failure tests.
+See the [gather replay](../validation/performance/hosted-singleton/DIRECT-INGEST.md#replay-the-exact-append-with-borrowed-bodies).
 
 **Streaming append cost is not all framing.** Four instrumented 16 MiB
 FUSE runs spent 39–52 ms of owner CPU building frames, 40–129 ms
