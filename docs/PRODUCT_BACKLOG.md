@@ -4542,6 +4542,10 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
+**Taken — snajpagent, serial rebake predecessor reuse:** pass the exact
+receipt checked by the Pool into its read-only append plan under the same
+owner. Leave the prepare-time check, provider and publication unchanged.
+
 Serial filesystem rebake reuses the selected Pool root's encoded length
 when replacing one fixed-width dataset row and the number of member rows
 is unchanged. It still encodes the successor with the final member births
