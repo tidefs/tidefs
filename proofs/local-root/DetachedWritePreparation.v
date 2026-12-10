@@ -505,3 +505,12 @@ Proof.
   unfold partial_chunk_byte. destruct ((start <=? i) && (i <? start + len))%bool;
     auto.
 Qed.
+
+Theorem partial_hole_matches_guarded_and_keeps_zero old patch start len i :
+  old i = 0 ->
+  partial_chunk_byte (fun _ => 0) patch start len i = partial_chunk_byte old patch start len i /\
+  partial_chunk_byte (fun _ => 0) (fun _ => 0) start len i = 0.
+Proof.
+  intro Hole. unfold partial_chunk_byte.
+  destruct ((start <=? i) && (i <? start + len))%bool; auto.
+Qed.

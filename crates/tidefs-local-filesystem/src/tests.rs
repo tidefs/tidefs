@@ -135,6 +135,49 @@ fn detached_partial_chunk_overwrite_preserves_both_sides_after_a_stale_capture()
 }
 
 #[test]
+#[cfg(not(feature = "policy-observation"))]
+fn detached_partial_hole_overwrite_keeps_zero_hole_and_rejects_stale_patch() {
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member.img");
+    fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let mut fs = LocalFileSystem::open_with_block_devices(
+        dir.path(), &[member], StoreOptions::default(), RootAuthenticationKey::demo_key(),
+    ).unwrap();
+    let inode = fs.create_file("/file", 0o600).unwrap().inode_id;
+    let grain = content_chunk_size() as usize;
+    let mut expected = vec![0x31; 3 * grain];
+    expected[grain..2 * grain].fill(0);
+    fs.write_file_by_inode(inode, 0, &expected).unwrap();
+    fs.sync_inode(inode).unwrap();
+
+    let offset = grain + grain / 4;
+    for mut patch in [vec![0; grain / 2], vec![0x52; grain / 2]] {
+        fs.write_file_by_inode(inode, offset as u64, &patch).unwrap();
+        let mut image = fs.pin_detached_file(inode).unwrap().unwrap();
+        assert!(matches!(image.predecessor, Some(CapturedChunkPredecessor::Hole { index: 1, .. })));
+        let mut prepared = image.encode().unwrap().unwrap();
+        let zero = patch[0] == 0;
+        if !zero {
+            patch[..4096].fill(0x63);
+            fs.write_file_by_inode(inode, offset as u64, &patch[..4096]).unwrap();
+            assert!(!fs.detached_file_image_is_current(inode, &image));
+            image = fs.pin_detached_file(inode).unwrap().unwrap();
+            prepared = image.encode().unwrap().unwrap();
+        }
+        assert!(fs.detached_file_image_is_current(inode, &image));
+        fs.flush_write_buffer_with_prepared(inode, Some(prepared)).unwrap();
+        fs.sync_inode(inode).unwrap();
+        let live = fs.inode(inode).unwrap();
+        let ContentLayout::Chunked(layout) = fs.mounted_content_reader().read_layout(inode, &live).unwrap() else {
+            panic!("expected chunked file layout");
+        };
+        assert_eq!(find_chunk_in_manifest(&layout, 1).is_none(), zero);
+        expected[offset..offset + patch.len()].copy_from_slice(&patch);
+        assert_eq!(fs.read_file("/file").unwrap(), expected);
+    }
+}
+
+#[test]
 fn detached_disjoint_overwrite_is_rejected_after_an_overlapping_write() {
     let chunk = content_chunk_size() as usize;
     check_detached_overwrite_is_rejected_after_an_overlapping_write(

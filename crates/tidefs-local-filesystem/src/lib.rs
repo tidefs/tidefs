@@ -11389,7 +11389,7 @@ impl PoolDatasetOwner {
         let record = self.filesystem.state.inodes[&inode].clone();
         let tail = if let Some(index) = Self::detached_predecessor_index(base.size, record.size, &self.filesystem.write_buffers[&inode]) {
             self.ensure_mutation_allowed("flush inode write buffer")?;
-            let Some(tail) = self.mounted_content_reader().capture_chunk_predecessor(inode, base, index, record.size > base.size)? else {
+            let Some(tail) = self.mounted_content_reader().capture_chunk_predecessor(inode, base, index)? else {
                 return Ok(None);
             };
             Some(tail)

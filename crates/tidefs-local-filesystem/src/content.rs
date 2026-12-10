@@ -901,7 +901,6 @@ impl<'a> MountedContentReadAuthority<'a> {
         inode: InodeId,
         base: &InodeRecord,
         index: u64,
-        allow_hole: bool,
     ) -> Result<Option<CapturedChunkPredecessor>> {
         let ContentLayout::Chunked(layout) = self.read_layout(inode, base)? else {
             return Ok(None);
@@ -912,8 +911,8 @@ impl<'a> MountedContentReadAuthority<'a> {
         }
         let chunk_len = content_chunk_len(grain, base.size, index)? as usize;
         let Some(reference) = find_chunk_in_manifest(&layout, index).filter(|row| !row.is_hole()) else {
-            return Ok((allow_hole && self.pool.has_single_raw_checkpoint_inventory())
-                .then_some(CapturedChunkPredecessor::Hole { index, prefix_len: chunk_len }));
+            return Ok(self.pool.has_single_raw_checkpoint_inventory()
+                .then_some(CapturedChunkPredecessor::Hole { index, len: chunk_len }));
         };
         if reference.len as usize != chunk_len {
             return Ok(None);
@@ -2626,7 +2625,7 @@ struct ChunkPredecessorProof {
 }
 
 pub(crate) enum CapturedChunkPredecessor {
-    Hole { index: u64, prefix_len: usize },
+    Hole { index: u64, len: usize },
     Materialized {
         reference: ContentChunkRef,
         birth: RawReceiptIdentity,
@@ -2727,7 +2726,7 @@ impl PreparedFileChunks {
     ) -> Result<Option<Self>> {
         let grain = content_chunk_size() as usize;
         let (proof, mut bytes) = match tail {
-            CapturedChunkPredecessor::Hole { index, prefix_len } => {
+            CapturedChunkPredecessor::Hole { index, len: prefix_len } => {
                 let mut bytes = Vec::with_capacity(grain.min(prefix_len + suffix.len()));
                 bytes.resize(prefix_len, 0);
                 (ChunkPredecessorProof { index, materialized: None }, bytes)
@@ -2773,22 +2772,29 @@ impl PreparedFileChunks {
         patch: &[u8],
         policy: &ContentCompressionPolicy,
     ) -> Result<Option<Self>> {
-        let CapturedChunkPredecessor::Materialized { reference, birth, payload } = predecessor else {
-            return Ok(None);
-        };
-        let Some(mut bytes) = payload.decode(record.inode_id, &reference)? else {
-            return Ok(None);
+        let (proof, mut bytes) = match predecessor {
+            CapturedChunkPredecessor::Hole { index, len } => {
+                (ChunkPredecessorProof { index, materialized: None }, vec![0; len])
+            }
+            CapturedChunkPredecessor::Materialized { reference, birth, payload } => {
+                let Some(bytes) = payload.decode(record.inode_id, &reference)? else { return Ok(None); };
+                (ChunkPredecessorProof { index: reference.chunk_index, materialized: Some((reference, birth)) }, bytes)
+            }
         };
         let grain = content_chunk_size();
         let start = (offset % u64::from(grain)) as usize;
         bytes[start..start + patch.len()].copy_from_slice(patch);
-        let index = reference.chunk_index;
-        let (payload, descriptor) = prepare_encoded_chunk(record, index, &bytes, policy)?;
+        let index = proof.index;
+        let zero = proof.materialized.is_none() && patch.iter().all(|&byte| byte == 0);
+        let (payload, descriptor) = match prepare_encoded_chunk(record, index, &bytes, policy) {
+            Err(_) if zero => return Ok(None),
+            encoded => encoded?,
+        };
         Ok(Some(Self {
             batch: vec![payload],
             descriptors: vec![descriptor],
-            zero_chunks: Vec::new(),
-            chunk_predecessor: Some(ChunkPredecessorProof { index, materialized: Some((reference, birth)) }),
+            zero_chunks: if zero { vec![index] } else { Vec::new() },
+            chunk_predecessor: Some(proof),
         }))
     }
 
@@ -4503,18 +4509,18 @@ mod tests {
         let live = fs.inode(inode).unwrap();
         // A busy lease is not a reason to block while owning the Pool.
         let reader = fs.mounted_content_reader();
-        let Some(CapturedChunkPredecessor::Materialized { payload: held, .. }) = reader.capture_chunk_predecessor(inode, &committed, 2, true).unwrap() else {
+        let Some(CapturedChunkPredecessor::Materialized { payload: held, .. }) = reader.capture_chunk_predecessor(inode, &committed, 2).unwrap() else {
             panic!("expected a materialized tail");
         };
         assert!(matches!(held, PredecessorChunkPayload::Leased(_)));
-        let Some(CapturedChunkPredecessor::Materialized { payload: guarded, .. }) = reader.capture_chunk_predecessor(inode, &committed, 2, true).unwrap() else {
+        let Some(CapturedChunkPredecessor::Materialized { payload: guarded, .. }) = reader.capture_chunk_predecessor(inode, &committed, 2).unwrap() else {
             panic!("expected a materialized tail");
         };
         assert!(matches!(guarded, PredecessorChunkPayload::Owned(_)));
         assert_eq!(held.read().unwrap(), guarded.read().unwrap());
         for recalculate_checksum in [false, true] {
             let Some(CapturedChunkPredecessor::Materialized { mut reference, birth, payload }) = reader
-                .capture_chunk_predecessor(inode, &committed, 2, true).unwrap() else {
+                .capture_chunk_predecessor(inode, &committed, 2).unwrap() else {
                 panic!("expected a materialized tail");
             };
             assert!(matches!(payload, PredecessorChunkPayload::Leased(_)));
