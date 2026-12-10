@@ -12450,14 +12450,55 @@ hashes match the comparison.
 | Backup fault module SHA-256 | `d2780f20b752b0b5a9946f541529bd39ba31435efe3604cec4afd714e2747d2c` |
 | Evidence manifest SHA-256 | `f60e2b161a0af96093ba5977bd5ddad07067e06f8594bf8f53274a5d77a8e275` |
 
-**Taken — release integration (b851), native replayable post-seal graph verification.**
-Try retaining the exact edge set from the fully inspected prospective graph.
-After the seal, re-read the labels, both retained roots, their redo rows and
-intent banks, and authenticate all witnessed frames against fresh member
-reads. Save only reconstruction of the same graph. Keep cold admission,
-append-only publication, barriers and fencing unchanged. Compare clean
-and cut runs, and exercise an unchanged frame damaged after prospective
-validation. This does not change ordinary Pool replay or receipt selection.
+### M3/M7: reauthenticating the prospective native graph did not close the gap
+
+Keep the current two graph inspections. The unshipped candidate retained
+all edges from the prospective inspection, then reselected both retained
+roots and checked their redo rows and intent banks after the seal. It
+freshly authenticated every distinct frame placement against the witnessed
+references without reconstructing the graph. It changed no format, barrier,
+or cold-admission check. `NativePostSealGraph.v` passed Coq 8.20.1
+compilation and kernel recheck under the stated assumptions: exact roots,
+complete traversal witnesses, and exact frame authentication. The focused
+Rust suite passed, including digest, padding and I/O failures on the
+fresh reads and checks of identical references at different offsets.
+
+| Median | Unchanged native | Candidate | OpenZFS |
+| --- | ---: | ---: | ---: |
+| Clean run, write throughput (MiB/s) | 6.807 | 6.874 | 9.770 |
+| Clean checkpoint and backing sync (ms) | 19.987 | 19.588 | 6.630 |
+| VM cut run, write throughput (MiB/s) | 6.829 | 6.885 | 9.656 |
+| VM cut run, write p95 (ms) | 0.373 | 0.410 | 0.462 |
+
+Each comparison used the same Nix-installed CLI and Ubuntu Linux
+`7.0.0-44-generic` in KVM. Its 48 serial `O_DIRECT|O_DSYNC` AIO writes
+ended with an explicit `fdatasync`. Each row includes six control,
+three candidate and nine OpenZFS trials, with control trials bracketing
+the candidate. All 36 trials verified the full 2,048-block volume after
+a fresh boot; the nine clean native reopens matched the same digest.
+The candidate shortened checkpoint by about 2%, did not materially raise
+throughput and still missed the gate. Do not retry graph reconstruction
+avoidance alone as the checkpoint fix.
+
+The unmodified candidate passed lower checkpoint-write and standalone-flush
+fault tests. In a separate instrumented module, the fixture damaged an
+unchanged retained frame after the real seal barrier and before readback.
+Both selector copies confirmed generation 28; the checkpoint still returned
+`EIO` and fenced subsequent reads and flushes. After QEMU was killed, cold
+status and ublk attach both refused with `Frame(DigestMismatch)` and no
+block device appeared. This is not a physical-power or pinned-kernel test.
+
+| Artifact | Exact identity |
+| --- | --- |
+| Control source | `tidefs/tidefs@87f270e465adfdbda86ea1fdce361853dccdd724` |
+| Unshipped candidate source | `tidefs/tidefs@cfc3d67e8b60f02bb1781d32bba13243ef9140da` |
+| Candidate source archive SHA-256 | `0204865c923b35bf8d61da8a02c4e881de6eef826df099f749536eebcf0dd0c2` |
+| Installed CLI NAR | `sha256-FXlLtQ3h9olZvi61g8nE0ljo2MPZRZ4W/6a1QtC8+/s=` |
+| Installed CLI SHA-256 | `b7c48f17fb0102714978f3ed32ce08da9928cf55a2fa8530812f3b0620b74c0f` |
+| Comparison candidate module SHA-256 | `a9cc5f3cd9b43615be3815b93a0e6ddbb8bebe95df949e96d2785068ac43f03b` |
+| Comparison control module SHA-256 | `ababbbee75bb65a5ab42ffa3da7fde895d23d0818035955215d7e81312c7f39f` |
+| Instrumented post-seal fault module SHA-256 | `e53cede87ccce0fafc1a8b946a4442df1fe0835f3453b577d1e03f2c464f53e9` |
+| Evidence manifest SHA-256 | `b21bf5ac285c39ac5e7b30d7405912b37f0c4ae545bfabdb51a01514bc2a8f68` |
 
 ### M3/M7: reduce scalar kernel digest work during verification
 
