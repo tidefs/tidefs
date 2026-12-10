@@ -1478,13 +1478,27 @@ full-manifest work and serialized create path instead.
 QA log SHA-256:
 `48714e12a347cb94425c186ba7d12ad41f25025420654204e534914b59adb9f1`.
 
-**Taken — session three, mounted grouped-intent root verification.** Reuse
-an authenticated anchor for memory-only grouped create and setattr intent
-admission while the exact live raw receipt and selected root still agree.
-Durable boundaries must reread the selected root; unsupported carriers
-stay strict. Own the filesystem grouped-intent caller and raw intent-log
-admission decision, not Pool placement or cold recovery. Compare installed
-create/close time and exact reopen on the wide-directory workload.
+**Completed — reuse exact root verification for buffered metadata intents.**
+Grouped create and setattr can reuse the verified anchor only with the same
+typed root and live raw receipt birth, and only before a memory-only append.
+Append-time sealing, separate-log I/O, explicit flush and root publication
+still read the selected root. A damaged-root regression admitted a second
+buffered entry but refused both batch and explicit flush until the bytes
+were restored. `GroupedIntentAnchor.v` checks the witness and I/O admission
+rules, not the Rust or device I/O. The 85 focused tests passed.
+
+Fresh Linux loop-backed FUSE runs took 26.052 / 23.312 / 25.827 s for
+150,000 wide-directory creates and closes alone (control / candidate /
+control). Including 8,192 side entries and periodic directory sync, the
+runs took 52.045 / 49.355 / 51.935 s. All three recovered 158,193 names and
+1 GiB exactly after two owner kills. A separate integrated build with the
+combined singleton checkpoint (`28ea25ce0`) also recovered those exact
+bytes and names. The isolated test saves create-side work, not the full
+manifest scan. OpenZFS acceptance and physical power loss remain unverified.
+Paired QA log SHA-256:
+`908b54729de652845d92729b6c3969824b2451575287d1409acfb707d0b1bfc6`.
+Integrated QA log SHA-256:
+`ca0e4be8c11d4fc23c43076005d9aec96b6baa2982ca34a2c13026884db82902`.
 
 **Completed — validate staged manifest pages without a second copy.**
 Mounted publication checks the selected staged and predecessor pages in
