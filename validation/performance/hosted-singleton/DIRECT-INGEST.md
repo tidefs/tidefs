@@ -360,3 +360,44 @@ publication. No runtime change or matched timing result.
 | Instrumented CLI | `951dba9c328fde4ae405d5c60adcaa80cea601c9d6401d44aec16785b2411a16` |
 | Fixture | `52d5bb6fe67c927cc8a029b73967a9f5adfc8d3513aedcb104329e5625d9f656` |
 | Six-run log | `1250c73fb79d65edbf70ec3e2606ed779b1fa545fb136ea5c0c13927243af433` |
+
+## Check the reservation on the current source
+
+A private CLI built from `tidefs/tidefs@c7c5c66e2` tested the ordinary
+mounted Data path on six fresh, 512 MiB file-backed singleton members.
+The only source changes were the scratch reservation and diagnostic
+hooks in the Pool and Store. Unlike the earlier prototype, this one
+left the separate post-barrier readback allocation in place. It did
+not exercise combined checkpoint preparation.
+
+| Two runs per arm | `fsync` | Append-buffer capacity | Cold read-only reopen |
+| --- | --- | ---: | --- |
+| Grow on append | Success | 33,647,616 bytes | Exact new file and guard |
+| Reserve from the plan | Success | 16,880,609 bytes | Exact new file and guard |
+| Force the reservation to fail | `ENOSPC` | Remained at 0 bytes | Exact predecessor and guard |
+
+Both success arms appended the planned 16,880,609 bytes and left
+exactly 128 matching chunk bodies on the member. For the failure arm,
+the probe asked `Vec::try_reserve_exact` for an impossible capacity and
+returned `StoreError::NoSpace` before reserving placement generations or
+starting the append. This exercised the real reservation error path
+without putting the host under memory pressure. After the failed
+`fsync`, the fixture killed the owner before descriptor close could
+retry. The SHA-256 of the entire member image, taken after import and
+again after the cut, matched in both runs. No matching new payload
+frames appeared, and cold reopen returned the 26-byte predecessor.
+
+This establishes a refusal point with no observed member change. It
+does not establish that a failed reservation should become `ENOSPC`
+in the product, or that growing the buffer instead would succeed.
+Keep the reservation separate from media admission. A release slice
+must preserve the admitted operation's semantics, distinguish a
+pre-write sizing miss from uncertain I/O, and run the installed
+carrier and matched performance gates. No runtime change or timing
+claim.
+
+| Current-source test artifact | SHA-256 |
+| --- | --- |
+| Instrumented CLI | `a558d1af96789e5c221a80cb2128da4e1dbf432f23efddec3267d77420b2fc80` |
+| Fixture | `45d034867ad1ff40a1b8490c0870835248a0253196b620d8f56bfc484cee9bd3` |
+| Six-run log | `3f5d6ad4ba8c785da6e93bf7aef6f4ce74e6e7f73371834a5976caf4992b2b63` |
