@@ -45,3 +45,13 @@ A confirmed status describes a committed position. Even an empty grant
 list does not authorize an attachment; the attachment still needs its own
 grant. A maintenance hold blocks new acquisition. It does not drain an
 existing holder or prove that a machine or RDMA endpoint is fenced.
+
+## Replace one original voter
+
+Follow the [planned replacement procedure](../validation/clustered-ublk-cut/README.md#replace-one-original-block-voter)
+while the original quorum is available. If a replacement reply is lost,
+use maintenance status to identify the committed phase. Keep the same hold
+and exact saved request once the intent exists. Restore both majorities if
+the configuration is joint. Resume only after fresh successor quorum
+status confirms the expected intent and hold. This procedure does not
+recover a lost quorum or authorize reclaiming a holder's device.

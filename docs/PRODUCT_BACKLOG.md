@@ -19690,13 +19690,27 @@ identities and DER before any append; the Rocq checks cover the unchanged
 quorum, exact admission and applied closure. Installed candidate `32f764985`,
 CLI SHA-256 `df2e50b15314cdc27ced29c955e1bce85678a49547ecfe0283d4044cc80e7e5b`.
 
-**Taken — session nine, planned block voter replacement:** replace one
-original voter with the verified learner under a committed, empty
-maintenance hold. Prove and exercise the old/joint/new quorum transition,
-the replacement holder-service route, and the retired voter's refusal
-after restart. Covers the canonical block deployment, pool log, membership
-epoch projection, and installed ublk runner. No FUSE, forced holder release,
-or physical fencing.
+**Landed — planned block voter replacement.** `cluster volume-learner
+replace` replaces one original voter under an empty maintenance hold. The
+operator saves the exact frontier, the voters verify both candidate
+listeners, and the journal records one intent. The hold stays closed through
+joint consensus. The successor quorum must confirm status before the
+operator resumes. See the [replacement procedure](../validation/clustered-ublk-cut/README.md#replace-one-original-block-voter).
+
+In 19 independent Linux boots, an unreachable candidate service left no
+intent. A cut before the final journal entry left the joint configuration
+and exact hold intact. The original pair could not confirm status; after
+both majorities were restored, resume was refused and exact retry completed
+the replacement. After another restart, the stale original pair could
+neither confirm status nor resume. With only one original voter and the
+promoted voter connected, the promoted voter led and served ublk: a new
+writer read two exact blocks, wrote a third, verified all three, and returned
+its grant. The reader fault regression passed on the same installed CLI.
+The Rocq model checks exact-intent replay and the old, joint, and successor
+voting boundaries. Installed candidate `4e4e9dc92`, CLI SHA-256
+`8b8f6686ea34ade6ddd629fc323e0159479421a6a4c30c6b62ca7b557c5f9fe4`, with
+runner `3b974c6b0`. This does not restore lost quorum, force-release grants,
+qualify physical fencing, or change FUSE.
 
 **Landed — retry the same unconfirmed block reader acquisition.** The ublk
 reader and frame source keep one authenticated activation and attempt during
