@@ -97,7 +97,7 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
                 listeners.push(TcpListener::bind("127.0.0.1:0").await.unwrap());
                 holder_service.push(TcpListener::bind("127.0.0.1:0").await.unwrap());
             }
-            let hi = Nz::new(if create { 4 } else { 5 }).unwrap();
+            let hi = Nz::new(4).unwrap();
             let peer = |l: &TcpListener, key: usize, incarnation| Peer {
                 addr: l.local_addr().unwrap(),
                 name: "localhost".try_into().unwrap(),
@@ -106,14 +106,24 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
             };
             let peers = std::array::from_fn(|i| peer(&listeners[i], i, Nz::MIN));
             let services = std::array::from_fn(|i| peer(&holder_service[i], 6 + i, hi));
+            let roster = tidefs_pool_log::BlockRoster::new(
+                d.clone(), peers, services.clone(),
+                [scope, reader_scopes[0], reader_scopes[1]]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, scope)| Enrollment {
+                        holder: EnrolledHolder { scope, leaf: creds[3 + i].cert.clone() },
+                        maximum: if i == 0 { Access::Write } else { Access::Read },
+                    })
+                    .collect(),
+            ).unwrap();
             let mut nodes = BTreeMap::new();
             let mut tasks = Vec::new();
             for (i, (l, s)) in listeners.into_iter().zip(holder_service).enumerate() {
                 let slot = i as u64 + 1;
-                let net = VoterNet::new(
-                    d.clone(),
+                let net = VoterNet::for_block(
+                    &roster,
                     slot,
-                    peers.clone(),
                     roots.clone(),
                     vec![creds[i].cert.clone()],
                     creds[i].key.clone_key(),
@@ -138,27 +148,12 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
                     continue;
                 }
                 let v = node.unwrap();
-                let server = Server::new(
-                    d.clone(),
+                let server = Server::for_block(
+                    &roster,
                     slot,
-                    hi,
                     roots.clone(),
                     vec![creds[6 + i].cert.clone()],
                     creds[6 + i].key.clone_key(),
-                )
-                .unwrap()
-                .with_enrollment(
-                    [scope, reader_scopes[0], reader_scopes[1]]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, scope)| Enrollment {
-                            holder: EnrolledHolder {
-                                scope,
-                                leaf: creds[3 + i].cert.clone(),
-                            },
-                            maximum: if i == 0 { Access::Write } else { Access::Read },
-                        })
-                        .collect(),
                 )
                 .unwrap();
                 nodes.insert(slot, v.clone());

@@ -17,7 +17,7 @@ use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
 use tidefs_pool_log::{
     transport::{Peer, VoterNet},
     write_rpc::{Enrollment, Server, SplitLimits},
-    Domain, Voter,
+    BlockRoster, Domain, Voter,
 };
 use tidefs_pool_runtime::PoolRuntime;
 use tokio::net::TcpListener;
@@ -119,13 +119,13 @@ impl Group {
                 maximum: Access::Write,
             })
             .collect::<Vec<_>>();
+        let roster = BlockRoster::new(d.clone(), np, dp.clone(), enrollment).unwrap();
         let mut voters = vec![];
         for (i, ((n, l), r)) in net.into_iter().zip(data).zip(recalls).enumerate() {
             let id = i as u64 + 1;
-            let net = VoterNet::new(
-                d.clone(),
+            let net = VoterNet::for_block(
+                &roster,
                 id,
-                np.clone(),
                 roots.clone(),
                 vec![creds[i].cert.clone()],
                 creds[i].key.clone_key(),
@@ -145,16 +145,13 @@ impl Group {
             )
             .await
             .unwrap();
-            let srv = Server::new(
-                d.clone(),
+            let srv = Server::for_block(
+                &roster,
                 id,
-                Nz::MIN,
                 roots.clone(),
                 vec![creds[3 + i].cert.clone()],
                 creds[3 + i].key.clone_key(),
             )
-            .unwrap()
-            .with_enrollment(enrollment.clone())
             .unwrap();
             {
                 let v = v.clone();

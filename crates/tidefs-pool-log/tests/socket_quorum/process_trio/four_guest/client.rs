@@ -177,7 +177,7 @@ async fn takeover() {
 }
 
 fn holders(dir: &Path) -> (Domain, [(Client, Holder); 2]) {
-    let (d, ids) = bindings(1);
+    let (d, ids) = bindings();
     let mut ids = ids.into_iter();
     let holders = [scope_for(&d), reader_scope_for(&d)].map(|s| {
         let (c, roots, me) = ids.next().unwrap();
@@ -186,13 +186,13 @@ fn holders(dir: &Path) -> (Domain, [(Client, Holder); 2]) {
     });
     (d, holders)
 }
-fn bindings(epoch: u64) -> (Domain, [(Client, RootCertStore, Cred); 2]) {
+fn bindings() -> (Domain, [(Client, RootCertStore, Cred); 2]) {
     let (slot, mut f) = bundle();
     assert_eq!(slot, 4);
     let d = read_domain(&mut f);
     let mut roots = RootCertStore::empty();
     roots.add(get(&mut f).into()).unwrap();
-    let peers = std::array::from_fn(|i| peer(addr(i + 1, SERVICE), epoch, get(&mut f).into()));
+    let peers = std::array::from_fn(|i| peer(addr(i + 1, SERVICE), 1, get(&mut f).into()));
     let ids = std::array::from_fn(|_| {
         let me = Cred {
             cert: get(&mut f).into(),

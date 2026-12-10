@@ -50,7 +50,10 @@ fn provision_voters(path: &Path) -> (Domain, [Cred; 11], CertificateDer<'static>
             put(&mut f, &cert.cert)
         }
         put(&mut f, c[i].key.secret_der());
-        put(&mut f, &c[3 + i].cert);
+        for (j, cert) in c[3..6].iter().enumerate() {
+            put(&mut f, addr(j + 1, SERVICE).to_string().as_bytes());
+            put(&mut f, &cert.cert);
+        }
         put(&mut f, c[3 + i].key.secret_der());
         for h in &c[6..9] {
             put(&mut f, &h.cert)
@@ -93,7 +96,7 @@ async fn serve_generation(epoch: u64) {
     let d = read_domain(&mut f);
     let raft = TcpListener::bind(addr(id, RAFT)).await.unwrap();
     let data = TcpListener::bind(addr(id, SERVICE)).await.unwrap();
-    let services = fixture_services(&d, id, epoch, raft.local_addr().unwrap(), &mut f);
+    let services = fixture_services(&d, id, raft.local_addr().unwrap(), data.local_addr().unwrap(), &mut f);
     assert_eq!(f.read(&mut [0]).unwrap(), 0);
     println!("\nS9-VOTER-LISTEN {id}");
     serve_fixture(id, epoch, services, raft, data, None, d).await;

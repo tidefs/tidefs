@@ -182,7 +182,7 @@ impl Trio {
                 }
             }
         });
-        let service = std::array::from_fn(|i| peer(bound[i].1, epoch, creds[3 + i].cert.clone()));
+        let service = std::array::from_fn(|i| peer(bound[i].1, 1, creds[3 + i].cert.clone()));
         let binding = serde_json::to_vec(domain).unwrap();
         for (i, w) in workers.iter_mut().enumerate() {
             let stdin = w.0.as_mut().unwrap().stdin.as_mut().unwrap();
@@ -193,7 +193,10 @@ impl Trio {
                 put(stdin, &creds[j].cert)
             }
             put(stdin, creds[i].key.secret_der());
-            put(stdin, &creds[3 + i].cert);
+            for peer in &service {
+                put(stdin, peer.addr.to_string().as_bytes());
+                put(stdin, &peer.leaf);
+            }
             put(stdin, creds[3 + i].key.secret_der());
             for leaf in holders {
                 put(stdin, leaf)
@@ -285,7 +288,7 @@ async fn run_voter(id: usize, epoch: u64) {
     let (d, services) = {
         let mut input = std::io::stdin().lock();
         let d: Domain = serde_json::from_slice(&get(&mut input)).unwrap();
-        let services = fixture_services(&d, id, epoch, net_sock.local_addr().unwrap(), &mut input);
+        let services = fixture_services(&d, id, net_sock.local_addr().unwrap(), data_sock.local_addr().unwrap(), &mut input);
         (d, services)
     };
     // Parent holds the pipe until death. No test RPC to inspect/manipulate Raft.
@@ -307,8 +310,8 @@ async fn run_voter(id: usize, epoch: u64) {
 fn fixture_services(
     d: &Domain,
     id: usize,
-    epoch: u64,
     addr: SocketAddr,
+    service_addr: SocketAddr,
     input: &mut impl Read,
 ) -> (VoterNet, Server) {
     let mut roots = RootCertStore::empty();
@@ -323,20 +326,16 @@ fn fixture_services(
     assert_eq!(roster[id - 1].addr, addr);
     let local = roster[id - 1].leaf.clone();
     let key = PrivatePkcs8KeyDer::from(get(input)).into();
-    let writer = scope_for(d);
-    let svc = Server::new(
-        d.clone(),
-        id as u64,
-        inc(epoch),
-        roots.clone(),
-        vec![get(input).into()],
-        PrivatePkcs8KeyDer::from(get(input)).into(),
-    )
-    .unwrap()
-    .with_enrollment(vec![
+    let services: [Peer; 3] = std::array::from_fn(|_| {
+        peer(String::from_utf8(get(input)).unwrap().parse().unwrap(), 1, get(input).into())
+    });
+    assert_eq!(services[id - 1].addr, service_addr);
+    let service_leaf = services[id - 1].leaf.clone();
+    let service_key = PrivatePkcs8KeyDer::from(get(input)).into();
+    let roster = tidefs_pool_log::BlockRoster::new(d.clone(), roster, services, vec![
         Enrollment {
             holder: EnrolledHolder {
-                scope: writer,
+                scope: scope_for(d),
                 leaf: get(input).into(),
             },
             maximum: Access::Write,
@@ -357,7 +356,8 @@ fn fixture_services(
         },
     ])
     .unwrap();
-    let net = VoterNet::new(d.clone(), id as u64, roster, roots, vec![local], key).unwrap();
+    let svc = Server::for_block(&roster, id as u64, roots.clone(), vec![service_leaf], service_key).unwrap();
+    let net = VoterNet::for_block(&roster, id as u64, roots, vec![local], key).unwrap();
     (net, svc)
 }
 async fn serve_fixture(
@@ -486,7 +486,7 @@ async fn acknowledged_bytes_survive_leader_kill_and_minority_cannot_ack_new_writ
     assert_eq!(dst, [0x55; 4096]);
     trio.workers[new].kill();
     drop(trio);
-    // New listeners and service incarnations, same locked stores and credentials.
+    // New listener addresses, same enrolled identities and locked stores.
     let cold = Trio::start_fixture(temp.path(), 2, &ca, &c, false, &d);
     let client = cold.client(&roots, &c[6]);
     let (slot, o) = cold.writer(&client, &h).await;

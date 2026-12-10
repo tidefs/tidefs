@@ -13,7 +13,7 @@ use tidefs_delegation_rpc::{
 };
 use tidefs_pool_log::{
     transport::{Peer, VoterNet},
-    Domain, Voter,
+    BlockRoster, Domain, Voter,
 };
 use tokio::{
     net::TcpListener,
@@ -121,13 +121,15 @@ async fn shared_pins_cannot_exchange_consensus_messages_across_block_rosters() {
         incarnation: Nz::MIN,
         leaf: creds[i].cert.clone(),
     });
-    let net = |slot: usize, roster| {
-        VoterNet::new(
-            d.clone(), slot as u64 + 1, roster, roots.clone(),
+    let services = std::array::from_fn(|i| Peer { leaf: creds[6 + i].cert.clone(), ..peers[i].clone() });
+    let net = |slot: usize, peers, services, holders| {
+        let roster = BlockRoster::new(d.clone(), peers, services, holders).unwrap();
+        VoterNet::for_block(
+            &roster, slot as u64 + 1, roots.clone(),
             vec![creds[slot].cert.clone()], creds[slot].key.clone_key(),
         ).unwrap()
     };
-    let receiver = net(1, peers.clone());
+    let receiver = net(1, peers.clone(), services.clone(), vec![]);
     let voter = Voter::open_canonical(
         &dir.path().join("voter"), d.clone(), 2, receiver.clone(),
         canonical::owner(dir.path(), &member), "vol".to_owned(), true,
@@ -141,7 +143,7 @@ async fn shared_pins_cannot_exchange_consensus_messages_across_block_rosters() {
     // disagrees. Neither an election request nor an append may reach Raft.
     let mut conflicting = peers.clone();
     conflicting[2].leaf = creds[3].cert.clone();
-    let mut sender = net(0, conflicting);
+    let mut sender = net(0, conflicting, services.clone(), vec![]);
     let mut link = sender.new_client(2, &BasicNode::default()).await;
     assert!(link.vote(VoteRequest::new(Vote::new(11, 1), None), opt()).await.is_err());
     assert!(link.append_entries(AppendEntriesRequest {
@@ -149,7 +151,14 @@ async fn shared_pins_cannot_exchange_consensus_messages_across_block_rosters() {
     }, opt()).await.is_err());
     assert_eq!(voter.metrics().current_term, 0);
 
-    let mut sender = net(0, peers);
+    let mut conflicting = services.clone();
+    conflicting[2].leaf = creds[3].cert.clone();
+    let mut sender = net(0, peers.clone(), conflicting, vec![]);
+    let mut link = sender.new_client(2, &BasicNode::default()).await;
+    assert!(link.vote(VoteRequest::new(Vote::new(11, 1), None), opt()).await.is_err());
+    assert_eq!(voter.metrics().current_term, 0);
+
+    let mut sender = net(0, peers, services, vec![]);
     let mut link = sender.new_client(2, &BasicNode::default()).await;
     assert!(link.vote(VoteRequest::new(Vote::new(11, 1), None), opt()).await.is_ok());
     serve.abort();
@@ -814,14 +823,24 @@ async fn canonical_write_retry_recall_and_full_replay_keep_exact_bytes_and_resul
             });
             let mut nodes = BTreeMap::new();
             let mut tasks = BTreeMap::new();
+            let mut ingress = Vec::new();
             let mut write_peers = Vec::new();
+            for i in 0..3 {
+                let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                write_peers.push(Peer {
+                    addr: l.local_addr().unwrap(), name: "localhost".try_into().unwrap(),
+                    incarnation: Nz::new(72 + i as u64).unwrap(), leaf: c[6 + i].cert.clone(),
+                });
+                ingress.push(l);
+            }
+            let write_peers: [Peer; 3] = write_peers.try_into().ok().unwrap();
+            let roster = BlockRoster::new(d.clone(), peers, write_peers.clone(), roster()).unwrap();
             let mut services = BTreeMap::new();
-            for (i, l) in ls.into_iter().enumerate() {
+            for (i, (l, listener)) in ls.into_iter().zip(ingress).enumerate() {
                 let id = i as u64 + 1;
-                let net = VoterNet::new(
-                    d.clone(),
+                let net = VoterNet::for_block(
+                    &roster,
                     id,
-                    peers.clone(),
                     roots.clone(),
                     vec![c[i].cert.clone()],
                     c[i].key.clone_key(),
@@ -839,24 +858,14 @@ async fn canonical_write_retry_recall_and_full_replay_keep_exact_bytes_and_resul
                 )
                 .await
                 .unwrap();
-                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let inc = Nz::new(71 + id + if cold { 10 } else { 0 }).unwrap();
-                write_peers.push(Peer {
-                    addr: listener.local_addr().unwrap(),
-                    name: "localhost".try_into().unwrap(),
-                    incarnation: inc,
-                    leaf: c[6 + i].cert.clone(),
-                });
-                let server = Server::new(
-                    d.clone(),
+                let server = Server::for_block(
+                    &roster,
                     id,
-                    inc,
                     roots.clone(),
                     vec![c[6 + i].cert.clone()],
                     c[6 + i].key.clone_key(),
                 )
                 .unwrap();
-                let server = server.with_enrollment(roster()).unwrap();
                 let node = v.clone();
                 services.insert(id, tokio::spawn(server.serve(listener, node)));
                 nodes.insert(id, v.clone());
@@ -866,7 +875,7 @@ async fn canonical_write_retry_recall_and_full_replay_keep_exact_bytes_and_resul
                 nodes,
                 tasks,
                 services,
-                <[Peer; 3]>::try_from(write_peers).ok().unwrap(),
+                write_peers,
             )
         }
     };

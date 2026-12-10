@@ -82,16 +82,12 @@ async fn all_disks() {
             "voter remained reachable after stop"
         );
     }
-    // Only the transport incarnation changes; these are the original holder gates.
-    let (reopened, [(next, _, _), (reader, _, _)]) = bindings(2);
+    // Both the service identity and the holder gates survive a reboot.
+    let (reopened, [(next, _, _), (reader, _, _)]) = bindings();
     assert_eq!(reopened, d);
     power("ONE", old);
     let (_, replayed) = live(&[old], async |id| next.write(id, op.request()).await).await;
     assert_eq!(replayed.outcome(), before);
-    assert!(
-        wc.write(old, op.request()).await.is_err(),
-        "old incarnation replayed a receipt"
-    );
     assert!(
         next.queue_writer(old, &w, inc(2)).await.is_err(),
         "one reopened voter satisfied a fresh barrier"
@@ -187,5 +183,5 @@ async fn all_disks() {
         let (_, stored) = live(&[n], async |id| next.write(id, op.request()).await).await;
         assert_eq!(stored.outcome(), after);
     }
-    println!("four guests: all voters stopped; lone reopened voter {old} replayed {} but refused old incarnation and fresh queue; recovered ticket {ticket} until return {idx}, prior block verified, all replicas returned receipt {}",before.index,after.index);
+    println!("four guests: all voters stopped; lone reopened voter {old} replayed {} but refused a fresh queue; recovered ticket {ticket} until return {idx}, prior block verified, all replicas returned receipt {}",before.index,after.index);
 }
