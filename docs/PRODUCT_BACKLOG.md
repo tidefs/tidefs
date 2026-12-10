@@ -12137,12 +12137,28 @@ signal shutdown gates passed on that same package. Combined log SHA-256:
 The model checks retention and label admission, not kernel unmount semantics
 or durability of unsynced writes.
 
-**Taken — session six, local mounted Pool signal shutdown.** Check that
-normal local owner shutdown keeps named ublk serving until Linux releases
-its last opener on a kernel with safe stop. Extend the existing mixed
-shutdown gate to verify the held descriptor and recovery while retaining
-both close-error observations. Cluster fencing and rebake-owned FUSE
-connection stop are separate and unchanged.
+**Local mounted Pool shutdown keeps a busy block disk serving.** The
+installed `d15fa9fb8` control started draining the disk on `SIGTERM` while
+another process still held it open. `9bf387113` waits for Linux `TRY_STOP_DEV`
+before starting to drain an attachment during local owner shutdown. Cluster
+fencing and rebake-owned FUSE connection stop are unchanged.
+
+The exact default Nix install from `456cf77c0` (CLI SHA-256
+`504862ff815c50b51884027970c5eaba5aeeffea04aa80e346c0ec6f2f542590`)
+passed the [mixed shutdown gate](../validation/power-cut/README.md) in a
+serial Linux `7.0.0-44-generic` KVM run. The same disk synced a direct write
+through the held descriptor. With the block descriptor released, the CLI
+reported both the busy secondary mount and the injected ublk final flush
+failure, removed the disk and slot, and left the Pool `ACTIVE`. A new guest
+recovered both filesystems and the whole volume exactly and exported cleanly.
+The initial overlapping run exceeded the live helper deadline during its
+full scan; the focused live check also passed without dropping the full
+cold check. The separate secondary-close seed recovery, mounted attach-client
+disconnect, and standalone sibling checks passed on the same installed binary.
+[`ServeSignal.v`](../proofs/host-device/ServeSignal.v) checked with Rocq 9.3.0
+and `coqchk`; kernel opener exclusion remains a premise.
+Mixed shutdown log SHA-256:
+`e5200189f8cbc490c0de03fe17d6141d4ae51ddc82ac006e6e628cbea6681903`.
 
 **Drain ublk even if a secondary FUSE mount is busy at shutdown.**
 `2b554bd22` waits for the attached block carrier to return custody before
@@ -14878,6 +14894,10 @@ runner did not qualify the selector pair or run cold recovery. This is a
 failed timed run, not evidence that recovery failed or that every overwrite
 could fit. Console SHA-256:
 `043fe6433704bb53a28c79f21babfd6f399b0306a3ae7f162c45722b951f8933`.
+The short profile on that install ran while the next package was building
+and also hit the deadline; the last progress marker was 10,240. It did not
+qualify cold recovery either. Short console SHA-256:
+`340cd85293c9ef1078f4f69a9a04a09fbb331906d08d2f39b96fc0add21e2f24`.
 
 The optional canonical pack worker polls every 250 ms after an idle
 follow-mode tick, rather than every 25 ms. Active work retains its 25 ms
