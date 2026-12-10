@@ -1197,6 +1197,12 @@ Paired run log SHA-256:
 Control profile log SHA-256:
 `9f2f66d8b4d7fac67e1767c4eb56fa52ec56f353851aee38eea1d877f6ca0de3`.
 
+**Taken — session three, wide inode encoding allocations:** remove the
+per-inode temporary allocation in mounted manifest staging with the same
+encoder and exact inherited-record checks. Measure directory syncs and
+verify the existing selected-root recovery path. No inode cache, format,
+writeback, authority handoff, or Pool changes in this slice.
+
 Cold filesystem recovery now carries the exact inode and directory object
 keys already validated against the selected root. The first mounted sync
 can reuse them only when the current signed predecessor still admits the
