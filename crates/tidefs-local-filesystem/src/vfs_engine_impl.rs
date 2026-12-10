@@ -33,7 +33,7 @@ use tidefs_types_vfs_core::{
     FALLOC_FL_COLLAPSE_RANGE, FALLOC_FL_INSERT_RANGE, FALLOC_FL_KEEP_SIZE, FALLOC_FL_PUNCH_HOLE,
     FALLOC_FL_ZERO_RANGE,
 };
-use tidefs_vfs_engine::ByteUnits;
+use tidefs_vfs_engine::{ByteUnits, FlushEffect};
 use tidefs_vfs_engine::{
     LivePoolAdminArg, LivePoolAdminArgs, LivePoolAdminCommand, LivePoolAdminError,
     LivePoolAdminRequest, LivePoolAdminResponse, LseekDataRange, VfsEngine, VfsEngineStatFs,
@@ -7815,16 +7815,22 @@ impl VfsEngine for VfsLocalFileSystem {
         Ok(data.len() as u32)
     }
 
-    fn flush(&self, fh: &EngineFileHandle, _ctx: &RequestCtx) -> std::result::Result<(), Errno> {
+    fn flush(&self, fh: &EngineFileHandle, ctx: &RequestCtx) -> std::result::Result<(), Errno> {
+        self.flush_with_effect(fh, ctx).map(|_| ())
+    }
+
+    fn flush_with_effect(
+        &self,
+        fh: &EngineFileHandle,
+        _ctx: &RequestCtx,
+    ) -> std::result::Result<FlushEffect, Errno> {
         self.ensure_mounted_mutation_allowed("flush mounted file handle")?;
         self.validate_file_handle(fh)?;
         if self.read_only {
-            return Ok(());
+            return Ok(FlushEffect::Unchanged);
         }
-        self.fs
-            .flush_open_handle(fh.inode_id)
-            .map_err(|e| map_errno(&e))?;
-        Ok(())
+        let materialized = self.fs.flush_open_handle(fh.inode_id).map_err(|e| map_errno(&e))?;
+        Ok(if materialized { FlushEffect::ChangedOrUnknown } else { FlushEffect::Unchanged })
     }
 
     fn fsync(
@@ -18760,8 +18766,10 @@ mod tests {
             .create(root, b"flush-write.txt", 0o644, O_RDWR, &ctx())
             .unwrap();
 
+        assert_eq!(engine.flush_with_effect(&fh, &ctx()), Ok(FlushEffect::Unchanged));
         engine.write(&fh, 0, b"flush-visible", &ctx()).unwrap();
-        engine.flush(&fh, &ctx()).unwrap();
+        assert_eq!(engine.flush_with_effect(&fh, &ctx()), Ok(FlushEffect::ChangedOrUnknown));
+        assert_eq!(engine.flush_with_effect(&fh, &ctx()), Ok(FlushEffect::Unchanged));
         assert_eq!(
             engine
                 .read(&fh, 0, b"flush-visible".len() as u32, &ctx())

@@ -1,0 +1,46 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Arith Bool.
+
+Inductive flush_result := Refused (errno : nat) | Unchanged | ChangedOrUnknown.
+
+(* The owner may assert Unchanged only if its locked flush did not
+   materialize any buffered file state. Other engines report unknown. *)
+Definition owner_report (r : nat + bool) : flush_result :=
+  match r with
+  | inl error => Refused error
+  | inr false => Unchanged
+  | inr true => ChangedOrUnknown
+  end.
+
+Definition close (r : flush_result) (release_error : option nat)
+    (dirty_owners : nat) : option nat * bool * bool * nat :=
+  match r with
+  | Refused error => (Some error, false, false, dirty_owners)
+  | _ =>
+    match release_error with
+    | Some error => (Some error, false, false, dirty_owners)
+    | None => (None, match r with Unchanged => false | _ => true end,
+               true, dirty_owners)
+    end
+  end.
+
+Theorem no_invalidation_only_for_unchanged r owners :
+  close r None owners = (None, false, true, owners) -> r = Unchanged.
+Proof. destruct r; simpl; congruence. Qed.
+
+Theorem materialized_or_unknown_invalidates owners :
+  close ChangedOrUnknown None owners = (None, true, true, owners).
+Proof. reflexivity. Qed.
+
+Theorem flush_error_takes_precedence error release owners :
+  close (Refused error) release owners = (Some error, false, false, owners).
+Proof. reflexivity. Qed.
+
+Theorem close_preserves_dirty_owners r release owners :
+  snd (close r release owners) = owners.
+Proof. destruct r, release; reflexivity. Qed.
+
+Print Assumptions no_invalidation_only_for_unchanged.
+Print Assumptions materialized_or_unknown_invalidates.
+Print Assumptions flush_error_takes_precedence.
+Print Assumptions close_preserves_dirty_owners.

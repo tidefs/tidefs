@@ -7210,18 +7210,9 @@ impl FuseVfsAdapter {
         };
         let write_cache_reconciliation_guard = self.write_cache_reconciliation.lock(ino);
 
-        // Delegate writeback and engine.flush() through the
-        // local-filesystem dispatch layer via PageCacheDirtyFlush.  This
-        // bridges the adapter daemon's PageCache mirror into the DirtyFlush
-        // contract while TFR-008 remains the broader writeback authority.
         let flush_result = {
             let engine = self.engine.lock().unwrap();
-            let bridge = crate::fuse_flush_fsync::PageCacheDirtyFlush::new(&**engine, &efh, ctx);
-            tidefs_local_filesystem::fuse_fsync::dispatch_namespace_fsync(
-                &bridge,
-                efh.inode_id,
-                false,
-            )
+            crate::fuse_flush_fsync::flush_file_handle(&**engine, &efh, ctx)
         };
         let release_result = if let Some(fallback) = fallback_to_release.take() {
             let engine = self.engine.lock().unwrap();
@@ -7229,9 +7220,11 @@ impl FuseVfsAdapter {
         } else {
             Ok(())
         };
-        flush_result?;
+        let effect = flush_result?;
         release_result?;
-        self.invalidate_inode_metadata_after_engine_write(ino);
+        if effect == tidefs_vfs_engine::FlushEffect::ChangedOrUnknown {
+            self.invalidate_inode_metadata_after_engine_write(ino);
+        }
         // FUSE flush is weaker than the final durability boundary. It may
         // push bytes toward the engine, but it must not retire any adapter,
         // worker, shared-tracker, page-cache, or reclaim dirty ownership.
@@ -7336,12 +7329,7 @@ impl FuseVfsAdapter {
             // weaker flush stage to clean any adapter mirror.
             {
                 let engine = self.engine.lock().unwrap();
-                let bridge = crate::fuse_flush_fsync::PageCacheDirtyFlush::new(&**engine, efh, ctx);
-                tidefs_local_filesystem::fuse_fsync::dispatch_namespace_fsync(
-                    &bridge,
-                    efh.inode_id,
-                    datasync,
-                )?;
+                crate::fuse_flush_fsync::flush_file_handle(&**engine, efh, ctx)?;
             }
 
             // Copy the snapshotted adapter ranges to the optional block-volume

@@ -579,6 +579,15 @@ pub fn finish_copy_file_range(accepted: u64, error: Option<Errno>) -> Result<u32
     }
 }
 
+/// What an engine can establish about a successful close flush.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FlushEffect {
+    /// No new inode state was materialized by this flush.
+    Unchanged,
+    /// The flush materialized inode state, or the engine cannot prove it did not.
+    ChangedOrUnknown,
+}
+
 /// The canonical VFS Engine trait — one contract, many surfaces.
 ///
 /// Every frontend adapter implements this trait. The engine operates in inode space:
@@ -982,6 +991,12 @@ pub trait VfsEngine {
     /// Errors: `EIO`.
     /// Corresponds to §6.5.
     fn flush(&self, fh: &EngineFileHandle, ctx: &RequestCtx) -> Result<(), Errno>;
+
+    /// Flush once and report whether it is safe to retain cached attributes.
+    /// Engines without a precise result conservatively request invalidation.
+    fn flush_with_effect(&self, fh: &EngineFileHandle, ctx: &RequestCtx) -> Result<FlushEffect, Errno> {
+        self.flush(fh, ctx).map(|()| FlushEffect::ChangedOrUnknown)
+    }
 
     /// Synchronize file data and metadata.
     ///

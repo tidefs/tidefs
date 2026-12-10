@@ -2895,12 +2895,12 @@ impl SharedPoolDatasetOwner {
             .inspect_err(|_| withdraw())
     }
 
-    fn flush_open_handle(&self, inode: InodeId) -> Result<()> {
+    fn flush_open_handle(&self, inode: InodeId) -> Result<bool> {
         let mut owner = self.lock_selected();
         if owner.detached_file_image_size(inode).is_none() {
             let preserve_view = !owner.has_buffered_file_state(inode);
             return self.scoped_file_change_locked(owner, false, preserve_view, |owner| {
-                owner.flush_write_buffer(inode)
+                owner.flush_write_buffer_with_prepared(inode, None)
             });
         }
         // Keep one bounded image for the primary and two for attached
@@ -2920,7 +2920,7 @@ impl SharedPoolDatasetOwner {
             drop(permit);
             let preserve_view = !owner.has_buffered_file_state(inode);
             return self.scoped_file_change_locked(owner, false, preserve_view, |owner| {
-                owner.flush_write_buffer(inode)
+                owner.flush_write_buffer_with_prepared(inode, None)
             });
         };
         drop(owner);
@@ -11399,15 +11399,16 @@ impl PoolDatasetOwner {
 
     /// Flush buffered writes for a single inode to the object store.
     pub fn flush_write_buffer(&mut self, inode_id: InodeId) -> Result<()> {
-        self.flush_write_buffer_with_prepared(inode_id, None)
+        self.flush_write_buffer_with_prepared(inode_id, None).map(|_| ())
     }
 
     fn flush_write_buffer_with_prepared(
         &mut self,
         inode_id: InodeId,
         prepared: Option<PreparedFileChunks>,
-    ) -> Result<()> {
-        if self.materialize_write_buffer(inode_id, prepared)? {
+    ) -> Result<bool> {
+        let materialized = self.materialize_write_buffer(inode_id, prepared)?;
+        if materialized {
             // Accepted buffered bytes already belong to this commit group.
             // Decide whether to publish only after their Pool content and
             // extent state are complete. `do_commit()` uses the internal
@@ -11415,7 +11416,7 @@ impl PoolDatasetOwner {
             // recursively start another commit.
             self.commit_mutation(())?;
         }
-        Ok(())
+        Ok(materialized)
     }
 
     /// Flush all write buffers to the object store.

@@ -28,8 +28,8 @@ use crate::LocalFileSystem;
 ///
 /// The trait is hosted with the local-filesystem fsync dispatch so handle
 /// validation, errno mapping, and durability barriers share one call contract.
-/// Current implementations include [`LocalFsDirtyFlush`] for
-/// [`LocalFileSystem`] and the adapter daemon's `PageCacheDirtyFlush` bridge.
+/// The mounted local implementation is [`LocalFsDirtyFlush`] for
+/// [`LocalFileSystem`].
 /// Broader recovery/fsync/writeback/mmap authority remains tracked by
 /// TFR-008.
 pub trait DirtyFlush {
@@ -124,7 +124,7 @@ fn validate_handle(
 /// # Parameters
 ///
 /// - `dirty_flush`: the flush implementation, such as [`LocalFsDirtyFlush`]
-///   or the adapter daemon's `PageCacheDirtyFlush` bridge.
+///   for local filesystems.
 /// - `fh`: the engine file handle obtained from `engine_open`.
 /// - `datasync`: if true, only data pages are flushed; metadata may be
 ///   skipped.
