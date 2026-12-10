@@ -217,3 +217,87 @@ Qed.
 Print Assumptions prepare_completion_order_does_not_change_admission.
 Print Assumptions parallel_prepare_never_selects_with_unjoined_or_failed_work.
 Print Assumptions mirror_join_does_not_ack_before_ordered_selection_and_final_barrier.
+
+(* On the complete unchanged direct roster, each member starts with two
+   exact predecessor choices. Locally, the existing selecting program is
+   first copy, sync, verify, then second copy, sync, verify, recheck first.
+   FirstDurable abstracts a recoverable new choice, including the case
+   where I/O returns an error after it reached media. PairVerified also
+   includes the exact final pair readback. The cursor is not a raw parser;
+   a damaged or unresolvable chosen candidate is represented by false
+   exactness below, never as a weaker Previous observation. *)
+Inductive selector_cursor := Unchanged | FirstDurable | PairVerified.
+Definition visible_successor cursor :=
+  match cursor with Unchanged => false | _ => true end.
+Definition exact_pair cursor :=
+  match cursor with PairVerified => true | _ => false end.
+
+Definition recover_direct_mirror left right a b :=
+  if visible_successor left || visible_successor right then
+    if may_select a b then Successor else Refuse
+  else Previous.
+
+(* Schedule two disjoint media sequences, not two selecting Pool owners.
+   A single member advances locally in the same order as the serial path.
+   No new choice is attempted before both funded prepares were proved exact. *)
+Definition advance_selector cursor :=
+  match cursor with Unchanged => FirstDurable | _ => PairVerified end.
+Definition select_one_member (both_prepared run_left : bool) (c : selector_cursor * selector_cursor) :=
+  if both_prepared then
+    if run_left then (advance_selector (fst c), snd c)
+    else (fst c, advance_selector (snd c))
+  else c.
+
+Lemma disjoint_selector_steps_commute ready c :
+  select_one_member ready true (select_one_member ready false c) =
+  select_one_member ready false (select_one_member ready true c).
+Proof. destruct ready, c; reflexivity. Qed.
+
+Lemma neither_selector_can_advance_before_prepare c take_left :
+  select_one_member false take_left c = c.
+Proof. reflexivity. Qed.
+
+Theorem first_selector_on_either_member_is_an_exact_choice on_left a b :
+  let c := select_one_member true on_left (Unchanged, Unchanged) in
+  (may_select a b = true -> recover_direct_mirror (fst c) (snd c) a b = Successor) /\
+  (may_select a b = false -> recover_direct_mirror (fst c) (snd c) a b = Refuse).
+Proof.
+  destruct on_left;
+    cbn [select_one_member advance_selector fst snd
+         recover_direct_mirror visible_successor orb];
+    split; intros H; now rewrite H.
+Qed.
+
+Lemma overlapping_selection_without_a_durable_new_choice_keeps_previous a b :
+  recover_direct_mirror Unchanged Unchanged a b = Previous.
+Proof. reflexivity. Qed.
+
+(* A returned selector failure cannot acknowledge, including when a peer
+   actually advanced. Recovery may still see a valid new choice; a failed
+   call never promises that bytes were absent. Roster acceptance includes
+   the same existing cross-member receipt check, after joining the worker. *)
+Definition mirror_selection_ack a b p q deps worker joined lres rres left right accepted final :=
+  may_select_shared a b p q deps && may_consume_joins worker joined lres rres &&
+  exact_pair left && exact_pair right && accepted && final.
+
+Theorem overlapped_selection_ack_requires_both_verified_pairs
+    a b p q deps worker joined lres rres left right accepted final :
+  mirror_selection_ack a b p q deps worker joined lres rres left right accepted final = true ->
+  (worker = true -> joined = true) /\ lres = Verified /\ rres = Verified /\
+  left = PairVerified /\ right = PairVerified /\ accepted = true /\ final = true /\
+  recover_direct_mirror left right a b = Successor.
+Proof.
+  unfold mirror_selection_ack. intros H. repeat rewrite andb_true_iff in H.
+  destruct H as [[[[[P J] L] R] A] F].
+  apply parallel_prepare_never_selects_with_unjoined_or_failed_work in J.
+  unfold may_select_shared in P. repeat rewrite andb_true_iff in P.
+  destruct P as [[[E _] _] _].
+  destruct left, right; simpl in *; try discriminate.
+  unfold recover_direct_mirror. rewrite E. tauto.
+Qed.
+
+Print Assumptions disjoint_selector_steps_commute.
+Print Assumptions neither_selector_can_advance_before_prepare.
+Print Assumptions first_selector_on_either_member_is_an_exact_choice.
+Print Assumptions overlapping_selection_without_a_durable_new_choice_keeps_previous.
+Print Assumptions overlapped_selection_ack_requires_both_verified_pairs.
