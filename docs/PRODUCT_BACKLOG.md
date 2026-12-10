@@ -15936,11 +15936,26 @@ closure. Handoff: `~/tidefs-session-handoffs/raw-control-pool-7a5ac252e.bundle`
 (base `4df4cbe7d`, SHA-256
 `6f6da5bda250e8e00606c53992720618321e0be3cb3132526feaee3d063d41f9`).
 
-Session three is testing the protected Pool append using a single quote:
-reserve the inline selecting publication, the link and already-held Data
-credit, and place the full dependency batch in a disjoint released range.
-The first gate is exact fit versus one-byte-short with no media advance.
-This does not change mounted dirty-group accounting or selector execution.
+The private `726e27d7e` candidate reserved the complete inline canonical
+append before staging the side batch. On a 64 MiB Linux loop singleton,
+9,817 ordinary bytes funded the 288-byte generation marker, 96-byte link,
+1,513-byte canonical publication bound, and 7,920 held Data bytes. One
+additional held byte caused clean `ENOSPC`: no encoder, dependency, birth,
+ceiling or selector advanced. Exact fit selected and cold-opened with the
+new root, replacement, parent and guard. The reserve was unchanged.
+The focused proof checks the arithmetic, not the Rust or member I/O.
+
+The private CLI let ordinary mounted checkpoint preflight consult this
+same quote. In the unchanged 256 MiB first-write fixture, Strict and
+Writeback both copied 257,687,552 bytes and 61 full files. Both returned
+`ENOSPC` on the first 128 KiB write after a successful truncate, before
+any protected branch was activated. Neither reached cold readback. A
+branch can carry a funded publication but cannot create credit at this
+cut. Keep this format off `master`; do not shrink the recovery floor or
+add another inline retry to qualify the gate. Handoff:
+`~/tidefs-session-handoffs/raw-control-protected-726e27d7e.bundle`
+(base `4df4cbe7d`, SHA-256
+`2044722dac3007500ca0b31bf6a37e25d82469deb3eded1946bca32328c99d60`).
 
 **Not shipped — raw replay split at ordinary file flush.** The private
 commit hook `d31739e32` reached the Store only at setup and again with
