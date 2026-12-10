@@ -43,6 +43,45 @@ evidence; pass the actual package output without stripping or modifying it.
 
 ## Prepare the initial voter media
 
+Generate a distinct private key on each host for every role it runs. The
+signer does not need any of those keys. On an offline signer, with an
+existing owner-only parent directory:
+
+```sh
+tidefsctl cluster volume-credentials init-ca /root/block-pki/ca --name tank-block
+```
+
+On voter 1, with an existing owner-only directory:
+
+```sh
+tidefsctl cluster volume-credentials request /root/block-keys/consensus
+tidefsctl cluster volume-credentials request /root/block-keys/service
+```
+
+Transfer only the two `request.der` files to the signer, using distinct
+filenames. Verify who supplied each request and approve its exact role and
+name before issuing. For example, on the signer:
+
+```sh
+tidefsctl cluster volume-credentials issue /root/block-pki/v1 --ca /root/block-pki/ca \
+  --request /root/block-pki/v1.request.der --role consensus --name v1.example.net
+tidefsctl cluster volume-credentials issue /root/block-pki/s1 --ca /root/block-pki/ca \
+  --request /root/block-pki/s1.request.der --role service --name s1.example.net
+```
+
+Repeat for voters 2 and 3. Use `--role holder` with no `--name` for ordinary
+holders, or `--role frame-source --name <source name>` for a holder serving
+RDMA frames. Distribute `ca.der` and each `leaf.der` as public inputs; use
+the corresponding `private.key` only on its original host. Never distribute
+`ca.key`. Bundle output names are never overwritten. After an interruption,
+keep a complete named bundle; if no bundle was named, retry. An abandoned
+`.volume-credentials-*` directory can contain a private key. Remove it only
+after confirming no credential command is still using it.
+
+Set certificate lifetimes for the intended deployment. Issuing another leaf
+is not a renewal or replacement procedure for an enrolled voter: restarting
+with a new consensus certificate is refused by the fixed roster.
+
 For a **new cluster**, create the Pool on dedicated blank media. These
 commands write to the selected device; do not use a device containing data
 you need. Run them with no other owner of the media:

@@ -908,6 +908,27 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         routing: RoutingSemantics::OfflineDiscoveryOrImportInput,
         summary: "start or check a fixed-roster block voter from one shared deployment; check is not quorum status",
     },
+    #[cfg(all(feature = "cluster", target_os = "linux"))]
+    CommandSurface {
+        path: "cluster volume-credentials init-ca",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::NoLivePoolState,
+        summary: "create a new private offline block deployment signer",
+    },
+    #[cfg(all(feature = "cluster", target_os = "linux"))]
+    CommandSurface {
+        path: "cluster volume-credentials request",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::NoLivePoolState,
+        summary: "generate a host-local private key and shareable certificate request",
+    },
+    #[cfg(all(feature = "cluster", target_os = "linux"))]
+    CommandSurface {
+        path: "cluster volume-credentials issue",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::NoLivePoolState,
+        summary: "sign a block deployment leaf offline without enrolling it",
+    },
     #[cfg(feature = "cluster")]
     CommandSurface {
         path: "cluster pool create",

@@ -80,3 +80,36 @@ Proof.
   unfold deployment_allows_start. rewrite !andb_true_iff.
   intros [[_ H] S]. split; auto using enrolled_volume_serve_needs_exact_journal_and_prefix.
 Qed.
+
+(* Credential staging is private. The named bundle becomes visible only after
+   the complete files and directory are synced; publishing never replaces a
+   named bundle. Issuance does not touch the runtime roster seal. *)
+Definition credential_publish (staged : option nat) (staged_synced : bool)
+    (named : option nat) :=
+  match named with
+  | Some _ => named
+  | None => if staged_synced then staged else None
+  end.
+
+Theorem partial_credential_is_never_named staged :
+  credential_publish staged false None = None.
+Proof. reflexivity. Qed.
+
+Theorem named_credential_is_never_replaced staged synced old :
+  credential_publish staged synced (Some old) = Some old.
+Proof. reflexivity. Qed.
+
+Definition allowed_leaf (request_proves_key explicit_role signer_matches : bool) :=
+  request_proves_key && explicit_role && signer_matches.
+
+Theorem leaf_needs_explicit_signing_authority request role signer :
+  allowed_leaf request role signer = true ->
+  request = true /\ role = true /\ signer = true.
+Proof. unfold allowed_leaf. now rewrite !andb_true_iff; intuition. Qed.
+
+Definition accepts_enrolled_leaf (sealed leaf : nat) := sealed =? leaf.
+
+Theorem signed_leaf_cannot_replace_sealed_identity sealed leaf request role signer :
+  allowed_leaf request role signer = true ->
+  sealed <> leaf -> accepts_enrolled_leaf sealed leaf = false.
+Proof. unfold accepts_enrolled_leaf. intros _. apply Nat.eqb_neq. Qed.

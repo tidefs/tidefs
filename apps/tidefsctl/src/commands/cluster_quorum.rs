@@ -27,6 +27,9 @@ use tokio::net::TcpListener;
 mod frame_source;
 #[path = "cluster_block_deployment.rs"]
 pub(super) mod block_deployment;
+#[cfg(target_os = "linux")]
+#[path = "cluster_volume_credentials.rs"]
+pub(super) mod volume_credentials;
 
 const IMPORT_DIR: &str = "/run/tidefs/import";
 
