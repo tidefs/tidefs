@@ -13397,6 +13397,12 @@ ordinary native Pool import.
 | Native module SHA-256 | `9a3f5bc77b16750c65ad90100d0464b3f2b55b214f6b3a64b098bc962714843d` |
 | Installed zero-write, cut, fault and comparison evidence SHA-256 | `f70ed7b6d898f671f61254feb2c3895a58e61c18cab8d204cc42633b0fbc5d35` |
 
+**Taken — release integration (b851), second VM cut during ublk height recovery.**
+Interrupt replay of an acknowledged native height-growing prefix on the
+same member. Use a disposable fixture to identify the exact replay seal
+before the first selector store and after the real member barrier.
+Verify authority and all bytes on a third boot; do not claim physical loss.
+
 ### M3: replay a height-growing write before the native checkpoint
 
 Six installed KVM runs cut the VM after the first height-growing native
