@@ -372,6 +372,7 @@ class Lab:
         self.cut_candidate_service = False
         self.dropped_candidate_service = 0
         self.isolated_voters = set()
+        self.require_candidate_leader = False
         self.dropped_isolated = Counter()
         self.disks = {p: p.stat().st_ino for p in opts.out.glob('*.raw')}
 
@@ -443,9 +444,10 @@ class Lab:
         if dest != 6 or slot > 3 or src != 19202:
             return False
         flows = self.reader_acquire_flows[slot]
-        # Pass the handshake and request. Once the first acquisition on
-        # this route has sent its FIN, withhold only that connection's reply.
-        if not flows or dst != flows[0] or (slot, dst) not in self.reader_acquire_requests:
+        # The first connection discovers the published route. Keep its reply
+        # and the second connection's TLS handshake. After the reader sends
+        # its authenticated acquisition and FIN, withhold only that reply.
+        if len(flows) < 2 or dst != flows[1] or (slot, dst) not in self.reader_acquire_requests:
             return False
         if payload or flags & 5:
             self.dropped_reader_acquire[slot] += 1
@@ -635,6 +637,11 @@ class Lab:
                         if ((self.opts.block_learner or self.opts.block_replace) and dest == 6 and slot <= 3 and
                                 segment and segment[1] == 19201 and segment[2] == 2):
                             self.learner_dials[slot] += 1
+                        if (self.require_candidate_leader and slot == 1 and dest == 6 and
+                                tcp and tcp[1] == 19201):
+                            # The remaining original cannot solicit the candidate's vote,
+                            # but can vote for it and accept entries on its connections.
+                            continue
                         if self.cut_candidate_service and dest == 6 and slot <= 3 and tcp and tcp[1] == 19202:
                             self.dropped_candidate_service += 1
                             continue
@@ -962,13 +969,18 @@ def block_learner(lab, votes, elected):
                 'no cross-partition traffic withheld during the stale quorum probe')
         lab.isolated_voters.clear()
         lab.isolated_voters.update({2, 3})
+        lab.require_candidate_leader = True
+        lab.wait('promoted voter elected by the only successor majority',
+                 lambda: lab.has(6, 'confirmed a fresh majority'), 60, holders=(4,))
         command('REPLACEMENT-RESUME', 'CUT-REPLACEMENT-RESUMED')
         lab.wait('operator node stopped', lambda: 4 not in lab.vm, 30, holders=(4,))
         lab.spawn(5, 'write-after-recovery')
         lab.wait('only the successor majority can complete exact I/O', lambda: 5 not in lab.vm, 150, holders=(5,))
         check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
+        require({dest for dest, _ in lab.successor_write_calls} == {6},
+                f'no exact successor write through the promoted voter: {lab.successor_write_calls}')
         require(len(lab.boot_ids) == 19, 'missing independent replacement kernel restart')
-        print('PASS: stale old majority refused after full restart; one surviving original and promoted voter recovered exact blocks', flush=True)
+        print('PASS: stale old majority refused after full restart; the promoted voter led one survivor and served exact successor writes', flush=True)
         return
     command('LEARNER-RECOVER', 'CUT-LEARNER-RECOVERED')
     lab.wait('operator node stopped', lambda: 4 not in lab.vm, 30, holders=(4,))
@@ -1874,7 +1886,7 @@ def run(opts, tmp):
                 f'missing independent Linux boots: {lab.boot_ids}')
         if opts.reader_acquire_cut:
             require(set(lab.dropped_reader_acquire) == set(votes) and
-                    any(len(lab.reader_acquire_flows[s]) > 1 for s in votes),
+                    any(len(lab.reader_acquire_flows[s]) > 2 for s in votes),
                     'the switch did not cut one complete acquisition pass before a retry')
             print('PASS: one reader attachment retried its acquisition after every first reply was lost:',
                   dict(lab.dropped_reader_acquire), flush=True)

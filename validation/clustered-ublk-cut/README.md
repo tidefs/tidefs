@@ -344,6 +344,11 @@ member or keys to a replacement. This operation supports one replacement of
 an original slot, not arbitrary roster edits, quorum-loss recovery, or
 physical fencing. It does not change FUSE.
 
+`--block-replace --blocks 2` parks the final membership append, cuts all
+participant kernels and restarts the joint configuration. After committing
+and restarting again, the test requires the promoted voter to lead and
+serve the exact writes through ublk, with just one original voter reachable.
+
 ## Rebuild a stopped voter's member disk
 
 Keep the original exported seed, its verification report, and each slot's
