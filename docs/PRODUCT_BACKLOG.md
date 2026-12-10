@@ -7072,6 +7072,11 @@ read the relevant map metadata and receipts. All nine timed batches
 returned exact bytes, but none of the three workloads met the 5% timing
 noise allowance. No read authority changed.
 
+**Taken — Pool cache delivery:** select one span without an owned leaf
+vector in the committed block read used by the clustered voter. Validate
+the whole leaf before returning a hit or hole; keep receipt, payload,
+quorum, and read fallback checks unchanged.
+
 Volume-map point lookup keeps only the selected child instead of building
 an owned map. It still checks the full immutable node, including duplicate
 digits in unselected rows. On standalone Linux ublk, both the previous and
