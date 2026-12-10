@@ -2044,15 +2044,29 @@ does not show that the kernel can skip it safely.
 | Aligned per-file sync run log | `555dbd8ad5e5d5792bd646beb23668df7082d7e40d45e0f1d6f2f41d392860b6` |
 | Stock FUSE request attribution | `a52faeb49e607469cf309887208dc4c2533c969c78ecb9817f56f77ff503e2c4` |
 
-**Taken — session eight, seal the same raw prefix only once.** On the
-ordinary local raw-singleton filesystem checkpoint, reuse the just-completed
-immutable dependency barrier for the initial member sync in the Store drain
-only when the same member's raw frontier and selector state still match and
-no intervening authority work needs it. Keep the Store transaction drain,
-commit anchor, readback, both selector syncs, and failure handling. The
-installed 128-file trace found 124 of these follow-on sync calls with no
-intervening writes. This excludes hosted EC, mirrored checkpoints, and
-changes to overwrite, reclaim, or accounting formats.
+**Reuse the dependency barrier inside the raw singleton Store drain.**
+After the dependency batch syncs the direct member, the Store can skip its
+initial member sync if the same raw frontier and selectors still match and
+no intervening authority work needs it. The Store still commits the open
+transaction and writes its anchor. Exact dependency readback, both canonical
+selector syncs, and failure handling stay in place.
+
+In the 128-file Linux source trace on `tidefs/tidefs@fe9fc8aa` plus this
+change, member `fsync` calls fell from 394 to 266. The 1,567 `fdatasync`
+calls were unchanged, including both selector syncs for all 135 selections.
+For 127 of 128 file `fsync`s, member sync calls fell from 15 to 14. Both
+builds recovered the exact archive slice on both passes after owner kill.
+An injected Store anchor write failure, after the dependency barrier
+succeeded, still returned `EIO` and recovered the prior acknowledged file.
+Dependency and second-selector failures also retained their error reporting.
+
+In separate alternating runs, the median through 128 file and eight
+directory syncs was 4.21 s before and 3.96 s after. Stock tar extraction and
+sync for 1,024 files took 6.92 s and 7.54 s, with overlapping runs and
+variable VM contention. This establishes a barrier reduction, not a
+repeatable stock tar speedup or OpenZFS parity.
+[RawCommitAnchorSync.v](../proofs/local-root/RawCommitAnchorSync.v) checks
+exact-seal reuse and failure propagation, not kernel or media behavior.
 
 **Reuse the verified selector barrier for ordinary singleton roots.**
 After the root and its dependencies are written, the Pool reuses the second

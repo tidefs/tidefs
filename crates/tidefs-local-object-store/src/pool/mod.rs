@@ -9250,8 +9250,12 @@ impl Pool {
             }
         }
 
+        let mut direct_member_frontier = None;
         if !newly_staged.is_empty() && shared_root.is_none() {
             self.sync_prepublication_batch(&authority_indices)?;
+            if authority_indices == [0] {
+                direct_member_frontier = self.direct_raw_dependency_frontier();
+            }
             let mut readback_error = None;
             for &idx in &authority_indices {
                 if let Err(error) = self.devices[idx].load_prepublication_batch_readback() {
@@ -9323,17 +9327,12 @@ impl Pool {
             }
         }
         let placements = readback_result?;
-        let direct_member_frontier = if let Some((bytes, receipt, encoded, birth, object, before_unscoped)) = shared_root {
+        if let Some((bytes, receipt, encoded, birth, object, before_unscoped)) = shared_root {
             let result = self.select_single_raw_checkpoint(&bytes, &receipt, &encoded, birth).map(|()| object);
             self.finish_single_raw_checkpoint_attempt(bytes.len(), &result);
             result?;
             self.finish_shared_checkpoint_barrier(birth, before_unscoped)?;
-            None
-        } else if !newly_staged.is_empty() && authority_indices == [0] {
-            self.direct_raw_dependency_frontier()
-        } else {
-            None
-        };
+        }
         Ok(PreparedDependencyBatch {
             placements,
             direct_member_frontier,
@@ -9362,12 +9361,18 @@ impl Pool {
     }
 
     fn finish_canonical_root_dependencies(&mut self, batch: PreparedDependencyBatch) -> Result<()> {
-        if batch.direct_member_frontier.is_some_and(|frontier| {
-            self.direct_raw_dependency_frontier() == Some(frontier)
-                && self.devices[0].store().can_reuse_dependency_barrier(frontier)
+        if let Some(frontier) = batch.direct_member_frontier.filter(|frontier| {
+            self.direct_raw_dependency_frontier() == Some(*frontier)
         }) {
             self.ensure_writable("seal canonical root dependencies")?;
-            return self.validate_receipt_generation_high_water();
+            self.validate_receipt_generation_high_water()?;
+            let member = &mut self.devices[0];
+            if member.store().can_reuse_dependency_barrier(frontier) {
+                return Ok(());
+            }
+            // Preserve the full drain for pending Store work. Only the
+            // Store can decide whether that work requires another barrier.
+            return member.store_mut().sync_all_after_dependency_barrier(frontier);
         }
         self.sync_all()
     }
@@ -30108,6 +30113,40 @@ mod tests {
         let reopened = Pool::open(config, properties, &options).unwrap();
         assert_eq!(reopened.get_with_current_receipt(IoClass::Data, root).unwrap(), Some(prior));
         assert_eq!(reopened.get(IoClass::Data, leaf).unwrap().as_deref(), Some(&b"exact leaf"[..]));
+    }
+
+    #[test]
+    fn raw_dependency_drain_reuses_initial_barrier_and_commits_open_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let root = Pool::canonical_root_key();
+        let leaf = ObjectKey::from_name(b"dependency drain leaf");
+        let pending = ObjectKey::from_name(b"ordinary Store transaction payload");
+        let anchor = ObjectKey::from_name(crate::txg_manager::COMMITTED_ROOT_FILE.as_bytes());
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        pool.put(IoClass::Data, root, b"old").unwrap();
+        pool.sync_all().unwrap();
+        let previous_anchor = pool.raw_primary_store().get(anchor).unwrap();
+        pool.raw_primary_store_mut().put(pending, b"pending").unwrap();
+        let syncs = pool.raw_primary_store().full_sync_calls;
+        let mut started = false;
+        assert!(pool.put_canonical_root_with_dependencies(
+            &[(leaf, b"immutable")], 3, None, &mut started, |_| b"new".to_vec(),
+        ).unwrap());
+        assert!(started);
+        let store = pool.raw_primary_store();
+        assert_eq!(store.full_sync_calls, syncs + 1);
+        assert_eq!(store.dependency_drain_reused_member_syncs, 1);
+        let new_anchor = store.get(anchor).unwrap();
+        assert!(new_anchor.is_some() && new_anchor != previous_anchor);
+        drop(pool);
+        let reopened = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(reopened.raw_primary_store().get(anchor).unwrap(), new_anchor);
+        assert_eq!(reopened.raw_primary_store().get(pending).unwrap().as_deref(), Some(&b"pending"[..]));
+        assert_eq!(reopened.get(IoClass::Data, leaf).unwrap().as_deref(), Some(&b"immutable"[..]));
+        assert_eq!(reopened.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"new"[..]));
     }
 
     #[test]

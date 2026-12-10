@@ -107,3 +107,51 @@ Theorem failed_selector_or_authority_never_finishes raw birth selected observed 
   (forall authority, finish_selected_root raw birth selected observed work false authority = Refuse) /\
   (forall verified, finish_selected_root raw birth selected observed work verified false = Refuse).
 Proof. split; intro bit; destruct bit; reflexivity. Qed.
+
+(* The dependency seal covers only the initial raw member barrier. The
+   Store still drains the open group and reports any error it encounters.
+   A seal is evidence from this call and this member, not an old frontier
+   number that happens to match. Quiet excludes intervening media work,
+   including selector repair. A failed dependency seal never enters the drain. *)
+Inductive dependency_seal := DependencyFailed | NoSeal | ThisMemberSealed (frontier : nat).
+Inductive drain_start := StopBeforeDrain | SyncThenDrain | DrainSealedPrefix.
+
+Definition start_dependency_drain seal raw quiet observed :=
+  match seal with
+  | DependencyFailed => StopBeforeDrain
+  | NoSeal => SyncThenDrain
+  | ThisMemberSealed at_frontier =>
+      if raw && quiet && (at_frontier =? observed) then DrainSealedPrefix else SyncThenDrain
+  end.
+
+Definition finish_dependency_drain start new_barrier_ok drain_ok :=
+  match start with
+  | StopBeforeDrain => false
+  | SyncThenDrain => new_barrier_ok && drain_ok
+  | DrainSealedPrefix => drain_ok
+  end.
+
+Theorem dependency_drain_reuses_only_exact_seal seal raw quiet observed :
+  start_dependency_drain seal raw quiet observed = DrainSealedPrefix <->
+    seal = ThisMemberSealed observed /\ raw = true /\ quiet = true.
+Proof.
+  destruct seal as [| |frontier]; simpl;
+    try (split; [discriminate | intros (? & _); discriminate]).
+  destruct raw, quiet; simpl;
+    try (split; [discriminate | intros (_ & ? & ?); congruence]).
+  destruct (frontier =? observed) eqn:E.
+  - apply Nat.eqb_eq in E. subst. intuition.
+  - split; [discriminate | intros (H & _); inversion H; subst;
+      now rewrite Nat.eqb_refl in E].
+Qed.
+
+Theorem dependency_drain_never_acknowledges_deferred_commit_failure
+    seal raw quiet observed new_barrier_ok :
+  finish_dependency_drain (start_dependency_drain seal raw quiet observed)
+    new_barrier_ok false = false.
+Proof. destruct (start_dependency_drain seal raw quiet observed), new_barrier_ok; reflexivity. Qed.
+
+Theorem dependency_drain_never_acknowledges_failed_seal raw quiet observed drain_ok new_barrier_ok :
+  finish_dependency_drain (start_dependency_drain DependencyFailed raw quiet observed)
+    new_barrier_ok drain_ok = false.
+Proof. reflexivity. Qed.

@@ -1064,6 +1064,8 @@ pub struct LocalObjectStore {
     #[cfg(test)]
     pub(crate) full_sync_calls: u64,
     #[cfg(test)]
+    pub(crate) dependency_drain_reused_member_syncs: u64,
+    #[cfg(test)]
     trailing_anchor_sync_calls: u64,
     #[cfg(test)]
     pub(crate) strict_sync_calls: u64,
@@ -3129,6 +3131,8 @@ impl LocalObjectStore {
             #[cfg(test)]
             full_sync_calls: 0,
             #[cfg(test)]
+            dependency_drain_reused_member_syncs: 0,
+            #[cfg(test)]
             trailing_anchor_sync_calls: 0,
             #[cfg(test)]
             strict_sync_calls: 0,
@@ -3494,6 +3498,8 @@ impl LocalObjectStore {
             block_device_tail_terminator_writes: 0,
             #[cfg(test)]
             full_sync_calls: 0,
+            #[cfg(test)]
+            dependency_drain_reused_member_syncs: 0,
             #[cfg(test)]
             trailing_anchor_sync_calls: 0,
             #[cfg(test)]
@@ -9182,16 +9188,27 @@ impl LocalObjectStore {
     }
 
     pub fn sync_all(&mut self) -> Result<()> {
-        self.sync_all_with_replica_policy(false)
+        self.sync_all_with_replica_policy(false, None)
     }
 
     /// Unlike routine raw-store sync, require every configured copy to cross
     /// the barrier. A replica fallback must not resurrect retired authority.
     fn sync_all_replicated(&mut self) -> Result<()> {
-        self.sync_all_with_replica_policy(true)
+        self.sync_all_with_replica_policy(true, None)
     }
 
-    fn sync_all_with_replica_policy(&mut self, require_all_replicas: bool) -> Result<()> {
+    /// Drain the Store after a dependency batch synced this member under
+    /// the same owner. Reuse that seal only for the initial member sync;
+    /// the open commit group and accounting still take their normal path.
+    pub(crate) fn sync_all_after_dependency_barrier(&mut self, frontier: u64) -> Result<()> {
+        self.sync_all_with_replica_policy(false, Some(frontier))
+    }
+
+    fn sync_all_with_replica_policy(
+        &mut self,
+        require_all_replicas: bool,
+        sealed_dependency_frontier: Option<u64>,
+    ) -> Result<()> {
         self.ensure_pool_raw_mutation_allowed()?;
         self.ensure_writable("sync_all")?;
         if require_all_replicas && self.options.replica_count() != self.replicas.len() {
@@ -9222,7 +9239,22 @@ impl LocalObjectStore {
         }
 
         let path = segment_path(&self.segments_dir, self.current_segment_id);
-        self.sync_member_or_segment(&path, false, "sync_all")?;
+        // The fixed-size raw file has no sidecars or replica work in
+        // this case. Any new append, pending authority, or selector work
+        // needs the normal member sync. An open group alone does not:
+        // the dependency barrier sealed its existing bytes too.
+        if sealed_dependency_frontier.is_some_and(|frontier| {
+            self.has_synchronous_record_appends()
+                && self.can_use_raw_prefix_barrier(frontier)
+                && self.raw_selectors_need_no_barrier_work()
+        }) {
+            #[cfg(test)]
+            {
+                self.dependency_drain_reused_member_syncs += 1;
+            }
+        } else {
+            self.sync_member_or_segment(&path, false, "sync_all")?;
+        }
         #[cfg(test)]
         {
             self.full_sync_calls += 1;
@@ -9252,7 +9284,7 @@ impl LocalObjectStore {
         // the error after giving every available replica its barrier.
         let mut first_replica_error = None;
         for (i, replica) in self.replicas.iter_mut().enumerate() {
-            if let Err(error) = replica.sync_all_with_replica_policy(require_all_replicas) {
+            if let Err(error) = replica.sync_all_with_replica_policy(require_all_replicas, None) {
                 if i < self.replica_healthy.len() {
                     self.replica_healthy[i] = false;
                 }
@@ -15758,6 +15790,37 @@ mod block_device_open_tests {
                     payload.len() as u64
                 );
             }
+        }
+    }
+
+    #[test]
+    fn raw_dependency_drain_requires_matching_frontier_and_reports_anchor_failure() {
+        for advance in [false, true] {
+            let dir = tempdir().unwrap();
+            let image = create_block_image(&dir);
+            let id = block_test_identity();
+            let mut options = block_options(raw_span::TARGET);
+            options.sync_on_write = true;
+            let mut store = LocalObjectStore::open_block_device_writable_existing(&image, options, id)
+                .unwrap();
+            let key = ObjectKey::from_name(b"raw dependency drain payload");
+            store.put(key, b"pending").unwrap();
+            store.sync_prepublication_batch().unwrap();
+            let sealed = store.raw_member_next_record().unwrap();
+            if advance {
+                let other = ObjectKey::from_name(b"intervening append");
+                store.put(other, b"changed frontier").unwrap();
+            }
+            // Make the remaining anchor append fail after the (reused or
+            // repeated) initial sync. Do not retry a partially drained owner.
+            store.current_file = File::open(&image).unwrap();
+            assert!(matches!(
+                store.sync_all_after_dependency_barrier(sealed),
+                Err(StoreError::Io { operation: "write header", .. })
+            ));
+            assert_eq!(store.dependency_drain_reused_member_syncs, u64::from(!advance));
+            assert_eq!(store.full_sync_calls, 1);
+            assert_eq!(store.get(committed_root_key()).unwrap(), None);
         }
     }
 
