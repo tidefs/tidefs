@@ -15856,6 +15856,18 @@ refused without staging the body, and the first write still returned
 truncate and its following publication without spending recovery reserve;
 release alone cannot pay for either. Neither prototype is on `master`.
 
+Using the shared exact Pool frontier plan did not change this result. A
+focused Linux loop test extended the receipt-generation reservation,
+reused the released body address, and recovered the inline parent,
+selecting root, and guard. On the first mounted cut, Strict and Writeback
+both used 598,747 bytes to settle the already-accepted copy and another
+118,353 through the truncate and retirement. Both had 7,683,782 bytes
+left and refused the first aligned write without staging its body.
+Session five owns pricing ordinary dirty-group settlement, retirement,
+and the next mounted publication before accepting work. The prices must
+come from the prepared records; the observed spends are not bounds.
+This does not change the separate shared-prepare or Store-fencing work.
+
 A guarded foreground retry on the existing allocator settled the truncate
 but still refused the first aligned 128 KiB write in both 256 MiB loop-backed
 FUSE profiles. The checkpoint considered all 15 obsolete pairs. Its largest
