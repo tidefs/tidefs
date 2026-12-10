@@ -16932,6 +16932,57 @@ mod block_device_open_tests {
         }
     }
 
+    #[test]
+    fn raw_checkpoint_fences_a_changed_selected_inventory_before_staging() {
+        let dir = tempdir().unwrap();
+        let image = dir.path().join("member.img");
+        File::create(&image).unwrap().set_len(64 << 20).unwrap();
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let mut store = LocalObjectStore::open_block_device_writable_existing(
+            &image, block_options(48 << 20), id,
+        ).unwrap();
+        let guard = ObjectKey::from_name(b"guard through selected inventory damage");
+        let retired = ObjectKey::from_name(b"retired before selected inventory damage");
+        store.put(guard, b"retained bytes").unwrap();
+        store.put(retired, &vec![0x51; 8 << 20]).unwrap();
+        store.delete_and_retire_raw_current(retired).unwrap();
+        store.sync_strict_pool_authority().unwrap();
+        assert!(store.checkpoint_raw_inventory(&[], false).unwrap().0 > 0);
+        let selected = store.raw_span.unwrap();
+        let later = ObjectKey::from_name(b"retired after selected inventory damage plan");
+        store.put(later, &vec![0x62; 8 << 20]).unwrap();
+        store.delete_and_retire_raw_current(later).unwrap();
+        store.sync_strict_pool_authority().unwrap();
+        let plan = store.plan_raw_checkpoint(&[], true, &[], &[], None, false)
+            .unwrap().unwrap();
+        let selector = selected.selector_bytes();
+        let descriptor = u64::from_le_bytes(selector[16..24].try_into().unwrap());
+        let inventory = descriptor + raw_span::ALIGN;
+        let media = OpenOptions::new().read(true).write(true).open(&image).unwrap();
+        let mut original = [0];
+        media.read_exact_at(&mut original, inventory).unwrap();
+        media.write_all_at(&[original[0] ^ 1], inventory).unwrap();
+        media.sync_data().unwrap();
+        let gate = Arc::new(RawMutationGate::new(true));
+        store.install_pool_raw_mutation_guard(Arc::clone(&gate));
+        assert!(matches!(store.install_raw_checkpoint(plan, &mut Vec::new()),
+            Err(StoreError::InvalidOptions {
+                reason: "selected raw checkpoint digest differs",
+            })));
+        assert!(gate.transition_requires_reopen());
+        assert!(store.ensure_writable("test selected inventory damage").is_err());
+        assert_eq!(store.raw_span.unwrap().epoch(), selected.epoch());
+        media.write_all_at(&original, inventory).unwrap();
+        media.sync_data().unwrap();
+        drop(store);
+        let cold = LocalObjectStore::open_block_device_read_only_existing(
+            &image, block_options(48 << 20), id.pool_guid, id.device_guid,
+        ).unwrap();
+        assert_eq!(cold.raw_span.unwrap().epoch(), selected.epoch());
+        assert_eq!(cold.get(guard).unwrap().as_deref(), Some(&b"retained bytes"[..]));
+    }
+
     fn raw_checkpoint_untouched_window_case(change_predecessor: bool) {
         const MIB: usize = 1 << 20;
         let dir = tempdir().unwrap();

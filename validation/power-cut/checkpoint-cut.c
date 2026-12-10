@@ -331,6 +331,48 @@ int fsync(int fd)
     return rc;
 }
 
+/* Damage the exact selected span metadata, then return the changed bytes
+ * in the successful read. Only an agreed pair on the guest test disk arms
+ * this fault; a successor with just one selecting write cannot trigger it. */
+static void damage_selected_span_metadata(int fd, void *buf, size_t count, off64_t offset,
+    ssize_t (*get)(int, void *, size_t, off64_t))
+{
+    static _Thread_local uint64_t tip, generation, inventory_len;
+    const char *descriptor = "/damage-selected-span-descriptor";
+    const char *inventory = "/damage-selected-span-inventory";
+    if (count == 88 && offset == 278528) {
+        tip = 0;
+        inventory_len = 0;
+        if ((access(descriptor, F_OK) && access(inventory, F_OK)) ||
+            memcmp(buf, "TFRAWSEL", 8)) return;
+        struct stat target, opened;
+        unsigned char mate[88];
+        if (stat("/dev/vda", &target) || fstat(fd, &opened)) _exit(92);
+        if (!S_ISBLK(opened.st_mode) || opened.st_rdev != target.st_rdev ||
+            get(fd, mate, sizeof mate, 274432) != sizeof mate || memcmp(buf, mate, sizeof mate))
+            return;
+        generation = le64_at((unsigned char *)buf + 8);
+        tip = le64_at((unsigned char *)buf + 16);
+        return;
+    }
+    if (!tip) return;
+    const char *arm = NULL;
+    if (offset == (off64_t)tip && count == 144 && !memcmp(buf, "TFRAWDES", 8)) {
+        inventory_len = le64_at((unsigned char *)buf + 72);
+        if (inventory_len) arm = descriptor;
+    } else if (offset == (off64_t)(tip + 4096) && count == inventory_len) {
+        arm = inventory;
+    }
+    if (!arm || unlink(arm)) return;
+    tip = 0;
+    ssize_t (*put)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
+    int (*sync)(int) = dlsym(RTLD_NEXT, "fdatasync");
+    unsigned char *byte = buf;
+    *byte ^= 1;
+    if (!put || !sync || put(fd, byte, 1, offset) != 1 || sync(fd)) _exit(93);
+    mark("raw-inventory-selected-metadata-damaged", offset, generation);
+}
+
 /* Replay the immediately preceding canonical receipt copy on the test member.
  * Wait for a selected inventory to enter the live predecessor read. This
  * leaves one exact current copy for a separate cold owner, without forging
@@ -341,6 +383,7 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
     ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
     if (!real) _exit(43);
     ssize_t n = real(fd, buf, count, offset);
+    if (n > 0 && (size_t)n == count) damage_selected_span_metadata(fd, buf, count, offset, real);
     // The consumer issues no I/O while armed. On the background thread,
     // fail a historical receipt header, not a readback after publication.
     if (n == 96 && gettid() != getpid() && !memcmp(buf, "VLOSREC1", 8) &&
