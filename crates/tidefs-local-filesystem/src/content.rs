@@ -1018,10 +1018,17 @@ impl<'a> MountedContentReadAuthority<'a> {
                 if find_chunk_in_manifest(&layout, index).is_none_or(ContentChunkRef::is_hole) {
                     return Ok(None);
                 }
+                let len = content_chunk_len(grain, layout.file_size, index + 1)? as usize;
+                if let Some((metadata, manifest)) = manifest() {
+                    if let Some(plan) = self.capture_chunk_with_manifest(
+                        &layout, inode, index, Some((index + 1, len)), metadata, manifest,
+                    )? {
+                        return Ok(Some(plan));
+                    }
+                }
                 let Some(left) = self.capture_chunk_from_layout(inode, &layout, index, true)? else {
                     return Ok(None);
                 };
-                let len = content_chunk_len(grain, layout.file_size, index + 1)? as usize;
                 let hole = CapturedChunkPredecessor::Hole { index: index + 1, len };
                 return Ok(Some(CapturedChunkPredecessors::Mixed(left, hole)));
             };
@@ -1051,6 +1058,13 @@ impl<'a> MountedContentReadAuthority<'a> {
                     rows: [(left.clone(), left_birth), (right.clone(), right_birth)], read, manifest: None,
                 }));
             }
+            if let Some((metadata, manifest)) = manifest() {
+                if let Some(plan) = self.capture_chunk_with_manifest(
+                    &layout, inode, index + 1, Some((index, grain as usize)), metadata, manifest,
+                )? {
+                    return Ok(Some(plan));
+                }
+            }
             let Some(right) = self.capture_chunk_from_layout(inode, &layout, index + 1, true)? else {
                 return Ok(None);
             };
@@ -1065,26 +1079,36 @@ impl<'a> MountedContentReadAuthority<'a> {
                         index, len: len as usize, read, manifest,
                     }));
                 }
-            }
-            let materialized = find_chunk_in_manifest(&layout, index)
-                .filter(|row| !row.is_hole() && row.len == len)
-                .and_then(|row| {
-                    let key = self.keyspace.scope(content_chunk_object_key_for_version(inode, row.data_version, index));
-                    let birth = self.pool.raw_receipt_identity(DeviceIoClass::Data, key)?;
-                    Some((row, key, birth))
-                });
-            if let Some((reference, key, birth)) = materialized {
-                if let Some(read) = self.pool.prepare_member_reads(&[
-                    (key, reference.placement_receipt_generation, plain_content_frame_len(reference)),
-                    metadata,
-                ])? {
-                    return Ok(Some(CapturedChunkPredecessors::LeasedOneWithManifest {
-                        reference: reference.clone(), birth, read, manifest,
-                    }));
-                }
+            } else if let Some(plan) = self.capture_chunk_with_manifest(
+                &layout, inode, index, None, metadata, manifest,
+            )? {
+                return Ok(Some(plan));
             }
         }
         Ok(self.capture_chunk_from_layout(inode, &layout, index, false)?.map(CapturedChunkPredecessors::One))
+    }
+
+    fn capture_chunk_with_manifest(
+        &self,
+        layout: &ContentManifestObject,
+        inode: InodeId,
+        index: u64,
+        hole: Option<(u64, usize)>,
+        metadata: (ObjectKey, u64, u64),
+        manifest: PatchManifestRead,
+    ) -> Result<Option<CapturedChunkPredecessors>> {
+        let len = content_chunk_len(layout.chunk_size, layout.file_size, index)?;
+        let Some(reference) = find_chunk_in_manifest(layout, index).filter(|row| !row.is_hole() && row.len == len) else {
+            return Ok(None);
+        };
+        let key = self.keyspace.scope(content_chunk_object_key_for_version(inode, reference.data_version, index));
+        let Some(birth) = self.pool.raw_receipt_identity(DeviceIoClass::Data, key) else { return Ok(None); };
+        let Some(read) = self.pool.prepare_member_reads(&[
+            (key, reference.placement_receipt_generation, plain_content_frame_len(reference)), metadata,
+        ])? else { return Ok(None); };
+        Ok(Some(CapturedChunkPredecessors::LeasedOneWithManifest {
+            reference: reference.clone(), birth, read, manifest, hole,
+        }))
     }
 
     fn capture_chunk_from_layout(
@@ -2827,6 +2851,7 @@ pub(crate) enum CapturedChunkPredecessors {
         birth: RawReceiptIdentity,
         read: PreparedMemberReads,
         manifest: PatchManifestRead,
+        hole: Option<(u64, usize)>,
     },
     Mixed(CapturedChunkPredecessor, CapturedChunkPredecessor),
     LeasedPair {
@@ -2845,13 +2870,21 @@ impl CapturedChunkPredecessors {
                 let Ok([bytes]) = <[_; 1]>::try_from(payloads) else { return Ok(None); };
                 Ok(Some((CapturedChunkPredecessor::Hole { index, len }, None, Some(manifest.verify_layout(&bytes?)?))))
             }
-            Self::LeasedOneWithManifest { reference, birth, read, manifest } => {
+            Self::LeasedOneWithManifest { reference, birth, read, manifest, hole } => {
                 let Some(payloads) = read.read(None) else { return Ok(None); };
                 let Ok([chunk, bytes]) = <[_; 2]>::try_from(payloads) else { return Ok(None); };
+                let materialized_index = reference.chunk_index;
                 let chunk = CapturedChunkPredecessor::Materialized {
                     reference, birth, payload: PredecessorChunkPayload::Owned(chunk?),
                 };
-                Ok(Some((chunk, None, Some(manifest.verify_layout(&bytes?)?))))
+                let (left, right) = match hole {
+                    Some((index, len)) if index < materialized_index => {
+                        (CapturedChunkPredecessor::Hole { index, len }, Some(chunk))
+                    }
+                    Some((index, len)) => (chunk, Some(CapturedChunkPredecessor::Hole { index, len })),
+                    None => (chunk, None),
+                };
+                Ok(Some((left, right, Some(manifest.verify_layout(&bytes?)?))))
             }
             Self::Mixed(left, right) => {
                 // Release the one lease before either side starts encoding.
