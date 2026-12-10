@@ -4597,6 +4597,10 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
+**Taken — snajpagent, signed rebake mounted install boundary:** define
+how the mounted owner installs the verified replacement before replying,
+and what a retry can report without starting a second move.
+
 Serial rebake now reuses the exact predecessor receipt checked under the
 same Pool borrow for read-only append planning. The later prepare still
 reads the receipt and predecessor payload. On fresh 64 MiB Linux loop
