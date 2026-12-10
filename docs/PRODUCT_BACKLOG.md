@@ -18303,15 +18303,45 @@ or a result from the final public acceptance build. Retest once the owning
 mirrored write path reduces durable write cost. Log SHA-256:
 `a329dc6994c0cb31875bbf13140e4129c6e4d3bb222cd993711bf45691c457ae`.
 
-**Taken — session six, shared prepare for mirrored named ublk.** Try
-one verified append prefix per direct member for the immutable graph and
-its canonical Pool checkpoint. Follow the existing shared singleton
-prepare and mirror selection rules. Each member must fund its own
-ordinary Data dependencies and preserve held claims. Keep both selecting
-copies, independent final sync, and conservative fallback for pending
-Store work, near-full boundaries, and incomplete rosters. Verify through
-ordinary local Linux ublk with FUSE sharing the Pool; do not change raw
-reclaim, FUSE close, clustered apply, or any disk format.
+<a id="shared-prepare-for-mirrored-ublk"></a>
+**Completed — shared prepare for mirrored named ublk (`9c7a236f5`).**
+Each direct member appends and verifies one prefix containing the new
+immutable volume graph and canonical Pool checkpoint. The strict prepare
+also makes the separately staged predecessor handoff durable. Ordinary
+Data credit is checked per member, including space held by other writers.
+Both selector copies and the independent final Pool barrier still run.
+Incomplete rosters, pending Store work and near-full spans keep the serial
+path. `MirrorCheckpointPrepare.v` checks the prefix and selection rules,
+not physical media persistence.
+
+The exact default Nix install from `9c7a236f59dc94d02efe43d86534e883949ab04f`
+(CLI SHA-256 `8e68dc323e964d0cb3d3f8dbc31425f659b89c743c0c8318427749c88bed8f7b`)
+passed ordinary ublk clean export/reopen, a VM cut after the second member
+prepare and before first selection, and a member sync error that returned
+`EIO` and fenced the next flush. All three recovered the expected 64 MiB
+image exactly. Mixed mounted FUSE/ublk passed both first-writer orders:
+damaged or missing prepare evidence was refused; valid mounted and
+standalone recovery allowed further writes and cold exact reopen. Under
+pressure the catalog operation refused without writing while the held
+FUSE write remained syncable; export and cold reopen preserved both.
+The mixed rerun used longer host waits after the first run timed out
+before its cut marker. The markers and acceptance assertions were unchanged.
+Standalone and mixed log SHA-256:
+`d6b87270a7499cb3fe989d3002adcdf7bf0ba2fb90b0a8b7957b75527469cb16`,
+`6f50c1ced442b3524a24d39a03045c8b270913bac1b043bb7daac01e0047e8df`.
+
+Three interleaved triples on the preview with identical implementation
+files used Linux `7.0.0-44-generic` in KVM, two equal 1 GiB members with
+`cache=none`, and 160 aligned 4 KiB QD1 random overwrites across 32 hot slots
+in a sparse 64 MiB volume, each followed by `fdatasync`. All nine reopened
+exactly. Median ops/s and p95 were 28.098 / 47.028 ms on `da3fdeb72`,
+35.486 / 36.189 ms with shared prepare, and 189.194 / 8.918 ms on the
+OpenZFS 2.4.1 mirror zvol. TideFS member counters per arm fell from 4,160
+to 3,200 writes, 20,272 to 17,664 sectors and 2,560 to 1,920 flushes.
+The exact install reproduced the counters; its paired benchmark is in
+progress. The change does not meet the OpenZFS throughput or latency target
+and the VM cuts are not physical power-loss qualification. Preview timing
+log SHA-256 `dd5d9e83b429a5ab8fbf452e8f11e659f8be22b4589141e21292b1f1ce44e317`.
 
 **Taken — session six, mirror prepare and pending reclaim.** On the quiet
 raw mirror path in `9c7a236f`, append the staged receiptless predecessor
