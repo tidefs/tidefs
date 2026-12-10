@@ -10369,6 +10369,11 @@ The detach report counts the bypass even after recovery. This verifies
 recovery under an external ext4 limit, not a TideFS quota option, physical
 NVMe performance, or cluster-wide accounting.
 
+**Taken — Pool cache delivery, canonical local auxiliary capacity:** handle
+filesystem `ENOSPC` before a pack gets a name. Test a full disposable ext4
+tier, a live sibling, and recovery after space returns and the head advances.
+Keep link, directory sync, and retirement failures terminal.
+
 On anonymous `EDQUOT`, the follow worker withdraws its stale installed
 copy. The ordinary retirement checks
 still apply; the worker does not infer that unlink freed space. In two
