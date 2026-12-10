@@ -489,30 +489,41 @@ member hashes, and the final volume-map image, not the two pressure images.
 This does not qualify singleton resize refusal, physical power loss, or
 clustered resize.
 
-**Taken — release integration (b851), singleton resize refusal at catalog pressure.**
-Run the singleton held-resize path and compare it with the overwrite-only
-`--mixed-resize-pressure` case. Require actual nonwriting shrink refusal,
-not only `ENOSPC` on the data path. Verify the original geometry and all
-acknowledged bytes on cold reopen. This claims the resize gate, not
-allocator, refill or ublk data-path implementation.
+**Installed singleton shrink refusal at catalog pressure.** The offline
+package archived at `tidefs/tidefs@296e39a54` passed the revised
+`--mixed-resize-pressure` and the mirrored held-resize gate on Linux 7.0.0.
+On the 10 MiB singleton, 4,096 synced ublk overwrites and 512 synced FUSE
+writes finished without refusal. The live owner acknowledged `vol detach`.
+The fixture then created 350 volumes with long names before provisioning
+returned `ENOSPC` without writing. Shrink also returned `ENOSPC` without
+writing member sectors. After clean export and a fresh guest boot, Linux
+reported the original 8 MiB volume, the consumer read back the exact synced
+bytes and holes, and the catalog contained all and only the admitted test
+names. The same package passed the mirrored gate with the FUSE write held.
+
+CLI SHA-256 `368f1077f78ba38b249b7b3ab2996973e28026943d982d04f0abd59a0a034e9b`;
+package NAR hash `sha256-/opR5FMzEmaCeGcDFeY5s8idROBf/YjSeB46SWc30wk=`;
+evidence manifest SHA-256
+`85c9fbf330141bff02b93155a86d4e5856bdca2fdfa08e75a57892367c8847cd`.
+Guest staging directory `single-metadata-check.v4dsns` retains consoles
+and member hashes, not the raw images. Neither local refusal gate is a
+physical power-loss or clustered resize result.
 
 **Installed volume resize after VM loss and at the data-write limit.**
 The offline default package archived at `tidefs/tidefs@2cad75482` passed
 `--ordinary-ublk-map` on Linux 7.0.0. It recovered a grown named volume
 after the whole-VM cut, then verified shrink, regrowth, and rollback.
 
-The singleton `--mixed-resize-pressure` case did not verify refusal. The
+The earlier overwrite-only singleton case did not verify refusal. The
 old fixture raced retirement of the export reservation after Linux removed
 the disk node. The fixture now waits for a successful `vol detach` before
 requesting shrink. With that change (`tidefs/tidefs@fb68b3606`), the 4,096
 ublk and 512 FUSE synced overwrites finished without exhausting space, and
 the shrink succeeded. A further diagnostic retained new file pages until
 write-time `ENOSPC` and verified all 1,438 exact pages. The shrink still
-succeeded, so the refusal test did not reach cold reopen. The data-write
-limit does not establish that the resize metadata no longer fits. Keep the
-singleton capacity-refusal case open. The mirrored catalog pressure check
-above verifies a separate layout. Determine what exhausts resize admission
-on a singleton. The growth diagnostic is
+succeeded, so the refusal test did not reach cold reopen. The data-write limit did not establish whether the metadata required for
+shrink would fit. The revised singleton gate above fills the live catalog
+before the request. The growth diagnostic is
 retained in the evidence ref, not part of the ordinary fixture.
 
 CLI SHA-256 `19b92d69698083899346c12114377346be5d026dbc42838f4572a1f3fc82f789`;
