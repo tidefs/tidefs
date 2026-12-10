@@ -15406,12 +15406,22 @@ kernel read back eight exact blocks over software RXE. Direct I/O in a
 minority refused, and the recovered majority retained the original grant.
 Physical media and RDMA were not qualified.
 
-**Taken — session nine, initial block deployment generation:** generate
-the existing public deployment document from a verified seed report,
-explicit routes, and operator-issued public leaves, using the same
-validation as voters and writers. Test installed provisioning from the
-generated document with no hand-edited TOML. Do not change membership,
-FUSE configuration, or the private RDMA route contract in this slice.
+`11a860247` adds `cluster volume-create-deployment`: publish the checked
+public bundle without reading private keys or replacing an existing name.
+The installed package at `51e5a3d2c` accepted the copied bundle and refused
+duplicate slots, reused keys, and private-key inputs. Three Linux voters
+provisioned from the generated bundle and restarted; a separate kernel
+read eight exact blocks over software RXE. Both the ublk and guest paths
+refused minority I/O, and the recovered majority retained the old grant.
+The bundle is not a membership change.
+
+**Taken — session nine, block reader deployment:** make `block
+attach-reader` consume the same verified deployment and exact enrolled
+reader role as the existing block voter and writer paths. Remove the
+reader's duplicated voter roster and genesis from its active callers.
+Retain an explicit private RDMA route and preserve device/cache drain,
+fencing rules, and FUSE configuration. Qualify on the installed Linux
+carrier, including rejection before device admission and restart.
 
 **Taken — release integration agent:** qualify the first quorum-backed
 canonical FUSE mutation and readback. Use the same logical filesystem
