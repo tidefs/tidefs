@@ -4090,9 +4090,17 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
-**Taken — snajpagent, raw inventory control quote:** price the existing
-inventory transition from staged metadata through the selector pair and
-separate it from replay and repair. Design and trace only; no runtime change.
+The [raw inventory publication budget](design/foreground-storage-redesign.md#budget-publication-from-the-encoded-inventory)
+uses the encoded inventory length and fixed descriptor and selector sizes.
+In the existing Linux loop-device traces for `tidefs/tidefs@2b9b6cc6c`, the
+203-byte inventory took 523 control bytes in each direction and three
+barriers from staging through both selectors. The damaged-copy run stopped
+after 347 control write bytes and the prepare barrier, with no successor
+selector writes; it recovered the exact predecessor. These figures exclude
+physical copies, injected damage, predecessor checks, and later reopen or
+reuse. The Rocq model checks the publication sequence and readback stops;
+no runtime changed. Trace report SHA-256:
+`d9d5db8acc14359f860798dae8f25aed18a65f897477ae092d671c66b946175f`.
 
 The [raw relocation copy budget](design/foreground-storage-redesign.md#charge-relocation-copies-separately-from-the-checkpoint)
 derives copy bytes and the largest serial record-tail buffer from the

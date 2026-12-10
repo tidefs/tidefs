@@ -1614,6 +1614,43 @@ Charging the copies from the existing plan avoids a second scan on small
 hosts and exposes background I/O cost under checkpoint load. It leaves the
 full checkpoint cost in any comparison at equal guarantees.
 
+#### Budget publication from the encoded inventory
+
+For a nonempty raw inventory of `I` encoded bytes, quote its publication
+separately from copying records or validating the predecessor. Use the already
+encoded transition, not a second encoding or a per-record estimate. With no
+short I/O or retries, publication reads and writes `I + 320` bytes each:
+`I` for the inventory, 144 for the descriptor, and 88 for each of the two
+span selector copies. That is four writes, four reads, and three durability
+barriers. These are requested bytes, not aligned reservations or bytes a
+drive must write. Inventory readback also allocates `I` bytes while the
+encoded inventory remains live; this is not a bound on total memory.
+
+Stage the inventory and descriptor before the prepare barrier. Then verify
+the relocated records, inventory, and descriptor, in that order. Write,
+sync, and verify each selector copy in turn. A damaged record that fails
+readback spends the metadata staging writes and prepare barrier but none of
+the inventory or selector reads or selector writes in this publication.
+It does not get back the I/O it already spent. An uncertain selector write
+still requires the existing fence and recovery path; never fund a new
+attempt by assuming that write did not happen.
+
+The quote does not cover the initial member sync, tail verification, raw
+span selector repair, receipt selector repair, predecessor descriptor and
+inventory reads, prefix replay, or revalidation of the selected receipt.
+Clean publication can be priced from the prepared bytes, but two identical
+successor inventories can have different predecessor replay costs. Bind any
+future replay budget to the predecessor selection and append frontier, not
+to the new inventory size. If either selector needs repair, leave that work
+to the owner with its own credit. Defer an optional checkpoint if the full
+replay and publication budget cannot be reserved. Do not remove the durable
+prefix check or hide it from comparisons. A fixed per-copy budget alone is
+not enough at checkpoint scale: replay can still hold up foreground work.
+
+[RawRelocationStaging.v](../../proofs/local-root/RawRelocationStaging.v)
+checks the publication costs through both selectors and the earlier stops
+on readback mismatch. It does not model retries, selector repair, or recovery.
+
 ### Check erasure placement against the losses the policy names
 
 A healthy stripe is not evidence that it can survive a controller, rack, or

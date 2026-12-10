@@ -128,6 +128,55 @@ Section CopyQuote.
   Qed.
 End CopyQuote.
 
+(* Nonempty inventory, no repair or retry. This is the control-I/O suffix
+   only, after validating the predecessor. Copy readback occurs after the
+   prepare barrier and before this suffix can verify or select metadata. *)
+Section InventoryControl.
+  Variables descriptor selector : nat.
+  Inductive transfer := Read (n : nat) | Write (n : nat) | Sync.
+
+  Definition prepare inventory := Write inventory :: Write descriptor :: Sync :: nil.
+  Definition selector_copy := Write selector :: Sync :: Read selector :: nil.
+  Definition control_trace inventory (copies_match inventory_match descriptor_match : bool) :=
+    prepare inventory ++
+      (if copies_match then
+        Read inventory ::
+          (if inventory_match then
+             Read descriptor ::
+               (if descriptor_match then selector_copy ++ selector_copy else nil)
+           else nil)
+       else nil).
+
+  Definition charge (op : transfer) '(r, w, s) :=
+    match op with
+    | Read n => (n + r, w, s)
+    | Write n => (r, n + w, s)
+    | Sync => (r, w, S s)
+    end.
+
+  Definition cost trace := fold_right charge (0, 0, 0) trace.
+
+  Theorem completed_inventory_control_cost inventory :
+    cost (control_trace inventory true true true) =
+    (inventory + descriptor + 2 * selector,
+     inventory + descriptor + 2 * selector, 3).
+  Proof. cbn. f_equal. f_equal; lia. Qed.
+
+  Theorem damaged_copy_spends_prepare_only inventory :
+    cost (control_trace inventory false true true) = (0, inventory + descriptor, 1).
+  Proof. cbn. now rewrite Nat.add_0_r. Qed.
+
+  Theorem bad_inventory_cannot_spend_descriptor_or_selector_reads inventory :
+    cost (control_trace inventory true false true) =
+    (inventory, inventory + descriptor, 1).
+  Proof. cbn. now rewrite !Nat.add_0_r. Qed.
+
+  Theorem bad_descriptor_cannot_spend_selector_writes inventory :
+    cost (control_trace inventory true true false) =
+    (inventory + descriptor, inventory + descriptor, 1).
+  Proof. cbn. now rewrite !Nat.add_0_r. Qed.
+End InventoryControl.
+
 Print Assumptions staging_does_not_change_predecessor.
 Print Assumptions selection_requires_the_whole_durable_verified_stage.
 Print Assumptions one_verified_selector_does_not_grant_append.
@@ -136,3 +185,7 @@ Print Assumptions invalid_readback_cannot_select.
 Print Assumptions current_frame_quote_covers_copy_reads.
 Print Assumptions current_sources_make_the_quote_exact.
 Print Assumptions serial_tail_quote_covers_each_buffer.
+Print Assumptions completed_inventory_control_cost.
+Print Assumptions damaged_copy_spends_prepare_only.
+Print Assumptions bad_inventory_cannot_spend_descriptor_or_selector_reads.
+Print Assumptions bad_descriptor_cannot_spend_selector_writes.
