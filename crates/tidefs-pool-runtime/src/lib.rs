@@ -4599,7 +4599,14 @@ impl PoolVolume {
             (self.encode_successor(next_volume_generation, map_root), objects)
         };
         let EncodedVolumeRoot { root, reference, bytes } = encoded;
-        if batch {
+        let mirror_batch = replicated.is_none()
+            && runtime.external_mutation_deadline.is_none()
+            && runtime.pool.properties().low_watermark_bytes == 0
+            && runtime.pool.has_complete_raw_protection_mirror()
+            && objects.len() < 32
+            && objects.iter().try_fold(bytes.len(), |sum, (_, bytes)| sum.checked_add(bytes.len()))
+                .is_some_and(|len| len <= 256 * 1024);
+        if batch || mirror_batch {
             // Prepare the semantic root with the immutable graph it names.
             // Neither makes the successor reachable. The Pool owns whether
             // these can share the checkpoint's barrier under ordinary Data credit.
@@ -4608,7 +4615,18 @@ impl PoolVolume {
                 .map(|(key, bytes)| (*key, bytes.as_slice()))
                 .collect();
             dependencies.push((reference.object_key, bytes.as_slice()));
-            runtime.publish_volume_writeback(reference, &dependencies, before_unscoped)?;
+            if mirror_batch {
+                // Seal and read back the immutable graph on both members
+                // under ordinary Data credit. Publication still owns the
+                // independent checkpoint and its final barrier.
+                before_unscoped();
+                let next = runtime.next_dataset_root(reference)?;
+                runtime.validate_root_publication(&next)?;
+                runtime.stage_immutable_dependencies(&dependencies)?;
+                runtime.publish_root(next)?;
+            } else {
+                runtime.publish_volume_writeback(reference, &dependencies, before_unscoped)?;
+            }
         } else {
             before_unscoped();
             append_volume_dependencies(&mut runtime.pool, &objects)?;
