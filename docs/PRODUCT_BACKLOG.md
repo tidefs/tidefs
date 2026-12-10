@@ -453,6 +453,12 @@ write. CLI SHA-256:
 These are local guest and host-kernel results, not physical-drive power loss,
 cluster qualification, or performance acceptance.
 
+**Taken — release integration (b851), mirrored held-write shrink refusal.**
+Run the installed `--mixed-pressure-mirror --mixed-hold-pressure resize`
+gate. Require refusal without writes to either member, sync on the original
+FUSE descriptor, and exact sibling volume geometry and tail on cold reopen.
+This does not claim ublk flush implementation or singleton metadata admission.
+
 **Installed volume resize after VM loss and at the data-write limit.**
 The offline default package archived at `tidefs/tidefs@2cad75482` passed
 `--ordinary-ublk-map` on Linux 7.0.0. It recovered a grown named volume
