@@ -167,14 +167,17 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-node-credit', 'detached-file-node-credit-control',
                     'detached-file-frame-cross-pool', 'detached-file-frame-provider-loss',
                     'detached-file-frame-owner-loss', 'detached-file-frame-predecessor',
+                    'detached-file-selector-release', 'detached-file-selector-first-cut',
+                    'detached-file-selector-second-cut',
                     'detached-file-buffered-body', 'detached-file-buffered-body-cut',
                     'detached-file-buffered-body-control',
                     'detached-file-receipt-buffered', 'detached-file-receipt-buffered-cut',
                     'detached-file-receipt-buffered-cross-pool', 'detached-file-receipt-buffered-control',
                     'detached-file-leaf', 'detached-file-leaf-control', 'detached-file-leaf-corrupt')
 detached_file = scenario.startswith('detached-file')
+selector_hold = scenario.startswith('detached-file-selector')
 buffered_body = scenario.startswith('detached-file-buffered-body')
-buffered = buffered_body or scenario.startswith('detached-file-receipt-buffered')
+buffered = selector_hold or buffered_body or scenario.startswith('detached-file-receipt-buffered')
 buffered_control = scenario == 'detached-file-receipt-buffered-control'
 single_write_worker = scenario == 'detached-file-buffered-body-control'
 buffered_cross_pool = buffered and scenario.endswith('-cross-pool')
@@ -301,6 +304,11 @@ class Pool:
             mount_env['TIDEFS_FUSE_OP_DIAGNOSTICS'] = '1'
             if (file_barriers or body_saturation) and not barriers_control:
                 mount_env['TIDEFS_TEST_DEFER_FILE_BARRIERS'] = '1'
+        if selector_hold and self.member.parent.name == 'a' and '--read-only' not in flags:
+            mount_env.update(LD_PRELOAD=str(shim), TIDEFS_TEST_STALL_SELECTOR_COPY=(
+                '2' if scenario.endswith('-second-cut') else '1'),
+                TIDEFS_TEST_STALL_ARM=str(arm), TIDEFS_TEST_STALL_READY=str(ready),
+                TIDEFS_TEST_STALL_RELEASE=str(gate), TIDEFS_TEST_STALL_MEMBER=str(self.member))
         if input_budget:
             mount_env['TIDEFS_TEST_DETACHED_INPUT_SLOTS'] = '3'
         if detached_file:
@@ -441,7 +449,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
             service_env.update(TIDEFS_TEST_STALL_WORKER='tidefs-write-',
                                TIDEFS_TEST_STALL_MEMBER=str(row / 'a/member'),
                                TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / 'b/member'))
-        if buffered and not buffered_body:
+        if buffered and not (buffered_body or selector_hold):
             service_env.update(TIDEFS_TEST_STALL_WRITE_TAG=(tag.decode() if buffered_control else 'TFSPRC3' if receipt_media_cut else 'VFSCMAN2'),
                                TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / ('b' if buffered_cross_pool else 'a') / 'member'))
         if manifest_hold:
@@ -460,7 +468,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
             until(lambda: (directory / 'write').exists() and (directory / 'read').exists(), worker)
             if frame_compute:
                 until(lambda: (directory / 'frame').is_socket(), worker)
-            for path in ([row / 'a'] if mirror or (detached_file and not (frame_cross_pool or buffered_cross_pool or node_credit)) else [row / 'a', row / 'b']):
+            for path in ([row / 'a'] if mirror or (detached_file and not (frame_cross_pool or buffered_cross_pool or node_credit or selector_hold)) else [row / 'a', row / 'b']):
                 pool = Pool(path, mirrored=mirror)
                 pools.append(pool)
                 pool.start()
@@ -487,7 +495,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                 with first.open('rb') as previous:
                     assert previous.read() == b''
                 def direct_writer(path, payload, *flags):
-                    handoff = ['before-sync'] if receipt_hold or frame_compute or leaf_receipt or single_write_worker else []
+                    handoff = ['before-sync'] if receipt_hold or frame_compute or leaf_receipt or single_write_worker or selector_hold else []
                     if buffered:
                         handoff.append('buffered')
                     proc = sp.Popen([sys.executable, __file__, 'direct-writer', path, payload, *handoff, *flags],
@@ -580,6 +588,80 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         parked_writers.append(None)  # Keep this file unopened for export.
                     else:
                         parked_writers.append(direct_writer(path, source, 'observe-refusal'))
+                if selector_hold:
+                    peer = pools[1]
+                    peer_path = peer.mount / 'peer'
+                    peer_path.touch(exist_ok=False)
+                    fd = os.open(peer.mount, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+                    peer_writer = direct_writer(peer_path, row / 'other-data')
+                    for writer in (held, peer_writer):
+                        writer.stdin.write(b'g')
+                        writer.stdin.flush()
+                        assert select([writer.stdout], [], [], 6)[0] and writer.stdout.readline() == b'write\n'
+
+                    def choices():
+                        with a.member.open('rb', buffering=0) as member:
+                            return [os.pread(member.fileno(), 80, offset) for offset in (282624, 286720)]
+
+                    prior = choices()
+                    assert prior[0] == prior[1] and any(prior[0])
+                    arm.touch()
+                    held.stdin.write(b's')
+                    held.stdin.flush()
+                    until(lambda: ready.is_file() and ready.stat().st_size != 0, held)
+                    offset, width = map(int, ready.read_text().split())
+                    assert offset in (282624, 286720) and width == 80
+                    slot = int(offset == 286720)
+                    current = choices()
+                    assert current[slot] == prior[slot]
+                    changed = int(scenario.endswith('-second-cut'))
+                    assert sum(before != after for before, after in zip(prior, current)) == changed
+                    if changed:
+                        old_generation = int.from_bytes(prior[slot][:8], 'little')
+                        assert int.from_bytes(current[1 - slot][:8], 'little') == old_generation + 1
+                    second.stdin.write(b'g')
+                    second.stdin.flush()
+                    peer_writer.stdin.write(b's')
+                    peer_writer.stdin.flush()
+                    out, err = peer_writer.communicate(timeout=6)
+                    assert peer_writer.returncode == 0 and out == b'sync\n', (out, err)
+                    assert not select([held.stdout, second.stdout], [], [], .6)[0]
+                    assert not sibling.exists(), 'B reached the member while A held the selector'
+                    assert choices() == current
+                    if scenario.endswith('-cut'):
+                        a.kill()
+                        assert held.wait(timeout=5) != 0 and second.wait(timeout=5) != 0
+                        a.start('--read-only')
+                        a.exact()
+                        assert first.read_bytes() == (held_payload if changed else b'')
+                        assert other.read_bytes() == b''
+                    else:
+                        release.write(b'g')
+                        out, err = held.communicate(timeout=10)
+                        assert held.returncode == 0 and out == b'sync\n', (out, err)
+                        assert select([second.stdout], [], [], 6)[0] and second.stdout.readline() == b'write\n'
+                        assert sibling.exists()
+                        second.stdin.write(b's')
+                        second.stdin.flush()
+                        out, err = second.communicate(timeout=10)
+                        assert second.returncode == 0 and out == b'sync\n', (out, err)
+                        a.export()
+                        a.start('--read-only')
+                        a.exact()
+                        assert first.read_bytes() == held_payload and other.read_bytes() == other_payload
+                    a.export()
+                    peer.export()
+                    peer.start('--read-only')
+                    peer.exact()
+                    assert peer_path.read_bytes() == other_payload
+                    peer.export()
+                    print(f'{scenario}: {changed} new selector copies, no B member write or reply during hold; '
+                          'peer fsynced and both pools reopened exactly', flush=True)
+                    raise SystemExit(0)
                 if buffered_control:
                     # The normal buffered carrier acknowledges WRITE before
                     # materializing the buffer. Compare the member, not the

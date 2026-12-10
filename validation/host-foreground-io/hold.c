@@ -137,6 +137,12 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
         /* The owner and provider are both stopped at this cut, never resume. */
         _exit(185);
     }
+    const char *selector = getenv("TIDEFS_TEST_STALL_SELECTOR_COPY");
+    if (selector && count == 80 && (offset == 282624 || offset == 286720) &&
+        arm_file && !access(arm_file, F_OK) && matches_member(fd, getenv("TIDEFS_TEST_STALL_MEMBER"))) {
+        static unsigned copies;
+        if (++copies == (unsigned)atoi(selector)) stall_member(fd, offset, count);
+    }
     if (tag ? match != NULL : count >= 4096)
         stall_member(fd, offset, count);
     ssize_t n = real(fd, buf, count, offset);
