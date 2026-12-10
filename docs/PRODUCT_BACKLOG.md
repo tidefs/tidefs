@@ -2130,6 +2130,11 @@ repeatable stock tar speedup or OpenZFS parity.
 [RawCommitAnchorSync.v](../proofs/local-root/RawCommitAnchorSync.v) checks
 exact-seal reuse and failure propagation, not kernel or media behavior.
 
+The [installed follow-up](../validation/source-tree-slice/linux-7.0-prefix-16384-comparison.md#repeat-on-the-installed-singleton-dependency-barrier-change)
+repeated the mounted error checks and both exact read passes. The
+16,384-file stock comparison and the aligned file-sync comparison
+both remain short of the OpenZFS target.
+
 **Reuse the verified selector barrier for ordinary singleton roots.**
 After the root and its dependencies are written, the Pool reuses the second
 selector sync only if this publication selected the receipt at the current
