@@ -1173,12 +1173,29 @@ This was an owner cut, not physical power loss or a new OpenZFS comparison.
 The manifest is still traversed, encoded and authenticated as a whole;
 this saves media writes, not whole-tree CPU work.
 
-**Taken — session three, wide namespace manifest CPU cost:** measure and
-reduce exact logical manifest decoding and key lookup on ordinary
-`fsyncdir`; keep byte authentication, inherited-role checks, staged-readback
-validation and disk format unchanged. This covers the manifest reducer
-inside local filesystem persistence, not mounted mutation admission,
-content preparation, reclaim handoff, or Pool-root publication.
+**Completed — reuse manifest key positions from decoding.** The canonical
+predecessor and staged successor now keep the lookup table built while
+rejecting duplicate keys. Publication and retirement no longer rebuild
+those indexes. The original row order, byte authentication, inherited
+role and checksum checks, and on-disk encoding are unchanged.
+
+At 158,212 inodes, the last control sync spent 266 ms staging the manifest,
+including 31 ms rebuilding key positions and 80 ms validating the staged
+successor. In one Linux loop-backed FUSE pair, creating 150,000 wide names
+and 8,192 side names with periodic directory fsyncs took 60.222 s on the
+control and 53.938 s on `2225c963`. The first create plus directory fsync
+on a fresh writable mount took 423 vs 280 ms with identical member write
+and flush counts. Both builds recovered all 158,193 names and 1 GiB exactly
+after two owner kills. Nine focused persistence and decoder tests passed,
+including wrong-role and checksum refusal and duplicate-key rejection.
+`proofs/local-root/ManifestPositionIndex.v` checks abstract duplicate
+rejection and row positions, not Rust or I/O. This is one pair, not an
+OpenZFS result or a power-loss test. All rows are still traversed and signed.
+
+Paired run log SHA-256:
+`427e824575dae602185179d5ee03e438f96dc0850bd987a492c2cd3c433cf226`.
+Control profile log SHA-256:
+`9f2f66d8b4d7fac67e1767c4eb56fa52ec56f353851aee38eea1d877f6ca0de3`.
 
 Cold filesystem recovery now carries the exact inode and directory object
 keys already validated against the selected root. The first mounted sync
