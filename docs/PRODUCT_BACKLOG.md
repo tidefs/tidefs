@@ -453,12 +453,32 @@ write. CLI SHA-256:
 These are local guest and host-kernel results, not physical-drive power loss,
 cluster qualification, or performance acceptance.
 
-**Taken — release integration (b851), installed volume resize and recovery.**
-Run `--ordinary-ublk-map` and `--mixed-resize-pressure` on one installed
-package. Check successful geometry changes across a VM cut, and a shrink
-that refuses without writes after FUSE and ublk share the remaining space.
-This covers two acceptance cases, not resize implementation or block flush
-preparation.
+**Installed volume resize after VM loss and at the data-write limit.**
+The offline default package archived at `tidefs/tidefs@2cad75482` passed
+`--ordinary-ublk-map` on Linux 7.0.0. It recovered a grown named volume
+after the whole-VM cut, then verified shrink, regrowth, and rollback.
+
+The singleton `--mixed-resize-pressure` case did not verify refusal. The
+old fixture raced retirement of the export reservation after Linux removed
+the disk node. The fixture now waits for a successful `vol detach` before
+requesting shrink. With that change (`tidefs/tidefs@fb68b3606`), the 4,096
+ublk and 512 FUSE synced overwrites finished without exhausting space, and
+the shrink succeeded. A further diagnostic retained new file pages until
+write-time `ENOSPC` and verified all 1,438 exact pages. The shrink still
+succeeded, so the refusal test did not reach cold reopen. The data-write
+limit does not establish that the resize metadata no longer fits. Keep the
+capacity-refusal case open; test the mirror held-resize refusal and determine
+what exhausts resize admission on a singleton. The growth diagnostic is
+retained in the evidence ref, not part of the ordinary fixture.
+
+CLI SHA-256 `19b92d69698083899346c12114377346be5d026dbc42838f4572a1f3fc82f789`;
+package NAR hash `sha256-L1khme+7EJJh3Ye+2wZe/KUtBDfvI1vbV9dWtOJd2kM=`;
+evidence manifest SHA-256
+`7a779a29c914444e7504fc383bfaa761c446426e6143557aa74f64f84572b2a7`.
+Guest staging directory `resize-exhaustion.C8zBbC` retains the consoles,
+member hashes, and the final grown-volume fixture image, not the pressure
+image. The guest ref `integration/evidence-resize-exhaustion` pins the
+archive. This is not a physical power-loss check.
 
 **Ordinary singleton resize under pressure.** The installed baseline
 `570505e77` returned `ENOSPC` on a shrink but wrote 48 sectors to the one
