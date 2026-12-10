@@ -924,12 +924,16 @@ capacity admission remain guarded.
 FUSE synced during a held member read that combined two overwrites, a
 tombstone, and one committed block. On `3fe48d9de` it waited. The read did
 not reply early; direct readback and reopen verified the bytes. Four edits
-and dirty cross-leaf reads still use the guarded path.
+in one allocation still use the guarded path.
 
-**Taken — mounted ublk cross-leaf reads with one pending edit (snajpagent):**
-apply a single in-range overwrite or tombstone after both adjacent allocations
-verify outside the Pool owner. Keep guarded reads when either selected slice
-is fully masked or a second edit overlaps.
+**Mounted ublk cross-leaf reads with one pending edit:** a read can apply an
+overwrite or tombstone after verifying both pinned allocations outside the
+Pool lock. In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+FUSE synced during the held member read with an edit on either side of the
+boundary. On `120ec57bf` and with two edits it waited. The block read did
+not reply early, and direct readback and reopen verified exact bytes.
+A second edit, an edit in the gap, or a fully masked slice still uses the
+guarded path.
 
 **Mounted ublk reads disjoint from pending edits:** in the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
@@ -941,15 +945,13 @@ and volume reopened byte-for-byte.
 can combine a leading pending write or zero with an unedited remainder
 from one verified allocation in the same leaf. In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
 FUSE synced while that allocation's read was held; on `8c350192f` it waited.
-Cross-leaf dirty reads still waited. Direct reads and reopen verified exact
-bytes.
+Direct reads and reopen verified exact bytes.
 
 **Mounted ublk read with one interior or trailing edit:** a read of up to
 64 KiB within one authenticated allocation can apply one staged overwrite
 or zero after payload I/O. In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
-FUSE synced while the read was held; on `2533e7ba3` it waited. Dirty
-cross-leaf reads still waited. Exact bytes were verified before flush and
-after reopen.
+FUSE synced while the read was held; on `2533e7ba3` it waited. Exact bytes
+were verified before flush and after reopen.
 
 **Mounted ublk read with two staged blocks:** a read of up to 64 KiB within
 one authenticated allocation can apply two pending edits after payload I/O.
