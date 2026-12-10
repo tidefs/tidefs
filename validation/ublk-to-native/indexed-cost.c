@@ -156,8 +156,61 @@ static int promotion(const char *mode, const char *path)
     return 0;
 }
 
+// Keep enough writes low to require an index after removing the isolated
+// high branch. Then drop below the flat threshold, and leave one more
+// acknowledged zero write for userspace recovery.
+static int zero_shape(const char *mode, const char *path)
+{
+    enum { HIGH = 1500, N = 80, KEEP = 10 };
+    int seed = !strcmp(mode, "zero-seed");
+    int shrink = !strcmp(mode, "zero-shrink");
+    int flatten = !strcmp(mode, "zero-flatten");
+    int last = !strcmp(mode, "zero-last");
+    int negative = !strcmp(mode, "zero-refusal");
+    int retained = !strcmp(mode, "zero-verify-shrunk") ? N :
+                   !strcmp(mode, "zero-verify-flat") ? KEEP :
+                   !strcmp(mode, "zero-verify-final") ? KEEP - 1 : -1;
+    int writing = seed || shrink || flatten || last || negative;
+    if (!writing && retained < 0) return 2;
+    int fd = open(path, (writing ? O_RDWR | O_DSYNC : O_RDONLY) | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("zero test open");
+    uint64_t bytes;
+    if (ioctl(fd, BLKGETSIZE64, &bytes) || bytes != CAPACITY) fail("zero test size");
+    if (seed) {
+        for (unsigned i = 0; i < N; i++) put(fd, i * 4, i + 1);
+        put(fd, HIGH, 0xbc);
+    } else if (negative) {
+        memset(expected, 0xbc, BLOCK);
+        if (pread(fd, actual, BLOCK, (off_t)HIGH * BLOCK) != BLOCK ||
+            memcmp(expected, actual, BLOCK)) fail("zero refusal preimage");
+        memset(expected, 0, BLOCK);
+        if (pwrite(fd, expected, BLOCK, (off_t)HIGH * BLOCK) != -1 || errno != EOPNOTSUPP)
+            fail("zero write must return EOPNOTSUPP");
+        if (pread(fd, actual, BLOCK, (off_t)HIGH * BLOCK) != BLOCK || actual[0] != 0xbc)
+            fail("zero refusal mutated data");
+        puts("M3B:native-zero-pwrite-refused");
+    } else if (shrink) {
+        put(fd, HIGH, 0);
+    } else if (flatten) {
+        for (unsigned i = KEEP; i < N; i++) put(fd, i * 4, 0);
+    } else if (last) {
+        put(fd, (KEEP - 1) * 4, 0);
+    } else {
+        for (unsigned b = 0; b < CAPACITY / BLOCK; b++) {
+            memset(expected, b % 4 == 0 && b / 4 < (unsigned)retained ? b / 4 + 1 : 0, BLOCK);
+            if (pread(fd, actual, BLOCK, (off_t)b * BLOCK) != BLOCK ||
+                memcmp(expected, actual, BLOCK)) fail("zero test readback");
+        }
+        printf("M3B:zero-exact writes=%d blocks=%u\n", retained, CAPACITY / BLOCK);
+    }
+    if (writing && !negative && fdatasync(fd)) fail("zero test fdatasync");
+    if (close(fd)) fail("zero test close");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 3 && !strncmp(argv[1], "zero-", 5)) return zero_shape(argv[1], argv[2]);
     if (argc == 3 && !strncmp(argv[1], "promotion-", 10)) return promotion(argv[1], argv[2]);
     if (argc >= 3 && !strcmp(argv[1], "checkpoint")) return checkpoint(argv + 2);
     if (argc == 3 && (!strcmp(argv[1], "reject-flush") || !strcmp(argv[1], "reject-read")))

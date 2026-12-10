@@ -115,10 +115,12 @@ def main():
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut'))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut'))
     p.add_argument('--ext4-tools', type=Path, help='directory containing mkfs.ext4 and e2fsck')
     p.add_argument('--without-index-seeding', action='store_true',
                    help='do not write outside the inner ext4 filesystem to force a radix index')
+    p.add_argument('--expect-native-zero-refusal', action='store_true',
+                   help='require refusal of an aligned zero write on the pre-fix module')
     p.add_argument('--expect-native-flat-refusal', action='store_true',
                    help='require refusal of a pre-fix flat replayable native handoff')
     p.add_argument('--expect-native-shape-refusal', action='store_true',
@@ -139,6 +141,8 @@ def main():
     if fault != bool(opts.dmsetup) or fault != bool(opts.dm_flakey):
         p.error('supply --dmsetup and --dm-flakey exactly when testing a native I/O fault profile')
     ext4 = 'native-ext4-cut' in (opts.profile or ())
+    if opts.expect_native_zero_refusal and 'native-zero-cut' not in (opts.profile or ()):
+        p.error('--expect-native-zero-refusal requires --profile native-zero-cut')
     if opts.without_index_seeding and not ext4:
         p.error('--without-index-seeding requires --profile native-ext4-cut')
     if opts.expect_native_flat_refusal and not opts.without_index_seeding:
@@ -227,7 +231,7 @@ def measure_indexed(opts, dst):
 def exercise(opts, dst, profile):
     disk = dst / f'{profile}.raw'
     disk_mib = 128 if profile.startswith('compare-') or profile in ('native-flush-trace', 'native-replay-trace', 'native-checkpoint-error-cut') else 96 if profile.startswith('cost-') else 64
-    if profile in ('native-ext4-cut', 'native-flat-promotion-cut'):
+    if profile in ('native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut'):
         disk_mib = 128
     with disk.open('xb') as image:
         image.truncate(disk_mib * 1024 * 1024)
@@ -241,6 +245,8 @@ def exercise(opts, dst, profile):
         boot(opts, dst, disk, 'ublk-recovery')
     if profile == 'native-ext4-cut' and not (opts.expect_native_shape_refusal or opts.expect_native_flat_refusal):
         boot(opts, dst, disk, 'native-ext4-recovery')
+    if profile == 'native-zero-cut' and not opts.expect_native_zero_refusal:
+        boot(opts, dst, disk, 'native-zero-recovery')
     if profile == 'native-flat-promotion-cut':
         boot(opts, dst, disk, 'native-flat-promotion-recovery')
     if profile == 'native-checkpoint-error-cut':
@@ -260,6 +266,7 @@ def boot(opts, dst, disk, profile, expected_root=None):
             '-monitor', 'none', '-serial', 'stdio', '-no-reboot', '-kernel', opts.kernel,
             '-initrd', opts.boot_image, '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 tidefs_m3b={profile}'
             + (' tidefs_m3b_replayable=1' if opts.replayable else '')
+            + (' tidefs_m3b_zero_refusal=1' if opts.expect_native_zero_refusal and profile == 'native-zero-cut' else '')
             + (' tidefs_m3b_without_tail=1' if opts.without_index_seeding and profile == 'native-ext4-cut' else '')
             + (' tidefs_m3b_flat_refusal=1' if opts.expect_native_flat_refusal and profile == 'native-ext4-cut' else '')
             + (' tidefs_m3b_shape_refusal=1' if opts.expect_native_shape_refusal and profile == 'native-ext4-cut' else '')
@@ -269,10 +276,13 @@ def boot(opts, dst, disk, profile, expected_root=None):
             '-device', 'virtio-blk-pci,drive=member,serial=tidefs-m3b-test']
     cut = profile.endswith('-cut') and not (profile == 'native-ext4-cut' and (
         opts.expect_native_shape_refusal or opts.expect_native_flat_refusal))
+    if profile == 'native-zero-cut' and opts.expect_native_zero_refusal:
+        cut = False
     if cut:
         ack = {
             'compare-zvol-cut': b'M3B:zvol-write-flush-acked',
             'native-ext4-cut': b'M3B:native-ext4-rename-synced',
+            'native-zero-cut': b'M3B:native-zero-final-flush-acked',
             'native-flat-promotion-cut': b'M3B:native-promotion-final-flush-acked',
             'native-checkpoint-error-cut': b'M3B:native-checkpoint-failed-and-fenced',
         }.get(profile, b'M3B:native-write-flush-acked')
@@ -344,6 +354,16 @@ def boot(opts, dst, disk, profile, expected_root=None):
             else:
                 markers += ['M3B:ext4-replace-files-exact', 'M3B:native-ext4-rename-synced',
                             'M3B-host: SIGKILL QEMU after ext4 file and directory fsync']
+    if profile == 'native-zero-cut':
+        markers = ['M3B:native-replayable-volume', 'M3B:native-writer-excludes-alternate-name']
+        if opts.expect_native_zero_refusal:
+            markers += ['M3B:native-zero-pwrite-refused', 'M3B:exit=0']
+        else:
+            markers += ['M3B:zero-exact writes=80 blocks=2048', 'M3B:zero-exact writes=10 blocks=2048',
+                        'M3B:zero-exact writes=9 blocks=2048', 'M3B:native-zero-final-flush-acked',
+                        'M3B-host: SIGKILL QEMU after block flush']
+    if profile == 'native-zero-recovery':
+        markers = ['M3B:zero-exact writes=9 blocks=2048', 'M3B:exit=0']
     if profile == 'native-flat-promotion-cut':
         markers = ['M3B:native-replayable-volume', 'M3B:promotion-exact rows=80 blocks=2048',
                    'M3B:promotion-exact rows=81 blocks=2048', 'M3B:native-promotion-final-flush-acked',

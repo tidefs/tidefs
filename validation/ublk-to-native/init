@@ -27,10 +27,12 @@ submit=measure
 shape_refusal=
 without_tail=
 flat_refusal=
+zero_refusal=
 for arg in $($bb cat /proc/cmdline); do case "$arg" in
     tidefs_m3b=*) mode=${arg#*=};;
     tidefs_m3b_replayable=1) replayable=--replayable;;
     tidefs_m3b_without_tail=1) without_tail=1;;
+    tidefs_m3b_zero_refusal=1) zero_refusal=1;;
     tidefs_m3b_flat_refusal=1) flat_refusal=1;;
     tidefs_m3b_shape_refusal=1) shape_refusal=1;;
     tidefs_m3b_aio=1) submit=measure-aio;;
@@ -64,7 +66,7 @@ $bb mount -t ext4 "$lower" /work
 case "$mode" in
     native-ext4-*) space=67108864; capacity=25165824; sectors=49152 ;;
     flat|native-rw|native-cut|native-flush-error|ublk-recovery) space=8388608; capacity=131072; sectors=256 ;;
-    native-flat-promotion-*|native-flush-trace|native-replay-trace|native-checkpoint-error-*|compare-*) space=67108864; capacity=8388608; sectors=16384 ;;
+    native-zero-*|native-flat-promotion-*|native-flush-trace|native-replay-trace|native-checkpoint-error-*|compare-*) space=67108864; capacity=8388608; sectors=16384 ;;
     cost-small-*|cost-large-*) space=50331648; capacity=8388608; sectors=16384 ;;
     indexed|native-indexed-cut|native-indexed-corrupt|indexed-recovery) space=33554432; capacity=2097152; sectors=4096 ;;
     *) exit 3 ;;
@@ -230,12 +232,16 @@ if [ "$mode" = native-ext4-recovery ]; then
     $bb umount /work
     exit 0
 fi
-if [ "$mode" = native-flat-promotion-recovery ]; then
+if [ "$mode" = native-flat-promotion-recovery ] || [ "$mode" = native-zero-recovery ]; then
     if pool_status >/pending 2>&1; then exit 34; fi
     $bb grep -Fq 'VolumeIntentNeedsReplay' /pending
     run_block & srv=$!
     wait_for block_exists
-    indexed-cost promotion-verify-final /dev/ublkb0
+    if [ "$mode" = native-zero-recovery ]; then
+        indexed-cost zero-verify-final /dev/ublkb0
+    else
+        indexed-cost promotion-verify-final /dev/ublkb0
+    fi
     kill -TERM "$srv"
     wait "$srv"
     $bb umount /work
@@ -265,15 +271,15 @@ if [ "${mode##*-}" = recovery ]; then
 fi
 umask 077
 set --
-case "$mode" in native-replay-trace|native-checkpoint-error-cut|native-ext4-cut|native-flat-promotion-cut) replayable=--replayable;; esac
+case "$mode" in native-replay-trace|native-checkpoint-error-cut|native-ext4-cut|native-flat-promotion-cut|native-zero-cut) replayable=--replayable;; esac
 if [ -n "$replayable" ]; then
-    case "$mode" in compare-native-cut|compare-native-checkpoint|native-replay-trace|native-checkpoint-error-cut|native-ext4-cut|native-flat-promotion-cut) ;; *) exit 3;; esac
+    case "$mode" in compare-native-cut|compare-native-checkpoint|native-replay-trace|native-checkpoint-error-cut|native-ext4-cut|native-flat-promotion-cut|native-zero-cut) ;; *) exit 3;; esac
     set -- "$replayable"
 fi
 tidefsctl pool create "$pool" --canonical-member "$member" --file-devices --member-bytes "$space" --devices "$v" "$@"
 tidefsctl volume create "$pool/$dataset" --size "$capacity" --canonical-member "$member" --devices "$v"
 old=$(tidefsctl pool status "$pool" --canonical-member "$member" --devices "$v" | $bb sed -n 's/^Root digest: //p')
-if [ "$mode" = native-flat-promotion-cut ] || [ "$mode" = native-ext4-cut ] || [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-flush-error ] || [ "$mode" = native-indexed-cut ] || [ "$mode" = native-indexed-corrupt ] || [ -n "$cost" ]; then
+if [ "$mode" = native-zero-cut ] || [ "$mode" = native-flat-promotion-cut ] || [ "$mode" = native-ext4-cut ] || [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-flush-error ] || [ "$mode" = native-indexed-cut ] || [ "$mode" = native-indexed-corrupt ] || [ -n "$cost" ]; then
     spec="${pool}/${member}/${dataset}/${old}"
     # The caller only supplies an identifying read descriptor, not the
     # writable descriptor or lock that the controller must own itself.
@@ -294,6 +300,8 @@ if [ "$mode" = native-flat-promotion-cut ] || [ "$mode" = native-ext4-cut ] || [
         $bb mount -t ext4 -o rw /dev/ublkb0 /mnt
         ext4-files seed /mnt
         $bb umount /mnt
+    elif [ "$mode" = native-zero-cut ]; then
+        indexed-cost zero-seed /dev/ublkb0
     elif [ "$mode" = native-flat-promotion-cut ]; then
         indexed-cost promotion-seed /dev/ublkb0
     elif [ -n "$cost" ]; then
@@ -344,6 +352,34 @@ if [ "$mode" = native-flat-promotion-cut ] || [ "$mode" = native-ext4-cut ] || [
         fi
         ext4-files replace /mnt
         echo M3B:native-ext4-rename-synced
+        while :; do $bb sleep 10; done
+    fi
+    if [ "$mode" = native-zero-cut ]; then
+        if [ -n "$zero_refusal" ]; then
+            indexed-cost zero-refusal /dev/tidefs
+            $bb dmesg | $bb grep -Eq 'operation not supported error, dev tidefs, sector 12000 op 0x1:'
+            exit 0
+        fi
+        for phase in shrink flatten; do
+            indexed-cost "zero-$phase" /dev/tidefs
+            tidefsctl block checkpoint-native
+            $bb rmmod tidefs_block_kmod
+            [ ! -e /sys/class/block/tidefs ]
+            next=$(pool_status | $bb sed -n 's/^Root digest: //p')
+            [ "${#next}" = 64 ] && [ "$next" != "$old" ]
+            old=$next
+            exec 9<"$v"
+            $bb insmod /block.ko canonical_member_fd=9 canonical_writable=1 "canonical_spec=${pool}/${member}/${dataset}/${next}"
+            exec 9<&-
+            if [ "$phase" = shrink ]; then
+                indexed-cost zero-verify-shrunk /dev/tidefs
+            else
+                indexed-cost zero-verify-flat /dev/tidefs
+            fi
+        done
+        indexed-cost zero-last /dev/tidefs
+        indexed-cost zero-verify-final /dev/tidefs
+        echo M3B:native-zero-final-flush-acked
         while :; do $bb sleep 10; done
     fi
     if [ "$mode" = native-flat-promotion-cut ]; then

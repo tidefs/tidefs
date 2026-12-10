@@ -12921,6 +12921,20 @@ chunks, then test canonical row removal, pruning, shrinking or flattening
 of the index, and exact cold ublk recovery of acknowledged zeroes. Keep
 this within the existing append-only native replayable profile.
 
+The exact install from `tidefs/tidefs@f8c02c563` and its same-source
+Ubuntu `7.0.0-44-generic` module reproduced the refusal on an indexed
+member. `pwrite` of one aligned zero block returned `EOPNOTSUPP` and the
+kernel recorded `WRITE` on sector 12000. The negative control checked
+that the old nonzero data was still readable. The ordinary run never
+acknowledged, so this is not a cut or recovery pass.
+
+| Exact artifact | Identity |
+| --- | --- |
+| Installed workspace NAR | `sha256-bnlEjbGni5g894yMsEqRfEWQvRxkGbtSOFz/K3pDXV4=` |
+| Installed CLI SHA-256 | `63e287cda5a2c7f4c770f4a4c8ccab485c1b7e4b0ed86accf87a5f732f9ccab0` |
+| Native module SHA-256 | `147767179f5eb27821879efb4aef9570962c2ad6b19ddd9e0bf7975fabcaab07` |
+| Reproducer evidence manifest SHA-256 | `33d281af266e9557a157f115208cd28bf733b53a2365106366525b4692a11f49` |
+
 ### M3/M7: reduce scalar kernel digest work during verification
 
 Do not land the fixed-round scalar BLAKE3 prototype. The proof checked
