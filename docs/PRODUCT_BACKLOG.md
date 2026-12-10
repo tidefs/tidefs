@@ -5816,6 +5816,11 @@ receipt; dirty close and provider-loss fencing stayed on their existing
 paths. The matched sample reduced close latency but remained well
 behind OpenZFS. See the [clean close controls and timing](../validation/performance/hosted-singleton/CLEAN-FLUSH.md).
 
+**Taken — snajpagent, best-effort plain singleton append reservation.**
+Test a candidate that pre-sizes empty scratch for a large ordinary Data
+batch. Reservation failure leaves the existing append path in charge;
+no changes to write admission, combined checkpoint, or selection.
+
 **The current ordinary singleton can refuse scratch before writing.**
 On a private build from `tidefs/tidefs@c7c5c66e2`, the placement plan
 matched the 16,880,609-byte append with and without pre-sizing. In two
