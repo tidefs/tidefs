@@ -1678,6 +1678,25 @@ API checks the capture and typed object but does not check filesystem
 transaction semantics. The filesystem caller must bind the new signed
 result to the new attempt before calling it.
 
+For the first signed caller, permit at most one renewal when a stale
+capture refuses cleanly before the canonical append. Use the existing
+exact transaction stager. If the abandoned attempt occupies those
+keys, choose the next legal identity under the fresh capture; do not
+overwrite the old transaction or let the encoder skip ahead. Debit
+both attempts against the original job grant, including abandoned
+metadata and the new validation. The filesystem signature authenticates
+the new transaction, not the Pool capture. Bind the signed result to
+the capture in the attempt, and leave selection to the Pool. If the
+outcome of a publication is uncertain, recover rather than renew.
+
+A Linux raw-member fixture tested renewal with the existing signed
+encoder, filesystem validator, and Pool publisher. A sibling commit
+made the first capture stale. The fixture signed and validated a new
+transaction without replacing the staged content, then recovered the
+new filesystem, the prior snapshot, and the sibling root on cold open.
+It ran the serial validator for each attempt; it does not qualify
+detached execution, a cumulative retry grant, or online installation.
+
 The current flat signed manifest still authenticates the complete
 ordered bytes. This approach can save content reads or a copy after a
 miss, but does not make signing or authenticating that manifest

@@ -7135,9 +7135,19 @@ checks the Pool boundary, not a signed filesystem retry, custody under
 reclaim, or saved wall time. No runtime change. Run log SHA-256:
 `6509d403ab3ef1a1ab16042280576b1ae1fd0db8540ac11278da9b8bd5559492`.
 
-**Taken — snajpagent, one signed rebake renewal.** Test fresh signed
-metadata after a sibling publication while keeping exact immutable
-payload placements. No mount enablement or selector change.
+**One signed rebake renewal, private Linux raw-member trial.** On a
+64 MiB file-backed singleton, a sibling dataset publication made the
+capture for signed transaction 5 stale without changing the source
+chunk, destination chunk, or content layout placement. The old capture
+refused before append and transaction 5's keys remained occupied. The
+fixture staged, validated, and selected newly signed transaction 9
+under a fresh capture without restaging those objects. Ordinary
+read-only reopen verified the selected file, the prior snapshot, and
+the sibling root. This exercised the serial signed validator and
+existing Pool publisher, not a mounted retry or a bounded worker grant.
+No runtime change. The renewal and the existing signed serial test
+both passed on repeat. Repeat log SHA-256:
+`53ea138637082fb5568900af33ff177e52eb4463fa01512f52dba5a5c37a13dc`.
 
 **Mounted rebake slot handoff, private Linux FUSE trial:** after signed
 validation, the fixture reissued the staged destination's identical receipt
