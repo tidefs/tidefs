@@ -11946,6 +11946,10 @@ The held-append tests and all three unchanged four-client runs verified
 exact data after reopen. This fixes request admission, not performance;
 see the [rerun](../validation/performance/hosted-ec/RESULT.md#writable-open-follow-up).
 
+**Taken — snajpagent, selected filesystem ledger:** prototype an
+accounting snapshot in the authenticated filesystem transaction. Test
+root-selection cuts on isolated media; no format cutover is authorized.
+
 **EC accounting recovery boundary:** an owner cut after root selection
 preserved exact files and reservations but left stale logical and accounted
 physical usage. Bind a checked accounting snapshot to the selected root
