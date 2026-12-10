@@ -16138,6 +16138,15 @@ missing or invalid, and distinguish an unconfirmed reply from a committed
 return. Scope: `tidefsctl`, block holder state, and the Linux ublk crash
 runner; no FUSE changes, forced release, or membership changes.
 
+**Taken — session nine, planned block holder recall:** let an operator
+request recall of one exact live block grant using that holder's enrolled
+key, without starting a second holder or minting a return permit. Use the
+existing quorum self-close authority; distinguish confirmed recall from
+confirmed return. Exercise an open ublk device, a competing writer, and
+refusal under minority or a wrong identity. Scope: the block CLI and its
+existing recall protocol, not FUSE, cross-holder administration, forced
+fencing, key rotation, or voter membership.
+
 **Taken — release integration agent:** qualify the first quorum-backed
 canonical FUSE mutation and readback. Use the same logical filesystem
 transaction and canonical member as the local carrier. Scope the first
