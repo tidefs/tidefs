@@ -10890,9 +10890,25 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, host cold file reads:** route a bounded ordinary
-mounted file read through the shared read pool using its pinned member
-plan. Verify exact bytes under cross-Pool contention and provider failure.
+**Mounted file reads on the host read pool, private candidate:**
+`16c528baf` routes payload reads for eligible clean, uncompressed files
+on a direct singleton member through the configured host read pool.
+The pinned read plan retains the existing record and receipt checks.
+Metadata, receipt reads and unsupported layouts keep their existing paths.
+
+Two Linux FUSE runs with two read workers returned Pool B's ordinary
+buffered 4 KiB read while Pool A's physical read was held. With one
+worker, Pool B's request reached FUSE but its member read waited.
+The predecessor build bypassed the provider for that request. In two
+fault runs an injected payload change returned `EIO`; after clearing
+the fault, the exact bytes were readable again. Both Pools reopened
+with exact 128 KiB payloads and 4 KiB guards. Cross-Pool EC append and
+readback controls also passed (`0022b8edf`).
+
+The runtime remains private. The FUSE request still waits for its
+provider response; this does not prove same-mount progress under a
+held ordinary read, general EC or transformed reads, or a matched
+OpenZFS speedup.
 
 **Mounted EC appends on the host write pool, private candidate:**
 `b7ab859d6` delegates the exact coalesced member spans for eligible

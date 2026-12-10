@@ -155,3 +155,12 @@ Theorem failed_host_append_cannot_install tail_verified :
   may_install_host_append false tail_verified = false.
 Proof. reflexivity. Qed.
 Print Assumptions failed_host_append_cannot_install.
+
+Definition may_serve_hosted_read (pinned record_exact receipt_exact : bool) :=
+  pinned && record_exact && receipt_exact.
+
+Theorem hosted_read_requires_pin_and_exact_bytes pinned record_exact receipt_exact :
+  may_serve_hosted_read pinned record_exact receipt_exact = true ->
+  pinned = true /\ record_exact = true /\ receipt_exact = true.
+Proof. unfold may_serve_hosted_read. now rewrite !andb_true_iff, and_assoc. Qed.
+Print Assumptions hosted_read_requires_pin_and_exact_bytes.
