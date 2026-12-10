@@ -2,11 +2,28 @@
 
 The [README product contract](../README.md#product-contract) defines the product. This file orders the remaining work, not the features TideFS supports today. The [review register](REVIEW_TODO_REGISTER.md) tracks longer-lived architectural debt. Neither is a substitute for testing the installed product.
 
-**Taken — release integration (b851), local named volume clone identity.**
-Use an installed Pool to check whether destroying and recreating a named
-volume clone from the same retained snapshot reuses its identity. Cover cold
-reopen and source data retention. Scope: local clone creation, not filesystem
-snapshots, clone writes under load, cluster, resize, or reclaim.
+**Local volume clones receive fresh IDs on same-name recreation.** An
+installed `tidefs/tidefs@8d5e0539330f3555fed0c8a508d48aa823e036d5` reused one ID
+three times when creating a clone from the same retained snapshot. Installed
+`tidefs/tidefs@5c84778b9f9e08aa32a8709e1fafd5e63837c9ee` returned three distinct IDs, including across export
+and cold reopen. ublk reads verified that the first clone's synced overwrite
+never reached the recreated clone or the source. The existing Pool generation
+allocator supplies the identity; retained snapshot lineage and existing IDs
+are unchanged.
+
+[Installed fixture](../validation/local-volume-clone-identity/README.md).
+Coq 8.18 rechecked `newer_creation_cannot_reuse_id` in
+[NamedDatasetIdentity](../proofs/local-root/NamedDatasetIdentity.v). This
+covers local named clones on a single file-backed Pool; it is not clustered
+clone, mirror, or physical power-loss evidence.
+
+| Exact default Nix install, Linux `7.0.0-44-generic` | Digest |
+| --- | --- |
+| Source archive SHA-256 | `7d3b666b35a9f737210d10f58a2d834eed26cdf914ea3812bde8246f23b318fe` |
+| CLI SHA-256 | `91586b8b07280090f2bf418bfc49515390772f555862c28d1052cc5dbf747379` |
+| Workspace NAR | `sha256-DAQA9k5MotYWkFTxXrZJE+puB/DtnbUVNkeUDR3ZNp0=` |
+| Candidate evidence SHA-256 | `2a7a44ebbb15e2a689d473569e4f2ab3903f385894f7c26b21d65c88ce6d1b75` |
+| Negative-control evidence SHA-256 | `c6e9c56f8079dbc752dcde89a5fdc3e7c29de66c4291f17597639b6e1d1ed866` |
 
 ## Delivery order
 
