@@ -275,12 +275,22 @@ static void volume_reuse(const char *phase, const char *path, const char *member
     enum { PAGES = 32, RUN = 4096, NEW_AT = 3072 };
     const off_t base = 1 << 20, fresh = 2 << 20, guard = 4 << 20;
     int seed = !strcmp(phase, "volume-reuse-seed");
-    int churn = !strcmp(phase, "volume-reuse-churn");
+    int mirror_churn = !strcmp(phase, "volume-reuse-mirror-churn");
+    int partial = !strcmp(phase, "volume-reuse-mirror-verify");
+    int churn = mirror_churn || !strcmp(phase, "volume-reuse-churn");
     int predecessor_retry = !strcmp(phase, "volume-reuse-retry-predecessor");
     int retry = predecessor_retry || !strcmp(phase, "volume-reuse-retry");
     int snapshot = !strcmp(phase, "volume-reuse-snapshot");
     churn |= retry;
-    CHECK(seed || churn || snapshot || !strcmp(phase, "volume-reuse-verify"));
+    CHECK(seed || churn || snapshot || partial || !strcmp(phase, "volume-reuse-verify"));
+    unsigned completed = RUN;
+    if (partial) {
+        char *end;
+        CHECK(member && *member);
+        unsigned long parsed = strtoul(member, &end, 10);
+        CHECK(!*end && parsed <= RUN);
+        completed = (unsigned)parsed;
+    }
     int fd = open(path, (seed || churn ? O_RDWR : O_RDONLY) | O_DIRECT | O_NOFOLLOW);
     CHECK(fd >= 0);
     if (seed) {
@@ -289,7 +299,7 @@ static void volume_reuse(const char *phase, const char *path, const char *member
         CHECK(close(fd) == 0);
         return;
     }
-    CHECK(retry == (member != NULL));
+    CHECK(partial || retry == (member != NULL));
     int raw = retry ? open(member, O_RDONLY | O_NOFOLLOW) : -1;
     CHECK(!retry || raw >= 0);
     int injected = 0;
@@ -321,6 +331,11 @@ static void volume_reuse(const char *phase, const char *path, const char *member
                 continue;
             }
         }
+        if (mirror_churn && written == -1 && write_errno == ENOSPC) {
+            printf("M2:mirror-reuse-result %u enospc\n", write - 1);
+            CHECK(fflush(stdout) == 0);
+            for (;;) pause();
+        }
         if (written != FRAME || fdatasync(fd)) {
             fprintf(stderr, "overwrite %u: %s\n", write, strerror(errno));
             exit(1);
@@ -350,20 +365,23 @@ static void volume_reuse(const char *phase, const char *path, const char *member
     }
     for (unsigned n = 0; n < PAGES; ++n) {
         CHECK(pread(fd, page, FRAME, base + n * FRAME) == FRAME);
-        uint64_t state = UINT64_C(0xbde3b9dd83575141) + RUN - PAGES + 1 + n;
+        unsigned birth = n + 1;
+        if (birth <= completed) birth += (completed - birth) / PAGES * PAGES;
+        uint64_t state = UINT64_C(0xbde3b9dd83575141) + birth;
         for (size_t i = 0; i < FRAME; ++i) {
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;
-            CHECK(page[i] == (snapshot ? 0 : (unsigned char)state));
+            CHECK(page[i] == (snapshot || birth > completed ? 0 : (unsigned char)state));
         }
     }
     map_page(fd, guard, 119, 0);
-    map_page(fd, fresh, snapshot ? 0 : 193, 0);
+    map_page(fd, fresh, snapshot || completed < NEW_AT ? 0 : 193, 0);
     CHECK(!retry || injected);
     if (raw >= 0) CHECK(close(raw) == 0);
     if (churn) {
         puts("M2:standalone-reuse-4096-exact");
+        if (mirror_churn) printf("M2:mirror-reuse-result %u exact\n", RUN);
         CHECK(fflush(stdout) == 0);
         for (;;) pause();
     }
