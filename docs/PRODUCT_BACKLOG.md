@@ -926,6 +926,11 @@ tombstone, and one committed block. On `3fe48d9de` it waited. The read did
 not reply early; direct readback and reopen verified the bytes. Four edits
 and dirty cross-leaf reads still use the guarded path.
 
+**Taken — mounted ublk cross-leaf reads with one pending edit (snajpagent):**
+apply a single in-range overwrite or tombstone after both adjacent allocations
+verify outside the Pool owner. Keep guarded reads when either selected slice
+is fully masked or a second edit overlaps.
+
 **Mounted ublk reads disjoint from pending edits:** in the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
 FUSE synced during a held member read that stopped immediately before a
