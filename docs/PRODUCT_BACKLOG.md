@@ -19832,13 +19832,17 @@ and JSON output. Use the existing quorum barrier and reservation table.
 Check exact credential, live grants, and minority refusal through the
 installed Linux CLI. No new mutation, holder role, or FUSE change.
 
-**Taken — session nine, rebuild a promoted block voter's member disk:**
-from a verified seed and the stopped slot's surviving journal, rebuild slot 4
-offline and rejoin the successor quorum with the same keys. Require the exact
-journal ID and authenticated slot before changing the member; test refusal and
-an interrupted rebuild on the installed Linux CLI. Covers `cluster
-volume-learner`, canonical block replay, and the ublk validation runner. Does
-not restore a lost journal, change membership, or release a holder grant.
+**Landed — session nine, rebuild a promoted block voter's member disk:**
+`cluster volume-learner serve --rebuild-member` uses the recorded journal ID,
+the exact consensus credential, the slot's surviving journal, and a verified
+seed. It replays the committed prefix offline without changing the journal.
+The installed Linux CLI at `6bf0c78e8` refused wrong or missing journal evidence
+and a same-CA, same-name replacement certificate. After a kill at the first
+member `fsync`, the rebuild resumed and the promoted voter rejoined with the
+same journal. The successor writer needed that voter to verify two existing
+blocks, write and verify a third, and return its grant. The original-voter
+rebuild and Rocq checks also passed. This does not restore lost journals or
+quorum, change membership, or release a holder grant.
 
 **Landed — clustered block operator recovery guide.** The docs index links
 to the provisioning and recovery procedures for the installed Linux block
