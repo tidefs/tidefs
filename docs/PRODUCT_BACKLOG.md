@@ -13154,13 +13154,45 @@ exercise native writes, flush, and cold ublk recovery of the same volume.
 | Native module SHA-256 | `15b69535f8d65adc9148f432fd30224d7f969b174f43ee0583a943f22509dc37` |
 | Two-run refusal evidence manifest SHA-256 | `09d9174f7ab9cb9d28836fc7cb6ef4d1d7b7af3bea46c7dbe92513e3afb25ec0` |
 
-**Taken — release integration (b851), native end-of-window checkpoint phase attribution.**
-Re-measure the 48-write replayable native block checkpoint on the installed
-candidate. Separate authenticated staging, prospective graph checks, seal
-I/O and post-seal recovery checks before choosing the next performance fix.
-Keep the ordinary Pool selector, raw userspace authority and FUSE work out
-of this slice. Compare against the same OpenZFS device and prove exact
-cold readback; use the trace for attribution, not for latency acceptance.
+### M3/M7: the two native graph checks dominate checkpoint time
+
+The installed `tidefs/tidefs@4650c43980a963ee6655f63f2a5a564736f67fd2`
+CLI and its same-source `7.0.0-44-generic` module took 20.126 ms for the
+clean checkpoint versus 6.728 ms for OpenZFS. Median overwrite throughput
+was 6.870 vs. 10.354 MiB/s (TideFS vs. OpenZFS); write p95 was 0.382 vs.
+0.475 ms. Each arm ran three times. Fresh boots verified all 2,048 blocks;
+the native reopens also matched the exact previously reported root.
+
+A separate diagnostic module timed eight boundaries around each fold
+using the kernel monotonic clock. The same 48 serialized writes caused
+one rotation and one explicit final checkpoint. Fresh boots again
+verified all 2,048 blocks on both arms. These are diagnostic phase
+medians, not acceptance measurements:
+
+| Phase (ms) | Rotation during writes | Explicit checkpoint |
+| --- | ---: | ---: |
+| Receipt reauthentication and reservation | 0.225 | 0.247 |
+| Stage fresh data and metadata | 0.173 | 0.182 |
+| Bind descriptor and redo rows | 0.061 | 0.062 |
+| Prospective inspection | 5.609 | 5.982 |
+| Write, stabilize, and read back seal | 0.766 | 0.764 |
+| Post-seal inspection | 5.522 | 6.019 |
+
+Additional command and backing-filesystem sync time is outside these
+phase spans. The two inspections took about 12 ms of the explicit
+checkpoint. Changing only the seal or intent readback cannot close this
+measured gap. Isolate root/redo selection, placement authentication, and
+graph validation within the inspections. Preserve pre-publication
+rejection of damage, post-seal fencing, and independent cold admission.
+This does not qualify native performance or physical power recovery.
+
+| Exact artifact | Identity |
+| --- | --- |
+| Installed workspace NAR | `sha256-ql4ZB1iGDruxM4xBuO65jMvjZ5pxXIAsLaQFbZrmhRs=` |
+| Installed CLI SHA-256 | `5e2318a568c7be59fb5edbaf26e1395dea5288ecdd39c41fcdc471010bc5530d` |
+| Uninstrumented comparison module SHA-256 | `a735f8a740916854b4f4caf03d626063c5dea2ae719f413dcf4dc1624166f7d4` |
+| Diagnostic module SHA-256 | `3bd21f27e076c03c48abe95e2da0c1824daac27f88f1e1493fa068f638fb7892` |
+| Phase, comparison, and instrumentation evidence manifest SHA-256 | `5f4d5641813c4b22f0e36405650360051e809c07d4797e412f51a346a6e5ad34` |
 
 ### M3/M7: reduce scalar kernel digest work during verification
 
