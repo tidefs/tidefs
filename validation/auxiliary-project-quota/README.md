@@ -152,18 +152,23 @@ bytes. This does not qualify an authoritative pack tier or physical NVMe.
 
 ## Recover after a read-only remount
 
-Run the same fixture with `readonly-tier` and `strace` available. The
-fixture remounts its disposable ext4 tier read-only and records real
-`EROFS` refusals from unnamed pack creates. It writes and reads the new
-contents on the original direct ublk descriptor, then remounts the tier
-writable. The same device must read the new contents from a verified pack.
-The fixture checks the project charge after the writable remount and
-after detach, and verifies both volumes again on cold reopen.
+Run the same fixture with `readonly-tier`, with `strace` available and
+tracefs mounted at `/sys/kernel/tracing`. The fixture remounts its
+disposable ext4 tier read-only and records real `EROFS` refusals from
+unnamed pack creates. It writes and reads the new contents on the original
+direct ublk descriptor, then remounts only the auxiliary tier writable.
+The same device must read from the verified pack without another write.
+The fixture checks the project charge and reopens both volumes separately.
 
-A local `--pack-follow` pass retries only if it has no staged pack rows.
-The fixture also checks that one-shot and mirrored copies report the
-create refusal without retrying it. It does not test a read-only fault
-during a pack write, link, or retirement.
+Append `readonly-tier-s3` and pass `TIDEFS_TEST_VERSITYGW` through `sudo`
+as the absolute executable path to repeat with a signed S3 mirror. The
+bucket stays empty until the local view is complete, then contains only
+the byte-exact new pack. The fixture kills the original owner and verifies
+live and snapshot data separately with the gateway stopped.
+
+Follow retries only if it has no staged pack rows. One-shot copies, with
+or without a mirror, report the create refusal without retrying. This
+does not test a read-only fault during pack write, link, or retirement.
 
 ## Fill the shared filesystem
 
