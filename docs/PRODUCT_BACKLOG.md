@@ -1242,11 +1242,29 @@ Paired run log SHA-256:
 Integrated log SHA-256:
 `cabe98eaf1310222b6847dfbbaeaa9fb4a8f4f909a0fbf7279a8ca848d880e29`.
 
-**Taken — session three, mounted create-intent parent recovery:** verify
-and preserve the parent directory's change when replay restores a newly
-created inode after owner loss. Keep full `fsyncdir` publication, existing
-barriers, admission, and close/writeback behavior unchanged. This covers
-namespace create-intent records and replay, not Pool publication.
+**Mounted create-intent replay preserves the parent directory change.** On a
+128 MiB Linux loop member, an ordinary FUSE owner stopped after the directory
+intent prefix was synced but before the full filesystem root was published.
+A forced owner kill then left both created names and child metadata visible on
+writable reopen, but restored the old parent mtime and ctime in the control.
+The fix replays the recorded parent timestamp, size, versions and directory
+revision through the same metadata updates as live creation. Replay of a
+create already present leaves the evolved parent unchanged. The same cut on
+the fixed build recovered the exact parent and children and exported cleanly.
+The hook stayed in the disposable test build. Rocq checks the abstract fresh
+and duplicate transitions, not Rust or I/O. Paired cut log SHA-256 (control,
+fix): `9e5b3b5c6d9eaad0ddedbc3c5f97440d3466085d7311bd0e2bf222faa2333f80`,
+`23da4f9b2aa911a2732eec184df5addfaf45b98603f6697396c1c606f58f989b`.
+
+The uninstrumented `95df0467` release CLI opened via foreground Pool import
+and verified all 158,193 names and 1 GiB after two owner kills. Namespace load
+plus explicit sync took 52.95 s. Separately, the previous release diagnostic
+split 54.37 s into 28.72 s for create and close and 25.64 s for directory sync.
+The create trace found intent work, not quota checks or the counted tree,
+accounted for most of the sampled local engine time. The fix does not shorten
+`fsyncdir`, change its barriers, or qualify physical power-loss durability
+or OpenZFS performance. Foreground-import log SHA-256:
+`97f56e5b99027e89210fa74ee961f1bcfd89fc7cc1a1e02cdcc3763ec482394a`.
 
 Cold filesystem recovery now carries the exact inode and directory object
 keys already validated against the selected root. The first mounted sync
