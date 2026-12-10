@@ -5624,6 +5624,11 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, hosted singleton final inode member barrier:**
+qualify a continuation for the initial `fsync` of the final inode Store
+sync. Keep the final Store tail and acknowledgement under the owner.
+This does not claim changes to accounting or anchor installation.
+
 **Hosted singleton filesystem tail, private trace:** the post-selection
 space delta advanced the raw frontier in every observed commit. Holding
 the final inode sync stopped same-mount FUSE ingress even with two
