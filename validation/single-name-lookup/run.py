@@ -49,7 +49,8 @@ def mount(cli, phase, *opts):
     assert owner is None and not mounted()
     log = work / f"{phase}.log"
     with log.open("xb") as f:
-        owner = sp.Popen([cli, "pool", "mount", pool, mountpoint, *opts, "--devices", member],
+        owner = sp.Popen([cli, "pool", "import", pool, "--foreground",
+                                "--mountpoint", mountpoint, *opts, "--devices", member],
                          env=env, stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT)
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline and owner.poll() is None:

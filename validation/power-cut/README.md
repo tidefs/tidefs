@@ -119,7 +119,7 @@ python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$ARTIFACTS" --o
 
 This mode requires a dynamically linked CLI for the cut hook, kernel FUSE
 and virtio block support, and no ublk module. It creates a new 128 MiB scratch
-member and uses ordinary `pool create`, `pool mount`, and `pool export`.
+member and uses ordinary `pool create`, `pool import`, and `pool export`.
 The guest checks the member's test serial before using it. It seeds two
 files, syncs them and their directory, and exports. The next boot attempts
 an overwrite. Only the owner in that boot loads the fault hook. After an

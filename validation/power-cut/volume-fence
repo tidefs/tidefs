@@ -25,7 +25,7 @@ attach() {
 }
 mounted() { $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; }
 mount_pool() {
-    tidefsctl pool mount "$pool" /mnt --devices /dev/vda >/mount.log 2>&1 & owner=$!
+    tidefsctl pool import "$pool" --foreground --mountpoint /mnt --devices /dev/vda >/mount.log 2>&1 & owner=$!
     unset LD_PRELOAD
     tries=0
     until mounted && tidefsctl pool status "$pool" >/dev/null 2>&1; do
@@ -197,7 +197,7 @@ pid-reuse-*)
     arm=${phase#pid-reuse-}
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda
     mount_fs() {
-        tidefsctl pool mount "$pool" /mnt --devices /dev/vda "$@" >/mount.log 2>&1 & owner=$!
+        tidefsctl pool import "$pool" --foreground --mountpoint /mnt --devices /dev/vda "$@" >/mount.log 2>&1 & owner=$!
         tries=0
         until mounted && tidefsctl pool status "$pool" >/dev/null 2>&1; do
             if ! kill -0 "$owner"; then wait "$owner"; fi
@@ -237,7 +237,7 @@ pid-reuse-*)
         m2-consumer fuse-first-readonly /mnt
         export_fs
     else
-        if tidefsctl pool mount "$pool" /mnt --read-only --devices /dev/vda >/mount.log 2>&1; then exit 1; fi
+        if tidefsctl pool import "$pool" --foreground --mountpoint /mnt --read-only --devices /dev/vda >/mount.log 2>&1; then exit 1; fi
         custody=0
         if $bb grep -q 'retains same-boot carrier custody' /mount.log; then custody=1; fi
         attach
@@ -258,7 +258,7 @@ snapshot-scrub-*)
     arm=${phase#snapshot-scrub-}
     target="$volume@before"
     mount_fs() {
-        tidefsctl pool mount "$pool" /mnt --devices /dev/vda "$@" >/mount.log 2>&1 & mount_owner=$!
+        tidefsctl pool import "$pool" --foreground --mountpoint /mnt --devices /dev/vda "$@" >/mount.log 2>&1 & mount_owner=$!
         tries=0
         until mounted; do
             kill -0 "$mount_owner"; tries=$((tries+1)); [ "$tries" -lt 200 ]; $bb sleep 0.05
@@ -355,7 +355,7 @@ startup-*)
             echo M2:ublk-startup-old-retry-blocked
             return
         fi
-        if tidefsctl pool mount "$pool" /mnt --devices /dev/vda >/mount.log 2>&1; then exit 1; fi
+        if tidefsctl pool import "$pool" --foreground --mountpoint /mnt --devices /dev/vda >/mount.log 2>&1; then exit 1; fi
         $bb grep -q 'retains same-boot carrier custody' /mount.log
         attach
         if [ "$arm" = after-start ]; then
@@ -592,7 +592,7 @@ same-boot)
     sequence=$($bb cat /sys/class/block/ublkb0/diskseq)
     kill -KILL "$owner"; wait "$owner" || [ "$?" = 137 ]
     # The descriptor stays open in this guest, not in the competing owner.
-    tidefsctl pool mount "$pool" /mnt --devices /dev/vda 9>&- >/mount.log 2>&1 & mount_owner=$!
+    tidefsctl pool import "$pool" --foreground --mountpoint /mnt --devices /dev/vda 9>&- >/mount.log 2>&1 & mount_owner=$!
     tries=0
     while kill -0 "$mount_owner" 2>/dev/null; do
         if mounted; then
@@ -613,7 +613,7 @@ same-boot)
     exec 9>&-
     kill -TERM "$owner"; wait "$owner"
     [ ! -e /dev/ublkb0 ]
-    tidefsctl pool mount "$pool" /mnt --devices /dev/vda >/mount.log 2>&1 & mount_owner=$!
+    tidefsctl pool import "$pool" --foreground --mountpoint /mnt --devices /dev/vda >/mount.log 2>&1 & mount_owner=$!
     tries=0
     until mounted; do
         kill -0 "$mount_owner"; tries=$((tries+1)); [ "$tries" -lt 120 ]; $bb sleep 0.05

@@ -30,7 +30,7 @@ elif [ -f /mixed-erasure ]; then
     redundancy=erasure=$width
 fi
 if [ "$mode" = refuse ]; then
-    if tidefsctl pool mount "$pool" /mnt --devices "$@" --read-only >/owner.log 2>&1; then
+    if tidefsctl pool import "$pool" --foreground --mountpoint /mnt --devices "$@" --read-only >/owner.log 2>&1; then
         echo 'M2:mixed-unexpected-mount'; exit 1
     fi
     $bb grep -q 'raw canonical\|heterogeneous placement receipt\|checksum mismatch' /owner.log
@@ -72,7 +72,7 @@ if [ "$mode" = interrupt ]; then
     export LD_PRELOAD=/checkpoint-cut.so
 fi
 mount_owner() {
-    tidefsctl pool mount "$pool" /mnt --devices "$@" >/owner.log 2>&1 & owner=$!
+    tidefsctl pool import "$pool" --foreground --mountpoint /mnt --devices "$@" >/owner.log 2>&1 & owner=$!
 }
 attach() {
     i=0

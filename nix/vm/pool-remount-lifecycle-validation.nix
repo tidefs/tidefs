@@ -291,7 +291,7 @@ STARTUP_RETRY_OK=0
 STARTUP_RETRY_PID=""
 unset TIDEFS_ROOT_AUTHENTICATION_KEY_HEX
 if [ "$POOL_CREATED" -eq 1 ] && [ "$FUSE_OK" -eq 1 ]; then
-    if tidefsctl pool mount "$POOL_NAME" /mnt/tidefs --devices "$DEV0" "$DEV1" \
+    if tidefsctl pool import "$POOL_NAME" --foreground --exit-on-unmount --mountpoint /mnt/tidefs --devices "$DEV0" "$DEV1" \
         > /tmp/startup_failure.log 2>&1; then
         STARTUP_FAILURE_RC=0
     else
@@ -307,7 +307,7 @@ if [ "$POOL_CREATED" -eq 1 ] && [ "$FUSE_OK" -eq 1 ]; then
     fi
 
     export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=4141414141414141414141414141414141414141414141414141414141414141
-    tidefsctl pool mount "$POOL_NAME" /mnt/tidefs --devices "$DEV0" "$DEV1" \
+    tidefsctl pool import "$POOL_NAME" --foreground --exit-on-unmount --mountpoint /mnt/tidefs --devices "$DEV0" "$DEV1" \
         > /tmp/startup_retry.log 2>&1 &
     STARTUP_RETRY_PID=$!
     for _ in $(seq 1 45); do
@@ -502,7 +502,7 @@ echo "--- Phase 10: Remount ---"
 REMOUNTED=0
 RPID=""
 if [ "$REIMPORT_OK" -eq 1 ] && [ "$FUSE_OK" -eq 1 ]; then
-    tidefsctl pool mount "$POOL_NAME" "$MNT" --devices "$DEV0" "$DEV1" > /tmp/remount.log 2>&1 &
+    tidefsctl pool import "$POOL_NAME" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEV0" "$DEV1" > /tmp/remount.log 2>&1 &
     RPID=$!
     for _ in $(seq 1 45); do
         mountpoint -q "$MNT" 2>/dev/null && { REMOUNTED=1; break; }
@@ -687,7 +687,7 @@ expect_readonly_failure() {
 
 if [ "$READONLY_PREP_OK" -eq 1 ] && [ "$FUSE_OK" -eq 1 ]; then
     READONLY_HASH_BEFORE=$(sha256sum "$DEV0" "$DEV1" 2>/dev/null || true)
-    tidefsctl pool mount "$POOL_NAME" "$MNT" --devices "$DEV0" "$DEV1" --read-only \
+    tidefsctl pool import "$POOL_NAME" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEV0" "$DEV1" --read-only \
         > /tmp/readonly_mount.log 2>&1 &
     READONLY_PID=$!
     for _ in $(seq 1 45); do
@@ -848,7 +848,7 @@ fi
 CRASH_CYCLE_MOUNTED=0
 CRASH_PID=""
 if [ "$CRASH_CYCLE_IMPORT_OK" -eq 1 ] && [ "$FUSE_OK" -eq 1 ]; then
-    tidefsctl pool mount "$POOL_NAME" "$MNT" --devices "$DEV0" "$DEV1" > /tmp/crash_mount.log 2>&1 &
+    tidefsctl pool import "$POOL_NAME" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEV0" "$DEV1" > /tmp/crash_mount.log 2>&1 &
     CRASH_PID=$!
     for _ in $(seq 1 45); do
         mountpoint -q "$MNT" 2>/dev/null && { CRASH_CYCLE_MOUNTED=1; break; }
@@ -953,7 +953,7 @@ fi
 CRASH_RECOVERY_MOUNTED=0
 CRP=""
 if [ "$FUSE_OK" -eq 1 ]; then
-    tidefsctl pool mount "$POOL_NAME" "$MNT" --devices "$DEV0" "$DEV1" > /tmp/crash_recovery_mount.log 2>&1 &
+    tidefsctl pool import "$POOL_NAME" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEV0" "$DEV1" > /tmp/crash_recovery_mount.log 2>&1 &
     CRP=$!
     for _ in $(seq 1 45); do
         mountpoint -q "$MNT" 2>/dev/null && { CRASH_RECOVERY_MOUNTED=1; break; }
@@ -1273,7 +1273,7 @@ fi
 
 REPAIR_REOPENED=0
 if [ "$REPAIR_STALE_MOUNT_DETACHED_OK" -eq 1 ]; then
-    tidefsctl pool mount "$POOL_NAME" "$MNT" --devices "$DEV0" "$DEV1" \
+    tidefsctl pool import "$POOL_NAME" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEV0" "$DEV1" \
         > /tmp/repair_reopen_mount.log 2>&1 &
     CRP=$!
     for _ in $(seq 1 45); do
@@ -1416,7 +1416,7 @@ else
 fi
 
 if [ "$ADMIN_DEVICE_EXPORTED_OK" -eq 1 ]; then
-    tidefsctl pool mount "$POOL_NAME" "$MNT" --devices "$DEV0" "$DEV1" \
+    tidefsctl pool import "$POOL_NAME" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEV0" "$DEV1" \
         > /tmp/admin_device_reopen.log 2>&1 &
     CRP=$!
     for _ in $(seq 1 45); do
@@ -1656,7 +1656,7 @@ if [ "$MISSING_REBUILD_READBACK_OK" -eq 1 ]; then
         RBP=""
     fi
     umount -l "$MNT" 2>/tmp/missing_rebuild_post_umount.err || true
-    tidefsctl pool mount "$POOL_NAME" "$MNT" --devices "$DEV2" "$DEV1" \
+    tidefsctl pool import "$POOL_NAME" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEV2" "$DEV1" \
         > /tmp/missing_rebuild_normal_mount.log 2>&1 &
     CRP=$!
     for _ in $(seq 1 45); do

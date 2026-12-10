@@ -108,7 +108,7 @@ pkgs.writeShellScriptBin "tidefs-fuse-namespace-scale-stress-host" ''
   echo "--- FUSE mount ---"
   mkdir -p "$MNT"
   T0=$(ns_time_ms)
-  "$TIDEFSCTL" pool mount "$POOL_NAME" "$MNT" --devices "$LOOP0" "$LOOP1" > "$WORK_DIR/daemon.log" 2>&1 &
+  "$TIDEFSCTL" pool import "$POOL_NAME" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$LOOP0" "$LOOP1" > "$WORK_DIR/daemon.log" 2>&1 &
   DAEMON_PID=$!
   MOUNTED=0
   for i in $(seq 1 30); do

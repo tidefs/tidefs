@@ -38,7 +38,7 @@ for mode in write read-only; do
         request=("${flags[@]}")
         if [[ $key == envelope ]]; then request+=(--encryption-envelope "$envelope"); fi
         status=0
-        timeout 10 "$bin" pool mount "$name" "$mnt" "${request[@]}" --devices "$member" \
+        timeout 10 "$bin" pool import "$name" --foreground --mountpoint "$mnt" "${request[@]}" --devices "$member" \
             > "$root/refusal.log" 2>&1 || status=$?
         if [[ $status != 1 ]] || ! grep -Fq 'device-level encryption is not supported on mounted filesystems (TFR-006)' "$root/refusal.log"; then
             cat "$root/refusal.log" >&2
@@ -56,7 +56,7 @@ name=qaplain-${root##*.}
 member=$root/plain.img
 truncate -s 128M "$member"
 "$bin" pool create "$name" --file-devices --no-mount --devices "$member" > "$root/plain-create.log"
-"$bin" pool mount "$name" "$mnt" --devices "$member" > "$root/plain-mount.log" 2>&1 &
+"$bin" pool import "$name" --foreground --mountpoint "$mnt" --devices "$member" > "$root/plain-mount.log" 2>&1 &
 owner=$!
 for ((i = 0; i < 200; i++)); do
     kill -0 "$owner" || { cat "$root/plain-mount.log" >&2; exit 1; }

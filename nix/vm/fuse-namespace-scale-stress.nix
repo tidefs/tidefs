@@ -285,7 +285,7 @@ if [ "$FUSE_READY" -eq 1 ]; then
     fi
 
     if [ "$POOL_CREATED" -eq 1 ]; then
-        /bin/tidefsctl pool mount "$POOL_NAME" "$MNT" --devices "$DEV0" "$DEV1" \
+        /bin/tidefsctl pool import "$POOL_NAME" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEV0" "$DEV1" \
             > /tmp/daemon.log 2>&1 &
         DAEMON_PID=$!
 

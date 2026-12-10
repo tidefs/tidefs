@@ -247,7 +247,7 @@ if [ "$FUSE_READY" -eq 1 ]; then
     fi
 
     if [ "$POOL_CREATED" -eq 1 ]; then
-        /bin/tidefsctl pool mount "$POOL_NAME" "$MNT" --devices "$DEV0" "$DEV1" \
+        /bin/tidefsctl pool import "$POOL_NAME" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEV0" "$DEV1" \
             > /tmp/daemon.log 2>&1 &
         DAEMON_PID=$!
 
@@ -413,7 +413,7 @@ if [ "$MOUNTED" -eq 1 ]; then
                 /bin/tidefsctl pool export "$POOL_NAME" --devices "$DEV0" "$DEV1" --force > /tmp/pool_export.log 2>&1 || true
                 rm -f /run/tidefs/import/* 2>/dev/null || true
 
-                /bin/tidefsctl pool mount "$POOL_NAME" "$MNT" --devices "$DEV0" "$DEV1" \
+                /bin/tidefsctl pool import "$POOL_NAME" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEV0" "$DEV1" \
                     > /tmp/daemon.log 2>&1 &
                 DAEMON_PID=$!
 
@@ -463,7 +463,7 @@ if [ "$MOUNTED" -eq 1 ]; then
             /bin/tidefsctl pool export "$POOL_NAME" --devices "$DEV0" "$DEV1" --force > /tmp/pool_export.log 2>&1 || true
             rm -f /run/tidefs/import/* 2>/dev/null || true
 
-            /bin/tidefsctl pool mount "$POOL_NAME" "$MNT" --devices "$DEV0" "$DEV1" \
+            /bin/tidefsctl pool import "$POOL_NAME" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEV0" "$DEV1" \
                 > /tmp/daemon.log 2>&1 &
             DAEMON_PID=$!
 
