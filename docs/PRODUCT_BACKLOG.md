@@ -7249,12 +7249,34 @@ This still does not qualify virtiofs or the pinned release package.
 
 ### M3: exact-package native handoff gate
 
-**Taken — release integration (b851), native mount syscall cutover.**
-Run the exact packaged CLI and native VFS module on the pinned kernel
-against the replacement mount probe. Verify the same FUSE member opens
-without the retired command, then test acknowledged native overwrite and
-an interrupted native takeover. Scope: the existing handoff fixture and
-custody gates, not operator lifecycle or an expanded native profile.
+**Packaged native mount syscall cutover.** Built `.#default` and both
+kernel modules offline from `tidefs/tidefs@a64cd422d76f8b029b4ff289131d8986f53aea17`. A fresh
+profile resolved the same CLI digest as the clustered filesystem run on
+that revision. Both modules used the pinned Linux 7.0.0 kernel.
+
+- The Linux mount syscall reopened the original FUSE member using the
+  exact root, inode and hard link. It refused a stale root, a live writer
+  and corruption in both selected and unselected data.
+- FUSE recovered the exact native rename after a VM cut following
+  `fsync`. A separate cut before the native backup descriptor write and
+  a second cut during native recovery preserved the selected bytes.
+  Native takeover then completed; FUSE cold-reopened the result.
+- The native block module read the ublk-written bytes and holes. After
+  an acknowledged native flush and VM cut, ublk recovered the exact
+  native write from the same member.
+
+| Tested artifact | SHA-256 |
+| --- | --- |
+| `tidefsctl` | `379dfe7edbe3236331ae04f16955823bef0048cb270674bc30bdee9133f0a9ed` |
+| `bzImage` | `6c04feae855c3fa0178b228545f287fa21800ce3cf6eef6e4d83e9cba3c378b9` |
+| `tidefs_posix_vfs.ko` | `db9574a3ecfb30e0ea15bca6b7cc038d480405191668e6785f353f497eff4f30` |
+| `tidefs_block_kmod.ko` | `b31f62a808fde901a235e84629db887c0824809728d9a5677699a194d1e2231e` |
+| Harness manifest | `fb56d2b9f81d1eaa91e6631b41a03bdbb643c26a620449d69b298b78a405f483` |
+| Evidence manifest | `b59e9904bd53a3c8383006d3fa5baf76d573fffac335ada48b6fa357790402dd` |
+
+These runs cover the bounded canonical members and VM cuts. They do
+not provide an operator-facing native Pool import, physical power-cut
+coverage, or the full POSIX or clustered carrier matrix.
 
 **Taken — release integration agent:** make the same-member FUSE/native VFS
 and native block/ublk handoff fixtures runnable against the pinned Nix
