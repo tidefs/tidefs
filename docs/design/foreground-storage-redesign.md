@@ -1110,8 +1110,9 @@ from a declared length. Track receipt and frame I/O separately: payload
 ceilings alone do not bound transport wait. On refusal, keep the
 predecessor selected and account for staged allocations until retirement.
 Do not retry under the owner or make foreground sync wait for a
-maintenance grant. Keep signed validation and selection in the same
-owner decision.
+maintenance grant. In the serial trial, keep signed validation and
+selection in the same owner decision. A detached trial must revalidate
+its preparation as described below.
 
 Put the payload admission check inside the strict Pool read, after its
 first current-receipt observation and before body allocation or I/O. The
@@ -1248,6 +1249,118 @@ fresh payload read or evidence of current placement. Without bounded,
 current evidence for the entire delta, defer the optional move; do not
 fall back to an owner-held full scan. Scrub and recovery still check
 retained state. Do not add a shared cross-Pool validation lock.
+
+**Recheck prepared semantic evidence at the Pool owner.**
+
+Split semantic preparation from permission to publish. The filesystem owns
+the signed transaction and its bounded live install. The Pool owns exact
+receipt reads and the current physical identities. Pool Runtime decides
+the canonical root; the Pool writes and verifies the selector. A worker
+returns a candidate to the original owner;
+it never gets a mutable Pool, a writable range, or permission to select.
+Keep the evidence private to that attempt. Do not promote the reclaim
+evidence cache or a successful publication of an unrelated transaction to
+proof that this signed successor is valid.
+
+1. **Capture.** Bind the one-use mounted ticket to the import incarnation,
+   Pool root and receipt, dataset, selected signed predecessor, source
+   mapping and receipt, and policy and topology. Before releasing the
+   owner, admit a bounded immutable view, the read grants described above,
+   and a terminal completion slot. Do not claim a canonical append offset
+   at this point. Let ordinary foreground appends proceed; a change to the
+   captured root makes this first candidate stale. Admit only one attempt
+   at a time. If foreground commits keep displacing it, wait for a
+   maintenance window rather than recopying on each miss or excluding
+   foreground writers.
+2. **Prepare.** After the dependencies and candidate root have passed the
+   staging barrier, use Pool-issued exact reads to verify the typed root,
+   authenticated manifest and required edges. Build an ordered, exhaustive
+   list of the objects the accepted validation plan actually checked.
+   Record the dataset and keyspace, role, key, signed checksum or digest,
+   and both payload and receipt identities for each checked dependency.
+   Compare identities from the same observation that authorized the read,
+   not a second lookup after it. Use the existing raw member lease and
+   strict receipt checks; a lease does not verify bytes. Refuse an
+   unsupported dependency, mismatched edge, or missing result. Do not
+   accept a shorter list just because the resulting root authenticates.
+   The signed validator, not a worker-supplied list, defines when traversal
+   is complete. Keep duplicate logical edges distinct unless the validator
+   proves they require exactly the same observation.
+   Limit evidence storage to one fixed-size row per charged body read,
+   including layout and manifest reads. Cap the decoded state and live
+   install separately; they can be larger than their source records.
+   Consume grants across all worker batches; a returned buffer does not
+   replenish them. An expired or canceled completion cannot advance this
+   attempt or release resources before terminal collection.
+3. **Revalidate.** Reacquire the original owner and consume the completion
+   only for the matching in-flight ticket. Check the original capture,
+   current mounted quiescence, the bounded install delta, and every checked
+   dependency's exact current identity. The singleton's
+   `RawReceiptIdentity` compares both record births and locations as well
+   as member and topology. A deleted, changed, or relocated record is a
+   miss even if it has equal bytes; defer before selector I/O. Check only
+   the bounded evidence list under the owner, not the entire manifest or a
+   root-wide epoch alone. The existing `raw_receipt_identity` can scan pending
+   deletions per key. Do not call it in a loop on an unbounded deletion map.
+   For the singleton trial, defer on any pending deletion before checking
+   the pairs; do not make a new deletion index just for rebake. After this
+   check, keep custody through the ordered handoff. No checkpoint, repair,
+   or deletion may replace a checked slot before selection. If that cannot
+   be enforced, do not release the owner for publication. Park the read
+   plan without a pin while it waits for an executor. On dispatch, resume
+   only against the same physical generation or defer. Hold the pin
+   through terminal I/O and collection, but not across a blocked write.
+4. **Select and install.** Preserve the final typed-root reread and
+   canonical predecessor check. Charge their existing mandatory work to
+   the designated validation and commit grants respectively; the ordinary
+   serial publisher is not the bounded executor. Under the Pool owner,
+   quote the current append frontier and reserve publication separately.
+   A matching raw identity proves unchanged selection, not fresh media;
+   it cannot replace the typed-root reread or the signed loader's coverage.
+   Keep the final evidence check and publication in the same owner decision.
+   After the final seal, install the prepared mount delta and only then
+   reply. After a modifying submission, keep its custody until terminal
+   completion and use the existing uncertainty fence if its outcome is
+   unknown. Do not return a no-I/O refusal after issue.
+
+Start with complete validation for candidates that fit the existing caps.
+Do not treat a role/key/checksum match as an exemption for an inherited
+edge. A later delta validator must prove that unchanged branches belong to
+an already verified exact predecessor and that the bounded changed and
+inherited evidence covers every successor edge it relies on. If a checked
+slot can become unreadable without changing its in-memory identity, an
+identity comparison will not detect that damage. Preserve strict recovery
+and scrub. Test damage to an inherited dependency before its charged read,
+and damage to the typed root after validation but before its required
+reread. Also test damage to a checked dependency after its read: if the
+identity still matches, the handoff does not detect it and strict cold
+recovery must refuse it. A deployment that requires detecting that damage
+before selection must keep the corresponding fresh reads in its final
+validation grant, or leave this lane disabled. Do not claim a fresh
+whole-graph media scrub at selection.
+
+**Is this good enough?** For a cheap device, reuse exact read results for
+semantic decode rather than issue a second body read solely to recompute
+the same check. Use a short synchronous preparation when it fits the
+owner hold budget; use the existing bounded executor when it does not, not
+a new thread pool. On a wide system, partition grants and completion slots
+per Pool. Check at most one pair of indexed slots per evidence row; do not
+walk the namespace under the owner. Never make foreground `fsync` wait
+for preparation or fund it from protected headroom. The real-carrier gate
+must distinguish a clean commit, a stale root, same-root physical
+displacement, missing coverage, and pre-read
+damage; check exact cold recovery or no selector change as appropriate.
+Measure owner hold, foreground p95, and all charged validation and
+discarded staging through actual reuse before claiming parity. If the
+candidate cannot meet those limits, disable the optional lane, not the
+ordinary publisher or strict recovery.
+
+[RebakeSemanticEvidence.v](../../proofs/local-root/RebakeSemanticEvidence.v)
+checks that the handoff requires current capture, complete exact dependency
+evidence, and the final typed-root reread. It does not derive evidence
+from disk or implement the worker or publisher.
+
+**Existing validation and commit evidence.**
 
 [PreparedMetadata.v](../../proofs/local-root/PreparedMetadata.v) separates
 staging coverage from validation admission and checks that every issued read

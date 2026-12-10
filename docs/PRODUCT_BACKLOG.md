@@ -5077,10 +5077,14 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
-**Taken — snajpagent, prepared rebake semantic evidence:** define the
-minimal production handoff that moves bounded semantic reads outside the
-Pool owner while preserving exact current evidence and the final typed-root
-reread. Design and proof only; cold-read execution remains session three.
+**Prepared rebake semantic evidence:** the design requires an attempt-local
+result from the complete bounded signed validation. The owner checks the
+current capture and exact payload and receipt slots for each dependency,
+then keeps custody through selection. The final typed-root reread stays
+mandatory. An unchanged slot is not proof of fresh media. Rocq checks
+complete coverage, current identity, and the final reread as separate
+conditions. No production worker or publisher changed; bounded cold-import
+reads remain a separate workstream.
 
 **Rebake physical read pin, private Linux trial:** in two runs on
 64 MiB raw singleton loop members, a private worker held the real exact
