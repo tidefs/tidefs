@@ -488,6 +488,14 @@ failed in the pre-change control (`c4f5a5873` plus compile-only `3aec41625`);
 all 43 focused live-owner tests passed. The carrier gates above do not resolve
 or excuse the existing unit-suite failures.
 
+**Taken — session six, detect the loss of either copy during mirrored volume scrub.**
+Use the existing exact two-copy Pool receipt checks for committed local volume
+roots, maps and payloads, including retained volume snapshots. A readable
+survivor must not make a damaged mirror pass. Run the existing named-volume
+scrub and held-block checks on a healthy mirror and with one damaged copy;
+keep normal block fallback, member bytes and repair authority unchanged.
+This does not change filesystem scrub, EC policy or durable publication.
+
 <a id="installed-named-volume-live-scrub"></a>
 **Installed live named-volume scrub distinguishes current from retained data.**
 The default Nix install from `79c9accae909f5b71abad91fbd0ba5e984325053`
