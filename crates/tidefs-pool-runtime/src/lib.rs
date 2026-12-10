@@ -3804,15 +3804,19 @@ impl PoolVolume {
         let Some(leaf) = leaf else {
             return Ok(CommittedVolumeBlockRead::Complete(vec![0; len]));
         };
-        let spans = volume_leaf_spans(pool, leaf)?;
-        if let Some(read) = Self::prepare_read_spans(pool, &spans, within, len, false)? {
+        let selected = volume_ranges::select(
+            &load_immutable_ref(pool, leaf)?,
+            (within / volume_ranges::BLOCK) as u16,
+        )?;
+        let spans = selected.as_slice();
+        if let Some(read) = Self::prepare_read_spans(pool, spans, within, len, false)? {
             return Ok(CommittedVolumeBlockRead::Detached(PreparedCommittedVolumeRead {
                 _volume: self,
                 read,
             }));
         }
         let mut bytes = vec![0; len];
-        read_volume_spans(pool, &spans, within, &mut bytes)?;
+        read_volume_spans(pool, spans, within, &mut bytes)?;
         Ok(CommittedVolumeBlockRead::Complete(bytes))
     }
 

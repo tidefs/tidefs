@@ -151,3 +151,41 @@ Qed.
 
 Print Assumptions grouped_span_permutation_preserves_mapping.
 Print Assumptions all_references_loaded_once.
+
+(* The decoder validates the header and checksum before scanning rows.
+   row_ok abstracts the local range and payload-offset checks. The scan
+   must still reject an invalid suffix, even after finding the block. *)
+Section CheckedPoint.
+Variable row_ok : span -> bool.
+Definition row_valid after s := (after <=? first s) && row_ok s.
+Definition next_row s := first s + count s.
+
+Fixpoint valid_rows after rows :=
+  match rows with
+  | [] => true
+  | s :: rest => row_valid after s && valid_rows (next_row s) rest
+  end.
+
+Fixpoint checked_point after i rows (found : option location) :=
+  match rows with
+  | [] => Some found
+  | s :: rest =>
+      if row_valid after s then
+        let next := match found with Some _ => found | None => loc s i end in
+        checked_point (next_row s) i rest next
+      else None
+  end.
+
+Theorem checked_point_preserves_full_leaf after i rows found :
+  checked_point after i rows found =
+  if valid_rows after rows then
+    Some (match found with Some _ => found | None => resolve rows i end)
+  else None.
+Proof.
+  revert after found. induction rows as [|s rest IH]; intros after found; simpl.
+  - now destruct found.
+  - destruct (row_valid after s); [|reflexivity]. rewrite IH.
+    destruct (valid_rows (next_row s) rest), found, (loc s i); reflexivity.
+Qed.
+End CheckedPoint.
+Print Assumptions checked_point_preserves_full_leaf.

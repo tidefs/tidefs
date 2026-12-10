@@ -150,6 +150,24 @@ pub(super) fn encode(entries: &[Span]) -> Vec<u8> {
 }
 
 pub(super) fn decode(bytes: &[u8]) -> Result<Vec<Span>> {
+    decode_rows(bytes, Vec::with_capacity, Vec::push)
+}
+
+/// Keep only the span containing this block, but reject an invalid leaf
+/// even if the invalid row follows the selected span.
+pub(super) fn select(bytes: &[u8], block: u16) -> Result<Option<Span>> {
+    decode_rows(bytes, |_| None, |selected, span| {
+        if span.start <= block && block < span.end() {
+            *selected = Some(span);
+        }
+    })
+}
+
+fn decode_rows<T>(
+    bytes: &[u8],
+    start: impl FnOnce(usize) -> T,
+    mut add: impl FnMut(&mut T, Span),
+) -> Result<T> {
     if bytes.len() < HEADER + CHECKSUM_LEN || &bytes[..MAGIC.len()] != MAGIC {
         return Err(PoolRuntimeError::InvalidVolume(
             "bad sparse volume leaf header",
@@ -168,7 +186,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Vec<Span>> {
             "sparse volume leaf checksum mismatch",
         ));
     }
-    let mut spans = Vec::with_capacity(usize::from(count));
+    let mut spans = start(usize::from(count));
     let mut after = 0;
     for _ in 0..count {
         let span = Span {
@@ -187,7 +205,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Vec<Span>> {
             ));
         }
         after = span.end();
-        spans.push(span);
+        add(&mut spans, span);
     }
     Ok(spans)
 }
