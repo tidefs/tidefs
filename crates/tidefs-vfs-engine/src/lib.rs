@@ -1969,6 +1969,13 @@ pub trait VfsEngineStatFs: VfsEngine {
         Ok(FileSyncStart::Unsupported)
     }
 
+    /// Revalidate a live handle and check whether FLUSH needs no storage work.
+    /// A positive answer certifies neither fsync nor a publication.
+    #[cfg(target_os = "linux")]
+    fn can_complete_clean_flush(&self, _handle: &EngineFileHandle) -> Result<bool, Errno> {
+        Ok(false)
+    }
+
     /// Discover a file-barrier dependency before touching adapter dirty state.
     #[cfg(target_os = "linux")]
     fn admit_file_barrier(&self, _handle: &EngineFileHandle) -> Result<FileBarrierAdmission, Errno> {

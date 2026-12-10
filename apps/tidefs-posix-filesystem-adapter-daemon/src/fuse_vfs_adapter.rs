@@ -3169,6 +3169,8 @@ pub struct FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     defer_busy_file_barriers: bool,
     #[cfg(target_os = "linux")]
+    clean_file_flush: bool,
+    #[cfg(target_os = "linux")]
     host_foreground_reads: bool,
     #[cfg(target_os = "linux")]
     detached_file_writes: bool,
@@ -3315,6 +3317,8 @@ impl FuseVfsAdapter {
             defer_selector_sync: false,
             #[cfg(target_os = "linux")]
             defer_busy_file_barriers: false,
+            #[cfg(target_os = "linux")]
+            clean_file_flush: false,
             #[cfg(target_os = "linux")]
             host_foreground_reads: false,
             #[cfg(target_os = "linux")]
@@ -5789,6 +5793,7 @@ impl FuseVfsAdapter {
     pub(crate) fn configure_detached_file_ingress(&mut self, admitted: bool) {
         self.detached_file_writes = admitted;
         self.defer_selector_sync = admitted && std::env::var_os("TIDEFS_TEST_DEFER_SELECTOR").is_some();
+        self.clean_file_flush = admitted && std::env::var_os("TIDEFS_TEST_CLEAN_FILE_FLUSH").is_some();
         self.defer_busy_file_barriers = self.defer_selector_sync
             || (admitted && std::env::var_os("TIDEFS_TEST_DEFER_FILE_BARRIERS").is_some());
     }
@@ -7322,9 +7327,52 @@ impl FuseVfsAdapter {
         }
     }
 
+    /// The write-through session admits no same-inode work between this
+    /// observation and the reply. Never use it to drain a dirty tracker or
+    /// turn FLUSH into a durability acknowledgment.
+    #[cfg(target_os = "linux")]
+    fn try_clean_file_flush(&self, ctx: &RequestCtx, ino: u64, fh: u64, lock_owner: u64)
+        -> Result<bool, Errno>
+    {
+        if self.read_only || self.writeback_cache_enabled || self.writeback_range_tracker.is_some()
+            || self.block_volume.lock().unwrap().is_some()
+            || self.deferred_writes.iter().any(|entry| entry.ino == ino)
+            || self.deferred_selector_sync.as_ref().is_some_and(|sync| sync.inode == ino)
+            || self.deferred_file_barriers.iter().any(|barrier| barrier.inode == ino)
+        {
+            return Ok(false);
+        }
+        let handle = self.resolve_file_handle(ino, fh, lock_owner)?;
+        let gate = self.write_cache_reconciliation.lock(ino);
+        if self.inode_has_dirty_owners(ino)
+            || !self.engine.lock().unwrap().can_complete_clean_flush(&handle)?
+        {
+            return Ok(false);
+        }
+        self.writeback_cache_stats.lock().unwrap().record_flush();
+        drop(gate);
+        self.release_flush_locks(ctx, ino, lock_owner)?;
+        Ok(true)
+    }
+
     fn serve_file_barrier(&mut self, req: &Request<'_>, ino: u64, fh: u64, operation: FileBarrierOp, reply: ReplyEmpty) {
         let started = std::time::Instant::now();
         let ctx = Self::ctx_from_req(req);
+        #[cfg(target_os = "linux")]
+        if self.clean_file_flush {
+            if let FileBarrierOp::Flush { lock_owner } = operation {
+                match self.try_clean_file_flush(&ctx, ino, fh, lock_owner) {
+                    Ok(false) => (),
+                    Ok(true) => {
+                        if fuse_op_diagnostics_enabled() {
+                            eprintln!("tidefs-diagnostic: clean flush completed unique={} ino={ino}", req.unique());
+                        }
+                        return operation.finish(ino, started, Ok(()), reply);
+                    }
+                    Err(error) => return operation.finish(ino, started, Err(error), reply),
+                }
+            }
+        }
         #[cfg(target_os = "linux")]
         let _exclusion = if self.defer_busy_file_barriers && !self.read_only {
             use tidefs_vfs_engine::FileBarrierAdmission;
@@ -7545,6 +7593,10 @@ impl FuseVfsAdapter {
         self.writeback_cache_stats.lock().unwrap().record_flush();
         drop(write_cache_reconciliation_guard);
 
+        self.release_flush_locks(ctx, ino, lock_owner)
+    }
+
+    fn release_flush_locks(&self, ctx: &RequestCtx, ino: u64, lock_owner: u64) -> Result<(), Errno> {
         // Release POSIX locks owned by this lock_owner after flush
         // completes.  Per FUSE protocol, close() releases locks; flush()
         // is the callback that fires on every close(), so we release

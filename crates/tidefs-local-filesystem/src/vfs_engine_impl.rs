@@ -8524,6 +8524,18 @@ impl VfsEngineStatFs for VfsLocalFileSystem {
     }
 
     #[cfg(target_os = "linux")]
+    fn can_complete_clean_flush(&self, handle: &EngineFileHandle) -> Result<bool, Errno> {
+        self.validate_file_handle(handle)?;
+        let owner = self.fs.borrow();
+        owner.ensure_detached_authority("flush clean mounted file handle")
+            .map_err(|error| map_errno(&error))?;
+        Ok(!self.read_only && owner.inode_id_is_allocated(handle.inode_id)
+            && !owner.has_buffered_file_state(handle.inode_id)
+            && !owner.inode_has_pending_sync_work(handle.inode_id)
+            && !owner.filesystem.writeback_range_tracker.lock().unwrap().is_dirty(handle.inode_id))
+    }
+
+    #[cfg(target_os = "linux")]
     fn admit_file_barrier(&self, handle: &EngineFileHandle)
         -> std::result::Result<tidefs_vfs_engine::FileBarrierAdmission, Errno>
     {
