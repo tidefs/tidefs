@@ -12559,6 +12559,24 @@ mounted owner must replan on the selected layout and recheck the complete
 closure against the next checkpoint's reserved staging. The existing
 allocator and mounted ownership split is unchanged.
 
+The private mounted caller now rejects a stale hold before extending it,
+even when the same bytes fit a fresh capture. A raw-member regression
+advanced the append frontier without changing the filesystem root. The
+caller retained the accepted prefix in memory, refused new writes until
+reopen, and left the selected bytes and inode unchanged on read-only
+reopen. This tests a deliberately injected ownership violation, not a
+failure reached through the FUSE path. The custody model checks the
+refusal and handoff rules; neither check establishes sustained reuse.
+
+For the joint test, session three should provide the allocator source ref
+or bundle that can select an early candidate while retaining whole-record
+staging outside its append window. Expose the confirmed successor's raw
+placement and which staging ranges it still protects. Session five will
+reprice the complete mounted closure against that successor before accepting
+bytes; do not carry the predecessor's quote across selection. Use the
+recorded sequence 20399 geometry as a positive placement check, sequence
+20498 as a no-fit control, and independent repeated copies for progress.
+
 The subsequent bounded relocation candidate (`c0dc17ef`, VM branch
 `session3/refill-dec9-adjacent`) completed all six copies and recovered exact
 bytes and metadata after owner kill once in each FUSE profile. The same
