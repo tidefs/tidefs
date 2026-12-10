@@ -55,7 +55,8 @@ def test(cli, scratch, profile, passes, loop_member, first_write):
     def start(phase, flags=()):
         nonlocal owner
         with (case / f'{phase}.log').open('xb') as out:
-            owner = sp.Popen([cli, 'pool', 'mount', pool, mount, '--coherency', profile,
+            owner = sp.Popen([cli, 'pool', 'import', pool, '--foreground', '--mountpoint',
+                              mount, '--coherency', profile,
                               *flags, '--devices', member], env=env, stdin=sp.DEVNULL,
                              stdout=out, stderr=sp.STDOUT)
         deadline = time.monotonic() + 30
