@@ -151,9 +151,9 @@ repair now reads the exact identity-bound survivor immediately before writing
 its mate and fences the Pool on any mismatch or read failure.
 
 On Linux `7.0.0-44-generic`, the old release reproduced that stale repair. The
-fixed owner returned `EIO` at the first flush, left both selector sectors erased,
-and kept the original attachment and disk identity until a whole-VM cut. Two
-fresh attach attempts then refused without changing the image. An independent
+fixed owner returned `EIO` at the first flush, left both selector records erased,
+and kept the original attachment and disk identity until a whole-VM cut. A
+fresh attach then refused without changing the image. An independent
 one-copy control repaired the mate on the same open attachment, committed a new
 page, and recovered that page, prior live bytes, and the retained snapshot after
 a separate whole-VM cut. The unchanged 4,096-write live-reuse arm also passed.
@@ -17650,16 +17650,13 @@ wait or eliminating one flush alone is not demonstrated to close the gap.
 Exact crash and diagnostic output manifest SHA-256:
 `5b4ed8d24ac4aa3997632042b67fb0aae5814a9e2cf83e0d7e0cd3ad5ffcaf3d`.
 
-**Taken — session 926a, per-dataset intent for ordinary named ublk.** The
-standalone singleton experiment measures the durable-write path; its one
-shared window is not the product layout. Bind a log and replay frontier to
-each dataset’s stable ID under the existing Pool owner. A shared physical
-arena is allowed, but writes or a fold for one dataset must not consume or
-invalidate a sibling’s acknowledged prefix. Reserve bounded fold and replay
-space. Prove isolation across close, rename, snapshot, reclamation and cold
-recovery. Reuse the canonical receipt checks where they agree; do not add a
-second owner. Keep native intent, standalone reboot custody and cluster
-admission in their own lanes.
+**Not pursued — the ordered per-dataset intent arena for ordinary named
+ublk.** The two-wave and batched prototypes below did not qualify throughput,
+p95, and timed ext4 xfstests under the ordinary recovery contract. The
+experiments are not the product path. Any replacement must preserve a
+sibling's acknowledged prefix under the existing Pool owner, bound replay
+and fold space, and distinguish an ordinary interrupted write from loss of
+both copies of an acknowledged write.
 
 On Linux `7.0.0-44-generic`, the `868f6dda8` mounted owner recovered
 an acknowledged named ublk overwrite after a VM kill with both fixed
