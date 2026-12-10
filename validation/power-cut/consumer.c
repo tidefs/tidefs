@@ -275,7 +275,8 @@ static void volume_reuse(const char *phase, const char *path, const char *member
     enum { PAGES = 32, RUN = 4096, NEW_AT = 3072 };
     const off_t base = 1 << 20, fresh = 2 << 20, guard = 4 << 20;
     int seed = !strcmp(phase, "volume-reuse-seed");
-    int mirror_churn = !strcmp(phase, "volume-reuse-mirror-churn");
+    int cut = !strcmp(phase, "volume-reuse-mirror-cut");
+    int mirror_churn = cut || !strcmp(phase, "volume-reuse-mirror-churn");
     int partial = !strcmp(phase, "volume-reuse-mirror-verify");
     int churn = mirror_churn || !strcmp(phase, "volume-reuse-churn");
     int predecessor_retry = !strcmp(phase, "volume-reuse-retry-predecessor");
@@ -316,8 +317,15 @@ static void volume_reuse(const char *phase, const char *path, const char *member
             int arm = open("/fail-idle-checkpoint-predecessor-once", O_WRONLY | O_CREAT | O_EXCL, 0600);
             CHECK(arm >= 0 && close(arm) == 0);
         }
+        if (cut) {
+            int mark = open("/mirror-inventory-cut-request", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            CHECK(mark >= 0 && dprintf(mark, "%u\n", write - 1) > 0 && close(mark) == 0);
+            mark = open("/mirror-inventory-cut-armed", O_WRONLY | O_CREAT | O_EXCL, 0600);
+            CHECK(mark >= 0 && close(mark) == 0);
+        }
         ssize_t written = pwrite(fd, page, FRAME, base + ((write - 1) % PAGES) * FRAME);
         int write_errno = errno;
+        if (cut) CHECK(unlink("/mirror-inventory-cut-armed") == 0);
         if (predecessor_retry && !injected && !access("/checkpoint-predecessor-observed", F_OK)) {
             // No further user I/O until the idle worker advances the raw
             // selection. The selecting Pool receipt must remain unchanged.
