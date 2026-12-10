@@ -7049,12 +7049,6 @@ checks correspondence, not electrical loss or execution on an FPGA.
 
 ### M2: mirror replacement after VM loss on the installed guest-carrier package
 
-**Taken — release integration (b851), real-loop lifecycle test migration.**
-Move `validation/loop-lifecycle-overlap` off the retired `pool mount` route
-and run each case against the same installed offline package. Preserve
-all refusal, byte, topology, and recovery assertions. This does not claim
-the operator lifecycle implementation or the single-root replacement fix.
-
 **Initial real-loop admission passes; mounted replacement is blocked on
 supervised import.** The offline default package for the product sources at
 `tidefs/tidefs@b30c0778b` passed the real-loop import fixture on Linux
@@ -7077,10 +7071,9 @@ not evidence that regular replacement works.
 Follow up under the operator pool lifecycle cutover: preserve exclusion while
 a distinct filesystem is attached. Admit topology operations through the
 exact primary engine when it is the only live carrier, without admitting a
-detached, replaced or unsuccessfully closed mount. Then rerun the six real-loop
-lifecycle cases through foreground import, including same-locator remap after
-owner loss. The old command remains in the lifecycle fixture until the
-migration passes; it is not evidence for the new path.
+detached, replaced or unsuccessfully closed mount. After the fix, rerun
+all six real-loop lifecycle cases together and check that a distinct
+attached filesystem still prevents topology changes.
 
 Installed CLI SHA-256
 `11169bd4a36c581305dabaf2f4521ce3da8dcce141254391048ff80d17de35fa`;
@@ -7088,6 +7081,26 @@ evidence manifest SHA-256
 `4e34452d3c5ca43690a56f82d5ed9c1271732d837b3db45cf216c8b2c6957bf9`.
 The guest evidence ref `integration/evidence-foreground-loop-overlap` pins
 the test source (`46ae77397`), and b851 `loop-import.cfn1tq` retains both logs.
+
+**Real-loop lifecycle gate now uses supervised import.** The offline
+package archived at `7413d8465` passed all three rebuild cases on Linux
+`7.0.0-44-generic`: overlap with the survivor refused unchanged; an adjacent
+replacement rebuilt and reopened exactly; and a same-locator remap after
+owner loss refused until the original disjoint mapping was restored. The
+resumed rebuild kept the recorded replacement GUID and exact fsynced data.
+
+All three `device replace` cases still failed before geometry admission,
+including the adjacent candidate that should succeed. Neither backing image
+changed during any refused command. The two overlap cases did not exercise
+the media guard. All six rows detached their owned loops. The fixture still
+fails the full gate; `--case` can run any one row without masking the others.
+
+CLI SHA-256 `91bda406117dcbeabd1760a87adc5ed8bed0ef22c7f785cfdb9dc49ee23cbc6e`;
+evidence manifest SHA-256
+`ae9883f306eb54dae32890b030a5972edad217363b8b0b80bccd73b28f950c06`.
+Guest staging directory `loop-lifecycle-import.yGGXhO` retains the logs and
+member hashes, not the scratch images. The guest ref
+`integration/evidence-loop-lifecycle-import` pins the archived source.
 
 **Mirror rebuild through supervised import.** Both whole-VM cuts passed
 with the offline default package from
