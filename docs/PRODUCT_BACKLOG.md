@@ -5207,6 +5207,11 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, FUSE progress at the canonical receipt selector:**
+measure a second ordinary detached body on the same member while either
+selector copy is held. Check exact reopen on both sides of selection.
+No change to the shared prepare or raw allocation claims.
+
 **Independent buffered FUSE selection, private singleton carrier:** B
 wrote a disjoint range on the same member and completed `fsync` while
 A was held before its body write. Owner loss recovered B and the guard
