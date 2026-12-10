@@ -198,19 +198,34 @@ impl Selection {
         let first = (generation & 1) as usize;
         self.write_copy(file, path, first, next)?;
         self.write_copy(file, path, first ^ 1, next)?;
+        // The second copy was just verified. Check the first again after
+        // the second sync so a lost first copy cannot leave an acknowledged
+        // checkpoint with only one witness. On error, leave recovery to import.
+        self.verify_written_copy(file, path, first, &next.encode(self.id))?;
         self.choice = next;
         Ok(())
     }
 
     fn write_copy(&self, file: &File, path: &Path, slot: usize, choice: Choice) -> Result<()> {
         let bytes = choice.encode(self.id);
-        let mut observed = [0; LEN];
-        let offset = SLOTS[slot];
-        file.write_all_at(&bytes, offset)
+        file.write_all_at(&bytes, SLOTS[slot])
             .and_then(|()| file.sync_data())
-            .and_then(|()| file.read_exact_at(&mut observed, offset))
             .map_err(|source| io_error("publish raw receipt selector", path, source))?;
-        if observed != bytes {
+        self.verify_written_copy(file, path, slot, &bytes)
+    }
+
+    fn verify_written_copy(
+        &self,
+        file: &File,
+        path: &Path,
+        slot: usize,
+        expected: &[u8; LEN],
+    ) -> Result<()> {
+        let mut observed = [0; LEN];
+        RawPositionedIo::SingleAttempt
+            .read_at(file, &mut observed, SLOTS[slot])
+            .map_err(|source| io_error("verify raw receipt selector after sync", path, source))?;
+        if &observed != expected {
             return Err(invalid("raw receipt selector failed verification after sync"));
         }
         Ok(())
@@ -224,6 +239,28 @@ fn invalid(reason: &'static str) -> StoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn final_pair_verification_rejects_loss_of_the_first_new_copy() {
+        let disk = tempfile::NamedTempFile::new().unwrap();
+        let file = disk.as_file();
+        let path = disk.path();
+        let id = BlockStoreIdentity { pool_guid: [0x56; 16], device_guid: [0x78; 16] };
+        let receipt = ReceiptBirth { sequence: 24, digest: [0x24; 32] };
+        Selection::initialize(file, path, id).unwrap();
+        let selection = Selection::recover(file, path, id).unwrap();
+        let next = Choice { generation: 1, receipt: Some(receipt) };
+        let first = (next.generation & 1) as usize;
+        selection.write_copy(file, path, first, next).unwrap();
+        selection.write_copy(file, path, first ^ 1, next).unwrap();
+        file.write_all_at(&[0; LEN], SLOTS[first]).unwrap();
+        file.sync_data().unwrap();
+
+        assert!(selection
+            .verify_written_copy(file, path, first, &next.encode(id))
+            .is_err());
+        assert_eq!(Selection::recover(file, path, id).unwrap().receipt(), Some(receipt));
+    }
 
     #[test]
     fn receipt_selection_handles_either_torn_copy_without_selecting_an_older_ack() {

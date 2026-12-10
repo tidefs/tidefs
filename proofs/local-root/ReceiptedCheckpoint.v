@@ -552,6 +552,34 @@ Print Assumptions invalid_prepare_or_failed_barrier_blocks_selection.
 Print Assumptions damaged_selected_prepare_refuses_without_fallback.
 End SharedCheckpointPrepare.
 
+Section FinalSelectorWitness.
+(* The final barrier is necessary but is not sufficient after either
+   independently synced selector disappears. Each boolean is an exact read of
+   one identity-bound current choice after the second sync completed.
+   Assume no independent media damage after the corresponding observation. *)
+Definition may_acknowledge_selector_pair
+    (final_barrier first_exact second_exact : bool) :=
+  final_barrier && first_exact && second_exact.
+
+Theorem final_selector_acknowledgement_requires_both_exact
+    final_barrier first_exact second_exact :
+  may_acknowledge_selector_pair final_barrier first_exact second_exact = true ->
+  final_barrier = true /\ first_exact = true /\ second_exact = true.
+Proof. now destruct final_barrier, first_exact, second_exact. Qed.
+
+Theorem lost_first_selector_blocks_acknowledgement final_barrier second_exact :
+  may_acknowledge_selector_pair final_barrier false second_exact = false.
+Proof. now destruct final_barrier. Qed.
+
+Theorem lost_second_selector_blocks_acknowledgement final_barrier first_exact :
+  may_acknowledge_selector_pair final_barrier first_exact false = false.
+Proof. now destruct final_barrier, first_exact. Qed.
+
+Print Assumptions final_selector_acknowledgement_requires_both_exact.
+Print Assumptions lost_first_selector_blocks_acknowledgement.
+Print Assumptions lost_second_selector_blocks_acknowledgement.
+End FinalSelectorWitness.
+
 (* Online publication may not infer repair authority from an observed
    mismatch. A recovered repair ticket names only the damaged slot. *)
 Section LiveSelectorPredecessor.
