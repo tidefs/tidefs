@@ -453,11 +453,28 @@ write. CLI SHA-256:
 These are local guest and host-kernel results, not physical-drive power loss,
 cluster qualification, or performance acceptance.
 
-**Taken — release integration (b851), mirrored held-write shrink refusal.**
-Run the installed `--mixed-pressure-mirror --mixed-hold-pressure resize`
-gate. Require refusal without writes to either member, sync on the original
-FUSE descriptor, and exact sibling volume geometry and tail on cold reopen.
-This does not claim ublk flush implementation or singleton metadata admission.
+**Installed mirrored shrink refusal with a held FUSE write.** The offline
+package archived at `tidefs/tidefs@6e7bb1a98` passed
+`--mixed-pressure-mirror --mixed-hold-pressure resize` on Linux 7.0.0.
+After 128 synced ublk and 16 synced FUSE writes, the guest held another FUSE
+write and created 224 volume catalog entries before provisioning returned
+`ENOSPC`. The detached volume's partial-chunk shrink then returned `ENOSPC`
+without writing any sectors on either member. The held write synced on the
+same FUSE descriptor. The sibling volume retained its 8 MiB Linux geometry
+and exact tail page both live and after export and a fresh guest boot. Both
+carriers also retained their exact acknowledged bytes and holes. The same
+package passed `--ordinary-ublk-map`, including the grow-and-VM-cut case.
+Coq 8.18 checked `VolumeResizePublication.v`; all 19 printed statements
+were closed under the global context.
+
+CLI SHA-256 `be387b4a4d9e155a9c073ad5a8b9d28ac14919318d22ff9c8120199763a0869d`;
+package NAR hash `sha256-NRrmGxy7qAMVmzOqtvkHwVoDKuON2zN7NERDvNVsMqM=`;
+evidence manifest SHA-256
+`60bc8bb148e680740fdb52f9d153945636b6a8f11afecbbdadc4a87eccb661c2`.
+Guest staging directory `mirror-held-shrink.K1TVmm` retains the consoles,
+member hashes, and the final volume-map image, not the two pressure images.
+This does not qualify singleton resize refusal, physical power loss, or
+clustered resize.
 
 **Installed volume resize after VM loss and at the data-write limit.**
 The offline default package archived at `tidefs/tidefs@2cad75482` passed
@@ -473,8 +490,9 @@ the shrink succeeded. A further diagnostic retained new file pages until
 write-time `ENOSPC` and verified all 1,438 exact pages. The shrink still
 succeeded, so the refusal test did not reach cold reopen. The data-write
 limit does not establish that the resize metadata no longer fits. Keep the
-capacity-refusal case open; test the mirror held-resize refusal and determine
-what exhausts resize admission on a singleton. The growth diagnostic is
+singleton capacity-refusal case open. The mirrored catalog pressure check
+above verifies a separate layout. Determine what exhausts resize admission
+on a singleton. The growth diagnostic is
 retained in the evidence ref, not part of the ordinary fixture.
 
 CLI SHA-256 `19b92d69698083899346c12114377346be5d026dbc42838f4572a1f3fc82f789`;
