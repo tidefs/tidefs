@@ -10524,6 +10524,10 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, EC prepare readback continuation:** own the
+posted member group and its readiness separately from the mutable Pool;
+collect the full terminal group before validating it on the owner.
+
 **EC prepare readback fan-out, private candidate:** `ff8ae5376` posts
 up to four member reads for an eligible data batch (8 MiB of prefixes
 total) before collecting any result. It reserves each response buffer
