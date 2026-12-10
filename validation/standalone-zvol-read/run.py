@@ -41,10 +41,6 @@ def loop_device(path):
         command('losetup', '--detach', device)
 
 
-def zvol_import(name, loop):
-    command('zpool', 'import', '-N', '-d', loop, name)
-
-
 def zvol_wait(name):
     path = Path('/dev/zvol', name, 'read')
     return block.wait_for(lambda: path if path.is_block_device() else None,
@@ -52,8 +48,8 @@ def zvol_wait(name):
 
 
 @contextlib.contextmanager
-def reopened_zvol(name, loop):
-    zvol_import(name, loop)
+def reopened_zvol(name, scan):
+    command('zpool', 'import', '-N', '-o', 'cachefile=none', '-d', scan, name)
     try:
         yield zvol_wait(name)
     finally:
@@ -93,7 +89,11 @@ def run(cli, work):
         with block.attach(attach, work / 'named-seed.log') as disk:
             block.seed(disk, data)
 
-        command('zpool', 'create', '-o', 'ashift=12', '-O', 'mountpoint=none', zpool, ref)
+        scan = work / 'zvol-import'
+        scan.mkdir()
+        (scan / 'vdev').symlink_to(ref)
+        command('zpool', 'create', '-o', 'ashift=12', '-o', 'cachefile=none',
+                '-O', 'mountpoint=none', zpool, ref)
         try:
             vol = f'{zpool}/read'
             command('zfs', 'create', '-V', str(VOLUME), '-b', str(REQUEST),
@@ -110,7 +110,7 @@ def run(cli, work):
         for trial, order in enumerate(ORDERS, 1):
             for arm in order:
                 device = ref if arm == 'zvol' else named
-                carrier = (reopened_zvol(zpool, ref) if arm == 'zvol' else
+                carrier = (reopened_zvol(zpool, scan) if arm == 'zvol' else
                            block.attach(attach, work / f'named-{trial}.log'))
                 with carrier as disk:
                     before = loop_reads(device)
