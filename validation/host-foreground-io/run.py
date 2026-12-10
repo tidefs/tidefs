@@ -198,6 +198,7 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-mounted-selector-open', 'detached-file-mounted-selector-open-loss',
                     'detached-file-mounted-selector-queued', 'detached-file-mounted-selector-queued-loss',
                     'detached-file-mounted-selector-prepare-release',
+                    'detached-file-mounted-selector-prepare-provider-loss',
                     'detached-file-mounted-selector-prepare-cut',
                     'detached-file-mounted-selector-release', 'detached-file-mounted-selector-first-cut',
                     'detached-file-mounted-selector-second-cut', 'detached-file-mounted-selector-lose-first',
@@ -216,6 +217,7 @@ checkpoint_prepare = '-selector-prepare-' in scenario
 late_open = '-selector-open' in scenario or checkpoint_prepare
 queued_selector = '-selector-queued' in scenario or scenario.endswith('-selector-open-loss')
 queued_loss = queued_selector and scenario.endswith('-loss')
+prepare_loss = checkpoint_prepare and scenario.endswith('-provider-loss')
 resumed_selector = scenario.startswith('detached-file-receipt-resumed-selector')
 resumed_control = resumed_selector and scenario.endswith('-control')
 host_selector = mounted_selector or scenario.startswith('detached-file-host-selector')
@@ -610,7 +612,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                             barrier_rows.append((proc, path, op))
                         else:
                             extra_barriers.append(proc)
-                held = direct_writer(first, row / 'held-data', *(['sync-error'] if selector_loss else []))
+                held = direct_writer(first, row / 'held-data', *(['sync-error'] if selector_loss or prepare_loss else []))
                 if leaf_receipt:
                     arm.touch()
                     held.stdin.write(b'g')
@@ -852,6 +854,30 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     assert choices() == current
                     if checkpoint_prepare:
                         assert not (row / 'selector-start').exists()
+                    if prepare_loss:
+                        worker.kill()
+                        assert worker.wait(timeout=5) == -signal.SIGKILL
+                        assert select([held.stdout], [], [], 5)[0]
+                        assert held.stdout.readline() == b'sync error and fenced retry\n'
+                        assert held.wait(timeout=5) == 0 and second.wait(timeout=5) != 0
+                        check_open(other, 'ordinary', b'open error 5\n')
+                        assert choices() == prior and not (row / 'selector-start').exists()
+                        a.kill()
+                        peer.kill()
+                        for lane in ('read', 'write'):
+                            (directory / lane).unlink()
+                        worker = sp.Popen([service, directory, '2', '2'], env=env)
+                        until(lambda: all((directory / lane).is_socket() for lane in ('read', 'write')), worker)
+                        a.start('--read-only')
+                        a.exact()
+                        assert first.read_bytes() == other.read_bytes() == b''
+                        a.export()
+                        peer.start('--read-only')
+                        peer.exact()
+                        assert peer_path.read_bytes() == other_payload
+                        peer.export()
+                        print(f'{scenario}: provider loss refused fsync and retry; predecessor and peer reopened exactly', flush=True)
+                        raise SystemExit(0)
                     if queued_loss:
                         worker.kill()
                         assert worker.wait(timeout=5) == -signal.SIGKILL
