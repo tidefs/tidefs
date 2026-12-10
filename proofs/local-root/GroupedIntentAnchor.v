@@ -1,0 +1,48 @@
+From Stdlib Require Import Bool.
+
+(* The selected filesystem reference includes its digest and key. The
+   opaque Pool witness identifies the payload and receipt births in the
+   same imported raw singleton. Off-path media faults aren't observations.
+   Reusing both identifies prior verified bytes; before any durable effect,
+   the mounted path must check the selected root again. *)
+Section Anchor.
+  Context {Root Receipt Anchor : Type}.
+  Variable authenticated : Root -> Receipt -> Anchor -> Prop.
+
+  Definition witness_matches (root : Root) (receipt : Receipt)
+      (current : Root) (observed : option Receipt) :=
+    root = current /\ observed = Some receipt.
+
+  Inductive Verification root observed : Anchor -> bool -> Prop :=
+  | strict anchor receipt : observed = Some receipt ->
+      authenticated root receipt anchor -> Verification root observed anchor true
+  | retained anchor cached_root receipt :
+      witness_matches cached_root receipt root observed ->
+      authenticated cached_root receipt anchor -> Verification root observed anchor false.
+
+  Theorem retained_anchor_is_exact root observed anchor fresh :
+    Verification root observed anchor fresh ->
+    exists receipt, observed = Some receipt /\ authenticated root receipt anchor.
+  Proof.
+    intros H. destruct H as [a receipt Heq Hauth | a r receipt [-> Heq] Hauth]; eauto.
+  Qed.
+
+  Definition may_reuse log_device batch_flush pressure_fallback :=
+    negb (log_device || batch_flush || pressure_fallback).
+
+  Theorem all_io_requires_fresh_read log_device batch_flush pressure_fallback :
+    log_device = true \/ batch_flush = true \/ pressure_fallback = true ->
+    may_reuse log_device batch_flush pressure_fallback = false.
+  Proof. destruct log_device, batch_flush, pressure_fallback; intuition discriminate. Qed.
+
+  Theorem may_reuse_requires_all_memory log_device batch_flush pressure_fallback :
+    may_reuse log_device batch_flush pressure_fallback = true ->
+    log_device = false /\ batch_flush = false /\ pressure_fallback = false.
+  Proof. destruct log_device, batch_flush, pressure_fallback; intuition discriminate. Qed.
+
+  Theorem no_live_witness_blocks_retained root receipt current :
+    ~ witness_matches root receipt current None.
+  Proof. intros [_ H]. discriminate. Qed.
+End Anchor.
+Print Assumptions retained_anchor_is_exact.
+Print Assumptions all_io_requires_fresh_read.
