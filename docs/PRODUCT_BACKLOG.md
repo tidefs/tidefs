@@ -5550,6 +5550,11 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, hosted singleton pre-selector dependency hold:**
+hold the observed owner member sync on the disposable mounted carrier.
+Measure disjoint ingress and verify restart before selection. No change
+to the dependency frontier, Store barriers, or native checkpoint code.
+
 **Hosted singleton sync call sites:** the sampled dirty `fsync` path
 made 20 owner member syncs per selection, minus one per run. Eleven
 occurred before the selector was posted; the commit tail and final Store
