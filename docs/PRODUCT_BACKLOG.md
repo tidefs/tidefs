@@ -2290,9 +2290,13 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
-**Taken — detached chunk receipt verification for bounded FUSE writes (snajpagent):**
-verify a predecessor chunk's strict placement receipt under the existing
-manifest-backed singleton lease. Keep the existing guarded fallback and seal.
+**Detached chunk receipt verification for bounded FUSE writes:** verify each
+materialized predecessor chunk's placement receipt under its manifest-backed
+singleton lease. The receipt must match the manifest's object key, generation
+and frame length. On Linux an unrelated root fsync completed during the held
+chunk receipt read; the matched `48fc95acd` baseline waited. The wider overwrite
+remained guarded, and both overwrites and the data-to-hole control reopened
+with exact bytes. Seal and final publication remain guarded.
 
 **Detached second FUSE manifest receipt verification:** compare the exact
 receipt on the member with the first verified receipt under the existing
