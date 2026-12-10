@@ -35,8 +35,21 @@ if sys.argv[1] == 'actor':
     raise SystemExit(0)
 
 
+if sys.argv[1] == 'probe-writable-open':
+    flags = os.O_RDWR | (os.O_TRUNC if sys.argv[3] == 'truncate' else 0)
+    try:
+        fd = os.open(sys.argv[2], flags)
+    except OSError as err:
+        print(f'open error {err.errno}', flush=True)
+    else:
+        print('open', flush=True)
+        os.close(fd)
+    raise SystemExit(0)
+
+
 if sys.argv[1] == 'direct-writer':
-    fd = os.open(sys.argv[2], os.O_WRONLY | (0 if 'buffered' in sys.argv[4:] else os.O_DIRECT))
+    access = os.O_RDWR if 'read-write' in sys.argv[4:] else os.O_WRONLY
+    fd = os.open(sys.argv[2], access | (0 if 'buffered' in sys.argv[4:] else os.O_DIRECT))
     print('open', flush=True)
     assert sys.stdin.buffer.read(1) == b'g'
     payload = Path(sys.argv[3]).read_bytes()
@@ -182,6 +195,7 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-frame-cross-pool', 'detached-file-frame-provider-loss',
                     'detached-file-frame-owner-loss', 'detached-file-frame-predecessor',
                     'detached-file-receipt-resumed-selector', 'detached-file-receipt-resumed-selector-control',
+                    'detached-file-mounted-selector-open', 'detached-file-mounted-selector-open-loss',
                     'detached-file-mounted-selector-queued', 'detached-file-mounted-selector-queued-loss',
                     'detached-file-mounted-selector-release', 'detached-file-mounted-selector-first-cut',
                     'detached-file-mounted-selector-second-cut', 'detached-file-mounted-selector-lose-first',
@@ -196,8 +210,9 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-leaf', 'detached-file-leaf-control', 'detached-file-leaf-corrupt')
 detached_file = scenario.startswith('detached-file')
 mounted_selector = scenario.startswith('detached-file-mounted-selector')
-queued_selector = '-selector-queued' in scenario
-queued_loss = scenario.endswith('-selector-queued-loss')
+late_open = '-selector-open' in scenario
+queued_selector = '-selector-queued' in scenario or scenario.endswith('-selector-open-loss')
+queued_loss = queued_selector and scenario.endswith('-loss')
 resumed_selector = scenario.startswith('detached-file-receipt-resumed-selector')
 resumed_control = resumed_selector and scenario.endswith('-control')
 host_selector = mounted_selector or scenario.startswith('detached-file-host-selector')
@@ -623,7 +638,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     a.export()
                     print(f'{scenario}: exact body rereads at WRITE={write_reads} and FSYNC={sync_reads}; verified reopen and strict read')
                     raise SystemExit(0)
-                second = None if resumed_selector else direct_writer(other, row / 'other-data')
+                second = None if (resumed_selector or late_open) else direct_writer(other, row / 'other-data')
                 parked_writers = []
                 parked_payloads = []
                 for i, path in enumerate(parked_paths):
@@ -769,6 +784,19 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     if changed:
                         old_generation = int.from_bytes(prior[slot][:8], 'little')
                         assert int.from_bytes(current[1 - slot][:8], 'little') == old_generation + 1
+                    def check_open(path, mode, result):
+                        probe = sp.run([sys.executable, __file__, 'probe-writable-open', path, mode],
+                                       capture_output=True, timeout=5)
+                        assert probe.returncode == 0 and probe.stdout == result, (probe.stdout, probe.stderr)
+
+                    if late_open:
+                        # Keep a nonempty file as the truncation witness.
+                        check_open(a.mount / 'guard', 'truncate', b'open error 11\n')
+                        assert (a.mount / 'guard').read_bytes() == guard
+                        assert choices() == current
+                        second = direct_writer(other, row / 'other-data', 'read-write')
+                        assert choices() == current
+                        print('new O_RDWR handle registered during selection; O_TRUNC refused with unchanged bytes', flush=True)
                     if not selector_loss:
                         second.stdin.write(b'g')
                         second.stdin.flush()
@@ -813,6 +841,9 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         assert worker.wait(timeout=5) == -signal.SIGKILL
                         assert select([waiter.stdout], [], [], 5)[0] and waiter.stdout.readline() == b'error 5\n'
                         assert held.wait(timeout=5) != 0 and second.wait(timeout=5) != 0
+                        if late_open:
+                            check_open(other, 'ordinary', b'open error 5\n')
+                            print('new O_RDWR open refused after provider loss', flush=True)
                         assert choices() == prior
                         a.kill()
                         peer.kill()
