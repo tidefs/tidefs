@@ -13651,6 +13651,19 @@ member unchanged. The parity gap is on the shipped path. Evidence
 manifest SHA-256:
 `7c6f53af4b1fa8f08612319a01770668a110febf65bbb14beb75ef03f95d06b6`.
 
+On the same `941c4ff45` CLI, fixed Linux `7.0.0-44-generic` and the
+repository's pinned xfstests revision, ext4 `generic/263` and `generic/647`
+passed in all six arms. The test and scratch volumes shared one live Pool
+owner or one OpenZFS pool on a fresh RAM-backed loop member in each arm.
+TideFS took 81.44, 29.92 and 22.38 seconds (median 29.92); OpenZFS took
+152.45, 10.89 and 13.16 seconds (median 13.16). The first pair was an
+outlier; the elapsed median ratio of 2.27 still misses 1.25. TideFS
+issued 7,725–7,729 backing flushes per run versus OpenZFS's 2,490–2,521.
+The delegated TideFS client terminated before the serving owner; the
+owner completed its final flush and left no disk, control slot or
+backing loop allocated. Evidence manifest SHA-256:
+`7b3ad528242d4578034c8be97cf5bf85872326580604f60733584ccb5dfd3428`.
+
 **Taken — session 926a, named ublk dataset `sync=disabled`.** Durable sync
 remains the default. An explicit dataset setting may acknowledge FLUSH and
 FUA without persisting the new writes; those writes may be lost in a crash.
