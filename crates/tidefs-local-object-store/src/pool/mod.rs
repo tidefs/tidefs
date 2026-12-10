@@ -19759,62 +19759,79 @@ mod tests {
     }
 
     #[test]
-    fn read_only_pool_open_refuses_partial_or_missing_topology_roster() {
-        let root = temp_dir("read-only-partial-topology-roster");
-        let _ = std::fs::remove_dir_all(&root);
-        let config = PoolConfig {
-            name: "read-only-partial-topology-roster".into(),
-            root_path: root.join("metadata"),
-            devices: vec![
-                regular_file_device_config(root.join("device-0.img")),
-                regular_file_device_config(root.join("device-1.img")),
-            ],
-        };
+    fn read_only_import_requires_a_complete_topology_or_durable_survivor_roster() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = two_regular_file_pool_config(dir.path());
+        #[cfg(target_os = "linux")]
+        if let Some(paths) = std::env::var_os("TIDEFS_TEST_READ_ONLY_ROSTER_MEMBERS") {
+            use std::os::unix::fs::FileTypeExt;
+            let paths: Vec<_> = std::env::split_paths(&paths).collect();
+            assert_eq!(paths.len(), config.devices.len());
+            for (device, path) in config.devices.iter_mut().zip(paths) {
+                assert!(path.metadata().unwrap().file_type().is_block_device());
+                device.path.clone_from(&path);
+                device.kind = DeviceKind::Block { path };
+                device.backing = DeviceBacking::BlockDevice;
+            }
+        }
         let options = test_options();
         let properties = PoolProperties {
             redundancy_policy: PoolRedundancyPolicy::replicated(2),
             ..PoolProperties::default()
         };
-        let pool = Pool::create(config.clone(), properties.clone(), &options)
-            .expect("create partial-roster fixture");
-        let mut label_bytes = vec![0u8; pool_label::POOL_LABEL_SIZE];
-        let mut label_file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(device_root_path(&config.devices[0]))
-            .unwrap();
-        label_file.read_exact(&mut label_bytes).unwrap();
-        let label = pool_label::decode_label(&label_bytes).unwrap();
-        let mut layout_bytes = [0u8; pool_label::POOL_LABEL_DEVICE_LAYOUT_V1_WIRE_SIZE];
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let key = ObjectKey::from_name(b"retained across read-only topology recovery");
+        let payload = b"exact receipt-backed payload";
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, payload).unwrap();
+        pool.sync_all().unwrap();
+        let mut layout_bytes = [0; pool_label::POOL_LABEL_DEVICE_LAYOUT_V1_WIRE_SIZE];
         encode_device_layout_v1(&pool.device_layouts[0], &mut layout_bytes);
-        let rosterless =
-            pool_label::seal_label_with_device_layout(label, Some(&layout_bytes)).unwrap();
-        let mut rosterless_bytes = [0u8; pool_label::POOL_LABEL_V1_WITH_DEVICE_LAYOUT_WIRE_SIZE];
-        pool_label::encode_label_with_device_layout(
-            &rosterless,
-            Some(&layout_bytes),
-            &mut rosterless_bytes,
-        )
-        .unwrap();
-        label_file.seek(SeekFrom::Start(0)).unwrap();
-        label_file.write_all(&rosterless_bytes).unwrap();
-        label_file.sync_all().unwrap();
-        drop(label_file);
         drop(pool);
 
-        assert_invalid_options_reason_contains(
-            Pool::open_read_only_existing(config.clone(), properties.clone(), &options),
-            "feature flags mismatch across devices",
-        );
+        let mut label_file = fs::OpenOptions::new().read(true).write(true)
+            .open(device_root_path(&config.devices[0])).unwrap();
+        let label_size = pool_label::POOL_LABEL_SIZE;
+        let backup = label_file.seek(SeekFrom::End(0)).unwrap() - label_size as u64;
+        let all_labels = || {
+            config.devices.iter().map(|device| {
+                let mut file = fs::File::open(device_root_path(device)).unwrap();
+                let mut primary = vec![0; label_size];
+                let mut backup = vec![0; label_size];
+                file.read_exact(&mut primary).unwrap();
+                file.seek(SeekFrom::End(-(label_size as i64))).unwrap();
+                file.read_exact(&mut backup).unwrap();
+                (primary, backup)
+            }).collect::<Vec<_>>()
+        };
+        let label = pool_label::decode_label(&all_labels()[0].0).unwrap();
+        let rosterless = pool_label::seal_label_with_device_layout(label, Some(&layout_bytes)).unwrap();
+        let mut rosterless_bytes = vec![0; label_size];
+        pool_label::encode_label_with_device_layout(&rosterless, Some(&layout_bytes),
+            &mut rosterless_bytes[..pool_label::POOL_LABEL_V1_WITH_DEVICE_LAYOUT_WIRE_SIZE]).unwrap();
+        let mut set_rosterless = |offset| {
+            label_file.seek(SeekFrom::Start(offset)).unwrap();
+            label_file.write_all(&rosterless_bytes).unwrap();
+            label_file.sync_all().unwrap();
+        };
+        set_rosterless(0);
+        let labels = all_labels();
+        let open = |config| Pool::open_read_only_existing(config, properties.clone(), &options);
+        let recovered = open(config.clone()).expect("complete family survives in the backup labels");
+        let (actual, selected) = recovered.get_with_current_receipt(IoClass::Data, key).unwrap().unwrap();
+        assert_eq!(actual, payload);
+        assert_eq!(selected, receipt);
+        drop(recovered);
+        assert_eq!(all_labels(), labels, "read-only recovery must not repair labels");
 
-        let mut degraded_without_roster = config;
-        degraded_without_roster.devices.truncate(1);
-        assert_invalid_options_reason_contains(
-            Pool::open_read_only_existing(degraded_without_roster, properties, &options),
-            "degraded pool import requires a durable topology roster",
-        );
-
-        let _ = std::fs::remove_dir_all(&root);
+        // The first member now has no roster in either copy. No complete
+        // family can mask the disagreement with the second member.
+        set_rosterless(backup);
+        let labels = all_labels();
+        assert_invalid_options_reason_contains(open(config.clone()), "feature flags mismatch across devices");
+        let mut survivor = config.clone();
+        survivor.devices.truncate(1);
+        assert_invalid_options_reason_contains(open(survivor), "degraded pool import requires a durable topology roster");
+        assert_eq!(all_labels(), labels, "refused imports must not write labels");
     }
 
     #[test]
