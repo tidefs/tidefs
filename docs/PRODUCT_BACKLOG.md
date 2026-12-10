@@ -1461,6 +1461,15 @@ full-manifest work and serialized create path instead.
 QA log SHA-256:
 `48714e12a347cb94425c186ba7d12ad41f25025420654204e534914b59adb9f1`.
 
+**Taken — session three, in-memory mounted manifest sealing.** Check the
+exact selected staged and predecessor pages against the logical bytes just
+signed by the writer, instead of reassembling and hashing a second copy.
+Keep missing, reordered or substituted pages and wrong-role dependencies
+as hard refusals. Own filesystem persistence's private staging and manifest
+framing; leave cold root authentication, Pool barriers, mounted mutation
+admission and the stream format unchanged. Compare installed wide-directory
+sync and exact reopen against the current carrier.
+
 **Completed — smaller manifest rewrites for mounted directory sync.**
 Page manifests above 512 KiB, with aligned row spans of at most 256 KiB.
 Reuse still requires an exact match to an authenticated predecessor page.
