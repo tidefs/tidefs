@@ -5955,6 +5955,12 @@ including the full allocation record. Loop reads stayed low in the timing
 runs. This identifies warm read amplification without qualifying new cache
 policy or changing the runtime.
 
+**Taken — Pool cache delivery, positioned read buffer:** let the leased raw
+reader keep the buffer it already read and verified, instead of allocating
+and copying a second full payload. Check ordinary standalone 4 KiB ublk
+reads, allocation counts, and corruption outside the returned block.
+This does not change relocation, receipt observations, or the on-disk format.
+
 The warm zvol alone still fails the timing noise gate on shared Linux QA.
 Four batches of 4,096 exact direct reads each used a 512 KiB working set,
 4 KiB volume blocks, checksums on, compression off, and `sync=standard`.
