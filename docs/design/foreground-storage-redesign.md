@@ -2731,10 +2731,18 @@ release, media barriers, and carrier behavior are outside that model.
   predecessor/snapshot guards, then reuse the region and reopen again.
   Distinguish VM power cut, owner kill, and physical-drive behavior.
   The [buffered singleton experiment](../../validation/performance/hosted-singleton/BUFFERED-SELECTION.md)
-  passes the cut with A held before its body write. It does not show that
-  B can publish while A holds the receipt frontier or a selector. Keep
-  those two cases separate: a single ordered selector may have to finish
-  before B can publish, but it must not block B's independent body I/O.
+  passes the cut with A held before its body write. The
+  [canonical selector hold](../../validation/performance/hosted-singleton/SELECTOR-HOLD.md)
+  fails the same-mount progress gate at a different boundary: B waits in
+  the kernel before its WRITE reaches the owner. Merely sending selector
+  I/O to the host provider and joining inside the FUSE callback cannot fix
+  this. First detach a bounded exact selector continuation after prepare;
+  keep the one publication ticket and append exclusion, and let an
+  independent reserved body install without borrowing either. On return,
+  recheck the owner, member, selector generation, prepared receipt birth,
+  and both exact copy results before applying the selection. A second
+  root selection or barrier acknowledgment still waits, not a second
+  body's disjoint write and readback.
 - **Qualify cost and exit the old path.** On matched disposable storage,
   alternate current TideFS, redesigned TideFS and OpenZFS per the
   [performance policy](../TEST_SIGNAL_POLICY.md#performance-acceptance).
