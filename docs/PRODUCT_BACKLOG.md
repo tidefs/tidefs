@@ -15931,12 +15931,9 @@ writer returned. `VolumeEnrollment.v` checks the transitions assuming
 ordered durable publication; the tests did not cut at an individual storage
 instruction or qualify physical RDMA.
 
-**Taken — session six, replicated block reopen regression only.**
-The `replicated_publications_reopen_once_with_exact_history_and_bytes`
-Runtime test still invokes bootstrap on already-enrolled media after
-reopen and fails on unchanged `master`. Keep the refusal; check the
-existing journal identity and commit history at reopen instead. This is a
-stale test call, not a failure of the installed voter enrollment gate above.
+The Runtime reopen regression checks the selected journal identity and
+commit history on used media. Calling bootstrap again must fail without
+replacing the binding or changing the published history or data.
 
 **Canonical block journals seal the initial roster.** `098353ee2` refuses
 roster drift on reopen and rejects consensus messages from conflicting

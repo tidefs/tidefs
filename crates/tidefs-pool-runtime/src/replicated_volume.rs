@@ -328,10 +328,11 @@ mod tests {
         let mut owner = runtime(dir.path());
         let id = create_volume(&mut owner, "vol", 61);
         let seed = owner.dataset_root(id).unwrap().digest;
+        let journal = [42; 32];
         let mut stale = owner.open_volume("vol").unwrap();
         stale.write_blocks(&owner, 2, &[8; 4096]).unwrap();
         owner
-            .bind_replicated_volume("vol", *id.as_bytes(), seed, [42; 32])
+            .bind_replicated_volume("vol", *id.as_bytes(), seed, journal)
             .unwrap();
         assert!(stale.flush(&mut owner).is_err());
         assert!(owner.open_volume_export("vol").is_err());
@@ -368,9 +369,15 @@ mod tests {
         drop(owner);
 
         let mut owner = runtime(dir.path());
-        owner
-            .bind_replicated_volume("vol", *id.as_bytes(), seed, [42; 32])
-            .unwrap();
+        assert!(owner
+            .bind_replicated_volume("vol", *id.as_bytes(), seed, journal)
+            .is_err());
+        assert_eq!(
+            owner
+                .replicated_volume_journal("vol", *id.as_bytes(), seed)
+                .unwrap(),
+            Some(journal)
+        );
         assert_eq!(
             owner.replicated_volume_history().unwrap(),
             vec![
