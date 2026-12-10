@@ -670,6 +670,30 @@ immutable batch and return verified evidence to the same owner. Do not
 infer that the append's barrier also covers later metadata or selector
 writes.
 
+#### Make large scratch retention optional
+
+Lend the empty append allocation only to a fresh read of the completed
+batch after its barrier. Return it after the readback evidence is consumed
+or invalidated. An allocation is not evidence that the media contains
+the expected bytes.
+
+Release large empty allocations unless the host can charge them to a
+bounded idle cache. Keep that charge separate from the live batch's
+scratch, queue slots, and completion reserve. On a host without a shared
+idle budget, release the allocation; do not grant the same idle allowance
+to every Pool or process. Evict only empty allocations, never a buffer
+still needed by an append, a read, or recovery. A cache miss must not
+change write admission, wait under the Pool owner, or weaken `fsync`.
+
+Always releasing the large allocation removed about 96 MiB of idle
+append capacity across three mounted Pools, but forced a busy Pool to
+rebuild that allocation for every batch. See the [retention comparison](../../validation/performance/hosted-singleton/DIRECT-INGEST.md#release-oversized-idle-scratch).
+First test exact sizing from the admitted frame and tail lengths: it
+can reduce live memory even on a host without a cache. Then compare a
+shared cache only if repeated checkpoint-sized batches need it. Measure
+retained and live capacity, allocation churn, and sync tails at equal
+guarantees. Neither experiment closes the matched OpenZFS gate.
+
 ### Authenticate an exact extent with one payload hash
 
 Start with a whole, plain data extent on one raw member. The authenticated
