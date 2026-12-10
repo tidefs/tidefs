@@ -1186,16 +1186,17 @@ fn dispatch_request(
     }
 
     #[cfg(target_os = "linux")]
-    let mounted_device_change = match request.command {
-        LivePoolAdminCommand::DeviceRemove => Some("removal"),
-        LivePoolAdminCommand::DeviceReplace => Some("replacement"),
+    let mounted_mutation = match request.command {
+        LivePoolAdminCommand::DeviceRemove => Some("device removal"),
+        LivePoolAdminCommand::DeviceReplace => Some("device replacement"),
+        LivePoolAdminCommand::PoolRepair => Some("repair"),
         _ => None,
     };
     // Lock block admission before the filesystem inventory, as export does.
     // Keep both guards through dispatch so no sibling can attach while the
-    // owner relocates receipts and selects a new topology.
+    // owner repairs or relocates selected receipts.
     #[cfg(all(target_os = "linux", feature = "block-volume"))]
-    let topology_exports = if mounted_device_change.is_some()
+    let topology_exports = if mounted_mutation.is_some()
         && matches!(admin, LiveOwnerAdmin::Fuse { .. })
     {
         let Ok(exports) = block_export.state.lock() else {
@@ -1221,7 +1222,11 @@ fn dispatch_request(
             let Ok(mounts) = mounts.lock() else {
                 return LivePoolAdminResponse::error(1, "secondary filesystem mount lock poisoned");
             };
-            if let Some(operation) = mounted_device_change.filter(|_| mounts.managed_root) {
+            if let Some(operation) = mounted_mutation.filter(|_| mounts.managed_root) {
+                // Preserve the typed refusal for an explicitly read-only import.
+                if let Some(response) = read_only_pool_repair_gate(&request, manifest) {
+                    return response;
+                }
                 if shutdown.load(Ordering::Acquire)
                     || manifest.read_only
                     || !mounts.sole_writable_root_is_serving()
@@ -1240,7 +1245,7 @@ fn dispatch_request(
                 }) {
                     return LivePoolAdminResponse::error(
                         1,
-                        format!("device {operation} requires all block attachments to be closed cleanly"),
+                        format!("{operation} requires all block attachments to be closed cleanly"),
                     );
                 }
             } else if !mounts.mounts.is_empty() {

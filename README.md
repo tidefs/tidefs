@@ -343,6 +343,13 @@ changes after the snapshot. The offline procedure also works for filesystems
 mounted with `--writeback-cache`, which refuse live rollback. Reopen the Pool
 with `tidefsctl pool import` to use the restored filesystem.
 
+To repair a damaged copy in a mounted local mirror, keep the writable root
+mounted and close other filesystem mounts and block attachments. Run
+`tidefsctl pool scrub POOL` to inspect findings without repairing them, then
+`tidefsctl pool repair POOL` to request repair. The owner checks that exactly
+one replica is damaged and that it can verify a clean source before writing.
+A read-only import cannot repair.
+
 The current source also implements one bounded pilot lifecycle operation:
 `tidefsctl device remove` can route to the reachable mounted local owner of a
 Pool with one mounted filesystem, its data-retaining snapshot-table snapshots

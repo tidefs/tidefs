@@ -13,7 +13,8 @@ import time
 
 parser = argparse.ArgumentParser()
 parser.add_argument('binary', type=Path)
-parser.add_argument('expected_threads', type=int, choices=[0, 2])
+parser.add_argument('expected_threads', type=int, choices=[0, 2], nargs='?',
+                    help='also assert the number of verification workers after repair')
 args = parser.parse_args()
 ctl = args.binary.resolve(strict=True)
 env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
@@ -42,7 +43,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-repair-wave-') as scratch:
     def mount_pool(*flags):
         global child
         with log.open('wb') as out:
-            child = sp.Popen([ctl, 'pool', 'mount', name, mount, *flags, '--devices', *members],
+            child = sp.Popen([ctl, 'pool', 'import', name, '--foreground', '--mountpoint', mount, *flags, '--devices', *members],
                               stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, env=env)
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline and child.poll() is None:
@@ -71,6 +72,13 @@ with tempfile.TemporaryDirectory(prefix='tidefs-repair-wave-') as scratch:
                 result.append(label)
         return sorted(result)
 
+    def media_hashes():
+        result = []
+        for member in members:
+            with member.open('rb') as f:
+                result.append(hashlib.file_digest(f, 'sha256').hexdigest())
+        return result
+
     def damage(member, index):
         needle = payload[index*chunk+633:index*chunk+697]
         with member.open('r+b',buffering=0) as f, mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as media:
@@ -93,13 +101,17 @@ with tempfile.TemporaryDirectory(prefix='tidefs-repair-wave-') as scratch:
         finally: os.close(fd)
         cli('snapshot','create',name+'@before')
         assert not threads()
+        before_clean = media_hashes()
         clean = cli('pool','repair',name,'--json',code=1)
-        assert clean['state_source']=='live-owner' and not clean['repair_attempted'], clean
-        assert not threads(), threads()
+        assert clean.get('state_source') == 'live-owner' and not clean['repair_attempted'], clean
+        assert clean['refusal']['code'] == 'no-repair-needed' and clean['initial_scrub']['pass'], clean
+        assert not threads() and media_hashes() == before_clean
         damage(members[1],1)
+        damaged = media_hashes()
+        assert damaged[0] == before_clean[0] and damaged[1] != before_clean[1]
         scrub = cli('pool','scrub',name,'--json',code=1)
         assert not scrub['pass'] and not scrub['repair_attempted'], scrub
-        assert not threads(), threads()
+        assert not threads() and media_hashes() == damaged
         start = time.monotonic()
         repair = cli('pool','repair',name,'--json')
         elapsed = (time.monotonic()-start)*1000
@@ -110,10 +122,16 @@ with tempfile.TemporaryDirectory(prefix='tidefs-repair-wave-') as scratch:
         assert repair['reconciled_current_manifest_count']==1 and repair['reconciled_snapshot_manifest_count']==1, repair
         assert repair['authenticated_root_published'] and repair['re_scrub']['pass'], repair
         labels = threads()
-        assert len(labels)==args.expected_threads, labels
+        if args.expected_threads is not None:
+            assert len(labels) == args.expected_threads, labels
         export_pool()
         mount_pool('--read-only')
         assert filename.read_bytes()==payload
+        before_readonly = media_hashes()
+        readonly = cli('pool','repair',name,'--json',code=1)
+        assert readonly.get('state_source') == 'live-owner' and not readonly['repair_attempted'], readonly
+        assert readonly['refusal']['code'] == 'read-only-owner', readonly
+        assert media_hashes() == before_readonly and not threads()
         assert cli('pool','scrub',name,'--json')['pass']
         assert cli('snapshot','scrub',name+'@before','--json')['pass']
         export_pool()

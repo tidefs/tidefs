@@ -154,7 +154,7 @@ Proof. reflexivity. Qed.
 
 (* Managed import records the root carrier in the filesystem inventory. Its
    registered identity must match the one visible to the owner at admission.
-   For removal and replacement, hold both inventories, preventing a carrier from
+   For removal, replacement, and repair, hold both inventories, preventing a carrier from
    being admitted before the mutation completes. *)
 Inductive TopologyCarrier := WritableRoot | ReadOnlyRoot | OtherFilesystem.
 
@@ -186,17 +186,17 @@ Qed.
 Print Assumptions managed_topology_requires_exact_sole_writable_root.
 
 (* These are the only commands that can use the managed-root exception to
-   the secondary-mount guard. Rebuild and repair keep their separate rules. *)
+   the secondary-mount guard. Rebuild keeps its separate rule. *)
 Inductive MountedTopologyCommand := RemoveDevice | ReplaceDevice | RebuildDevice | RepairPool.
 
 Definition uses_managed_root_gate (command : MountedTopologyCommand) : bool :=
-  match command with RemoveDevice | ReplaceDevice => true | _ => false end.
+  match command with RemoveDevice | ReplaceDevice | RepairPool => true | _ => false end.
 
-Theorem managed_root_exception_is_removal_or_replacement command :
-  uses_managed_root_gate command = true <-> command = RemoveDevice \/ command = ReplaceDevice.
+Theorem managed_root_exception_excludes_rebuild command :
+  uses_managed_root_gate command = true <-> command <> RebuildDevice.
 Proof. destruct command; intuition discriminate. Qed.
 
-Theorem managed_remove_and_replace_share_admission
+Theorem managed_relocation_and_repair_share_admission
     command filesystems visible serving closing failed_fs_close block_owned failed_block_close :
   uses_managed_root_gate command = true ->
   (managed_topology_admission filesystems visible serving closing failed_fs_close
@@ -206,5 +206,22 @@ Theorem managed_remove_and_replace_share_admission
    failed_block_close = false).
 Proof. intros _. apply managed_topology_requires_exact_sole_writable_root. Qed.
 
-Print Assumptions managed_root_exception_is_removal_or_replacement.
-Print Assumptions managed_remove_and_replace_share_admission.
+Print Assumptions managed_root_exception_excludes_rebuild.
+Print Assumptions managed_relocation_and_repair_share_admission.
+
+(* An import admitted as read-only has no repair write authority even if
+   a carrier is reported writable. A read-only root also refuses through
+   the inventory gate when the import itself was writable. *)
+Definition managed_repair_admission import_read_only filesystems
+    visible serving closing failed_fs_close block_owned failed_block_close :=
+  andb (negb import_read_only)
+    (managed_topology_admission filesystems visible serving closing failed_fs_close
+       block_owned failed_block_close).
+
+Theorem managed_repair_denies_read_only_owner
+    filesystems visible serving closing failed_fs_close block_owned failed_block_close :
+  managed_repair_admission true filesystems visible serving closing failed_fs_close
+    block_owned failed_block_close = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions managed_repair_denies_read_only_owner.

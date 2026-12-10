@@ -5,17 +5,20 @@ Run this fixture as root in a disposable Linux guest with `/dev/fuse`,
 on two private sparse images. It does not use any existing Pool.
 
 ```sh
-python3 validation/mounted-repair-workers/run.py /path/to/tidefsctl 2
+python3 validation/mounted-repair-workers/run.py /path/to/tidefsctl
 ```
 
-The fixture checks that a clean repair request refuses without starting
-workers. It then damages one exact copy of a file chunk and checks that
-scrub reports a fault without repairing it. Live repair must use the
+The fixture uses `pool import --foreground`. It checks that a clean repair
+request refuses without starting workers or changing either member. It then
+damages one exact copy of a file chunk and checks that scrub detects the fault
+without changing either member. Live repair must use the
 clean mirror target, advance the receipt, and reconcile both the live
 manifest and the retained snapshot. A read-only reopen verifies the file
-bytes and both scrub reports. The test samples the scrub/repair thread
+bytes, the typed nonwriting refusal of repair, and both scrub reports. The test samples the scrub/repair thread
 names before and after the request; it does not claim that repair writeback
 runs on those workers.
 
-For paired timing, alternate the candidate and an otherwise matching
-reference build on the same guest. Pass `0` for the serial reference.
+Worker admission is not a condition of the correctness check. To check a
+specific execution path, append `2` to require two verification workers or
+`0` to require inline verification. For paired timing, alternate the candidate
+and an otherwise matching reference build on the same guest.
