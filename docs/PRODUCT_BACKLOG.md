@@ -18289,6 +18289,18 @@ publication credit and body placement together at the third frontier, then
 recheck both after each selection. The two-file recovery result is not a
 pass for the pinned row or the six-copy harness.
 
+**Taken — session three, incremental released-body allocation.** Reuse the
+existing exact released-range Pool pilot without scanning all retained
+history for each admission. Derive writable ranges at replay, exclude the
+control run and both selector choices, and debit whole frames during a
+bounded admission. Return abandoned reservations only after the writer is
+finished; return selected addresses only after the existing exact durable
+retirement. Test repeated release and reuse, no-fit before writes, retained
+ranges and writable/cold reopen on a real member. This owns byte placement,
+not the selected mapping/allocation encoding, receipts, or mounted demand.
+Do not change the recovery reserve or ship the private replay format from
+this experiment on its own.
+
 **Taken — session three, paired placement for mounted refill:** build a
 bounded raw allocator search for two complete framed demands. The second
 checkpoint must stage its descriptor and whole copies outside the first
