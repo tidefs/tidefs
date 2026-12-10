@@ -197,6 +197,12 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-receipt-resumed-selector', 'detached-file-receipt-resumed-selector-control',
                     'detached-file-mounted-selector-open', 'detached-file-mounted-selector-open-loss',
                     'detached-file-mounted-selector-queued', 'detached-file-mounted-selector-queued-loss',
+                    'detached-file-mounted-selector-prepare-release',
+                    'detached-file-mounted-selector-prepare-provider-loss',
+                    'detached-file-mounted-selector-drain-release',
+                    'detached-file-mounted-selector-drain-cut',
+                    'detached-file-mounted-selector-drain-provider-loss',
+                    'detached-file-mounted-selector-prepare-cut',
                     'detached-file-mounted-selector-release', 'detached-file-mounted-selector-first-cut',
                     'detached-file-mounted-selector-second-cut', 'detached-file-mounted-selector-lose-first',
                     'detached-file-host-selector-release', 'detached-file-host-selector-first-cut',
@@ -210,9 +216,12 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-leaf', 'detached-file-leaf-control', 'detached-file-leaf-corrupt')
 detached_file = scenario.startswith('detached-file')
 mounted_selector = scenario.startswith('detached-file-mounted-selector')
-late_open = '-selector-open' in scenario
+dependency_drain = '-selector-drain-' in scenario
+checkpoint_prepare = '-selector-prepare-' in scenario or dependency_drain
+late_open = '-selector-open' in scenario or checkpoint_prepare
 queued_selector = '-selector-queued' in scenario or scenario.endswith('-selector-open-loss')
 queued_loss = queued_selector and scenario.endswith('-loss')
+prepare_loss = checkpoint_prepare and scenario.endswith('-provider-loss')
 resumed_selector = scenario.startswith('detached-file-receipt-resumed-selector')
 resumed_control = resumed_selector and scenario.endswith('-control')
 host_selector = mounted_selector or scenario.startswith('detached-file-host-selector')
@@ -357,6 +366,10 @@ class Pool:
                              TIDEFS_TEST_DEFER_FILE_BARRIERS='1', TIDEFS_TEST_DEFER_SELECTOR='1')
         if mounted_selector and self.member.parent.name == 'a' and '--read-only' not in flags:
             mount_env['TIDEFS_TEST_DEFER_SELECTOR'] = '1'
+            if checkpoint_prepare:
+                mount_env['TIDEFS_TEST_DEFER_CHECKPOINT_PREPARE'] = '1'
+            if dependency_drain:
+                mount_env['TIDEFS_TEST_DEFER_DEPENDENCY_DRAIN'] = '1'
         if host_selector:
             mount_env.pop('TIDEFS_TEST_STALL_SELECTOR_COPY', None)
         if input_budget:
@@ -514,6 +527,12 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                                TIDEFS_TEST_STALL_SELECTOR_COPY='2' if scenario.endswith('-second-cut') or selector_loss else '1')
             if selector_loss:
                 service_env['TIDEFS_TEST_LOSE_FIRST_SELECTOR'] = '1'
+        if checkpoint_prepare:
+            service_env.pop('TIDEFS_TEST_STALL_SELECTOR_COPY', None)
+            service_env.update(TIDEFS_TEST_STALL_WRITE_TAG='TFSPOOL1',
+                               TIDEFS_TEST_OBSERVE_SELECTOR_START=str(row / 'selector-start'))
+            if dependency_drain:
+                service_env.update(TIDEFS_TEST_STALL_MEMBER_SYNC='1', TIDEFS_TEST_STALL_WRITE_TAG='not-the-record-in-this-fixture')
         if manifest_hold:
             service_env['TIDEFS_TEST_STALL_WRITE_TAG'] = 'VFSCMAN2'
         if receipt_media_cut:
@@ -601,7 +620,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                             barrier_rows.append((proc, path, op))
                         else:
                             extra_barriers.append(proc)
-                held = direct_writer(first, row / 'held-data', *(['sync-error'] if selector_loss else []))
+                held = direct_writer(first, row / 'held-data', *(['sync-error'] if selector_loss or prepare_loss else []))
                 if leaf_receipt:
                     arm.touch()
                     held.stdin.write(b'g')
@@ -775,9 +794,18 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     until(lambda: ready.is_file() and ready.stat().st_size != 0, held)
                     offset, width = map(int, ready.read_text().split())
                     assert arrived(held, 20, a_inode)  # FUSE_FSYNC
-                    assert offset in (282624, 286720) and width == 80
-                    slot = int(offset == 286720)
                     current = choices()
+                    if dependency_drain:
+                        assert (offset, width) == (0, 0) and current == prior
+                        until(lambda: 'dependency drain member barrier queued' in a.log.read_text(), held)
+                        assert not (row / 'selector-start').exists()
+                    elif checkpoint_prepare:
+                        assert width > 80 and current == prior
+                        until(lambda: f'raw checkpoint prepare queued offset={offset} len={width}' in a.log.read_text(), held)
+                        assert not (row / 'selector-start').exists()
+                    else:
+                        assert offset in (282624, 286720) and width == 80
+                    slot = int(offset == 286720)
                     assert current[slot] == prior[slot]
                     changed = int(scenario.endswith('-second-cut') or selector_loss)
                     assert sum(before != after for before, after in zip(prior, current)) == changed
@@ -836,6 +864,32 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         assert not arrived(second, 16, b_inode), 'B reached the owner while A held the selector'
                         assert not sibling.exists(), 'B reached the member while A held the selector'
                     assert choices() == current
+                    if checkpoint_prepare:
+                        assert not (row / 'selector-start').exists()
+                    if prepare_loss:
+                        worker.kill()
+                        assert worker.wait(timeout=5) == -signal.SIGKILL
+                        assert select([held.stdout], [], [], 5)[0]
+                        assert held.stdout.readline() == b'sync error and fenced retry\n'
+                        assert held.wait(timeout=5) == 0 and second.wait(timeout=5) != 0
+                        check_open(other, 'ordinary', b'open error 5\n')
+                        assert choices() == prior and not (row / 'selector-start').exists()
+                        a.kill()
+                        peer.kill()
+                        for lane in ('read', 'write'):
+                            (directory / lane).unlink()
+                        worker = sp.Popen([service, directory, '2', '2'], env=env)
+                        until(lambda: all((directory / lane).is_socket() for lane in ('read', 'write')), worker)
+                        a.start('--read-only')
+                        a.exact()
+                        assert first.read_bytes() == other.read_bytes() == b''
+                        a.export()
+                        peer.start('--read-only')
+                        peer.exact()
+                        assert peer_path.read_bytes() == other_payload
+                        peer.export()
+                        print(f'{scenario}: provider loss refused fsync and retry; predecessor and peer reopened exactly', flush=True)
+                        raise SystemExit(0)
                     if queued_loss:
                         worker.kill()
                         assert worker.wait(timeout=5) == -signal.SIGKILL
@@ -934,6 +988,8 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         release.write(b'g')
                         out, err = held.communicate(timeout=10)
                         assert held.returncode == 0 and out == b'sync\n', (out, err)
+                        if checkpoint_prepare:
+                            assert (row / 'selector-start').exists()
                         assert select([second.stdout], [], [], 6)[0] and second.stdout.readline() == b'write\n'
                         assert arrived(second, 16, b_inode) and sibling.exists()
                         second.stdin.write(b's')

@@ -84,6 +84,14 @@ static void stall_member(int fd, off64_t offset, size_t count) {
     wait_gate(ready, release, offset, count);
 }
 
+/* Hold only the full member barrier on the shared write lane. */
+int fsync(int fd) {
+    int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
+    if (!real) _exit(196);
+    if (getenv("TIDEFS_TEST_STALL_MEMBER_SYNC")) stall_member(fd, 0, 0);
+    return real(fd);
+}
+
 /* Stop one large raw record, not its header or placement receipt. */
 ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
     ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
@@ -167,6 +175,12 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
     const char *selector = getenv("TIDEFS_TEST_STALL_SELECTOR_COPY");
     const int selector_write = selector && count == 80 && (offset == 282624 || offset == 286720) &&
         arm_file && !access(arm_file, F_OK) && matches_member(fd, getenv("TIDEFS_TEST_STALL_MEMBER"));
+    const char *selected = getenv("TIDEFS_TEST_OBSERVE_SELECTOR_START");
+    if (selected && count == 80 && (offset == 282624 || offset == 286720) &&
+        arm_file && !access(arm_file, F_OK) && matches_member(fd, getenv("TIDEFS_TEST_STALL_MEMBER"))) {
+        int marker = open(selected, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+        if (marker >= 0 ? close(marker) : errno != EEXIST) _exit(197);
+    }
     static unsigned copies;
     if (selector_write) {
         unsigned copy = ++copies;
