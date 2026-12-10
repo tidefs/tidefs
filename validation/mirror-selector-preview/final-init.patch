@@ -1,0 +1,21 @@
+--- a/probe/init
++++ b/probe/init
+@@ -56,0 +57,4 @@
++            start "$@"
++            consumer seed /dev/ublkb0
++            stop "$@"
++            tidefsctl snapshot create "$pool/v@before" --devices "$@"
+@@ -59 +62,0 @@
+-            consumer seed /dev/ublkb0
+@@ -70,6 +73,5 @@
+-        recover) start "$@"; consumer check-new /dev/ublkb0; stop "$@" ;;
+-        refuse)
+-            before=$(sha256sum "$@")
+-            if tidefsctl block attach "$pool/v" --devices "$@" --queue-depth 8 >/owner.log 2>&1; then exit 14; fi
+-            [ ! -e /dev/ublkb0 ]; [ ! -e /sys/class/ublk-char/ublkc0 ]
+-            [ "$(sha256sum "$@")" = "$before" ]; echo M2:damaged-lagging-prepare-refused ;;
++        recover)
++            start "$@"; consumer check-new /dev/ublkb0; stop "$@"
++            tidefsctl snapshot rollback "$pool/v@before" --devices "$@"
++            start "$@"; consumer check-old /dev/ublkb0; stop "$@"
++            echo M2:retained-snapshot-64MiB-exact ;;

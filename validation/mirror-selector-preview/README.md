@@ -26,3 +26,14 @@ session's disposable QA machine, not public prerequisites. The two
 archived candidate; place patched `run.py` under `run-s6-qa.py` for the
 recorded `mixed-check` wrapper. The standalone injector does not run
 for timing or mixed probes.
+
+## Final drain preview
+
+Apply `final-*.patch` to a disposable copy of `probe/`. This targets the
+installed `157912f65` final-drain preview against `5f3aa7b9b`. With all
+four selector copies read back, the injector parks one member before
+its final reclaim row, and stops at the other member's readback or
+injects a final `fsync` error. The host checks both selector pairs and, in
+each cut, the one-sided exact replacement receipt. The next boot checks
+the entire live image and the retained snapshot via offline rollback.
+The fixture is compiled; full carrier verification is pending.

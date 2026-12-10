@@ -1,0 +1,160 @@
+--- a/probe/stall.c
++++ b/probe/stall.c
+@@ -5,0 +6 @@
++#include <stdatomic.h>
+@@ -11,0 +13 @@
++static atomic_uint selected[2];
+@@ -13,3 +15,5 @@
+-static _Thread_local int mine;
+-static _Thread_local int second;
+-static _Thread_local off64_t slot;
++static _Thread_local int final_fd = -1;
++static _Thread_local int final_readback = -1;
++static _Thread_local off64_t final_row;
++static _Thread_local unsigned char row_key[32];
++static _Thread_local unsigned copy_number;
+@@ -16,0 +21,2 @@
++static _Thread_local off64_t slot;
++
+@@ -24,4 +30,9 @@
+-    if (fstat(fd, &s) || !S_ISBLK(s.st_mode) || stat("/dev/vda", &a) || stat("/dev/vdb", &b)) _exit(71);
+-    if (s.st_rdev == a.st_rdev) return 1;
+-    if (s.st_rdev == b.st_rdev) return 2;
+-    _exit(72);
++    if (fstat(fd, &s) || !S_ISBLK(s.st_mode)) return -1;
++    if (stat("/dev/vda", &a) || stat("/dev/vdb", &b)) _exit(71);
++    if (s.st_rdev == a.st_rdev) return 0;
++    if (s.st_rdev == b.st_rdev) return 1;
++    return -1;
++}
++static void signal_peer(const char *path) {
++    int flag = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
++    if (flag < 0 || close(flag)) _exit(72);
+@@ -30 +41 @@
+-    for (unsigned i = 0; i < 1000; ++i) {
++    for (unsigned i = 0; i < 4000; ++i) {
+@@ -36,6 +47,3 @@
+-static void inject(const char *msg) {
+-    mark(msg);
+-    int flag = open("/primary-failed", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+-    if (flag < 0 || close(flag)) _exit(77);
+-    errno = EIO;
+-}
++static int active_member(void) { return exists("/select-b") || exists("/fault-b"); }
++static int faulted(void) { return exists("/fault-a") || exists("/fault-b"); }
++
+@@ -45,27 +53,8 @@
+-    if (count != 80 || (off != 282624 && off != 286720) || !exists("/select-armed"))
+-        return real(fd, buf, count, off);
+-    uint64_t generation, birth; memcpy(&generation, buf, 8); memcpy(&birth, (const char *)buf+8, 8);
+-    generation = le64toh(generation); birth = le64toh(birth);
+-    if (!generation || !birth) _exit(75);
+-    second = off != 282624 + (off64_t)(generation & 1) * 4096;
+-    int sync_fault = exists("/fault-b");
+-    int active = (sync_fault || exists("/select-b")) ? 2 : 1;
+-    int fault = sync_fault || exists("/fault-a");
+-    mine = member(fd) == active;
+-    if (second && (!fault || mine)) _exit(80);
+-    if (!mine && !second) {
+-        int flag = open("/peer-parked", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+-        if (flag < 0 || close(flag)) _exit(76);
+-        if (!fault) for (;;) pause();
+-        wait_for("/primary-failed");
+-        usleep(30000);
+-    } else if (mine) {
+-        wait_for("/peer-parked");
+-        if (fault && !sync_fault) {
+-            inject("selector-primary-a-write-eio");
+-            return -1;
+-        }
+-    }
+-    ssize_t n = real(fd, buf, count, off);
+-    if (n == (ssize_t) count) {
+-        selector = fd; slot = off; memcpy(expected, buf, sizeof expected);
++    ssize_t done = real(fd, buf, count, off);
++    if (done == 80 && count == 80 && (off == 282624 || off == 286720) &&
++        exists("/select-armed") && member(fd) >= 0) {
++        uint64_t generation, birth;
++        memcpy(&generation, buf, 8); memcpy(&birth, (const char *)buf+8, 8);
++        if (!le64toh(generation) || !le64toh(birth) || selector != -1) _exit(75);
++        copy_number = off == 282624 + (off64_t)(le64toh(generation) & 1) * 4096 ? 1 : 2;
++        slot = off; selector = fd; memcpy(expected, buf, sizeof expected);
+@@ -73 +62 @@
+-    return n;
++    return done;
+@@ -78,6 +67 @@
+-    if (!real || !get) _exit(78);
+-    if (fd == selector && mine && exists("/fault-b")) {
+-        selector = -1;
+-        inject("selector-primary-b-sync-eio");
+-        return -1;
+-    }
++    if (!real || !get) _exit(76);
+@@ -87,6 +71,2 @@
+-    if (get(fd, got, sizeof got, slot) != sizeof got || memcmp(got, expected, sizeof got)) _exit(79);
+-    selector = -1;
+-    if (mine) {
+-        mark(exists("/select-b") ? "exact-first-selector-b" : "exact-first-selector-a");
+-        for (;;) pause();
+-    } else if (second) {
++    if (get(fd, got, sizeof got, slot) != sizeof got || memcmp(got, expected, sizeof got)) _exit(77);
++    if (copy_number == 2) {
+@@ -94,2 +74 @@
+-        if (get(fd, got, sizeof got, first) != sizeof got || memcmp(got, expected, sizeof got)) _exit(81);
+-        mark("selector-peer-pair-durable-after-eio");
++        if (get(fd, got, sizeof got, first) != sizeof got || memcmp(got, expected, sizeof got)) _exit(78);
+@@ -96,0 +76,2 @@
++    if (atomic_fetch_or(&selected[member(fd)], copy_number) != copy_number - 1) _exit(79);
++    selector = -1;
+@@ -97,0 +79,51 @@
++}
++ssize_t write(int fd, const void *buf, size_t count) {
++    ssize_t (*real)(int, const void *, size_t) = dlsym(RTLD_NEXT, "write");
++    if (!real) _exit(80);
++    int m;
++    if (count != 96 || !exists("/select-armed") || memcmp(buf, "VLOSREC1", 8) ||
++        memcmp((const char *)buf+56, "TFSRQE1\0", 8) || (m = member(fd)) < 0 ||
++        atomic_load(&selected[0]) != 3 || atomic_load(&selected[1]) != 3)
++        return real(fd, buf, count);
++    if (m != active_member()) {
++        signal_peer("/peer-parked");
++        if (!faulted()) for (;;) pause();
++        wait_for("/primary-failed");
++        usleep(30000);
++    } else {
++        wait_for("/peer-parked");
++    }
++    final_row = lseek64(fd, 0, SEEK_CUR);
++    if (final_row < 0) _exit(82);
++    memcpy(row_key, (const char *)buf+56, sizeof row_key);
++    final_fd = fd;
++    return real(fd, buf, count);
++}
++int fsync(int fd) {
++    int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
++    if (!real) _exit(81);
++    if (fd != final_fd) return real(fd);
++    final_fd = -1;
++    if (member(fd) == active_member() && faulted()) {
++        mark(active_member() ? "final-drain-b-sync-eio" : "final-drain-a-sync-eio");
++        signal_peer("/primary-failed"); errno = EIO; return -1;
++    }
++    int rc = real(fd);
++    if (!rc) final_readback = fd;
++    return rc;
++}
++ssize_t pread64(int fd, void *buf, size_t count, off64_t off) {
++    ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
++    if (!real) _exit(83);
++    ssize_t done = real(fd, buf, count, off);
++    if (fd != final_readback || off != final_row || count != 427) return done;
++    const unsigned char *p = buf;
++    if (done != 427 || memcmp(p, "VLOSREC1", 8) || memcmp(p+56, row_key, sizeof row_key) ||
++        memcmp(p+96, "DRCL", 4) || p[96+12+65] != 1) _exit(84);
++    final_readback = -1;
++    if (member(fd) == active_member()) {
++        mark(active_member() ? "exact-final-drain-b" : "exact-final-drain-a");
++        for (;;) pause();
++    }
++    mark("final-drain-peer-readback-after-eio");
++    return done;

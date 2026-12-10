@@ -1,0 +1,5 @@
+--- a/probe/consumer.c
++++ b/probe/consumer.c
+@@ -51 +51 @@
+-        puts("M2:selector-flush-refused-and-fenced");
++        puts("M2:final-drain-flush-refused-and-fenced");

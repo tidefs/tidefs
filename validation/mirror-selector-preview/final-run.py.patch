@@ -1,0 +1,100 @@
+--- a/probe/run.py
++++ b/probe/run.py
+@@ -58,12 +58,22 @@
+-def receipt_at(media, *, birth=None, generation=None):
+-    cursor = 0
+-    rows = []
+-    while (cursor := media.find(b'TFSPRC3\0', cursor)) != -1:
+-        h = media[cursor-96:cursor]
+-        if (h[:8] == b'VLOSREC1' and h[15] == 2 and h[56:64] == b'TFSPRCPT'
+-            and (birth is None or int.from_bytes(h[16:24], 'little') == birth)
+-            and (generation is None or int.from_bytes(media[cursor+48:cursor+56], 'little') == generation)):
+-            rows.append(cursor)
+-        cursor += 8
+-    row, = rows
+-    return row
++def exact_final_attachment(disk, slot):
++    import mmap
++    birth = slot[8:16]
++    with disk.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
++        start = 0
++        generations = []
++        while (at := media.find(b'TFSPRC3\0', start)) != -1:
++            h = media[at-96:at]
++            if h[:8] == b'VLOSREC1' and h[15] == 2 and h[16:24] == birth and h[56:64] == b'TFSPRCPT':
++                generations.append(media[at+48:at+56])
++            start = at+8
++        generation, = generations
++        present = []
++        start = 0
++        while (key := media.find(b'TFSRQE1\0', start)) != -1:
++            h = media[key-56:key-56+96]
++            payload = media[key+40:key+40+203]
++            if h[:8] == b'VLOSREC1' and int.from_bytes(h[24:32], 'little') == 203 and payload[:4] == b'DRCL':
++                if payload[77] == 1 and payload[118:126] == generation:
++                    present.append((media[key:key+32], payload[12:44]))
++            start = key+8
++        return present
+@@ -73 +82,0 @@
+-    import mmap
+@@ -80,3 +89,3 @@
+-            phase = 'a-write' if mode.endswith('a') else 'b-sync'
+-            expected = (f'M2:selector-primary-{phase}-eio', 'M2:selector-peer-pair-durable-after-eio',
+-                        'M2:selector-flush-refused-and-fenced')
++            expected = (f'M2:final-drain-{mode[-1]}-sync-eio',
++                        'M2:final-drain-peer-readback-after-eio',
++                        'M2:final-drain-flush-refused-and-fenced')
+@@ -89,31 +98,19 @@
+-                     cut_when=('M2:exact-first-selector-' + mode[-1],), forbid=('M2:unexpected-ack',))
+-            index = 0 if mode.endswith('a') else 1
+-            with disks[index].open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+-                slots = [media[o:o+80] for o in (282624, 286720)]
+-                before, after = sorted(slots, key=lambda x: int.from_bytes(x[:8], 'little'))
+-                if int.from_bytes(before[:8], 'little') + 1 != int.from_bytes(after[:8], 'little'):
+-                    raise RuntimeError('wanted exactly one selecting copy')
+-                old_row = receipt_at(media, birth=int.from_bytes(before[8:16], 'little'))
+-                old_len = int.from_bytes(media[old_row-72:old_row-64], 'little')
+-                prior = media[old_row:old_row+old_len]
+-                row = receipt_at(media, birth=int.from_bytes(after[8:16], 'little'))
+-                length = int.from_bytes(media[row-72:row-64], 'little')
+-                successor = media[row:row+length]
+-                generation = int.from_bytes(successor[48:56], 'little')
+-            peer = disks[1-index]
+-            with peer.open('r+b') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_WRITE) as media:
+-                left, right = [media[o:o+80] for o in (282624, 286720)]
+-                if left != right or left[:8] != before[:8]:
+-                    raise RuntimeError('peer did not retain the exact prior selector generation')
+-                old_row = receipt_at(media, birth=int.from_bytes(left[8:16], 'little'))
+-                old_len = int.from_bytes(media[old_row-72:old_row-64], 'little')
+-                row = receipt_at(media, generation=generation)
+-                length = int.from_bytes(media[row-72:row-64], 'little')
+-                if (media[old_row:old_row+old_len] != prior or media[row:row+length] != successor):
+-                    raise RuntimeError('member choices did not bind the same predecessor and successor bytes')
+-                row += 76
+-                original = media[row]; media[row] ^= 0x80
+-                media.flush(); os.fsync(f.fileno())
+-                lib.boot(options, 'refuse', disks[0], members=disks[1:], console=mode+'-damaged',
+-                         expect=('M2:damaged-lagging-prepare-refused',))
+-                media[row] = original; media.flush(); os.fsync(f.fileno())
++                     cut_when=('M2:exact-final-drain-' + mode[-1],), forbid=('M2:unexpected-ack',))
++        generations = []
++        attachments = []
++        for disk in disks:
++            with disk.open('rb') as f:
++                slots = []
++                for offset in (282624, 286720):
++                    f.seek(offset)
++                    slots.append(f.read(80))
++                if slots[0] != slots[1] or not int.from_bytes(slots[0][8:16], 'little'):
++                    raise RuntimeError('the final-drain fixture lost a selecting copy')
++                generations.append(int.from_bytes(slots[0][:8], 'little'))
++            attachments.append(exact_final_attachment(disk, slots[0]))
++        if len(set(generations)) != 1:
++            raise RuntimeError('final-drain fixture had a divergent selector generation')
++        if not mode.startswith('fault-'):
++            winner = 0 if mode.endswith('a') else 1
++            if len(attachments[winner]) != 1 or attachments[1-winner]:
++                raise RuntimeError('wanted one exact receipt-bound handoff only on the unparked member')
+@@ -121 +118 @@
+-                 expect=('M2:exact-64MiB',))
++                 expect=('M2:retained-snapshot-64MiB-exact',))
