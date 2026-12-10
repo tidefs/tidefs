@@ -5110,6 +5110,19 @@ and 9.73 s in foreground reclaim. Session four owns the remaining copy
 placement cost and the paired recheck; session three owns shared reclaim
 and root protection. Preserve acknowledged rename durability.
 
+On stock Linux `7.0.0-44-generic`, a separate loss-free trace of the same
+installed `87ad2f3e` build joined 1,792 batch placements to successful
+FUSE copy requests. Each placement finished both append tails, ran one
+Pool prepare barrier with two nonoverlapping member syncs, then loaded
+readback from both members. The prepare barriers accounted for 86.31 s of
+114.32 s in placement, including 83.80 s inside member sync. Finishing the
+append tails took 10.82 s, and loading readback took 3.42 s; the latter does
+not include all payload and receipt verification. The unusually slow traced
+row passed the companion check and clean export, but provides only phase
+attribution, not a paired timing result. Both loop members shared backing
+storage. Separate trace summary SHA-256:
+`88411cd066979c08e3b9ead82c7c04eaea0b4aafb19e818b8ed05b2a088c7885`.
+
 Exact shipped evidence SHA-256:
 - Mounted copy: `1ec1045dd696fa3ab692d60a3eddaf01e7a5e53124ae3aab0ecb297863c048da`.
 - Mixed VM cuts: `de532954a3433d2b460f27192956cf950a359d6dbf569fcad246baac4f051bb9`.
