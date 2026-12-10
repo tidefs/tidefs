@@ -1516,6 +1516,15 @@ lost the owner immediately after that sync and reopened read-only with all
 remained about 16 s. This checks two owner cuts, not physical power loss
 or a new OpenZFS comparison.
 
+**Taken — session three, cold committed namespace materialization.** Build
+and check the mounted directory tree once from the selected, receipt-backed
+candidate. Reuse its exact ordered page rows for the final manifest check,
+and borrow immutable bytes already held by the candidate. Verify ordinary
+read-only and writable imports after owner loss, including rejection of
+bad namespace metadata. Own filesystem recovery's local materialization;
+leave Pool read plans, access policy, repair scope and mounted live reads
+with their current owners. No format, receipt or sync change.
+
 **Completed — bounded cold raw framing.** Cold Pool-member replay reuses
 one 16 KiB read window for dense frames. A large record's footer still
 uses the exact framing pair. A failed speculative read supplies no bytes;
