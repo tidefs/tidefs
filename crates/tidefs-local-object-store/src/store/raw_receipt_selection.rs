@@ -212,7 +212,11 @@ impl Selection {
             // writer must still see the exact surviving choice before it
             // can reconstruct the mate or begin a new selection.
             self.verify_predecessor(file, path, Some(slot))?;
-            Self::write_copy(file, path, slot, &self.choice.encode(self.id))?;
+            let expected = self.choice.encode(self.id);
+            Self::write_copy(file, path, slot, &expected)?;
+            // Repair also runs on a clean barrier, with no later selection
+            // to check that the original survived the repair sync.
+            Self::verify_written_copy(file, path, slot ^ 1, &expected)?;
             self.repair_slot = None;
         }
         Ok(())
@@ -225,7 +229,7 @@ impl Selection {
         }
         let activation = Activation { predecessor: *self, receipt };
         let verified = if repaired {
-            // Repair already checked the survivor and verified its mate.
+            // Repair verified both copies after its sync.
             activation.execute_after_predecessor_check(file, path)?
         } else {
             activation.execute(file, path)?
