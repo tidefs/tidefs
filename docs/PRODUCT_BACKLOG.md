@@ -5301,6 +5301,12 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, selector continuation and member frontier:**
+retain one prepared singleton selector completion with explicit append
+exclusion. Verify a disjoint body can complete while the pair is pending,
+and neither stale nor abandoned completion can reopen mutation admission.
+This does not claim FUSE dispatch, raw refill, or reclaim work.
+
 **Hosted selector pair, private candidate:** one bounded request ran
 both canonical selector copies on the existing shared write lane. The
 owner retained publication authority. Takeover refused while the provider
