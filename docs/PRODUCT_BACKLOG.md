@@ -16166,13 +16166,16 @@ never sent, the sink returned `EIO` and flushed its receive, and the next
 writer read the exact two blocks and added a third. The RDMA runs used
 software RXE; physical RNICs were not qualified.
 
-**Taken — session nine, block grant return recovery:** let an operator
-replay an exact, locally checkpointed return for an enrolled block holder
-without reopening admission. Use the existing authenticated return and
-receipt path. Prove refusal before any replay when the checkpoint is
-missing or invalid, and distinguish an unconfirmed reply from a committed
-return. Scope: `tidefsctl`, block holder state, and the Linux ublk crash
-runner; no FUSE changes, forced release, or membership changes.
+`cluster volume-recover-return` replays an exact drained block return
+from the original holder state and key. It neither reopens the device nor
+creates fencing evidence. With the installed CLI from `e624915b4`
+(SHA-256 `17f80a871444ead3a8eba7d150d78dd4198f14bf1ddb49e9eb34186726b26999`),
+the writer retired its ublk device but lost the return reply. After cutting
+and rebooting that kernel, missing, damaged, and wrong-serial checkpoints
+refused. With replies still withheld, the exact replay was unconfirmed.
+After restoring replies, two retries returned the same committed index.
+A distinct writer read the exact two old blocks and wrote and read a third.
+No FUSE change, forced release, or voter membership change.
 
 **Taken — session nine, planned block holder recall:** let an operator
 request recall of one exact live block grant using that holder's enrolled
