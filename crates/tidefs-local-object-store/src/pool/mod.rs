@@ -15644,6 +15644,7 @@ impl Pool {
         // receipts. Only the authenticated selection chain may nominate a
         // former root for retirement, not the physical history order.
         let current = store.location_of(projection.receipt);
+        let mirror = self.devices.len() == 2;
         let receipts = store.map_raw_receipt_evidence(|location, bytes| {
             // Record decode/placement refusals without returning them yet.
             // The ancestry walk still checks all its frames first, and the
@@ -15656,10 +15657,22 @@ impl Pool {
                 let Some(receipt) = PlacementReceipt::decode(bytes) else {
                     return Ok(None);
                 };
+                // Once a fresh root is selected, older topology receipts
+                // can nominate history only on the same physical mirror.
+                // They still cannot project the current inventory.
+                let covers_roster = if mirror {
+                    receipt.targets.len() == self.devices.len()
+                        && receipt.targets.iter().all(|target| {
+                            self.device_guids.get(target.device_index as usize) == Some(&target.device_guid)
+                        })
+                } else {
+                    receipt.targets.iter().any(|target| self.resolve_receipt_target(target) == Some(idx))
+                };
                 if receipt.object_key != projection.root
                     || receipt.policy != self.properties.redundancy_policy
-                    || receipt.epoch != projection.epoch
-                    || !receipt.targets.iter().any(|target| self.resolve_receipt_target(target) == Some(idx))
+                    || receipt.epoch > projection.epoch
+                    || (!mirror && receipt.epoch != projection.epoch)
+                    || !covers_roster
                 {
                     return Ok(None);
                 }
@@ -15669,13 +15682,16 @@ impl Pool {
             })();
             (location, placement)
         })?;
-        let mut previous = 0;
+        let mut previous_generation = 0;
+        let mut previous_epoch = 0;
         for (copy, placement) in receipts {
             if Some(copy) == current {
                 break;
             }
             let Some((receipt, checked)) = placement? else { return Ok(false); };
-            if !(previous < receipt.generation && receipt.generation < projection.generation) {
+            if !(previous_generation < receipt.generation && receipt.generation < projection.generation)
+                || receipt.epoch < previous_epoch
+            {
                 return Ok(false);
             }
             checked?;
@@ -15687,7 +15703,8 @@ impl Pool {
             if bytes.len() as u64 != receipt.payload_len || digest32(&bytes) != receipt.payload_digest {
                 return Ok(false);
             }
-            previous = receipt.generation;
+            previous_generation = receipt.generation;
+            previous_epoch = receipt.epoch;
             visit(receipt, &bytes)?;
         }
         Ok(true)
@@ -23706,6 +23723,19 @@ mod tests {
         assert!(pool.device_online(guid).unwrap().verified_receipts > 0);
         assert_eq!(pool.devices[1].status().state, DeviceState::Online);
         assert_eq!(pool.get(IoClass::Data, live).unwrap().as_deref(), Some(b"live".as_slice()));
+        assert!(pool.check_raw_mirror_named_projection(digest32(b"current")).unwrap().is_none());
+
+        pool.put_with_receipt(IoClass::Data, root, b"next").unwrap();
+        let current = pool.check_raw_mirror_named_projection(digest32(b"next")).unwrap().unwrap();
+        for idx in [0, 1] {
+            let mut observed = Vec::new();
+            assert!(pool.visit_raw_named_history::<StoreError>(idx, &current, 16, |ancestor, bytes| {
+                assert!(ancestor.epoch < current.epoch);
+                observed.push(bytes.to_vec());
+                Ok(())
+            }).unwrap());
+            assert_eq!(observed, [b"current".to_vec()]);
+        }
     }
 
     #[test]
