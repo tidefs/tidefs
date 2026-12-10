@@ -18699,13 +18699,33 @@ Update `validation/power-cut/checkpoint-cut.c` to recognize this exact
 prefix without weakening the two member-sync checks. Repeat both write
 orders and selector cuts; no production or mirror scheduling changes.
 
-**Taken — session six, overlap direct mirror member preparation.**
-On the bounded shared path in `9c7a236f5`, give the two independently
-funded direct Stores concurrent prepare and readback under one Pool owner.
-Use the existing worker budget and join before consuming either result.
-With no permit, run inline. Keep selector order, the final Pool barrier,
-error fencing and other modes unchanged. Verify exact installed Linux
-ublk/mixed recovery and compare at matched durability before landing.
+**Overlap the two direct mirror member prepares.** `c0645bf24` uses one
+extra worker under the existing budget for independently funded strict
+preparation and exact readback. The owner joins both before selection;
+without a permit it runs inline. No selector, final Pool barrier, or
+fallback changes. `MirrorCheckpointPrepare.v` checks the join and the
+unchanged acknowledgement conditions.
+
+The matched installed preview (`4e3f1dede`) passed standalone cold
+recovery after a pre-selection VM cut, either member's barrier `EIO`,
+and clean export. When the inline member failed, the worker completed
+before the caller received `EIO`; retry was fenced. In the mixed Linux
+FUSE/ublk test both write orders recovered across first selection. The
+volume-first run observed two prepare threads; damaged or missing
+prepared data refused. A held FUSE write remained syncable when the
+catalog ran out of reserve and refused without writes.
+
+Three rotated Linux `7.0.0-44-generic` runs of 160 direct 4 KiB QD1
+writes with `fdatasync` gave 50.658 writes/s and 24.868 ms median-run
+p95 versus 34.316 writes/s and 38.301 ms for the serial control
+(`890c7b79e`). Throughput improved in all three pairs; p95 regressed in
+one. Every run reopened byte-exact. Both builds issued 3,200 backing
+writes, 17,664 sectors and 1,920 flushes per run. Matched OpenZFS gave
+229.163 writes/s and 7.470 ms p95 with 324 backing flushes; the performance
+gate stays open. Preview CLI SHA-256:
+`942f81966f138e96d15fded8d7b2b87abd79bbc74d0976ad8155025bd32a77ed`;
+paired log `5790cccabe591ec40037911a5b99e4b284f307e96fa9ec00476db183922fe68b`.
+Exact integrated rerun is still pending.
 
 **Taken — session six:** reproduce and reduce the cost of a flush-acknowledged
 4 KiB overwrite on ordinary named ublk. Compare both throughput and p95 on
