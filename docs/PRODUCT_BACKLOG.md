@@ -15492,11 +15492,11 @@ advance one pinned pack per tick; exact remote readback and bounded retry
 remain in force. This does not collect old remote objects, qualify a remote
 authoritative tier, or improve ordinary durable-write performance.
 
-**Taken — session 926a, read-only auxiliary retirement refusal.** On
-Linux named ublk local `--pack-follow`, check a read-only remount before
-unlink of an already owned auxiliary pack. Preserve exact inode checks
-and quota charges; retry on the same live device after restoring writes.
-No change to anonymous creation, remote custody or authoritative packs.
+**Taken — session 926a, live auxiliary recovery after link sync fails.**
+On Linux named ublk local `--pack-follow`, retain the unconfirmed pack's
+create-time inode for retirement without detach, then recover the current
+view at the same project quota. No change to one-shot output, remote
+custody or authoritative packs.
 
 **Live auxiliary retirement survives a failed directory sync.** On Linux
 `7.0.0-44-generic`, the old ublk follow worker stopped after a single
