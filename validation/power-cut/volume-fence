@@ -428,7 +428,10 @@ snapshot-scrub-*)
             $bb grep -Eq '"volume_generation"[[:space:]]*:[[:space:]]*[1-9]' /scrub.out
         else
             [ "$code" = 1 ]; $bb grep -Eq '"pass"[[:space:]]*:[[:space:]]*false' /scrub.out
-            $bb grep -Eqi 'checksum|corrupt|digest|receipt' /scrub.out
+            case "$arm" in
+                *-receipt-damaged) $bb grep -Eqi 'checksum|placement receipt' /scrub.out;;
+                *) $bb grep -Eqi 'checksum|corrupt|digest|replicated placement target' /scrub.out;;
+            esac
             if tidefsctl "$@" >/scrub-text.out 2>&1; then exit 1; fi
             $bb grep -q 'pass: no' /scrub-text.out
         fi
