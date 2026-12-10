@@ -12,6 +12,8 @@ from pathlib import Path
 
 parser = argparse.ArgumentParser(description='Distinguish dataset quota from physical capacity on Linux FUSE.')
 parser.add_argument('binary', type=Path)
+parser.add_argument('--loop', action='store_true', help='attach a fresh Linux loop member')
+parser.add_argument('--inherited', action='store_true', help='inherit the parent quota and kill the owner before reopening')
 parser.add_argument('--expect-collapsed', action='store_true', help='negative control on the old package')
 args = parser.parse_args()
 cli = args.binary.resolve(strict=True)
@@ -41,15 +43,16 @@ def extend(fd, offset, want, reason):
     print(reason, errno.errorcode[want], flush=True)
 
 
-def run(root):
+def run(root, member, file_device):
     pool = 'qquota' + secrets.token_hex(4)
-    target = pool + '/limited'
-    member = root / 'member'
-    with member.open('xb') as f:
-        f.truncate(128 * MIB)
+    parent = pool + '/limited'
+    target = parent + '/child' if args.inherited else parent
     members = ('--devices', member)
-    ctl('pool', 'create', pool, '--no-mount', '--file-devices', *members)
-    ctl('filesystem', 'create', target, '--no-mount', '--property', f'space.quota={LIMIT}', *members)
+    backing = ('--file-devices',) if file_device else ()
+    ctl('pool', 'create', pool, '--no-mount', *backing, *members)
+    ctl('filesystem', 'create', parent, '--no-mount', '--property', f'space.quota={LIMIT}', *members)
+    if args.inherited:
+        ctl('filesystem', 'create', target, '--no-mount', *members)
     paths = [root / n for n in ('root', 'limited')]
     for path in paths:
         path.mkdir()
@@ -79,7 +82,9 @@ def run(root):
     owner = start()
     try:
         ctl('filesystem', 'mount', target, limited)
-        ctl('filesystem', 'get', target, 'space.quota')
+        quota = ctl('filesystem', 'get', target, 'space.quota')
+        if args.inherited:
+            assert 'inherited from' in quota, quota
         data = hashlib.shake_256(b'tidefs quota acceptance bytes').digest(PAGE)
         path = limited / 'file'
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
@@ -99,6 +104,7 @@ def run(root):
             print('QUOTA-RESERVATION', errno.errorcode[expected], flush=True)
             # Fill with allocated bytes, not sparse logical EOF. A large
             # refusal may leave room for a page. Count every returned prefix.
+            accepted = bytearray(data)
             used = PAGE
             for stride in (32 * PAGE, PAGE):
                 chunk = hashlib.shake_256(b'tidefs quota data chunk').digest(stride)
@@ -109,6 +115,7 @@ def run(root):
                         assert e.errno == expected, ('quota write', used, e)
                         break
                     assert 0 < count <= stride
+                    accepted.extend(chunk[:count])
                     used += count
                 else:
                     raise AssertionError('configured quota did not stop growth')
@@ -116,10 +123,17 @@ def run(root):
             assert os.pread(fd, PAGE, 0) == data
             os.fsync(fd)
             original = path.read_bytes()
-            assert len(original) == used and original[:PAGE] == data and b'Z' * PAGE not in original
+            assert original == accepted
         finally:
             os.close(fd)
-        export(owner)
+        if args.inherited:
+            owner.kill()
+            assert owner.wait(timeout=15) == -9
+            for mountpoint in reversed(paths):
+                if mounted(mountpoint):
+                    sp.run(['fusermount3', '-u', mountpoint], check=True, timeout=10)
+        else:
+            export(owner)
         owner = start()
         ctl('filesystem', 'mount', target, limited)
         fd = os.open(path, os.O_RDWR)
@@ -133,13 +147,14 @@ def run(root):
         # one oversized reservation cannot be mistaken for a logical limit.
         with (root_mnt / 'space').open('xb') as unlimited:
             try:
-                os.posix_fallocate(unlimited.fileno(), 0, 256 * MIB)
+                os.posix_fallocate(unlimited.fileno(), 0, 512 * MIB)
             except OSError as e:
                 assert e.errno == errno.ENOSPC, ('physical capacity', e)
             else:
                 raise AssertionError('reservation exceeded physical Pool capacity')
             assert os.fstat(unlimited.fileno()).st_size == 0
         print('UNLIMITED-POOL-RESERVATION ENOSPC', flush=True)
+        print('RECOVERED-BYTES', len(original), hashlib.sha256(original).hexdigest(), flush=True)
         export(owner)
     finally:
         if owner.poll() is None:
@@ -151,5 +166,17 @@ def run(root):
 
 
 with tempfile.TemporaryDirectory(prefix='tidefs-local-quota-') as scratch:
-    run(Path(scratch))
+    root = Path(scratch)
+    image = root / 'member'
+    with image.open('xb') as f:
+        f.truncate(256 * MIB if args.loop else 128 * MIB)
+    if args.loop:
+        loop = sp.check_output(['losetup', '--find', '--show', image], text=True, timeout=10).strip()
+        try:
+            sp.run(['udevadm', 'settle', '--timeout=12'], check=True, timeout=15)
+            run(root, loop, file_device=False)
+        finally:
+            sp.run(['losetup', '--detach', loop], check=True, timeout=10)
+    else:
+        run(root, image, file_device=True)
 print('REPRODUCED-QUOTA-ERRNO-COLLAPSE' if args.expect_collapsed else 'QUOTA-ERRNO-PASS', flush=True)

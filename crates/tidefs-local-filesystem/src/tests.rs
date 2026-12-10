@@ -1248,7 +1248,14 @@ fn mounted_space_quota_inherits_and_refuses_growth_before_mutation() {
         let error = fs
             .write_file("/data.bin", chunk_bytes, &oversized)
             .expect_err("growth beyond inherited quota must fail");
-        assert!(matches!(error, FileSystemError::NoSpace { .. }));
+        assert!(matches!(
+            error,
+            FileSystemError::QuotaExceeded {
+                kind: crate::QuotaExceededKind::HardBytes,
+                limit,
+                ..
+            } if limit == quota_bytes
+        ), "expected inherited logical quota refusal, got {error:?}");
         assert_eq!(
             fs.read_file("/data.bin").expect("read after refusal"),
             initial,
