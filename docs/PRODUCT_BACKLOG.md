@@ -9647,9 +9647,22 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, ready-content prepare cost:** separate the existing
-mounted EC content drain's shard staging, receipt staging, member prepare
-barrier, and readback. Private markers only; no new barrier or worker path.
+The mounted `2+1` ready-content trace on `tidefs/tidefs@22b25c5de` found
+seven Pool prepare barriers per eight-file round in both fan-in runs. The
+first file was flushed separately; each of the other files staged two data
+chunks and a manifest through its own batch. The prepare barriers accounted
+for 52–60% of drain time, versus 18–24% for staging, including parity encoding.
+Loading and strictly checking batch readback together took 13–14%. The two
+serial controls did their work outside this drain. All four 8 MiB runs
+reopened read-only and returned exact bytes. Private markers only; guest
+CPU steal was 30–32%, so these are diagnostic measurements.
+
+Test a single prepare boundary for a bounded set of already-admitted file
+versions before trying to overlap the three member flushes on shared media.
+Keep exact per-file receipt readback and root selection; do not merge the
+prepare barrier with the selecting or final barrier. Coordinate with the
+existing close placement and first-chunk work. No runtime change. Summary
+SHA-256: `44036db59b0d727a20a6c090d0447f5a8be38420d62dc2f493284d0bdd38fb1b`.
 
 **Do not ship the unused patch allocation projection shortcut.** The private
 candidate omitted the successor allocation map for an authenticated, in-bounds
