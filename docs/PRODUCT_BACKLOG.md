@@ -2,6 +2,13 @@
 
 The [README product contract](../README.md#product-contract) defines the product. This file orders the remaining work, not the features TideFS supports today. The [review register](REVIEW_TODO_REGISTER.md) tracks longer-lived architectural debt. Neither is a substitute for testing the installed product.
 
+**Taken — release integration (b851), local named ublk read-only authority.**
+Check that `volume attach` honors the `access.readonly` property on a local
+named volume and its ancestors, through the mounted FUSE Pool owner and the
+standalone Pool owner. Check that a property change cannot leave a live
+attachment with stale authority. Scope: these ordinary host ublk paths; not
+canonical `block attach`, clustered or native block, or guest exports.
+
 **Local volume clones receive fresh IDs on same-name recreation.** An
 installed `tidefs/tidefs@8d5e0539330f3555fed0c8a508d48aa823e036d5` reused one ID
 three times when creating a clone from the same retained snapshot. Installed
