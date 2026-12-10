@@ -385,11 +385,26 @@ log SHA-256 respectively:
 `3221b1c7ed1781c05372c7046b9d6d2863d745d169f58d034741725ea5a20cad`,
 `539620e7b63652e06691474033e3c392667978dc24ecccbf58fd7b9e14f7902b`.
 
-**Taken — session six, mounted ublk attach-client disconnect.** On a
-Linux kernel with safe stop, losing the foreground attach client must not
-remove a named disk with live block openers. Verify the same descriptor can
-sync and later release, with exact cold readback and clean export. This does
-not change FUSE unmount policy, standalone recovery or flush barriers.
+**Mounted ublk stays usable after the attach client exits.** The installed
+`05542b580` control began draining when the foreground attach client was
+killed, even though another process still held the block device open.
+`5089f0955` uses the queue's existing safe-stop request for client loss.
+[The checked stop model](../proofs/host-device/ServeSignal.v) requires a
+successful kernel stop before draining this request. It assumes that
+`TRY_STOP_DEV` excludes openers on success.
+
+The default Nix install from `d15fa9fb896ad1251e3bbc310f4bb27b5760675f`
+(CLI SHA-256 `0c064d5b21500d3c52915e65e313d1971e207f7a2bb16ba4f7acc5c3747f89bc`)
+passed [busy export and client loss](../validation/power-cut/README.md#fuse-owned-pool-refuse-export-with-a-delegated-ublk-attachment)
+on Linux `7.0.0-44-generic`. The disk kept its sequence, accepted direct
+write and sync on the original descriptor, and let the FUSE file sync.
+After the last block opener closed, the disk and slot disappeared, the Pool
+exported cleanly, and a fresh guest returned both new pages and all untouched
+bytes exactly. The standalone sibling recovery and busy signal check also
+passed. Kernels without safe stop still require manual quiescence. Pool-driven
+shutdown and write barriers are unchanged. Gate log SHA-256 (mounted, standalone):
+`fb474e1ad99daf01cb96004c59e5ccb5dd5228ffe6bc9c8a5f56e520078f103d`,
+`70cf1a9a6a5adf8d613d4008ba88445f833209da3be052746e7cf7729975b2fb`.
 
 **Interrupted standalone ublk startup.** The installed `c961f5854`
 refused a named retry if the owner died after claiming the Pool but before
