@@ -301,3 +301,55 @@ Print Assumptions neither_selector_can_advance_before_prepare.
 Print Assumptions first_selector_on_either_member_is_an_exact_choice.
 Print Assumptions overlapping_selection_without_a_durable_new_choice_keeps_previous.
 Print Assumptions overlapped_selection_ack_requires_both_verified_pairs.
+
+(* One already-selected direct mirror handoff per member. The exact
+   durable pending row names the still-present old lifetime. A cut at
+   an unsealed append can leave only that row, a complete attachment,
+   or undecodable media. An attachment is evidence to check against
+   the selected receipt and retained roots, not permission to reclaim by
+   itself. The model abstracts the frame/parser and the device's sync. *)
+Inductive handoff_tail := PendingOnly | ExactAttachment | InvalidTail.
+
+Definition recover_handoff left right a b tail :=
+  match tail with
+  | InvalidTail => Refuse
+  | PendingOnly | ExactAttachment => recover_direct_mirror left right a b
+  end.
+
+Definition may_reclaim_handoff (tail : handoff_tail) exact_selected held :=
+  match tail with
+  | ExactAttachment => exact_selected && negb held
+  | _ => false
+  end.
+
+Theorem unsealed_handoff_preserves_selection_or_refuses left right a b tail :
+  recover_handoff left right a b tail = recover_direct_mirror left right a b \/
+  recover_handoff left right a b tail = Refuse.
+Proof. destruct tail; simpl; auto. Qed.
+
+Theorem pending_or_unverified_handoff_never_reclaims tail exact held :
+  may_reclaim_handoff tail exact held = true ->
+  tail = ExactAttachment /\ exact = true /\ held = false.
+Proof.
+  destruct tail; simpl; try discriminate.
+  intros H. apply andb_true_iff in H as [E N].
+  apply negb_true_iff in N. auto.
+Qed.
+
+(* The duplicate record sync carries no other effects for this case.
+   The Store's existing full barrier covers the same final row and tail
+   on the same descriptor; acceptance still requires its exact readback.
+   An error after I/O can leave complete media without earning an ack. *)
+Definition finish_handoff (full_barrier exact_readback : bool) :=
+  if full_barrier && exact_readback then Verified else Failed.
+Definition may_ack_handoffs selected attached_left attached_right :=
+  selected && may_consume_joins false false attached_left attached_right.
+
+Theorem two_existing_full_barriers_and_readbacks_required selected bl br el er :
+  may_ack_handoffs selected (finish_handoff bl el) (finish_handoff br er) = true ->
+  selected = true /\ bl = true /\ br = true /\ el = true /\ er = true.
+Proof. destruct selected, bl, br, el, er; simpl; intuition discriminate. Qed.
+
+Print Assumptions unsealed_handoff_preserves_selection_or_refuses.
+Print Assumptions pending_or_unverified_handoff_never_reclaims.
+Print Assumptions two_existing_full_barriers_and_readbacks_required.
