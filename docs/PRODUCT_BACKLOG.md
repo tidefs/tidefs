@@ -1491,9 +1491,11 @@ control. Direct reads and reopen verified the cleared range and retained
 neighbors. Holes need no tombstone, and live admission still rechecks the
 exact predecessor and reserves capacity before applying either edit.
 
-**Taken — mounted ublk detached span decoding for committed edits (snajpagent):**
-capture authenticated span bytes under the Pool lock and decode them before
-live admission, retaining the existing bounded request and refusal paths.
+**Detached span decoding for bounded mounted ublk edits:** keep lookup and
+authentication under the Pool lock, then decode the owned span bytes outside
+it. On Linux, FUSE synced during held decoding for a 256 KiB write. It waited
+on `6f475f3fc` and for the 260 KiB control. Malformed spans fail before edits
+or capacity reservation. Live predecessor and capacity checks are unchanged.
 
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
