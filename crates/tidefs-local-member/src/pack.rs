@@ -114,9 +114,17 @@ impl<'a> PackRead<'a> {
             if p.slot == 0 {
                 let (file, len) = self.dir.open_pinned(p.id, &p.pin)?;
                 let mut first = [0; 2 * FRAME_BYTES];
-                file.read_exact_at(&mut first, 0)?;
-                let (header, bytes) = first.split_at(FRAME_BYTES);
+                let paired = matches!(file.read_at(&mut first, 0), Ok(n) if n == first.len());
+                let (header, bytes) = first.split_at_mut(FRAME_BYTES);
+                if !paired {
+                    // Retry the exact sectors on the same pinned inode. A
+                    // failed pair supplies no bytes to either check.
+                    file.read_exact_at(header, 0)?;
+                }
                 let count = PackDirectory::check_header(header, len, p.id)?;
+                if !paired {
+                    file.read_exact_at(bytes, BLOCK)?;
+                }
                 self.opened = Some(CheckedPack {
                     pin: &p.pin,
                     id: p.id,

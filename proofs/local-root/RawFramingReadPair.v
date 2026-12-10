@@ -53,3 +53,50 @@ Proof. lia. Qed.
 Print Assumptions joined_framing_keeps_exact_result.
 Print Assumptions failed_pair_replays_exact_reads.
 Print Assumptions pair_never_crosses_selected_span.
+
+Section Pack.
+  Context {sector : Type}.
+  Variable member_fallback : option sector.
+  Variable header_matches_pin body_matches_frame : sector -> bool.
+  Variable read_header read_body : option sector.
+
+  Definition verified_pack header body :=
+    match header with
+    | Some h => if header_matches_pin h then
+        match body tt with
+        | Some b => if body_matches_frame b then Some b else member_fallback
+        | None => member_fallback
+        end
+      else member_fallback
+    | None => member_fallback
+    end.
+
+  (* Only a complete pair reaches this branch. Failure supplies no bytes;
+     both exact reads remain on the same receipt-pinned descriptor. *)
+  Definition read_pack pair :=
+    match pair with
+    | Some (h, b) => verified_pack (Some h) (fun _ => Some b)
+    | None => verified_pack read_header (fun _ => read_body)
+    end.
+
+  Theorem failed_pack_pair_rechecks_exact_sectors :
+    read_pack None = verified_pack read_header (fun _ => read_body).
+  Proof. reflexivity. Qed.
+
+  Theorem bad_pack_header_cannot_authorize_body h :
+    header_matches_pin h = false ->
+    read_header = Some h -> read_pack None = member_fallback.
+  Proof. intros H E. unfold read_pack, verified_pack. now rewrite E, H. Qed.
+
+  Theorem bad_pack_frame_falls_back h b :
+    body_matches_frame b = false ->
+    read_header = Some h -> read_body = Some b -> read_pack None = member_fallback.
+  Proof.
+    intros B H E. unfold read_pack, verified_pack.
+    rewrite H. destruct (header_matches_pin h); [now rewrite E, B | reflexivity].
+  Qed.
+End Pack.
+
+Print Assumptions failed_pack_pair_rechecks_exact_sectors.
+Print Assumptions bad_pack_header_cannot_authorize_body.
+Print Assumptions bad_pack_frame_falls_back.
