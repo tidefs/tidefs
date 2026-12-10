@@ -120,3 +120,9 @@ reproduce the old native admission failure, include
 `--expect-native-flat-refusal` with that flag. This negative control
 requires `EOPNOTSUPP` and no registered native disk. It neither cuts at
 an acknowledgment nor counts as a recovery pass.
+
+To require an actual promotion, run `--profile native-flat-promotion-cut`.
+The test seeds a flat volume through ublk, crosses the flat row limit
+through native block, checkpoints and reopens that root, then cuts QEMU
+following one more acknowledged write. Cold ublk must replay that write
+and verify the full volume, including holes.
