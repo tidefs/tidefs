@@ -13655,6 +13655,15 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
+**Taken — session six, foreground standalone ublk signal drain.** The
+installed `24ce6451f` candidate recovered the guarded volume after a VM cut,
+then a process-directed `SIGTERM` ended the serving owner with status 143
+instead of draining it. A separate run exported the same recovered volume
+cleanly via `pool export`. Reproduce the signal delivery on a recovered
+ordinary raw volume and ensure foreground shutdown drains and releases the
+exact disk, then reopens with exact data. Keep refused-target and mounted
+owner lifecycle changes with their existing owners.
+
 **Taken — session six, failed raw inventory publication.** Verify that a
 Store requiring reopen after a failed raw inventory transition closes ordinary
 Pool mutation admission and reports that state on live Linux ublk. Recover
