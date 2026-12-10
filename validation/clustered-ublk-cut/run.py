@@ -523,7 +523,7 @@ class Lab:
 
     def observe_successor_write(self, slot, dest, tcp):
         src, dst, _, payload = tcp
-        successor = 5 if (self.opts.writer_handoff or self.opts.return_recovery or
+        successor = 5 if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or
                           self.opts.planned_recall or self.opts.roster_drift or
                           self.opts.holder_retirement or self.opts.member_rebuild or self.opts.maintenance_hold or self.opts.block_learner or self.opts.block_replace) else 8 if self.opts.issue_cut else 7
         if slot == successor and (dest <= 3 or (self.opts.block_replace and dest == 6)) and dst == 19202 and offers_alpn(payload, b'tidefs-write/1'):
