@@ -308,7 +308,8 @@ class Pool:
             mount_env.update(LD_PRELOAD=str(shim), TIDEFS_TEST_STALL_SELECTOR_COPY=(
                 '2' if scenario.endswith('-second-cut') else '1'),
                 TIDEFS_TEST_STALL_ARM=str(arm), TIDEFS_TEST_STALL_READY=str(ready),
-                TIDEFS_TEST_STALL_RELEASE=str(gate), TIDEFS_TEST_STALL_MEMBER=str(self.member))
+                TIDEFS_TEST_STALL_RELEASE=str(gate), TIDEFS_TEST_STALL_MEMBER=str(self.member),
+                TIDEFS_TEST_SELECTOR_INGRESS=str(row / 'selector-ingress'))
         if input_budget:
             mount_env['TIDEFS_TEST_DETACHED_INPUT_SLOTS'] = '3'
         if detached_file:
@@ -602,6 +603,13 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     held.stdin.flush()
                     assert select([held.stdout], [], [], 6)[0] and held.stdout.readline() == b'write\n'
 
+                    def arrived(writer, opcode, inode):
+                        return f'{writer.pid} {opcode} {inode}' in ingress.read_text().splitlines()
+
+                    ingress = row / 'selector-ingress'
+                    a_inode, b_inode = first.stat().st_ino, other.stat().st_ino
+                    assert arrived(held, 16, a_inode)  # FUSE_WRITE
+
                     def choices():
                         with a.member.open('rb', buffering=0) as member:
                             return [os.pread(member.fileno(), 80, offset) for offset in (282624, 286720)]
@@ -613,6 +621,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     held.stdin.flush()
                     until(lambda: ready.is_file() and ready.stat().st_size != 0, held)
                     offset, width = map(int, ready.read_text().split())
+                    assert arrived(held, 20, a_inode)  # FUSE_FSYNC
                     assert offset in (282624, 286720) and width == 80
                     slot = int(offset == 286720)
                     current = choices()
@@ -635,6 +644,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     out, err = peer_writer.communicate(timeout=6)
                     assert peer_writer.returncode == 0 and out == b'sync\n', (out, err)
                     assert not select([held.stdout, second.stdout], [], [], .6)[0]
+                    assert not arrived(second, 16, b_inode), 'B reached the owner while A held the selector'
                     assert not sibling.exists(), 'B reached the member while A held the selector'
                     assert choices() == current
                     if scenario.endswith('-cut'):
@@ -649,7 +659,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         out, err = held.communicate(timeout=10)
                         assert held.returncode == 0 and out == b'sync\n', (out, err)
                         assert select([second.stdout], [], [], 6)[0] and second.stdout.readline() == b'write\n'
-                        assert sibling.exists()
+                        assert arrived(second, 16, b_inode) and sibling.exists()
                         second.stdin.write(b's')
                         second.stdin.flush()
                         out, err = second.communicate(timeout=10)
@@ -664,7 +674,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     peer.exact()
                     assert peer_path.read_bytes() == other_payload
                     peer.export()
-                    print(f'{scenario}: {changed} new selector copies, no B member write or reply during hold; '
+                    print(f'{scenario}: {changed} new selector copies, no B FUSE ingress, member write or reply during hold; '
                           'peer wrote and fsynced; both pools reopened exactly', flush=True)
                     raise SystemExit(0)
                 if buffered_control:

@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <linux/fuse.h>
 #include <poll.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -28,6 +29,28 @@ static int matches_member(int fd, const char *member) {
     if (n < 0) return 0;
     actual[n] = '\0';
     return !strcmp(member, actual);
+}
+
+/* Observe only complete WRITE/FSYNC requests consumed by this owner. */
+ssize_t read(int fd, void *buf, size_t count) {
+    ssize_t (*real)(int, void *, size_t) = dlsym(RTLD_NEXT, "read");
+    if (!real) _exit(191);
+    ssize_t n = real(fd, buf, count);
+    if (n < (ssize_t)sizeof(struct fuse_in_header)) return n;
+    int saved = errno;
+    const char *path = getenv("TIDEFS_TEST_SELECTOR_INGRESS");
+    if (path) {
+        struct fuse_in_header header;
+        memcpy(&header, buf, sizeof header);
+        if (header.len == (size_t)n && (header.opcode == FUSE_WRITE || header.opcode == FUSE_FSYNC)
+            && matches_member(fd, "/dev/fuse")) {
+            int log = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+            if (log < 0 || dprintf(log, "%u %u %llu\n", header.pid, header.opcode,
+                                  (unsigned long long)header.nodeid) < 0 || close(log)) _exit(193);
+        }
+    }
+    errno = saved;
+    return n;
 }
 
 /* Hold a syscall without stopping workers that can make independent progress. */
