@@ -1587,6 +1587,41 @@ impl PoolRuntime {
         self.publish_with_dependencies(next, &entries, true)
     }
 
+    /// Complete one exact plain-object retirement set and select the queue
+    /// produced by dropping just those entries. This never updates the
+    /// filesystem semantic root or stages catalog edits.
+    pub fn try_retire_filesystem_queue_batch(
+        &mut self,
+        keys: &[ObjectKey],
+        update: FilesystemReclaimQueueUpdate<'_>,
+        permits_payload: impl FnMut(&[u8]) -> bool,
+    ) -> Result<bool> {
+        if !self.can_protect_ordinary_root() || self.pending_metadata.is_some()
+            || update.dataset_id != ROOT_DATASET_ID
+        {
+            return Ok(false);
+        }
+        self.ensure_publishable()?;
+        let protected = self.held_administrative_payload_bytes()?;
+        let mut next = self.root.clone();
+        next.generation = next_generation(next.generation)?;
+        let mut entries = Vec::with_capacity(update.pages.len() + 1);
+        append_reclaim_update(&mut next, update, &mut entries)?;
+        self.validate_root_publication(&next)?;
+        next.member_next_records = self.pool.raw_member_next_records();
+        let len = encode_pool_root(&next).len();
+        if !self.pool.try_retire_before_checkpoint(keys, permits_payload, &entries, len, protected)? {
+            return Ok(false);
+        }
+        // A failure here leaves the old selected queue replayable, even if
+        // the member retirement is already durable. Never try a second path.
+        if let Err(error) = self.publish_root_with_required_dependencies(next, &entries, Some(protected)) {
+            self.publication_requires_reopen = true;
+            return Err(error);
+        }
+        Ok(true)
+    }
+
     pub fn filesystem_reclaim_index(&self, id: DatasetId) -> Result<Option<Vec<u8>>> {
         let Some(&digest) = self.root.filesystem_reclaim_indexes.get(&id) else {
             return Ok(None);

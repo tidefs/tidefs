@@ -9671,6 +9671,16 @@ impl Pool {
         root_len: usize,
         protected_data: u64,
     ) -> Result<bool> {
+        self.can_append_checkpoint_after_retirement(entries, root_len, protected_data, None)
+    }
+
+    fn can_append_checkpoint_after_retirement(
+        &self,
+        entries: &[(ObjectKey, &[u8])],
+        root_len: usize,
+        protected_data: u64,
+        retirement: Option<u64>,
+    ) -> Result<bool> {
         const MAX_FRAMED_BYTES: u64 = 256 * 1024;
         let key = Self::canonical_root_key();
         let count = entries.len() + 1;
@@ -9685,7 +9695,10 @@ impl Pool {
             || self.properties.low_watermark_bytes != 0
             || self.next_placement_receipt_generation == 0
             || self.next_placement_receipt_generation.checked_add(entries.len() as u64)
-                .is_none_or(|last| last == u64::MAX || last > self.reserved_placement_receipt_generation_through)
+                .is_none_or(|last| {
+                    last == u64::MAX
+                        || (retirement.is_none() && last > self.reserved_placement_receipt_generation_through)
+                })
         {
             return Ok(false);
         }
@@ -9711,16 +9724,33 @@ impl Pool {
             protected_data: Some(protected_data),
         };
         let left = (|| {
+            // Cold writable reopen burns the old receipt ceiling. The
+            // ordinary publisher may extend it; this planner charges the
+            // marker (and its possible seal gap) before quoting the root.
             let mut credit = self.batch_member_credit(IoClass::Data, &[0], count, true)?;
             self.reserve_root_append(&mut plan, &[0], &mut credit)?;
             Ok(credit[&0])
         })();
         match left {
-            Ok(left) => Ok(plan.predecessor.is_some()
-                && free.checked_sub(left)
+            Ok(left) => {
+                let Some(spent) = free.checked_sub(left)
                     .and_then(|spent| spent.checked_add(bodies))
-                    .and_then(|spent| spent.checked_add(protected_data))
-                    .is_some_and(|spent| spent <= data_append_credit(capacity, free))),
+                    .and_then(|spent| spent.checked_add(retirement.unwrap_or(0))) else { return Ok(false) };
+                let available = data_append_credit(capacity, free);
+                let Some(total) = spent.checked_add(protected_data) else { return Ok(false) };
+                // Every appended record consumes at least a zero-payload
+                // frame. Check the combined sequence frontier, not just the
+                // retirement prefix, without assuming receipt reuse.
+                let fits_prefix = retirement.is_none() || {
+                    let store = member.store();
+                    let record_bound = spent / LocalObjectStore::checked_record_total_len_u64(0);
+                    store.can_append_raw_deletion_prefix(spent)
+                        && store.raw_member_next_record()
+                            .and_then(|next| next.checked_add(record_bound))
+                            .is_some_and(|end| end < u64::MAX)
+                };
+                Ok(plan.predecessor.is_some() && total <= available && fits_prefix)
+            }
             Err(StoreError::NoSpace) => Ok(false),
             Err(error) => Err(error),
         }
@@ -11252,7 +11282,33 @@ impl Pool {
     pub fn try_delete_unreachable_raw_batch(
         &mut self,
         keys: &[ObjectKey],
+        permits_payload: impl FnMut(&[u8]) -> bool,
+    ) -> Result<Vec<ObjectKey>> {
+        self.try_raw_retirement(keys, permits_payload, None)
+    }
+
+    /// Admit the exact set on one raw member only if its subsequent queue
+    /// checkpoint can also fit. Accept already absent subjects only by the
+    /// strict read and after excluding pending handoffs. The caller must
+    /// retain the same owner and publish those exact dependencies before
+    /// starting other mutation.
+    pub fn try_retire_before_checkpoint(
+        &mut self,
+        keys: &[ObjectKey],
+        permits_payload: impl FnMut(&[u8]) -> bool,
+        entries: &[(ObjectKey, &[u8])],
+        root_len: usize,
+        protected_data: u64,
+    ) -> Result<bool> {
+        let admitted = self.try_raw_retirement(keys, permits_payload, Some((entries, root_len, protected_data)))?;
+        Ok(!admitted.is_empty())
+    }
+
+    fn try_raw_retirement(
+        &mut self,
+        keys: &[ObjectKey],
         mut permits_payload: impl FnMut(&[u8]) -> bool,
+        checkpoint: Option<(&[(ObjectKey, &[u8])], usize, u64)>,
     ) -> Result<Vec<ObjectKey>> {
         const MAX_DELETIONS: usize = 64;
         let roster: &[usize] = if self.has_complete_raw_protection_mirror() {
@@ -11274,6 +11330,10 @@ impl Pool {
         }
         self.ensure_writable("batch raw deletions")?;
         self.validate_receipt_generation_high_water()?;
+        if checkpoint.is_some() && (mirror || !self.pending_deletions.is_empty()) {
+            return Ok(Vec::new());
+        }
+        let mut absent = Vec::new();
         let mut planned = Vec::with_capacity(keys.len());
         let mut admitted = Vec::with_capacity(keys.len());
         let mut retire = Vec::with_capacity(3 * keys.len());
@@ -11293,9 +11353,19 @@ impl Pool {
             {
                 return Ok(Vec::new());
             }
-            let Ok(Some((payload, receipt))) = self.get_with_current_receipt(IoClass::Data, key)
-            else {
-                continue;
+            let (payload, receipt) = match self.get_with_current_receipt(IoClass::Data, key) {
+                Ok(Some(live)) => live,
+                Ok(None) if checkpoint.is_some() => {
+                    // The roster has one exact current copy slot. The strict
+                    // read checked receipt and payload absence, and no pending
+                    // handoff can have hidden a still-present version.
+                    if ![key, placement_receipt_object_key(key)].into_iter().all(|k| unique.insert(k)) {
+                        return Ok(Vec::new());
+                    }
+                    absent.push(key);
+                    continue;
+                }
+                _ => continue,
             };
             if !permits_payload(&payload) {
                 continue;
@@ -11352,33 +11422,51 @@ impl Pool {
             planned.push((handoff, pending, prepared, committed, bound));
             admitted.push(key);
         }
-        if admitted.len() < minimum {
+        if admitted.len() + absent.len() < minimum {
             return Ok(Vec::new());
         }
 
-        let funded = |count: usize| {
-            let bound = planned[count - 1].4;
-            roster.iter().all(|&idx| {
-                let store = self.devices[idx].store();
-                store.can_append_raw_deletion_prefix(bound)
-                    && store.raw_member_next_record()
-                        .and_then(|next| next.checked_add(5 * count as u64))
-                        .is_some_and(|end| end != u64::MAX)
-            })
-        };
-        if mirror {
-            if !funded(admitted.len()) {
+        if let Some((entries, root_len, protected_data)) = checkpoint {
+            // No partial nomination can authorize a different queue delta.
+            if admitted.len() + absent.len() != keys.len()
+                || entries.iter().any(|(key, _)| {
+                    *key == Self::canonical_root_key() || unique.contains(key)
+                        || unique.contains(&placement_receipt_object_key(*key))
+                })
+                || !self.can_append_checkpoint_after_retirement(entries, root_len, protected_data, Some(bound))?
+            {
                 return Ok(Vec::new());
             }
+            if admitted.is_empty() {
+                // No empty raw prefix to write. The caller still owes the
+                // funded queue publication before it may forget anything.
+                return Ok(absent);
+            }
         } else {
-            // Do not infer fit for a shorter prefix from bytes alone: an
-            // ordinary barrier can need to seal at a prefix boundary.
-            let Some(count) = (1..=admitted.len()).rev().find(|&n| funded(n)) else {
-                return Ok(Vec::new());
+            let funded = |count: usize| {
+                let bound = planned[count - 1].4;
+                roster.iter().all(|&idx| {
+                    let store = self.devices[idx].store();
+                    store.can_append_raw_deletion_prefix(bound)
+                        && store.raw_member_next_record()
+                            .and_then(|next| next.checked_add(5 * count as u64))
+                            .is_some_and(|end| end != u64::MAX)
+                })
             };
-            planned.truncate(count);
-            admitted.truncate(count);
-            retire.truncate(3 * count);
+            if mirror {
+                if !funded(admitted.len()) {
+                    return Ok(Vec::new());
+                }
+            } else {
+                // Do not infer fit for a shorter prefix from bytes alone: an
+                // ordinary barrier can need to seal at a prefix boundary.
+                let Some(count) = (1..=admitted.len()).rev().find(|&n| funded(n)) else {
+                    return Ok(Vec::new());
+                };
+                planned.truncate(count);
+                admitted.truncate(count);
+                retire.truncate(3 * count);
+            }
         }
         let result = (|| {
             // Every Prepared prefix crosses a barrier before any Committed
@@ -11459,7 +11547,10 @@ impl Pool {
             );
             self.canonical_root_selection_uncertain = true;
         }
-        result.map(|()| admitted)
+        result.map(|()| {
+            admitted.extend(absent);
+            admitted
+        })
     }
 
     fn delete_with_retirement(
@@ -14944,6 +15035,14 @@ impl Pool {
             && self
                 .pending_deletion_for_subject(IoClass::Data, Self::canonical_root_key())
                 .is_none()
+    }
+
+    /// Cheap close-candidate ordering hint, never a proof of absence. The
+    /// funded retirement path must strictly check both names under this owner.
+    pub fn raw_retirement_slots_empty(&self, key: ObjectKey) -> bool {
+        let store = self.raw_primary_store();
+        store.location_of(key).is_none()
+            && store.location_of(placement_receipt_object_key(key)).is_none()
     }
 
     /// Identify an unchanged payload and receipt from the live slot index.
@@ -29923,6 +30022,84 @@ mod tests {
         assert_eq!(cold.get_with_current_receipt(IoClass::Data, waiting).unwrap(), Some((b"waiting".to_vec(), waiting_receipt)));
         assert_eq!(cold.get(IoClass::Data, guard).unwrap().as_deref(), Some(&b"keep"[..]));
         eprintln!("completed one deletion at an exact {one}-byte remaining prefix");
+    }
+
+    #[test]
+    fn raw_close_batch_leaves_room_for_the_queue_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "close-retirement-credit", 8 << 20);
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let dead = ObjectKey::from_name(b"close retirement subject");
+        let guard = ObjectKey::from_name(b"close retained subject");
+        let dependency = ObjectKey::from_name(b"close successor queue page");
+        let root = Pool::canonical_root_key();
+        let mut started = false;
+        pool.put_canonical_root_with_dependencies(&[], 3, None, &mut started, |_| b"old".to_vec()).unwrap();
+        pool.put(IoClass::Data, dead, b"retire").unwrap();
+        pool.put(IoClass::Data, guard, b"keep").unwrap();
+        pool.sync_all().unwrap();
+        let keep = pool.raw_primary_store().list_keys();
+        assert!(pool.compact_retaining(&keep, &[]).unwrap().raw_checkpoint_bytes > 0);
+        let retreat = pool.get_with_current_receipt(IoClass::Data, dead).unwrap().unwrap().1;
+        let pending = PoolPendingDeletion {
+            pool_guid: pool.pool_guid,
+            class: IoClass::Data,
+            receipt: retreat,
+            receipt_carrier_guids: pool.device_guids.clone(),
+            phase: PendingDeletionPhase::Prepared,
+            retire_raw: true,
+        };
+        let deletion = 2 * LocalObjectStore::checked_record_total_len_u64(pending.encode().unwrap().len() as u64)
+            + 3 * LocalObjectStore::checked_record_total_len_u64(0);
+        let bytes = vec![0x71; 8192];
+        let entries = [(dependency, bytes.as_slice())];
+        let store = pool.raw_primary_store();
+        let (capacity, free) = store.pool_member_append_capacity().unwrap();
+        let reserve = free - data_append_credit(capacity, free);
+        let mut credit = pool.batch_member_credit(IoClass::Data, &[0], 2, true).unwrap();
+        let mut plan = RootAppendPlan {
+            key: root, len: 3, predecessor: None, placement: None, protected_data: Some(0),
+        };
+        pool.reserve_root_append(&mut plan, &[0], &mut credit).unwrap();
+        let queue = free - credit[&0] + store.payload_append_cost(bytes.len() as u64);
+        // Leave the raw data reserve and exactly one byte less than the
+        // combined quote. A checkpoint alone and retirement alone still fit.
+        let target = reserve + queue + deletion - 1;
+        let padding = vec![0x33; 1 << 20];
+        for index in 0_u64..8 {
+            let store = pool.raw_primary_store();
+            let (_, free) = store.pool_member_append_capacity().unwrap();
+            if free <= target { break }
+            let len = (free - target - store.payload_append_cost(0)).min(padding.len() as u64);
+            pool.raw_primary_store_mut().put_prepublication_pool_internal(
+                ObjectKey::from_name(index.to_le_bytes()), &padding[..len as usize],
+            ).unwrap();
+        }
+        pool.sync_all().unwrap();
+        let store = pool.raw_primary_store();
+        assert_eq!(store.pool_member_append_capacity().unwrap().1, target);
+        assert!(store.can_append_raw_deletion_prefix(deletion));
+        let frontier = pool.raw_member_next_records();
+        assert!(pool.can_append_combined_filesystem_checkpoint(&entries, 3, 0).unwrap());
+        assert!(!pool.try_retire_before_checkpoint(&[dead], |_| true, &entries, 3, 0).unwrap());
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert_eq!(pool.get_with_current_receipt(IoClass::Data, dead).unwrap().unwrap().0, b"retire");
+        assert!(pool.get_with_current_receipt(IoClass::Data, dependency).unwrap().is_none());
+        assert!(!pool.mutation_requires_reopen());
+
+        let exact = [(dependency, &bytes[..bytes.len() - 1])];
+        assert!(pool.try_retire_before_checkpoint(&[dead], |_| true, &exact, 3, 0).unwrap());
+        started = false;
+        pool.put_canonical_root_with_dependencies(&exact, 3, Some(0), &mut started, |_| b"new".to_vec()).unwrap();
+        assert!(started);
+        drop(pool);
+        let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert!(cold.get_with_current_receipt(IoClass::Data, dead).unwrap().is_none());
+        assert_eq!(cold.get_with_current_receipt(IoClass::Data, guard).unwrap().unwrap().0, b"keep");
+        assert_eq!(cold.get_with_current_receipt(IoClass::Data, dependency).unwrap().unwrap().0, exact[0].1);
+        assert_eq!(cold.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap().0, b"new");
     }
 
     #[test]

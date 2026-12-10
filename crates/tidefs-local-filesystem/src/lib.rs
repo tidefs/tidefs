@@ -5118,7 +5118,8 @@ impl PoolDatasetOwner {
             if !self.filesystem.recovery_policy.allows_any_mutation() {
                 return Ok(());
             }
-            if self.mounted_mutation_quiescence_failure().is_none() {
+            let quiescent = self.mounted_mutation_quiescence_failure().is_none();
+            if quiescent {
                 if !self.store.pool().has_data_placement_width()? {
                     return self.sync_retaining_reclaim_queue();
                 }
@@ -5127,7 +5128,7 @@ impl PoolDatasetOwner {
                 self.fsync_all()?;
             }
             if drain_idle_reclaim {
-                self.drain_local_reclaim_queue_into_store()?;
+                self.drain_local_reclaim_queue_with_limit(LOCAL_RECLAIM_BATCH, false, None, quiescent)?;
             }
             Ok(())
         })();
@@ -7515,7 +7516,7 @@ impl PoolDatasetOwner {
                 self.filesystem.idle_reclaim_turn_owed = false;
                 let keys = Arc::clone(&protection.keys);
                 before_mutation();
-                return match self.drain_local_reclaim_queue_with_limit(max_items, true, Some(&keys))
+                return match self.drain_local_reclaim_queue_with_limit(max_items, true, Some(&keys), false)
                 {
                     Ok(stats) => Ok(IdleReclaimSlice {
                         entries_drained: stats.entries_drained,
@@ -7696,7 +7697,7 @@ impl PoolDatasetOwner {
     /// reclaim consumer's normal batch size and the background-service
     /// DEFAULT_TICK item budget.
     pub fn drain_local_reclaim_queue_into_store(&mut self) -> Result<ReclaimDrainStats> {
-        self.drain_local_reclaim_queue_with_limit(LOCAL_RECLAIM_BATCH, false, None)
+        self.drain_local_reclaim_queue_with_limit(LOCAL_RECLAIM_BATCH, false, None, false)
     }
 
     fn drain_local_reclaim_queue_with_limit(
@@ -7704,6 +7705,7 @@ impl PoolDatasetOwner {
         limit: usize,
         rotate: bool,
         idle_protection: Option<&HashSet<ObjectKey>>,
+        closing_clean: bool,
     ) -> Result<ReclaimDrainStats> {
         self.ensure_mutation_allowed("drain local reclaim queue")?;
 
@@ -7713,7 +7715,15 @@ impl PoolDatasetOwner {
         if self.filesystem.reclaim_queue.lock().unwrap().is_empty() {
             return Ok(ReclaimDrainStats { entries_drained: 0 });
         }
-        self.persist_local_reclaim_queue(true)?;
+        let close_batch = closing_clean
+            && self.object_keyspace().dataset_id() == tidefs_pool_runtime::ROOT_DATASET_ID
+            && !self.filesystem.dedup_enabled
+            && self.store.can_protect_ordinary_root()
+            && self.filesystem.reclaim_queue.lock().unwrap().encoded_len() <= 64 * 1024
+            && self.pending_reclaim_queue_publication()?.is_none();
+        if !close_batch {
+            self.persist_local_reclaim_queue(true)?;
+        }
 
         let batch = {
             let q = self.filesystem.reclaim_queue.lock().unwrap();
@@ -7764,6 +7774,51 @@ impl PoolDatasetOwner {
             };
             &synchronous_protection
         };
+
+        if close_batch {
+            let mut absent_hints = Vec::new();
+            let mut live_hints = Vec::new();
+            for (key, _) in &batch {
+                let object = ObjectKey::from_bytes(key.0);
+                if protected_keys.contains(&object) {
+                    continue;
+                }
+                if self.store.pool().raw_retirement_slots_empty(object) {
+                    // Reconcile cold replay debt first. The Pool still
+                    // requires strict absence; these indexes only nominate.
+                    absent_hints.push((*key, object));
+                } else if self.store.pool().raw_receipt_identity(DeviceIoClass::Data, object).is_some() {
+                    live_hints.push((*key, object));
+                }
+            }
+            absent_hints.extend(live_hints);
+            // A clean capacity refusal retains the already-durable queue.
+            // Do not run a serial fallback that spends the withheld bytes.
+            let keyspace = self.object_keyspace();
+            let queue = Arc::clone(&self.filesystem.reclaim_queue);
+            let mut queue = queue.lock().unwrap();
+            let mut drained = 0;
+            // Bound queue re-encoding and selector work separately from the
+            // protection walk. Other entries stay under the selected queue.
+            for wave in absent_hints.chunks(64).take(2) {
+                let keys: Vec<_> = wave.iter().map(|(_, object)| *object).collect();
+                let completed = wave.iter().map(|(key, _)| *key).collect();
+                let mut next = queue.clone();
+                if next.delete_batch(&completed).ok() != Some(keys.len()) {
+                    return Err(FileSystemError::CorruptState { reason: "close retirement changed its queue set" });
+                }
+                let Some(reclaim_persistence::PendingQueue::Paged { index, pages }) =
+                    reclaim_persistence::pending_checkpoint(&self.store, keyspace, &next)? else { break };
+                if !self.store.try_retire_filesystem_queue_batch(&keys, tidefs_pool_runtime::FilesystemReclaimQueueUpdate {
+                    dataset_id: keyspace.dataset_id(), index: &index, pages: &pages,
+                }, |bytes| !encoding::is_dedup_redirect(bytes))? {
+                    break;
+                }
+                *queue = next;
+                drained += keys.len();
+            }
+            return Ok(ReclaimDrainStats { entries_drained: drained });
+        }
 
         let mut entries_drained = 0;
 
@@ -8588,7 +8643,7 @@ impl PoolDatasetOwner {
         // authenticated filesystem root, which the current queue does not
         // persist.
         if reclaim_limit != 0 {
-            self.drain_local_reclaim_queue_with_limit(reclaim_limit, self.idle_reclaim, None)?;
+            self.drain_local_reclaim_queue_with_limit(reclaim_limit, self.idle_reclaim, None, false)?;
         }
 
         // --- Duty 3: dispatch pending scrub-triggered repairs ---
@@ -21271,7 +21326,7 @@ mod orphan_index_integration_tests {
             Some(witness),
         );
         let drain = |fs: &mut LocalFileSystem| {
-            fs.drain_local_reclaim_queue_with_limit(LOCAL_RECLAIM_BATCH, true, None)
+            fs.drain_local_reclaim_queue_with_limit(LOCAL_RECLAIM_BATCH, true, None, false)
                 .unwrap()
                 .entries_drained
         };

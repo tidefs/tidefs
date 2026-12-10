@@ -41,4 +41,28 @@ Section QueueAuthority.
     apply negb_true_iff; destruct (member k exact) eqn:E; auto.
     exfalso; apply Hnot; now apply member_exact.
   Qed.
+  (* [absent] is the strict observation under the pinned Pool owner:
+     no live receipt, no payload and no pending handoff. A slot hint is
+     not evidence here. The owner does not admit a different mutation
+     between this observation and selection. *)
+  Theorem selecting_cannot_forget_without_retirement_or_absence
+      old completed absent k :
+    In k old -> ~ In k completed -> ~ In k absent ->
+    In k (recovered_queue true old (completed ++ absent)).
+  Proof.
+    intros Hold Hcompleted Habsent.
+    apply selecting_cannot_forget_unfinished; auto.
+    rewrite in_app_iff; tauto.
+  Qed.
+
+  Theorem selected_checkpoint_clears_exact_absent_old_row
+      old completed absent k :
+    In k absent -> ~ In k (recovered_queue true old (completed ++ absent)).
+  Proof.
+    intros Habsent Hkept.
+    apply filter_In in Hkept as [_ Htest].
+    assert (member k (completed ++ absent) = true) as Hmember.
+    { apply member_exact, in_or_app; auto. }
+    now rewrite Hmember in Htest.
+  Qed.
 End QueueAuthority.

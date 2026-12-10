@@ -6095,16 +6095,14 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
-**Taken — snajpagent, FUSE close retirement admission:** keep enough
-singleton append credit for both exact retirement and the selected queue
-rewrite. Do not change foreground append admission, ordinary pressure
-behavior, idle reclaim, or redirect deletion.
-
-The private follow-up prices a batch and its queue successor together.
-It admits all the nominated objects or none. It leaves the old queue
-selected until the exact retirement prefix has crossed its barriers and
-the replacement queue is durable. A clean refusal leaves the queue in
-place and does not fall back to serial retirement.
+**Funded retirement at a quiescent singleton FUSE close.** The root
+filesystem can retire up to two waves of 64 plain objects. Each wave
+prices retirement and its queue successor together, including any needed
+receipt-generation extension. The old queue stays selected until both
+the exact retirement prefix and its replacement queue are durable.
+A clean refusal leaves the queue in place and does not fall back to
+serial retirement. Foreground, idle reclaim, and redirect handling are
+unchanged.
 
 A Linux raw-member test filled a regular-file member to **one byte short
 of the combined quote**. Retirement alone and the queue checkpoint alone
@@ -6122,11 +6120,24 @@ queue entries, and reopened with exact acknowledged bytes. In two other
 runs, killing the owner after a 64-entry retirement, just before or just
 after selecting its new queue, withheld export acknowledgement. Both
 reopened with exact bytes before and after a writable import. These were
-process cuts, not power-loss tests. The new close path only nominates live
-receipts; it still needs a funded way to forget entries already retired
-before a cut. Keep it private until that replay case and the matched
-performance comparison pass. Run log SHA-256:
+process cuts, not power-loss tests. Run log SHA-256:
 `03ff5fb1e962043afe88112d72d730a7104188c404129a0b22a5ef6e1567531e`.
+
+The exact-key replay test found all 64 retired entries in the selected
+queue after the pre-selection cut, and none after writable import and
+export. After the post-selection cut, none were present on first reopen.
+Both recovered the acknowledged bytes. The 44,960-byte pressure rerun
+kept all 442 entries and did not advance the record frontier. Run log
+SHA-256: `b0e7774d7a20a0832810282e524934ba950409a7ed779a3007457bc4687eed0b`.
+
+Three paired Linux FUSE mixed runs compared the uninstrumented candidate
+with its unchanged base (`58b2265bb`). Median export fell from 15.45 to
+1.17 seconds; median workload through export fell from 24.50 to 8.51
+seconds. All six mixed runs and four no-overwrite controls reopened
+with exact bytes. This is a TideFS close bottleneck fix, not OpenZFS or
+Ceph parity, a foreground `fsync` improvement, or proof of physical
+space reuse. Mixed run log SHA-256:
+`aa0f0df9e1e28aeb0b64b03d2dde5131f48577aeda15cc8e404e9cfe64cca7ad`.
 
 **Bounded retirement cuts clean-export time on the roomy FUSE singleton.**
 Three alternating pairs on Linux compared the existing serial close with a
