@@ -155,8 +155,9 @@ fn detached_partial_hole_overwrite_keeps_zero_hole_and_rejects_stale_patch() {
         fs.write_file_by_inode(inode, offset as u64, &patch).unwrap();
         let initial = fs.prepare_initial_detached_manifest(inode).unwrap().unwrap();
         let mut image = fs.pin_detached_file(inode, initial.read().unwrap()).unwrap().unwrap();
-        assert!(matches!(image.predecessors, Some(CapturedChunkPredecessors::One(CapturedChunkPredecessor::Hole { index: 1, .. }))));
+        assert!(matches!(image.predecessors, Some(CapturedChunkPredecessors::LeasedHoleWithManifest { index: 1, .. })));
         let mut prepared = image.encode().unwrap().unwrap();
+        assert!(prepared.retained_manifest.is_some());
         let zero = patch[0] == 0;
         if !zero {
             patch[..4096].fill(0x63);

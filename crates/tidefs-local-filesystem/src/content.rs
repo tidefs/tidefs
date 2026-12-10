@@ -1059,6 +1059,13 @@ impl<'a> MountedContentReadAuthority<'a> {
         }
         if let Some((metadata, manifest)) = manifest() {
             let len = content_chunk_len(grain, layout.file_size, index)?;
+            if find_chunk_in_manifest(&layout, index).is_none_or(ContentChunkRef::is_hole) {
+                if let Some(read) = self.pool.prepare_member_reads(&[metadata])? {
+                    return Ok(Some(CapturedChunkPredecessors::LeasedHoleWithManifest {
+                        index, len: len as usize, read, manifest,
+                    }));
+                }
+            }
             let materialized = find_chunk_in_manifest(&layout, index)
                 .filter(|row| !row.is_hole() && row.len == len)
                 .and_then(|row| {
@@ -2809,6 +2816,12 @@ struct ChunkPredecessorProof {
 
 pub(crate) enum CapturedChunkPredecessors {
     One(CapturedChunkPredecessor),
+    LeasedHoleWithManifest {
+        index: u64,
+        len: usize,
+        read: PreparedMemberReads,
+        manifest: PatchManifestRead,
+    },
     LeasedOneWithManifest {
         reference: ContentChunkRef,
         birth: RawReceiptIdentity,
@@ -2827,6 +2840,11 @@ impl CapturedChunkPredecessors {
     pub(crate) fn resolve(self) -> Result<Option<(CapturedChunkPredecessor, Option<CapturedChunkPredecessor>, Option<RetainedPatchManifest>)>> {
         match self {
             Self::One(chunk) => Ok(Some((chunk, None, None))),
+            Self::LeasedHoleWithManifest { index, len, read, manifest } => {
+                let Some(payloads) = read.read(None) else { return Ok(None); };
+                let Ok([bytes]) = <[_; 1]>::try_from(payloads) else { return Ok(None); };
+                Ok(Some((CapturedChunkPredecessor::Hole { index, len }, None, Some(manifest.verify_layout(&bytes?)?))))
+            }
             Self::LeasedOneWithManifest { reference, birth, read, manifest } => {
                 let Some(payloads) = read.read(None) else { return Ok(None); };
                 let Ok([chunk, bytes]) = <[_; 2]>::try_from(payloads) else { return Ok(None); };
