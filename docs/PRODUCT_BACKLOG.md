@@ -12287,6 +12287,11 @@ The held-append tests and all three unchanged four-client runs verified
 exact data after reopen. This fixes request admission, not performance;
 see the [rerun](../validation/performance/hosted-ec/RESULT.md#writable-open-follow-up).
 
+**Taken — snajpagent, sparse replay key admission:** bound candidate
+identity probes by replayed ranges and the authenticated predecessor layout,
+not the logical span of a sparse file; preserve refusal to overwrite
+interrupted replay residue.
+
 **Mounted intent recovery, private candidate:** Linux FUSE import selected
 exact bytes and accounting on both sides of recovery publication. The
 child-dataset test kept a separate Pool mounted. See the
