@@ -4998,11 +4998,36 @@ route dropped from 27,358 to 27,102 dynamic copy calls. Combined FUSE and ublk
 VM cuts at checkpoint prepare and selection recovered exact bytes in both
 carrier orders. Damaged prepares refused without writing either member.
 
-Session four still owns the installed post-integration `generic/001` recheck.
-The bounded copy result does not establish whole-workload performance or
-physical power-loss recovery.
+The installed `tidefs/tidefs@87ad2f3e` repeated the mounted copy-fault and
+sparse-retry checks, and the same binary passed both combined FUSE and
+ublk VM-cut cases in both carrier orders. A damaged prepare refused
+without writing either member. These tests did not cut physical power.
 
-Paired log SHA-256: `340cb97d188aa173d295ad2853c02b5dcce9580f87158a973cf7f40f66c63115`.
+**The mounted `generic/001` performance gate still fails.** On Linux
+`7.4.0-070400rc6-generic`, the same installed binary completed all three
+alternating pairs with ext4 RAID1 on freshly allocated 1 GiB members.
+Each run used two members and passed the independent copy check and
+final filesystem sync. Median row plus drain was **51.74 s versus
+6.57 s (7.87×, limit 1.25×)**. A separate probe confirmed that the kernel
+sent FUSE `SYNCFS` and that the acknowledged bytes survived owner loss.
+The previous tested revision was 13.14×; that cross-revision comparison
+does not isolate the effect of this patch series.
+
+In a separate loss-free trace, 1,792 of 1,807 successful copy requests
+used bounded mirror placement. The other 15 used the serial path after
+probing. Copy requests took 14.85 s, including 10.65 s in batch placement.
+The 200 successful renames took 25.99 s, including 10.26 s in root work
+and 9.73 s in foreground reclaim. Session four owns the remaining copy
+placement cost and the paired recheck; session three owns shared reclaim
+and root protection. Preserve acknowledged rename durability.
+
+Exact shipped evidence SHA-256:
+- Mounted copy: `1ec1045dd696fa3ab692d60a3eddaf01e7a5e53124ae3aab0ecb297863c048da`.
+- Mixed VM cuts: `de532954a3433d2b460f27192956cf950a359d6dbf569fcad246baac4f051bb9`.
+- Paired timing: `26cd753284fe7ab51b472d7a0a534425e7efb13bfab0247995b3a9281d8d2b78`.
+- Trace summary: `8248702396899818d2ad250182e1604eb34bcf8da450645b97d1c54153da13b9`.
+
+Earlier `6ad64bc1` paired log SHA-256: `340cb97d188aa173d295ad2853c02b5dcce9580f87158a973cf7f40f66c63115`.
 Barrier probe SHA-256: `386860f5386ec4a34ebb8031aeb2da06ee672723d37077f99d19473f9a940d4c`.
 Trace summary SHA-256: `4c2c221dce1486462e0fab02cbba2df799830c88583ca3f9e791dda67802ca12`.
 
