@@ -39,6 +39,21 @@ Proof.
   - apply Nat.eqb_neq in E. apply Nat.lt_eq_cases in Bound as [Less | Equal]; auto; contradiction.
 Qed.
 
+(* A one-frame cache keeps a resident fragment already used by this exact
+   block. Otherwise it admits at most the first verified staged miss. *)
+Definition single_slot_fill open paired (staged : list nat) :=
+  if open && negb paired then hd_error staged else None.
+
+Theorem single_slot_keeps_matching_fragment open staged :
+  single_slot_fill open true staged = None.
+Proof. destruct open; reflexivity. Qed.
+
+Theorem single_slot_fills_only_first_open_miss open paired staged frame :
+  single_slot_fill open paired staged = Some frame ->
+  open = true /\ paired = false /\ exists rest, staged = frame :: rest.
+Proof. destruct open, paired, staged; simpl; try discriminate.
+  intros [= <-]. repeat split; eauto. Qed.
+
 Theorem complete_block_exact h g root view need present refs :
  complete_block h g root view need present=Some refs <->
  need=Some refs /\ Forall (fun n=>present n=true) refs /\ publishable h g root view=true.
