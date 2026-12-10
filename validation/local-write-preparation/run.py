@@ -33,8 +33,9 @@ LARGE_PREVIOUS = hashlib.shake_256(b"the larger predecessor").digest(len(LARGE_O
 TAIL_SIZE = 320 << 10
 TAIL_OVERWRITES = ("overwrite-tail", "overwrite-tail-partial")
 INTERIOR_OVERWRITES = ("overwrite-interior-chunk", "overwrite-interior-crossing", "overwrite-interior-wide")
-INTERIOR_HOLES = ("overwrite-interior-hole", "overwrite-interior-hole-zero", "overwrite-interior-hole-crossing")
-INTERIOR_MEMBER_READS = (*INTERIOR_OVERWRITES, "overwrite-interior-hole-crossing")
+DATA_TO_HOLE = ("overwrite-data-to-hole", "overwrite-data-to-hole-zero")
+INTERIOR_HOLES = ("overwrite-interior-hole", "overwrite-interior-hole-zero", "overwrite-interior-hole-crossing", *DATA_TO_HOLE)
+INTERIOR_MEMBER_READS = (*INTERIOR_OVERWRITES, "overwrite-interior-hole-crossing", *DATA_TO_HOLE)
 SPARSE_APPENDS = ("append-sparse-tail", "append-sparse-tail-zero", "append-sparse-tail-wide")
 APPENDS = ("append-aligned", "append-unaligned", "append-unaligned-crossing", "append-unaligned-wide", *SPARSE_APPENDS)
 APPEND_BYTES = CHILD[:64 << 10]
@@ -60,11 +61,13 @@ def ranges(shape):
 
 
 def overwrite(shape):
+    if shape == "overwrite-data-to-hole-zero":
+        return [(160 << 10, CHILD[160 << 10:256 << 10] + bytes(32 << 10))]
     if shape in (*INTERIOR_OVERWRITES, *INTERIOR_HOLES):
         start = 160 << 10
         if shape == "overwrite-interior-wide":
             return [(32 << 10, CHILD[32 << 10:288 << 10])]
-        end = (288 if shape.endswith("-crossing") else 224) << 10
+        end = (288 if shape.endswith("-crossing") or shape in DATA_TO_HOLE else 224) << 10
         return [(start, bytes(end - start) if shape.endswith("-zero") else CHILD[start:end])]
     if shape in TAIL_OVERWRITES:
         start = 256 << 10
@@ -297,11 +300,11 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                 child_path.write_bytes(previous)
                 fsync(child_path, os.O_RDONLY)
             elif shape in OVERWRITES:
-                previous = LARGE_PREVIOUS if shape in LARGE_OVERWRITES else PREVIOUS
+                previous = LARGE_PREVIOUS if shape in (*LARGE_OVERWRITES, *DATA_TO_HOLE) else PREVIOUS
                 if shape in TAIL_OVERWRITES:
                     previous = previous[:TAIL_SIZE]
                 if shape in (*DISJOINT_OVERWRITES, *INTERIOR_HOLES, "overwrite-hole-zero"):
-                    hole_start = (256 if shape in DISJOINT_OVERWRITES else 128) << 10
+                    hole_start = (256 if shape in (*DISJOINT_OVERWRITES, *DATA_TO_HOLE) else 128) << 10
                     hole_end = hole_start + (128 << 10)
                     with child_path.open("xb", buffering=0) as f:
                         assert f.write(previous[:hole_start]) == hole_start
@@ -481,10 +484,10 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                     assert f.read() == expected
                     if shape in ("overwrite-zero", "overwrite-chunk-zero"):
                         assert os.lseek(f.fileno(), start, os.SEEK_DATA) == start
-                    if shape in (*DISJOINT_OVERWRITES, "overwrite-hole-zero", "overwrite-interior-hole-zero"):
+                    if shape in (*DISJOINT_OVERWRITES, "overwrite-hole-zero", "overwrite-interior-hole-zero", "overwrite-data-to-hole-zero"):
                         assert os.lseek(f.fileno(), hole_start, os.SEEK_HOLE) == hole_start
                         assert os.lseek(f.fileno(), hole_start, os.SEEK_DATA) == hole_end
-                    if shape in ("overwrite-interior-hole", "overwrite-interior-hole-crossing"):
+                    if shape in ("overwrite-interior-hole", "overwrite-interior-hole-crossing", "overwrite-data-to-hole"):
                         assert os.lseek(f.fileno(), hole_start, os.SEEK_DATA) == hole_start
             elif shape:
                 expected = bytearray(len(CHILD))

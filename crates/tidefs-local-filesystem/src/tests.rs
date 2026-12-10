@@ -200,7 +200,7 @@ fn detached_hole_crossing_keeps_zero_hole_and_rejects_stale_patch() {
     assert_eq!(fs.detached_file_image_size(inode), Some((2 * grain) as u64));
     let mut stale = fs.pin_detached_file(inode).unwrap().unwrap();
     assert!(matches!(stale.predecessors,
-        Some(CapturedChunkPredecessors::HoleToData(CapturedChunkPredecessor::Hole { index: 1, .. },
+        Some(CapturedChunkPredecessors::Mixed(CapturedChunkPredecessor::Hole { index: 1, .. },
               CapturedChunkPredecessor::Materialized { payload: PredecessorChunkPayload::Leased(_), .. }))));
     // Busy lease: do not capture a second image or read the body under the owner.
     assert!(fs.pin_detached_file(inode).unwrap().is_none());
@@ -218,6 +218,47 @@ fn detached_hole_crossing_keeps_zero_hole_and_rejects_stale_patch() {
         panic!("expected chunked file layout");
     };
     assert!(find_chunk_in_manifest(&layout, 1).is_none());
+    expected[offset..offset + grain].copy_from_slice(&patch);
+    assert_eq!(fs.read_file("/file").unwrap(), expected);
+}
+
+#[test]
+#[cfg(not(feature = "policy-observation"))]
+fn detached_data_to_hole_keeps_zero_suffix_and_rejects_stale_patch() {
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member.img");
+    fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let mut fs = LocalFileSystem::open_with_block_devices(
+        dir.path(), &[member], StoreOptions::default(), RootAuthenticationKey::demo_key(),
+    ).unwrap();
+    let inode = fs.create_file("/file", 0o600).unwrap().inode_id;
+    let grain = content_chunk_size() as usize;
+    let mut expected = vec![0x31; 4 * grain];
+    expected[2 * grain..3 * grain].fill(0);
+    fs.write_file_by_inode(inode, 0, &expected).unwrap();
+    fs.sync_inode(inode).unwrap();
+
+    let offset = grain + grain / 2;
+    let mut patch = vec![0; grain];
+    patch[..grain / 2].fill(0x52);
+    fs.write_file_by_inode(inode, offset as u64, &patch).unwrap();
+    let mut stale = fs.pin_detached_file(inode).unwrap().unwrap();
+    assert!(matches!(stale.predecessors,
+        Some(CapturedChunkPredecessors::Mixed(
+            CapturedChunkPredecessor::Materialized { payload: PredecessorChunkPayload::Leased(_), .. },
+            CapturedChunkPredecessor::Hole { index: 2, .. },
+        ))));
+    assert!(fs.pin_detached_file(inode).unwrap().is_none());
+    assert!(stale.encode().unwrap().is_some());
+    patch[..4096].fill(0x63);
+    fs.write_file_by_inode(inode, offset as u64, &patch[..4096]).unwrap();
+    assert!(!fs.detached_file_image_is_current(inode, &stale));
+    let mut image = fs.pin_detached_file(inode).unwrap().unwrap();
+    let prepared = image.encode().unwrap().unwrap();
+    assert!(fs.detached_file_image_is_current(inode, &image));
+    fs.flush_write_buffer_with_prepared(inode, Some(prepared)).unwrap();
+    fs.sync_inode(inode).unwrap();
+    assert!(find_chunk_in_manifest(&current_content_manifest(&fs, "/file"), 2).is_none());
     expected[offset..offset + grain].copy_from_slice(&patch);
     assert_eq!(fs.read_file("/file").unwrap(), expected);
 }
