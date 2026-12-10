@@ -15336,6 +15336,14 @@ and 61 full files; both still refused the first aligned 128 KiB write
 after successful truncate. A smaller funded handoff does not release a
 body inside the active replay window.
 
+Session three owns the Pool side of the detached write quote. Bind the
+reserved body ranges and exact replay consumption to the member epoch,
+append frontier and receipt-generation state. Reject a stale plan before
+staging bytes. The ordinary Pool batch consumes the same plan; this is
+not a quote for the filesystem parent, selecting root, or retry policy.
+Session five still owns that complete mounted request. Exercise the live
+member both with a released range and a stale plan.
+
 **Not shipped — raw replay split at ordinary file flush.** The private
 commit hook `d31739e32` reached the Store only at setup and again with
 7,821,791 (Strict) or 7,821,775 (Writeback) append bytes left, already below
