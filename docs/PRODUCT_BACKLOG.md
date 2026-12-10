@@ -4041,9 +4041,16 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
-**Taken — snajpagent, raw relocation copy budget:** distinguish the exact
-scheduled copies' bytes and scratch from the wider inventory commit. Verify
-against the existing Linux raw relocation carrier. No runtime or geometry change.
+The [raw relocation copy budget](design/foreground-storage-redesign.md#charge-relocation-copies-separately-from-the-checkpoint)
+derives copy bytes and the largest serial record-tail buffer from the
+existing plan. Using the Store implementation in `tidefs/tidefs@2b9b6cc6c`,
+the healthy and damaged Linux loop-device runs each read 768 KiB and wrote
+384 KiB across five copy transfers, with the destination readback
+after the prepare barrier. The damaged run refused selection and reopened
+the exact predecessor. These counts exclude checkpoint metadata, prefix
+replay, selectors, and the injected fault write. No runtime or geometry
+changed. Trace summary SHA-256:
+`aeeb32316e9810733b07268e3674349b41c9215ac5abd2297ebd134fa154b792`.
 
 Raw inventory relocation now verifies the source and the staged destination
 from their positioned-read buffers. It no longer allocates and copies a

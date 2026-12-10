@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool List.
+From Stdlib Require Import Arith Bool Lia List.
 Require Import RawCheckpointWindow.
 
 (* The member offers one barrier for both sets of staged writes. Its I/O
@@ -66,8 +66,73 @@ Section Readback.
   Proof. intros Invalid. unfold inspect. now rewrite Invalid. Qed.
 End Readback.
 
+(* One admitted copy list on the serial Linux path. Each indexed payload
+   has a fixed-size header. Its source framing may be older; the staged
+   destination always uses the current footer and integrity trailer.
+   This counts copy data only: no prefix replay, inventory, or barrier. *)
+Section CopyQuote.
+  Variables header framing : nat.
+
+  Definition frame_bytes payload := header + payload + framing.
+  Fixpoint copy_write_bytes (payloads : list nat) : nat :=
+    match payloads with
+    | nil => 0
+    | p :: rest => frame_bytes p + copy_write_bytes rest
+    end.
+
+  Fixpoint copy_read_bytes (copies : list (nat * nat)) : nat :=
+    match copies with
+    | nil => 0
+    | (p, source_framing) :: rest =>
+        header + p + source_framing + frame_bytes p + copy_read_bytes rest
+    end.
+
+  Theorem current_frame_quote_covers_copy_reads copies :
+    Forall (fun copy => snd copy <= framing) copies ->
+    copy_read_bytes copies <= 2 * copy_write_bytes (map fst copies).
+  Proof.
+    induction copies as [|[p source] rest IH]; simpl; intros A.
+    - lia.
+    - inversion A as [|? ? Source Rest]. cbn in Source.
+      specialize (IH Rest). unfold frame_bytes in *. lia.
+  Qed.
+
+  Theorem current_sources_make_the_quote_exact copies :
+    Forall (fun copy => snd copy = framing) copies ->
+    copy_read_bytes copies = 2 * copy_write_bytes (map fst copies).
+  Proof.
+    induction copies as [|[p source] rest IH]; simpl; intros A.
+    - reflexivity.
+    - inversion A as [|? ? Source Rest]. cbn in Source.
+      specialize (IH Rest). unfold frame_bytes in *. lia.
+  Qed.
+
+  Definition serial_tail_bytes payloads :=
+    fold_right Nat.max 0 (map (fun p => p + framing) payloads).
+
+  Theorem serial_tail_quote_covers_each_buffer copies p source :
+    Forall (fun copy => snd copy <= framing) copies ->
+    In (p, source) copies ->
+    p + source <= serial_tail_bytes (map fst copies) /\
+    p + framing <= serial_tail_bytes (map fst copies).
+  Proof.
+    intros A I. apply Forall_forall with (x := (p, source)) in A; auto.
+    assert (B : In p (map fst copies)). { exact (in_map fst copies (p, source) I). }
+    assert (C : forall ps, In p ps -> p + framing <= serial_tail_bytes ps).
+    { induction ps as [|q rest IH]; simpl.
+      - contradiction.
+      - intros [E|Here].
+        + subst q. apply Nat.le_max_l.
+        + eapply Nat.le_trans; [apply IH; exact Here|apply Nat.le_max_r]. }
+    specialize (C _ B). cbn in A. lia.
+  Qed.
+End CopyQuote.
+
 Print Assumptions staging_does_not_change_predecessor.
 Print Assumptions selection_requires_the_whole_durable_verified_stage.
 Print Assumptions one_verified_selector_does_not_grant_append.
 Print Assumptions borrowing_the_positioned_read_preserves_witness.
 Print Assumptions invalid_readback_cannot_select.
+Print Assumptions current_frame_quote_covers_copy_reads.
+Print Assumptions current_sources_make_the_quote_exact.
+Print Assumptions serial_tail_quote_covers_each_buffer.

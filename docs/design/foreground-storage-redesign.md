@@ -1575,6 +1575,45 @@ and pause new moves if the current batch cannot drain. Count copy, metadata,
 barrier, and retirement work through the observed reuse in matched comparisons.
 This design does not change discard, checkpoint, or allocator behavior.
 
+#### Charge relocation copies separately from the checkpoint
+
+For serial raw inventory relocation, derive the copy budget from the exact
+source and destination pairs already in the plan. No additional member scan
+is needed to compute it. Let `p` be the indexed stored payload length of
+one copy. The current frame adds a 96-byte header, 16-byte footer, and
+112-byte integrity trailer. Reserve `p + 224` destination bytes and up to
+`2 × (p + 224)` bytes for the source read and destination readback. A
+current-format source uses that read budget exactly when both reads complete;
+an older source can have less framing. Use checked arithmetic when summing
+these costs. This bound does not authenticate the source or its length.
+
+On Linux, a complete copy with no interrupted or short transfers takes
+two positioned reads for the source, one vectored destination write, and
+two positioned reads after the prepare barrier. The serial loop holds only
+one heap buffer for a record tail at a time; bound those bytes by the
+largest `p + 128` in the plan, or zero with no copies. This is not a bound
+on total checkpoint memory. Parallel workers would need the sum of their
+in-flight buffer charges, not the serial maximum. The non-Linux packed
+writer also needs budget for its additional output buffer.
+
+Price prefix replay, inventory and selector I/O, filesystem metadata,
+barriers, and retries separately. Five transfers are the successful copy
+shape, not a submission limit enforced by the current runtime. A future
+bounded executor must reserve those other costs and retain its charges until
+completion. If it cannot price the whole remaining operation, defer the
+optional move rather than cut verification short. The existing prepare
+barrier must finish before strict readback of the destination; any failed
+check still prevents selector publication. The copy budget alone grants no
+authority to publish or reclaim.
+
+[RawRelocationStaging.v](../../proofs/local-root/RawRelocationStaging.v)
+checks the read-byte bound, equality for current source framing, and the
+serial bound for each record-tail buffer. It assumes the indexed lengths
+and checked framing bounds and does not model device latency or retries.
+Charging the copies from the existing plan avoids a second scan on small
+hosts and exposes background I/O cost under checkpoint load. It leaves the
+full checkpoint cost in any comparison at equal guarantees.
+
 ### Check erasure placement against the losses the policy names
 
 A healthy stripe is not evidence that it can survive a controller, rack, or
