@@ -8,6 +8,7 @@ use tidefs_canonical_frame::{encode_into, FRAME_BYTES, MAX_PAYLOAD};
 use tidefs_dataset_catalog::DatasetId;
 use tidefs_delegation_rpc::{authority::WriteStatus, CacheReadError, GateError, VolumeCache};
 use tidefs_pool_log::write_rpc::{Client, Enrollment, MaintenanceOp, MaintenanceReply, RecallPoll, Server, TryGrant, READ_ALPN};
+use tidefs_pool_log::BlockLearner;
 use tidefs_pool_runtime::CommittedVolumeWrite;
 
 pub(super) use crate::volume::{copy_member, seed};
@@ -154,7 +155,8 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
                 }
                 let v = node.unwrap();
                 let server = Server::for_block(
-                    &roster,
+                    roster.clone(),
+                    net.clone(),
                     slot,
                     roots.clone(),
                     vec![creds[6 + i].cert.clone()],
@@ -175,10 +177,11 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
                 creds[3].key.clone_key(),
             )
             .unwrap();
-            (nodes, tasks, client, services_copy, roster.seal())
+            (nodes, tasks, client, services_copy, roster)
         }
     };
-    let (nodes, tasks, client, service_peers, seal) = open(true, false).await;
+    let (nodes, tasks, client, service_peers, roster) = open(true, false).await;
+    let seal = roster.seal();
     // Keep each voter's own bound pre-apply image, not one shared seed
     // binding copied between slots with different journals.
     let pre_apply = [1, 2].map(|i| {
@@ -198,6 +201,20 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
     assert!(operator_client(9).volume_maintenance(old, [0; 32], MaintenanceOp::Enter(0)).await.is_err());
     assert_eq!(nodes[&old].metrics().last_log_index, tip);
     let operator = operator_client(9);
+    let addr = "127.0.0.1:56001".parse().unwrap();
+    let leaf = &creds[10].cert;
+    let candidate = BlockLearner::verified(addr, "localhost".into(), leaf, &roster, roots.clone().into()).unwrap();
+    assert!(client.admit_block_learner(old, seal, &candidate, leaf).await.is_err());
+    assert!(operator_client(10).admit_block_learner(old, seal, &candidate, leaf).await.is_err());
+    assert!(operator.admit_block_learner(old, [0; 32], &candidate, leaf).await.is_err());
+    let unrelated_leaf = &credentials().1[10].cert;
+    // Wire callers can supply their own DER. Reject it at the serving voter,
+    // not only in the CLI; the invalid proposal must not enter the log.
+    for wrong_leaf in [&creds[3].cert, unrelated_leaf, &CertificateDer::from(&[0x30, 0x00][..])] {
+        assert!(operator.admit_block_learner(old, seal, &candidate, wrong_leaf).await.is_err());
+    }
+    assert_eq!(nodes[&old].metrics().last_log_index, tip);
+
     let MaintenanceReply::Status(_, state) = operator.volume_maintenance(old, seal, MaintenanceOp::Status).await.unwrap() else {
         panic!("operator did not receive current status")
     };
@@ -284,8 +301,8 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
     drop(wrong);
     let boundary = dir.join("voter-2/image");
     let before = fs::read(&boundary).unwrap();
-    let (mut nodes, tasks, client, service_peers, same_seal) = open(false, true).await;
-    assert_eq!(same_seal, seal);
+    let (mut nodes, tasks, client, service_peers, same_roster) = open(false, true).await;
+    assert_eq!(same_roster.seal(), seal);
     assert_eq!(fs::read(boundary).unwrap(), before);
     let new = leader(&nodes).await;
     assert_eq!(

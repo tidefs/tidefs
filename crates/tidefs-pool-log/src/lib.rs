@@ -6,7 +6,7 @@ use std::io::Cursor;
 use tidefs_delegation_rpc::authority::{Decision, ReservationCommand};
 mod canonical;
 mod block_learner;
-pub use block_learner::{BlockLearner, LearnerFrontier, LogNode};
+pub use block_learner::{public_key_pin, BlockLearner, LearnerFrontier, LogNode};
 mod block_roster;
 pub use block_roster::BlockRoster;
 mod filesystem_apply;

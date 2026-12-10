@@ -5,6 +5,7 @@ use super::{
     wire::{HEADER, bad, body, header, n, nz, send, server_id},
     *,
 };
+use crate::block_learner::MAX_LEAF;
 use tidefs_delegation_rpc::{
     Access, BoundView, GrantOffer, Holder, Scope,
     authority::{Decision, EnrolledHolder, MaintenanceState, QueuePlan},
@@ -26,6 +27,7 @@ const LEARNER_ADMIT: u8 = 13;
 const LEARNER_CONFIRM: u8 = 14;
 const LEARNER_REPLY: usize = 32 + LearnerFrontier::LEN;
 const MAX_DESCRIPTOR: usize = 2 + 53 + 253 + 32;
+const MAX_ADMISSION: usize = 2 + MAX_DESCRIPTOR + MAX_LEAF;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LearnerAdmission {
@@ -152,7 +154,7 @@ impl Server {
         let round = nz(&h, 60)?;
         let len = u32::from_le_bytes(h[16..20].try_into().unwrap()) as usize;
         if len != REQUEST && len != ROSTER_REQUEST
-            && !(is_operator && (ROSTER_REQUEST + 1..=ROSTER_REQUEST + MAX_DESCRIPTOR).contains(&len))
+            && !(is_operator && (ROSTER_REQUEST + 1..=ROSTER_REQUEST + MAX_ADMISSION).contains(&len))
         {
             return Err(bad());
         }
@@ -179,15 +181,22 @@ impl Server {
             if !is_operator || len < ROSTER_REQUEST {
                 return Err(denied());
             }
-            let (net, roster) = self.block_membership.as_ref().ok_or_else(denied)?;
+            let membership = self.block_membership.as_ref().ok_or_else(denied)?;
             let seal = b[REQUEST..ROSTER_REQUEST].try_into().unwrap();
             let mut reply = [0; LEARNER_REPLY];
             reply[..32].copy_from_slice(&hash);
             let result = if b[40] == LEARNER_ADMIT && n(&b, 32) == 0 {
-                let candidate = BlockLearner::decode(&b[ROSTER_REQUEST..])?;
-                if roster.contains_pin(candidate.pin) || roster.voters().iter().chain(roster.services())
-                    .any(|peer| peer.addr == candidate.addr)
-                {
+                let extra = &b[ROSTER_REQUEST..];
+                let size = u16::from_le_bytes(extra.get(..2).ok_or_else(bad)?.try_into().unwrap()) as usize;
+                if size > MAX_DESCRIPTOR {
+                    return Err(bad());
+                }
+                let (descriptor, leaf) = extra[2..].split_at_checked(size).ok_or_else(bad)?;
+                let candidate = BlockLearner::decode(descriptor)?;
+                // The public DER is evidence for admission, never WAL data.
+                let verified = BlockLearner::verified(candidate.addr, candidate.name.clone(),
+                    &CertificateDer::from(leaf), &membership.roster, membership.roots.clone())?;
+                if verified != candidate {
                     return Err(denied());
                 }
                 if let Some(index) = v.admit_block_learner(seal, candidate).await? {
@@ -196,7 +205,7 @@ impl Server {
                 &reply[..40]
             } else if b[40] == LEARNER_CONFIRM && len == ROSTER_REQUEST {
                 let hold = nz(&b, 32)?;
-                if let Some(frontier) = v.confirm_block_learner(seal, hold, net).await? {
+                if let Some(frontier) = v.confirm_block_learner(seal, hold, &membership.net).await? {
                     reply[32..].copy_from_slice(&frontier.encode());
                 }
                 &reply[..]
@@ -490,11 +499,17 @@ impl Client {
         }
     }
     pub async fn admit_block_learner(
-        &self, id: u64, seal: [u8; 32], candidate: &BlockLearner,
+        &self, id: u64, seal: [u8; 32], candidate: &BlockLearner, leaf: &CertificateDer<'_>,
     ) -> io::Result<LearnerAdmission> {
-        let mut descriptor = Vec::new();
-        candidate.encode(&mut descriptor);
-        let reply = self.acquisition(id, operator_scope(&self.domain), LEARNER_ADMIT, 0, Some(seal), &descriptor).await?;
+        if leaf.is_empty() || leaf.len() > MAX_LEAF {
+            return Err(bad());
+        }
+        let mut extra = vec![0; 2];
+        candidate.encode(&mut extra);
+        let descriptor_size = (extra.len() - 2) as u16;
+        extra[..2].copy_from_slice(&descriptor_size.to_le_bytes());
+        extra.extend_from_slice(leaf.as_ref());
+        let reply = self.acquisition(id, operator_scope(&self.domain), LEARNER_ADMIT, 0, Some(seal), &extra).await?;
         Ok(match Nz::new(n(&reply, 32)) {
             Some(index) => LearnerAdmission::Admitted(index),
             None => LearnerAdmission::Occupied,

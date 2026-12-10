@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use serde::{Deserialize, Serialize};
-use std::{io, net::SocketAddr, num::NonZeroU64};
-use tokio_rustls::rustls::pki_types::ServerName;
+use std::{io, net::SocketAddr, num::NonZeroU64, sync::Arc};
+use tokio_rustls::rustls::{
+    self,
+    client::{danger::ServerCertVerifier, WebPkiServerVerifier},
+    pki_types::{CertificateDer, ServerName, UnixTime},
+    server::{ParsedCertificate, WebPkiClientVerifier},
+    RootCertStore,
+};
+use crate::BlockRoster;
 
 pub(crate) const LEARNER: u64 = 4;
+pub(crate) const MAX_LEAF: usize = 4096;
 
 pub(crate) fn member_seal(genesis: [u8; 32], pin: [u8; 32]) -> [u8; 32] {
     let mut h = blake3::Hasher::new_derive_key("TideFS local block learner journal");
@@ -22,6 +30,48 @@ pub struct BlockLearner {
 }
 
 impl BlockLearner {
+    /// Verify the proposed consensus leaf before it can consume the single
+    /// admission slot. Both the CLI and the server use this check; only the
+    /// server's decision precedes a Raft membership change.
+    pub fn verified(
+        addr: SocketAddr,
+        name: String,
+        leaf: &CertificateDer<'_>,
+        roster: &BlockRoster,
+        roots: Arc<RootCertStore>,
+    ) -> io::Result<Self> {
+        let invalid = |reason| io::Error::new(io::ErrorKind::InvalidInput, reason);
+        if leaf.is_empty() || leaf.len() > MAX_LEAF || roster.operator().is_none() {
+            return Err(invalid("missing operator or invalid learner leaf length"));
+        }
+        let candidate = Self::new(addr, name, *blake3::hash(leaf.as_ref()).as_bytes())?;
+        let candidate_key = public_key_pin(leaf)?;
+        let peers = roster.voters().iter().chain(roster.services());
+        if peers.clone().any(|peer| peer.addr == addr) {
+            return Err(invalid("learner address belongs to an existing identity"));
+        }
+        for assigned in peers.map(|p| &p.leaf)
+            .chain(roster.holders().iter().map(|h| &h.holder.leaf))
+            .chain(roster.operator())
+        {
+            if public_key_pin(assigned)? == candidate_key {
+                return Err(invalid("learner key belongs to an existing identity"));
+            }
+        }
+        let name = ServerName::try_from(candidate.name.as_str()).map_err(io::Error::other)?;
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let now = UnixTime::now();
+        WebPkiServerVerifier::builder_with_provider(roots.clone(), provider.clone())
+            .build().map_err(io::Error::other)?
+            .verify_server_cert(leaf, &[], &name, &[], now)
+            .map_err(io::Error::other)?;
+        WebPkiClientVerifier::builder_with_provider(roots, provider)
+            .build().map_err(io::Error::other)?
+            .verify_client_cert(leaf, &[], now)
+            .map_err(io::Error::other)?;
+        Ok(candidate)
+    }
+
     pub fn new(addr: SocketAddr, name: String, pin: [u8; 32]) -> io::Result<Self> {
         // A text address must round trip unchanged through the bounded wire
         // form. In particular there is no interface-local IPv6 scope ID.
@@ -58,6 +108,13 @@ impl BlockLearner {
         let name = std::str::from_utf8(name).map_err(|_| bad())?;
         Self::new(parsed, name.to_owned(), pin.try_into().map_err(|_| bad())?)
     }
+}
+
+/// Pin the key rather than only one leaf encoding, so reissue cannot reuse
+/// a consensus, service, holder or operator key in a distinct role.
+pub fn public_key_pin(leaf: &CertificateDer<'_>) -> io::Result<[u8; 32]> {
+    let cert = ParsedCertificate::try_from(leaf).map_err(io::Error::other)?;
+    Ok(*blake3::hash(cert.subject_public_key_info().as_ref()).as_bytes())
 }
 
 /// Only additional block members have a nonempty node descriptor. For the

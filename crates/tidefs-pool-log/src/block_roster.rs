@@ -7,6 +7,7 @@ use tidefs_delegation_rpc::Access;
 /// Initial authority for one canonical block volume. Consensus and holder
 /// service both project from this immutable roster. Addresses and names are
 /// routes to the sealed leaves; changing a route does not change admission.
+#[derive(Clone)]
 pub struct BlockRoster {
     domain: Domain,
     voters: [Peer; 3],
@@ -74,7 +75,7 @@ impl BlockRoster {
 
     pub(crate) fn operator(&self) -> Option<&CertificateDer<'static>> { self.operator.as_ref() }
 
-    pub fn contains_pin(&self, pin: [u8; 32]) -> bool {
+    pub(crate) fn contains_pin(&self, pin: [u8; 32]) -> bool {
         self.voters.iter().chain(&self.services).map(|p| &p.leaf)
             .chain(self.holders.iter().map(|h| &h.holder.leaf))
             .chain(self.operator.iter())

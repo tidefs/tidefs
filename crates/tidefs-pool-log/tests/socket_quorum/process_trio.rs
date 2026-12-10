@@ -356,8 +356,8 @@ fn fixture_services(
         },
     ], None)
     .unwrap();
-    let svc = Server::for_block(&roster, id as u64, roots.clone(), vec![service_leaf], service_key).unwrap();
-    let net = VoterNet::for_block(&roster, id as u64, roots, vec![local], key).unwrap();
+    let net = VoterNet::for_block(&roster, id as u64, roots.clone(), vec![local], key).unwrap();
+    let svc = Server::for_block(roster, net.clone(), id as u64, roots, vec![service_leaf], service_key).unwrap();
     (net, svc)
 }
 async fn serve_fixture(

@@ -10,7 +10,7 @@ use rustix::fs::{open, Mode, OFlags};
 use rustls::{
     client::{danger::ServerCertVerifier, WebPkiServerVerifier},
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime},
-    server::{ParsedCertificate, WebPkiClientVerifier},
+    server::WebPkiClientVerifier,
     RootCertStore,
 };
 use serde::Deserialize;
@@ -31,7 +31,7 @@ use tidefs_delegation_rpc::{authority::EnrolledHolder, Access, Scope, VOLUME_BLO
 use tidefs_pool_log::{
     transport::{Peer, VoterNet},
     write_rpc::{Client, Enrollment, Server},
-    BlockLearner, Domain, Voter,
+    public_key_pin, BlockLearner, BlockRoster, Domain, Voter,
 };
 use tokio::net::TcpListener;
 
@@ -333,11 +333,6 @@ fn key(path: &Path) -> io::Result<PrivateKeyDer<'static>> {
     Ok(PrivatePkcs8KeyDer::from(read_der(path, true)?).into())
 }
 
-fn public_key_pin(leaf: &CertificateDer<'_>) -> io::Result<[u8; 32]> {
-    let cert = ParsedCertificate::try_from(leaf).map_err(io::Error::other)?;
-    Ok(*blake3::hash(cert.subject_public_key_info().as_ref()).as_bytes())
-}
-
 impl Endpoint {
     fn open(self, base: &Path) -> io::Result<Peer> {
         check_address(self.address)?;
@@ -541,14 +536,14 @@ impl Validated {
         )
         .map_err(|e| configuration_error("local consensus identity", e))?;
         let server = Server::for_block(
-            &roster,
+            roster,
+            net.clone(),
             args.slot,
             roots,
             vec![service.leaf.clone()],
             key(&args.holder_service_key)?,
         )
-        .map_err(|e| configuration_error("local holder service identity", e))?
-        .with_block_membership(net.clone(), roster)?;
+        .map_err(|e| configuration_error("local holder service identity", e))?;
         Ok(Prepared {
             domain,
             volume,
@@ -867,37 +862,12 @@ pub(in crate::commands::cluster) fn recover_return(args: RecoverReturnArgs) -> i
 }
 
 impl Validated {
-    fn learner(&self, args: &CandidateArgs) -> io::Result<(BlockLearner, CertificateDer<'static>)> {
-        if self.operator.is_none() {
-            return Err(bad("no operator enrolled in this deployment"));
-        }
+    fn learner(&self, args: &CandidateArgs, roster: &BlockRoster) -> io::Result<(BlockLearner, CertificateDer<'static>)> {
         check_address(args.address)?;
         let cert = leaf(&args.certificate)?;
-        let candidate_key = public_key_pin(&cert)?;
-        for assigned in self.peers.iter().chain(&self.services) {
-            if assigned.addr == args.address || public_key_pin(&assigned.leaf)? == candidate_key {
-                return Err(bad("learner address and key must be distinct from all deployed identities"));
-            }
-        }
-        for assigned in self.holders.iter().map(|e| &e.holder.leaf).chain(self.operator.iter()) {
-            if public_key_pin(assigned)? == candidate_key {
-                return Err(bad("learner key must be distinct from all deployed identities"));
-            }
-        }
-        let name = ServerName::try_from(args.name.clone()).map_err(io::Error::other)?;
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let roots = Arc::new(self.roots.clone());
-        let now = UnixTime::now();
-        WebPkiServerVerifier::builder_with_provider(roots.clone(), provider.clone())
-            .build().map_err(io::Error::other)?
-            .verify_server_cert(&cert, &[], &name, &[], now)
-            .map_err(|e| configuration_error("learner server identity", e))?;
-        WebPkiClientVerifier::builder_with_provider(roots, provider)
-            .build().map_err(io::Error::other)?
-            .verify_client_cert(&cert, &[], now)
+        let candidate = BlockLearner::verified(args.address, args.name.clone(), &cert, roster, Arc::new(self.roots.clone()))
             .map_err(|e| configuration_error("learner consensus identity", e))?;
-        let descriptor = BlockLearner::new(args.address, args.name.clone(), *blake3::hash(cert.as_ref()).as_bytes())?;
-        Ok((descriptor, cert))
+        Ok((candidate, cert))
     }
 
     fn operator_client(self, private_key: &Path) -> io::Result<Client> {
@@ -917,10 +887,10 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
     let seal = roster.seal();
     match args.operation {
         LearnerCommand::Admit { candidate, private_key } => {
-            let (candidate, _) = deploy.learner(&candidate)?;
+            let (candidate, cert) = deploy.learner(&candidate, &roster)?;
             let client = deploy.operator_client(&private_key)?;
             let result = tokio::runtime::Builder::new_current_thread().enable_all().build()?
-                .block_on(route(1, async |slot| client.admit_block_learner(slot, seal, &candidate).await));
+                .block_on(route(1, async |slot| client.admit_block_learner(slot, seal, &candidate, &cert).await));
             Ok(match result {
                 Ok((slot, LearnerAdmission::Admitted(index))) => {
                     println!("learner admitted: slot=4 admission={index} voter={slot}; not a vote or readiness confirmation");
@@ -957,7 +927,7 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
             })
         }
         LearnerCommand::Serve { candidate, private_key, state_dir, devices, create } => {
-            let (_, cert) = deploy.learner(&candidate)?;
+            let (_, cert) = deploy.learner(&candidate, &roster)?;
             let net = VoterNet::for_block_learner(&roster, deploy.roots, vec![cert], key(&private_key)?)
                 .map_err(|e| configuration_error("local learner identity", e))?;
             check_directory(&state_dir, create)?;

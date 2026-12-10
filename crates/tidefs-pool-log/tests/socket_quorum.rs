@@ -860,7 +860,8 @@ async fn canonical_write_retry_recall_and_full_replay_keep_exact_bytes_and_resul
                 .await
                 .unwrap();
                 let server = Server::for_block(
-                    &roster,
+                    roster.clone(),
+                    net.clone(),
                     id,
                     roots.clone(),
                     vec![c[6 + i].cert.clone()],

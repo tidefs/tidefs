@@ -151,7 +151,8 @@ impl Group {
             .await
             .unwrap();
             let srv = Server::for_block(
-                &roster,
+                roster.clone(),
+                net.clone(),
                 id,
                 roots.clone(),
                 vec![creds[3 + i].cert.clone()],

@@ -355,8 +355,13 @@ pub struct Server {
     enrollment: Vec<Enrollment>,
     operator: Option<CertificateDer<'static>>,
     service_leaf: CertificateDer<'static>,
-    block_membership: Option<(VoterNet, BlockRoster)>,
+    block_membership: Option<BlockMembership>,
     roster: Option<[u8; 32]>,
+}
+struct BlockMembership {
+    net: VoterNet,
+    roster: BlockRoster,
+    roots: Arc<RootCertStore>,
 }
 impl Server {
     pub fn new(
@@ -374,30 +379,25 @@ impl Server {
     }
 
     pub fn for_block(
-        roster: &BlockRoster,
+        roster: BlockRoster,
+        net: VoterNet,
         id: u64,
         roots: RootCertStore,
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
     ) -> io::Result<Self> {
+        use crate::transport::CanonicalNetwork;
         let service = &roster.services()[index(id)?];
-        if chain.first() != Some(&service.leaf) {
+        if chain.first() != Some(&service.leaf) || net.roster_for(roster.domain(), id)? != roster.seal() {
             return Err(denied());
         }
+        let trust = Arc::new(roots.clone());
         let mut server = Self::configure(roster.domain().clone(), id, service.incarnation, roots, chain, key)?;
         server.enrollment = roster.holders().to_vec();
         server.operator = roster.operator().cloned();
         server.roster = Some(roster.seal());
+        server.block_membership = Some(BlockMembership { net, roster, roots: trust });
         Ok(server)
-    }
-
-    pub fn with_block_membership(mut self, net: VoterNet, roster: BlockRoster) -> io::Result<Self> {
-        use crate::transport::CanonicalNetwork;
-        if self.roster != Some(roster.seal()) || net.roster_for(&self.domain, self.id)? != roster.seal() {
-            return Err(denied());
-        }
-        self.block_membership = Some((net, roster));
-        Ok(self)
     }
 
     fn configure(
