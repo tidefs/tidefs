@@ -62,7 +62,7 @@ def stage(opts, dst):
             if not (opts.mixed_mirror or opts.mixed_pressure_mirror):
                 (out / 'mixed-single-prefix').touch()
             files.append((here / 'mixed-mirror', 'mixed-mirror'))
-            if opts.mixed_hold_pressure in ('catalog', 'property', 'destroy', 'volume-destroy', 'create', 'snapshot', 'volume', 'clone', 'resize', 'filesystem-snapshot'):
+            if opts.mixed_resize_pressure or opts.mixed_hold_pressure in ('catalog', 'property', 'destroy', 'volume-destroy', 'create', 'snapshot', 'volume', 'clone', 'resize', 'filesystem-snapshot'):
                 files.append((here / 'catalog-pressure', 'catalog-pressure'))
             (out / 'test-key').write_text(os.urandom(32).hex())
             if opts.mixed_receipt:
@@ -813,7 +813,9 @@ def main():
         members = (dst / 'mirror-b.raw',) if opts.mixed_pressure_mirror else ()
         roster = 'M2:mixed-layout replicated=2 2' if members else 'M2:mixed-layout single 1'
         resize, held = opts.mixed_resize_pressure, opts.mixed_hold_pressure
-        markers = ('M2:mixed-resize-detach-acked', 'M2:mixed-resize-refused-without-writes') if resize else ()
+        provision = 'M2:mixed-provision-refused-without-writes volume '
+        markers = ('M2:mixed-resize-detach-acked', provision,
+                   'M2:mixed-resize-refused-without-writes') if resize else ()
         if held:
             carrier = 'ublk' if held in ('ublk', 'filesystem-snapshot') else 'fuse'
             markers = ('M2:mixed-held-write-accepted', f'M2:mixed-held-write-synced {carrier} ')
@@ -832,6 +834,8 @@ def main():
             elif held == 'resize':
                 markers += ('M2:mixed-resize-refused-without-writes', 'M2:mixed-resize-geometry-and-tail-exact')
         member_mib = (12 if held == 'filesystem-snapshot' else 10) if members else 16
+        if resize:
+            member_mib = 10
         for member in (disk, *members):
             with member.open('xb') as image:
                 image.truncate(member_mib << 20)
@@ -874,7 +878,13 @@ def main():
         reopen = f'pressure-reopen-{carrier}' if held else 'pressure-reopen'
         cmdline = f'tidefs_pressure={volumes}:{files}'
         markers = (roster, 'M2:mixed-pressure-exact ', 'M2:mixed-clean-export')
-        if held == 'catalog':
+        if resize:
+            count = int(next(line.removeprefix(provision) for line in seen if line.startswith(provision)))
+            if not 0 < count < 1024:
+                raise RuntimeError(f'invalid singleton resize pressure catalog: {count}')
+            cmdline += f' tidefs_catalog=resize-single-{count}'
+            markers += (f'M2:mixed-catalog-cold-exact resize-single-{count}',)
+        elif held == 'catalog':
             name = next(line.split()[1] for line in seen if line.startswith('M2:mixed-catalog-refused-without-writes '))
             if name not in ('spare', 'spare2') or synced[4:] != ['write-refused']:
                 raise RuntimeError(f'invalid catalog pressure boundary: {name}, {synced}')

@@ -68,17 +68,25 @@ verify_destroyed() {
 }
 verify_provisioned() {
     stopped=$1
+    resize_target=${2:-spare}
+    suffix=
+    if [ "$resize_target" = v ]; then suffix=$(printf "%0192d" 0); fi
     list_catalog volume
-    $bb awk -v prefix="$pool/newvol" -v kept="$pool/spare" -v stop="$stopped" '
+    $bb awk -v prefix="$pool/newvol" -v kept="$pool/$resize_target" -v stop="$stopped" -v suffix="$suffix" '
         index($1,prefix) == 1 {
             name=substr($1,length(prefix)+1)
+            if (length(suffix)) {
+                at=length(name)-length(suffix)+1
+                if (at <= 1 || ("x" substr(name,at)) != ("x" suffix)) exit 1
+                name=substr(name,1,at-1)
+            }
             if (name !~ /^(0|[1-9][0-9]*)$/ || name+0 >= stop+0 || seen[name]++) exit 1
             count++
         }
         $1 == kept { source++ }
         END { if (count != stop || source != 1) exit 1 }
     ' /catalog-list.log || { $bb cat /catalog-list.log; return 1; }
-    verify_snapshots 0
+    if [ "$resize_target" != v ]; then verify_snapshots 0; fi
 }
 verify_snapshots() {
     stopped=$1
@@ -148,13 +156,21 @@ destroy|volume-destroy)
     ;;
 volume|clone)
     action=$1
+    resize_target=${2:-spare}
+    limit=256
+    suffix=
+    if [ "$resize_target" = v ]; then
+        limit=1024
+        # Put live metadata under pressure; a reusable append tail is not a bound.
+        suffix=$(printf "%0192d" 0)
+    fi
     i=0
-    while [ "$i" -lt 256 ]; do
+    while [ "$i" -lt "$limit" ]; do
         for member in $member_disks; do $bb sync "/dev/$member"; done
         before=$(member_sectors)
         rc=0
         case "$action" in
-        volume) tidefsctl volume create "$pool/newvol$i" --size 8388608 >/provision.log 2>&1 || rc=$?;;
+        volume) tidefsctl volume create "$pool/newvol$i$suffix" --size 8388608 >/provision.log 2>&1 || rc=$?;;
         clone) tidefsctl snapshot clone create "$pool/newvol$i" "$pool/spare@kept" >/provision.log 2>&1 || rc=$?;;
         esac
         if [ "$rc" = 0 ]; then
@@ -170,7 +186,7 @@ volume|clone)
                 "$(printf '%s' "$after" | $bb tr '\n' /)"
             exit 1
         fi
-        verify_provisioned "$i"
+        verify_provisioned "$i" "$resize_target"
         echo "M2:mixed-provision-refused-without-writes $action $i"
         exit 0
     done
@@ -320,6 +336,7 @@ verify)
         printf 'retained bytes\n' | $bb cmp - /retained
         ;;
     provision-*) verify_provisioned "${2#provision-}";;
+    resize-single-*) verify_provisioned "${2#resize-single-}" v;;
     volume-destroy-*)
         verify_destroyed "${2#volume-destroy-}" volume
         ! $bb awk -v name="$pool/held-control" '$1 == name { found=1 } END { exit !found }' /catalog-list.log

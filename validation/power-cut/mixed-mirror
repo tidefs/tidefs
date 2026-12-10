@@ -459,14 +459,16 @@ if [ "$mode" = pressure-hold-resize ] || [ "${catalog:-}" = resize ]; then
 fi
 [ "$mode" != seed ]
 if [ "$mode" = pressure-resize ]; then
+    /catalog-pressure volume v
+    $bb sync /dev/vda
     sectors_written() { $bb awk '{print $7}' /sys/block/vda/stat; }
     before=$(sectors_written)
     rc=0
     tidefsctl volume resize "$pool/v" --size 1052672 >/resize.log 2>&1 || rc=$?
     $bb cat /resize.log
-    [ "$rc" = 1 ]; $bb grep -Fiq 'no space' /resize.log
     after=$(sectors_written)
-    if [ "$after" != "$before" ]; then
+    [ "$rc" = 1 ]; $bb grep -Fiq 'no space left on device' /resize.log
+    if [ "$after" != "$before" ] || $bb grep -Fiq 'uncertain' /resize.log; then
         echo "M2:mixed-resize-spent-sectors $before $after"; exit 1
     fi
     echo M2:mixed-resize-refused-without-writes
