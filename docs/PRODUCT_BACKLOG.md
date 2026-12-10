@@ -878,6 +878,10 @@ FUSE synced during the held hash; on `22f36a429`, with six leaves, and over
 the edit budget it waited. The block flush did not reply early. The file,
 volume edits, and surrounding holes reopened with exact bytes.
 
+**Taken — mounted ublk flush preparation for wider sparse batches (snajpagent):**
+allow up to eight leaves within the existing edit limit and a separate span
+budget. Keep publication checks and verify progress and fallback on Linux.
+
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
