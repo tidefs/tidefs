@@ -895,6 +895,10 @@ The block flush did not reply early. Direct reads and reopen verified
 the discarded range and its neighbors. The mixed and payload edit limit
 and ordered publication are unchanged.
 
+**Taken — mounted ublk mixed write/discard flush preparation (snajpagent):**
+permit bounded mixed batches by counting payload blocks separately from
+total edits. Keep the span and publication bounds and test on Linux.
+
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
