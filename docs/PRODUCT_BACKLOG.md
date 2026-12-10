@@ -9606,6 +9606,10 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, ready-content prepare cost:** separate the existing
+mounted EC content drain's shard staging, receipt staging, member prepare
+barrier, and readback. Private markers only; no new barrier or worker path.
+
 **Do not ship the unused patch allocation projection shortcut.** The private
 candidate omitted the successor allocation map for an authenticated, in-bounds
 buffered rewrite with no logical cap or policy observer. It retained physical
