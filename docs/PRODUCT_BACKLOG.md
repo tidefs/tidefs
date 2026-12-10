@@ -7799,6 +7799,10 @@ No runtime change. The renewal and the existing signed serial test
 both passed on repeat. Repeat log SHA-256:
 `53ea138637082fb5568900af33ff177e52eb4463fa01512f52dba5a5c37a13dc`.
 
+**Taken — snajpagent, signed rebake publication issue credit.** Bind the
+successful path's quote to exact ranges and separate write issue from the
+later canonical-append marker. No selector, runtime, or caller change.
+
 **Signed rebake refusal does not always leave final-read credit unspent.**
 In two Linux loop traces, a stale capture issued no member calls. A
 wrong staged receipt or damaged staged root each issued three reads
