@@ -12,10 +12,10 @@ The fixture creates a two-member 96 MiB mirror, acknowledges a file and its
 directory with `fsync`, and exports. It copies the members into two windows
 of one backing file. The windows overlap by 2 MiB, but both members' labels
 are valid and preserve distinct identities. Discovery must report both
-labels. Ordinary writable mount, then read-only mount with reversed inputs,
+labels. A writable foreground import, then a read-only foreground import with reversed inputs,
 must refuse the overlap without mounting, publishing an import claim, or
 changing the whole backing image. Adjacent windows containing the original
-members must mount, return the exact acknowledged bytes, and export. A second
+members must import, return the exact acknowledged bytes, and export. A second
 read-only mount checks the same bytes and member identities. Offline forced
 export and both destroy variants must refuse the overlap and leave the image
 unchanged. Forced export must accept the adjacent pair. Destroy with

@@ -64,7 +64,8 @@ def test(row):
         assert owner is None and not os.path.ismount(mnt)
         log = row / (phase + '.log')
         with log.open('xb') as f:
-            owner = sp.Popen([cli, 'pool', 'mount', pool, mnt, *flags, '--devices', *paths],
+            owner = sp.Popen([cli, 'pool', 'import', pool, '--foreground', '--mountpoint', mnt,
+                              *flags, '--devices', *paths],
                              stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, env=env)
         stop = time.monotonic() + 15
         while not os.path.ismount(mnt) and owner.poll() is None and time.monotonic() < stop:
