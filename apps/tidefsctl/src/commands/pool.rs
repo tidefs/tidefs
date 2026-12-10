@@ -30,6 +30,16 @@ use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy};
 use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
 use tidefs_vfs_engine::{LivePoolAdminArg, LivePoolAdminArgs};
 
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+pub enum ImportOwner {
+    /// Start the local userspace owner (FUSE for filesystems)
+    #[value(alias = "fuse")]
+    Userspace,
+    /// Refuse: a kernel Pool lifecycle is not implemented
+    #[value(alias = "native")]
+    Kernel,
+}
+
 #[derive(Parser, Debug)]
 pub enum PoolCommand {
     /// Create a local pool and mount its root filesystem
@@ -177,6 +187,10 @@ pub enum PoolCommand {
         /// Name of the pool.
         #[arg(value_parser = parse_pool_name)]
         pool_name: String,
+
+        /// Select the owner when importing; kernel/native is not available
+        #[arg(long, value_enum, default_value = "userspace")]
+        owner: ImportOwner,
 
         /// Import an exported pool from these member devices
         #[arg(short = 'd', long = "devices", num_args = 1..)]
@@ -439,6 +453,7 @@ pub fn handle_pool(cmd: PoolCommand) {
 
         PoolCommand::Import {
             pool_name,
+            owner,
             devices,
             mountpoint,
             no_mount,
@@ -454,6 +469,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             json,
         } => handle_pool_import(
             pool_name,
+            owner,
             devices,
             mountpoint,
             no_mount,
@@ -952,6 +968,7 @@ pub(super) fn hex_guid(bytes: &[u8; 16]) -> String {
 
 fn handle_pool_import(
     pool_name: String,
+    owner: ImportOwner,
     devices: Option<Vec<PathBuf>>,
     mountpoint: Option<PathBuf>,
     no_mount: bool,
@@ -967,6 +984,16 @@ fn handle_pool_import(
     json: bool,
 ) {
     let _guard = super::authz::require_local_only("pool import");
+
+    if matches!(owner, ImportOwner::Kernel) {
+        let error = "kernel Pool import is not implemented; no owner was started or changed";
+        if json {
+            println!("{}", serde_json::json!({"ok": false, "pool_name": pool_name, "owner": "kernel", "error": error}));
+        } else {
+            eprintln!("tidefsctl pool import: {error}");
+        }
+        process::exit(1);
+    }
 
     let live_args = super::live_owner::live_admin_args([
         ("read_only", LivePoolAdminArg::Bool(read_only)),

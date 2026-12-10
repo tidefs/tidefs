@@ -196,8 +196,7 @@ limit, a device-backed mount uses the pool's live
 usable capacity rather than a fixed filesystem size. It prints the mountpoint. Set `TIDEFS_ROOT_AUTHENTICATION_KEY_HEX` first and keep
 that same key for later mounts. To choose the mountpoint, pass `--mountpoint`
 with a new directory path whose parent already exists. Use `--no-mount` to
-create an exported pool for a separate kernel, block-volume, or manual mount
-workflow. Pool creation checks TideFS metadata but does not scan or clear
+create an exported pool for offline work or a separate block-volume workflow. Pool creation checks TideFS metadata but does not scan or clear
 unused space. Use `--zero` to explicitly overwrite every byte of the fresh
 members with zeroes before initialization. Both modes refuse conflicting
 TideFS metadata; `--zero` also refuses any existing TideFS pool labels. Zeroing
@@ -234,7 +233,11 @@ userspace owner and mounts the root filesystem. Use `--mountpoint <path>`
 to choose the destination; otherwise the command reports the private
 runtime mountpoint. Use `--no-mount` to start the owner without mounting a
 filesystem. The pool stays imported, answers `pool status`, and can be
-exported without a mount. Repeating an import never changes existing mounts.
+exported without a mount. Repeating an import never changes existing mounts. `--owner userspace` is the explicit form of the default.
+`--owner kernel` (also `native`) is rejected before opening member devices:
+the existing kernel validation mount does not implement a Pool owner that can
+outlive a filesystem mount. TideFS does not substitute a FUSE owner for a
+kernel request.
 
 To serve a block volume through the imported pool owner, run
 `tidefsctl vol attach <pool>/<volume>` in the foreground. In a separate

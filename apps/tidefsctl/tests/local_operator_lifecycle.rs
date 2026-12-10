@@ -435,6 +435,37 @@ fn pool_import_no_mount_keeps_a_live_owner_until_export() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn kernel_import_refuses_before_changing_exported_or_live_pool() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "kernelrefusal");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let digest = || blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
+    let before = digest();
+    for (mode, flags) in [("kernel", &[][..]), ("native", &["--no-mount"][..])] {
+        let result = ctl().args(["pool", "import", &pool.name, "--owner", mode, "--json"])
+            .args(flags).arg("--devices").arg(&pool.member).output().unwrap();
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        let error: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(error["owner"], "kernel");
+        assert_eq!(error["ok"], false);
+        assert_eq!(digest(), before);
+        assert!(!pool.mount.exists());
+    }
+    let imported = json(ctl().args(["pool", "import", &pool.name, "--owner", "userspace", "--devices"])
+        .arg(&pool.member).arg("--mountpoint").arg(&pool.mount));
+    assert_eq!(imported["owner_kind"], "fuse");
+    let result = ctl().args(["pool", "import", &pool.name, "--owner", "kernel"])
+        .output().unwrap();
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert!(String::from_utf8_lossy(&result.stderr).contains("kernel Pool import is not implemented"));
+    let status = json(ctl().args(["pool", "status", &pool.name]));
+    assert_eq!(status["pid"], imported["pid"]);
+    assert_eq!(status["mountpoint"], imported["mountpoint"]);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn pool_import_starts_the_root_owner_and_reopens_data() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "import");

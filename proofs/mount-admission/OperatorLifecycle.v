@@ -142,3 +142,10 @@ Theorem selected_root_fixture_requires_exported_regular_file imported regular_fi
   may_dispatch_mount RegularFileFixture imported regular_file = true ->
   imported = false /\ regular_file = true.
 Proof. now destruct imported, regular_file. Qed.
+
+Inductive ImportOwnerChoice := UserspaceOwner | KernelOwner.
+Definition import_owner_available choice :=
+  match choice with UserspaceOwner => true | KernelOwner => false end.
+Theorem unavailable_kernel_import_cannot_select_userspace :
+  import_owner_available KernelOwner = false.
+Proof. reflexivity. Qed.
