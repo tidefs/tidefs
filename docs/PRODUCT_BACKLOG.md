@@ -9539,6 +9539,11 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, unused patch allocation projection:** avoid computing
+an unconsumed logical-capacity projection in the ordinary mounted patch
+rewrite. Keep strict predecessor validation, capped and policy-observed
+admission, actual Pool placement and barriers, and existing batching.
+
 Private phase markers on `tidefs/tidefs@22b25c5de`, without syscall tracing,
 showed 32 root publications in each serial 8 MiB run and four in each
 eight-file fan-in run. The ready-content drain took 38–48% of owner-held
