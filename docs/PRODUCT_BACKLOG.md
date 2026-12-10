@@ -208,6 +208,17 @@ a witness, and unchanged healthy recovery. This covers the existing selector
 format and Pool owner, not write-latency reduction, physical power loss, or
 raw span selectors.
 
+**Taken — session four, unconfirmed clustered block attachment.** On the
+installed `tidefs/tidefs@eb03515e`, a direct writer survived leader loss and
+flushed again on its original descriptor. After all voters stopped, the
+fresh writer probe got a TLS EOF with only voter 3 back. With only voter 1
+back, the probe got a timeout and confirmed no socket, device, or known
+reservation view. Make the CLI distinguish an unconfirmed acquisition from
+a committed refusal, regardless of which route failed last. Verify both
+lone-voter routes and exact readback on the original members. Do not retry
+a new attempt, change quorum behavior, or treat uncertainty as an empty
+grant set. This does not cover orderly handoff, return, or I/O performance.
+
 ## Operator acceptance
 
 The table tracks evidence and remaining work for the four README modes. A
