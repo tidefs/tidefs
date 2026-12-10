@@ -14873,14 +14873,16 @@ independently usable control space *before* accepting the data that fills the
 member. Installed candidate SHA-256:
 `f36b4d5eb9e96af8c4e8e95c32d3da98f7b7539690aaa96417c9ee96b63e5783`.
 
-**Taken — session three, superseded raw Store usage records.** Reclaim old
-versions of the Store's current-name usage listing and listed per-dataset
-counters at a raw checkpoint. Keep the selected values, all exact holds,
-and any validated Pool-owned reference. This does not change mounted
-accounting or admission, the raw selectors, or namespace and volume
-retirement. Verify the retained counters and unrelated bytes after cold
-reopen on Linux loop media, and measure the reclaimed framed bytes. It is
-one reduction in checkpoint pressure, not a complete refill fix.
+**Completed — superseded raw Store usage records (`353b3a8a0`).** The
+plain singleton Pool checkpoint now omits old versions of its unreceipted
+Store usage listing and listed counters. It keeps current values, exact
+holds, pins and any key with Pool receipt history. On a 64 MiB Linux loop
+member it omitted 32 frames (9,432 framed bytes); read-only reopen after
+invalidating those frames preserved the current counters, held history,
+and guard. The CLI/FUSE run recovered exact live, guard and snapshot bytes
+after 128 synced 1 MiB overwrites and an owner kill. Rocq checked retention
+of current and protected births, not the Rust or I/O. No full-refill,
+power-loss or performance qualification.
 
 **Not shipped — fixed control banks before the first fill.** The private
 `239c277c9` build kept a separate 8 MiB recovery bank, but each 256 MiB
@@ -14978,6 +14980,19 @@ the selected receipt and pin rules the caller must enforce. Session five
 will use the exact current control price and test the ordinary unsynced
 copy. Rocq checked the conditional charge and logical page reconstruction;
 it did not verify the Rust implementation or sustained progress.
+
+**Handoff to session five.** On the shared workstation, fetch `HEAD` from
+`~/tidefs-session-handoffs/exact-release-and-batch-2997d90b8.bundle`;
+it requires `c35f0a10ffcd52e735ffc298786344290dfa842b` and ends at
+`2997d90b842cb407e0c0630ff55f496f829324e7`. Bundle SHA-256:
+`343591d92a4a99b813155d3e9384cabc2bb3bf8d819e42b0715f5d304b63dbf7`.
+The included normal Pool batch and release only apply to a plain direct
+singleton. Release requires a committed delete, the exact old birth and
+receipt, no retained-root or queue hold, and no active reader. Keep
+release authority with Pool and give mounted admission only the exact
+prepriced body and control demands. Keep shared-root and protected-staging
+batch modes on the existing path until verified. This is the branch that
+passed the 64 MiB Pool loop cases, not a mounted or release-qualified build.
 
 A guarded foreground retry on the existing allocator settled the truncate
 but still refused the first aligned 128 KiB write in both 256 MiB loop-backed
