@@ -7692,6 +7692,10 @@ No runtime change. The renewal and the existing signed serial test
 both passed on repeat. Repeat log SHA-256:
 `53ea138637082fb5568900af33ff177e52eb4463fa01512f52dba5a5c37a13dc`.
 
+**Taken — snajpagent, signed rebake refusal order.** Distinguish stale
+capture before staged-root I/O from a wrong receipt or damaged staged
+root in the current signed serial fixture. No new caller or API.
+
 **One signed rebake renewal budget, private Linux raw-member trial.**
 On a 64 MiB file-backed singleton, the strict reader spent one content
 grant across both signed attempts and reserved one final typed-root
