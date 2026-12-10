@@ -584,6 +584,12 @@ existing exact index totals; the regression checks replayed values on the
 primary and replica with both indexes held. A truly held owner still refuses
 with `owner_busy`; no cached topology or client retry was added.
 
+**Taken — release integration (b851), device replacement with only the root mounted.**
+Fix live-owner admission for `device replace` under supervised `pool import`.
+Keep refusal for other attached filesystems or a stale, detached, or failed
+root carrier. Check the operator path with the installed real-loop overlap
+gate. This does not claim other lifecycle operations or native ownership.
+
 **Local operator pool lifecycle.** `pool import` starts the userspace owner
 and mounts the root by default; `--no-mount` starts the same owner without a
 filesystem carrier. `filesystem mount/umount` uses that owner and does not
