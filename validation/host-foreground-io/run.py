@@ -167,6 +167,8 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-node-credit', 'detached-file-node-credit-control',
                     'detached-file-frame-cross-pool', 'detached-file-frame-provider-loss',
                     'detached-file-frame-owner-loss', 'detached-file-frame-predecessor',
+                    'detached-file-host-selector-release', 'detached-file-host-selector-first-cut',
+                    'detached-file-host-selector-second-cut',
                     'detached-file-selector-release', 'detached-file-selector-first-cut',
                     'detached-file-selector-second-cut',
                     'detached-file-buffered-body', 'detached-file-buffered-body-cut',
@@ -175,7 +177,8 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-receipt-buffered-cross-pool', 'detached-file-receipt-buffered-control',
                     'detached-file-leaf', 'detached-file-leaf-control', 'detached-file-leaf-corrupt')
 detached_file = scenario.startswith('detached-file')
-selector_hold = scenario.startswith('detached-file-selector')
+host_selector = scenario.startswith('detached-file-host-selector')
+selector_hold = host_selector or scenario.startswith('detached-file-selector')
 buffered_body = scenario.startswith('detached-file-buffered-body')
 buffered = selector_hold or buffered_body or scenario.startswith('detached-file-receipt-buffered')
 buffered_control = scenario == 'detached-file-receipt-buffered-control'
@@ -310,6 +313,8 @@ class Pool:
                 TIDEFS_TEST_STALL_ARM=str(arm), TIDEFS_TEST_STALL_READY=str(ready),
                 TIDEFS_TEST_STALL_RELEASE=str(gate), TIDEFS_TEST_STALL_MEMBER=str(self.member),
                 TIDEFS_TEST_SELECTOR_INGRESS=str(row / 'selector-ingress'))
+        if host_selector:
+            mount_env.pop('TIDEFS_TEST_STALL_SELECTOR_COPY', None)
         if input_budget:
             mount_env['TIDEFS_TEST_DETACHED_INPUT_SLOTS'] = '3'
         if detached_file:
@@ -453,6 +458,9 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
         if buffered and not (buffered_body or selector_hold):
             service_env.update(TIDEFS_TEST_STALL_WRITE_TAG=(tag.decode() if buffered_control else 'TFSPRC3' if receipt_media_cut else 'VFSCMAN2'),
                                TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / ('b' if buffered_cross_pool else 'a') / 'member'))
+        if host_selector:
+            service_env.update(TIDEFS_TEST_STALL_WRITE_TAG='not-the-record-in-this-fixture',
+                               TIDEFS_TEST_STALL_SELECTOR_COPY='2' if scenario.endswith('-second-cut') else '1')
         if manifest_hold:
             service_env['TIDEFS_TEST_STALL_WRITE_TAG'] = 'VFSCMAN2'
         if receipt_media_cut:
@@ -650,6 +658,20 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     if scenario.endswith('-cut'):
                         a.kill()
                         assert held.wait(timeout=5) != 0 and second.wait(timeout=5) != 0
+                        if host_selector:
+                            log_start = a.log.stat().st_size
+                            a.start('--read-only', wait=False)
+                            assert a.owner.wait(timeout=5) != 0 and not mounted(a.mount)
+                            assert 'still has delegated member I/O in flight' in a.log.read_bytes()[log_start:].decode()
+                            assert choices() == current
+                            worker.kill()
+                            assert worker.wait(timeout=5) == -signal.SIGKILL
+                            # Neither reopen nor peer operations below may
+                            # submit through a new provider on a live owner.
+                            peer.kill()
+                            for lane in ('read', 'write'):
+                                (directory / lane).unlink()
+                            print(f'{scenario}: takeover refused until the held provider died', flush=True)
                         a.start('--read-only')
                         a.exact()
                         assert first.read_bytes() == (held_payload if changed else b'')
@@ -669,12 +691,14 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         a.exact()
                         assert first.read_bytes() == held_payload and other.read_bytes() == other_payload
                     a.export()
-                    peer.export()
+                    if not (host_selector and scenario.endswith('-cut')):
+                        peer.export()
                     peer.start('--read-only')
                     peer.exact()
                     assert peer_path.read_bytes() == other_payload
                     peer.export()
-                    print(f'{scenario}: {changed} new selector copies, no B FUSE ingress, member write or reply during hold; '
+                    actor = 'shared write worker' if host_selector else 'mount owner'
+                    print(f'{scenario}: {actor}, {changed} new selector copies, no B FUSE ingress, member write or reply during hold; '
                           'peer wrote and fsynced; both pools reopened exactly', flush=True)
                     raise SystemExit(0)
                 if buffered_control:
