@@ -10426,9 +10426,20 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, EC prepare readback completion:** keep immutable
-range custody and private bytes through result collection; refuse a
-completion for a replaced member batch. No change to root selection.
+**EC prepare readback completion, private candidate:** `ae16351d8`
+keeps the immutable prefix pin and private bytes through result collection.
+The Store accepts the result only from the same owner instance, batch and
+physical range. The handoff does not select a root or replace the live
+receipt checks.
+
+On Linux raw media, a verifier completed on another thread while the
+Store staged a new batch. The old result still held its pin but could not
+install. A reopened Store also refused a result with matching batch and
+range values. The clean Linux FUSE `2+1` control recovered all 983,137
+bytes. Two post-prepare EOF runs returned `EIO` and recovered the exact
+predecessors. Three focused Store tests and the `MemberBatchPlacement`
+model passed. The mounted caller still collects inline. Shared dispatch,
+Pool-level revalidation and cancellation after a provider post remain open.
 
 **EC prepare readback window custody, private candidate:** `63d772c18`
 reserves one prepare pin on the existing raw-window reuse fence without

@@ -92,3 +92,12 @@ Theorem later_append_does_not_overlap_prepare start stop append offset :
   start <= offset < stop -> stop <= append -> offset < append.
 Proof. lia. Qed.
 Print Assumptions later_append_does_not_overlap_prepare.
+
+Definition accept_prepare_completion (owner batch captured_owner captured_batch : nat) :=
+  (owner =? captured_owner) && (batch =? captured_batch).
+
+Theorem prepare_completion_matches_current_batch owner batch captured_owner captured_batch :
+  accept_prepare_completion owner batch captured_owner captured_batch = true ->
+  owner = captured_owner /\ batch = captured_batch.
+Proof. unfold accept_prepare_completion. rewrite andb_true_iff, !Nat.eqb_eq. auto. Qed.
+Print Assumptions prepare_completion_matches_current_batch.
