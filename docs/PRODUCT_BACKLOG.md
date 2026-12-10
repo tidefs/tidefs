@@ -18863,7 +18863,26 @@ writes, 17,664 sectors and 1,920 flushes per run. Matched OpenZFS gave
 gate stays open. Preview CLI SHA-256:
 `942f81966f138e96d15fded8d7b2b87abd79bbc74d0976ad8155025bd32a77ed`;
 paired log `5790cccabe591ec40037911a5b99e4b284f307e96fa9ec00476db183922fe68b`.
-Exact integrated rerun is still pending.
+The exact integrated Nix build (`607eb9bfd`, CLI SHA-256
+`f4907038a7b169323ee65c247713bdeddf39d41cbb02077014bd91f553a69880`)
+repeated the standalone clean export, pre-selection VM cut, and both
+member sync failures, including the join after the inline member failed.
+The mixed test passed in both write orders; the volume-first case showed
+both prepare threads before selection. Under pressure, the catalog
+refused without writes and the already admitted FUSE write survived
+sync, export, and a fresh reopen. These are Linux guest observations,
+not physical power cuts.
+
+All nine timed arms also reopened byte-exact. The median was 41.536
+writes/s at 30.088 ms p95 on the exact build, 36.304 at 36.814 ms on the
+same serial control, and 186.659 at 8.220 ms on OpenZFS. One of three
+rounds regressed on both measures. The exact build includes other landed
+changes, so the isolated preview above is the causal comparison. The
+ordinary durable-write gate remains open. Exact timing log SHA-256:
+`68cc8e14038aceca486ea33aab3e49101fb26e175706755660566913411f6e29`;
+standalone and mixed logs:
+`bd9d1b1ca93146813db9d2864920104614e5a60e230b326526ed7f663ad85ba0`,
+`9841eefed26357d6c2ea1633538636b983d527436685c6322372b068c19a8084`.
 
 **Taken — session four, independent concurrent prepare witness.** The
 existing Linux mixed FUSE/ublk cut fixture keeps both members' syncs in
