@@ -15231,16 +15231,27 @@ and 61 full files; both still refused the first aligned 128 KiB write
 after successful truncate. A smaller funded handoff does not release a
 body inside the active replay window.
 
-**Taken — session three, activate the first raw split at file flush.**
-The quiescent commit hook in private `d31739e32` reached the Store only
-at initial setup and again with 7,821,791 (Strict) or 7,821,775 (Writeback)
-append bytes left, below the existing reserve even before staging an
-inventory. Both 256 MiB loop cases kept the serial selector and refused
-128 KiB after truncate. Try the earlier buffered-file flush, at which the
-file's append claim is released. Preserve all selected and retained data
-and decline if any other payload claim or durable file grant is live.
-Write admission, retries, and publication quotes stay with session five.
-Check ordinary copy and exact cold recovery without adding a sync to fill.
+**Not shipped — raw replay split at ordinary file flush.** The private
+commit hook `d31739e32` reached the Store only at setup and again with
+7,821,791 (Strict) or 7,821,775 (Writeback) append bytes left, already below
+reserve. The earlier file flush in `281e3769e` selected inventory in both
+256 MiB Linux loop mounts without an explicit sync during copy. Both raw
+span selectors advanced from the serial chain to generation 32; the
+selected 261,633-byte inventory bounded replay to
+`[253702144, 267907072)`. The first fill lost 262,144 bytes (257,425,408
+bytes and 61 complete files), and the first aligned 128 KiB replacement
+still returned `ENOSPC` after truncate. Neither case reached cold recovery.
+This cut makes older bodies independent of append replay, not unreachable
+or admitted for reuse. Rocq checked the geometry and debt predicates, not
+Rust, media completion, or recovery. No runtime change landed.
+
+For integration, the shared workstation handoff is
+`~/tidefs-session-handoffs/first-inventory-mounted-281e3769e.bundle`, based
+on `fbc09b49c`, SHA-256
+`1710be6f305dcde39e313ce12c069cc35277f70d6d71311e4b25ac30928cf5b2`.
+Session five owns truncate selection, the full mounted publication quote,
+and retry. Revalidate exact release and body/control fit at that new
+frontier. Don't use the trial's scheduling threshold as an admission quote.
 
 **Not shipped — first raw replay split near pressure.** The private
 `b92238186` build stages the first inventory at the far end of the unwritten
