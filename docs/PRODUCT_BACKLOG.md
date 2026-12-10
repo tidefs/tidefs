@@ -17723,13 +17723,31 @@ The reduction in backing work does not close the OpenZFS performance gate.
 | Exact landed shared FUSE and ublk gates | `70158d731dd5d82d84e8bd1159b85d54cefefd6f0b1a35bc4962d1e41ba93ebe` |
 | Preview paired comparison | `8eac74c1b9f2766ac509e0aed7b397f9b48b02c0358ef7afc996a278c1b24bc7` |
 
-**Taken — session six, reuse exact mirror dependency barriers.** Check
-whether both completed raw dependency seals can replace the immediately
-following Pool dependency drain for a bounded named ublk write. Require
-both frontiers to match and no pending Store or selector work; otherwise
-keep the full drain. Verify clean and interrupted selection, member-sync
-failure, low-space admission and the count through ordinary Linux ublk.
-Do not change the root publisher, receipt selectors, or raw reuse.
+**Keep the full mirror dependency drain.** The installed `bc9be4eaf`
+experiment reused both exact raw dependency seals when neither member had
+pending Store or selector work. It left root publication unchanged. On the
+same 160-write Linux ublk/KVM workload above, it removed one backing flush
+per member per write (2,560 to 2,240 across the mirror), but did not improve
+timed writes. All nine arms reopened byte-exact. The candidate also reopened
+the prior exact 64 MiB image after a preselection VM cut and after an injected
+member-sync `EIO` that fenced the subsequent flush. These are guest fault
+checks; they do not qualify physical power loss or the unmerged path under
+low-space pressure.
+
+| Arm | Runs: ops/s / p95 ms | Median ops/s / p95 ms |
+| --- | --- | --- |
+| Installed `da3fdeb72` | 47.683 / 27.237; 36.460 / 37.790; 47.496 / 27.808 | 47.496 / 27.808 |
+| Installed `bc9be4eaf` | 34.880 / 38.579; 36.342 / 35.109; 48.329 / 26.186 | 36.342 / 35.109 |
+| OpenZFS 2.4.1 zvol | 281.913 / 6.211; 310.342 / 4.931; 301.083 / 4.869 | 301.083 / 4.931 |
+
+Do not ship this experiment or treat a smaller flush count as a speedup.
+Keep the checked prototype at `session6/mirror-dependency-barrier-experiment-20261210`.
+Console and comparison log SHA-256:
+`780b027731c2777e4e24f1a08eac915bb47e70621519c3375b99cb9c1eb08b71`.
+The separate test correction `f7b3b2588` checks the existing failure path
+through live and cold receipt authority and checks that further writes refuse;
+its former assertion inspected the private member index, which can retain an
+unselected append. It does not change the publisher or recovery.
 
 **Taken — session six:** reproduce and reduce the cost of a flush-acknowledged
 4 KiB overwrite on ordinary named ublk. Compare both throughput and p95 on
