@@ -15931,6 +15931,7 @@ writer returned. `VolumeEnrollment.v` checks the transitions assuming
 ordered durable publication; the tests did not cut at an individual storage
 instruction or qualify physical RDMA.
 
+**Taken — session six, replicated block reopen regression only.**
 The `replicated_publications_reopen_once_with_exact_history_and_bytes`
 Runtime test still invokes bootstrap on already-enrolled media after
 reopen and fails on unchanged `master`. Keep the refusal; check the
