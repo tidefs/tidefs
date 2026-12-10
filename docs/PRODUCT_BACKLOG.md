@@ -14147,6 +14147,12 @@ in-flight turn and grant-return ordering under its synchronous-turn model.
 | Rust suite | `6bae3208f43b76820c0d6e52fde1aaa473f9d8a751bc477ac61c388641bcc953` |
 | Delegation and virtiofs proof suites | `43cef49345f07fa79630e8c19d1eb43342b101115a498f3673cae7ac50363ed4` |
 
+**Taken — release integration (b851), clustered FUSE admission failure.**
+Check the exact reservation after Linux refuses to start the FUSE
+session. Do not retain a writer grant that never attached, or return an
+unresolved edit from an attached session. Keep this to the existing
+cluster filesystem mount and its mounted voter fixture.
+
 **Installed clustered virtiofs handback.** A sandboxed offline Nix build
 of `.#default` from `6bf25d1cad3912bb2cce842c411a926fed735207` installed
 into a fresh profile and passed all three ARM64 guest cases using that
