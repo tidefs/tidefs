@@ -9405,15 +9405,50 @@ impl Pool {
             }
             prepared.push((idx, birth));
         }
-        for &(idx, birth) in &prepared {
+        if let [(0, birth)] = prepared.as_slice() {
             let end = birth.checked_add(1).ok_or(StoreError::NoSpace)?;
-            let first = starts[&self.device_guid_for_index(idx)];
-            if indices == [0] {
-                self.devices[idx].store_mut().sync_raw_checkpoint_prepare()?;
-                self.devices[idx].store_mut().verify_raw_checkpoint_prefix(first, end)?;
+            let first = starts[&self.device_guid_for_index(0)];
+            self.devices[0].store_mut().sync_raw_checkpoint_prepare()?;
+            self.devices[0].store_mut().verify_raw_checkpoint_prefix(first, end)?;
+        } else {
+            let [(0, left_birth), (1, right_birth)] = prepared.as_slice() else {
+                return Err(StoreError::InvalidOptions {
+                    reason: "shared mirror prepare lost a member birth",
+                });
+            };
+            let left_first = starts[&self.device_guid_for_index(0)];
+            let right_first = starts[&self.device_guid_for_index(1)];
+            let left_end = left_birth.checked_add(1).ok_or(StoreError::NoSpace)?;
+            let right_end = right_birth.checked_add(1).ok_or(StoreError::NoSpace)?;
+            let [left, right] = self.devices.as_mut_slice() else {
+                return Err(StoreError::InvalidOptions {
+                    reason: "shared mirror prepare lost its direct roster",
+                });
+            };
+            let seal = |device: &mut Device, first, end| {
+                device.sync_strict_pool_authority()?;
+                device.store_mut().verify_raw_checkpoint_prefix_before_reclaim(first, end)
+            };
+            // Store work is disjoint. The Pool owner retains the only
+            // selection authority and joins the right member even when
+            // the left seal fails. Preserve left-to-right error priority.
+            let concurrent = self.worker_budget.try_reserve(1).and_then(|_permit| {
+                std::thread::scope(|scope| {
+                    let worker = std::thread::Builder::new()
+                        .name("tidefs-mirror-prepare".into())
+                        .spawn_scoped(scope, || seal(right, right_first, right_end)).ok()?;
+                    let left_result = seal(left, left_first, left_end);
+                    let right_result = worker.join().unwrap_or(Err(StoreError::InvalidOptions {
+                        reason: "shared mirror prepare worker failed before selection",
+                    }));
+                    Some(left_result.and(right_result))
+                })
+            });
+            if let Some(result) = concurrent {
+                result?;
             } else {
-                self.devices[idx].sync_strict_pool_authority()?;
-                self.devices[idx].store_mut().verify_raw_checkpoint_prefix_before_reclaim(first, end)?;
+                seal(left, left_first, left_end)?;
+                seal(right, right_first, right_end)?;
             }
         }
         Ok(PreparedSharedCheckpoint { bytes, receipt, encoded, prepared, obsolete, before_unscoped: shared.before_unscoped })
@@ -23150,14 +23185,19 @@ mod tests {
 
     #[test]
     fn shared_mirror_prepare_selects_only_after_both_exact_prefixes() {
-        for fault in [None, Some("right append"), Some("before selection")] {
+        for (fault, worker_cap) in [
+            (None, 0), (None, 1), (Some("right append"), 1), (Some("before selection"), 1),
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let config = two_regular_file_pool_config(dir.path());
             let properties = PoolProperties {
                 redundancy_policy: PoolRedundancyPolicy::replicated(2),
                 ..PoolProperties::default()
             };
-            let options = StoreOptions::default();
+            let options = StoreOptions {
+                worker_budget: crate::worker_budget::WorkerBudget::new(Some(worker_cap)),
+                ..StoreOptions::default()
+            };
             let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
             let root = Pool::canonical_root_key();
             let reused = ObjectKey::from_name(b"existing immutable mirror dependency");
