@@ -15009,6 +15009,96 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_receipt_scan_keeps_key_order_and_first_failure_with_workers() {
+        let dir = tempdir().unwrap();
+        let image = create_block_image(&dir);
+        let id = block_test_identity();
+        let options = |workers| StoreOptions {
+            worker_budget: crate::worker_budget::WorkerBudget::new(Some(workers)),
+            ..StoreOptions::test_fast()
+        };
+        let receipt_key = |row: u32| {
+            let mut key = [0; 32];
+            key[..8].copy_from_slice(&crate::POOL_PLACEMENT_RECEIPT_KEY_PREFIX);
+            key[8..12].copy_from_slice(&row.to_be_bytes());
+            ObjectKey::from_bytes32(key)
+        };
+        let mut writer =
+            LocalObjectStore::open_block_device_writable_existing(&image, options(0), id).unwrap();
+        for row in (0_u32..1100).rev() {
+            let mut payload = row.to_be_bytes().to_vec();
+            if row == 760 {
+                // Force the large checked-frame fallback in the same scan.
+                payload.resize(2048, 0x47);
+            }
+            writer
+                .put_pool_internal(receipt_key(row), &payload)
+                .unwrap();
+        }
+        writer.sync_data().unwrap();
+        drop(writer);
+        let open = |workers| {
+            LocalObjectStore::open_block_device_read_only_existing(
+                &image,
+                options(workers),
+                id.pool_guid,
+                id.device_guid,
+            )
+            .unwrap()
+        };
+        let serial = open(0);
+        let batched = open(4);
+        let scan = |store: &LocalObjectStore| {
+            let mut rows = Vec::new();
+            store
+                .visit_single_raw_receipt_slots(|key, payload| {
+                    rows.push((key, payload.to_vec()));
+                    Ok(())
+                })
+                .unwrap();
+            rows
+        };
+        let rows = scan(&batched);
+        assert_eq!(rows, scan(&serial));
+        assert_eq!(rows.len(), 1100);
+        for (row, (key, payload)) in rows.into_iter().enumerate() {
+            assert_eq!(key, receipt_key(row as u32));
+            assert_eq!(&payload[..4], &(row as u32).to_be_bytes());
+        }
+
+        let damaged = batched.location_of(receipt_key(752)).unwrap();
+        let disk = OpenOptions::new().write(true).open(&image).unwrap();
+        disk.write_all_at(b"!", damaged.payload_offset).unwrap();
+        disk.sync_data().unwrap();
+        for store in [&serial, &batched] {
+            // Row 750 and the damaged row 752 belong to the same wave.
+            let reject_earlier = store.visit_single_raw_receipt_slots(|key, _| {
+                if key == receipt_key(750) {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "earlier receipt rejected",
+                    });
+                }
+                Ok(())
+            });
+            assert!(matches!(
+                reject_earlier,
+                Err(StoreError::InvalidOptions {
+                    reason: "earlier receipt rejected"
+                })
+            ));
+            let mut visited = 0;
+            let damaged_read = store.visit_single_raw_receipt_slots(|_, _| {
+                visited += 1;
+                Ok(())
+            });
+            assert_eq!(visited, 752);
+            assert!(
+                matches!(damaged_read, Err(StoreError::ChecksumMismatch { offset, .. }) if offset == damaged.payload_offset)
+            );
+        }
+    }
+
+    #[test]
     fn raw_receipt_selection_survives_inventory_with_a_newer_unselected_birth() {
         let dir = tempdir().unwrap();
         let image = create_blank_block_image(&dir);
