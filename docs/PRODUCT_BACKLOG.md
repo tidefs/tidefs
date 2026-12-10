@@ -5301,11 +5301,12 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, one provider job for both selector copies:**
-exercise the ordered pair through the private singleton's shared write
-lane, with the original import description held through execution.
-Keep receipt selection and the uncertain-outcome fence in the Pool.
-This does not change mounted scheduling or checkpoint preparation.
+**Hosted selector pair, private candidate:** one bounded request ran
+both canonical selector copies on the existing shared write lane. The
+owner retained publication authority. Takeover refused while the provider
+held custody, and the mounted copy cuts and final readback fault recovered
+exactly. The owner still joins in FUSE dispatch, so a held selector still
+blocks same-mount WRITE ingress. See the [provider pair result](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md).
 
 **Canonical selector execution and acceptance are separate.** The
 existing publisher executes the two ordered copy writes, barriers and

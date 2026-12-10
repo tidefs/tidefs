@@ -58,6 +58,10 @@ The logs are, in that order:
 73a0163952d055e9ce3caf3a687044d20ead4e608316136f0b3d76d83c076c6b
 ```
 
+A [private provider experiment](HOST-SELECTOR-PAIR.md) moves the media
+work but deliberately keeps the caller's join. It reproduces the same
+lack of ingress and establishes provider custody across owner loss.
+
 ## Acceptance for a replacement
 
 Reuse the actual owner cut and byte checks. While A is held at either
