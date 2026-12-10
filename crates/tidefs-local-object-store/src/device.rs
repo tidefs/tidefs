@@ -19,7 +19,9 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,7 +29,7 @@ use crate::device_health::{
     DeviceErrorKind, DeviceHealth, DeviceHealthState, DeviceHealthTransitionEntry,
 };
 use crate::io_scheduler::IoClass as SchedClass;
-use crate::store::ReceiptBoundPhysicalLifetime;
+use crate::store::{RawMutationGate, ReceiptBoundPhysicalLifetime};
 use crate::{
     BlockStoreIdentity, IntegrityDigest64, LocalObjectStore, ObjectKey, ObjectLocation, Result,
     ScrubStats, StoreError, StoreOptions, StoreRetentionCompactionReport, StoredObject,
@@ -828,7 +830,7 @@ impl SingleDevice {
         }
     }
 
-    fn install_pool_raw_mutation_guard(&mut self, allowed: Arc<AtomicBool>) {
+    fn install_pool_raw_mutation_guard(&mut self, allowed: Arc<RawMutationGate>) {
         self.store.install_pool_raw_mutation_guard(allowed);
     }
 
@@ -1457,7 +1459,7 @@ impl MirrorDevice {
         self.delete_with_pool_authority(key, true)
     }
 
-    fn install_pool_raw_mutation_guard(&mut self, allowed: Arc<AtomicBool>) {
+    fn install_pool_raw_mutation_guard(&mut self, allowed: Arc<RawMutationGate>) {
         for member in &mut self.members {
             member.install_pool_raw_mutation_guard(Arc::clone(&allowed));
         }
@@ -2182,7 +2184,7 @@ impl ParityRaidDevice {
         self.delete_with_pool_authority(key, true)
     }
 
-    fn install_pool_raw_mutation_guard(&mut self, allowed: Arc<AtomicBool>) {
+    fn install_pool_raw_mutation_guard(&mut self, allowed: Arc<RawMutationGate>) {
         for child in &mut self.children {
             child.install_pool_raw_mutation_guard(Arc::clone(&allowed));
         }
@@ -2724,7 +2726,7 @@ impl LogDevice {
         self.store.delete_pool_internal(key)
     }
 
-    fn install_pool_raw_mutation_guard(&mut self, allowed: Arc<AtomicBool>) {
+    fn install_pool_raw_mutation_guard(&mut self, allowed: Arc<RawMutationGate>) {
         self.store.install_pool_raw_mutation_guard(allowed);
     }
 
@@ -2960,7 +2962,7 @@ impl CompressedDevice {
         self.inner.delete_pool_internal(key)
     }
 
-    fn install_pool_raw_mutation_guard(&mut self, allowed: Arc<AtomicBool>) {
+    fn install_pool_raw_mutation_guard(&mut self, allowed: Arc<RawMutationGate>) {
         self.inner.install_pool_raw_mutation_guard(allowed);
     }
 }
@@ -3166,7 +3168,7 @@ impl EncryptedDevice {
         self.inner.delete_pool_internal(key)
     }
 
-    fn install_pool_raw_mutation_guard(&mut self, allowed: Arc<AtomicBool>) {
+    fn install_pool_raw_mutation_guard(&mut self, allowed: Arc<RawMutationGate>) {
         self.inner.install_pool_raw_mutation_guard(allowed);
     }
 }
@@ -4598,7 +4600,7 @@ impl Device {
         }
     }
 
-    pub(crate) fn install_pool_raw_mutation_guard(&mut self, allowed: Arc<AtomicBool>) {
+    pub(crate) fn install_pool_raw_mutation_guard(&mut self, allowed: Arc<RawMutationGate>) {
         match self {
             Self::Single(device) => device.install_pool_raw_mutation_guard(allowed),
             Self::Mirror(device) => device.install_pool_raw_mutation_guard(allowed),

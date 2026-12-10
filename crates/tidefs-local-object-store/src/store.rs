@@ -270,8 +270,42 @@ use crate::constants::{
     INDEX_BASE_FILE_NAME, INDEX_BASE_FORMAT_VERSION, INDEX_BASE_MAGIC, KEY_DERIVE_SEED,
 };
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock};
+
+/// Shared by the Pool and its admitted stores. A change in receipt authority
+/// must not clear an uncertain raw layout transition from the same owner.
+#[derive(Debug)]
+pub(crate) struct RawMutationGate(AtomicU8);
+
+impl RawMutationGate {
+    const RECEIPT_ALLOWED: u8 = 1;
+    const TRANSITION_FENCED: u8 = 2;
+
+    pub(crate) const fn new(allowed: bool) -> Self {
+        Self(AtomicU8::new(if allowed { Self::RECEIPT_ALLOWED } else { 0 }))
+    }
+
+    pub(crate) fn set_receipt_allowed(&self, allowed: bool) {
+        if allowed {
+            self.0.fetch_or(Self::RECEIPT_ALLOWED, Ordering::Release);
+        } else {
+            self.0.fetch_and(!Self::RECEIPT_ALLOWED, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn allows_mutation(&self) -> bool {
+        self.0.load(Ordering::Acquire) == Self::RECEIPT_ALLOWED
+    }
+
+    pub(crate) fn transition_requires_reopen(&self) -> bool {
+        self.0.load(Ordering::Acquire) & Self::TRANSITION_FENCED != 0
+    }
+
+    fn fence_transition(&self) {
+        self.0.fetch_or(Self::TRANSITION_FENCED, Ordering::Release);
+    }
+}
 
 /// Tracks free-segment count with a low-watermark signal for downstream
 /// services (write throttling, statfs, cleaner scheduling).
@@ -906,7 +940,7 @@ pub struct LocalObjectStore {
     /// receipt and high-water publication while public raw callers fail
     /// closed whenever the pool's receipt-generation authority is not
     /// converged.
-    pool_raw_mutation_allowed: Option<Arc<AtomicBool>>,
+    pool_raw_mutation_allowed: Option<Arc<RawMutationGate>>,
     /// Optional compression config set via [`set_compression`].
     compression_config: Option<CompressionConfig>,
     /// Cumulative inline compression statistics.
@@ -6527,7 +6561,7 @@ impl LocalObjectStore {
         self.durability_layout.as_ref()
     }
 
-    pub(crate) fn install_pool_raw_mutation_guard(&mut self, allowed: Arc<AtomicBool>) {
+    pub(crate) fn install_pool_raw_mutation_guard(&mut self, allowed: Arc<RawMutationGate>) {
         self.pool_raw_mutation_allowed = Some(Arc::clone(&allowed));
         for replica in &mut self.replicas {
             replica.install_pool_raw_mutation_guard(Arc::clone(&allowed));
@@ -6535,15 +6569,16 @@ impl LocalObjectStore {
     }
 
     fn ensure_pool_raw_mutation_allowed(&self) -> Result<()> {
-        if self
-            .pool_raw_mutation_allowed
-            .as_ref()
-            .is_some_and(|allowed| !allowed.load(Ordering::Acquire))
-        {
-            return Err(StoreError::InvalidOptions {
-                reason:
-                    "raw mutation refused while pool receipt-generation authority is unavailable",
-            });
+        if let Some(gate) = &self.pool_raw_mutation_allowed {
+            if !gate.allows_mutation() {
+                return Err(StoreError::InvalidOptions {
+                    reason: if gate.transition_requires_reopen() {
+                        "raw member transition requires reopening the Pool"
+                    } else {
+                        "raw mutation refused while pool receipt-generation authority is unavailable"
+                    },
+                });
+            }
         }
         Ok(())
     }
@@ -10044,29 +10079,43 @@ impl LocalObjectStore {
         transition: Option<raw_span::Transition>,
         installed: Vec<InventoryInstall>,
     ) -> Result<()> {
-        if let Some(ref transition) = transition {
+        if let Some(transition) = transition {
             self.raw_span_transition_uncertain = true;
-            transition.stage(&self.current_file, path)?;
+            let result = (|| {
+                transition.stage(&self.current_file, path)?;
+                self.sync_raw_records(path, data_only, operation)?;
+                // The copies and metadata crossed the same barrier. Verify
+                // both before publishing either successor selector.
+                for write in installed {
+                    write.verify_readback(&self.current_file, path, self.capacity_bytes())?;
+                }
+                transition.publish(&self.current_file, path)
+            })();
+            match result {
+                Ok(next) => {
+                    self.current_offset = next.start;
+                    self.raw_span = Some(next);
+                    self.raw_span_transition_uncertain = false;
+                    return Ok(());
+                }
+                Err(error) => {
+                    if let Some(gate) = &self.pool_raw_mutation_allowed {
+                        gate.fence_transition();
+                    }
+                    return Err(error);
+                }
+            }
         }
+        self.sync_raw_records(path, data_only, operation)
+    }
+
+    fn sync_raw_records(&self, path: &Path, data_only: bool, operation: &'static str) -> Result<()> {
         if data_only {
             self.current_file.sync_data()
         } else {
             self.current_file.sync_all()
         }
-        .map_err(|source| io_error(operation, path, source))?;
-        if let Some(transition) = transition {
-            // Copies and transition metadata crossed the same barrier. The
-            // copies, like the descriptor, must verify before either selector
-            // can name the successor. Each selector still has its own barrier.
-            for write in installed {
-                write.verify_readback(&self.current_file, path, self.capacity_bytes())?;
-            }
-            let next = transition.publish(&self.current_file, path)?;
-            self.current_offset = next.start;
-            self.raw_span = Some(next);
-            self.raw_span_transition_uncertain = false;
-        }
-        Ok(())
+        .map_err(|source| io_error(operation, path, source))
     }
 
     /// Flush all committed intent-log regions to a durable segment file.
@@ -18779,7 +18828,7 @@ mod reclaim_queue_production_tests {
         let entry = DeadObjectEntry::new(lifetime.reclaim_object_id, [0x61; 16], 5, true, 5);
         let entry_key = dead_object_reclaim_entry_state_key(entry.object_id);
 
-        let raw_mutation_allowed = Arc::new(AtomicBool::new(false));
+        let raw_mutation_allowed = Arc::new(RawMutationGate::new(false));
         store.install_pool_raw_mutation_guard(Arc::clone(&raw_mutation_allowed));
         assert!(matches!(
             store.enqueue_pending_receipt_bound_dead_object_pool_internal(entry),
@@ -18792,7 +18841,7 @@ mod reclaim_queue_production_tests {
         assert!(store.durable_dead_object_reclaim_queue.is_empty());
         assert!(!store.dead_object_reclaim_queue_dirty);
 
-        raw_mutation_allowed.store(true, Ordering::Release);
+        raw_mutation_allowed.set_receipt_allowed(true);
         assert!(store
             .enqueue_pending_receipt_bound_dead_object_pool_internal(entry)
             .expect("stage pending Pool reclaim authority"));

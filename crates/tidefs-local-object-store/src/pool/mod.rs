@@ -23,7 +23,6 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -50,7 +49,7 @@ use crate::device_layout::{
 use crate::device_manager::{DeviceManager, SparePolicy};
 use crate::io_scheduler::IoClass as SchedClass;
 use crate::log_device::{LogDeviceWriter, LOG_DEVICE_HEADER_SIZE};
-use crate::store::data_append_credit;
+use crate::store::{data_append_credit, RawMutationGate};
 use crate::{
     BlockStoreBootstrapInspection, BlockStoreIdentity, IntegrityDigest64, LocalObjectStore,
     ObjectKey, ObjectLocation, Result, ScrubStats, StoreError, StoreOptions,
@@ -2207,7 +2206,7 @@ pub struct Pool {
     receipt_generation_authority_state: ReceiptGenerationAuthorityState,
     canonical_root_selection_uncertain: bool,
     /// Shared fail-closed gate consulted by public raw-store mutations.
-    raw_store_mutation_allowed: Arc<AtomicBool>,
+    raw_store_mutation_allowed: Arc<RawMutationGate>,
     /// Pending removal result established after this Pool instance evacuated
     /// the target. The target remains attached until the mounted owner has
     /// advanced any receipt references embedded above Pool authority.
@@ -3563,8 +3562,8 @@ fn seed_receipt_generation_high_water_on_candidate(
 fn install_pool_raw_mutation_guard(
     devices: &mut [Device],
     initially_allowed: bool,
-) -> Arc<AtomicBool> {
-    let allowed = Arc::new(AtomicBool::new(initially_allowed));
+) -> Arc<RawMutationGate> {
+    let allowed = Arc::new(RawMutationGate::new(initially_allowed));
     for device in devices {
         device.install_pool_raw_mutation_guard(Arc::clone(&allowed));
     }
@@ -3847,13 +3846,13 @@ impl Pool {
             && self.receipt_generation_authority_state
                 == ReceiptGenerationAuthorityState::Converged;
         self.raw_store_mutation_allowed
-            .store(allowed, Ordering::Release);
+            .set_receipt_allowed(allowed);
     }
 
     fn set_receipt_generation_authority_state(&mut self, state: ReceiptGenerationAuthorityState) {
         self.receipt_generation_authority_state = state;
         self.raw_store_mutation_allowed
-            .store(false, Ordering::Release);
+            .set_receipt_allowed(false);
     }
 
     fn extend_receipt_generation_reservation(&mut self, through: u64) -> Result<()> {
@@ -4885,6 +4884,11 @@ impl Pool {
                 reason: "canonical root selection requires reopening the Pool",
             });
         }
+        if self.raw_store_mutation_allowed.transition_requires_reopen() {
+            return Err(StoreError::InvalidOptions {
+                reason: "raw member transition requires reopening the Pool",
+            });
+        }
         if self.read_only && !self.missing_member_rebuild_active {
             Err(StoreError::ReadOnly { operation })
         } else {
@@ -5855,6 +5859,7 @@ impl Pool {
     #[must_use]
     pub fn mutation_requires_reopen(&self) -> bool {
         self.canonical_root_selection_uncertain
+            || self.raw_store_mutation_allowed.transition_requires_reopen()
             || self.requires_receipt_authority_recovery()
             || matches!(
                 self.receipt_generation_authority_state,
@@ -5864,7 +5869,7 @@ impl Pool {
                 && !self.locked
                 && self.receipt_generation_authority_state
                     == ReceiptGenerationAuthorityState::Converged
-                && !self.raw_store_mutation_allowed.load(Ordering::Acquire))
+                && !self.raw_store_mutation_allowed.allows_mutation())
     }
 
     fn ensure_receipt_generation_authority_converged(&self) -> Result<()> {
@@ -5912,14 +5917,14 @@ impl Pool {
         })();
         if result.is_err() {
             self.raw_store_mutation_allowed
-                .store(false, Ordering::Release);
+                .set_receipt_allowed(false);
         }
         result
     }
 
     fn validate_receipt_generation_high_water(&self) -> Result<()> {
         self.ensure_receipt_generation_authority_converged()?;
-        if !self.raw_store_mutation_allowed.load(Ordering::Acquire) {
+        if !self.raw_store_mutation_allowed.allows_mutation() {
             return Err(StoreError::InvalidOptions {
                 reason:
                     "placement receipt generation authority is fenced until the pool is reopened",
@@ -6882,7 +6887,7 @@ impl Pool {
         if result.is_ok() {
             self.canonical_root_selection_uncertain = false;
         } else {
-            self.raw_store_mutation_allowed.store(false, Ordering::Release);
+            self.raw_store_mutation_allowed.set_receipt_allowed(false);
         }
         result
     }
@@ -7277,7 +7282,7 @@ impl Pool {
             // An unselected append cannot displace the receipted predecessor.
             // Never flush an unfinished buffered pair from this owner later.
             self.canonical_root_selection_uncertain = true;
-            self.raw_store_mutation_allowed.store(false, Ordering::Release);
+            self.raw_store_mutation_allowed.set_receipt_allowed(false);
         }
         self.health = compute_health(&self.devices);
         self.record_health_transitions();
@@ -7375,7 +7380,7 @@ impl Pool {
             // No rollback append: the old selected birth remains available
             // until selection. A partly installed attempt requires a reopen.
             self.canonical_root_selection_uncertain = true;
-            self.raw_store_mutation_allowed.store(false, Ordering::Release);
+            self.raw_store_mutation_allowed.set_receipt_allowed(false);
         }
     }
 
@@ -8540,7 +8545,7 @@ impl Pool {
         keys: impl IntoIterator<Item = ObjectKey>,
     ) -> bool {
         if self.read_only
-            || !self.raw_store_mutation_allowed.load(Ordering::Acquire)
+            || !self.raw_store_mutation_allowed.allows_mutation()
             || self.properties.low_watermark_bytes != 0
             || self.persisted_label_epoch != Some(self.placement_epoch)
             || !self.has_complete_raw_protection_mirror()
@@ -9762,7 +9767,7 @@ impl Pool {
         if result.is_err() && *write_started {
             self.devices[0].store_mut().clear_prepublication_batch_readback();
             self.canonical_root_selection_uncertain = true;
-            self.raw_store_mutation_allowed.store(false, Ordering::Release);
+            self.raw_store_mutation_allowed.set_receipt_allowed(false);
         }
         result.map(|_| true)
     }
@@ -12643,7 +12648,7 @@ impl Pool {
     pub fn end_missing_member_rebuild_mutation(&mut self) {
         self.missing_member_rebuild_active = false;
         self.raw_store_mutation_allowed
-            .store(false, Ordering::Release);
+            .set_receipt_allowed(false);
     }
 
     fn install_missing_member_rebuild_candidate(
@@ -21555,7 +21560,7 @@ mod tests {
         mirror
             .member_store_mut_for_test(1)
             .unwrap()
-            .install_pool_raw_mutation_guard(Arc::new(AtomicBool::new(false)));
+            .install_pool_raw_mutation_guard(Arc::new(RawMutationGate::new(false)));
 
         assert!(pool.reconcile_one_pending_deletion(&pending).is_err());
         assert_eq!(pool.get(IoClass::Data, key).unwrap(), None);
@@ -21582,7 +21587,7 @@ mod tests {
         mirror
             .member_store_mut_for_test(1)
             .unwrap()
-            .install_pool_raw_mutation_guard(Arc::new(AtomicBool::new(true)));
+            .install_pool_raw_mutation_guard(Arc::new(RawMutationGate::new(true)));
 
         assert!(pool.reconcile_one_pending_deletion(&pending).unwrap());
         assert!(pool.pending_deletions.is_empty());
@@ -29877,7 +29882,7 @@ mod tests {
         assert_eq!(pool.raw_primary_store().raw_member_next_record(), start);
         assert_eq!(pool.next_placement_receipt_generation, generation);
         assert!(pool.raw_primary_store().get(leaf).unwrap().is_none());
-        assert!(!pool.raw_store_mutation_allowed.load(Ordering::Acquire));
+        assert!(!pool.raw_store_mutation_allowed.allows_mutation());
         assert!(pool.mutation_requires_reopen());
     }
 

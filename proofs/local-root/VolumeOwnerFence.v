@@ -131,3 +131,53 @@ Proof. reflexivity. Qed.
 
 Print Assumptions mounted_latches_report_reopen.
 Print Assumptions mounted_without_local_latches_uses_pool_rule.
+
+(* The raw Store and Pool share a gate. Receipt authority can be renewed
+   while the owner is live; a failed span or inventory publication cannot.
+   Finish is called after the Store's attempt under the same mutable owner.
+   Preflight refusal does not start publication. The selected bytes and
+   their survival across a cut are outside this model. *)
+Record raw_mutation_gate := {
+  receipt_authority : bool;
+  raw_transition_fence : bool;
+}.
+
+Inductive raw_transition_result := NotStarted | Verified | FailedAfterStart.
+
+Definition update_receipt_authority gate allowed :=
+  {| receipt_authority := allowed;
+     raw_transition_fence := raw_transition_fence gate |}.
+
+Definition finish_raw_transition gate result :=
+  match result with
+  | FailedAfterStart =>
+      {| receipt_authority := receipt_authority gate; raw_transition_fence := true |}
+  | NotStarted | Verified => gate
+  end.
+
+Definition allows_raw_mutation gate :=
+  andb (receipt_authority gate) (negb (raw_transition_fence gate)).
+
+Theorem failed_raw_transition_refuses_every_volume_request gate runtime_fence r :
+  admit (effective_owner runtime_fence
+    (raw_transition_fence (finish_raw_transition gate FailedAfterStart))) r = Refuse.
+Proof. apply pool_fence_refuses_every_volume_request. Qed.
+
+Theorem refreshing_receipt_authority_cannot_unfence_raw_mutation gate allowed :
+  allows_raw_mutation
+    (update_receipt_authority (finish_raw_transition gate FailedAfterStart) allowed) = false.
+Proof. now destruct allowed. Qed.
+
+Theorem failed_raw_transition_reports_reopen gate allowed ro runtime_fence :
+  status_access ro runtime_fence (raw_transition_fence
+    (update_receipt_authority (finish_raw_transition gate FailedAfterStart) allowed)) = ReopenRequired.
+Proof. now destruct runtime_fence. Qed.
+
+Theorem no_failed_publication_preserves_gate gate result :
+  result <> FailedAfterStart -> finish_raw_transition gate result = gate.
+Proof. now destruct result. Qed.
+
+Print Assumptions failed_raw_transition_refuses_every_volume_request.
+Print Assumptions refreshing_receipt_authority_cannot_unfence_raw_mutation.
+Print Assumptions failed_raw_transition_reports_reopen.
+Print Assumptions no_failed_publication_preserves_gate.
