@@ -871,6 +871,8 @@ def main():
                        help='cut a two-member ordinary Pool after file and named-volume sync')
     modes.add_argument('--ordinary-ublk-reuse', action='store_true',
                        help='churn one raw member on a standalone disk and check its cold snapshot')
+    p.add_argument('--reuse-mirror', action='store_true',
+                   help='run --ordinary-ublk-reuse with two direct raw members')
     retry = p.add_mutually_exclusive_group()
     retry.add_argument('--raw-retirement-read-retry', action='store_true',
                        help='with --ordinary-ublk-reuse, fail one historical receipt read')
@@ -967,6 +969,9 @@ def main():
     opts.volume_snapshot_scrub |= opts.volume_scrub
     if (opts.raw_retirement_read_retry or opts.raw_predecessor_read_retry) and not opts.ordinary_ublk_reuse:
         p.error('raw read retry requires --ordinary-ublk-reuse')
+    if opts.reuse_mirror and (not opts.ordinary_ublk_reuse or opts.raw_retirement_read_retry
+                              or opts.raw_predecessor_read_retry):
+        p.error('--reuse-mirror requires --ordinary-ublk-reuse without raw read faults')
     if opts.require_mirror_batch and not (opts.mixed_mirror and opts.mixed_receipt and not opts.mixed_erasure):
         p.error('--require-mirror-batch requires a replicated --mixed-mirror with --mixed-receipt')
     if opts.mirror_prepare_workers is not None and not opts.require_mirror_batch:
@@ -1025,6 +1030,27 @@ def main():
         return
     if opts.ordinary_ublk_receipt_witness:
         ordinary_ublk_receipt_witness(opts)
+        return
+    if opts.reuse_mirror:
+        disks = [dst / f'mirror-{name}.raw' for name in ('a', 'b')]
+        for disk in disks:
+            with disk.open('xb') as image:
+                image.truncate(16 << 20)
+        seen = boot(opts, 'volume-fence-reuse-mirror-churn', disks[0], members=disks[1:],
+                    cut_when=('M2:mirror-reuse-result ',))
+        completed, outcome = next(s for s in seen if s.startswith('M2:mirror-reuse-result ')).split()[1:]
+        if outcome != 'enospc' and (outcome != 'exact' or completed != '4096' or
+                'M2:standalone-reuse-new-block' not in seen):
+            raise RuntimeError(f'unexpected live result: {completed} {outcome}')
+        if outcome == 'exact':
+            for disk in disks:
+                print(f'{disk.name}: inventory {verify_inventory_selectors(disk)}')
+        boot(opts, 'volume-fence-reuse-mirror-cold', disks[0], members=disks[1:],
+             extra_cmdline=f'tidefs_reuse_count={int(completed)}',
+             expect=('M2:standalone-reuse-live-cold-exact',
+                     'M2:standalone-reuse-snapshot-cold-exact'))
+        if outcome == 'enospc':
+            raise RuntimeError(f'unchanged working set exhausted a mirror after {completed} durable overwrites')
         return
     if opts.ordinary_ublk_reuse:
         disk = dst / 'singleton.raw'
