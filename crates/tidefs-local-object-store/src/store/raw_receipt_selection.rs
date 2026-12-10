@@ -112,9 +112,16 @@ impl Selection {
     /// An online checkpoint may not adopt or repair a choice it did not
     /// publish. A complete mismatch dominates an unread mate.
     pub(super) fn verify_checkpoint_predecessor(self, file: &File, path: &Path) -> Result<()> {
+        self.verify_predecessor(file, path, None)
+    }
+
+    fn verify_predecessor(self, file: &File, path: &Path, skip_slot: Option<usize>) -> Result<()> {
         let expected = self.choice.encode(self.id);
         let mut read_error = None;
-        for offset in SLOTS {
+        for (slot, offset) in SLOTS.into_iter().enumerate() {
+            if skip_slot == Some(slot) {
+                continue;
+            }
             let mut observed = [0; LEN];
             match RawPositionedIo::SingleAttempt.read_at(file, &mut observed, offset) {
                 Ok(()) if observed != expected => {
@@ -128,7 +135,7 @@ impl Selection {
         }
         if let Some(source) = read_error {
             return Err(io_error(
-                "read raw checkpoint receipt selector",
+                "read raw receipt predecessor selector",
                 path,
                 source,
             ));
@@ -167,6 +174,10 @@ impl Selection {
 
     pub fn repair(&mut self, file: &File, path: &Path) -> Result<()> {
         if let Some(slot) = self.repair_slot {
+            // Cold recovery authorized repairing only this slot. A later
+            // writer must still see the exact surviving choice before it
+            // can reconstruct the mate or begin a new selection.
+            self.verify_predecessor(file, path, Some(slot))?;
             self.write_copy(file, path, slot, self.choice)?;
             self.repair_slot = None;
         }
@@ -174,7 +185,13 @@ impl Selection {
     }
 
     pub fn activate(&mut self, file: &File, path: &Path, receipt: Option<ReceiptBirth>) -> Result<()> {
-        self.repair(file, path)?;
+        if self.needs_repair() {
+            self.repair(file, path)?;
+        } else {
+            // Normally both predecessor copies must match. Otherwise the
+            // first selecting write could destroy its last surviving copy.
+            self.verify_checkpoint_predecessor(file, path)?;
+        }
         let generation = self.choice.generation.checked_add(1)
             .ok_or_else(|| invalid("raw receipt selector generation exhausted"))?;
         let next = Choice { generation, receipt };

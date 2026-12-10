@@ -8757,8 +8757,10 @@ impl LocalObjectStore {
         birth: Option<raw_receipt_selection::ReceiptBirth>,
     ) -> Result<()> {
         let selection = self.raw_receipt_selection.as_mut().expect("raw receipt selector");
-        self.raw_span_transition_uncertain = true;
-        selection.activate(&self.current_file, &self.root, birth)?;
+        if let Err(error) = selection.activate(&self.current_file, &self.root, birth) {
+            self.fence_raw_checkpoint_predecessor();
+            return Err(error);
+        }
         self.raw_span_transition_uncertain = false;
         Ok(())
     }
@@ -10319,7 +10321,10 @@ impl LocalObjectStore {
             active.repair_if_needed(&self.current_file, &self.root)?;
         }
         if let Some(selection) = self.raw_receipt_selection.as_mut() {
-            selection.repair(&self.current_file, &self.root)?;
+            if let Err(error) = selection.repair(&self.current_file, &self.root) {
+                self.fence_raw_checkpoint_predecessor();
+                return Err(error);
+            }
         }
         Ok(())
     }

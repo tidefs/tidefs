@@ -551,3 +551,26 @@ Print Assumptions exact_durable_prepare_can_select.
 Print Assumptions invalid_prepare_or_failed_barrier_blocks_selection.
 Print Assumptions damaged_selected_prepare_refuses_without_fallback.
 End SharedCheckpointPrepare.
+
+(* Online publication may not infer repair authority from an observed
+   mismatch. A recovered repair ticket names only the damaged slot. *)
+Section LiveSelectorPredecessor.
+Definition may_overwrite_first (repair_ticket first_matches mate_matches : bool) :=
+  if repair_ticket then first_matches else first_matches && mate_matches.
+
+Theorem no_live_overwrite_after_losing_mate first :
+  may_overwrite_first false first false = false.
+Proof. destruct first; reflexivity. Qed.
+
+Theorem cold_repair_requires_exact_survivor mate :
+  may_overwrite_first true false mate = false.
+Proof. reflexivity. Qed.
+
+Theorem settled_pair_admits_publication :
+  may_overwrite_first false true true = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions no_live_overwrite_after_losing_mate.
+Print Assumptions cold_repair_requires_exact_survivor.
+Print Assumptions settled_pair_admits_publication.
+End LiveSelectorPredecessor.
