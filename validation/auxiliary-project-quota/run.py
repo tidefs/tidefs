@@ -26,7 +26,8 @@ MIRROR = sys.argv[4:] == ['mirror-capacity']
 RETIRE_SYNC = sys.argv[4:] == ['retire-sync']
 SHARED = sys.argv[4:] == ['shared-project']
 BUSY = sys.argv[4:] == ['busy-directory']
-assert not sys.argv[4:] or RACE or REUSE or FULL or LINK_SPACE or MIRROR or RETIRE_SYNC or SHARED or BUSY
+ANONYMOUS = sys.argv[4:] == ['anonymous-stage']
+assert not sys.argv[4:] or RACE or REUSE or FULL or LINK_SPACE or MIRROR or RETIRE_SYNC or SHARED or BUSY or ANONYMOUS
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -69,7 +70,7 @@ class Volume:
 
     @contextlib.contextmanager
     def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None,
-                 mirror=(), retire_gate=None, pack_dir=None):
+                 mirror=(), retire_gate=None, pack_dir=None, stage_gate=None):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -91,6 +92,11 @@ class Volume:
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-retire-sync.so'),
                        TIDEFS_TEST_RETIRE_DIR=str(self.directory),
                        TIDEFS_TEST_RETIRE_GATE=str(retire_gate))
+        if stage_gate is not None:
+            assert env is None
+            env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-stage-sync.so'),
+                       TIDEFS_TEST_STAGE_DIR=str(self.directory),
+                       TIDEFS_TEST_STAGE_GATE=str(stage_gate))
         with log.open('xb') as fd:
             child = sp.Popen(args, stdout=fd, stderr=sp.STDOUT, stdin=sp.DEVNULL, env=env)
         try:
@@ -259,6 +265,43 @@ def shared_project(left, right):
             exact(disk, value)
     print('PASS: shared project 8 -> 20 KiB; unlink kept 20 KiB, close restored capacity; '
           'waiting ublk device installed without write or reattach; both members reopened exact', flush=True)
+
+
+def anonymous_stage(left, right):
+    project = left.project
+    assert right.project == project and quota(project) == 2 * BLOCK
+    stage, refusal = ROOT / 'stage-synced', ROOT / 'stage-refusal'
+    refusal.mkdir()
+    with contextlib.ExitStack() as contender:
+        try:
+            with left.attached('anonymous', follow=True, crash=True, stage_gate=stage) as (a, alog):
+                until(lambda: stage.exists() and stage.stat().st_size != 0, alog.read_text)
+                assert tuple(map(int, stage.read_text().split())) == (3 * BLOCK, 3 * BLOCK)
+                assert not left.packs() and not right.packs() and quota(project) == 5 * BLOCK
+                exact(a, 0x21)
+                b, blog = contender.enter_context(right.attached('anonymous', follow=True, gate=refusal))
+                seq = right.diskseq
+                until((refusal / 'refused').exists, blog.read_text)
+                assert not left.packs() and not right.packs() and quota(project) == 5 * BLOCK
+                exact(b, 0x32)
+            # The contender's failed allocation is still held in the shim.
+            # Process death, not its retry, must have freed the anonymous pack.
+            assert not left.packs() and not right.packs() and quota(project) == 2 * BLOCK
+            exact(b, 0x32)
+        finally:
+            (refusal / 'release').touch()
+        installed(right, b, 0x32)
+        assert right.diskseq == seq and quota(project) == 5 * BLOCK and not left.packs()
+        exact(b, 0x32)
+    report = blog.read_text()
+    assert re.search(r'auxiliary pack reads=[1-9]\d* fallbacks=0 retired=1 ', report), report
+    assert ' quota_bypasses=1 error=None' in report, report
+    assert not left.packs() and not right.packs() and quota(project) == 2 * BLOCK
+    for v, value in ((left, 0x21), (right, 0x32)):
+        with v.attached('anonymous-reopen', readonly=True) as (disk, _):
+            exact(disk, value)
+    print('PASS: unnamed 12 KiB stage filled the 20 KiB project; owner death freed it, '
+          'surviving ublk installed without reattach, and both members reopened exact', flush=True)
 
 
 def busy_directory(left, right):
@@ -660,7 +703,7 @@ def set_limit(project, kib):
     sp.run([ROOT / 'quota', DEVICE, str(project), str(kib)], check=True, timeout=10)
 
 
-left, right = Volume('a', '07', 21), Volume('b', '09', 21 if SHARED else 22)
+left, right = Volume('a', '07', 21), Volume('b', '09', 21 if SHARED or ANONYMOUS else 22)
 for v, value in ((left, 0x21), (right, 0x32)):
     with v.attached('seed') as (disk, _):
         write(disk, value)
@@ -668,6 +711,10 @@ for v, value in ((left, 0x21), (right, 0x32)):
         if REUSE and v is left:
             write(disk, 0x42, 2 * BLOCK)
             exact(disk, 0x42, 2 * BLOCK)
+
+if ANONYMOUS:
+    anonymous_stage(left, right)
+    sys.exit(0)
 
 if BUSY:
     busy_directory(left, right)

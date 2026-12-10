@@ -92,6 +92,22 @@ a write or a quota change. Both members reopened with exact bytes.
 This verifies an aggregate limit configured in ext4, not a TideFS
 quota, a latency guarantee, or a physical NVMe result.
 
+## Charge a synced pack before it has a name
+
+Append `anonymous-stage` to share a 20 KiB project limit between two
+auxiliary directories. The test pauses the first worker after a successful
+sync, before it links the pack. The unnamed 12 KiB inode fills the project
+with the two directory blocks. The other worker receives a real `EDQUOT`,
+but its ublk device still returns exact member bytes.
+
+On Linux `7.0.0-44-generic` with the optimized Cargo build
+`tidefs/tidefs@c2cfa135b`, killing the first owner left no pack name and
+returned usage to 8 KiB before the other worker could retry. The surviving
+worker then installed and read a verified pack on the same device without
+a write or quota change. Both members reopened with exact bytes. This
+checks a process kill and ext4 allocation accounting, not power-loss
+recovery or physical NVMe.
+
 ## Attach with a busy auxiliary directory
 
 Append `busy-directory` to give two canonical ublk volumes the same
