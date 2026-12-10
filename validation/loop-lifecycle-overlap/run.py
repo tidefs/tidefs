@@ -23,6 +23,7 @@ parser = argparse.ArgumentParser(description='Exercise device lifecycle on Linux
 parser.add_argument('cli', type=Path, help='installed tidefsctl')
 parser.add_argument('scratch', type=Path, help='empty private directory owned by the caller')
 parser.add_argument('--case', choices=CASES, help='run only this case for diagnosis')
+parser.add_argument('--with-ublk', action='store_true', help='also require active block exclusion')
 args = parser.parse_args()
 cli = args.cli.resolve(strict=True)
 root = args.scratch.resolve(strict=True)
@@ -35,6 +36,8 @@ STORE = 270336
 payload = hashlib.shake_256(b'overlapping-member-range').digest(131072 + 313)
 env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
 env.pop('LD_PRELOAD', None)
+if args.with_ublk and not Path('/dev/ublk-control').exists():
+    raise SystemExit('--with-ublk requires the real Linux ublk control device')
 
 
 def settle():
@@ -105,6 +108,37 @@ def test(kind, alias):
         data = json.loads(ctl('device', 'status', pool, '--json').stdout)
         members = {d['runtime_locator']: d['device_guid'] for d in data['members'] if d['present']}
         return members, data['replacement']
+
+    def check_ublk(create, action):
+        volume = f'{pool}/volume'
+        if create:
+            ctl('volume', 'create', volume, '--size', 8 * 2**20)
+        log = row / ('ublk-seed.log' if create else 'ublk-reopen.log')
+        with log.open('xb') as f:
+            client = sp.Popen([cli, 'vol', 'attach', volume], stdin=sp.DEVNULL,
+                              stdout=f, stderr=sp.STDOUT, env=env)
+        try:
+            disk = None
+            stop = time.monotonic() + 10
+            while client.poll() is None and time.monotonic() < stop:
+                status = json.loads(ctl('pool', 'status', pool, '--json').stdout)
+                disk = next((Path(a['device']) for a in status['block_attachments']
+                             if a['volume'] == 'volume' and a['device']), None)
+                if disk is not None and disk.is_block_device():
+                    break
+                time.sleep(.05)
+            else:
+                raise AssertionError(f'vol attach did not serve a real block device: {log.read_text()}')
+            action(disk)
+        finally:
+            try:
+                ctl('vol', 'detach', volume)
+                assert client.wait(timeout=8) == 0
+            finally:
+                if client.poll() is None:
+                    client.terminate()
+                    client.wait(timeout=8)
+        assert not disk.exists()
 
     def digest(path):
         with path.open('rb') as f:
@@ -214,6 +248,39 @@ def test(kind, alias):
                 remaining -= count
         target = old if kind == 'replace' else initial[old]
         if adjacent and kind == 'replace':
+            pid = owner.pid
+            def refuse_without_writable_root():
+                before = (digest(separate), digest(shared))
+                refused = ctl('device', kind, pool, target, candidate, '--json', success=False)
+                report = json.loads(refused.stdout)
+                assert report.get('owner_required') is True, report
+                assert 'replacement needs the live writable root' in report.get('error', ''), report
+                assert (digest(separate), digest(shared)) == before
+                assert roster() == (present_before, evidence)
+                status = json.loads(ctl('pool', 'status', pool, '--json').stdout)
+                assert owner.poll() is None and status['pid'] == pid, status
+
+            ctl('filesystem', 'umount', pool)
+            assert not os.path.ismount(mnt)
+            refuse_without_writable_root()
+            ctl('filesystem', 'mount', pool, mnt, '--read-only')
+            opts = sp.check_output(['findmnt', '-n', '-o', 'OPTIONS', '-M', mnt], text=True, timeout=6)
+            assert 'ro' in opts.strip().split(',') and path.read_bytes() == payload
+            refuse_without_writable_root()
+            ctl('filesystem', 'umount', pool)
+            ctl('filesystem', 'mount', pool, mnt)
+            assert os.path.ismount(mnt) and path.read_bytes() == payload
+            cover = row / 'cover'
+            cover.mkdir(mode=0o700)
+            sp.run(['mount', '--bind', cover, mnt], check=True, timeout=8)
+            try:
+                assert not path.exists(), 'bind mount did not cover the registered root'
+                refuse_without_writable_root()
+            finally:
+                sp.run(['umount', mnt], check=True, timeout=8)
+            assert os.path.ismount(mnt) and path.read_bytes() == payload
+            print('LOOP-LIFECYCLE-ROOT-CARRIER-REFUSALS-UNCHANGED', flush=True)
+
             child = f'{pool}/child'
             child_mnt = row / 'child-mnt'
             child_mnt.mkdir(mode=0o700)
@@ -231,7 +298,6 @@ def test(kind, alias):
                 os.fsync(with_dir)
             finally:
                 os.close(with_dir)
-            pid = owner.pid
             before = (digest(separate), digest(shared))
             try:
                 refused = ctl('device', kind, pool, target, candidate, '--json', success=False)
@@ -250,6 +316,26 @@ def test(kind, alias):
             assert owner.poll() is None and status['pid'] == pid, status
             assert roster() == (present_before, evidence)
             print('LOOP-LIFECYCLE-SIBLING-REFUSED-UNCHANGED', flush=True)
+            if args.with_ublk:
+                block_bytes = hashlib.shake_256(b'topology block sibling').digest(4096)
+
+                def refuse_with_block(disk):
+                    with disk.open('r+b', buffering=0) as f:
+                        assert f.write(block_bytes) == len(block_bytes)
+                        os.fsync(f.fileno())
+                        before = (digest(separate), digest(shared))
+                        refused = ctl('device', kind, pool, target, candidate, '--json', success=False)
+                        report = json.loads(refused.stdout)
+                        assert report.get('owner_required') is True, report
+                        assert 'requires all block attachments to be closed cleanly' in report.get('error', ''), report
+                        assert (digest(separate), digest(shared)) == before
+                        assert roster() == (present_before, evidence)
+                        assert path.read_bytes() == payload
+                        f.seek(0)
+                        assert f.read(len(block_bytes)) == block_bytes
+
+                check_ublk(True, refuse_with_block)
+                print('LOOP-LIFECYCLE-UBLK-REFUSED-UNCHANGED', flush=True)
         before = (digest(separate), digest(shared))
         p = ctl('device', kind, pool, target, candidate, '--json', success=None)
         after = (digest(separate), digest(shared))
@@ -290,6 +376,17 @@ def test(kind, alias):
         else:
             assert roster() == (present_before, None)
         export()
+        if adjacent and kind == 'replace' and args.with_ublk:
+            mount('cold-block', current)
+
+            def verify_block(disk):
+                with disk.open('rb', buffering=0) as f:
+                    assert f.read(len(block_bytes)) == block_bytes
+
+            check_ublk(False, verify_block)
+            assert path.read_bytes() == payload
+            export()
+            print('LOOP-LIFECYCLE-UBLK-COLD-EXACT', flush=True)
     finally:
         if owner is not None and owner.poll() is None:
             try:

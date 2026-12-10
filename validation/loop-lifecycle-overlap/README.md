@@ -20,12 +20,17 @@ rebuild-only FUSE owner must refuse overlap with its survivor. The test
 compares the whole images and checks the same roster, no replacement evidence,
 and the exact acknowledged bytes live and on a fresh read-only mount.
 Adjacent mappings must still support replacement and rebuild, with the exact
-successor roster and payload. The adjacent replacement first mounts a child
-filesystem and syncs independent guard bytes. The live owner must refuse the
-request without changing either image, the roster, or either file. The same
-request must succeed through that same owner after unmounting only the child. The recovery case kills the FUSE owner after
-it records the replacement identity but before it writes to the candidate. A
-retry at the same locator with an overlapping mapping must leave the images
+successor roster and payload. The adjacent replacement must refuse with the
+root unmounted, read-only, or covered by a different kernel mount. It then
+mounts a child filesystem and syncs independent guard bytes. The live owner
+must refuse without changing either image, the roster, or either file. The
+same request must succeed through that same owner after unmounting only the
+child. Run with `--with-ublk` and a Linux ublk control device to also verify
+refusal while a named volume is attached, successful replacement after
+acknowledged detach, and exact block data on a cold reopen.
+
+The recovery case kills the FUSE owner after it records the replacement
+identity but before it writes to the candidate. A retry at the same locator with an overlapping mapping must leave the images
 and evidence unchanged. Restoring the disjoint mapping must allow the
 original replacement identity to complete. The test detaches its loops and
 leaves the backing images in scratch for diagnosis.

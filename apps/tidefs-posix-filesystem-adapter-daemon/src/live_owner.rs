@@ -609,6 +609,14 @@ struct SecondaryFilesystemMounts {
 
 #[cfg(target_os = "linux")]
 impl SecondaryFilesystemMounts {
+    fn sole_writable_root_is_serving(&self) -> bool {
+        let [root] = self.mounts.as_slice() else { return false };
+        self.first_close_error.is_none()
+            && root.primary_read_only == Some(false)
+            && !root.session.guard.is_finished()
+            && root.unmount.is_visible()
+    }
+
     fn automatic_mountpoint(&self, dataset: &str) -> Result<Option<PathBuf>, String> {
         let (parent, leaf) = dataset.rsplit_once('/').unwrap_or(("root", dataset));
         let normal = |component: &str| !matches!(component, "" | "." | "..") && !component.contains('\0');
@@ -1177,6 +1185,21 @@ fn dispatch_request(
         return response;
     }
 
+    // Lock block admission before the filesystem inventory, as export does.
+    // Managed replacement must not leave a sibling carrier using old receipts
+    // or race an attach in progress. Keep both guards through dispatch.
+    #[cfg(all(target_os = "linux", feature = "block-volume"))]
+    let replacement_exports = if request.command == LivePoolAdminCommand::DeviceReplace
+        && matches!(admin, LiveOwnerAdmin::Fuse { .. })
+    {
+        let Ok(exports) = block_export.state.lock() else {
+            return LivePoolAdminResponse::error(1, "active block export lock poisoned");
+        };
+        Some(exports)
+    } else {
+        None
+    };
+
     // These pool-wide mutations currently reconcile against exactly one
     // mounted engine. Serialize them with attachment and refuse while
     // another carrier can hold dirty filesystem state or cached receipts.
@@ -1192,7 +1215,27 @@ fn dispatch_request(
             let Ok(mounts) = mounts.lock() else {
                 return LivePoolAdminResponse::error(1, "secondary filesystem mount lock poisoned");
             };
-            if !mounts.mounts.is_empty() {
+            if request.command == LivePoolAdminCommand::DeviceReplace && mounts.managed_root {
+                if shutdown.load(Ordering::Acquire)
+                    || manifest.read_only
+                    || !mounts.sole_writable_root_is_serving()
+                {
+                    return LivePoolAdminResponse::error(
+                        1,
+                        "pool-wide repair or device changes require a single filesystem mount; \
+                         replacement needs the live writable root",
+                    );
+                }
+                #[cfg(feature = "block-volume")]
+                if !replacement_exports.as_ref().is_some_and(|exports| {
+                    !exports.closing && exports.active.is_empty() && exports.first_error.is_none()
+                }) {
+                    return LivePoolAdminResponse::error(
+                        1,
+                        "device replacement requires all block attachments to be closed cleanly",
+                    );
+                }
+            } else if !mounts.mounts.is_empty() {
                 return LivePoolAdminResponse::error(
                     1,
                     "pool-wide repair or device changes require a single filesystem mount",

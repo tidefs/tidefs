@@ -1,3 +1,5 @@
+From Coq Require Import Bool List.
+
 (* Operator entrypoints select a route before any member or owner is touched. *)
 Inductive MountEntry := BareDirectoryMount | PoolBackedMount.
 Inductive MountRoute := Rejected | PoolOwnerPath.
@@ -149,3 +151,36 @@ Definition import_owner_available choice :=
 Theorem unavailable_kernel_import_cannot_select_userspace :
   import_owner_available KernelOwner = false.
 Proof. reflexivity. Qed.
+
+(* Managed import records the root carrier in the filesystem inventory. Its
+   registered identity must match the one visible to the owner at admission.
+   Hold both inventories across replacement, preventing another carrier from
+   being admitted before the mutation completes. *)
+Inductive ReplaceCarrier := WritableRoot | ReadOnlyRoot | OtherFilesystem.
+
+Definition may_replace_managed_device
+    (filesystems : list ReplaceCarrier)
+    (visible serving closing failed_fs_close block_owned failed_block_close : bool) : bool :=
+  match filesystems with
+  | WritableRoot :: nil =>
+      visible && serving && negb closing && negb failed_fs_close &&
+      negb block_owned && negb failed_block_close
+  | _ => false
+  end%bool.
+
+Theorem managed_replacement_requires_exact_sole_writable_root
+    filesystems visible serving closing failed_fs_close block_owned failed_block_close :
+  may_replace_managed_device filesystems visible serving closing failed_fs_close
+      block_owned failed_block_close = true <->
+  filesystems = (WritableRoot :: nil)%list /\ visible = true /\ serving = true /\
+  closing = false /\ failed_fs_close = false /\ block_owned = false /\
+  failed_block_close = false.
+Proof.
+  destruct filesystems as [|carrier [|other siblings]]; try destruct carrier;
+    cbn [may_replace_managed_device];
+    try (split; [intros H | intros [H _]]; discriminate H).
+  rewrite !andb_true_iff, !negb_true_iff.
+  intuition.
+Qed.
+
+Print Assumptions managed_replacement_requires_exact_sole_writable_root.
