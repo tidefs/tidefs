@@ -19736,6 +19736,13 @@ The reader and source both returned their grants. The read used software
 RoCEv2 across independent kernels; physical RNICs were not qualified. The
 Coq check preserves the original attempt and committed busy decision.
 
+**Taken — session nine, clustered block status with the operator key:**
+let the sealed operator inspect the same committed grant list without a
+writer key or a holder activation. Preserve the existing writer-backed CLI
+and JSON output. Use the existing quorum barrier and reservation table.
+Check exact credential, live grants, and minority refusal through the
+installed Linux CLI. No new mutation, holder role, or FUSE change.
+
 **Taken — session nine, rebuild a promoted block voter's member disk:**
 from a verified seed and the stopped slot's surviving journal, rebuild slot 4
 offline and rejoin the successor quorum with the same keys. Require the exact
