@@ -14278,15 +14278,27 @@ recovered eight exact blocks after a full voter restart over software
 RoCEv2; a live minority returned I/O errors, retired the device and did
 not release the committed grant. Physical RDMA remains unqualified.
 
-**Taken — session nine, block deployment credentials:** provide operator
-commands to generate host-local block voter and holder TLS keys and to
-issue the public leaves from an explicitly selected offline signer. Never
-export host private keys, overwrite an existing identity, or make issuing a
-certificate an authorization to replace a sealed voter. Exercise recovery
-of interrupted credential publication and accept the issued leaves through
-the installed deployment path. Keep transport `cluster identity create`,
-FUSE and holder grant semantics unchanged. Block seed installation, live
-status and committed membership changes remain separate work.
+`cluster volume-credentials` generates keys on their owning hosts and
+issues public certificates from signed requests on an offline signer.
+Publishing a bundle never replaces an existing identity. Issuing a new
+leaf does not change the durable voter roster. The installed package at
+`0f594db1f` (CLI SHA-256
+`aba883301871702d9e831cdfc81969eb8ab9701598849c0a6b2499ee9bb87c29`)
+left no named bundle when killed at the publication syscall; retry
+succeeded. With CLI-issued credentials, separate Linux kernels recovered
+eight exact blocks after a full voter restart over software RoCEv2. A
+separate minority test refused I/O without releasing the old grant. The
+same binary passed the four focused installed tests. This is not a
+certificate rotation procedure or physical RDMA qualification.
+
+**Taken — session nine, shared block writer deployment:** make managed
+Linux ublk and the clustered guest writer derive the same Pool identity,
+service routes and holder registration from the voter deployment file.
+Keep private keys, local state and carrier sockets host-local. Cut over
+both writers and their active callers; do not keep a second writer config
+format. Preserve reader/frame routes, FUSE, journal custody and grant
+semantics. Block seed installation, live status and committed membership
+changes remain separate work.
 
 **Taken — release integration agent:** qualify the first quorum-backed
 canonical FUSE mutation and readback. Use the same logical filesystem
