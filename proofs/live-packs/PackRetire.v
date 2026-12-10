@@ -17,28 +17,29 @@ Proof. intro H;inversion H;reflexivity. Qed.
 Theorem after_unlink_no_reunlink s : step Unlinked s -> s=Synced \/ s=Unlinked.
 Proof. intro H;inversion H;auto. Qed.
 
-(* An interrupted read supplies no header evidence. Local follow retries
+(* An interrupted read supplies no header evidence. The follow worker retries
    inspection of the same queued inode, not the unlink. The subsequent
    complete header observation must still pass the ordinary identity gate. *)
 Inductive header_result := ExactHeader | WrongHeader | HeaderEio.
 Inductive inspection_action := UnlinkOwned | RetryInspection | RefuseInspection.
-Definition inspect_retirement (local_follow exact_inode : bool) header :=
+(* A mirror changes neither the local inode custody nor unlink eligibility. *)
+Definition inspect_retirement (follow _mirrored exact_inode : bool) header :=
   if exact_inode then
     match header with
     | ExactHeader => UnlinkOwned
     | WrongHeader => RefuseInspection
-    | HeaderEio => if local_follow then RetryInspection else RefuseInspection
+    | HeaderEio => if follow then RetryInspection else RefuseInspection
     end
   else RefuseInspection.
 
-Theorem interrupted_header_keeps_candidate_queued exact_inode :
-  inspect_retirement true exact_inode HeaderEio = RetryInspection <-> exact_inode = true.
+Theorem interrupted_header_keeps_candidate_queued mirrored exact_inode :
+  inspect_retirement true mirrored exact_inode HeaderEio = RetryInspection <-> exact_inode = true.
 Proof. now destruct exact_inode. Qed.
 
-Theorem retry_still_requires_exact_header local_follow exact_inode header :
-  inspect_retirement local_follow exact_inode header = UnlinkOwned ->
+Theorem retry_still_requires_exact_header follow mirrored exact_inode header :
+  inspect_retirement follow mirrored exact_inode header = UnlinkOwned ->
   exact_inode = true /\ header = ExactHeader.
-Proof. destruct local_follow, exact_inode, header; simpl; intuition discriminate. Qed.
+Proof. destruct follow, exact_inode, header; simpl; intuition discriminate. Qed.
 Print Assumptions interrupted_header_keeps_candidate_queued.
 Print Assumptions retry_still_requires_exact_header.
 
