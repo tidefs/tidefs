@@ -179,7 +179,7 @@ not to a newer build or another carrier. No row qualifies a release yet.
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
 | Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), [sparse reopen after owner loss and offline snapshot rollback](#combined-installed-sparse-restore), one-member corruption repair on a mirror, [mounted quota refusal](#installed-filesystem-quota-and-nonvoting-block-learner), and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. | Close the matched FUSE performance gaps. On [`87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c), `generic/001` took 7.84× as long as ext4 RAID1 (limit 1.25×), and the [fixed source-tree slice on `58c3fd46`](#the-mirrored-archive-gap-remains-on-the-named-volume-build) took 20.35× as long as OpenZFS. The six-pass near-full FUSE test still fails on pass two in strict and writeback mode. Repeat reuse and recovery on the accepted build. |
-| Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. [Recreated clones, direct cross-leaf edits, and damaged-copy scrub](#one-installed-package-for-named-volumes-fuse-and-mirror-readmission) passed on `58c3fd46`. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the [combined `2927043d` build](#local-block-volume-and-shared-transaction-owner). | The [matched ublk run on `87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c) reopened exactly but reached 39.79% of zvol throughput at 1.86× its p95 latency. Retest after reducing durable write cost. |
+| Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. [Read-only authority and live raw span fencing](#one-installed-package-for-read-only-volumes-and-raw-span-fencing) passed together on `769137dd`. [Recreated clones, direct cross-leaf edits, and damaged-copy scrub](#one-installed-package-for-named-volumes-fuse-and-mirror-readmission) passed on `58c3fd46`. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the [combined `2927043d` build](#local-block-volume-and-shared-transaction-owner). | The [matched ublk run on `87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c) reopened exactly but reached 39.79% of zvol throughput at 1.86× its p95 latency. Retest after reducing durable write cost. |
 | Clustered mounted filesystem | [Installed `fa69cacc`](#m5-installed-deployment-generator-and-clustered-recovery) rejected minority read, write and sync; after both lost-reply cuts, all three original members reopened with the exact selected edits. | Bound capacity refusal, replay, and fencing across the supported roster; repeat on the accepted build. The mounted rename improvement is not matched OpenZFS acceptance. |
 | Clustered block volume | [Installed `fa69cacc`](#m5-installed-deployment-generator-and-clustered-recovery) used the deployment-based ublk reader to recover every block in the 8- and 1,024-block runs after all voters restarted. A lone voter refused a fresh reader. [Direct Linux writer and voter-hosted RXE reader failover](#installed-direct-linux-ublk-failover) passed on `18577b24`. The [maintenance hold and exact resume](#integrated-filesystem-block-and-administration-checks) passed independently on `d3473f85`. The [nonvoting learner](#installed-filesystem-quota-and-nonvoting-block-learner) passed on `3034212a`. | Repeat sustained I/O and leader/route-loss tests on the accepted build. These runs do not explain every earlier healthy `EIO`. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
 
@@ -224,6 +224,30 @@ near-full reuse, or performance.
 | Mirrored scrub | `9cafabdad768bf6f13cb171f2ee22803c9a06a0753255599575892c3afdc4afb` |
 | Readmission | `3d643ede6b95abf1041310248a7e475a3d8caf3710e57c8d112571003121c677` |
 
+### One installed package for read-only volumes and raw span fencing
+
+The default Nix install of `tidefs/tidefs@769137dd` on Linux
+`7.0.0-44-generic` enforced direct and inherited `access.readonly` through
+both mounted and standalone named ublk owners. Linux reported read-only,
+no discard capability, and refused writes. Live changes that would alter
+access were refused. After detach, an explicit writable property allowed a
+synced write, whose bytes matched on cold standalone attach.
+
+Two nested VM runs erased the raw span selector that the next write leaves
+untouched: one on a 128 MiB member during a serial seal and one on a 16 MiB
+member during inventory publication. Both kept the surviving selector
+unchanged and fenced the attachment with `EIO` and `ReopenRequired`. After
+abrupt VM termination, the original acknowledged live and snapshot bytes
+matched. This does not cover the later cold-repair change or physical power
+loss. On that same package, a separate direct ublk read retried exact pack
+sectors after an injected paired-read `EIO`. Three reads with damaged pack
+records fell back to verified member data. A member-only reopen matched.
+
+| Installed evidence | SHA-256 |
+| --- | --- |
+| CLI | `0d165ac5a933adf18e4a74ee1ea4570619fd3d17191a28f9d80bb23e07fb8da8` |
+| Combined run | `0d185b4305c07c1a64ba8f0fdf54b128ad9ad96bcd8437eead2647f5f5dc1108` |
+
 ### The mirrored archive gap remains on the named-volume build
 
 The installed `tidefs/tidefs@58c3fd46` ran three alternating pairs against
@@ -244,6 +268,17 @@ explicit sync or clean export cannot close the extraction gap. This is the
 same archive diagnostic as the `87f53f6c` run, not a timed xfstests row.
 No performance mode qualifies. Comparison log SHA-256:
 `5bee316ec4150e2aef06282289817b83e0ea46b9eb28def949627f4cd70e1210`.
+
+On the same installed build, a separate kernel trace recorded 30.51 s of
+extraction. The 4,864 `FLUSH` requests occupied 20.30 s of elapsed time
+and the 8,707 `WRITE` requests occupied 5.30 s. The longest write took
+2.01 s. The two loop members issued 10,348 flush requests during extraction
+and 61 during explicit sync. The trace lost no events, and both post-reopen
+checks matched. This measures request latency and loop-device activity, not
+physical flush completion or the cause of the longest write. Focus the next
+matched trial on reducing work during close without weakening error reporting
+or the durability promised by explicit sync. Trace summary SHA-256:
+`23380a05f32090f5b1b7bc6eb596061478cf3868a6e54ae8250ac4e37958c957`.
 
 ### Integrated filesystem, block, and administration checks
 
