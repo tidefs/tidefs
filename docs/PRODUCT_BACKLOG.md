@@ -10602,10 +10602,17 @@ a separately enrolled reader took the allowance after a voter change.
 The bypassed reader kept fetching, and the successor's warm read needed
 no RXE payload. This checks a node-local limit, not a cluster-wide limit.
 
-**Taken — Pool cache delivery:** test whether the clustered ublk cache
-can consume an already verified receive without reconstructing and
-hashing the frame a second time. Keep the fresh quorum witness and both
-publication gates. Compare through the real carrier before promotion.
+An experimental clustered ublk reader passes a checked receive into
+private block staging instead of reconstructing and hashing the same
+frame again. The receipt binds the fragment, grant and exact staging
+slice. Fresh quorum witnesses and both publication checks remain.
+On Linux ublk over software RoCE, both builds passed exact cold and warm
+reads and refused reads in minority. The candidate also passed loss of
+the second fragment's route without admitting the first fragment, and
+recall between fragments without changing the caller's buffer. One
+three-block sweep per build did not establish a performance gain. The
+runtime remains on `experiment/peer-verified-fill` at
+`tidefs/tidefs@4c75d0574`; cluster RAM admission is unchanged.
 
 The clustered block reader now captures two consecutive cache hits
 under one cache guard. It releases the guard before a miss fetch and
