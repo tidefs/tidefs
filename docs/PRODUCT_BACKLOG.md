@@ -3533,6 +3533,22 @@ inode and authenticates the whole manifest. Keep the candidate off `master`
 and address the full traversal. Paired log SHA-256:
 `b624994e1138341c5a3a33dcd1b5f5ad6f54828a3ef6d0708318be7604536a72`.
 
+**Not shipped — use one owner-held name lookup for regular create.**
+The private trial (`6d760d6f1` on `354a04693`) ran the collision check,
+quota admission and namespace insert under one Pool owner guard instead
+of repeating name lookups. The append, selector and disk format did not
+change. On fresh 8 GiB Linux loop members with Strict FUSE, 158,192 creates
+with directory sync took 27.718 / 28.795 / 28.671 / 28.315 s (control,
+trial, trial, control). Wide-directory sync alone stayed between 4.34
+and 4.38 s. The first create and sync after writable reopen used 15 writes,
+928 sectors and nine flushes in every arm. All four runs recovered
+158,193 names and 128 MiB exactly after two daemon kills.
+
+This consolidation did not improve mounted performance; keep it off
+`master`. The result does not isolate a cause for the small slowdown or
+change the OpenZFS gate. Paired log SHA-256:
+`40a116c74d3623f8c503173ed982e6242c13bac38251d24ab1b50fbcc423cbb3`.
+
 **Completed — reuse exact root verification for buffered metadata intents.**
 Grouped create and setattr can reuse the verified anchor only with the same
 typed root and live raw receipt birth, and only before a memory-only append.
