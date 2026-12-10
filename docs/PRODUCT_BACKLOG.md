@@ -7899,6 +7899,11 @@ slot after its owner exported and the policy was restored. The check is
 shared with managed clustered readers, but this run did not exercise that
 carrier or coordinate separate policies across mount namespaces.
 
+**Taken — Pool cache delivery:** charge optional FUSE positive and negative
+name replies to the existing per-dataset inode allowance. Verify bypass
+and invalidation on a live mount. Keep reply TTLs, lookup references,
+and open handles unchanged.
+
 Ordinary FUSE attribute replies now share the per-dataset inode RAM
 allowance with the inode ARC. In matched mounts with one host slot, the
 admitted mount charged a burst of attribute replies and returned the
