@@ -10119,9 +10119,26 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, bounded two-chunk ready-content recheck:** keep
-both the existing byte and leaf limits and repeat the mounted comparison
-on current master. Do not change member barrier or root selection.
+**Two-chunk ready-content recheck:** candidate `977478561` retains
+64 potential leaves, 64 files and 4 MiB per drain group, counting even
+zero chunks against the leaf cap. Against `a4738230f` it again reduced
+member sync calls from 130 to 112. Owner cuts after calls 4 and 6 left
+both predecessors and the previously synced guard intact. All nine
+untraced runs reopened with the same exact 983,137 payload bytes.
+
+| Carrier | Sync time, three runs (s) | Median MiB/s incl. write and sync | Median run file-sync p95 (s) |
+| --- | --- | ---: | ---: |
+| TideFS baseline | 1.719, 1.542, 1.371 | 0.567 | 1.519 |
+| TideFS two-chunk group | 1.841, 1.818, 1.570 | 0.484 | 1.771 |
+| OpenZFS 2.2.2 RAIDZ1 | 1.361, 0.492, 0.947 | 0.989 | 0.230 |
+
+File p95 uses the nearest rank among eight file syncs per run; throughput
+also includes directory sync. The candidate was slower than TideFS baseline
+in all three pairs despite fewer member calls. VM CPU steal was 34–38%,
+and the runs exceeded the noise allowance. Do not claim a regression
+magnitude or a speedup, and do not land this runtime. The next comparison
+must separate owner-held prepare, strict readback and root selection on the
+same build; do not infer a wall-clock benefit from the sync count alone.
 
 **Bounded two-chunk ready-content prepare, private candidate:**
 `fe13f000d` extends the existing drain-only file group to complete
