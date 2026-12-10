@@ -1377,14 +1377,27 @@ Paired run log SHA-256:
 Control profile log SHA-256:
 `9f2f66d8b4d7fac67e1767c4eb56fa52ec56f353851aee38eea1d877f6ca0de3`.
 
-**Taken — session three, wide-directory predecessor retirement.** Use the
-predecessor positions already looked up during authenticated successor
-validation to identify dropped metadata, rather than looking up every old
-key again in the successor. This is the filesystem staging/reclaim boundary
-in `persistence.rs`, not Pool selection, raw retirement or snapshot policy.
-A retained key is not proof of matching bytes. Keep staged-payload validation
-and snapshot protection unchanged; measure the effect on actual FUSE
-`fsyncdir` and verify the acknowledged namespace after owner loss.
+**Not shipped — wide-directory predecessor retirement pass.** The private
+candidate uses the old row positions already found during authenticated
+successor validation to avoid a second lookup per predecessor key. It
+keeps a still-named key out of reclaim without treating a changed role or
+checksum as proof of matching bytes. Staged-payload checks and snapshot
+protection are unchanged. `ManifestRetainedPositions.v` checks ordered
+retirement equivalence given an exact index, not Rust or I/O. Eight focused
+persistence tests and the snapshot-retention regression passed.
+
+With distinct verified release binaries, Linux raw-loop FUSE runs took
+53.214 / 52.766 / 52.712 s for 158,192 creates and directory syncs
+(candidate `a398b131` / control `94cf520c` / candidate repeat). Directory
+sync alone took 24.952 / 25.502 / 24.856 s. All three recovered 158,193
+names and 1 GiB exactly after two owner kills. The first post-reopen create
+and sync used 2,440 sectors and 21 flushes in every arm. An earlier run
+reused one Cargo binary for both revisions and was discarded as a
+comparison. This change did not show an end-to-end benefit that justifies
+adding the retained-position bitmap. Keep it off `master` and address the
+full-manifest work and serialized create path instead.
+QA log SHA-256:
+`48714e12a347cb94425c186ba7d12ad41f25025420654204e534914b59adb9f1`.
 
 **Completed — reuse inode encoding scratch during manifest staging.**
 The same encoder replaces the previous inode's bytes in a transaction-local
