@@ -5812,6 +5812,23 @@ singleton append credit for both exact retirement and the selected queue
 rewrite. Do not change foreground append admission, ordinary pressure
 behavior, idle reclaim, or redirect deletion.
 
+The private follow-up prices a batch and its queue successor together.
+It admits all the nominated objects or none. It leaves the old queue
+selected until the exact retirement prefix has crossed its barriers and
+the replacement queue is durable. A clean refusal leaves the queue in
+place and does not fall back to serial retirement.
+
+A Linux raw-member test filled a regular-file member to **one byte short
+of the combined quote**. Retirement alone and the queue checkpoint alone
+fit, but the combined attempt left the record frontier and old receipt
+unchanged. A one-byte-smaller successor passed and reopened with the new
+root, the exact new dependency, and the retained object. Four separate
+mounted FUSE runs reopened with exact file bytes: two retired 125–128
+entries; two with an injected credit shortage retained every entry and
+exported. The mounted refusal is not a physically full-member test. The
+candidate remains private pending mounted physical-pressure and
+process-cut checks on this publisher, and a matched performance rerun.
+
 **Bounded retirement cuts clean-export time on the roomy FUSE singleton.**
 Three alternating pairs on Linux compared the existing serial close with a
 private prototype that used the existing Pool batch without changing the
