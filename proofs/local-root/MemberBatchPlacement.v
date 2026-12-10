@@ -120,3 +120,15 @@ Theorem one_pending_member_retains_group before after :
   all_readback_terminal (before ++ None :: after) = false.
 Proof. unfold all_readback_terminal. rewrite forallb_app. simpl. now rewrite andb_false_r. Qed.
 Print Assumptions one_pending_member_retains_group.
+
+(* The caller can carry data and dependent-parent obligations across the
+   wait, but only the live authority can consume them. This is not root
+   selection, even if the whole group validates. *)
+Definition data_batch_may_return (terminal same_pool exact_receipts : bool) :=
+  terminal && same_pool && exact_receipts.
+
+Theorem no_stale_data_batch_return terminal same_pool exact_receipts :
+  data_batch_may_return terminal same_pool exact_receipts = true ->
+  terminal = true /\ same_pool = true /\ exact_receipts = true.
+Proof. unfold data_batch_may_return. now rewrite !andb_true_iff, and_assoc. Qed.
+Print Assumptions no_stale_data_batch_return.

@@ -10580,9 +10580,20 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, resumable EC data batch:** move exact leaf and
-parent receipts and payload custody into the posted readback transaction.
-Resume under the same Pool authority or reject without selecting a root.
+**Resumable EC data batch, private candidate:** `07ceb7572` returns
+an owned transaction for eligible immutable leaf-and-parent Data batches.
+It carries exact payloads, expected receipts and ordered output keys
+across readback, not a mutable Pool borrow or root-selection authority.
+The owner checks its identity and every member batch before installing
+readback evidence, then checks the original receipt obligations.
+
+The Linux FUSE `2+1` held success case reopened all 983,137 bytes.
+A sibling EOF stayed pending until the held read drained, then returned
+`EIO`; owner death still fenced reimport while the provider read.
+Both failure cases recovered the exact predecessors. The runtime keeps
+an inline compatibility caller and stays off master. FUSE still does
+not release dispatch during prepare; the owned payload copy is bounded
+per batch, not by a node-wide credit.
 
 **EC prepare readback continuation, private candidate:** `e0c1bccb8`
 owns the posted member reads, pins, and scratch outside the mutable
