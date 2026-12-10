@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use crate::directory_table::{directory_inode, load_directory, DirectoryTable};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -2781,7 +2782,7 @@ pub(crate) fn load_state_from_transaction_pool_for_dataset(
     let candidate =
         read_pool_transaction_candidate_objects(pool, root, root_authentication_key, keyspace)?;
     let superblock = decode_candidate_superblock(root, &candidate.superblock_bytes)?;
-    let mut state = load_state_from_superblock_for_content_inspection(
+    let materialized = load_state_from_superblock_for_content_inspection(
         pool.raw_primary_store(),
         &superblock,
         root.transaction_id,
@@ -2792,12 +2793,13 @@ pub(crate) fn load_state_from_transaction_pool_for_dataset(
     validate_transaction_manifest_matches_loaded_state_pool(
         pool,
         root,
-        &state,
+        &materialized,
         &candidate.manifest,
         &candidate.superblock_bytes,
         Some(&candidate.objects),
         keyspace,
     )?;
+    let mut state = materialized.state;
     state.set_inode_authority_dataset_id(*dataset_id.as_bytes());
     Ok(state)
 }
@@ -2950,7 +2952,7 @@ fn load_replicated_repair_recovery_root(
     let candidate =
         read_pool_transaction_candidate_objects(pool, root, root_authentication_key, keyspace)?;
     let superblock = decode_candidate_superblock(root, &candidate.superblock_bytes)?;
-    let mut state = load_state_from_superblock_for_content_inspection(
+    let materialized = load_state_from_superblock_for_content_inspection(
         pool.raw_primary_store(),
         &superblock,
         root.transaction_id,
@@ -2980,7 +2982,7 @@ fn load_replicated_repair_recovery_root(
     validate_transaction_manifest_matches_loaded_state_with_content(
         pool.raw_primary_store(),
         root,
-        &state,
+        &materialized,
         &candidate.manifest,
         &candidate.superblock_bytes,
         Some(&candidate.objects),
@@ -2997,6 +2999,7 @@ fn load_replicated_repair_recovery_root(
         },
         keyspace,
     )?;
+    let mut state = materialized.state;
     if require_every_reference
         && !pending_by_key
             .keys()
@@ -3289,7 +3292,7 @@ fn load_replicated_repair_prewrite_root_inner(
     let candidate =
         read_pool_transaction_candidate_objects(pool, root, root_authentication_key, keyspace)?;
     let superblock = decode_candidate_superblock(root, &candidate.superblock_bytes)?;
-    let mut state = load_state_from_superblock_for_content_inspection(
+    let materialized = load_state_from_superblock_for_content_inspection(
         pool.raw_primary_store(),
         &superblock,
         root.transaction_id,
@@ -3322,7 +3325,7 @@ fn load_replicated_repair_prewrite_root_inner(
     validate_transaction_manifest_matches_loaded_state_with_content(
         pool.raw_primary_store(),
         root,
-        &state,
+        &materialized,
         &candidate.manifest,
         &candidate.superblock_bytes,
         Some(&candidate.objects),
@@ -3340,6 +3343,7 @@ fn load_replicated_repair_prewrite_root_inner(
         },
         keyspace,
     )?;
+    let mut state = materialized.state;
     if require_repaired_reference && !admitted_reference {
         return Err(FileSystemError::CorruptState {
             reason: "replicated repair prewrite root does not contain the selected content chunk",
@@ -3943,7 +3947,7 @@ fn load_state_from_transaction_pool_for_replicated_repair_reconciliations_inner(
     let candidate =
         read_pool_transaction_candidate_objects(pool, root, root_authentication_key, keyspace)?;
     let superblock = decode_candidate_superblock(root, &candidate.superblock_bytes)?;
-    let mut state = load_state_from_superblock_for_content_inspection(
+    let materialized = load_state_from_superblock_for_content_inspection(
         pool.raw_primary_store(),
         &superblock,
         root.transaction_id,
@@ -3971,7 +3975,7 @@ fn load_state_from_transaction_pool_for_replicated_repair_reconciliations_inner(
     validate_transaction_manifest_matches_loaded_state_with_content(
         pool.raw_primary_store(),
         root,
-        &state,
+        &materialized,
         &candidate.manifest,
         &candidate.superblock_bytes,
         Some(&candidate.objects),
@@ -3987,6 +3991,7 @@ fn load_state_from_transaction_pool_for_replicated_repair_reconciliations_inner(
         },
         keyspace,
     )?;
+    let mut state = materialized.state;
     if require_every_reference && admitted_transitions.len() != transitions.len() {
         return Err(FileSystemError::CorruptState {
             reason: "replicated repair predecessor root does not contain every evidence-bound content chunk",
@@ -4105,7 +4110,7 @@ fn load_state_from_transaction_pool_for_pending_device_lifecycle(
     let candidate =
         read_pool_transaction_candidate_objects(pool, root, root_authentication_key, keyspace)?;
     let superblock = decode_candidate_superblock(root, &candidate.superblock_bytes)?;
-    let mut state = load_state_from_superblock_for_content_inspection(
+    let materialized = load_state_from_superblock_for_content_inspection(
         pool.raw_primary_store(),
         &superblock,
         root.transaction_id,
@@ -4132,7 +4137,7 @@ fn load_state_from_transaction_pool_for_pending_device_lifecycle(
     validate_transaction_manifest_matches_loaded_state_with_content(
         pool.raw_primary_store(),
         root,
-        &state,
+        &materialized,
         &candidate.manifest,
         &candidate.superblock_bytes,
         Some(&candidate.objects),
@@ -4146,6 +4151,7 @@ fn load_state_from_transaction_pool_for_pending_device_lifecycle(
         },
         keyspace,
     )?;
+    let mut state = materialized.state;
     state.set_inode_authority_dataset_id(*dataset_id.as_bytes());
     Ok(state)
 }
@@ -4674,7 +4680,7 @@ fn load_state_from_transaction_store_candidate(
         root_authentication_key,
     )?;
     let superblock = decode_candidate_superblock(root, &candidate.superblock_bytes)?;
-    let state = load_state_from_superblock_with_content_validation(
+    let materialized = load_state_from_superblock_with_content_validation(
         store,
         &superblock,
         Some(root.transaction_id),
@@ -4686,14 +4692,14 @@ fn load_state_from_transaction_store_candidate(
     validate_transaction_manifest_matches_loaded_state_with_content(
         store,
         root,
-        &state,
+        &materialized,
         &candidate.manifest,
         &candidate.superblock_bytes,
         Some(&candidate.objects),
         |inode| transaction_manifest_entries_for_existing_content(store, inode),
         FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
     )?;
-    Ok(state)
+    Ok(materialized.state)
 }
 
 fn load_state_from_transaction_pool_candidate(
@@ -4709,7 +4715,7 @@ fn load_state_from_transaction_pool_candidate(
         root_authentication_key,
     )?;
     let superblock = decode_candidate_superblock(root, &candidate.superblock_bytes)?;
-    let state = load_state_from_superblock_for_content_inspection(
+    let materialized = load_state_from_superblock_for_content_inspection(
         pool.raw_primary_store(),
         &superblock,
         root.transaction_id,
@@ -4720,13 +4726,13 @@ fn load_state_from_transaction_pool_candidate(
     validate_transaction_manifest_matches_loaded_state_pool(
         pool,
         root,
-        &state,
+        &materialized,
         &candidate.manifest,
         &candidate.superblock_bytes,
         Some(&candidate.objects),
         FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
     )?;
-    Ok(state)
+    Ok(materialized.state)
 }
 
 fn load_state_from_transaction_for_content_inspection(
@@ -4824,7 +4830,7 @@ fn load_state_from_transaction_with_manifest_validation_in_keyspace(
             reason: "transaction superblock does not match root commit",
         });
     }
-    let state = if validate_manifest_against_loaded_state {
+    let materialized = if validate_manifest_against_loaded_state {
         load_state_from_superblock_with_content_validation(
             store,
             &superblock,
@@ -4854,14 +4860,14 @@ fn load_state_from_transaction_with_manifest_validation_in_keyspace(
             validate_transaction_manifest_matches_loaded_state_in_keyspace(
                 store,
                 root,
-                &state,
+                &materialized,
                 &manifest,
                 &superblock_bytes,
                 keyspace,
             )?;
         }
     }
-    Ok(state)
+    Ok(materialized.state)
 }
 
 fn validate_root_transaction_manifest_in_keyspace(
@@ -4926,7 +4932,7 @@ pub(crate) fn validate_root_transaction_manifest_record(
 fn validate_transaction_manifest_matches_loaded_state_in_keyspace(
     store: &LocalObjectStore,
     root: &RootCommitRecord,
-    state: &FileSystemState,
+    materialized: &MaterializedFilesystem,
     manifest: &TransactionManifestRecord,
     superblock_bytes: &[u8],
     keyspace: FilesystemObjectKeyspace,
@@ -4934,7 +4940,7 @@ fn validate_transaction_manifest_matches_loaded_state_in_keyspace(
     validate_transaction_manifest_matches_loaded_state_with_content(
         store,
         root,
-        state,
+        materialized,
         manifest,
         superblock_bytes,
         None,
@@ -4946,7 +4952,7 @@ fn validate_transaction_manifest_matches_loaded_state_in_keyspace(
 fn validate_transaction_manifest_matches_loaded_state_pool(
     pool: &Pool,
     root: &RootCommitRecord,
-    state: &FileSystemState,
+    materialized: &MaterializedFilesystem,
     manifest: &TransactionManifestRecord,
     superblock_bytes: &[u8],
     candidate_objects: Option<&BTreeMap<ObjectKey, Vec<u8>>>,
@@ -4956,7 +4962,7 @@ fn validate_transaction_manifest_matches_loaded_state_pool(
     validate_transaction_manifest_matches_loaded_state_with_content(
         pool.raw_primary_store(),
         root,
-        state,
+        materialized,
         manifest,
         superblock_bytes,
         candidate_objects,
@@ -4972,13 +4978,14 @@ fn validate_transaction_manifest_matches_loaded_state_pool(
 fn validate_transaction_manifest_matches_loaded_state_with_content(
     store: &LocalObjectStore,
     root: &RootCommitRecord,
-    state: &FileSystemState,
+    materialized: &MaterializedFilesystem,
     manifest: &TransactionManifestRecord,
     superblock_bytes: &[u8],
     candidate_objects: Option<&BTreeMap<ObjectKey, Vec<u8>>>,
     mut content_entries: impl FnMut(&InodeRecord) -> Result<Vec<TransactionManifestEntry>>,
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<()> {
+    let state = &materialized.state;
     let mut expected = Vec::new();
     for inode in state.inodes.values() {
         if inode.is_file_like() {
@@ -4995,7 +5002,7 @@ fn validate_transaction_manifest_matches_loaded_state_with_content(
                 reason: "transaction manifest validation expected a missing inode object",
             },
         )?;
-        if try_encode_inode(inode)? != inode_bytes {
+        if try_encode_inode(inode)?.as_slice() != inode_bytes.as_ref() {
             return Err(FileSystemError::CorruptState {
                 reason: "transaction manifest inode object does not match loaded state",
             });
@@ -5007,6 +5014,17 @@ fn validate_transaction_manifest_matches_loaded_state_with_content(
         });
 
         if inode.carries_child_namespace() {
+            if let Some(rows) = materialized.candidate_directory_rows.as_ref() {
+                let (root_entry, pages) = rows.get(&inode.inode_id).ok_or(
+                    FileSystemError::CorruptState {
+                        reason: "materialized directory is missing its manifest rows",
+                    },
+                )?;
+                expected.push(root_entry.clone());
+                expected.extend_from_slice(pages);
+                continue;
+            }
+            // Legacy raw reads did not start from captured candidate bytes.
             let directory_key = *state.committed_directory_keys.get(&inode.inode_id).ok_or(
                 FileSystemError::CorruptState {
                     reason: "transaction manifest validation expected a missing directory object",
@@ -5131,22 +5149,22 @@ fn find_directory_key(
     None
 }
 
-fn recovery_object_bytes(
+fn recovery_object_bytes<'a>(
     store: &LocalObjectStore,
-    candidate_objects: Option<&BTreeMap<ObjectKey, Vec<u8>>>,
+    candidate_objects: Option<&'a BTreeMap<ObjectKey, Vec<u8>>>,
     key: ObjectKey,
-) -> Result<Option<Vec<u8>>> {
+) -> Result<Option<Cow<'a, [u8]>>> {
     match candidate_objects {
-        Some(objects) => Ok(objects.get(&key).cloned()),
-        None => Ok(store.get(key)?),
+        Some(objects) => Ok(objects.get(&key).map(|bytes| Cow::Borrowed(bytes.as_slice()))),
+        None => Ok(store.get(key)?.map(Cow::Owned)),
     }
 }
 
-fn directory_page_bytes(
+fn directory_page_bytes<'a>(
     store: &LocalObjectStore,
-    candidate_objects: Option<&BTreeMap<ObjectKey, Vec<u8>>>,
+    candidate_objects: Option<&'a BTreeMap<ObjectKey, Vec<u8>>>,
     key: ObjectKey,
-) -> Result<Vec<u8>> {
+) -> Result<Cow<'a, [u8]>> {
     recovery_object_bytes(store, candidate_objects, key)?.ok_or(FileSystemError::CorruptState {
         reason: "directory root references a page absent from the candidate",
     })
@@ -5234,10 +5252,21 @@ fn manifest_extent_maps(
     BTreeMap<InodeId, u64>,
 )> {
     crate::transaction_extent_map::load_records(entries, transaction_id, keyspace, inodes, |key| {
-        recovery_object_bytes(store, candidate_objects, key)?.ok_or(FileSystemError::CorruptState {
-            reason: "transaction manifest references a missing extent map",
-        })
+        recovery_object_bytes(store, candidate_objects, key)?
+            .map(Cow::into_owned)
+            .ok_or(FileSystemError::CorruptState {
+                reason: "transaction manifest references a missing extent map",
+            })
     })
+}
+
+type DirectoryManifestRows = (TransactionManifestEntry, Vec<TransactionManifestEntry>);
+
+struct MaterializedFilesystem {
+    state: FileSystemState,
+    // Only present for one immutable, fully read candidate. The same decode
+    // supplies these ordered rows and the exact installed directory tree.
+    candidate_directory_rows: Option<BTreeMap<InodeId, DirectoryManifestRows>>,
 }
 
 fn load_state_from_superblock_for_content_inspection(
@@ -5247,7 +5276,7 @@ fn load_state_from_superblock_for_content_inspection(
     manifest_entries: &[TransactionManifestEntry],
     candidate_objects: Option<&BTreeMap<ObjectKey, Vec<u8>>>,
     keyspace: FilesystemObjectKeyspace,
-) -> Result<FileSystemState> {
+) -> Result<MaterializedFilesystem> {
     load_state_from_superblock_with_content_validation(
         store,
         superblock,
@@ -5267,7 +5296,7 @@ fn load_state_from_superblock_with_content_validation(
     manifest_entries: Option<&[TransactionManifestEntry]>,
     candidate_objects: Option<&BTreeMap<ObjectKey, Vec<u8>>>,
     keyspace: FilesystemObjectKeyspace,
-) -> Result<FileSystemState> {
+) -> Result<MaterializedFilesystem> {
     let (manifest_inode_keys, manifest_directory_keys) = manifest_entries
         .map(|entries| manifest_transaction_object_key_maps(store, entries, candidate_objects))
         .transpose()?
@@ -5277,6 +5306,7 @@ fn load_state_from_superblock_with_content_validation(
     let mut known_inode_ids = BTreeSet::new();
     let mut inodes = BTreeMap::new();
     let mut directories = BTreeMap::new();
+    let mut candidate_directory_rows = candidate_objects.map(|_| BTreeMap::new());
     for (word_idx, word) in superblock.inode_allocation_bitmap.iter().enumerate() {
         let mut bits = *word;
         while bits != 0 {
@@ -5321,10 +5351,20 @@ fn load_state_from_superblock_with_content_validation(
                         reason: "directory inode is missing its directory object",
                     },
                 )?;
-                let (directory, _) = load_directory(
+                let (directory, pages) = load_directory(
                     &inode, &dir_bytes, transaction_id.unwrap_or(inode.metadata_version), keyspace,
                     |key| directory_page_bytes(store, candidate_objects, key),
                 )?;
+                if let Some(rows) = candidate_directory_rows.as_mut() {
+                    rows.insert(
+                        inode_id,
+                        (TransactionManifestEntry {
+                            role: TransactionManifestObjectRole::TransactionDirectory,
+                            object_key: dir_key,
+                            checksum: checksum64(&dir_bytes),
+                        }, pages),
+                    );
+                }
                 directories.insert(inode_id, directory);
             }
             inodes.insert(inode_id, inode);
@@ -5393,7 +5433,7 @@ fn load_state_from_superblock_with_content_validation(
             }
         }
     }
-    Ok(FileSystemState {
+    let state = FileSystemState {
         inode_authority: DatasetInodeAuthority::from_recovered_inode_ids(
             ROOT_DATASET_ID,
             superblock.next_inode_id,
@@ -5417,6 +5457,10 @@ fn load_state_from_superblock_with_content_validation(
         dirty_extent_maps,
         last_extent_map_write_tx,
         content_compression_policy: ContentCompressionPolicy::default(),
+    };
+    Ok(MaterializedFilesystem {
+        state,
+        candidate_directory_rows,
     })
 }
 

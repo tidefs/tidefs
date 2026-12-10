@@ -242,18 +242,19 @@ struct PageReader<'a, F> {
     entries: Vec<TransactionManifestEntry>,
 }
 
-impl<F: FnMut(ObjectKey) -> Result<Vec<u8>>> PageReader<'_, F> {
+impl<B: AsRef<[u8]>, F: FnMut(ObjectKey) -> Result<B>> PageReader<'_, F> {
     fn load(&mut self, key: ObjectKey, max_height: u8, max_birth: u64) -> Result<Arc<Node>> {
         if !self.seen.insert(key) {
             return Err(corrupt("directory index references a page twice"));
         }
         let bytes = (self.read)(key)?;
-        if key != page_key(self.keyspace, &bytes) {
+        let bytes = bytes.as_ref();
+        if key != page_key(self.keyspace, bytes) {
             return Err(corrupt(
                 "directory page does not match scoped immutable key",
             ));
         }
-        let (header, page) = read_page(&bytes)?;
+        let (header, page) = read_page(bytes)?;
         if header.inode != self.inode || header.birth > max_birth || header.height > max_height {
             return Err(corrupt(
                 "directory page does not match its parent scope or height",
@@ -289,7 +290,7 @@ impl<F: FnMut(ObjectKey) -> Result<Vec<u8>>> PageReader<'_, F> {
         }
         let seal = PageBinding {
             key,
-            checksum: checksum64(&bytes),
+            checksum: checksum64(bytes),
             birth: header.birth,
             inode: self.inode,
             keyspace: self.keyspace,
@@ -301,12 +302,12 @@ impl<F: FnMut(ObjectKey) -> Result<Vec<u8>>> PageReader<'_, F> {
     }
 }
 
-pub(crate) fn load_directory(
+pub(crate) fn load_directory<B: AsRef<[u8]>>(
     inode: &InodeRecord,
     bytes: &[u8],
     transaction: u64,
     keyspace: FilesystemObjectKeyspace,
-    mut read: impl FnMut(ObjectKey) -> Result<Vec<u8>>,
+    mut read: impl FnMut(ObjectKey) -> Result<B>,
 ) -> Result<(DirectoryTable, Vec<TransactionManifestEntry>)> {
     let mut reader = PageReader {
         read: &mut read,
