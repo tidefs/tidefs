@@ -211,9 +211,16 @@ witness-write|witness-cut-first)
 witness-live-mate)
     attach
     sequence=$($bb cat /sys/class/block/ublkb0/diskseq)
-    m2-consumer volume-receipt-mate-lost /dev/ublkb0 /dev/vda
+    # Keep expected block EIO messages in the kernel log, not interleaved
+    # with phase markers on the serial console. Print the log on failure.
+    $bb dmesg -n 3
+    if ! m2-consumer volume-receipt-mate-lost /dev/ublkb0 /dev/vda; then
+        $bb dmesg | $bb tail -30
+        exit 1
+    fi
     [ "$($bb cat /sys/class/block/ublkb0/diskseq)" = "$sequence" ]
     check_pool_access ReopenRequired
+    $bb dmesg | $bb grep -E "WARNING:|Kernel panic|BUG:|rcu: stall" && exit 1
     echo M2:ublk-receipt-live-mate-fenced
     while :; do $bb sleep 60; done
     ;;
