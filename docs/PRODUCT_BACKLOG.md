@@ -14331,6 +14331,11 @@ unmount still retained the unresolved grant across voter restart.
 | Lost reply and refusal log | `6e9d6c62d5eac5554a5e8444b602c25fb3d5b929a3996468c54b3a5e8f650c71` |
 | Fixed development CLI | `a0374e7af93e67ea6772aaa73f85523b4bf0775e035c3ae0511cab63c9299e7d` |
 
+**Taken — release integration (b851), package the FUSE custody fixes.**
+Build one exact `master` revision offline, install it in a fresh profile,
+and rerun queued cancellation, kernel setup refusal and mounted guest
+handoff on that package. Keep existing installed paths untouched.
+
 **Interrupt a queued FUSE successor.** On the previous install,
 `SIGTERM` killed the waiting command and left a ticket that blocked a
 third writer even after the first writer returned. The fixed command
