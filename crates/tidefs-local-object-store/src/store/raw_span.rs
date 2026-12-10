@@ -4,7 +4,7 @@
 //! the fixed selector names its exact bytes. A checkpoint terminates the
 //! descriptor walk and replaces prefix replay with an exact record inventory.
 
-use super::{io_error, BlockStoreIdentity, Result, StoreError, RECORD_HEADER_LEN_U64};
+use super::{io_error, BlockStoreIdentity, RawPositionedRead, Result, StoreError, RECORD_HEADER_LEN_U64};
 use std::fs::File;
 use std::ops::Range;
 use std::os::unix::fs::FileExt;
@@ -154,7 +154,7 @@ impl Active {
         path: &Path,
         limit: u64,
     ) -> Result<(Self, Vec<Range<u64>>, Option<Checkpoint>)> {
-        Self::recover_with_expected_selection(file, path, self.id, limit, Some(self.selection))
+        Self::recover_with_expected_selection(file, path, self.id, limit, Some(self))
     }
 
     fn recover_with_expected_selection(
@@ -162,23 +162,37 @@ impl Active {
         path: &Path,
         id: BlockStoreIdentity,
         limit: u64,
-        expected: Option<Selector>,
+        expected: Option<Self>,
     ) -> Result<(Self, Vec<Range<u64>>, Option<Checkpoint>)> {
+        let read = if expected.is_some() {
+            RawPositionedRead::SingleAttempt
+        } else {
+            RawPositionedRead::Recovery
+        };
         let mut copies = [None; 2];
         let mut read_error = None;
+        let mut selection_differs = false;
         for (i, offset) in [SELECTOR, SELECTOR + ALIGN].into_iter().enumerate() {
             let mut bytes = [0; SELECTOR_LEN];
-            match file.read_exact_at(&mut bytes, offset) {
-                Ok(()) => copies[i] = Selector::decode(&bytes, id),
+            match read.read_at(file, &mut bytes, offset) {
+                Ok(()) => {
+                    copies[i] = Selector::decode(&bytes, id);
+                    selection_differs |= expected.is_some_and(|span| copies[i] != Some(span.selection));
+                }
                 Err(source) => {
                     read_error.get_or_insert(source);
                 }
             }
         }
-        // The live owner must not follow a different descriptor or accept
-        // a degraded pair once its normal repair step has completed.
-        if expected.is_some_and(|expected| copies != [Some(expected); 2]) {
+        // A complete nonmatching copy fences the live owner even if the
+        // other read failed. An I/O error alone gives no such evidence.
+        if selection_differs {
             return Err(invalid(CHECKPOINT_PREDECESSOR_CHANGED));
+        }
+        if expected.is_some() {
+            if let Some(source) = read_error {
+                return Err(io_error("read raw span selector", path, source));
+            }
         }
         let (selection, predecessor) = match copies {
             [None, None] => {
@@ -217,7 +231,7 @@ impl Active {
                 return Err(invalid("raw span descriptor leaves member geometry"));
             }
             let mut bytes = [0; DESCRIPTOR_LEN];
-            file.read_exact_at(&mut bytes, tip.offset)
+            read.read_at(file, &mut bytes, tip.offset)
                 .map_err(|source| io_error("read raw span descriptor", path, source))?;
             if &bytes[..8] != DESCRIPTOR_MAGIC
                 || !valid_digest(id, &bytes)
@@ -231,6 +245,14 @@ impl Active {
             let previous = Pointer::decode(&bytes[32..72]);
             let checkpoint_len = number(&bytes[72..80]);
             let checkpoint_digest = &bytes[80..DESCRIPTOR_BODY_LEN];
+            if expected.is_some_and(|span| {
+                checkpoint_len == 0
+                    || span.start != start
+                    || span.end != end
+                    || span.checkpoint_metadata_end != inventory_end(tip.offset, checkpoint_len)
+            }) {
+                return Err(invalid(CHECKPOINT_PREDECESSOR_CHANGED));
+            }
             if generation == selection.generation && predecessor.is_some_and(|p| p.tip != previous)
             {
                 return Err(invalid(
@@ -252,7 +274,7 @@ impl Active {
                     return Err(invalid("selected raw checkpoint window has invalid bounds"));
                 }
                 let mut payload = vec![0; checkpoint_len as usize];
-                file.read_exact_at(&mut payload, tip.offset + ALIGN)
+                read.read_at(file, &mut payload, tip.offset + ALIGN)
                     .map_err(|source| io_error("read selected raw checkpoint", path, source))?;
                 if blake3::hash(&payload).as_bytes() != checkpoint_digest {
                     return Err(invalid("selected raw checkpoint digest differs"));

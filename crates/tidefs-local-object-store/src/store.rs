@@ -136,12 +136,12 @@ enum RawReceiptLocationCheck {
 }
 
 #[derive(Clone, Copy)]
-enum RawFramingRead {
+enum RawPositionedRead {
     Recovery,
     SingleAttempt,
 }
 
-impl RawFramingRead {
+impl RawPositionedRead {
     fn read_at(self, file: &File, dest: &mut [u8], offset: u64) -> io::Result<()> {
         match self {
             Self::Recovery => file.read_exact_at(dest, offset),
@@ -1697,7 +1697,7 @@ impl LocalObjectStore {
         device_end: u64,
         checkpoint: Option<raw_span::Checkpoint>,
         pool_bound: bool,
-        framing_read: RawFramingRead,
+        framing_read: RawPositionedRead,
     ) -> Result<BlockIndexScan> {
         let (mut index, mut history, mut retired_raw_births, next_sequence) = checkpoint
             .map(raw_inventory::decode)
@@ -1815,7 +1815,17 @@ impl LocalObjectStore {
         end: u64,
         location: ObjectLocation,
     ) -> Result<(DecodedStoredRecord, raw_receipt_selection::ReceiptBirth)> {
-        let decoded = Self::read_raw_record_with_header(file, path, end, location)?;
+        Self::raw_receipt_birth_with_read(file, path, end, location, RawPositionedRead::Recovery)
+    }
+
+    fn raw_receipt_birth_with_read(
+        file: &File,
+        path: &Path,
+        end: u64,
+        location: ObjectLocation,
+        read: RawPositionedRead,
+    ) -> Result<(DecodedStoredRecord, raw_receipt_selection::ReceiptBirth)> {
+        let decoded = Self::read_raw_record_with_header_and_read(file, path, end, location, read)?;
         let parent = decoded.header.raw_receipt_parent.ok_or(StoreError::InvalidOptions {
             reason: "canonical raw receipt lacks its selection ancestry link",
         })?;
@@ -1860,7 +1870,11 @@ impl LocalObjectStore {
                     reason: "selected raw canonical receipt birth is retired",
                 });
             }
-            let (_, observed) = Self::raw_receipt_birth(file, path, end, location)?;
+            let read = match check {
+                RawReceiptLocationCheck::Recover(_) => RawPositionedRead::Recovery,
+                RawReceiptLocationCheck::Expect(..) => RawPositionedRead::SingleAttempt,
+            };
+            let (_, observed) = Self::raw_receipt_birth_with_read(file, path, end, location, read)?;
             if observed != birth {
                 return Err(StoreError::InvalidOptions {
                     reason: "selected raw canonical receipt digest differs",
@@ -1882,7 +1896,7 @@ impl LocalObjectStore {
         range: CheckedRecordRange,
         span_end: Option<u64>,
         next_header: &mut Option<[u8; RECORD_HEADER_LEN]>,
-        framing_read: RawFramingRead,
+        framing_read: RawPositionedRead,
     ) -> Result<()> {
         if record.format_version != RECORD_FORMAT_VERSION {
             return Err(StoreError::CorruptHeader {
@@ -2957,7 +2971,7 @@ impl LocalObjectStore {
                 device_end,
                 checkpoint,
                 expected_identity.is_some(),
-                RawFramingRead::Recovery,
+                RawPositionedRead::Recovery,
             )?;
         Self::apply_raw_receipt_selection(
             &file, &device_path, device_end, RawReceiptLocationCheck::Recover(receipt_selection),
@@ -9928,12 +9942,17 @@ impl LocalObjectStore {
         self.current_file
             .sync_data()
             .map_err(|source| io_error("sync raw records before checkpoint", &self.root, source))?;
+        let check_live_predecessor = online && active.epoch() != 0;
+        let predecessor_read = if check_live_predecessor {
+            RawPositionedRead::SingleAttempt
+        } else {
+            RawPositionedRead::Recovery
+        };
         if !empty {
-            self.verify_block_device_tail_terminator(self.current_offset)?;
+            self.verify_block_device_tail_terminator_with_read(self.current_offset, predecessor_read)?;
         }
         // In an untouched checkpoint window the old header may be stale,
         // not zero. Replay below verifies that it cannot belong to this epoch.
-        let check_live_predecessor = online && active.epoch() != 0;
         let (selected, sealed, previous) = if check_live_predecessor {
             active.verify_checkpoint_predecessor(&self.current_file, &self.root, self.capacity_bytes())
                 .inspect_err(|error| {
@@ -9946,11 +9965,6 @@ impl LocalObjectStore {
         } else {
             raw_span::Active::recover(&self.current_file, &self.root, active.identity(), self.capacity_bytes())?
         };
-        let framing_read = if check_live_predecessor {
-            RawFramingRead::SingleAttempt
-        } else {
-            RawFramingRead::Recovery
-        };
         let (mut index, history, retired, sequence, end) = Self::scan_block_device_for_index(
             &self.current_file,
             &self.root,
@@ -9959,7 +9973,7 @@ impl LocalObjectStore {
             self.current_offset,
             previous,
             true,
-            framing_read,
+            predecessor_read,
         )?;
         let receipt_selection = self.raw_receipt_selection.expect("bound raw receipt selector");
         let receipt_check = if check_live_predecessor {
@@ -10983,7 +10997,7 @@ impl LocalObjectStore {
             record,
             header,
             range,
-            RawFramingRead::Recovery,
+            RawPositionedRead::Recovery,
         )
     }
 
@@ -10994,7 +11008,7 @@ impl LocalObjectStore {
         record: RecordHeader,
         header: [u8; RECORD_HEADER_LEN],
         range: CheckedRecordRange,
-        framing_read: RawFramingRead,
+        framing_read: RawPositionedRead,
     ) -> Result<()> {
         let bad_delete = || StoreError::CorruptHeader {
             segment_id: location.segment_id,
@@ -11061,6 +11075,12 @@ impl LocalObjectStore {
     }
 
     fn verify_block_device_tail_terminator(&mut self, offset: u64) -> Result<()> {
+        self.verify_block_device_tail_terminator_with_read(offset, RawPositionedRead::Recovery)
+    }
+
+    fn verify_block_device_tail_terminator_with_read(
+        &mut self, offset: u64, read: RawPositionedRead,
+    ) -> Result<()> {
         debug_assert!(self.block_device_mode);
         #[cfg(test)]
         {
@@ -11069,8 +11089,7 @@ impl LocalObjectStore {
                 .saturating_add(1);
         }
         let mut terminator = [0xff_u8; RECORD_HEADER_LEN];
-        self.current_file
-            .read_exact_at(&mut terminator, offset)
+        read.read_at(&self.current_file, &mut terminator, offset)
             .map_err(|source| {
                 io_error(
                     "block_device_compact_read_tail_terminator",
@@ -11573,7 +11592,17 @@ impl LocalObjectStore {
         data_end: u64,
         location: ObjectLocation,
     ) -> Result<DecodedStoredRecord> {
-        let tail = Self::read_raw_record_tail(file, path, data_end, location)?;
+        Self::read_raw_record_with_header_and_read(file, path, data_end, location, RawPositionedRead::Recovery)
+    }
+
+    fn read_raw_record_with_header_and_read(
+        file: &File,
+        path: &Path,
+        data_end: u64,
+        location: ObjectLocation,
+        read: RawPositionedRead,
+    ) -> Result<DecodedStoredRecord> {
+        let tail = Self::read_raw_record_tail_with_read(file, path, data_end, location, read)?;
         let mut framing = io::Cursor::new(tail.bytes);
         let decoded = decode_stored_record_after_header(
             &mut framing,
@@ -11593,9 +11622,18 @@ impl LocalObjectStore {
         data_end: u64,
         location: ObjectLocation,
     ) -> Result<RawRecordTail> {
+        Self::read_raw_record_tail_with_read(file, path, data_end, location, RawPositionedRead::Recovery)
+    }
+
+    fn read_raw_record_tail_with_read(
+        file: &File,
+        path: &Path,
+        data_end: u64,
+        location: ObjectLocation,
+        read: RawPositionedRead,
+    ) -> Result<RawRecordTail> {
         let mut header = [0_u8; RECORD_HEADER_LEN];
-        file
-            .read_exact_at(&mut header, location.record_offset)
+        read.read_at(file, &mut header, location.record_offset)
             .map_err(|source| io_error("read_exact_at header", path, source))?;
 
         let record = decode_header(&header, location.segment_id, location.record_offset)?;
@@ -11622,8 +11660,7 @@ impl LocalObjectStore {
                 }
             })?;
         let mut tail = vec![0_u8; tail_len];
-        file
-            .read_exact_at(&mut tail, range.payload_offset)
+        read.read_at(file, &mut tail, range.payload_offset)
             .map_err(|source| io_error("read_exact_at record", path, source))?;
         Ok(RawRecordTail {
             header: record,
@@ -16265,6 +16302,15 @@ mod block_device_open_tests {
 
     #[test]
     fn raw_checkpoint_checks_receipt_location_before_reading_the_body() {
+        raw_checkpoint_with_selected_receipt(true);
+    }
+
+    #[test]
+    fn raw_checkpoint_reads_the_exact_predecessor_and_receipt() {
+        raw_checkpoint_with_selected_receipt(false);
+    }
+
+    fn raw_checkpoint_with_selected_receipt(change_location: bool) {
         let dir = tempdir().unwrap();
         let mut image = dir.path().join("member.img");
         File::create(&image).unwrap().set_len(64 << 20).unwrap();
@@ -16296,29 +16342,44 @@ mod block_device_open_tests {
         let epoch = store.raw_span.unwrap().epoch();
         let plan = store.plan_raw_checkpoint(&[], true, &[], &[], None).unwrap().unwrap();
 
-        // Change only the owner's expectation, after planning. Replay still
-        // finds the intact selected birth. A match on sequence or digest
-        // alone would permit its body read at the unquoted physical address.
-        let mut wrong = exact;
-        wrong.record_offset += 1;
-        wrong.payload_offset += 1;
-        store.set_index_location(receipt, wrong);
         let gate = Arc::new(RawMutationGate::new(true));
         store.install_pool_raw_mutation_guard(Arc::clone(&gate));
-        assert!(matches!(store.install_raw_checkpoint(plan, &mut Vec::new()),
-            Err(StoreError::InvalidOptions { reason: CHECKPOINT_RECEIPT_LOCATION_CHANGED })));
-        assert_eq!((store.current_offset, store.next_sequence), frontier);
-        assert_eq!(store.raw_span.unwrap().epoch(), epoch);
-        assert!(store.ensure_writable("test refused receipt location").is_err());
-        assert!(gate.transition_requires_reopen());
+        let injected_read = std::env::var("TIDEFS_TEST_CHECKPOINT_PREDECESSOR_READ_ERROR").ok();
+        if change_location {
+            // Replay still finds the intact selected birth. A match on
+            // sequence or digest alone would permit an unquoted body read.
+            let mut wrong = exact;
+            wrong.record_offset += 1;
+            wrong.payload_offset += 1;
+            store.set_index_location(receipt, wrong);
+            assert!(matches!(store.install_raw_checkpoint(plan, &mut Vec::new()),
+                Err(StoreError::InvalidOptions { reason: CHECKPOINT_RECEIPT_LOCATION_CHANGED })));
+            assert!(store.ensure_writable("test refused receipt location").is_err());
+            assert!(gate.transition_requires_reopen());
+        } else if let Some(operation) = injected_read {
+            assert!(matches!(store.install_raw_checkpoint(plan, &mut Vec::new()),
+                Err(StoreError::Io { operation: actual, source, .. })
+                    if actual == operation && source.kind() == io::ErrorKind::Interrupted));
+            assert!(store.ensure_writable("test interrupted predecessor read").is_ok());
+            assert!(gate.allows_mutation());
+        } else {
+            assert!(store.install_raw_checkpoint(plan, &mut Vec::new()).unwrap().0 > 0);
+            assert!(gate.allows_mutation());
+        }
+        let installed = store.raw_span.unwrap().epoch() != epoch;
+        if !installed {
+            assert_eq!((store.current_offset, store.next_sequence), frontier);
+        }
         drop(store);
 
         let mut reopened = open();
-        assert_eq!(reopened.raw_span.unwrap().epoch(), epoch);
-        assert_eq!((reopened.current_offset, reopened.next_sequence), frontier);
-        assert_eq!(reopened.index_location(&receipt), Some(exact));
         assert_eq!(reopened.get(receipt).unwrap().as_deref(), Some(&body[..]));
-        assert!(reopened.checkpoint_raw_online().unwrap() > 0);
+        if !installed {
+            assert_eq!(reopened.raw_span.unwrap().epoch(), epoch);
+            assert_eq!((reopened.current_offset, reopened.next_sequence), frontier);
+            assert_eq!(reopened.index_location(&receipt), Some(exact));
+            assert!(reopened.checkpoint_raw_online().unwrap() > 0);
+        }
         drop(reopened);
         let cold = LocalObjectStore::open_block_device_read_only_existing(
             &image, block_options(48 << 20), id.pool_guid, id.device_guid,

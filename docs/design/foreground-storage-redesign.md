@@ -1733,14 +1733,16 @@ of width `W`, charge at most three calls and 336 requested bytes per frame
 using `floor(W / 224)` frames, plus at most one trailing 96-byte header.
 The wider allowance counts failed paired reads and the exact footer fallback;
 the empty-window scan still issues no framing reads. Cold recovery retains
-its exact-read loops. The online selected-inventory installer checks both span
-selectors against the live owner's selection before following the descriptor.
-A selector mismatch fences the owner; cold recovery still selects from the
-on-media copies. The online installer also compares the replayed receipt's
-exact location to the live index before reading the frame. A location
-mismatch fences the owner; a match still requires strict body verification.
-Before using the budget for admission, also bound retries outside append
-framing: predecessor metadata, receipt verification, copy, and publication.
+its exact-read loops. The online installer submits each predecessor metadata,
+terminator, and receipt read once. It checks both span selectors against the
+live owner's selection before following the descriptor, and matches the
+descriptor geometry before reading the inventory. A fully read selector that
+disagrees fences the owner. An incomplete read without mismatch evidence
+stops the checkpoint without fencing. The installer also compares the
+replayed receipt's exact location to the live index before reading its frame.
+A location mismatch fences the owner; a match still requires strict body
+verification. Cold recovery still selects from the on-media copies.
+Before using the budget for admission, bound copy and publication retries.
 Keep mandatory recovery and repair on their existing path. For optional
 work, prefer the empty-window case and defer if the width bound is too large.
 For a tighter bound on wide windows, keep the selected inventory's starting
@@ -1753,8 +1755,10 @@ makes large replay cheap; count that work in checkpoint-scale comparisons.
 
 [RawRelocationStaging.v](../../proofs/local-root/RawRelocationStaging.v)
 checks the clean window byte bound, minimum-frame count, empty window, and
-conservative byte and submission charges for paired-read fallback. It does
-not model the kernel, media, or the checkpoint's other I/O.
+conservative byte and submission charges for paired-read fallback. It also
+checks that an incomplete selector read cannot authorize descriptor access
+or cause fencing without mismatch evidence. It does not model the kernel or
+media.
 
 ### Check erasure placement against the losses the policy names
 

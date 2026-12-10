@@ -293,6 +293,29 @@ Section BoundedFraming.
   Proof. induction paths as [|[] rest IH]; cbn in *; lia. Qed.
 End BoundedFraming.
 
+(* A failed read is not a decoded selector. Positive mismatch evidence
+   wins even when the other copy could not be read. *)
+Section PredecessorReadEvidence.
+  Inductive observation := ReadFailed | Matches | Differs.
+  Inductive decision := StopWithoutFence | Fence | FollowDescriptor.
+
+  Definition inspect_pair first second :=
+    match first, second with
+    | Differs, _ | _, Differs => Fence
+    | Matches, Matches => FollowDescriptor
+    | _, _ => StopWithoutFence
+    end.
+
+  Theorem failed_read_without_mismatch_does_not_fence a b :
+    (a = ReadFailed \/ b = ReadFailed) -> a <> Differs -> b <> Differs ->
+    inspect_pair a b = StopWithoutFence.
+  Proof. destruct a, b; simpl; intros [H|H] A B; congruence. Qed.
+
+  Theorem read_failure_cannot_authorize_descriptor a b :
+    inspect_pair a b = FollowDescriptor -> a = Matches /\ b = Matches.
+  Proof. destruct a, b; simpl; intros H; try discriminate; auto. Qed.
+End PredecessorReadEvidence.
+
 Print Assumptions staging_does_not_change_predecessor.
 Print Assumptions selection_requires_the_whole_durable_verified_stage.
 Print Assumptions one_verified_selector_does_not_grant_append.
@@ -312,3 +335,5 @@ Print Assumptions online_follows_only_the_expected_predecessor.
 Print Assumptions online_receipt_read_requires_exact_location.
 Print Assumptions bounded_framing_request_charge.
 Print Assumptions bounded_framing_call_charge.
+Print Assumptions failed_read_without_mismatch_does_not_fence.
+Print Assumptions read_failure_cannot_authorize_descriptor.
