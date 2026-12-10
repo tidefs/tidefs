@@ -23296,6 +23296,54 @@ mod tests {
     }
 
     #[test]
+    fn direct_mirror_member_pair_joins_the_peer_after_inline_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = Pool::create(
+            two_regular_file_pool_config(dir.path()),
+            PoolProperties {
+                redundancy_policy: PoolRedundancyPolicy::replicated(2),
+                ..PoolProperties::default()
+            },
+            &StoreOptions::default(),
+        )
+        .unwrap();
+        let [left, right] = pool.devices.as_mut_slice() else { unreachable!() };
+        let no_worker = crate::worker_budget::WorkerBudget::new(Some(0));
+        let result = Pool::run_direct_mirror_member_pair(
+            &no_worker, left, right, |_| Err(StoreError::InvalidOptions { reason: "left test failure" }),
+            |_| panic!("serial execution must stop after the left failure"),
+        );
+        assert!(matches!(result, Err(StoreError::InvalidOptions { reason: "left test failure" })));
+
+        let budget = crate::worker_budget::WorkerBudget::new(Some(1));
+        let (entered, wait) = std::sync::mpsc::channel();
+        let fail_left = std::sync::atomic::AtomicBool::new(false);
+        let finished = std::sync::atomic::AtomicBool::new(false);
+        use std::sync::atomic::Ordering::{Acquire, Release};
+        let result = Pool::run_direct_mirror_member_pair(
+            &budget, left, right,
+            |_| {
+                wait.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+                fail_left.store(true, Release);
+                Err(StoreError::InvalidOptions { reason: "left test failure" })
+            },
+            |_| {
+                entered.send(()).unwrap();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                while !fail_left.load(Acquire) {
+                    assert!(std::time::Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
+                finished.store(true, Release);
+                Err(StoreError::InvalidOptions { reason: "right test failure" })
+            },
+        );
+        assert!(matches!(result, Err(StoreError::InvalidOptions { reason: "left test failure" })));
+        assert!(finished.load(Acquire));
+        assert!(budget.try_reserve(1).is_some());
+    }
+
+    #[test]
     fn mirrored_clone_vacancy_refuses_partial_slots_on_either_member() {
         let dir = tempfile::tempdir().unwrap();
         let mut pool = Pool::create(
