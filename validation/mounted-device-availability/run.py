@@ -43,6 +43,15 @@ def expect_eio(action):
         raise AssertionError('write was admitted with one member offline')
 
 
+def read_error_counts(member):
+    # PoolLabelV1 stores the persisted read error count at byte 380 in each
+    # 256 KiB label area. The owner itself verifies each label checksum.
+    with member.open('rb', buffering=0) as f:
+        backup = os.fstat(f.fileno()).st_size - (256 << 10)
+        return [int.from_bytes(os.pread(f.fileno(), 8, label + 380), 'little')
+                for label in (0, backup)]
+
+
 def run(root):
     name = 'qaavailability' + secrets.token_hex(4)
     members = [root / f'member-{n}' for n in range(2)]
@@ -157,6 +166,7 @@ def run(root):
         pos = exact_payload_offset(members[1], needle)
         original, corrupt = needle[:1], bytes([needle[0] ^ 0x80])
         clean = hashes()
+        old_counters = read_error_counts(members[1])
         replace_byte(members[1], pos, original, corrupt)
         damaged = hashes()
         assert damaged[0] == clean[0] and damaged[1] != clean[1]
@@ -178,6 +188,8 @@ def run(root):
         assert online['operational_state'] == online['pool_health'] == 'Online', online
         assert online['topology_generation'] == offline['topology_generation'] + 1, online
         assert online['verified_receipts'] > 0, online
+        counters = read_error_counts(members[1])
+        assert counters[0] == counters[1] > max(old_counters), (old_counters, counters)
         synced_create(after, post)
         export_pool()
         import_pool('--read-only')
@@ -190,6 +202,7 @@ def run(root):
         export_pool()
         print(json.dumps({'online_generation': online['topology_generation'],
                           'verified_receipts': online['verified_receipts'],
+                          'read_error_counters': counters,
                           'verified_live_bytes': len(payload) + len(post),
                           'verified_snapshot_bytes': len(payload)}), flush=True)
     except Exception:

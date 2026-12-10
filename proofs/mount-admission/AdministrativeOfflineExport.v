@@ -72,3 +72,41 @@ Proof. reflexivity. Qed.
 
 Print Assumptions no_orphan_retirement_without_width.
 Print Assumptions a_fresh_writable_full_width_open_can_retry.
+
+Require Import Bool PeanoNat.
+
+(* The durable predecessor's error counter can lag live observations from
+   a refused readmission. Neither a counter difference nor its acceptance
+   changes the required topology identity, health state, or payload checks.
+   Successor readback instead compares exactly what was published. *)
+Definition accepts_predecessor (exact_topology_and_state : bool)
+    (recorded observed : nat) : bool :=
+  andb exact_topology_and_state (Nat.leb recorded observed).
+
+Definition may_readmit exact_topology_and_state recorded observed all_payloads : bool :=
+  andb (accepts_predecessor exact_topology_and_state recorded observed) all_payloads.
+
+Definition verifies_successor exact_topology_and_state written reread : bool :=
+  andb exact_topology_and_state (Nat.eqb written reread).
+
+Theorem lagging_predecessor_counter_allows_verified_retry recorded observed :
+  recorded <= observed -> may_readmit true recorded observed true = true.
+Proof. intro H. unfold may_readmit, accepts_predecessor. simpl.
+  apply Nat.leb_le in H. now rewrite H. Qed.
+
+Theorem readmission_still_requires_exact_state_and_payloads
+    exact_topology_and_state recorded observed all_payloads :
+  may_readmit exact_topology_and_state recorded observed all_payloads = true ->
+  exact_topology_and_state = true /\ recorded <= observed /\ all_payloads = true.
+Proof. unfold may_readmit, accepts_predecessor.
+  repeat rewrite andb_true_iff. rewrite Nat.leb_le. tauto. Qed.
+
+Theorem successor_requires_exact_written_counter exact_topology_and_state written reread :
+  verifies_successor exact_topology_and_state written reread = true ->
+  exact_topology_and_state = true /\ written = reread.
+Proof. destruct exact_topology_and_state; simpl; try discriminate.
+  intro H. apply Nat.eqb_eq in H. auto. Qed.
+
+Print Assumptions lagging_predecessor_counter_allows_verified_retry.
+Print Assumptions readmission_still_requires_exact_state_and_payloads.
+Print Assumptions successor_requires_exact_written_counter.

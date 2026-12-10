@@ -2299,6 +2299,21 @@ struct PoolLifecycleLabelRecord {
     payload: Vec<u8>,
 }
 
+#[derive(Clone, Copy)]
+enum LabelCounterCheck {
+    Published,
+    Predecessor,
+}
+
+impl LabelCounterCheck {
+    fn matches(self, durable: u64, observed: u64) -> bool {
+        match self {
+            Self::Published => durable == observed,
+            Self::Predecessor => durable <= observed,
+        }
+    }
+}
+
 type SelectedPoolTopology = (Vec<DeviceConfig>, BTreeMap<PathBuf, Vec<u8>>);
 
 fn next_pool_lifecycle_sequence(current: Option<u64>) -> Result<u64> {
@@ -5663,6 +5678,21 @@ impl Pool {
         operation: &'static str,
         expected_lifecycle: Option<&PoolLifecycleLabelRecord>,
     ) -> Result<()> {
+        self.verify_active_topology_labels(
+            required_matches,
+            operation,
+            expected_lifecycle,
+            LabelCounterCheck::Published,
+        )
+    }
+
+    fn verify_active_topology_labels(
+        &self,
+        required_matches: usize,
+        operation: &'static str,
+        expected_lifecycle: Option<&PoolLifecycleLabelRecord>,
+        counters: LabelCounterCheck,
+    ) -> Result<()> {
         for (device_index, config) in self.config.devices.iter().enumerate() {
             let expected = self.build_label_with_state(
                 device_index,
@@ -5689,9 +5719,9 @@ impl Pool {
                         && copy.label.features_ro_compat == expected.features_ro_compat
                         && copy.label.features_compat == expected_features_compat
                         && copy.label.device_health == expected.device_health
-                        && copy.label.device_read_errors == expected.device_read_errors
-                        && copy.label.device_write_errors == expected.device_write_errors
-                        && copy.label.device_checksum_errors == expected.device_checksum_errors
+                        && counters.matches(copy.label.device_read_errors, expected.device_read_errors)
+                        && counters.matches(copy.label.device_write_errors, expected.device_write_errors)
+                        && counters.matches(copy.label.device_checksum_errors, expected.device_checksum_errors)
                         && copy.topology_roster.as_deref() == Some(self.device_guids.as_slice())
                         && copy.lifecycle.as_ref() == expected_lifecycle
                 })
@@ -14405,10 +14435,14 @@ impl Pool {
                 reason: "online readmission target does not match its durable GUID and index",
             });
         }
-        self.verify_active_topology_label_copies(
+        // A failed probe can increment a live error counter without changing
+        // the predecessor label. Its topology and health state still have to
+        // match exactly. Publication then rereads the new counters exactly.
+        self.verify_active_topology_labels(
             1,
             "administrative-device-state",
             self.label_lifecycle.as_ref(),
+            LabelCounterCheck::Predecessor,
         )?;
 
         let inventory = discover_placement_receipt_inventory(&self.devices)?;
