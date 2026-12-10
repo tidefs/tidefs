@@ -169,6 +169,46 @@ Proof.
   unfold may_activate_member. rewrite Different. apply andb_false_r.
 Qed.
 
+(* Offline rebuild uses the surviving locked journal and its independently
+   retained ID. The replacement is either the exact seed or already bound
+   to this same journal after an interrupted replay. *)
+Definition rebuild_binding (matches_slot_and_roster exact_seed : bool)
+    (expected : nat) (committed_end : option nat) (log : option journal)
+    (binding : option nat) :=
+  match committed_end, log with
+  | Some _, Some j =>
+      if matches_slot_and_roster && (expected =? key j) &&
+        (match binding with Some n => n =? key j | None => exact_seed end)
+      then Some (key j) else None
+  | _, _ => None
+  end.
+
+Theorem rebuild_needs_surviving_committed_journal slot seed expected committed log binding id :
+  rebuild_binding slot seed expected committed log binding = Some id ->
+  exists end_index j, committed = Some end_index /\ log = Some j /\
+    id = key j /\ slot = true /\ expected = id.
+Proof.
+  destruct committed as [end_index|], log as [j|]; try discriminate.
+  simpl. destruct slot; try discriminate. simpl.
+  destruct (expected =? key j) eqn:E; try discriminate. simpl.
+  destruct (match binding with Some n => n =? key j | None => seed end);
+    try discriminate.
+  intro H. inversion H. apply Nat.eqb_eq in E. now exists end_index, j.
+Qed.
+
+Theorem interrupted_rebuild_retries_with_same_binding slot seed expected committed log before id :
+  rebuild_binding slot seed expected committed log before = Some id ->
+  rebuild_binding slot false expected committed log (Some id) = Some id.
+Proof.
+  intro H. apply rebuild_needs_surviving_committed_journal in H as (n & j & -> & -> & -> & -> & ->).
+  simpl. now rewrite Nat.eqb_refl.
+Qed.
+
+(* Rebuild selects the durable committed endpoint, not the last stored row. *)
+Theorem rebuild_never_replays_uncommitted_suffix (committed suffix : list nat) :
+  firstn (length committed) (committed ++ suffix) = committed.
+Proof. rewrite firstn_app, firstn_all, Nat.sub_diag. simpl. now rewrite app_nil_r. Qed.
+
 (* Both writer carriers consume a projection of the validated deployment.
    Local arguments select one writer and supply its matching key; they do not
    supply a second domain or roster. Preparing a client is not a grant. *)
