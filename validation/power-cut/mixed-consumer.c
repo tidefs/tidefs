@@ -379,14 +379,25 @@ int main(int argc, char **argv) {
                 n, error, (unsigned long long)size);
         return 1;
     }
+    if (!strcmp(argv[1], "shutdown-held")) {
+        int flags = fcntl(9, F_GETFL);
+        if (flags < 0 || fcntl(9, F_SETFL, flags | O_DIRECT)) fail("use held block descriptor directly");
+        verify(9, 1, 0);
+        put(9, 47, 34);
+        barrier(9);
+        verify(9, 1, 1);
+        puts("M2:mixed-owner-held-descriptor-synced");
+        return 0;
+    }
     const int busy = !strcmp(argv[1], "busy-seed");
     const int held = !strcmp(argv[1], "advance-held");
     const int seed = busy || !strcmp(argv[1], "seed");
     const int advance = held || !strcmp(argv[1], "advance");
     const int interrupt = !strcmp(argv[1], "interrupt");
     const int verify_seed = !strcmp(argv[1], "verify-seed");
+    const int verify_shutdown = !strcmp(argv[1], "verify-shutdown");
     const int selected = !strcmp(argv[1], "selected");
-    if (!seed && !advance && !interrupt && !verify_seed && !selected && !verify_seed && strcmp(argv[1], "final")) return 2;
+    if (!seed && !advance && !interrupt && !verify_seed && !selected && !verify_shutdown && strcmp(argv[1], "final")) return 2;
     const int volume_first = !strcmp(argv[2], "volume-first");
     if (!volume_first && strcmp(argv[2], "file-first")) return 2;
     const int mode = (seed || advance || interrupt || selected ? O_RDWR : O_RDONLY) | O_DIRECT | O_NOFOLLOW;
@@ -414,6 +425,9 @@ int main(int argc, char **argv) {
     if (selected) {
         verify(f, 0, volume_first ? 0 : 2);
         verify(v, 1, volume_first ? 2 : 0);
+    } else if (verify_shutdown) {
+        verify(f, 0, 0);
+        verify(v, 1, 1);
     } else {
         verify(f,0,!advance && !interrupt && !verify_seed); verify(v,1,!advance && !interrupt && !verify_seed);
     }

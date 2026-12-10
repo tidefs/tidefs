@@ -319,11 +319,25 @@ elif [ "$mode" = shutdown-fail ] || [ "$mode" = shutdown-recover ] || [ "$mode" 
         $bb sed -n 's/^  pool_state=/M2:mixed-drain-label /p' /layout.log
         exit 0
     elif [ "$mode" = shutdown-fail ]; then
-        exec 9</secondary/receipt
-        : > /fail-mixed-shutdown-sync
+        exec 8</secondary/receipt
+        exec 9<>"$disk"
+        before=$($bb cat "$diskseq")
         kill -TERM "$owner"
+        i=0
+        until $bb grep -Fq 'waiting for Linux block openers' /owner.log; do
+            if $bb grep -Fq 'shutdown signal received, draining I/O loop' /owner.log || [ ! -b "$disk" ]; then
+                $bb cat /owner.log
+                echo M2:mixed-owner-started-drain-with-opener
+                exit 1
+            fi
+            kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 200 ]; $bb sleep .05
+        done
+        [ "$($bb cat "$diskseq")" = "$before" ]
+        $bb timeout -s KILL 20 m2-consumer shutdown-held "$order"
+        : > /fail-mixed-shutdown-sync
+        exec 9>&-
         rc=0; wait "$owner" || rc=$?; [ "$rc" = 1 ]
-        exec 9<&-
+        exec 8<&-
         wait "$client" || :
         [ ! -e "$disk" ]; [ ! -e "/sys/class/ublk-char/ublkc$id" ]
         $bb cat /owner.log
@@ -337,7 +351,11 @@ elif [ "$mode" = shutdown-fail ] || [ "$mode" = shutdown-recover ] || [ "$mode" 
     fi
     $bb cmp /expected-secondary /secondary/receipt
     echo 'M2:mixed-secondary-exact'
-    m2-consumer verify-seed "$order"
+    if [ "$mode" = shutdown-recover ]; then
+        m2-consumer verify-shutdown "$order"
+    else
+        m2-consumer verify-seed "$order"
+    fi
 elif [ "$pressure_seed" = yes ]; then
     # Keep the expected kernel ENOSPC message in the ring buffer rather than
     # letting it interleave with the consumer's serial result record.

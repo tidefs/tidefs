@@ -240,13 +240,15 @@ python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ART
 
 In a KVM guest, sync data on the primary and secondary filesystems and the
 named volume. Keep a file open on the independently mounted secondary and
-send `SIGTERM` to the Pool owner while the block attachment remains active.
-Inject one `EIO` at the member sync and require a failed final ublk flush,
-removal of both kernel ublk nodes, and an owner exit error naming both the
-busy FUSE mount and the unclean ublk close. The label must remain `ACTIVE`.
-A fresh guest verifies the synced data from both filesystems and the volume and exports cleanly.
-This tests shutdown after a signal, not a normal export request with busy
-users or the durability of unsynced data.
+hold the block disk open while sending `SIGTERM` to the local Pool owner.
+On a kernel with `TRY_STOP_DEV`, the same disk must stay live and sync a
+new direct write through the original descriptor. Arm one member-sync
+`EIO` only after that write syncs, then close the descriptor. Require a
+failed final ublk flush, removal of both ublk nodes, and an owner exit error
+naming both the busy FUSE mount and the unclean ublk close. The label must
+remain `ACTIVE`. A fresh guest verifies the synced data from both filesystems
+and the volume and exports cleanly. This checks local shutdown after a
+signal, not ordinary busy export, clustered fencing, or unsynced data.
 
 ## FUSE-owned Pool: retain a detached secondary close error across export retries
 

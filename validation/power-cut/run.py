@@ -145,7 +145,7 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_
         pressure = (opts.ordinary_fuse_pressure or opts.mixed_pressure or
                     opts.mixed_resize_pressure or opts.mixed_hold_pressure)
         seconds = 420 if opts.mixed_pressure_mirror or opts.ordinary_ublk_reuse or opts.raw_inventory_fence else 220 if pressure or opts.ordinary_ublk_siblings else 55
-        if opts.mixed_export:
+        if opts.mixed_export or opts.mixed_shutdown:
             seconds = 220
         if mode.startswith("mixed-sustained-write:"):
             seconds = 1200
@@ -786,7 +786,8 @@ def main():
         with disk.open('xb') as image:
             image.truncate(128 << 20)
         boot(opts, 'mixed-shutdown-fail:volume-first', disk,
-             expect=('M2:mixed-drain-member-sync-injected ', 'M2:mixed-shutdown-both-errors',
+             expect=('M2:mixed-owner-held-descriptor-synced', 'M2:mixed-drain-member-sync-injected ',
+                     'M2:mixed-shutdown-both-errors',
                      'M2:mixed-drain-label ACTIVE'))
         boot(opts, 'mixed-shutdown-recover:volume-first', disk,
              expect=('M2:mixed-secondary-exact', 'M2:mixed-successor-exact', 'M2:mixed-clean-export'))
