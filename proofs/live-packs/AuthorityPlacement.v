@@ -102,6 +102,33 @@ Definition spelling op := match op with Body=>"Part::Body"|Header=>"Part::Header
 Redirect "pack_prepare_order" Eval vm_compute in
  (String.append "[" (String.append (concat ", " (map spelling schedule)) "]")).
 End Preparation.
+(* Rust's unlinked bit is set only by a successful unlink under the
+   exact-inode guard. The open inode and exclusive directory custody remain
+   across retry. The next job must also use the current retained marks. *)
+Inductive retirement_phase := NamedEntry | PendingDirectorySync | FreeEntry.
+Definition resume_unlink phase session member absent unlinked_inode unmarked synced :=
+  match phase with
+  | PendingDirectorySync =>
+      if retire_ok session member (absent && unlinked_inode) unmarked && synced
+      then FreeEntry else PendingDirectorySync
+  | other => other
+  end.
+
+Theorem complete_pending_unlink session member absent unlinked_inode unmarked synced :
+  resume_unlink PendingDirectorySync session member absent unlinked_inode unmarked synced = FreeEntry ->
+  session=true /\ member=true /\ absent=true /\ unlinked_inode=true /\ unmarked=true /\ synced=true.
+Proof.
+  destruct session, member, absent, unlinked_inode, unmarked, synced;
+    cbn [resume_unlink retire_ok retire_checks forallb andb]; intuition discriminate.
+Qed.
+
+Theorem pending_retry_does_not_restore_named_entry session member absent unlinked_inode unmarked synced :
+  resume_unlink PendingDirectorySync session member absent unlinked_inode unmarked synced <> NamedEntry.
+Proof. unfold resume_unlink; destruct (_ && synced); discriminate. Qed.
+
+Print Assumptions complete_pending_unlink.
+Print Assumptions pending_retry_does_not_restore_named_entry.
+
 (* v5: both labels bound all slot ordinals below 16. The retained-graph walk
    visits every external edge (including snapshots and retained descriptors)
    before giving its u16 to the current-cut owner. The fold is insensitive to

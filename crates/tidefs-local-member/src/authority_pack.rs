@@ -34,6 +34,8 @@ struct Entry {
     pages: Vec<[u8; 32]>,
     // Never restored from media. Compact-one and imported packs stay permanent.
     may_retire: bool,
+    // Set only by this writer's successful unlink, until directory sync.
+    unlinked: bool,
 }
 impl AuthorityPack {
     pub(super) fn open(
@@ -120,6 +122,7 @@ impl AuthorityPack {
         Ok(Entry {
             inode,
             may_retire: false,
+            unlinked: false,
             pages,
         })
     }
@@ -129,6 +132,9 @@ impl AuthorityPack {
         let Some(e) = entries.get(i).ok_or(Error::InvalidPack)?.as_ref() else {
             return Err(io::Error::from_raw_os_error(libc::ENOENT).into());
         };
+        if e.unlinked {
+            return Err(Error::InvalidPack);
+        }
         Self::read_entry(e, r)
     }
     fn read_entry(e: &Entry, r: &FrameRef) -> Result<[u8; FRAME_BYTES], Error> {
@@ -165,7 +171,7 @@ impl AuthorityPack {
         }
         let chosen = entries
             .iter()
-            .position(|v| v.as_ref().is_some_and(|e| e.pages.contains(&r.digest)))
+            .position(|v| v.as_ref().is_some_and(|e| !e.unlinked && e.pages.contains(&r.digest)))
             .or_else(|| entries.iter().position(Option::is_none))
             .or_else(|| {
                 entries.iter().enumerate().position(|(i, v)| {
@@ -177,25 +183,37 @@ impl AuthorityPack {
         let name = name(count, ordinal);
         let unmarked = unmarked(marks, ordinal);
         let slot = &mut entries[i];
-        if let Some(e) = slot.as_ref() {
-            if !e.pages.contains(&r.digest) {
-                // Root and both locks are still held by the caller. Even a
-                // clean mark does not grant custody of an inherited inode.
-                let session = recycle && self.writer && e.may_retire;
-                if !session || !unmarked {
-                    return Ok(None);
-                }
-                let same_member = p.identity == self.id;
-                let exact = same_inode(&e.inode, &Self::named(&self.dir, &name)?)?;
-                if !include!("authority_unlink.in") {
-                    return Err(Error::InvalidPack);
-                }
+        if let Some(e) = slot.as_mut().filter(|e| e.unlinked || !e.pages.contains(&r.digest)) {
+            // Every attempt uses the current retained graph under the owner
+            // lock; in-memory custody never makes a marked slot available.
+            let session = recycle && self.writer && e.may_retire;
+            if !session || !unmarked {
+                return Ok(None);
+            }
+            let same_member = p.identity == self.id;
+            let named = Self::named(&self.dir, &name);
+            let exact = if e.unlinked {
+                // Only this writer's successful unlink can enter this branch.
+                // Do not unlink again or use an absent name as proof of custody.
+                let absent = match named {
+                    Ok(_) => false,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+                    Err(e) => return Err(e.into()),
+                };
+                absent && e.inode.metadata()?.nlink() == 0
+            } else {
+                same_inode(&e.inode, &named?)?
+            };
+            if !include!("authority_unlink.in") {
+                return Err(Error::InvalidPack);
+            }
+            if !e.unlinked {
                 rustix::fs::unlinkat(&self.dir, name.as_str(), rustix::fs::AtFlags::empty())
                     .map_err(io::Error::from)?;
-                // Do not clear the held entry if the unlink barrier failed.
-                self.dir.sync_all()?;
-                *slot = None;
+                e.unlinked = true;
             }
+            self.dir.sync_all()?;
+            *slot = None;
         }
         if slot.is_none() {
             #[cfg(not(target_os = "linux"))]
