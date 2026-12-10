@@ -104,6 +104,11 @@ start with committed data and no dirty edits. The write spans both leaves
 in one 256 KiB request; the 260 KiB control remains guarded. Use
 `plan-wide-committed-plain` for the uninstrumented reopen.
 
+Run the same committed 256 KiB pair with `instrument.py SOURCE span-decode`
+to hold sparse-span decoding rather than the edit scan. The baseline
+decodes under the Pool lock; only the candidate should let FUSE finish
+during the hold. `plan-wide-oversized` still waits with this gate.
+
 For `plan-discard-serial` and `plan-zeroout-serial` on the baseline, and their
 `-overlap` counterparts on the candidate, instrument with `plan-zero`. The
 fixture checks that Linux `BLKDISCARD` and `BLKZEROOUT` reach the zero/discard

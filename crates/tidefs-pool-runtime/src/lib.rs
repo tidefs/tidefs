@@ -3302,11 +3302,11 @@ pub struct PlannedMountedVolumeWrite<'volume, 'data> {
 
 type PrivateVolumeChanges<'a> = Vec<(u64, VolumeLeafChanges<'a>, Option<volume_ranges::DirtyLeaf>)>;
 
-/// Authenticated fresh leaves, tied to the same exclusive request borrow.
+/// Authenticated span bytes or holes, tied to the exclusive request borrow.
 #[must_use]
 pub struct CapturedMountedVolumeWrite<'volume, 'data> {
     write: PlannedMountedVolumeWrite<'volume, 'data>,
-    leaves: Vec<(VolumeLeafRange, volume_ranges::DirtyLeaf)>,
+    leaves: Vec<(VolumeLeafRange, Option<Vec<u8>>)>,
 }
 
 struct VolumeLeafRange {
@@ -3317,10 +3317,11 @@ struct VolumeLeafRange {
 }
 
 impl<'volume, 'data> CapturedMountedVolumeWrite<'volume, 'data> {
-    pub fn prepare(self) -> PlannedMountedVolumeWrite<'volume, 'data> {
+    pub fn prepare(self) -> Result<PlannedMountedVolumeWrite<'volume, 'data>> {
         let Self { mut write, leaves } = self;
         let mut planned = write.planned.take().unwrap_or_default();
-        for (range, leaf) in leaves {
+        for (range, bytes) in leaves {
+            let leaf = decode_fresh_volume_leaf(bytes)?;
             let changes = plan_volume_leaf_changes(&leaf, range.start, range.count, |i| {
                 match &write.operation {
                     MountedVolumeWrite::Data(data) => data.block((range.consumed + i) * volume_ranges::BLOCK),
@@ -3331,7 +3332,7 @@ impl<'volume, 'data> CapturedMountedVolumeWrite<'volume, 'data> {
         }
         planned.sort_unstable_by_key(|entry| entry.0);
         write.planned = Some(planned);
-        write
+        Ok(write)
     }
 }
 
@@ -3395,8 +3396,13 @@ impl<'volume, 'data> PlannedMountedVolumeWrite<'volume, 'data> {
             }
             self.volume.check_flush_predecessor(runtime, false)?;
             ranges.map(|range| {
-                let leaf = self.volume.load_fresh_leaf(runtime.pool(), range.index)?;
-                Ok((range, leaf))
+                let bytes = self.volume.load_fresh_leaf_bytes(runtime.pool(), range.index)?;
+                if bytes.as_ref().is_some_and(|bytes| {
+                    bytes.len() as u64 > volume_ranges::encoded_len(u64::from(volume_ranges::BLOCKS))
+                }) {
+                    return Err(PoolRuntimeError::InvalidVolume("bad sparse volume leaf length"));
+                }
+                Ok((range, bytes))
             }).collect::<Result<Vec<_>>>()?
         };
         Ok(CapturedMountedVolumeWrite { write: self, leaves })
@@ -4231,7 +4237,7 @@ impl PoolVolume {
             let fresh = match (existing, captured) {
                 (Some(_), _) => volume_ranges::DirtyLeaf::default(),
                 (None, Some(leaf)) => leaf,
-                (None, None) => self.load_fresh_leaf(runtime.pool(), index)?,
+                (None, None) => decode_fresh_volume_leaf(self.load_fresh_leaf_bytes(runtime.pool(), index)?)?,
             };
             let changes = changes.unwrap_or_else(|| {
                 plan_volume_leaf_changes(existing.unwrap_or(&fresh), start, count, |i| {
@@ -4253,12 +4259,9 @@ impl PoolVolume {
         Ok(AdmittedVolumeEdit { leaves, append_bytes: next_bytes })
     }
 
-    fn load_fresh_leaf(&self, pool: &Pool, index: u64) -> Result<volume_ranges::DirtyLeaf> {
-        let mut fresh = volume_ranges::DirtyLeaf::default();
-        if let Some(reference) = lookup_volume_map(pool, self.root.map_root, self.root.geometry.map_level(), index)? {
-            fresh.base = volume_leaf_spans(pool, reference)?;
-        }
-        Ok(fresh)
+    fn load_fresh_leaf_bytes(&self, pool: &Pool, index: u64) -> Result<Option<Vec<u8>>> {
+        lookup_volume_map(pool, self.root.map_root, self.root.geometry.map_level(), index)?
+            .map(|reference| load_immutable_ref(pool, reference)).transpose()
     }
 
     fn volume_leaf_append_bound(
@@ -4949,6 +4952,13 @@ fn load_immutable_ref(pool: &Pool, reference: ImmutableObjectRef) -> Result<Vec<
 
 fn volume_leaf_spans(pool: &Pool, leaf: ImmutableObjectRef) -> Result<Vec<volume_ranges::Span>> {
     volume_ranges::decode(&load_immutable_ref(pool, leaf)?)
+}
+
+fn decode_fresh_volume_leaf(bytes: Option<Vec<u8>>) -> Result<volume_ranges::DirtyLeaf> {
+    Ok(volume_ranges::DirtyLeaf {
+        base: bytes.as_deref().map(volume_ranges::decode).transpose()?.unwrap_or_default(),
+        ..Default::default()
+    })
 }
 
 fn prepare_volume_leaf(
@@ -6793,6 +6803,28 @@ mod tests {
     }
 
     #[test]
+    fn planned_mounted_pair_rejects_malformed_second_leaf_without_admission() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        let start = u64::from(BLOCKS) - 1;
+        let prior = [1; 2 * BLOCK];
+        volume.write_blocks(&pool, start, &prior).unwrap();
+        volume.flush(&mut pool).unwrap();
+        let bytes = [2; 2 * BLOCK];
+        let mut capture = volume.plan_mounted_write(start, ClassifiedVolumeWrite::classify(&bytes))
+            .capture_fresh_leaves(&pool).unwrap();
+        assert_eq!(capture.leaves.len(), 2);
+        capture.leaves[1].1.as_mut().unwrap().clear();
+        assert!(matches!(capture.prepare(), Err(PoolRuntimeError::InvalidVolume("bad sparse volume leaf header"))));
+        assert!(volume.dirty_ranges.is_empty());
+        assert_eq!(pool.pending_payload.total(), 0);
+        assert_eq!(volume.read_blocks(&pool, start, 2).unwrap(), prior);
+    }
+
+    #[test]
     fn planned_mounted_committed_leaf_rechecks_predecessor_and_keeps_neighbors() {
         use volume_ranges::BLOCK;
         let dir = tempfile::tempdir().unwrap();
@@ -6805,18 +6837,18 @@ mod tests {
         let bytes = [[0; BLOCK], [2; BLOCK]].concat();
         let plan = volume.plan_mounted_write(1, ClassifiedVolumeWrite::classify(&bytes));
         let captured = plan.capture_fresh_leaves(&pool).unwrap();
-        assert_eq!(captured.leaves[0].1.base.len(), 1);
+        assert!(captured.leaves[0].1.is_some());
         let mut different = *pool.dataset_root(id).unwrap();
         different.object_key = ObjectKey::from_name(b"different selected volume root");
         let predecessor = pool.root.dataset_roots.insert(id, different).unwrap();
-        assert!(matches!(captured.prepare().write_releasing_owner(&pool, |guard| *guard),
+        assert!(matches!(captured.prepare().unwrap().write_releasing_owner(&pool, |guard| *guard),
             Err(PoolRuntimeError::StaleVolumeHandle(stale)) if stale == id));
         pool.root.dataset_roots.insert(id, predecessor);
         assert!(volume.dirty_ranges.is_empty());
         assert_eq!(pool.pending_payload.total(), 0);
 
         volume.plan_mounted_write(1, ClassifiedVolumeWrite::classify(&bytes))
-            .capture_fresh_leaves(&pool).unwrap().prepare()
+            .capture_fresh_leaves(&pool).unwrap().prepare().unwrap()
             .write_releasing_owner(&pool, |guard| *guard).unwrap();
         let expected = [[1; BLOCK], [0; BLOCK], [2; BLOCK], [1; BLOCK]].concat();
         assert_eq!(volume.read_blocks(&pool, 0, 4).unwrap(), expected);
@@ -6878,7 +6910,7 @@ mod tests {
         let captured = mixed.capture_fresh_leaves(&pool).unwrap();
         assert_eq!(captured.leaves.len(), 1);
         assert_eq!(captured.leaves[0].0.index, 0);
-        captured.prepare().write_releasing_owner(&pool, |guard| *guard).unwrap();
+        captured.prepare().unwrap().write_releasing_owner(&pool, |guard| *guard).unwrap();
         assert_eq!(volume.read_blocks(&pool, boundary - 1, 2).unwrap(), bytes);
         volume.flush(&mut pool).unwrap();
         drop(volume);
@@ -6907,8 +6939,8 @@ mod tests {
         let captured = volume.plan_mounted_write(start, ClassifiedVolumeWrite::classify(&bytes))
             .capture_fresh_leaves(&pool).unwrap();
         assert_eq!(captured.leaves.len(), 2);
-        assert!(captured.leaves.iter().all(|(_, leaf)| leaf.base.len() == 1));
-        let prepared = captured.prepare();
+        assert!(captured.leaves.iter().all(|(_, bytes)| bytes.is_some()));
+        let prepared = captured.prepare().unwrap();
         pool.pool_mut().set_low_watermark_bytes(free - claim);
         assert!(matches!(prepared.write_releasing_owner(&pool, |guard| *guard),
             Err(PoolRuntimeError::PhysicalNoSpace { .. })));
@@ -6918,7 +6950,7 @@ mod tests {
 
         pool.pool_mut().set_low_watermark_bytes(0);
         volume.plan_mounted_write(start, ClassifiedVolumeWrite::classify(&bytes))
-            .capture_fresh_leaves(&pool).unwrap().prepare()
+            .capture_fresh_leaves(&pool).unwrap().prepare().unwrap()
             .write_releasing_owner(&pool, |guard| *guard).unwrap();
         volume.flush(&mut pool).unwrap();
         assert_eq!(pool.pending_payload.total(), claim);
@@ -6950,7 +6982,7 @@ mod tests {
         let captured = plan.capture_fresh_leaves(&pool).unwrap();
         assert_eq!(captured.leaves.len(), 1);
         assert_eq!(captured.leaves[0].0.index, 0);
-        captured.prepare().write_releasing_owner(&pool, |guard| *guard).unwrap();
+        captured.prepare().unwrap().write_releasing_owner(&pool, |guard| *guard).unwrap();
         let mut expected = old;
         expected[BLOCK..65 * BLOCK].fill(0);
         assert_eq!(volume.read_blocks(&pool, start, 66).unwrap(), expected);
@@ -6975,7 +7007,7 @@ mod tests {
 
         let capture = volume.plan_mounted_zero(edge - 1, 3).capture_fresh_leaves(&pool).unwrap();
         assert_eq!(capture.leaves.len(), 2);
-        capture.prepare().write_releasing_owner(&pool, |guard| *guard).unwrap();
+        capture.prepare().unwrap().write_releasing_owner(&pool, |guard| *guard).unwrap();
         assert_eq!(volume.dirty_ranges.len(), 1);
         assert_eq!(volume.dirty_ranges[&1].edits.len(), 1);
         assert!(matches!(volume.dirty_ranges[&1].edits.get(&1), Some(None)));

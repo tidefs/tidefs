@@ -963,7 +963,7 @@ fn apply_mounted_volume_edit(
             guard.ensure_mutation_allowed(operation).map_err(map_filesystem_error)?;
             edit.capture_fresh_leaves(guard.pool_runtime()).map_err(map_pool_runtime_error)?
         };
-        captured.prepare()
+        captured.prepare().map_err(map_pool_runtime_error)?
     } else {
         edit
     };

@@ -227,6 +227,31 @@ Proof.
     apply private_write_refusal_preserves_image_and_grant;
     [left; now rewrite andb_false_r | now left | now right].
 Qed.
+
+(* Both planners consume the same owned, authenticated bytes. A failed
+   decode cannot enter live admission. *)
+Context {Bytes : Type}.
+Variable decode : Bytes -> option Image.
+
+Definition admit_decoded_leaf live current image prior bytes request :=
+  match decode bytes with
+  | Some source => admit_captured_write live current image prior (plan source request)
+  | None => (image, prior, false)
+  end.
+
+Theorem detached_leaf_decode_matches_guarded live image prior guarded captured request :
+  captured = guarded ->
+  admit_decoded_leaf live true image prior captured request =
+  match decode guarded with
+  | Some source => admit_private_write live image prior (plan source request)
+  | None => (image, prior, false)
+  end.
+Proof. intros ->. unfold admit_decoded_leaf, admit_captured_write. now rewrite andb_true_r. Qed.
+
+Theorem detached_leaf_decode_refusal_is_nonmutating live current image prior bytes request :
+  decode bytes = None ->
+  admit_decoded_leaf live current image prior bytes request = (image, prior, false).
+Proof. intro H. unfold admit_decoded_leaf. now rewrite H. Qed.
 End PreparedWrite.
 
 (* The export fixes both private leaves. Admission quotes the combined
