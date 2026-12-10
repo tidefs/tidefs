@@ -1676,6 +1676,12 @@ sources in `b021804a9ae5` on Linux `7.0.0-44-generic`. It requests raw CLI
 units and checks 49,152 verified bytes. Release CLI SHA-256:
 `a71f7af2477aa1de5b552735a4cf1e99e05bbc775ac787bbe4bbb3ffee682d6e`.
 
+**Taken — live-packs delivery agent, an interrupted ublk data-queue poll.**
+Attribute the read failure while S3 verification runs. Test whether a
+live Linux data-queue wait interrupted without a completion can drain
+real CQEs and continue on the same descriptor. No change to write or
+selector barriers, mirror dispatch, or request replay.
+
 **Optional S3 mirror and local pack installation.** On isolated Linux
 ublk (`7.0.0-44-generic`), a signed loopback endpoint held the second full
 verification GET after both local pack files existed. In three runs, each
