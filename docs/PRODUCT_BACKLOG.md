@@ -1185,12 +1185,29 @@ lost the owner immediately after that sync and reopened read-only with all
 remained about 16 s. This checks two owner cuts, not physical power loss
 or a new OpenZFS comparison.
 
-**Taken — session three, wide local filesystem cold recovery:** attribute
-mount readiness on a fresh owner and remove redundant namespace decoding
-or repeated reads of the same selected metadata that materially delay it.
-Retain exact root, Pool receipt, content, and namespace validation. Compare
-read-only and writable reopen on the same wide Linux FUSE fixture. This
-is not raw inventory reopen, archive extraction, or device repair.
+Cold selected-root recovery (`57baec62`) now uses bounded pinned singleton
+member reads to verify large files with two budgeted workers. Each selected
+chunk still needs exact receipt selection and recheck, stored-frame and
+payload checks, and filesystem checksum, identity and length checks. A
+failed or unsupported window returns to the ordinary strict reader in
+manifest order. The new regression refuses identical chunk bytes placed
+under a replacement receipt generation. `ColdContentWindows.v` checks
+window composition assuming pinned success implies strict success; it
+is not a proof of the Rust or member I/O. `98c0949e` also fixes the new
+extent-map stream validator's default-test feature guard.
+
+On the same Linux loop/FUSE workload (150,000 wide names, 8,192 side
+names and 1 GiB), the instrumented control `8de586fa2` took 16.443 s
+writable and 9.896 s read-only. The first pinned build took 14.471 and
+7.921 s; after integrating root remount and extent-map pages, verified
+`8d951774` took 14.473 and 7.929 s (CLI SHA-256
+`638be64304a25cf393ea358d90ded61760162597db58e353cd9705318be3c502`).
+After two owner kills it verified every acknowledged name and byte,
+including the intervening create and parent sync (0.420 s). Pool opening
+still dominates writable readiness: the control spent 3.360 s in the
+read-only access probe and 6.074 s opening the writable Pool, before its
+6.775 s selected-root validation. These are owner cuts, not physical
+power loss or an OpenZFS acceptance result.
 
 `READDIRPLUS` needs
 an ordering boundary before it can leave ingress. Unrelated directory
