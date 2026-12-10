@@ -4651,6 +4651,10 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
+**Taken — snajpagent, supervised rebake held read and install fence:**
+exercise the QA-only signed move against one held FUSE read and an
+injected live-install failure. No shared provider or operator command.
+
 **Supervised serial rebake, private carrier trial:** a QA-only driver
 (`tidefs/tidefs@ffe67e0db`) replaced one signed 128 KiB chunk under the
 owner started by `pool import --foreground`. Four Linux FUSE runs used
