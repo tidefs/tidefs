@@ -1110,15 +1110,31 @@ The Linux tests exercised an out-of-budget attribute fault, an in-budget
 and 1 GiB exactly after owner loss; the 150,000-name listing took 147 ms.
 This was a regression check, not an isolated throughput comparison.
 
-**Taken — session three, wide mounted transaction-manifest pages:** compare
-page writes at the 150,000–200,000-name `fsyncdir` workload. Reuse only
-exact immutable pages read under the authenticated predecessor, keep the
-signed logical manifest and send/receive bytes, and check cold recovery
-and snapshot/reclaim protection. Own the filesystem page encoding and
-reader, not generic raw admission, the private near-full `generic/077`
-experiment, or Pool/Runtime publication.
+Wide mounted commits now reuse exact immutable manifest pages from the
+receipt-verified, authenticated predecessor. Page references cannot point
+outside the dataset or to a later transaction. The signed logical manifest
+and send/receive payload are unchanged. Reclaim protects pages named by the
+successor or a retained snapshot. The Rocq model checks exact reconstruction,
+predecessor-only reuse and protection, not the Rust or member I/O.
 
-The manifest is still rebuilt as a whole at commit. `READDIRPLUS` needs
+On one Linux loop member, 150,000 wide names plus 8,192 side names and 1 GiB
+were exact after owner loss on both `18fb58e24` and the page-reuse build
+`f0b02964a`. Create and `fsyncdir` every 2,048 names took 65.263 vs 63.610 s.
+In reverse order with member counters, it took 63.562 vs 63.079 s. Member
+sectors written during directory load fell from 1,138,216 to 737,520 (35.2%);
+flushes fell from 1,783 to 1,745. Both builds also passed exact live recovery,
+snapshot scrub, extraction, rollback and read-only reopen. These two pairs
+do not establish a throughput gain.
+
+The integrated release CLI `0e702b5ec` verified 200,000 wide names, 8,192 side
+names and 2 GiB exactly on a fresh read-only mount after writer `SIGKILL`.
+Directory load and sync took 95.784 s, exact wide listing 204 ms, unrelated
+lookup p95 during the scan 121 µs, and exact 2 GiB readback 14.414 s.
+This was an owner cut, not physical power loss or a new OpenZFS comparison.
+The manifest is still traversed, encoded and authenticated as a whole;
+this saves media writes, not whole-tree CPU work.
+
+`READDIRPLUS` needs
 an ordering boundary before it can leave ingress. Unrelated directory
 edits still need separate admission, and cross-directory rename must
 lock both durable directories in one order and revalidate the move.
