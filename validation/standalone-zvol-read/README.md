@@ -72,3 +72,34 @@ Three alternating warm pairs on the same member gave median IOPS of
 1,714 and 1,937, and median p95 of 0.707 and 0.655 ms. The candidate was
 slower in the last pair, and control p95 ranged from 0.618 to 2.285 ms.
 The trace demonstrates less copying, not a qualified performance gain.
+
+## Attribute warm read work
+
+On isolated Linux ublk QA, use this diagnostic with `bpftrace`, `nm`, and an
+unstripped CLI built from the revision you want to inspect. Use a fresh
+scratch directory on ext4. The example uses the profiled build and its digest.
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -B -u validation/standalone-zvol-read/profile.py \
+  /absolute/path/to/tidefsctl \
+  d26a0d909228493401d2873e1fd5b51ae695ed944f1f6297170cd4b1c846eb41 \
+  /absolute/path/to/new-profile-directory
+```
+
+The runner reattaches the same volume before each of three arms: untraced,
+profiled, and untraced again. It checks every 4 KiB reply and records the
+observed function calls and preads. Phase timings include the 128 warm-up
+reads and overlap. For example, preparation includes map lookup, leaf read,
+and plan selection. The difference between client syscall time and backend
+time also includes scheduling and instrumentation; it is not ublk cost alone.
+
+On `tidefs/tidefs@0b91a838c`, two Linux `7.0.0-44-generic` runs with
+`bpftrace` 0.20.2 each checked 8,192 replies per arm. Every profiled request
+entered the backend, map, leaf, plan, and large raw-record reader once. It
+entered the raw verifier seven times and issued eight member preads totaling
+68,908 bytes. Both profiled runs counted nine backing loop reads including
+warm-up. Mean profiled client times were 11.15 and 17.33 ms. The shared
+guest recorded 32–33% steal during profiling, and the untraced controls
+varied widely. Use the call counts to locate work, not the times to rank
+bottlenecks or qualify a cache policy.

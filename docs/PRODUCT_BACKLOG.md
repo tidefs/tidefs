@@ -6432,10 +6432,12 @@ outside the requested block and reopened with exact bytes after restoration.
 Three warm timing pairs were mixed and too noisy to establish a latency gain.
 Receipt observations, relocation, and the on-disk format are unchanged.
 
-**Taken — Pool cache delivery, standalone warm read attribution:** separate
-map and receipt preparation, raw record verification, positioned member I/O,
-and the rest of the 4 KiB ublk read. Use the existing exact-byte workload;
-do not change admission, receipt checks, or carrier behavior.
+The [warm read profile](../validation/standalone-zvol-read/#attribute-warm-read-work)
+observed one map lookup, one leaf read, one placement-plan preparation, and
+seven raw record verifications per exact 4 KiB request. The eight positioned
+member reads and their byte counts matched the separate member trace. Guest
+steal reached 32–33% in the profiled runs, so the timings do not establish
+which phase dominates. No carrier or cache policy changed.
 
 The warm zvol alone still fails the timing noise gate on shared Linux QA.
 Four batches of 4,096 exact direct reads each used a 512 KiB working set,
