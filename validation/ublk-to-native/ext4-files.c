@@ -51,7 +51,10 @@ static void check_name(int dir, const char *name, unsigned seed, size_t blocks, 
 
 static void check_entries(int dir)
 {
-    DIR *d = fdopendir(dup(dir));
+    // dup would share the previous getdents offset with the caller.
+    int scan = openat(dir, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    require(scan >= 0, "open independent scan of fixture directory");
+    DIR *d = fdopendir(scan);
     struct dirent *entry;
     unsigned count = 0;
     require(d != NULL, "enumerate fixture directory");

@@ -11,7 +11,7 @@ pub enum LeafError {
     ProfileLimit,
 }
 
-const HEADER: usize = 24;
+pub(crate) const HEADER: usize = 24;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Tree {
     Catalog = 1,

@@ -95,11 +95,11 @@ impl Node {
     }
 }
 
-/// Frames in a shape-preserving overwrite: distinct changed data chunks,
-/// distinct paths below the manifest, then the manifest, catalog and allocator.
-/// The caller supplies sorted, unique logical ordinals already verified to be
-/// present. This does not plan promotions, relocations or allocation reuse.
-pub(crate) fn overwrite_frames(top: Node, chunks: &[u64]) -> Option<u64> {
+/// Upper bound at fixed radix height: distinct dirty chunks, distinct
+/// paths below the manifest, then the manifest, catalog and allocator.
+/// Sorted and unique chunks may be replacements or holes. This does not
+/// plan height changes, relocations or allocation reuse.
+pub(crate) fn indexed_path_frames(top: Node, chunks: &[u64]) -> Option<u64> {
     if !(1..=MAX_LEVEL).contains(&top.level)
         || top.base != 0
         || chunks.is_empty()
@@ -129,13 +129,13 @@ mod tests {
     #[test]
     fn exact_checkpoint_frame_count_charges_shared_pages_once() {
         let top = Node::for_tip(2048);
-        assert_eq!(overwrite_frames(top, &[3]), Some(6));
-        assert_eq!(overwrite_frames(top, &[3, 4]), Some(7));
-        assert_eq!(overwrite_frames(top, &[31, 32]), Some(8));
-        assert_eq!(overwrite_frames(top, &[1023, 1024]), Some(9));
-        assert_eq!(overwrite_frames(top, &[4, 3]), None);
-        assert_eq!(overwrite_frames(top, &[4, 4]), None);
-        assert_eq!(overwrite_frames(top, &[top.end()]), None);
+        assert_eq!(indexed_path_frames(top, &[3]), Some(6));
+        assert_eq!(indexed_path_frames(top, &[3, 4]), Some(7));
+        assert_eq!(indexed_path_frames(top, &[31, 32]), Some(8));
+        assert_eq!(indexed_path_frames(top, &[1023, 1024]), Some(9));
+        assert_eq!(indexed_path_frames(top, &[4, 3]), None);
+        assert_eq!(indexed_path_frames(top, &[4, 4]), None);
+        assert_eq!(indexed_path_frames(top, &[top.end()]), None);
     }
 
     #[test]

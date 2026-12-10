@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Ordered native overwrites of an admitted indexed replayable volume.
+//! Ordered native edits within an admitted replayable radix height.
 use super::super::intent_wire::{self, Image, LIMIT};
 use super::*;
 
@@ -109,10 +109,26 @@ impl Plan {
         }
         Ok(plan)
     }
-    fn frames(&self, index: Node, frontier: u64, end: u64) -> Result<usize, OpenError> {
-        let frames = volume_wire::overwrite_frames(index, &self.chunks[..self.len])
+    fn frames(
+        &self,
+        index: Node,
+        frontier: u64,
+        end: u64,
+        tip_marks: usize,
+        mark_limit: usize,
+    ) -> Result<usize, OpenError> {
+        if !self.chunks[..self.len]
+            .last()
+            .is_some_and(|&q| index.contains(q))
+        {
+            return Err(OpenError::ShapeChange);
+        }
+        let frames = volume_wire::indexed_path_frames(index, &self.chunks[..self.len])
             .ok_or(GraphError::InvalidGraph)?;
-        if frames > redo_layout::MAX_ROWS as u64
+        // The next traversal retains this root and its successor. At
+        // fixed height only dirty rows and their paths can add graph marks.
+        if tip_marks * 2 + frames as usize > mark_limit
+            || frames > redo_layout::MAX_ROWS as u64
             || member_label::append_suffix_len(frontier, end)
                 .filter(|n| *n / BLOCK >= frames)
                 .is_none()
@@ -196,7 +212,13 @@ impl<P: ExclusiveMember> CleanWriter<P> {
                     .copied()
                     .chain(core::iter::once(at)),
             )?;
-            match plan.frames(index, self.frontier, end) {
+            match plan.frames(
+                index,
+                self.frontier,
+                end,
+                self.tip_marks,
+                work.graph.marks.len(),
+            ) {
                 Err(OpenError::NoSpace) if self.log.len != 0 => {
                     self.checkpoint(&mut work, candidate, &mut log, index, &hash)?;
                     continue;
@@ -253,20 +275,20 @@ impl<P: ExclusiveMember> CleanWriter<P> {
             let len =
                 volume_wire::chunk_len(self.volume.capacity, q).ok_or(GraphError::InvalidGraph)?;
             let bytes = &mut work.map[0][..len];
-            super::super::read_volume(
+            let present = super::super::read_volume_chunk(
                 self.volume,
-                start,
+                q,
                 bytes,
                 &mut work.graph.sectors[0],
                 |off, dst| self.port.read(off, dst),
                 hash,
             )?;
-            if bytes.iter().all(|&b| b == 0) {
-                return Err(OpenError::ShapeChange);
-            }
             self.log.overlay(start, bytes, writes);
             overlay(start, bytes, at, data);
-            if bytes.iter().all(|&b| b == 0) {
+            // Userspace canonicalizes an all-zero ordinary write to a hole.
+            // Refuse erasing a mapped chunk before writing the receipt until
+            // removal and radix demotion can be reserved by this path too.
+            if present && bytes.iter().all(|&b| b == 0) {
                 return Err(OpenError::ShapeChange);
             }
         }
@@ -355,7 +377,13 @@ impl<P: ExclusiveMember> CleanWriter<P> {
     > {
         let base = self.base();
         let plan = Plan::touched(self.log.offsets[..self.log.len].iter().copied())?;
-        let frames = plan.frames(index, self.frontier, end)?;
+        let upper = plan.frames(
+            index,
+            self.frontier,
+            end,
+            self.tip_marks,
+            work.graph.marks.len(),
+        )?;
         let [encoded, readback] = &mut *log.images;
         for (n, &offset) in self.log.offsets[..self.log.len].iter().enumerate() {
             intent_wire::encode_into(
@@ -375,7 +403,7 @@ impl<P: ExclusiveMember> CleanWriter<P> {
                 .map_err(intent_error)?;
         }
         let [image, readback, scratch] = &mut *work.graph.sectors;
-        let reserved = self.frontier + frames as u64 * BLOCK;
+        let reserved = self.frontier + upper as u64 * BLOCK;
         let mut batch = Batch {
             port: &mut self.port,
             next: self.frontier,
@@ -384,7 +412,7 @@ impl<P: ExclusiveMember> CleanWriter<P> {
             readback,
             redo: Some(RedoBatch {
                 start: self.frontier,
-                frames: &mut log.package[1..=frames],
+                frames: &mut log.package[1..=upper],
             }),
         };
         let edits = work
@@ -392,42 +420,57 @@ impl<P: ExclusiveMember> CleanWriter<P> {
             .marks
             .get_mut(..plan.len)
             .ok_or(GraphError::Workspace)?;
+        let mut staged = 0;
         for (&q, entry) in plan.chunks[..plan.len].iter().zip(edits.iter_mut()) {
             let start = q * CHUNK;
             let len =
                 volume_wire::chunk_len(self.volume.capacity, q).ok_or(GraphError::InvalidGraph)?;
             let bytes = &mut work.map[0][..len];
-            super::super::read_volume(
+            let present = super::super::read_volume_chunk(
                 self.volume,
-                start,
+                q,
                 bytes,
                 scratch,
                 |off, dst| batch.port.read(off, dst),
                 hash,
             )?;
-            if bytes.iter().all(|&b| b == 0) {
-                return Err(OpenError::ShapeChange);
-            }
             self.log.overlay(start, bytes, log.writes);
             if bytes.iter().all(|&b| b == 0) {
-                return Err(OpenError::ShapeChange);
+                if present {
+                    return Err(OpenError::ShapeChange);
+                }
+                *entry = None;
+                continue;
             }
+            staged += 1;
             *entry = Some(batch.stage(
                 volume_wire::key(self.volume.id, Kind::Data, q, g),
                 bytes,
                 hash,
             )?);
         }
-        let (manifest, replaced) = IndexEdit {
-            volume: self.volume,
-            g,
-            edits,
-            hash,
-        }
-        .rewrite(index, self.volume.manifest, work.map, scratch, &mut batch)?;
-        if replaced != plan.len {
-            return Err(GraphError::InvalidGraph.into());
-        }
+        let manifest = if staged == 0 {
+            self.volume.manifest
+        } else {
+            let (manifest, replaced) = IndexEdit {
+                volume: self.volume,
+                g,
+                edits,
+                insert: true,
+                hash,
+            }
+            .rewrite(
+                index,
+                Some(self.volume.manifest),
+                work.map,
+                scratch,
+                &mut batch,
+            )?;
+            if replaced != staged {
+                return Err(GraphError::InvalidGraph.into());
+            }
+            manifest
+        };
         let (parent, alloc, frontier) = stage_roots(
             &mut batch,
             work.map,
@@ -437,10 +480,11 @@ impl<P: ExclusiveMember> CleanWriter<P> {
             self.request.identity,
             g,
             end,
-            true,
+            false,
             hash,
         )?;
-        Ok((manifest, parent, alloc, frontier, frames))
+        let actual = ((frontier - self.frontier) / BLOCK) as usize;
+        Ok((manifest, parent, alloc, frontier, actual))
     }
 }
 
@@ -448,5 +492,37 @@ fn intent_error(e: intent_wire::ReceiptError<GraphError>) -> OpenError {
     match e {
         intent_wire::ReceiptError::Io(e) => e.into(),
         intent_wire::ReceiptError::Readback => OpenError::Unverified,
+    }
+}
+
+#[cfg(test)]
+mod sparse_tests {
+    use super::*;
+
+    #[test]
+    fn charges_new_child_paths_before_admitting_a_receipt() {
+        let top = Node::for_tip(2048);
+        let pending = [31 * CHUNK, 32 * CHUNK, 1024 * CHUNK];
+        let plan = Plan::touched(pending.into_iter()).unwrap();
+        assert_eq!(&plan.chunks[..plan.len], &[31, 32, 33, 1024, 1025]);
+        let frames = 5 + 3 + 2 + 3; // data, leaves, intermediate pages, roots
+        let frontier = LABEL_AREA_BYTES;
+        let end = frontier + frames as u64 * BLOCK;
+        assert_eq!(
+            plan.frames(top, frontier, end, 100, 200 + frames),
+            Ok(frames)
+        );
+        assert_eq!(
+            plan.frames(top, frontier, end - BLOCK, 100, 200 + frames),
+            Err(OpenError::NoSpace)
+        );
+        assert_eq!(
+            plan.frames(top, frontier, end, 100, 199 + frames),
+            Err(OpenError::NoSpace)
+        );
+        assert_eq!(
+            plan.frames(Node::for_tip(0), frontier, end, 100, 200 + frames),
+            Err(OpenError::ShapeChange)
+        );
     }
 }

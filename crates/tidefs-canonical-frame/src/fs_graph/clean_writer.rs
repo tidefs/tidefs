@@ -4,7 +4,7 @@
 //! publication starts only from a clean indexed volume under exclusive custody.
 use super::{
     inspect_member, member_label, root_wire, GraphError, Inspection, Node, Record, Request, Sector,
-    Tree, View, Volume, Workspace, BLOCK, CHUNK, LABEL_AREA_BYTES, VOLUME_SECTORS,
+    Tree, View, Volume, Workspace, BLOCK, CHUNK, LABEL_AREA_BYTES, RADIX, VOLUME_SECTORS,
 };
 
 use super::{redo_layout, redo_wire};
@@ -94,6 +94,7 @@ pub struct CleanWriter<P> {
     index: Option<Node>,
     tip: Record,
     frontier: u64,
+    tip_marks: usize,
     bytes: u64,
     request: Request,
     fenced: bool,
@@ -127,6 +128,7 @@ struct Admission {
     volume: Volume,
     index: Option<Node>,
     previous: Record,
+    tip_marks: usize,
     frontier: u64,
     epoch: core::num::NonZeroU64,
     replayable: bool,
@@ -202,6 +204,7 @@ fn prepare_admission(
         volume,
         index,
         previous: before.tip,
+        tip_marks: before.tip_marks,
         frontier: before.frontier,
         epoch,
         replayable: before.replayable,
@@ -286,6 +289,7 @@ impl<P: ExclusiveMember> CleanWriter<P> {
             index: admitted.index,
             tip,
             frontier: admitted.frontier,
+            tip_marks: admitted.tip_marks,
             bytes: member_bytes,
             request,
             fenced: false,
@@ -492,7 +496,7 @@ impl<P: ExclusiveMember> CleanWriter<P> {
                 ordinals[count] = q;
                 count += 1;
             }
-            let frames = volume_wire::overwrite_frames(index, &ordinals[..count])
+            let frames = volume_wire::indexed_path_frames(index, &ordinals[..count])
                 .ok_or(GraphError::InvalidGraph)?;
             if available / BLOCK < frames {
                 // The input was authenticated and no frames were placed.
@@ -514,9 +518,10 @@ impl<P: ExclusiveMember> CleanWriter<P> {
                 volume,
                 g,
                 edits: &edits,
+                insert: false,
                 hash: &hash,
             }
-            .rewrite(index, volume.manifest, work.map, scratch, &mut batch)?;
+            .rewrite(index, Some(volume.manifest), work.map, scratch, &mut batch)?;
             if replaced != edits.iter().flatten().count() {
                 return Err(GraphError::InvalidGraph.into());
             }
@@ -715,6 +720,7 @@ impl<P: ExclusiveMember> CleanWriter<P> {
         self.volume = volume;
         self.tip = after.tip;
         self.frontier = frontier;
+        self.tip_marks = after.tip_marks;
         self.request = req;
         // The outstanding prefix belongs to the previous immutable base.
         self.log.len = 0;
@@ -877,6 +883,7 @@ struct IndexEdit<'a, H> {
     volume: Volume,
     g: NonZeroU64,
     edits: &'a [Option<leaf_wire::Edge>],
+    insert: bool,
     hash: &'a H,
 }
 
@@ -888,22 +895,35 @@ impl<H: Fn(&[u8]) -> [u8; 32]> IndexEdit<'_, H> {
     fn rewrite(
         &self,
         node: Node,
-        old: leaf_wire::Edge,
+        old: Option<leaf_wire::Edge>,
         pages: &mut [Sector],
         scratch: &mut Sector,
         batch: &mut Batch<'_, impl ExclusiveMember>,
     ) -> Result<(leaf_wire::Edge, usize), GraphError> {
         let (page, rest) = pages.split_first_mut().ok_or(GraphError::Workspace)?;
-        let bytes = read_payload(&old, scratch, &mut |o, b| batch.port.read(o, b), self.hash)?;
-        let len = bytes.len();
+        let bytes = if let Some(old) = old {
+            Some(read_payload(
+                &old,
+                scratch,
+                &mut |o, b| batch.port.read(o, b),
+                self.hash,
+            )?)
+        } else {
+            None
+        };
         let tree = if node.level == 0 {
             Tree::Volume
         } else {
             Tree::VolumeIndex
         };
-        let count = row_err(tree.rows(bytes))?.len();
-        let header = row_err(tree.header(count))?.len();
-        page[..len].copy_from_slice(bytes);
+        let mut count = 0;
+        let mut len = leaf_wire::HEADER;
+        if let Some(bytes) = bytes {
+            count = row_err(tree.rows(bytes))?.len();
+            len = bytes.len();
+            page[..len].copy_from_slice(bytes);
+        }
+        let header = leaf_wire::HEADER;
         let mut updated = 0;
         for row in page[header..len].chunks_exact_mut(tree.stride()) {
             let q = leaf_wire::u64_at(row, 0);
@@ -923,11 +943,11 @@ impl<H: Fn(&[u8]) -> [u8; 32]> IndexEdit<'_, H> {
                 {
                     let prior = row_err(leaf_wire::decode_ref(
                         &row[8..],
-                        old.frame.key.version,
+                        old.ok_or(GraphError::InvalidGraph)?.frame.key.version,
                         |g| child.page_key(self.volume.id, g),
                         |_, _| false,
                     ))?;
-                    Some(self.rewrite(child, prior, rest, scratch, batch)?)
+                    Some(self.rewrite(child, Some(prior), rest, scratch, batch)?)
                 } else {
                     None
                 }
@@ -937,14 +957,64 @@ impl<H: Fn(&[u8]) -> [u8; 32]> IndexEdit<'_, H> {
                 updated += count;
             }
         }
+        if self.insert {
+            let stride = tree.stride();
+            let mut last = None;
+            for edit in self.edits.iter().flatten() {
+                let ordinal = edit.frame.key.ordinal;
+                if !node.contains(ordinal) {
+                    continue;
+                }
+                let child = (node.level > 0).then(|| Node::containing(node.level - 1, ordinal));
+                let key = child.map_or(ordinal, Node::wire);
+                if last == Some(key) {
+                    continue;
+                }
+                last = Some(key);
+                let (at, found) = row_position(&page[header..len], stride, key);
+                if found {
+                    continue;
+                }
+                if count == RADIX {
+                    return Err(GraphError::InvalidGraph);
+                }
+                let (edge, n) = if let Some(child) = child {
+                    self.rewrite(child, None, rest, scratch, batch)?
+                } else {
+                    (*edit, 1)
+                };
+                let at = header + at * stride;
+                page.copy_within(at..len, at + stride);
+                page[at..at + 8].copy_from_slice(&key.to_le_bytes());
+                page[at + 8..at + stride].copy_from_slice(&leaf_wire::encode_ref(&edge));
+                count += 1;
+                len += stride;
+                updated += n;
+            }
+        }
         if updated == 0 {
             return Err(GraphError::InvalidGraph);
         }
-        let key = if old == self.volume.manifest {
+        page[..header].copy_from_slice(&row_err(tree.header(count))?);
+        let key = if old == Some(self.volume.manifest) {
             volume_wire::key(self.volume.id, Kind::Metadata, 0, self.g)
         } else {
             node.page_key(self.volume.id, self.g)
         };
         Ok((batch.stage(key, &page[..len], self.hash)?, updated))
     }
+}
+
+fn row_position(rows: &[u8], stride: usize, key: u64) -> (usize, bool) {
+    let mut lo = 0;
+    let mut hi = rows.len() / stride;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        match leaf_wire::u64_at(rows, mid * stride).cmp(&key) {
+            core::cmp::Ordering::Less => lo = mid + 1,
+            core::cmp::Ordering::Greater => hi = mid,
+            core::cmp::Ordering::Equal => return (mid, true),
+        }
+    }
+    (lo, false)
 }
