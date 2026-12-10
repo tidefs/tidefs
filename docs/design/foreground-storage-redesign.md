@@ -1360,6 +1360,15 @@ checks that the handoff requires current capture, complete exact dependency
 evidence, and the final typed-root reread. It does not derive evidence
 from disk or implement the worker or publisher.
 
+A private Linux fixture obtained the exact paired identities without a
+second index lookup or another body read. A plan verified its original
+receipt copy even after a byte-identical receipt acquired a new slot; the
+owner's live identity comparison rejected the old pair. When the fixture
+instead damaged the selected receipt in place before execution, its live
+identity still matched and the worker's exact receipt reread refused it.
+Keep these two checks separate. This fixture used the Pool member reader,
+not the signed filesystem validator or canonical publisher.
+
 **Existing validation and commit evidence.**
 
 [PreparedMetadata.v](../../proofs/local-root/PreparedMetadata.v) separates

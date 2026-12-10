@@ -5137,9 +5137,19 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
-**Taken — snajpagent, rebake exact read-slot evidence:** try returning
-verified payload and receipt identities from the existing member plan;
-check same-root slot changes on Linux raw media. No cold-import change.
+**Rebake exact read-slot evidence, private Linux trial:** the existing member
+plan returned the physical payload and receipt identities from the reads it
+verified. An identical receipt appended after planning left the canonical
+root and receipt unchanged, but the live slot no longer matched the result.
+In-place damage after planning left the indexed identity unchanged, but the
+receipt reread failed and that row returned no evidence. Both checks passed
+on a regular file and two 64 MiB Linux loop devices. After restoring the
+damaged byte, a read-only reopen verified the exact original canonical root
+and receipt. No publisher, cold-import path, or production API changed.
+Before adding the in-place damage case, the object-store suite passed
+1,325 tests. All five failures reproduced on the unchanged base. Final
+carrier log SHA-256:
+`ada2386a288c842056ee169515c356e3fea8a3fe0e1fd716e0ed38ff5aadba08`.
 
 **Prepared rebake semantic evidence:** the design requires an attempt-local
 result from the complete bounded signed validation. The owner checks the
