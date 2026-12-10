@@ -18720,7 +18720,7 @@ also passed. This fixture result does not qualify the later concurrent
 prepare implementation or change the mirror performance result.
 Combined run log SHA-256: `517e6b86235f7f26aadb4bcd131963edf658b68eccb0f878e0aa002da130cfd5`.
 
-**Overlap the two direct mirror member prepares.** `c0645bf24` uses one
+**Overlap the two direct mirror member prepares.** `a1432e524` uses one
 extra worker under the existing budget for independently funded strict
 preparation and exact readback. The owner joins both before selection;
 without a permit it runs inline. No selector, final Pool barrier, or
@@ -18747,6 +18747,19 @@ gate stays open. Preview CLI SHA-256:
 `942f81966f138e96d15fded8d7b2b87abd79bbc74d0976ad8155025bd32a77ed`;
 paired log `5790cccabe591ec40037911a5b99e4b284f307e96fa9ec00476db183922fe68b`.
 Exact integrated rerun is still pending.
+
+**Taken — session six, overlap direct mirror receipt selection.** On the
+bounded shared ublk checkpoint after both prepared prefixes verify, test
+running the existing two-copy selector sequence independently per member.
+Keep copy order, readback, failure fencing and the final acknowledgement
+barrier. Cold import must recover the same successor from either member
+selecting first, or refuse if the exact lagging prepare is unavailable.
+Check both cut directions and matched throughput and p95. This work does
+not change the singleton's write provider or FUSE scheduling. A separate
+160-operation trace on `9c7a236f5` measured 0.893 seconds in selector
+`fdatasync` calls across the run (four per operation, 3.051 seconds total). This is cost attribution, not an alternative's
+performance. Trace SHA-256:
+`d0604017b5566d040d1f93c23b323f407ed6aa3d24bc102cd1dfe0572c804442`.
 
 **Taken — session six:** reproduce and reduce the cost of a flush-acknowledged
 4 KiB overwrite on ordinary named ublk. Compare both throughput and p95 on
