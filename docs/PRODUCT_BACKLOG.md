@@ -15867,6 +15867,14 @@ local source credential and distinct enrolled sink before media or sockets
 open. Migrate the active Linux block replay without changing the pool-log
 wire protocol, lease or drain semantics, or the separate FUSE carrier.
 
+**Taken — session nine, block grant return recovery:** let an operator
+replay an exact, locally checkpointed return for an enrolled block holder
+without reopening admission. Use the existing authenticated return and
+receipt path. Prove refusal before any replay when the checkpoint is
+missing or invalid, and distinguish an unconfirmed reply from a committed
+return. Scope: `tidefsctl`, block holder state, and the Linux ublk crash
+runner; no FUSE changes, forced release, or membership changes.
+
 **Taken — release integration agent:** qualify the first quorum-backed
 canonical FUSE mutation and readback. Use the same logical filesystem
 transaction and canonical member as the local carrier. Scope the first
