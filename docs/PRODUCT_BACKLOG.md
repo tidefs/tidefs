@@ -10179,6 +10179,11 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, held EC content prepare:** locate the ordinary
+same-mount dispatch dependency at the actual ready-content member sync.
+Use a separate Pool as a control and check the predecessor across a cut.
+No change to the singleton final barrier or the root selector.
+
 **Paired ready-content phase attribution:** `da17aacd9` changed only
 one- versus two-chunk group eligibility between the arms of a single
 instrumented Linux FUSE `2+1` build. On each fresh Pool, the first
