@@ -1876,16 +1876,14 @@ mod tests {
 
     #[cfg(feature = "cluster")]
     #[test]
-    fn cluster_client_pool_mount_requires_exact_remote_inputs() {
+    fn cluster_fuse_client_requires_exact_remote_inputs() {
         use clap::Parser;
 
         let valid = Cli::try_parse_from([
             "tidefsctl",
-            "pool",
-            "mount",
-            "testpool",
+            "cluster",
+            "fuse-client",
             "/mnt/tidefs",
-            "--cluster-client",
             "--cluster-authority-addr",
             "127.0.0.1:7411",
             "--cluster-vfs-rpc-addr",
@@ -1903,11 +1901,9 @@ mod tests {
 
         let missing_pool = Cli::try_parse_from([
             "tidefsctl",
-            "pool",
-            "mount",
-            "testpool",
+            "cluster",
+            "fuse-client",
             "/mnt/tidefs",
-            "--cluster-client",
             "--cluster-authority-addr",
             "127.0.0.1:7411",
             "--cluster-vfs-rpc-addr",
@@ -1926,11 +1922,9 @@ mod tests {
 
         let local_devices = Cli::try_parse_from([
             "tidefsctl",
-            "pool",
-            "mount",
-            "testpool",
+            "cluster",
+            "fuse-client",
             "/mnt/tidefs",
-            "--cluster-client",
             "--cluster-authority-addr",
             "127.0.0.1:7411",
             "--cluster-vfs-rpc-addr",
@@ -1953,18 +1947,20 @@ mod tests {
 
         let owner_mode = Cli::try_parse_from([
             "tidefsctl",
-            "pool",
-            "mount",
-            "testpool",
+            "cluster",
+            "fuse-client",
             "/mnt/tidefs",
-            "--cluster-client",
             "--cluster",
             "--cluster-vfs-rpc-addr",
             "127.0.0.1:7412",
             "--cluster-pool-guid",
             "00112233445566778899aabbccddeeff",
+            "--cluster-authority-addr",
+            "127.0.0.1:7411",
             "--cluster-node-credential",
             "/etc/tidefs/client.credential",
+            "--cluster-trusted-authority-identity",
+            "/etc/tidefs/authority.identity",
             "--cluster-trusted-vfs-rpc-peer-identity",
             "/etc/tidefs/owner.identity",
         ]);
@@ -1976,14 +1972,18 @@ mod tests {
 
     #[cfg(feature = "cluster")]
     #[test]
-    fn cli_parse_cluster_pool_mount_accepts_explicit_identity_surfaces() {
+    fn cli_parse_cluster_pool_import_accepts_explicit_identity_surfaces() {
         use clap::Parser;
         let args = Cli::try_parse_from([
             "tidefsctl",
             "pool",
-            "mount",
+            "import",
             "testpool",
+            "--foreground",
+            "--mountpoint",
             "/mnt/tidefs",
+            "--devices",
+            "/dev/loop0",
             "--cluster",
             "--cluster-authority-addr",
             "127.0.0.1:7411",
@@ -2041,14 +2041,18 @@ mod tests {
 
     #[cfg(feature = "cluster")]
     #[test]
-    fn cli_parse_cluster_pool_mount_requires_vfs_rpc_owner_bind() {
+    fn cli_parse_cluster_pool_import_requires_vfs_rpc_owner_bind() {
         use clap::Parser;
         let args = Cli::try_parse_from([
             "tidefsctl",
             "pool",
-            "mount",
+            "import",
             "testpool",
+            "--foreground",
+            "--mountpoint",
             "/mnt/tidefs",
+            "--devices",
+            "/dev/loop0",
             "--cluster",
             "--cluster-authority-addr",
             "127.0.0.1:7411",
@@ -2068,14 +2072,18 @@ mod tests {
 
     #[cfg(feature = "cluster")]
     #[test]
-    fn cli_parse_cluster_pool_mount_requires_node_trust_records() {
+    fn cli_parse_cluster_pool_import_requires_node_trust_records() {
         use clap::Parser;
         let args = Cli::try_parse_from([
             "tidefsctl",
             "pool",
-            "mount",
+            "import",
             "testpool",
+            "--foreground",
+            "--mountpoint",
             "/mnt/tidefs",
+            "--devices",
+            "/dev/loop0",
             "--cluster",
             "--cluster-authority-addr",
             "127.0.0.1:7411",
@@ -2090,14 +2098,18 @@ mod tests {
 
     #[cfg(feature = "cluster")]
     #[test]
-    fn cli_parse_cluster_pool_mount_rejects_retired_ambiguous_node_flags() {
+    fn cli_parse_cluster_pool_import_rejects_retired_ambiguous_node_flags() {
         use clap::Parser;
         let args = Cli::try_parse_from([
             "tidefsctl",
             "pool",
-            "mount",
+            "import",
             "testpool",
+            "--foreground",
+            "--mountpoint",
             "/mnt/tidefs",
+            "--devices",
+            "/dev/loop0",
             "--cluster",
             "--cluster-node-id",
             "1",
@@ -2113,15 +2125,19 @@ mod tests {
 
     #[cfg(feature = "cluster")]
     #[test]
-    fn cli_parse_cluster_pool_mount_rejects_retired_numeric_authority_flags() {
+    fn cli_parse_cluster_pool_import_rejects_retired_numeric_authority_flags() {
         use clap::Parser;
         for flag in ["--cluster-owner-node-id", "--cluster-authority-node-id"] {
             let args = Cli::try_parse_from([
                 "tidefsctl",
                 "pool",
-                "mount",
+                "import",
                 "testpool",
+                "--foreground",
+                "--mountpoint",
                 "/mnt/tidefs",
+                "--devices",
+                "/dev/loop0",
                 "--cluster",
                 "--cluster-authority-addr",
                 "127.0.0.1:7411",
@@ -2145,22 +2161,23 @@ mod tests {
 
     #[cfg(feature = "cluster")]
     #[test]
-    fn cli_parse_cluster_pool_mount_leaves_mode_validation_to_mount_boundary() {
+    fn cli_parse_cluster_pool_import_requires_explicit_lease_mode() {
         use clap::Parser;
         let args = Cli::try_parse_from([
             "tidefsctl",
             "pool",
-            "mount",
+            "import",
             "testpool",
+            "--foreground",
+            "--mountpoint",
             "/mnt/tidefs",
+            "--devices",
+            "/dev/loop0",
             "--cluster-trusted-authority-identity",
             "/etc/tidefs/authority.identity",
         ]);
 
-        assert!(args.is_ok());
-        // `handle_mount` rejects trust records unless one of the two cluster
-        // modes is active. The shared authority flags must remain parseable
-        // for both owner and client mode, so this is a runtime mode boundary.
+        assert!(args.is_err());
     }
 
     #[test]

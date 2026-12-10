@@ -205,6 +205,10 @@ pub enum PoolCommand {
         #[command(flatten)]
         fuse: super::mount::InitialFuseArgs,
 
+        #[cfg(feature = "cluster")]
+        #[command(flatten)]
+        lease: super::mount::ClusterImportArgs,
+
         /// Request read-only import; this does not remount a live pool
         #[arg(long = "read-only")]
         read_only: bool,
@@ -276,84 +280,6 @@ pub enum PoolCommand {
         #[command(flatten)]
         runtime: crate::commands::mount::PoolMountRuntimeArgs,
 
-        #[cfg(feature = "cluster")]
-        /// Mount as an authenticated remote client of the exact Pool owner.
-        #[arg(
-            long = "cluster-client",
-            default_value_t = false,
-            conflicts_with_all = ["cluster", "devices"]
-        )]
-        cluster_client: bool,
-
-        #[cfg(feature = "cluster")]
-        /// Provisioned VFS_RPC candidate address. Repeat per trusted identity.
-        #[arg(
-            long = "cluster-vfs-rpc-addr",
-            requires = "cluster_client",
-            required_if_eq("cluster_client", "true"),
-            action = clap::ArgAction::Append
-        )]
-        cluster_vfs_rpc_addr: Vec<String>,
-
-        #[cfg(feature = "cluster")]
-        /// Expected Pool GUID as exactly 32 hexadecimal digits.
-        #[arg(
-            long = "cluster-pool-guid",
-            requires = "cluster_client",
-            required_if_eq("cluster_client", "true")
-        )]
-        cluster_pool_guid: Option<String>,
-
-        #[cfg(feature = "cluster")]
-        /// Request a cluster-authoritative mount.
-        #[arg(long = "cluster", default_value_t = false)]
-        cluster: bool,
-
-        #[cfg(feature = "cluster")]
-        /// Transport address of the storage node owning Pool lease authority.
-        #[arg(
-            long = "cluster-authority-addr",
-            required_if_eq_any([("cluster", "true"), ("cluster_client", "true")])
-        )]
-        cluster_authority_addr: Option<String>,
-
-        #[cfg(feature = "cluster")]
-        /// Local authenticated Control endpoint for Pool-backed inline VFS_RPC.
-        #[arg(
-            long = "cluster-vfs-rpc-bind",
-            requires = "cluster",
-            required_if_eq("cluster", "true")
-        )]
-        cluster_vfs_rpc_bind: Option<String>,
-
-        #[cfg(feature = "cluster")]
-        /// Host-local private credential for the Pool owner node.
-        #[arg(
-            long = "cluster-node-credential",
-            value_name = "PATH",
-            required_if_eq_any([("cluster", "true"), ("cluster_client", "true")])
-        )]
-        cluster_node_credential: Option<PathBuf>,
-
-        #[cfg(feature = "cluster")]
-        /// Exact storage-node identity trusted as Pool lease authority.
-        #[arg(
-            long = "cluster-trusted-authority-identity",
-            value_name = "PATH",
-            required_if_eq_any([("cluster", "true"), ("cluster_client", "true")])
-        )]
-        cluster_trusted_authority_identity: Option<PathBuf>,
-
-        #[cfg(feature = "cluster")]
-        /// Shareable VFS_RPC candidate identity. Repeat in address-pair order
-        /// for clients, or for each admitted peer on an owner.
-        #[arg(
-            long = "cluster-trusted-vfs-rpc-peer-identity",
-            value_name = "PATH",
-            action = clap::ArgAction::Append,
-            required_if_eq_any([("cluster", "true"), ("cluster_client", "true")])
-        )]
-        cluster_trusted_vfs_rpc_peer_identity: Vec<PathBuf>,
     },
 
     /// Run an integrity check through the live owner, or offline with explicit devices
@@ -562,6 +488,8 @@ pub fn handle_pool(cmd: PoolCommand) {
             exit_on_unmount,
             rebuild_only,
             fuse,
+            #[cfg(feature = "cluster")]
+            lease,
             read_only,
             lock_dir,
             encryption_envelope,
@@ -575,6 +503,8 @@ pub fn handle_pool(cmd: PoolCommand) {
             exit_on_unmount,
             rebuild_only,
             fuse,
+            #[cfg(feature = "cluster")]
+            lease,
             read_only,
             lock_dir,
             encryption_envelope,
@@ -657,24 +587,6 @@ pub fn handle_pool(cmd: PoolCommand) {
             encryption_passphrase,
             encryption_salt,
             runtime,
-            #[cfg(feature = "cluster")]
-            cluster_client,
-            #[cfg(feature = "cluster")]
-            cluster_vfs_rpc_addr,
-            #[cfg(feature = "cluster")]
-            cluster_pool_guid,
-            #[cfg(feature = "cluster")]
-            cluster,
-            #[cfg(feature = "cluster")]
-            cluster_authority_addr,
-            #[cfg(feature = "cluster")]
-            cluster_vfs_rpc_bind,
-            #[cfg(feature = "cluster")]
-            cluster_node_credential,
-            #[cfg(feature = "cluster")]
-            cluster_trusted_authority_identity,
-            #[cfg(feature = "cluster")]
-            cluster_trusted_vfs_rpc_peer_identity,
         } => {
             let target =
                 crate::parser::parse_filesystem_target(&pool_name).unwrap_or_else(|error| {
@@ -693,24 +605,7 @@ pub fn handle_pool(cmd: PoolCommand) {
                 encryption_passphrase,
                 encryption_salt,
                 runtime,
-                #[cfg(feature = "cluster")]
-                cluster_client,
-                #[cfg(feature = "cluster")]
-                cluster_vfs_rpc_addr,
-                #[cfg(feature = "cluster")]
-                cluster_pool_guid,
-                #[cfg(feature = "cluster")]
-                cluster,
-                #[cfg(feature = "cluster")]
-                cluster_authority_addr,
-                #[cfg(feature = "cluster")]
-                cluster_vfs_rpc_bind,
-                #[cfg(feature = "cluster")]
-                cluster_node_credential,
-                #[cfg(feature = "cluster")]
-                cluster_trusted_authority_identity,
-                #[cfg(feature = "cluster")]
-                cluster_trusted_vfs_rpc_peer_identity,
+                ..Default::default()
             });
         }
         PoolCommand::IntegrityCheck {
@@ -1138,6 +1033,8 @@ fn handle_pool_import(
     exit_on_unmount: bool,
     rebuild_only: bool,
     fuse: super::mount::InitialFuseArgs,
+    #[cfg(feature = "cluster")]
+    lease: super::mount::ClusterImportArgs,
     read_only: bool,
     lock_dir: Option<PathBuf>,
     encryption_envelope: Option<PathBuf>,
@@ -1176,6 +1073,8 @@ fn handle_pool_import(
         super::mount::serve_imported(
             pool_name, devices, mountpoint, read_only, encryption_envelope,
             fuse.into(), exit_on_unmount, rebuild_only,
+            #[cfg(feature = "cluster")]
+            lease,
         );
         return;
     }

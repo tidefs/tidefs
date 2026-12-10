@@ -909,6 +909,13 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
     },
     #[cfg(feature = "cluster")]
     CommandSurface {
+        path: "cluster fuse-client",
+        class: CommandClass::UserspaceHarness,
+        routing: RoutingSemantics::UserspaceHarness,
+        summary: "mount the authenticated VFS RPC frontend without opening local Pool members",
+    },
+    #[cfg(feature = "cluster")]
+    CommandSurface {
         path: "cluster identity create",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::NoLivePoolState,

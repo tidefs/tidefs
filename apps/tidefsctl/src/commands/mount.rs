@@ -792,6 +792,78 @@ fn build_cluster_client_mount(
     )
 }
 
+#[cfg(feature = "cluster")]
+#[derive(Args, Debug)]
+pub(crate) struct ClusterImportArgs {
+    /// Acquire a renewable Pool-owner lease before starting the root carrier
+    #[arg(long, requires_all = ["foreground", "mountpoint", "devices", "cluster_authority_addr", "cluster_vfs_rpc_bind", "cluster_node_credential", "cluster_trusted_authority_identity", "cluster_trusted_vfs_rpc_peer_identity"], conflicts_with_all = ["no_mount", "rebuild_only", "exit_on_unmount", "lock_dir", "json"])]
+    cluster: bool,
+    /// Authenticated Pool lease authority endpoint
+    #[arg(long, requires = "cluster")]
+    cluster_authority_addr: Option<String>,
+    /// Local endpoint that serves authenticated inline VFS requests
+    #[arg(long, requires = "cluster")]
+    cluster_vfs_rpc_bind: Option<String>,
+    /// Host-local owner credential
+    #[arg(long, requires = "cluster")]
+    cluster_node_credential: Option<PathBuf>,
+    /// Public identity of the lease authority
+    #[arg(long, requires = "cluster")]
+    cluster_trusted_authority_identity: Option<PathBuf>,
+    /// Trusted VFS client public identity, repeat for each admitted peer
+    #[arg(long, requires = "cluster")]
+    cluster_trusted_vfs_rpc_peer_identity: Vec<PathBuf>,
+}
+
+/// The remote frontend has no local member or local import mode.
+#[cfg(feature = "cluster")]
+#[derive(Args, Debug)]
+pub struct ClusterFuseClientArgs {
+    /// Existing mountpoint for the remote FUSE frontend
+    mountpoint: PathBuf,
+    /// Expected Pool GUID (32 hexadecimal digits)
+    #[arg(long)]
+    cluster_pool_guid: String,
+    /// Authenticated Pool lease authority endpoint
+    #[arg(long)]
+    cluster_authority_addr: String,
+    /// Host-local client credential
+    #[arg(long)]
+    cluster_node_credential: PathBuf,
+    /// Public identity of the lease authority
+    #[arg(long)]
+    cluster_trusted_authority_identity: PathBuf,
+    /// Candidate VFS endpoint; repeat in the order of the candidate identities
+    #[arg(long, required = true)]
+    cluster_vfs_rpc_addr: Vec<String>,
+    /// Candidate VFS public identity; repeat in endpoint order
+    #[arg(long, required = true)]
+    cluster_trusted_vfs_rpc_peer_identity: Vec<PathBuf>,
+}
+
+#[cfg(feature = "cluster")]
+pub(super) fn serve_cluster_fuse_client(args: ClusterFuseClientArgs) {
+    let _guard = super::authz::require_local_only("cluster fuse-client");
+    let args = PoolMountArgs {
+        mount_point: args.mountpoint,
+        cluster_client: true,
+        cluster_pool_guid: Some(args.cluster_pool_guid),
+        cluster_authority_addr: Some(args.cluster_authority_addr),
+        cluster_node_credential: Some(args.cluster_node_credential),
+        cluster_trusted_authority_identity: Some(args.cluster_trusted_authority_identity),
+        cluster_vfs_rpc_addr: args.cluster_vfs_rpc_addr,
+        cluster_trusted_vfs_rpc_peer_identity: args.cluster_trusted_vfs_rpc_peer_identity,
+        filesystem: "root".into(),
+        ..Default::default()
+    };
+    if let Err(error) = build_cluster_client_mount(&args)
+        .and_then(tidefs_posix_filesystem_adapter_daemon::run_cluster_vfs_rpc_mount)
+    {
+        eprintln!("tidefsctl cluster fuse-client: {error}");
+        process::exit(1);
+    }
+}
+
 /// Handle `tidefsctl pool mount`.
 ///
 /// 1. Import explicit `--devices` when starting a not-yet-imported pool.
@@ -810,6 +882,7 @@ pub(super) fn serve_imported(
     runtime: PoolMountRuntimeArgs,
     exit_on_unmount: bool,
     rebuild_only: bool,
+    #[cfg(feature = "cluster")] lease: ClusterImportArgs,
 ) {
     let mount = mountpoint.is_some();
     start_userspace(
@@ -822,6 +895,18 @@ pub(super) fn serve_imported(
             read_only,
             rebuild_only,
             runtime,
+            #[cfg(feature = "cluster")]
+            cluster: lease.cluster,
+            #[cfg(feature = "cluster")]
+            cluster_authority_addr: lease.cluster_authority_addr,
+            #[cfg(feature = "cluster")]
+            cluster_vfs_rpc_bind: lease.cluster_vfs_rpc_bind,
+            #[cfg(feature = "cluster")]
+            cluster_node_credential: lease.cluster_node_credential,
+            #[cfg(feature = "cluster")]
+            cluster_trusted_authority_identity: lease.cluster_trusted_authority_identity,
+            #[cfg(feature = "cluster")]
+            cluster_trusted_vfs_rpc_peer_identity: lease.cluster_trusted_vfs_rpc_peer_identity,
             ..PoolMountArgs::default()
         },
         mount,
@@ -841,25 +926,6 @@ fn start_userspace(
         eprintln!("tidefsctl pool {operation}: {error}");
         process::exit(1);
     });
-
-    #[cfg(feature = "cluster")]
-    if args.cluster_client {
-        let config = build_cluster_client_mount(&args).unwrap_or_else(|error| {
-            eprintln!("tidefsctl pool {operation}: {error}");
-            process::exit(1);
-        });
-        println!(
-            "mounting authenticated clustered Pool client at {}",
-            args.mount_point.display()
-        );
-        if let Err(error) =
-            tidefs_posix_filesystem_adapter_daemon::run_cluster_vfs_rpc_mount(config)
-        {
-            eprintln!("tidefsctl pool {operation}: {error}");
-            process::exit(1);
-        }
-        return;
-    }
 
     #[cfg(feature = "cluster")]
     if !args.cluster
@@ -1299,7 +1365,12 @@ fn start_userspace(
 
     // The rebuild carrier cannot serve ordinary namespace mutations or
     // independent mount requests. Keep its original read-only lifetime.
-    let run = if managed_root && !args.rebuild_only {
+    // Lease-authorized imports retain their existing carrier/lease teardown.
+    #[cfg(feature = "cluster")]
+    let clustered = args.cluster;
+    #[cfg(not(feature = "cluster"))]
+    let clustered = false;
+    let run = if managed_root && !args.rebuild_only && !clustered {
         tidefs_posix_filesystem_adapter_daemon::run_imported_pool(config, mount, exit_on_unmount)
     } else {
         tidefs_posix_filesystem_adapter_daemon::run_mount(config)

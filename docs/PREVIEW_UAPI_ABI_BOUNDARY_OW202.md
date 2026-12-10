@@ -151,6 +151,7 @@ Command groups must not claim stronger stability than the class recorded here:
 | `pool integrity-check` | `operator-diagnostic` | `live-owner-or-offline-input` | `unguarded` | `visible` | run live-owner or explicit-device integrity diagnostics |
 | `kernel status` | `operator-diagnostic` | `passive-diagnostic` | `unguarded` | `visible` | passively inspect the declared kernel control endpoint |
 | `diag` | `operator-diagnostic` | `passive-diagnostic` | `unguarded` | `visible` | collect a redacted diagnostic support bundle |
+| `cluster fuse-client` | `userspace-harness` | `userspace-harness` | `local-only` | `visible` | mount the authenticated VFS RPC frontend without opening local Pool members |
 | `cluster identity create` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | create a host-local node credential and separate shareable public identity |
 | `cluster pool create` | `prototype` | `prototype-only` | `unguarded` | `visible` | prototype clustered pool creation; not final distributed operator UAPI |
 | `cluster placement exercise` | `development-diagnostic` | `development-exercise` | `unguarded` | `visible` | development diagnostic exercise for placement-map code |

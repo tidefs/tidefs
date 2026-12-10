@@ -161,10 +161,11 @@ copy semantics. A source-order edge alone is not evidence of a lock cycle.
 
 ## Clustered POSIX: Pool custody, synchronous RPC, and local advisory locks
 
-Source pass at `284e04985`. The `cluster` build exposes two separate
-[`pool mount` routes](../../apps/tidefsctl/src/commands/mount.rs): `--cluster`
-imports under a renewable Pool-owner lease and can host a VFS_RPC endpoint;
-`--cluster-client` mounts a remote frontend with no local import. The
+The `cluster` build separates the two
+[FUSE routes](../../apps/tidefsctl/src/commands/mount.rs):
+`pool import --cluster --foreground --mountpoint <dir> --devices <members>`
+imports under a renewable Pool-owner lease and serves a VFS RPC endpoint.
+`cluster fuse-client` mounts a remote frontend with no local import. The
 [frontend constructor](../../apps/tidefs-posix-filesystem-adapter-daemon/src/lib.rs)
 authenticates the observed owner, then uses the ordinary FUSE adapter over
 `VfsDispatchEngineBridge<ClusterVfsRpcClient>`, with the Strict profile

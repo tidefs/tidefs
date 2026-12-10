@@ -55,6 +55,9 @@ const CLUSTER_EXERCISE_PRODUCT_RECOVERY_CLOSURE: bool = false;
 
 #[derive(Subcommand, Debug)]
 pub enum ClusterCommand {
+    /// Mount the authenticated VFS RPC frontend without importing a local Pool
+    FuseClient(super::mount::ClusterFuseClientArgs),
+
     /// Serve a control-only or enrolled filesystem voter in the foreground
     Voter(quorum::Args),
 
@@ -227,6 +230,7 @@ pub enum ClusterHealCommand {
 
 pub fn handle_cluster(cmd: ClusterCommand) {
     match cmd {
+        ClusterCommand::FuseClient(args) => super::mount::serve_cluster_fuse_client(args),
         ClusterCommand::Voter(args) => {
             if let Err(e) = quorum::run(args) {
                 eprintln!("cluster voter: {e}");

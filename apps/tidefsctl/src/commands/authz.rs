@@ -161,6 +161,8 @@ const LOCAL_ONLY_COMMANDS: &[&str] = &[
     "storage-intent policy clear",
     #[cfg(feature = "cluster")]
     "cluster identity create",
+    #[cfg(feature = "cluster")]
+    "cluster fuse-client",
     "defrag",
 ];
 
