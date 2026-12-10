@@ -144,14 +144,16 @@ static void observe_checkpoint_batch(int fd, const unsigned char *buf, size_t co
 {
     enum { HEADER = 96, OVERHEAD = HEADER + 16 + 112 };
     if (count < 2 * OVERHEAD + HEADER || memcmp(buf, "VLOSREC1", 8)) return;
+    int require_mirror = access("/require-mirror-batch", F_OK) == 0;
     int count_root = access("/count-prepared-root-readback", F_OK) == 0;
     int want_prefix = count_root || access("/mixed-single-prefix", F_OK) == 0;
     size_t root = 0, records = 0;
     const unsigned char *dependency = NULL;
     uint64_t first_birth = le64_at(buf + 16);
     // Walk only complete physical record frames. A user payload that
-    // contains matching magic cannot arm the checkpoint witness.
-    if (want_prefix) {
+    // contains matching magic cannot arm the checkpoint witness. A mirror
+    // write may start with the root or with dependency/receipt pairs.
+    if (want_prefix || (require_mirror && !is_pool_root(buf + HEADER, count - HEADER))) {
         while (root < count - HEADER) {
             size_t remaining = count - HEADER - root;
             const unsigned char *candidate = buf + root;
@@ -190,7 +192,7 @@ static void observe_checkpoint_batch(int fd, const unsigned char *buf, size_t co
     struct stat target, opened;
     const char *member = access("/cut-on-b", F_OK) == 0 ? "/dev/vdb" : "/dev/vda";
     if (stat(member, &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode)) _exit(37);
-    if (access("/require-mirror-batch", F_OK) == 0) {
+    if (require_mirror) {
         struct stat left, right;
         if (stat("/dev/vda", &left) || stat("/dev/vdb", &right)) _exit(73);
         int member = opened.st_rdev == left.st_rdev ? 0 : opened.st_rdev == right.st_rdev ? 1 : -1;
