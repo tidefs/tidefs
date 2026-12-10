@@ -14808,6 +14808,11 @@ release. Nomination limits and selector publication are unchanged. This
 measures positioned transfers, not latency. Trace and test report SHA-256:
 `739afe88b4cce31edf84377155747fd2a2836e049b5424c19c1659b47a9d1b5f`.
 
+**Taken — session 926a, standalone checkpoint receipt custody.** Check the
+live raw member's receipt selectors before online inventory installation;
+a verified mismatch must not let the live owner spend the predecessor's
+history. Exercise a disposable Linux member and exact cold recovery.
+
 **Standalone idle admission remains unqualified.** On a release build of
 `5a6246b1a`, three alternating pairs ran 160 direct 4 KiB QD1 overwrites
 with an `fsync` after each write. Both used fresh 8 MiB volumes on equivalent
