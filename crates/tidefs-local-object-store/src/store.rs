@@ -1113,6 +1113,39 @@ static CHECKSUM_READBACK_WORKERS: ChecksumReadbackWorkers = ChecksumReadbackWork
     pool: Mutex::new(None),
 };
 
+impl ChecksumReadbackWorkers {
+    fn try_install<T: Send>(
+        &self,
+        budget: &crate::worker_budget::WorkerBudget,
+        desired: usize,
+        job: impl FnOnce() -> T + Send,
+    ) -> Option<T> {
+        let target = budget.limit(desired);
+        if target < 2 {
+            return None;
+        }
+        let mut slot = self.pool.try_lock().ok()?;
+        // Retry smaller exact reservations after a miss. Each attempt rolls
+        // back before the next, including partially locked host slots.
+        let (target, _permit) = (2..=target)
+            .rev()
+            .find_map(|width| budget.try_reserve(width).map(|permit| (width, permit)))?;
+        if slot
+            .as_ref()
+            .is_none_or(|pool| pool.current_num_threads() != target)
+        {
+            // The preceding batch has joined before any replacement.
+            *slot = None;
+            *slot = rayon::ThreadPoolBuilder::new()
+                .num_threads(target)
+                .thread_name(|id| format!("tidefs-csum-{id}"))
+                .build()
+                .ok();
+        }
+        slot.as_ref().map(|pool| pool.install(job))
+    }
+}
+
 fn verify_readback_records<T: Sync>(
     records: &[T],
     verify_record: impl Fn(&T) -> Result<()> + Sync,
@@ -1120,39 +1153,19 @@ fn verify_readback_records<T: Sync>(
     budget: &crate::worker_budget::WorkerBudget,
     desired: usize,
 ) -> Result<()> {
-    let target = budget.limit(desired);
-    if target >= 2 {
-        if let Ok(mut slot) = workers.pool.try_lock() {
-            // Try smaller exact reservations after a miss. Each attempt
-            // rolls back before the next, including partially locked host slots.
-            if let Some((target, _permit)) = (2..=target).rev().find_map(|width| {
-                budget.try_reserve(width).map(|permit| (width, permit))
-            }) {
-                if slot.as_ref().is_none_or(|pool| pool.current_num_threads() != target) {
-                    // The preceding batch has joined before any replacement.
-                    *slot = None;
-                    *slot = rayon::ThreadPoolBuilder::new()
-                        .num_threads(target)
-                        .thread_name(|id| format!("tidefs-csum-{id}"))
-                        .build()
-                        .ok();
-                }
-                if let Some(pool) = slot.as_ref() {
-                    return pool.install(|| {
-                        // Find the first error in physical order without
-                        // allocating a result per record or joining waves.
-                        match records
-                            .par_iter()
-                            .with_min_len(CHECKSUM_READBACK_MIN_RECORDS_PER_TASK)
-                            .find_map_first(|record| verify_record(record).err())
-                        {
-                            Some(error) => Err(error),
-                            None => Ok(()),
-                        }
-                    });
-                }
-            }
+    if let Some(result) = workers.try_install(budget, desired, || {
+        // Find the first error in physical order without allocating a result
+        // per record or joining waves.
+        match records
+            .par_iter()
+            .with_min_len(CHECKSUM_READBACK_MIN_RECORDS_PER_TASK)
+            .find_map_first(|record| verify_record(record).err())
+        {
+            Some(error) => Err(error),
+            None => Ok(()),
         }
+    }) {
+        return result;
     }
     for record in records {
         verify_record(record)?;
@@ -8212,11 +8225,72 @@ impl LocalObjectStore {
         }
         let mut first = [0; 32];
         first[..8].copy_from_slice(&crate::POOL_PLACEMENT_RECEIPT_KEY_PREFIX);
-        for (&key, &location) in self.index.read().unwrap().range(ObjectKey::from_bytes32(first)..) {
-            if !crate::is_pool_placement_receipt_key(key) {
+        let index = self.index.read().unwrap();
+        let mut locations = index
+            .range(ObjectKey::from_bytes32(first)..)
+            .take_while(|(key, _)| crate::is_pool_placement_receipt_key(**key))
+            .map(|(&key, &location)| (key, location));
+        const WAVE: usize = 256;
+        const MIN_INVENTORY: usize = 1024;
+        let desired = *CHECKSUM_READBACK_THREADS;
+        if desired < 2
+            || self.options.worker_budget.limit(desired) < 2
+            || !self.prepublication_readback_records.is_empty()
+            || locations.clone().nth(MIN_INVENTORY - 1).is_none()
+        {
+            return locations
+                .try_for_each(|(key, location)| visit(key, &self.read_location(location)?));
+        }
+        let Some(capacity) = self.block_device_capacity else {
+            return locations
+                .try_for_each(|(key, location)| visit(key, &self.read_location(location)?));
+        };
+        let (file, path, data_end) = (
+            &self.current_file,
+            self.root.as_path(),
+            capacity.saturating_sub(POOL_LABEL_SIZE as u64),
+        );
+        let mut wave = Vec::with_capacity(WAVE);
+        let mut checked = Vec::with_capacity(WAVE);
+        loop {
+            wave.clear();
+            wave.extend(locations.by_ref().take(WAVE));
+            if wave.is_empty() {
                 break;
             }
-            visit(key, &self.read_location(location)?)?;
+            // This borrows only the immutable handle and exact indexed
+            // locations. Small reads admit at most 1 KiB of frame bytes per
+            // row and verify through the normal decoder. No receipt effect
+            // or mutable Store state goes into the worker pool.
+            let joined =
+                CHECKSUM_READBACK_WORKERS.try_install(&self.options.worker_budget, desired, || {
+                    wave.par_iter()
+                        .with_min_len(CHECKSUM_READBACK_MIN_RECORDS_PER_TASK)
+                        .map(|&(_, location)| {
+                            Self::try_read_small_raw_record(file, path, location, data_end)
+                        })
+                        .collect_into_vec(&mut checked);
+                });
+            if joined.is_none() {
+                // No reservation or a busy worker pool: don't wait for it.
+                return wave
+                    .iter()
+                    .copied()
+                    .chain(locations)
+                    .try_for_each(|(key, location)| visit(key, &self.read_location(location)?));
+            }
+            for ((key, location), candidate) in wave.iter().copied().zip(checked.drain(..)) {
+                if let Some(result) = candidate {
+                    Self::validate_indexed_payload_offset(location)?;
+                    let (stored, compression) = result?;
+                    let raw = Self::decode_location_payload(location, stored, compression)?;
+                    visit(key, &raw)?;
+                } else {
+                    // Oversized/short reads retain the exact normal Store
+                    // path and its error at this position in receipt order.
+                    visit(key, &self.read_location(location)?)?;
+                }
+            }
         }
         Ok(())
     }
@@ -11225,7 +11299,7 @@ impl LocalObjectStore {
         Ok(())
     }
 
-    fn read_location_stored_payload(&self, location: ObjectLocation) -> Result<(Vec<u8>, u8)> {
+    fn validate_indexed_payload_offset(location: ObjectLocation) -> Result<()> {
         let expected_payload_offset = checked_record_offset(
             location.record_offset,
             RECORD_HEADER_LEN_U64,
@@ -11240,6 +11314,11 @@ impl LocalObjectStore {
             });
         }
 
+        Ok(())
+    }
+
+    fn read_location_stored_payload(&self, location: ObjectLocation) -> Result<(Vec<u8>, u8)> {
+        Self::validate_indexed_payload_offset(location)?;
         if self.block_device_mode {
             let path = &self.root;
             let data_end = self
