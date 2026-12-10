@@ -6331,11 +6331,15 @@ Linux `7.0.0-44-generic`. The [standalone sibling gate](../validation/power-cut/
 killed QEMU after both syncs returned. A fresh guest recovered every written
 page and the zero guards on both volumes, then exported cleanly. The same
 package passed the volume-map growth cut, exact reopen, shrink/regrow and
-snapshot rollback. `PoolPayloadAdmission.v` checks the bound assuming the
-current geometry and Pool append prices, not physical placement or device
-flush behavior. No on-media layout, flush order or throughput claim.
-Sparse recovery log SHA-256:
-`47e62d7bb0eab9599236af73c329cf8d524b90564661e5cc8c00636bf26b41c4`.
+snapshot rollback. With FUSE and ublk sharing another small Pool, an
+accepted ublk write synced after 512 competing FUSE overwrites; both
+carriers reopened with exact bytes after clean export.
+`PoolPayloadAdmission.v` checks the bound assuming the current geometry and
+Pool append prices, not physical placement or device flush behavior. No
+on-media layout, flush order or throughput claim. Sparse recovery and mixed
+reopen log SHA-256 respectively:
+`47e62d7bb0eab9599236af73c329cf8d524b90564661e5cc8c00636bf26b41c4`,
+`4dc08c42596e7ac4bde6c86241392ab1d1af02138a783acc742f55ffd123d2f6`.
 
 On a single 96 MiB member, recovery also passed with two mounted
 filesystems competing with a named volume, and with a file overwrite that
