@@ -495,6 +495,15 @@ Proof. destruct sparse; cbn; intuition discriminate. Qed.
 Definition partial_chunk_byte (old patch : nat -> nat) start len i :=
   if (start <=? i) && (i <? start + len) then patch (i - start) else old i.
 
+Theorem one_sided_chunk_overwrite_preserves_unwritten_bytes old patch start len i :
+  i < start \/ start + len <= i ->
+  partial_chunk_byte old patch start len i = old i.
+Proof.
+  unfold partial_chunk_byte. intros [Prefix | Suffix].
+  - apply Nat.leb_gt in Prefix. now rewrite Prefix.
+  - apply Nat.ltb_ge in Suffix. now rewrite Suffix, andb_false_r.
+Qed.
+
 Theorem detached_partial_chunk_matches_guarded
     old captured patch start len i verified live_birth :
   (verified && live_birth)%bool = true ->

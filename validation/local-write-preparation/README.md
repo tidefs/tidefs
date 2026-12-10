@@ -109,8 +109,9 @@ Use `--manifest-gate receipt` or `--manifest-gate receipt-second` to hold
 the first or second read of its exact placement receipt instead. The fixture
 finds its offset before arming.
 
-For `overwrite-interior-crossing`, `--manifest-gate chunk-receipt` instead
-holds the receipt of the predecessor chunk at the start of the overwrite.
+For `overwrite-interior-crossing`, `overwrite-chunk-prefix`, or
+`overwrite-chunk-suffix`, `--manifest-gate chunk-receipt` holds the receipt
+of the predecessor chunk at the start of the overwrite.
 Reopen checks the whole file, including the untouched bytes on both sides.
 
 Use the encoder gate with `--extents overwrite-interior-hole` to patch a

@@ -33,7 +33,8 @@ LARGE_OVERWRITE = hashlib.shake_256(b"a larger file image").digest(768 << 10)
 LARGE_PREVIOUS = hashlib.shake_256(b"the larger predecessor").digest(len(LARGE_OVERWRITE))
 TAIL_SIZE = 320 << 10
 TAIL_OVERWRITES = ("overwrite-tail", "overwrite-tail-partial")
-INTERIOR_OVERWRITES = ("overwrite-interior-chunk", "overwrite-interior-crossing", "overwrite-interior-wide")
+CHUNK_EDGES = ("overwrite-chunk-prefix", "overwrite-chunk-suffix")
+INTERIOR_OVERWRITES = ("overwrite-interior-chunk", "overwrite-interior-crossing", "overwrite-interior-wide", *CHUNK_EDGES)
 DATA_TO_HOLE = ("overwrite-data-to-hole", "overwrite-data-to-hole-zero")
 INTERIOR_HOLES = ("overwrite-interior-hole", "overwrite-interior-hole-zero", "overwrite-interior-hole-crossing", *DATA_TO_HOLE)
 INTERIOR_MEMBER_READS = (*INTERIOR_OVERWRITES, "overwrite-interior-hole-crossing", *DATA_TO_HOLE)
@@ -64,6 +65,9 @@ def ranges(shape):
 def overwrite(shape):
     if shape == "overwrite-data-to-hole-zero":
         return [(160 << 10, CHILD[160 << 10:256 << 10] + bytes(32 << 10))]
+    if shape in CHUNK_EDGES:
+        start, end = ((128, 160) if shape == "overwrite-chunk-prefix" else (224, 256))
+        return [(start << 10, CHILD[start << 10:end << 10])]
     if shape in (*INTERIOR_OVERWRITES, *INTERIOR_HOLES):
         start = 160 << 10
         if shape == "overwrite-interior-wide":
@@ -583,7 +587,7 @@ if __name__ == "__main__":
         parser.add_argument("--member-read-gate", type=Path, help="use local-read-progress/stall.c's pread gate")
         parser.add_argument("--manifest-gate", nargs="?", const="second",
                             choices=("first", "second", "receipt", "receipt-second", "chunk-receipt"),
-                            help="hold a manifest body/receipt read, or the crossing's first chunk receipt")
+                            help="hold a manifest body/receipt read, or the first affected chunk's receipt")
         geometry = parser.add_mutually_exclusive_group()
         geometry.add_argument("--sparse", action="store_true", help="write one child extent after a leading hole")
         geometry.add_argument("--extents", choices=(*EXTENTS_KIB, *OVERWRITES, *APPENDS, *EXTENSIONS),
@@ -592,8 +596,8 @@ if __name__ == "__main__":
         if (args.child_sync != "close" or args.sparse or args.extents) and args.mode not in ("plain", "serial", "overlap"):
             parser.error("--child-sync, --sparse and --extents apply to plain, serial, and overlap")
         if args.manifest_gate:
-            if args.manifest_gate == "chunk-receipt" and args.extents != "overwrite-interior-crossing":
-                parser.error("--manifest-gate chunk-receipt requires overwrite-interior-crossing")
+            if args.manifest_gate == "chunk-receipt" and args.extents not in ("overwrite-interior-crossing", *CHUNK_EDGES):
+                parser.error("--manifest-gate chunk-receipt requires a crossing or one-sided chunk overwrite")
             if not args.member_read_gate or args.mode not in ("serial", "overlap") or args.extents not in (
                 *INTERIOR_OVERWRITES, *INTERIOR_HOLES, "overwrite-chunk", "overwrite-disjoint", "regrow-from-zero",
                 *APPENDS, "extend-sparse", "extend-suffix-over-limit",
