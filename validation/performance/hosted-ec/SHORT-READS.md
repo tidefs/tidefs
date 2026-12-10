@@ -38,3 +38,6 @@ The runtime remains private. The checks cover clean plain chunks on
 read-only imports, not dirty or transformed chunks, kernel writeback-cache,
 or all normal FUSE reads. This is a dispatch and progress check, not an
 OpenZFS throughput comparison.
+
+The [read framing follow-up](READ-FRAMING.md) tests moving one media read
+out of the admission step.
