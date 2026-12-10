@@ -61,7 +61,7 @@ def guest(opts, disk, phase):
             '-m', '768', '-no-user-config', '-nodefaults', '-display', 'none', '-nic', 'none',
             '-monitor', 'none', '-serial', 'stdio', '-no-reboot', '-kernel', opts.kernel,
             '-initrd', opts.artifacts / 'boot.cpio.gz',
-            '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 tidefs_nfw={phase}',
+            '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 tidefs_nfw={phase} tidefs_nfw_drain={int(opts.drain)}',
             '-drive', f'if=none,id=member,format=raw,file={disk},cache=none',
             '-device', 'virtio-blk-pci,drive=member,serial=tidefs-nfw-scratch']
 
@@ -80,9 +80,9 @@ def sole(log, prefix):
     return selected[0]
 
 
-def disk_delta(log, prefix):
+def disk_delta(log, prefix, start="before", end="after"):
     before, after = ([int(x) for x in sole(log, prefix + tag + ' ').split()]
-                     for tag in ('before', 'after'))
+                     for tag in (start, end))
     delta = {name: after[i] - before[i] for name, i in COUNTERS.items()}
     if any(v < 0 for v in delta.values()):
         raise RuntimeError('lower disk counters went backwards')
@@ -115,8 +115,9 @@ def sample(opts, dst, arm, cut_at_ack):
         image.truncate(128 * 1024 * 1024)
     sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
     cut = dst / 'write.console'
-    cut_at_ack(guest(opts, disk, arm + '-cut'), cut, b'NFW:overwrite-fsynced',
-               event_label=b'NFW-host: SIGKILL QEMU after file fsync')
+    marker = b'NFW:overwrite-drained' if opts.drain else b'NFW:overwrite-fsynced'
+    cut_at_ack(guest(opts, disk, arm + '-cut'), cut, marker,
+               event_label=b'NFW-host: SIGKILL QEMU after ' + marker.removeprefix(b'NFW:'))
     log = lines(cut)
     if any(line.startswith('NFW:exit=') for line in log):
         raise RuntimeError('guest exited instead of being cut')
@@ -128,11 +129,24 @@ def sample(opts, dst, arm, cut_at_ack):
     if arm != 'zfs':
         setup = (int(sole(log, 'NFW:setup-ns=')) / 1e6,
                  int(sole(log, 'NFW:member-sectors=')), disk_delta(log, 'NFW:lower-setup-'))
+    prepare = None
+    if log.count('NFW:prefix-member-byte-identical') != (arm == 'prefix'):
+        raise RuntimeError(f'unexpected prefix preparation in {cut}')
+    if arm == 'prefix':
+        prepare = (int(sole(log, 'NFW:prepare-ns=')) / 1e6,
+                   int(sole(log, 'NFW:prefix-sectors=')), disk_delta(log, 'NFW:lower-prepare-'))
     report = sole(log, 'NFW:elapsed-ns=')
     elapsed, p95, writes, total = map(int, re.fullmatch(r'(\d+) p95-ns=(\d+) writes=(\d+) bytes=(\d+)', report).groups())
     if (writes, total) != (96, 96 * 4032) or not 0 < p95 <= elapsed:
         raise RuntimeError('unexpected workload counters or duration')
     delta = disk_delta(log, 'NFW:lower-')
+    drain = None
+    if opts.drain:
+        drain_ns, whole = map(int, re.fullmatch(r'(\d+) whole-ns=(\d+)', sole(log, 'NFW:drain-ns=')).groups())
+        if not 0 < drain_ns <= whole - elapsed:
+            raise RuntimeError('invalid combined workload and drain window')
+        drain = (total * 1e9 / whole / 2**20, drain_ns / 1e6,
+                 disk_delta(log, 'NFW:lower-', 'before', 'drained'))
     recovery = dst / 'recovery.console'
     with recovery.open('xb') as out:
         sp.run(guest(opts, disk, arm + '-recover'), stdin=sp.DEVNULL, stdout=out,
@@ -140,7 +154,7 @@ def sample(opts, dst, arm, cut_at_ack):
     got = lines(recovery)
     if got.count('NFW:recovered-exact-bytes') != 1 or got.count('NFW:exit=0') != 1:
         raise RuntimeError(f'no cold recovery in {recovery}')
-    return total * 1e9 / elapsed / 2**20, p95 / 1e6, delta, setup
+    return total * 1e9 / elapsed / 2**20, p95 / 1e6, delta, setup, prepare, drain
 
 
 def main():
@@ -152,6 +166,9 @@ def main():
     modes.add_argument('--zero-failure', action='store_true', help='cut after ENOSPC in zero initialization')
     modes.add_argument('--prewritten-control', action='store_true',
                         help='compare normal versus prewritten ext4 slots; diagnostic only')
+    modes.add_argument('--prefix-control', action='store_true',
+                        help='compare sparse and prefix-prepared TideFS to OpenZFS')
+    parser.add_argument('--drain', action='store_true', help='include the final stable drain before the VM cut')
     opts = parser.parse_args()
     if ',' in str(opts.artifacts):
         parser.error('QEMU disk path cannot contain a comma')
@@ -164,20 +181,35 @@ def main():
         save_digests(opts, sorted(opts.artifacts.glob('*.console')))
         return
     arms = ('tidefs', 'prewritten') if opts.prewritten_control else (
-        ('tidefs', 'zero-create', 'zfs') if opts.zero_create else ('tidefs', 'zfs'))
+        ('tidefs', 'zero-create', 'zfs') if opts.zero_create else
+        ('tidefs', 'prefix', 'zfs') if opts.prefix_control else ('tidefs', 'zfs'))
     samples = {arm: [] for arm in arms}
+    drained = {arm: [] for arm in arms}
     for i in range(1, 4):
-        for arm in samples:
+        order = arms[i-1:] + arms[:i-1] if opts.prefix_control else arms
+        for arm in order:
             dst = opts.artifacts / f'{i}-{arm}'
             dst.mkdir()
-            rate, tail, delta, setup = sample(opts, dst, arm, helpers['cut_at_ack'])
+            rate, tail, delta, setup, prepare, drain = sample(opts, dst, arm, helpers['cut_at_ack'])
             samples[arm].append((rate, tail))
             print(f'{i} {arm}: {rate:.4f} MiB/s, p95 {tail:.3f} ms, lower {delta}; cold recovery passed', flush=True)
             if setup:
                 ms, sectors, io = setup
                 print(f'{i} {arm}: create {ms:.3f} ms, allocated sectors {sectors}, lower {io}', flush=True)
+            if prepare:
+                ms, sectors, io = prepare
+                print(f'{i} {arm}: prepare {ms:.3f} ms, allocated sectors {sectors}, lower {io}', flush=True)
+            if drain:
+                rate, ms, io = drain
+                drained[arm].append((rate, ms))
+                bill = (96 * 4032 / 2**20) / ((96 * 4032 / 2**20) / rate + (prepare[0] / 1e3 if prepare else 0))
+                print(f'{i} {arm}: whole {rate:.4f} MiB/s, drain {ms:.3f} ms, lower {io}; '
+                      f'whole plus preparation {bill:.4f} MiB/s', flush=True)
     for arm, pairs in samples.items():
         for metric, series in zip(('MiB/s', 'p95 ms'), zip(*pairs)):
+            mid = statistics.median(series)
+            print(f'{arm}: median {mid:.4f} {metric}, spread {(max(series)-min(series))/mid:.2%}')
+        for metric, series in zip(('whole MiB/s', 'drain ms'), zip(*drained[arm])):
             mid = statistics.median(series)
             print(f'{arm}: median {mid:.4f} {metric}, spread {(max(series)-min(series))/mid:.2%}')
     save_digests(opts, sorted(opts.artifacts.glob('*/*.console')))

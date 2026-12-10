@@ -42,3 +42,21 @@ existing member without changing any bytes. `--zero-failure` uses an ext4
 image too small for initialization, cuts after `ENOSPC`, and verifies that
 the entire partial file reads as zeros and cannot be opened as a pool after
 a cold boot.
+
+Use `--prefix-control` to compare sparse TideFS, an 8 MiB prepared prefix,
+and OpenZFS. After seeding through FUSE and while the scratch member is
+closed, the fixture reads the prefix and writes the identical bytes back to
+that range. It syncs the member, confirms that ext4 allocated less than
+16 MiB, and checks the full member hash against the pre-write hash. This
+isolates the cost of first writes into sparse ext4 blocks without writing
+all 64 MiB. It is not a procedure for modifying a live member.
+
+Run once without `--drain` for the cut after the final file acknowledgement
+and once with `--drain` for the same workload plus a final stable boundary.
+TideFS executes `sync -f /mnt`; OpenZFS executes `zpool sync nativebench`.
+Both then execute `sync -f /work` before the cut and recover on the same
+media. The workload and drain clocks share one monotonic start. The
+separate preparation time and lower I/O cover the prefix write and sync,
+not the fixture's copying into RAM or hashing for verification. The `whole
+plus preparation` estimate adds that write-and-sync time back to the batch
+and drain, not pool creation or verifier work.
