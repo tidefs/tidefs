@@ -1779,7 +1779,19 @@ impl LocalObjectStore {
                 window.clear();
             }
             let mut read = |dest: &mut [u8], offset, dense| {
-                let exact = |dest: &mut [u8], at| framing_read.read_at(file, dest, at);
+                let exact = |dest: &mut [u8], at| {
+                    match framing_read.read_at(file, dest, at) {
+                        // This is a read of the same predecessor bytes, before
+                        // any staging. Retry just one signal interruption; the
+                        // later selector checks and writes remain single-attempt.
+                        Err(error) if matches!(framing_read, RawPositionedIo::SingleAttempt)
+                            && error.kind() == io::ErrorKind::Interrupted =>
+                        {
+                            framing_read.read_at(file, dest, at)
+                        }
+                        result => result,
+                    }
+                };
                 match (&mut window, dense) {
                     (Some(window), true) => window.read_at(offset, dest, range.end, exact),
                     _ => exact(dest, offset),
@@ -10173,6 +10185,13 @@ impl LocalObjectStore {
             true,
             predecessor_read,
         )?;
+        if end != self.current_offset
+            || history != self.history
+            || retired != self.retired_raw_births
+            || sequence != self.next_sequence
+        {
+            return Err(self.raw_checkpoint_prefix_changed(online));
+        }
         let receipt_check = if check_live_predecessor {
             let key = crate::pool::canonical_root_receipt_key();
             RawReceiptLocationCheck::Expect(receipt_selection, self.index_location(&key))
@@ -10187,15 +10206,8 @@ impl LocalObjectStore {
                 self.fence_raw_checkpoint_predecessor();
             }
         })?;
-        if end != self.current_offset
-            || index != *self.index.read().unwrap()
-            || history != self.history
-            || retired != self.retired_raw_births
-            || sequence != self.next_sequence
-        {
-            return Err(StoreError::InvalidOptions {
-                reason: "durable raw prefix does not match checkpoint inventory",
-            });
+        if index != *self.index.read().unwrap() {
+            return Err(self.raw_checkpoint_prefix_changed(online));
         }
         let mut installed = Vec::with_capacity(copies.len());
         for (from, to) in copies.iter().copied() {
@@ -10218,6 +10230,16 @@ impl LocalObjectStore {
         self.retired_raw_births = retained_retirements;
         self.receipt_bound_physical_lifetimes = lifetimes;
         Ok((checkpoint_bytes, omitted))
+    }
+
+    fn raw_checkpoint_prefix_changed(&mut self, online: bool) -> StoreError {
+        // Another append at the in-memory frontier may be invisible to replay.
+        if online {
+            self.fence_raw_checkpoint_predecessor();
+        }
+        StoreError::InvalidOptions {
+            reason: "durable raw prefix does not match checkpoint inventory",
+        }
     }
 
     fn fence_raw_checkpoint_predecessor(&mut self) {
@@ -16614,6 +16636,76 @@ mod block_device_open_tests {
     #[test]
     fn raw_checkpoint_fences_a_changed_predecessor_before_following_it() {
         raw_checkpoint_untouched_window_case(true);
+    }
+
+    #[test]
+    fn raw_checkpoint_fences_a_divergent_replayed_prefix() {
+        let dir = tempdir().unwrap();
+        let mut image = dir.path().join("member.img");
+        File::create(&image).unwrap().set_len(64 << 20).unwrap();
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_CHECKPOINT_PREFIX_MEMBER") {
+            use std::os::unix::fs::FileTypeExt;
+            image = PathBuf::from(path);
+            assert!(image.metadata().unwrap().file_type().is_block_device());
+        }
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let options = block_options(48 << 20);
+        let mut store = LocalObjectStore::open_block_device_writable_existing(
+            &image, options.clone(), id,
+        ).unwrap();
+        let guard = ObjectKey::from_name(b"guard before divergent prefix");
+        store.put_direct(guard, b"retained guard").unwrap();
+        store.sync_strict_pool_authority().unwrap();
+        assert!(store.checkpoint_raw_inventory(&[], false).unwrap().0 > 0);
+        let retired = ObjectKey::from_name(b"retired in divergent prefix");
+        store.put_direct(retired, &vec![0x83; 40 << 20]).unwrap();
+        assert!(store.delete_and_retire_raw_current(retired).unwrap());
+        store.sync_strict_pool_authority().unwrap();
+        assert!(store.raw_online_checkpoint_due());
+
+        let gate = Arc::new(RawMutationGate::new(true));
+        store.install_pool_raw_mutation_guard(Arc::clone(&gate));
+        let selected = store.raw_span.unwrap();
+        let frontier = (store.current_offset, store.next_sequence);
+        let media = OpenOptions::new().read(true).write(true).open(&image).unwrap();
+        let mut header = [0; RECORD_HEADER_LEN];
+        media.read_exact_at(&mut header, selected.start).unwrap();
+        assert!(decode_header(&header, 0, selected.start).is_ok());
+        media.write_all_at(&[0; RECORD_HEADER_LEN], selected.start).unwrap();
+        media.sync_data().unwrap();
+        assert!(matches!(store.checkpoint_raw_online(), Err(StoreError::InvalidOptions {
+            reason: "durable raw prefix does not match checkpoint inventory",
+        })));
+        let successor = ObjectKey::from_name(b"append after divergent raw prefix");
+        assert!(store.put_direct(successor, b"must not append").is_err());
+        assert!(gate.transition_requires_reopen());
+        assert_eq!((store.current_offset, store.next_sequence), frontier);
+        for offset in [raw_span::SELECTOR, raw_span::SELECTOR + raw_span::ALIGN] {
+            let mut observed = selected.selector_bytes();
+            media.read_exact_at(&mut observed, offset).unwrap();
+            assert_eq!(observed, selected.selector_bytes());
+        }
+
+        // The fixture restores exactly what it damaged; reopen is not repair.
+        media.write_all_at(&header, selected.start).unwrap();
+        media.sync_data().unwrap();
+        assert!(store.put_direct(successor, b"still fenced").is_err());
+        drop(store);
+        let mut store = LocalObjectStore::open_block_device_writable_existing(
+            &image, options.clone(), id,
+        ).unwrap();
+        assert_eq!((store.current_offset, store.next_sequence), frontier);
+        assert!(store.get(successor).unwrap().is_none());
+        store.put_direct(successor, b"newly acknowledged").unwrap();
+        store.sync_strict_pool_authority().unwrap();
+        drop(store);
+        let cold = LocalObjectStore::open_block_device_read_only_existing(
+            &image, options, id.pool_guid, id.device_guid,
+        ).unwrap();
+        assert_eq!(cold.get(guard).unwrap().as_deref(), Some(&b"retained guard"[..]));
+        assert_eq!(cold.get(successor).unwrap().as_deref(), Some(&b"newly acknowledged"[..]));
     }
 
     #[test]
