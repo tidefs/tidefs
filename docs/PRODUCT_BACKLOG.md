@@ -7169,9 +7169,17 @@ No runtime change. The renewal and the existing signed serial test
 both passed on repeat. Repeat log SHA-256:
 `53ea138637082fb5568900af33ff177e52eb4463fa01512f52dba5a5c37a13dc`.
 
-**Taken — snajpagent, one signed rebake renewal budget.** Check one
-cumulative read grant and physical staging charge across a clean stale
-attempt and its renewal. No mounted enablement or selector change.
+**One signed rebake renewal budget, private Linux raw-member trial.**
+On a 64 MiB file-backed singleton, the strict reader spent one content
+grant across both signed attempts and reserved one final typed-root
+read. Two repeats with 524,728 content bytes and 9,254 bytes of quoted
+framed metadata staging selected the successor. One less staging byte
+refused before the second batch; one less content byte refused after
+staging but before the last content body. Both refusals skipped the
+final root read and reopened the predecessor. The staging quote does
+not cover all commit or control I/O. No runtime change or mounted
+enablement. Matrix log SHA-256:
+`3681fdbda2326a674a6d71e45b8e32185960798710c5807adfa009c86f5d535d`.
 
 **Mounted rebake slot handoff, private Linux FUSE trial:** after signed
 validation, the fixture reissued the staged destination's identical receipt

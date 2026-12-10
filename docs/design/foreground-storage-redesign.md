@@ -1697,6 +1697,43 @@ new filesystem, the prior snapshot, and the sibling root on cold open.
 It ran the serial validator for each attempt; it does not qualify
 detached execution, a cumulative retry grant, or online installation.
 
+#### Keep one grant across renewal
+
+Keep the remaining read and staging credit on the job, not the attempt.
+Charge validation reads and append work from the first attempt even
+when its capture goes stale. A renewal can change the transaction and
+the placement quote; it cannot replenish the grant. Separately, count
+abandoned staged records as occupied until the Pool verifies retirement
+and exposes the space for reuse. Check the job grant and the Pool's live
+append quote separately, without borrowing protected Data credit.
+
+Take a renewal only when the owner establishes a clean stale-capture
+refusal before the final typed-root read and canonical append. The
+publisher's `false` result alone is not that evidence: it can also mean
+that the replacement no longer has the expected receipt. Keep the
+unspent final-read credit separate from both validations. A new
+attempt must bind a new read to its exact root and receipt within that
+credit; it cannot reuse the old read ticket or evidence. If the read
+was issued or its disposition is unknown, do not renew in this lane.
+
+[RebakeRenewalBudget.v](../../proofs/local-root/RebakeRenewalBudget.v)
+checks that two validation attempts and the final read fit one grant
+and excludes renewal after an uncertain result or an issued final read.
+The model assumes exact issue costs and the supplied disposition.
+
+A separate Linux raw-member trial used the strict bounded reader for
+both serial attempts. The combined content body charge was 524,728
+bytes, and the two metadata staging batches were quoted at 9,254
+framed object and receipt bytes. Those are not total member I/O:
+initial immutable staging, authority reads and the canonical commit
+remain separate. A staging quote short by one byte stopped before the
+second batch. A content grant short by one byte stopped after that
+batch, before the final content body. Neither refused attempt ran the
+final root read or selected; the exact fit ran the final read once and
+reopened the successor. This avoids an unbounded retry on a cheap
+host, but repeating full validation still spends device time and does
+not establish scalable performance under foreground contention.
+
 The current flat signed manifest still authenticates the complete
 ordered bytes. This approach can save content reads or a copy after a
 miss, but does not make signing or authenticating that manifest
