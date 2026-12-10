@@ -8427,11 +8427,12 @@ edit took 0.04 s. The copy requests totaled 37.13 s, with 36.21 s inside
 content cloning and no entry into the streamed-copy batch path. Request
 totals are not CPU time. The trace ran separately from the benchmark.
 
-**Taken — session four, mounted whole-file copy:** isolate the cost of the
-Pool's immutable leaf-and-manifest batch seal, then verify any change with
-the same copy row and recovery contract. This is separate from reclaim
-work owned by session three. The original trace summary SHA-256 was
-`1ceb95deb10224e2b4414206576fd85ee079db5c9128a5f101aaa5d945a213bb`.
+**Taken — session four, mounted whole-file copy:** overlap the two Store
+barriers for a newly staged immutable single-parent batch on a settled
+raw mirror. Join both members and keep exact post-sync readback on the
+owner. Require both failure directions, exact cold recovery, and a matched
+copy comparison. This does not change reclaim, strict checkpoint prepare,
+or the multi-parent buffered close path.
 
 The default install from `tidefs/tidefs@cfa6b9f0` completed the pinned
 `generic/001` row, its independent copy witness, and clean export. On two
@@ -8444,6 +8445,14 @@ readback took 0.203 and 0.236 s respectively. The full copy requests took
 untraced comparison or `syncfs` acceptance: Linux `7.0.0-44-generic`
 does not forward that call to FUSE. Trace summary SHA-256:
 `42f4a5afd01af0be4e7d79151ab261a2cac4549f982c28df3694c41faf37fd0b`.
+
+A second trace on the same installed build resolved the batch seal into
+its component calls. The pinned row again sealed 1,792 batches. The two
+serial Store syncs per batch accounted for 12.203 of 16.227 s across batch
+seals. Closing both append tails took 0.934 s, coalesced readback took
+0.891 s, and payload verification calls took 0.192 s. This identifies the
+cost inside the seal, not a speedup or a benchmark result. Trace summary
+SHA-256: `4ed7b3b7edb7aff100982fa0d483d8dccaffd9050b8fd2047049c5a578d37146`.
 
 A second loss-free trace used the same QA binary (`tidefs/tidefs@7206a3c5`)
 on the older Linux `7.0.0-44-generic`, so it is not a `syncfs` or timed
