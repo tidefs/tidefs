@@ -109,6 +109,16 @@ bytes and charges them to the same dataset. The Pool keeps its one host
 slot until export. This checks retained daemon payload, not latency or
 the kernel page cache.
 
+Add `--pool-payload` to verify the 32 MiB payload ceiling with three
+simultaneous datasets. The root and one child each retain 16 MiB. The
+other child returns exact 64 KiB reads without retaining payload or
+changing either charge. After the test closes and unmounts the full
+child, the other child retains 64 KiB on its original file descriptor.
+The host slot stays held until export, and a fresh read-only import
+verifies a file from each dataset. This passed on Linux
+`7.0.0-44-generic` with the optimized Cargo build `tidefs/tidefs@0842ae0af`.
+The test checks retained daemon payload, not process RSS or latency.
+
 Add `--sibling-inodes` to test the 4 MiB inode allowance on the same
 pair of mounts. The runner reads 93 distinct 48 KiB extended attributes
 from the root dataset, checking the per-dataset charges after every

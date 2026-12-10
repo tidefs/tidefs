@@ -9065,10 +9065,13 @@ slot after its owner exported and the policy was restored. The check is
 shared with managed clustered readers, but this run did not exercise that
 carrier or coordinate separate policies across mount namespaces.
 
-**Taken — Pool cache delivery:** check aggregate clean FUSE payload
-admission on three simultaneous datasets in one Pool. Fill the Pool
-ceiling with two datasets, then check uncached reads and reuse on the
-third mount after one unmounts. No change to admission or eviction policy.
+The [three-dataset FUSE test](../validation/mounted-ram-admission/README.md#verify-on-linux-fuse)
+filled the 32 MiB retained payload ceiling with two 16 MiB charges. A
+third mount returned exact reads with no payload charge and did not evict
+either dataset. After closing and unmounting one of the full datasets,
+the third mount retained 64 KiB on the same descriptor. The host slot
+stayed reserved until export. A read-only reopen verified all three
+datasets. No admission or eviction policy changed.
 
 The mounted FUSE payload regression checks two datasets within one Pool
 owner. After 170 reads of 96 KiB, an 80 KiB read replaced a root-dataset

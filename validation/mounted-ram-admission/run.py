@@ -462,6 +462,95 @@ def sibling_budget(cli, scratch):
           f'sibling kept {len(quiet_data)} bytes and released them on unmount', flush=True)
 
 
+def pool_payload_budget(cli, scratch):
+    pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-payload-cap-', dir=scratch)) / 'pool', b'c')
+    print('fixture:', pool.row, flush=True)
+    full, waiting = pool.mnt / 'full', pool.mnt / 'waiting'
+    full_target, waiting_target = pool.name + '/full', pool.name + '/waiting'
+    size, request = 96 << 10, 64 << 10
+    limit = PAYLOAD_LIMIT // 2
+    count = limit // size
+    assert count * size + request == limit
+    waiting_data = b'w' * request
+
+    def batch(directory, seed):
+        for i in range(count + 1):
+            length = request if i == count else size
+            yield directory / f'entry-{i}', bytes(((seed + i) % 256,)) * length
+
+    def retained(expected):
+        rows = retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT)
+        assert rows == expected, (expected, rows)
+
+    with ExitStack() as cleanup:
+        cleanup.callback(pool.close)
+        policy = configure('one')
+        with pool.member.open('xb') as f:
+            f.truncate(512 << 20)
+        pool.ctl('pool', 'create', pool.name, '--file-devices', '--no-mount',
+                 '--devices', pool.member)
+        pool.mount('seed', '--options', 'noatime')
+        ids = []
+        for target, path in ((full_target, full), (waiting_target, waiting)):
+            created = json.loads(pool.ctl('dataset', 'create', 'filesystem', target, '--json'))
+            assert created['mountpoint'] == str(path) and mounted(path), created
+            ids.append(UUID(created['id']).hex)
+        full_id, waiting_id = ids
+        assert len({ROOT, full_id, waiting_id}) == 3
+        for directory, seed in ((pool.mnt, 1), (full, 75)):
+            for path, data in batch(directory, seed):
+                assert path.write_bytes(data) == len(data)
+        assert (waiting / 'keep').write_bytes(waiting_data) == len(waiting_data)
+        sp.run(['sync', '-f', pool.mnt], check=True, timeout=120)
+        pool.export()
+
+        pool.mount('pressure', '--options', 'noatime')
+        assert mounted(full) and mounted(waiting)
+        retained({})
+        # A secondary carrier can drop its clean copy on last close.
+        # Keep the read handles until the pressure phase is observed.
+        with ExitStack() as full_reads, ExitStack() as other_reads:
+            charges = {}
+            for directory, seed, dataset, reads in ((pool.mnt, 1, ROOT, other_reads),
+                                                     (full, 75, full_id, full_reads)):
+                for path, data in batch(directory, seed):
+                    fd = reads.enter_context(path.open('rb', buffering=0))
+                    assert fd.read(len(data)) == data, path
+                charges[dataset] = limit
+                retained(charges)
+
+            pending = other_reads.enter_context((waiting / 'keep').open('rb', buffering=0))
+            assert pending.read(request) == waiting_data
+            os.posix_fadvise(pending.fileno(), 0, request, os.POSIX_FADV_DONTNEED)
+            assert os.pread(pending.fileno(), request, 0) == waiting_data
+            retained(charges)
+            print('Pool full: two 16 MiB charges; two exact reads from third dataset without a charge', flush=True)
+            full_reads.close()
+            pool.ctl('fs', 'umount', full_target)
+            assert not mounted(full) and mounted(pool.mnt) and mounted(waiting)
+            assert_locked(policy / 'slot-0', True)
+            retained({ROOT: limit})
+            os.posix_fadvise(pending.fileno(), 0, request, os.POSIX_FADV_DONTNEED)
+            assert os.pread(pending.fileno(), request, 0) == waiting_data
+            retained({ROOT: limit, waiting_id: request})
+        pool.export()
+        assert_locked(policy / 'slot-0', False)
+
+        pool.mount('reopen', '--read-only')
+        assert mounted(waiting)
+        assert (waiting / 'keep').read_bytes() == waiting_data
+        if not mounted(full):
+            pool.ctl('fs', 'mount', full_target, full, '--read-only')
+        assert mounted(full)
+        for directory, seed in ((pool.mnt, 1), (full, 75)):
+            path, data = next(batch(directory, seed))
+            assert path.read_bytes() == data, path
+        pool.export()
+        assert_locked(policy / 'slot-0', False)
+    print('PASS: 32 MiB filled by two datasets; third read without retention, then charged 64 KiB '
+          'on the original descriptor after unmount; all three reopened exact', flush=True)
+
+
 def sibling_inode_budget(cli, scratch):
     pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-sibling-inodes-', dir=scratch)) / 'pool', b'i')
     print('fixture:', pool.row, flush=True)
@@ -530,8 +619,12 @@ def sibling_inode_budget(cli, scratch):
                           before_unmount=before_unmount, after_mount=after_mount, reopened=reopened)), flush=True)
 
 
-def main(cli, scratch, replacement_expected, attributes=False, names=False, siblings=False, sibling_inodes=False):
+def main(cli, scratch, replacement_expected, attributes=False, names=False, siblings=False,
+         sibling_inodes=False, pool_payload=False):
     require_private_runtime()
+    if pool_payload:
+        pool_payload_budget(cli, scratch)
+        return
     if sibling_inodes:
         sibling_inode_budget(cli, scratch)
         return
@@ -713,6 +806,9 @@ if __name__ == '__main__':
                       help='verify payload isolation across two datasets in one live Pool')
     mode.add_argument('--sibling-inodes', action='store_true',
                       help='verify inode weight isolation and release across two mounted datasets')
+    mode.add_argument('--pool-payload', action='store_true',
+                      help='verify the aggregate payload ceiling across three mounted datasets')
     args = parser.parse_args()
     main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
-         args.replacement, args.attributes, args.names, args.siblings, args.sibling_inodes)
+         args.replacement, args.attributes, args.names, args.siblings, args.sibling_inodes,
+         args.pool_payload)
