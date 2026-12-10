@@ -23,7 +23,7 @@ fn missing_fuse_device_refuses_before_namespace_takeover() {
     let before = fs::read(&member).unwrap();
     for mode in ["--read-only", "--canonical-edit"] {
         let output = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
-            .args(["pool", "mount", &"07".repeat(16)])
+            .args(["filesystem", "probe-canonical-fuse", &"07".repeat(16)])
             .arg(&point)
             .args([
                 "--canonical-member",

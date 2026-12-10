@@ -39,7 +39,7 @@ impl Candidate {
         let err = tempfile::tempfile()?;
         let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
         let child = Command::new(ctl)
-            .args(["pool", "mount", &hex(&id.pool)])
+            .args(["filesystem", "probe-canonical-fuse", &hex(&id.pool)])
             .arg(point.path())
             .args([
                 "--canonical-member",

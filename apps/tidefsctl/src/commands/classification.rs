@@ -876,6 +876,12 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
             "compile staged filesystem or volume prefetch/residency policy source and render blocked support",
     },
     CommandSurface {
+        path: "filesystem probe-canonical-fuse",
+        class: CommandClass::UserspaceHarness,
+        routing: RoutingSemantics::UserspaceHarness,
+        summary: "probe exactly one canonical filesystem member through FUSE without importing a pool",
+    },
+    CommandSurface {
         path: "pool mount",
         class: CommandClass::UserspaceHarness,
         routing: RoutingSemantics::UserspaceHarness,

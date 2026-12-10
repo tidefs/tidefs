@@ -100,3 +100,10 @@ Theorem initial_fuse_options_require_foreground_root foreground root_requested :
   may_set_initial_fuse_options foreground root_requested = true ->
   foreground = true /\ root_requested = true.
 Proof. now destruct foreground, root_requested. Qed.
+
+Definition may_open_canonical_fuse exact_identity read_only edit : bool :=
+  andb exact_identity (xorb read_only edit).
+Theorem canonical_fuse_requires_one_mode exact_identity read_only edit :
+  may_open_canonical_fuse exact_identity read_only edit = true ->
+  exact_identity = true /\ read_only <> edit.
+Proof. now destruct exact_identity, read_only, edit. Qed.

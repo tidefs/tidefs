@@ -30,7 +30,7 @@ dataset=04040404040404040404040404040404
 f=/work/filesystem.member
 v=/work/volume.member
 run_fuse() {
-    exec tidefsctl pool mount "$pool" /mnt --canonical-member "$member" \
+    exec tidefsctl filesystem probe-canonical-fuse "$pool" /mnt --canonical-member "$member" \
         --filesystem "$dataset" "$1" --devices "$2"
 }
 run_block() {

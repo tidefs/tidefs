@@ -62,6 +62,8 @@ pub enum DatasetCreateCommand {
 /// Subcommands for the Product Contract filesystem object.
 #[derive(Subcommand, Debug)]
 pub enum FilesystemCommand {
+    /// Probe one canonical member through FUSE (development only)
+    ProbeCanonicalFuse(super::mount::CanonicalFuseArgs),
     /// Mount a filesystem through the imported pool's owner
     Mount {
         #[arg(value_name = "DATASET")]
@@ -623,6 +625,7 @@ fn route_filesystem_mount(
 /// Dispatch a Product Contract filesystem command.
 pub fn handle_filesystem(cmd: FilesystemCommand) {
     match cmd {
+        FilesystemCommand::ProbeCanonicalFuse(args) => super::mount::run_canonical_fuse_probe(args),
         FilesystemCommand::Mount { target, mountpoint, read_only, json } => {
             let path = std::path::absolute(&mountpoint).unwrap_or_else(|error| {
                 eprintln!("tidefsctl filesystem mount: resolve {}: {error}", mountpoint.display());

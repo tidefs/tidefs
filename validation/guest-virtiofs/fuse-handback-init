@@ -14,7 +14,7 @@ read -r diskhash expected gen old tip successor < /expected
 f=/work/member
 before=$($bb sha256sum "$f")
 [ "${before%% *}" = "$diskhash" ]
-set -- pool mount 11111111111111111111111111111111 /mnt --canonical-member 12121212121212121212121212121212 --filesystem 13131313131313131313131313131313 --read-only --minimum-generation "$gen" --devices "$f"
+set -- filesystem probe-canonical-fuse 11111111111111111111111111111111 /mnt --canonical-member 12121212121212121212121212121212 --filesystem 13131313131313131313131313131313 --read-only --minimum-generation "$gen" --devices "$f"
 if tidefsctl "$@" --expected-root-digest "$old" >/bad 2>&1; then echo 'm4:fuse-stale-accepted'; exit 3; fi
 $bb cat /bad
 $bb grep -Fq 'RootDigestMismatch' /bad

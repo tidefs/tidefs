@@ -141,6 +141,7 @@ const LOCAL_ONLY_COMMANDS: &[&str] = &[
     "dataset defrag",
     "filesystem create",
     "filesystem mount",
+    "filesystem probe-canonical-fuse",
     "filesystem umount",
     "filesystem destroy",
     "filesystem rename",

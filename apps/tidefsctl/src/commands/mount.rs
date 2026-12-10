@@ -25,6 +25,62 @@ use tidefs_local_filesystem::RootAuthenticationKey;
 use tidefs_transport::{EndpointFamily, Transport, TransportAddr};
 use tidefs_vfs_engine::LivePoolAdminArg;
 
+/// Bounded canonical-member probe, not a local pool import.
+#[derive(Args, Debug)]
+#[command(group(clap::ArgGroup::new("canonical_mode").required(true).args(["read_only", "canonical_edit"])))]
+pub struct CanonicalFuseArgs {
+    /// Raw 32-hex pool ID
+    pool: String,
+    /// Existing mountpoint for the probe
+    mountpoint: PathBuf,
+    /// Exact member ID (32 hexadecimal digits)
+    #[arg(long)]
+    canonical_member: String,
+    /// Exact filesystem ID (32 hexadecimal digits)
+    #[arg(long)]
+    filesystem: String,
+    /// Expose a read-only view
+    #[arg(long)]
+    read_only: bool,
+    /// Take exclusive custody for bounded edits
+    #[arg(long)]
+    canonical_edit: bool,
+    /// Read this retained filesystem snapshot rather than the live filesystem
+    #[arg(long, requires = "read_only", conflicts_with = "canonical_edit", value_parser = super::pool::canonical_id)]
+    filesystem_snapshot: Option<[u8; 16]>,
+    /// Refuse a selected root below this independently known generation
+    #[arg(long)]
+    minimum_generation: Option<u64>,
+    /// Refuse a selected root that does not match this digest
+    #[arg(long)]
+    expected_root_digest: Option<blake3::Hash>,
+    /// Path to exactly one canonical member file
+    #[arg(long = "devices")]
+    member_file: PathBuf,
+}
+
+pub(super) fn run_canonical_fuse_probe(args: CanonicalFuseArgs) {
+    let _guard = super::authz::require_local_only("filesystem probe-canonical-fuse");
+    let result = tidefs_posix_filesystem_adapter_daemon::CanonicalMount::new(
+        args.member_file,
+        args.mountpoint,
+        &args.pool,
+        &args.canonical_member,
+        &args.filesystem,
+        tidefs_local_member::RootExpectation {
+            minimum_generation: args.minimum_generation.unwrap_or(0),
+            expected_digest: args.expected_root_digest.map(|d| *d.as_bytes()),
+        },
+        args.canonical_edit,
+    )
+    .and_then(|config| config.with_snapshot(args.filesystem_snapshot))
+    .and_then(tidefs_posix_filesystem_adapter_daemon::run_mount);
+    if let Err(error) = result {
+        eprintln!("tidefsctl: {error}");
+        process::exit(1);
+    }
+}
+
 /// Runtime semantics for the canonical local pool mount carrier.
 ///
 /// These are mounted-filesystem choices, not alternate storage paths. Fault

@@ -234,25 +234,9 @@ pub enum PoolCommand {
 
     /// Run the development FUSE mount harness for an imported pool
     Mount {
-        /// Filesystem in <pool> or <pool>/<name> form (raw pool ID with --canonical-member)
+        /// Filesystem in <pool> or <pool>/<name> form
         #[arg(value_name = "DATASET")]
         pool_name: String,
-
-        /// Mount one canonical member. Pool and --filesystem are raw 32-hex IDs.
-        #[arg(long, requires_all=["devices","filesystem"], conflicts_with_all=["rebuild_only","relatime","encryption_envelope","encryption_passphrase","encryption_salt"])]
-        canonical_member: Option<String>,
-        /// Mount the bounded canonical filesystem for exclusive editing.
-        #[arg(long, requires = "canonical_member", conflicts_with = "read_only")]
-        canonical_edit: bool,
-        /// Show this captured filesystem instead of the current filesystem.
-        #[arg(long, requires_all=["canonical_member","read_only"], value_parser=canonical_id)]
-        filesystem_snapshot: Option<[u8; 16]>,
-        /// Refuse a recovered canonical root below this independently known generation.
-        #[arg(long, requires = "canonical_member")]
-        minimum_generation: Option<u64>,
-        /// Require this pool-status root_digest before exposing a view or taking ownership.
-        #[arg(long, requires = "canonical_member")]
-        expected_root_digest: Option<blake3::Hash>,
 
         /// Mountpoint directory
         mountpoint: PathBuf,
@@ -272,10 +256,6 @@ pub enum PoolCommand {
         /// Use relatime (atime only when older than mtime/ctime)
         #[arg(long = "relatime")]
         relatime: bool,
-
-        /// Raw 32-hex filesystem ID for --canonical-member
-        #[arg(long = "filesystem", requires = "canonical_member")]
-        filesystem: Option<String>,
 
         /// Path to a sealed pool key envelope file
         #[arg(long = "encryption-envelope", value_name = "PATH")]
@@ -661,18 +641,12 @@ pub fn handle_pool(cmd: PoolCommand) {
             json,
         } => handle_pool_destroy(pool_name, devices, force, zero_superblock, json),
         PoolCommand::Mount {
-            canonical_member,
-            canonical_edit,
-            filesystem_snapshot,
-            minimum_generation,
-            expected_root_digest,
             pool_name,
             mountpoint,
             read_only,
             rebuild_only,
             devices,
             relatime,
-            filesystem,
             encryption_envelope,
             encryption_passphrase,
             encryption_salt,
@@ -696,63 +670,6 @@ pub fn handle_pool(cmd: PoolCommand) {
             #[cfg(feature = "cluster")]
             cluster_trusted_vfs_rpc_peer_identity,
         } => {
-            // Never ignore an explicit root precondition on another mount path.
-            if expected_root_digest.is_some() && canonical_member.is_none() {
-                eprintln!("tidefsctl: --expected-root-digest requires --canonical-member");
-                process::exit(1);
-            }
-            if let Some(member_id) = canonical_member {
-                let result = (|| -> Result<(), String> {
-                    #[cfg(feature = "cluster")]
-                    if cluster
-                        || cluster_client
-                        || cluster_authority_addr.is_some()
-                        || !cluster_vfs_rpc_addr.is_empty()
-                        || cluster_pool_guid.is_some()
-                        || cluster_vfs_rpc_bind.is_some()
-                        || cluster_node_credential.is_some()
-                        || cluster_trusted_authority_identity.is_some()
-                        || !cluster_trusted_vfs_rpc_peer_identity.is_empty()
-                    {
-                        return Err("canonical mount cannot attach a cluster".into());
-                    }
-                    if read_only == canonical_edit
-                        || rebuild_only
-                        || relatime
-                        || runtime != Default::default()
-                        || encryption_envelope.is_some()
-                        || encryption_passphrase.is_some()
-                        || encryption_salt.is_some()
-                    {
-                        return Err("choose --read-only or --canonical-edit; other runtime and encryption options are not admitted".into());
-                    }
-                    let Some([path]) = devices.as_deref() else {
-                        return Err("canonical mount requires exactly one --devices path".into());
-                    };
-                    let config = tidefs_posix_filesystem_adapter_daemon::CanonicalMount::new(
-                        path.clone(),
-                        mountpoint.clone(),
-                        &pool_name,
-                        &member_id,
-                        filesystem
-                            .as_deref()
-                            .ok_or("canonical mount requires --filesystem")?,
-                        tidefs_local_member::RootExpectation {
-                            minimum_generation: minimum_generation.unwrap_or(0),
-                            expected_digest: expected_root_digest.map(|d| *d.as_bytes()),
-                        },
-                        canonical_edit,
-                    )?;
-                    tidefs_posix_filesystem_adapter_daemon::run_mount(
-                        config.with_snapshot(filesystem_snapshot)?,
-                    )
-                })();
-                if let Err(e) = result {
-                    eprintln!("tidefsctl: {e}");
-                    process::exit(1);
-                }
-                return;
-            }
             let target =
                 crate::parser::parse_filesystem_target(&pool_name).unwrap_or_else(|error| {
                     eprintln!("tidefsctl pool mount: {error}");
@@ -2501,49 +2418,6 @@ mod tests {
         let error = PoolCommand::try_parse_from(["pool", "mount-native"])
             .unwrap_err();
         assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand);
-    }
-
-    #[test]
-    fn mount_expected_root_requires_canonical_member_and_valid_digest() {
-        use clap::Parser;
-        let hex = "aa".repeat(32);
-        let parse = |mode, digest| {
-            PoolCommand::try_parse_from([
-                "pool",
-                "mount",
-                "tank",
-                "/point",
-                mode,
-                "--expected-root-digest",
-                digest,
-                "--canonical-member",
-                "aa",
-                "--filesystem",
-                "bb",
-                "--devices",
-                "member",
-            ])
-        };
-        assert!(
-            matches!(parse("--read-only", &hex), Ok(PoolCommand::Mount { canonical_edit:false, expected_root_digest:Some(d), .. }) if *d.as_bytes()==[0xaa;32])
-        );
-        assert!(PoolCommand::try_parse_from([
-            "pool",
-            "mount",
-            "tank",
-            "/point",
-            "--read-only",
-            "--expected-root-digest",
-            &hex
-        ])
-        .is_err());
-        let nonhex = "g0".repeat(32);
-        for bad in ["", "00", nonhex.as_str()] {
-            assert!(parse("--canonical-edit", bad).is_err());
-        }
-        assert!(
-            matches!(parse("--canonical-edit",&hex),Ok(PoolCommand::Mount{canonical_edit:true,expected_root_digest:Some(d),..}) if *d.as_bytes()==[0xaa;32])
-        );
     }
 
     #[test]

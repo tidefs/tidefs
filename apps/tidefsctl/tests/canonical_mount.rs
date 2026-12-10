@@ -94,7 +94,7 @@ fn mount_command(
     let point = dir.join("mounted");
     let member = dir.join("member");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
-    cmd.args(["pool", "mount", &"07".repeat(16)])
+    cmd.args(["filesystem", "probe-canonical-fuse", &"07".repeat(16)])
         .arg(&point)
         .args([
             "--canonical-member",

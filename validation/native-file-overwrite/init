@@ -16,7 +16,7 @@ m=08080808080808080808080808080808
 ds=04040404040404040404040404040404
 member=/work/member
 open_fuse() {
-    tidefsctl pool mount "$p" /mnt --canonical-member "$m" --filesystem "$ds" --canonical-edit --devices "$member" &
+    tidefsctl filesystem probe-canonical-fuse "$p" /mnt --canonical-member "$m" --filesystem "$ds" --canonical-edit --devices "$member" &
     pid=$!
     i=0
     until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; do

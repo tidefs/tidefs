@@ -225,6 +225,32 @@ mod tests {
     }
 
     #[test]
+    fn canonical_fuse_probe_requires_explicit_mode_and_member() {
+        let pool = "01".repeat(16);
+        let member = "02".repeat(16);
+        let dataset = "03".repeat(16);
+        let tip = "04".repeat(32);
+        let args = ["tidefsctl", "filesystem", "probe-canonical-fuse", &pool, "/point",
+            "--canonical-member", &member, "--filesystem", &dataset, "--expected-root-digest",
+            &tip, "--devices", "/member"];
+        let parse = |extra: &[&str]| Cli::try_parse_from(args.into_iter().chain(extra.iter().copied()));
+        assert!(parse(&["--read-only"]).is_ok());
+        assert!(parse(&["--canonical-edit"]).is_ok());
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--read-only", "--canonical-edit"]).is_err());
+        assert!(parse(&["--read-only", "/extra-member"]).is_err());
+        assert!(parse(&["--read-only", "--options", "dev"]).is_err());
+        assert!(parse(&["--read-only", "--cluster"]).is_err());
+        assert!(parse(&["--canonical-edit", "--filesystem-snapshot", &dataset]).is_err());
+        let mut malformed = args;
+        malformed[10] = "bad-digest";
+        assert!(Cli::try_parse_from(malformed.into_iter().chain(["--read-only"])).is_err());
+        assert!(Cli::try_parse_from(["tidefsctl", "pool", "mount", &pool, "/point",
+            "--canonical-member", &member, "--filesystem", &dataset,
+            "--devices", "/member", "--read-only"]).is_err());
+    }
+
+    #[test]
     fn bare_mount_is_not_an_operator_entrypoint() {
         let error = Cli::try_parse_from(["tidefsctl", "mount", "/tmp/backing", "/tmp/mountpoint"])
             .unwrap_err();
