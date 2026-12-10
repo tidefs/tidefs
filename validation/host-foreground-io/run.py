@@ -184,7 +184,8 @@ frame_predecessor = scenario.endswith('-frame-predecessor')
 receipt_media_cut = {'detached-file-receipt-prefix-cut': 'prefix',
                      'detached-file-receipt-pair-cut': 'pair',
                      'detached-file-receipt-manifest-cut': 'manifest',
-                     'detached-file-receipt-manifest-all-cut': 'all'}.get(scenario)
+                     'detached-file-receipt-manifest-all-cut': 'all',
+                     'detached-file-receipt-buffered-cut': 'all'}.get(scenario)
 manifest_hold = scenario.startswith('detached-file-receipt-manifest-hold')
 manifest_hold_control = scenario.endswith('-manifest-hold-control')
 receipt_hold = scenario.startswith('detached-file-receipt')
@@ -418,7 +419,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                                TIDEFS_TEST_STALL_MEMBER='/memfd:tidefs-frame-input (deleted)',
                                TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / ('b' if frame_cross_pool else 'a') / 'member'))
         if buffered:
-            service_env.update(TIDEFS_TEST_STALL_WRITE_TAG=(tag.decode() if buffered_control else 'VFSCMAN2'),
+            service_env.update(TIDEFS_TEST_STALL_WRITE_TAG=(tag.decode() if buffered_control else 'TFSPRC3' if receipt_media_cut else 'VFSCMAN2'),
                                TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / ('b' if buffered_cross_pool else 'a') / 'member'))
         if manifest_hold:
             service_env['TIDEFS_TEST_STALL_WRITE_TAG'] = 'VFSCMAN2'
@@ -553,6 +554,37 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     source.write_bytes(data)
                     parked_payloads.append(data)
                     parked_writers.append(direct_writer(path, source, 'observe-refusal'))
+                if buffered_control:
+                    # The normal buffered carrier acknowledges WRITE before
+                    # materializing the buffer. Compare the member, not the
+                    # user-visible WRITE latency, which has a different boundary.
+                    held.stdin.write(b'g')
+                    held.stdin.flush()
+                    assert select([held.stdout], [], [], 6)[0] and held.stdout.readline() == b'write\n'
+                    arm.touch()
+                    held.stdin.write(b's')
+                    held.stdin.flush()
+                    until(lambda: ready.is_file() and ready.stat().st_size != 0, held)
+                    second.stdin.write(b'g')
+                    second.stdin.flush()
+                    assert not select([held.stdout, second.stdout], [], [], .6)[0]
+                    assert not sibling.exists(), 'synchronous materialization let B reach the member'
+                    release.write(b'g')
+                    out, err = held.communicate(timeout=10)
+                    assert held.returncode == 0 and out == b'sync\n', (out, err)
+                    assert select([second.stdout], [], [], 6)[0] and second.stdout.readline() == b'write\n'
+                    second.stdin.write(b's')
+                    second.stdin.flush()
+                    out, err = second.communicate(timeout=10)
+                    assert second.returncode == 0 and out == b'sync\n', (out, err)
+                    assert sibling.is_file(), 'control did not resume B at the member'
+                    a.export()
+                    a.start('--read-only')
+                    a.exact()
+                    assert first.read_bytes() == held_payload and other.read_bytes() == other_payload
+                    a.export()
+                    print(f'{scenario}: ordinary WRITE buffered early, then owner-held FSYNC stopped B until release')
+                    raise SystemExit(0)
                 arm.touch()
                 held.stdin.write(b'g')
                 held.stdin.flush()
@@ -685,7 +717,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         pool.export()
                     print(f'{scenario}: second Pool synced ordinary buffered write while A manifest held')
                     raise SystemExit(0)
-                if manifest_hold_control or buffered_control:
+                if manifest_hold_control:
                     assert not select([held.stdout, second.stdout], [], [], .6)[0]
                     assert not sibling.exists(), 'old owner let B reach the member while A manifest was held'
                     release.write(b'g')
