@@ -1471,14 +1471,24 @@ full-manifest work and serialized create path instead.
 QA log SHA-256:
 `48714e12a347cb94425c186ba7d12ad41f25025420654204e534914b59adb9f1`.
 
-**Taken — session three, in-memory mounted manifest sealing.** Check the
-exact selected staged and predecessor pages against the logical bytes just
-signed by the writer, instead of reassembling and hashing a second copy.
-Keep missing, reordered or substituted pages and wrong-role dependencies
-as hard refusals. Own filesystem persistence's private staging and manifest
-framing; leave cold root authentication, Pool barriers, mounted mutation
-admission and the stream format unchanged. Compare installed wide-directory
-sync and exact reopen against the current carrier.
+**Completed — validate staged manifest pages without a second copy.**
+Mounted publication checks the selected staged and predecessor pages in
+order against the exact logical bytes used to sign the root. The same
+bounded page parser serves cold reads, which still reconstruct and verify
+the stored digest. Row decoding and dependency checks still reject wrong
+roles, bad checksums and missing entries. `ManifestPageReuse.v` checks
+equivalence to exact ordered concatenation; it does not verify the Rust
+or Pool I/O. Nine focused persistence tests included missing and
+substituted staged pages; full send/receive also passed.
+
+Fresh Linux loop-backed FUSE runs took 53.137 / 51.159 / 52.220 s for
+158,192 creates and directory syncs (control / candidate / control).
+The first post-reopen create and sync used 2,072 sectors and 21 flushes in
+every arm. All three recovered 158,193 names and 1 GiB exactly after two
+owner kills. This removes one copy and digest pass but still walks the
+whole manifest. It is not OpenZFS acceptance or a physical power-loss
+test. QA log SHA-256:
+`521b7e7ec256fe0a3cb316abf863dac28f412ff04ef5d203709d4f921f4dfc6f`.
 
 **Completed — smaller manifest rewrites for mounted directory sync.**
 Page manifests above 512 KiB, with aligned row spans of at most 256 KiB.
