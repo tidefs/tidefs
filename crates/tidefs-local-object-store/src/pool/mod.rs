@@ -14997,7 +14997,19 @@ impl Pool {
 
         let inventory = discover_placement_receipt_inventory(&self.devices)?;
         let indices: Vec<usize> = (0..self.devices.len()).collect();
+        let mirror = self.devices.len() == 2
+            && self.properties.redundancy_policy == PoolRedundancyPolicy::replicated(2)
+            && self.devices.iter().all(|member| member.single_raw_receipt_store().is_some());
+        if mirror {
+            for member in &self.devices {
+                member.store().verify_selected_raw_mirror_omissions()?;
+            }
+        }
+        let mut verified = 0u64;
         for (key, expected_receipt) in &inventory.latest_by_object {
+            if mirror && self.verify_raw_mirror_readmission_omission(*key, expected_receipt)? {
+                continue;
+            }
             let (_, actual_receipt) = self
                 .get_with_current_receipt_from_indices(IoClass::Data, *key, &indices)?
                 .ok_or(StoreError::InvalidOptions {
@@ -15008,10 +15020,31 @@ impl Pool {
                     reason: "online readmission observed changing placement receipt authority",
                 });
             }
+            verified += 1;
         }
-        u64::try_from(inventory.latest_by_object.len()).map_err(|_| StoreError::InvalidOptions {
-            reason: "online readmission receipt count exceeds operator status range",
-        })
+        Ok(verified)
+    }
+
+    fn verify_raw_mirror_readmission_omission(
+        &self, key: ObjectKey, receipt: &PlacementReceipt,
+    ) -> Result<bool> {
+        let receipt_key = placement_receipt_object_key(key);
+        for idx in 0..2 {
+            let store = self.devices[idx].store();
+            let Some(digest) = store.raw_mirror_omissions().get(&key) else { continue; };
+            if !store.version_locations(key).is_empty()
+                || !store.version_locations(receipt_key).is_empty()
+                || *digest != digest32(&receipt.encode()?)
+            {
+                continue;
+            }
+            // Confirm the peer still has the exact pair, not a half-written,
+            // corrupt, or superseding placement. Never relax the strict read.
+            if self.read_raw_named_mirror_pair(1 - idx, key)?.as_ref() == Some(receipt) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn finish_administrative_device_state(
@@ -15740,6 +15773,17 @@ impl Pool {
         if candidates.len() != named.len() { return Ok(0); }
         // Quote both due inventories before writing either. A member can have
         // a different physical frontier after a cut or a prior idle slice.
+        let mut omissions = [BTreeMap::new(), BTreeMap::new()];
+        for (idx, inventory) in omissions.iter_mut().enumerate() {
+            // Keep witnesses only while the peer could advertise their
+            // receipt. A recreated object cannot reuse its old generation.
+            let peer = self.devices[1 - idx].store();
+            for (&key, &digest) in self.devices[idx].store().raw_mirror_omissions() {
+                if peer.location_of(placement_receipt_object_key(key)).is_some() {
+                    inventory.insert(key, digest);
+                }
+            }
+        }
         for &key in named {
             let a = self.read_raw_named_mirror_pair(0, key)?;
             let b = self.read_raw_named_mirror_pair(1, key)?;
@@ -15748,14 +15792,23 @@ impl Pool {
                     reason: "named mirror checkpoint found different receipt copies",
                 });
             }
+            // If either copy is already absent, only the previous selected
+            // inventory can explain that absence. Omitting the last copy
+            // leaves no placement for the peer to advertise.
+            if let (Some(a), Some(_)) = (a, b) {
+                let digest = digest32(&a.encode()?);
+                for inventory in &mut omissions {
+                    inventory.insert(key, digest);
+                }
+            }
         }
         let ceiling = receipt_generation_high_water_key();
         let mut plans = Vec::new();
-        for idx in 0..2 {
+        for (idx, omissions) in omissions.into_iter().enumerate() {
             let store = self.devices[idx].store_mut();
             let Some(attempt) = store.begin_raw_online_checkpoint(None) else { continue; };
-            let Some(plan) = store.plan_raw_checkpoint(&[], true, std::slice::from_ref(&canonical),
-                &candidates, store.location_of(ceiling), false)? else { continue; };
+            let Some(plan) = store.plan_raw_checkpoint_with_omissions(&[], true, std::slice::from_ref(&canonical),
+                &candidates, store.location_of(ceiling), false, omissions)? else { continue; };
             if !named.iter().all(|key| plan.omitted_keys().binary_search(key).is_ok()) {
                 continue;
             }
