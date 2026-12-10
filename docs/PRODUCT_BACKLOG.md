@@ -11780,6 +11780,10 @@ The held-append tests and all three unchanged four-client runs verified
 exact data after reopen. This fixes request admission, not performance;
 see the [rerun](../validation/performance/hosted-ec/RESULT.md#writable-open-follow-up).
 
+**Taken — snajpagent, unchanged EC tables:** qualify reuse of the
+current quota and feature-flag directory tables only after exact
+current-epoch 2+1 placement verification. Keep changed-table writes.
+
 **Hosted EC data barrier, private candidate:** after a hosted append,
 independent member `fdatasync`s use the shared write provider. The
 owner keeps the append reservation until all required members report
