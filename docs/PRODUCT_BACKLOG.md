@@ -4463,6 +4463,12 @@ workers. This is not a timing comparison, a repair interruption, or a
 physical power cut. Result SHA-256:
 `8e19231fe21add50e4f19b5a469b0c609dcdb8329ad88ccc1a629a5a10177881`.
 
+**Taken — release integration (b851), administrative mirror offline/online.**
+Use an installed supervised FUSE owner and two present members. Check
+persistent exclusion, nonwriting refusal of ordinary writes and damaged
+member rejoin, and exact data after healthy rejoin and fresh import.
+No physical detachment, spare activation, or writable degraded mode.
+
 **Installed supervised device removal and restart.** The offline default
 package at `tidefs/tidefs@42282dfb3` refused ordinary removal with only its
 writable FUSE root mounted. The owner counted the registered root as a
