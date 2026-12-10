@@ -532,6 +532,13 @@ writer. A read error without mismatch evidence must remain retryable.
 This does not change cold selector repair, the selector executor, or
 which checkpoint is selected on import.
 
+**Taken — session 926a, cold raw receipt repair sync witness.** On
+ordinary named Linux ublk, check loss of the original receipt selector
+while its mate is repaired, before the next selection can overwrite
+that mate. Keep the current copy layout and barriers. Verify fencing,
+exact recovery from the repaired mate, and a healthy one-copy control.
+This does not change ordinary selector scheduling or reclaim admission.
+
 **Cold raw span repair verifies both copies after the repair sync.**
 The old ordinary named ublk owner acknowledged a write and flush after
 its original authenticated selector was erased during the mate's sync.
