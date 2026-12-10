@@ -12188,6 +12188,13 @@ VM cut; a boot without either built-in ublk or the module correctly fails
 before exercising the volume. A positive run on the pinned kernel remains
 outstanding.
 
+**Taken — release integration (b851), native VFS zero-chunk dense and post-publication trial.**
+Compare the same exact hash candidate against an unmodified native VFS
+with a full names leaf, mixed write sizes and an explicit drain. Inject
+one reachable content error only after the primary copy is synced and
+prove refusal in the mounted writer and independent cold verification.
+Do not change native block, ordinary Pool ownership or the format.
+
 ### M3/M7: a zero-chunk digest shortcut helps but does not close native VFS parity
 
 The candidate against `tidefs/tidefs@cf37b5b29` computes the four zero
