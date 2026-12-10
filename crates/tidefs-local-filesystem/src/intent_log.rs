@@ -4995,6 +4995,64 @@ mod tests {
     }
 
     #[test]
+    fn framed_intent_inode_matches_standalone_bytes_at_the_existing_offsets() {
+        let mut inode = special_inode(InodeId::new(105), NodeKind::File, S_IFREG | 0o640, 0);
+        inode
+            .xattrs
+            .insert(b"user.fixture".to_vec(), vec![0xA7; 513]);
+        let standalone = try_encode_inode(&inode).expect("encode standalone inode");
+        let name = "wide-name";
+        let cases = [
+            (
+                IntentLogEntryKind::NamespaceCreateIntent(NamespaceCreateIntentRecord {
+                    parent_inode_id: ROOT_INODE_ID,
+                    entry: namespace_entry(name, &inode),
+                    inode: inode.clone(),
+                }),
+                52 + 1 + 8 + 8 + name.len() + 8 + 8 + 4 + 4,
+            ),
+            (IntentLogEntryKind::MetadataSetattrIntent(inode), 52 + 1),
+        ];
+        for (entry_kind, length_offset) in cases {
+            let entry = IntentLogEntry {
+                entry_id: 0,
+                entry_kind,
+                root_anchor: test_root_anchor(),
+                timestamp_ns: test_timestamp(),
+            };
+            let bytes = try_encode_intent_log_entry(&entry).expect("encode framed inode");
+            let body_start = length_offset + 8;
+            assert_eq!(
+                &bytes[length_offset..body_start],
+                &(standalone.len() as u64).to_le_bytes(),
+            );
+            assert_eq!(&bytes[body_start..], standalone);
+        }
+    }
+
+    #[test]
+    fn invalid_intent_inode_does_not_consume_queue_or_byte_pressure() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut store = LocalObjectStore::open(tmp.path()).expect("open store");
+        let mut log = IntentLog::new();
+        let mut inode = special_inode(InodeId::new(106), NodeKind::File, S_IFREG | 0o640, 0);
+        inode.xattr_storage_kind = u8::MAX;
+        assert!(matches!(
+            log.append(
+                &mut store,
+                IntentLogEntryKind::MetadataSetattrIntent(inode),
+                test_root_anchor(),
+                test_timestamp(),
+            ),
+            Err(FileSystemError::Decode { .. })
+        ));
+        assert!(log.is_empty());
+        assert_eq!(log.bytes_used(), 0);
+        assert_eq!(log.next_entry_id(), 0);
+        assert_eq!(log.pending_flush_count(), 0);
+    }
+
+    #[test]
     fn log_space_pressure_level_ordering() {
         assert!(LogSpacePressureLevel::Healthy < LogSpacePressureLevel::Warning);
         assert!(LogSpacePressureLevel::Warning < LogSpacePressureLevel::Sync);
