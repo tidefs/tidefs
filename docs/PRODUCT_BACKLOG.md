@@ -884,11 +884,28 @@ failed in the pre-change control (`c4f5a5873` plus compile-only `3aec41625`);
 all 43 focused live-owner tests passed. The carrier gates above do not resolve
 or excuse the existing unit-suite failures.
 
-**Taken — session six, singleton named volume scrub receipt verification.**
-Reproduce a passing scrub after corrupting an ordinary payload's placement
-receipt without touching its bytes. Require exact receipt-backed verification
-in the existing live and retained volume scrub; preserve ordinary reads, media
-bytes, and carrier ownership. This does not claim whole-Pool scrub or repair.
+**Installed single-copy volume scrub detects damaged placement receipts.**
+The default Nix install from `eb03515ec15ed6eb1333ced933f5a71b86feee72`
+passed [the singleton and mirror scrub gates](../validation/power-cut/README.md#named-volume-snapshot-scrub)
+through standalone Linux ublk and read-only FUSE on `7.0.0-44-generic` in
+KVM. A receipt-only fault injected after either owner started failed scrub
+only for the affected live or retained generation. The old `2903c796a`
+package reported `pass: true` on the retained fault. Direct reads returned
+exact live bytes after retained-only damage and `EIO` for the live page
+when its own receipt was damaged. The guard, exported disk identity, and
+member hashes across scrub remained unchanged. After the fixture restored
+the receipt, both owners closed normally. The two-copy payload-damage arms
+still detected a damaged copy without altering the healthy read.
+
+The [checked model](../proofs/local-root/RetainedSnapshotScrub.v) requires
+the pinned digest and receipt-backed bytes for each object. This checks
+live detection, not whole-Pool or erasure scrub, repair, or performance.
+Installed CLI SHA-256:
+`b8a5ca73ef18e4ee28fbcc9f9d0c143154c80c25ba6ee3e7b154e13870331200`.
+Combined gate log SHA-256:
+`0c8a18a55871209aa124e746d02a8d9648d4b166abaf6d86b11bc5882aea464e`.
+Control console SHA-256:
+`66e6a27b373963e99bc914971ee28a87c51bbf30003091f52a2ff87abbcb0659`.
 
 **Installed mirrored volume scrub detects one damaged copy.** The default
 Nix package from `e9a9f95811a76977d8d3f6f1aec8813cc55b67dc` passed
