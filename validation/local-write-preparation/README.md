@@ -97,6 +97,8 @@ With the same member read gate, `--extents overwrite-interior-chunk` patches
 baseline and `overlap` on the candidate. `overwrite-interior-crossing`
 does the same for two materialized chunks. Use `serial --extents
 overwrite-interior-wide` for the guarded rewrite spanning three chunks.
+With `overwrite-interior-crossing`, add `--manifest-gate` to pause the
+second read of the same predecessor manifest instead of a chunk read.
 Reopen checks the whole file, including the untouched bytes on both sides.
 
 Use the encoder gate with `--extents overwrite-interior-hole` to patch a

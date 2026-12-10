@@ -2558,10 +2558,14 @@ struct DetachedFileImage {
 impl DetachedFileImage {
     fn encode(&mut self) -> Result<Option<PreparedFileChunks>> {
         if let Some(predecessors) = self.predecessors.take() {
-            let Some((first, right)) = predecessors.resolve()? else { return Ok(None); };
+            let Some((first, right, retained_manifest)) = predecessors.resolve()? else { return Ok(None); };
             let (start, bytes) = self.extents.segments().next().expect("captured write extent");
             return if self.record.size == self.base_size {
-                PreparedFileChunks::encode_partial_chunks(&self.record, first, right, start, bytes, &self.policy)
+                Ok(PreparedFileChunks::encode_partial_chunks(&self.record, first, right, start, bytes, &self.policy)?
+                    .map(|mut prepared| {
+                        prepared.retained_manifest = retained_manifest;
+                        prepared
+                    }))
             } else {
                 PreparedFileChunks::encode_tail_append(&self.record, first, bytes, &self.policy)
             };
@@ -11183,9 +11187,12 @@ impl PoolDatasetOwner {
             })
             .collect();
         Self::ensure_file_like_content(inode_id, &old_record)?;
-        let predecessor = self
-            .mounted_content_reader()
-            .read_patch_predecessor(inode_id, &old_record)?;
+        let reader = self.mounted_content_reader();
+        let retained = detached.as_mut().and_then(|prepared| prepared.retained_manifest.take());
+        let predecessor = match retained.and_then(|manifest| reader.reuse_patch_predecessor(inode_id, &old_record, manifest)) {
+            Some(predecessor) => predecessor,
+            None => reader.read_patch_predecessor(inode_id, &old_record)?,
+        };
         let old_layout = predecessor.layout();
         let planned_entries = planned_chunk_allocation_entries_for_patch_batch_layout(
             old_layout,
