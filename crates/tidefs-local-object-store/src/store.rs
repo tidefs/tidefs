@@ -10223,7 +10223,9 @@ impl LocalObjectStore {
             &self.current_file, &self.root, self.capacity_bytes(),
             receipt_check, &history, &retired, &mut index,
         ).inspect_err(|error| {
-            if matches!(error, StoreError::InvalidOptions { reason: CHECKPOINT_RECEIPT_LOCATION_CHANGED }) {
+            // The exact selected receipt must remain valid, not just at
+            // the same location. An incomplete read proves no mismatch.
+            if check_live_predecessor && !matches!(error, StoreError::Io { .. }) {
                 self.fence_raw_checkpoint_predecessor();
             }
         })?;
