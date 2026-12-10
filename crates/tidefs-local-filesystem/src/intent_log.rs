@@ -393,9 +393,16 @@ fn try_encode_namespace_create_intent(
     push_u32(out, intent.entry.kind().as_u32());
     push_u32(out, intent.entry.mode);
 
-    let inode = try_encode_inode(&intent.inode)?;
-    push_u64(out, inode.len() as u64);
-    out.extend_from_slice(&inode);
+    append_framed_inode(out, &intent.inode)
+}
+
+fn append_framed_inode(out: &mut Vec<u8>, inode: &InodeRecord) -> Result<()> {
+    let length_offset = out.len();
+    push_u64(out, 0);
+    let body_start = out.len();
+    crate::encoding::append_encoded_inode(inode, out)?;
+    let body_len = (out.len() - body_start) as u64;
+    out[length_offset..body_start].copy_from_slice(&body_len.to_le_bytes());
     Ok(())
 }
 
@@ -545,9 +552,7 @@ fn try_encode_intent_log_entry(entry: &IntentLogEntry) -> Result<Vec<u8>> {
         }
         IntentLogEntryKind::MetadataSetattrIntent(inode) => {
             out.push(KIND_METADATA_SETATTR_INTENT);
-            let inode = try_encode_inode(inode)?;
-            push_u64(&mut out, inode.len() as u64);
-            out.extend_from_slice(&inode);
+            append_framed_inode(&mut out, inode)?;
         }
         IntentLogEntryKind::PressureFallback => {
             out.push(KIND_PRESSURE_FALLBACK);
@@ -1288,12 +1293,11 @@ impl IntentLog {
             timestamp_ns,
         };
 
-        // Track byte usage without a separate allocation.
-        let entry_len = try_encoded_entry_len(&entry)? as u64;
-        self.used_bytes = self.used_bytes.saturating_add(entry_len);
-
-        // Encode once for both LOG_DEVICE and deferred main-store write.
+        // Validate the canonical encoding before queuing. Use those bytes for
+        // pressure accounting and for the optional log device. The deferred
+        // main-store batch encodes again rather than retaining a second copy.
         let bytes = try_encode_intent_log_entry(&entry)?;
+        self.used_bytes = self.used_bytes.saturating_add(bytes.len() as u64);
 
         // Write to log device first for fast durable acknowledgment before the
         // batch lands in the main object store.  On crash, log device is

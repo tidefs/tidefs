@@ -1055,6 +1055,10 @@ pub(crate) fn try_encode_inode(inode: &InodeRecord) -> Result<Vec<u8>> {
 /// Encode only this inode, replacing any bytes left by the preceding use.
 pub(crate) fn encode_inode_into(inode: &InodeRecord, out: &mut Vec<u8>) -> Result<()> {
     out.clear();
+    append_encoded_inode(inode, out)
+}
+
+pub(crate) fn append_encoded_inode(inode: &InodeRecord, out: &mut Vec<u8>) -> Result<()> {
     out.extend_from_slice(&INODE_MAGIC);
     push_u16(out, FILESYSTEM_FORMAT_VERSION);
     push_u16(out, u16::from(inode.xattr_storage_kind));
