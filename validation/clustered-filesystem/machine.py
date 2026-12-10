@@ -370,10 +370,12 @@ class Machines:
                 first_flow, first_seq, forwarded_at = self.first_edit_reply
                 if flow == first_flow and seq == first_seq:
                     return False
-                self.warm_reply_at_cut = flow == first_flow
-                interval = 1000 * (time.monotonic() - forwarded_at)
-                print(f'edit reply cut: same TCP flow={self.warm_reply_at_cut}; '
-                      f'{interval:.2f} ms between observed replies', flush=True)
+                if self.leader_at_cut is None:
+                    # Keep the flow verdict for the reply that selects the cut.
+                    self.warm_reply_at_cut = flow == first_flow
+                    interval = 1000 * (time.monotonic() - forwarded_at)
+                    print(f'edit reply cut: same TCP flow={self.warm_reply_at_cut}; '
+                          f'{interval:.2f} ms between observed replies', flush=True)
             if self.leader_at_cut is None and reply:
                 self.leader_at_cut = slot
             return bool(payload or flags & 5)
