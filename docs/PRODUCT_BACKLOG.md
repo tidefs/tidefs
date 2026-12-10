@@ -12816,7 +12816,7 @@ Neither run reached cold copy recovery.
 one authenticated member width, and record births from the next birth.
 The staging charge did not change when moving a record within the member.
 On a 64 MiB Linux loop device, the 4,096-row inventory used 208,905 payload
-bytes instead of 266,248, saving 14 aligned sectors (57,344 bytes) of
+bytes instead of 266,248, saving 14 aligned 4 KiB blocks (57,344 bytes) of
 staging. Read-only reopen verified every record and its selected epoch;
 damaging the selected address width refused reopen. All 28 focused tests
 passed. Rocq checked bounded numeric round trips and relocation-invariant
@@ -13109,6 +13109,20 @@ first publication's row allowance against the following inventory. The
 observed dependency frames omit receipts, root and controls; their count
 is not an inventory bound. Reprice the actual next request on its selected
 epoch. The lookahead does not grant credit for a future write.
+
+The VM increment `session3/refill-paired-prefix` (`2bd14495`, bundle
+`refill-paired-prefix.bundle`, prerequisite `0d65aa73`) now includes the
+first stop in placement and returns separate byte and row limits to the
+caller. `first_publication_fits` checks the selected epoch and the freshly
+priced **whole** prefix against both limits. It does not check the live
+receipt, current frontier, or dependency completion for the caller. The
+row limit counts additional retained inventory rows, not just writes to
+the file. Four focused checks and 28 checkpoint regressions passed on the
+private VM branch, including exact reopen after two Store selections on
+32 MiB Linux loop media. Rocq checked disjoint placement through the stop
+and that the charged row count fits the staged payload. No mounted caller
+or split allocator changed. QA log SHA-256:
+`df9b68a5b2410ccaa68e8ed6c75f13b601701fabe6060f46592c9bba547db4ca`.
 
 The supervised `pool import --foreground` control on a private build ran
 the unchanged pinned script in both profiles on 256 MiB regular members.
