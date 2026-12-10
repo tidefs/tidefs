@@ -102,6 +102,8 @@ product-grade.
 | `dataset create filesystem` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | create a filesystem using the same options as filesystem create |
 | `dataset create volume` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | create a volume using the same options as volume create |
 | `dataset defrag` | `public-operator` | `live-owner` | `local-only` | `visible` | merge compatible extent-map entries in a named mounted filesystem |
+| `filesystem mount` | `public-operator` | `live-owner` | `local-only` | `visible` | mount a filesystem through the imported Pool owner |
+| `filesystem umount` | `public-operator` | `live-owner` | `local-only` | `visible` | unmount a filesystem without exporting its Pool |
 | `filesystem list` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | list filesystems through owner authority or explicit devices |
 | `filesystem destroy` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | destroy filesystems through owner authority or explicit devices |
 | `filesystem rename` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | rename filesystems through owner authority or explicit devices |

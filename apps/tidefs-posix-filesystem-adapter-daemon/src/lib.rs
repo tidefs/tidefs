@@ -2236,18 +2236,18 @@ fn start_mount(
                     rebuild_only: config.rebuild_only,
                 };
                 // Cluster teardown has a separate lease-authority boundary.
-                let start_owner = if !mount || config.mount_authority.is_cluster_authorized() {
-                    live_owner::start_fuse_owner
+                let start_owner = if config.mount_authority.is_cluster_authorized() {
+                    live_owner::start_fuse_owner(
+                        owner_config, Arc::clone(&live_owner_engine), dataset_replacement.clone(),
+                        shared_pool_owner.clone(), Arc::clone(&shutdown),
+                    )
                 } else {
-                    live_owner::start_mounted_fuse_owner
+                    live_owner::start_local_fuse_owner(
+                        owner_config, Arc::clone(&live_owner_engine), dataset_replacement.clone(),
+                        shared_pool_owner.clone(), Arc::clone(&shutdown), mount,
+                    )
                 };
-                let owner = match start_owner(
-                    owner_config,
-                    Arc::clone(&live_owner_engine),
-                    dataset_replacement.clone(),
-                    shared_pool_owner.clone(),
-                    Arc::clone(&shutdown),
-                ) {
+                let owner = match start_owner {
                     Ok(owner) => owner,
                     Err(err) => {
                         #[cfg(feature = "cluster")]

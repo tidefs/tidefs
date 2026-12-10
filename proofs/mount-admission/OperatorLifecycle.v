@@ -34,3 +34,20 @@ Definition owner_ready (mode : ImportMode) (owner mounted : bool) :=
 Theorem unmounted_import_needs_live_owner_and_no_mount owner mounted :
   owner_ready WithoutMount owner mounted = true -> owner = true /\ mounted = false.
 Proof. now destruct owner, mounted. Qed.
+
+Inductive FilesystemCarrier := Missing | Replaced | Busy | Ready.
+
+(* Normal unmount removes one verified carrier, never the imported owner.
+   Failed unmount keeps the carrier registered, including a busy mount. *)
+Definition unmount_carrier owned carrier :=
+  match owned, carrier with
+  | true, Ready => (true, Missing)
+  | _, _ => (owned, carrier)
+  end.
+
+Theorem unmount_does_not_export carrier : fst (unmount_carrier true carrier) = true.
+Proof. now destruct carrier. Qed.
+
+Theorem busy_or_replaced_carrier_is_preserved carrier :
+  carrier <> Ready -> unmount_carrier true carrier = (true, carrier).
+Proof. now destruct carrier. Qed.

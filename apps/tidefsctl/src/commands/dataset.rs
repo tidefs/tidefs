@@ -62,6 +62,25 @@ pub enum DatasetCreateCommand {
 /// Subcommands for the Product Contract filesystem object.
 #[derive(Subcommand, Debug)]
 pub enum FilesystemCommand {
+    /// Mount a filesystem through the imported pool's owner
+    Mount {
+        #[arg(value_name = "DATASET")]
+        target: String,
+        /// Existing empty directory
+        mountpoint: PathBuf,
+        #[arg(long)]
+        read_only: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Unmount a filesystem without exporting the pool
+    #[command(name = "umount", visible_alias = "unmount")]
+    Unmount {
+        #[arg(value_name = "DATASET")]
+        target: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Create a mountable filesystem in the pool-wide catalog
     #[command(visible_alias = "mk")]
     Create(FilesystemCreateArgs),
@@ -561,9 +580,51 @@ pub fn handle_dataset(cmd: DatasetCommand) {
     }
 }
 
+fn route_filesystem_mount(
+    operation: &str,
+    target: &str,
+    json: bool,
+    options: impl IntoIterator<Item = (&'static str, LivePoolAdminArg)>,
+) -> ! {
+    let _guard = super::authz::require_local_only(match operation {
+        "mount" => "filesystem mount",
+        "unmount" => "filesystem umount",
+        _ => unreachable!("filesystem carrier operation"),
+    });
+    let target = parser::parse_filesystem_target(target).unwrap_or_else(|error| {
+        eprintln!("tidefsctl filesystem {operation}: {error}");
+        process::exit(1);
+    });
+    let args = super::live_owner::live_admin_args(
+        [("dataset", LivePoolAdminArg::String(target.dataset))]
+            .into_iter()
+            .chain(options),
+    );
+    super::live_owner::route_unique_reachable_owner_with_format_and_args(
+        "filesystem", operation, &target.pool, json, args,
+    )
+}
+
 /// Dispatch a Product Contract filesystem command.
 pub fn handle_filesystem(cmd: FilesystemCommand) {
     match cmd {
+        FilesystemCommand::Mount { target, mountpoint, read_only, json } => {
+            let path = std::path::absolute(&mountpoint).unwrap_or_else(|error| {
+                eprintln!("tidefsctl filesystem mount: resolve {}: {error}", mountpoint.display());
+                process::exit(1);
+            });
+            let Some(path) = path.to_str() else {
+                eprintln!("tidefsctl filesystem mount: mountpoint must be valid UTF-8");
+                process::exit(1);
+            };
+            route_filesystem_mount("mount", &target, json, [
+                ("mountpoint", LivePoolAdminArg::String(path.into())),
+                ("read_only", LivePoolAdminArg::Bool(read_only)),
+            ]);
+        }
+        FilesystemCommand::Unmount { target, json } => {
+            route_filesystem_mount("unmount", &target, json, []);
+        }
         FilesystemCommand::Create(args) => {
             handle_create(args.into(), DatasetTypeArg::Filesystem, "filesystem create")
         }

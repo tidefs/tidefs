@@ -147,6 +147,46 @@ impl Drop for Pool<'_> {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn named_filesystem_mounts_cycle_under_the_same_imported_owner() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "fs-mount");
+    json(pool.create().arg("--no-mount"));
+    let child = format!("{}/parent/child", pool.name);
+    let parent = format!("{}/parent", pool.name);
+    let mount = work.path().join("child");
+    fs::create_dir(&mount).unwrap();
+    let mount_child = || json(ctl().args(["fs", "mount", &child]).arg(&mount));
+    let offline = ctl().args(["fs", "mount", &child]).arg(&mount).output().unwrap();
+    assert!(!offline.status.success());
+    let imported = json(ctl()
+        .args(["pool", "import", &pool.name, "--no-mount", "--devices"])
+        .arg(&pool.member));
+    for target in [&parent, &child] {
+        json(ctl().args(["fs", "create", target, "--no-mount"]));
+    }
+    assert_eq!(mount_child()["mountpoint"], mount.to_string_lossy().as_ref());
+    let payload = mount.join("data");
+    fs::write(&payload, b"owned child filesystem").unwrap();
+    let held = File::open(&payload).unwrap();
+    held.sync_all().unwrap();
+    let busy = ctl().args(["fs", "umount", &child]).output().unwrap();
+    assert!(!busy.status.success(), "{busy:?}");
+    assert!(String::from_utf8_lossy(&busy.stderr).to_ascii_lowercase().contains("busy"), "{busy:?}");
+    assert_eq!(fs::read(&payload).unwrap(), b"owned child filesystem");
+    drop(held);
+    assert_eq!(json(ctl().args(["fs", "umount", &child]))["dataset"], child);
+    assert!(!payload.exists());
+    let status = json(ctl().args(["pool", "status", &pool.name]));
+    assert_eq!(status["pid"], imported["pid"]);
+    assert_eq!(status["state"], "Active");
+    mount_child();
+    assert_eq!(fs::read(&payload).unwrap(), b"owned child filesystem");
+    pool.export();
+    assert!(!payload.exists(), "export did not drain the child mount");
+}
+
+#[test]
 #[ignore = "requires writable TideFS runtime directories"]
 fn pool_import_no_mount_keeps_a_live_owner_until_export() {
     let work = tempfile::tempdir().unwrap();

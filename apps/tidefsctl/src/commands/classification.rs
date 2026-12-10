@@ -671,6 +671,18 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         summary: "merge compatible extent-map entries in a named mounted filesystem",
     },
     CommandSurface {
+        path: "filesystem mount",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::LiveOwner,
+        summary: "mount a filesystem through the imported Pool owner",
+    },
+    CommandSurface {
+        path: "filesystem umount",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::LiveOwner,
+        summary: "unmount a filesystem without exporting its Pool",
+    },
+    CommandSurface {
         path: "filesystem list",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::LiveOwnerOrOfflineInput,

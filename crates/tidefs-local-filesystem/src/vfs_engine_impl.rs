@@ -1471,6 +1471,8 @@ impl VfsLocalFileSystem {
         match request.command {
             LivePoolAdminCommand::PoolImport
             | LivePoolAdminCommand::PoolMount
+            | LivePoolAdminCommand::FilesystemMount
+            | LivePoolAdminCommand::FilesystemUnmount
             | LivePoolAdminCommand::PoolExport
             | LivePoolAdminCommand::PoolDestroy
             | LivePoolAdminCommand::PoolRepair

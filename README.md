@@ -216,9 +216,12 @@ For example, `<pool>/projects/app` mounts at `<pool-mount>/projects/app`
 when `projects` is mounted at its default location. A mount refuses to hide
 existing files. `tidefsctl dataset list` shows the mountpoint and capacity of
 each mounted filesystem. Use `--no-mount` to leave the filesystem
-unmounted, or `pool mount <pool>/<path> <empty-dir>` to attach it
-later. An ordinary pool root mount restores filesystems created with automatic
-mounting enabled. Creation against exported devices only edits the catalog.
+unmounted. Use `filesystem mount <pool>/<path> <empty-dir>` to attach it
+through the imported userspace owner, and `filesystem umount <pool>/<path>`
+to detach it without exporting the pool. A busy mount refuses unmount.
+These explicit commands currently cover child filesystems; export still
+closes the initial root mount. An ordinary pool root mount restores
+filesystems created with automatic mounting enabled. Creation against exported devices only edits the catalog.
 
 `tidefsctl pool export <pool>` unmounts its filesystems and stops the FUSE owner.
 If that owner is serving a named ublk volume, export refuses before unmounting.

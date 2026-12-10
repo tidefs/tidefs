@@ -187,8 +187,6 @@ struct PoolExportCompletionState {
     #[cfg(feature = "block-volume")]
     standalone_stop: Option<Mutex<std::sync::mpsc::Sender<StandaloneExportRequest>>>,
     #[cfg(target_os = "linux")]
-    fuse_unmount: Option<Mutex<FuseExportUnmount>>,
-    #[cfg(target_os = "linux")]
     secondary: Option<Mutex<SecondaryFilesystemMounts>>,
 }
 
@@ -201,8 +199,6 @@ impl PoolExportCompletion {
                 #[cfg(feature = "block-volume")]
                 standalone_stop: None,
                 #[cfg(target_os = "linux")]
-                fuse_unmount: None,
-                #[cfg(target_os = "linux")]
                 secondary: None,
             }),
         }
@@ -214,14 +210,13 @@ impl PoolExportCompletion {
     ) -> Result<Self, String> {
         let mut completion = Self::new();
         #[cfg(target_os = "linux")]
-        if let Some(path) = mountpoint {
+        {
+            let primary_mount = mountpoint.map(FuseExportUnmount::capture).transpose()?;
             let state =
                 Arc::get_mut(&mut completion.state).expect("new export completion is private");
-            let mount = FuseExportUnmount::capture(path)?;
-            state.fuse_unmount = Some(Mutex::new(mount.clone()));
             state.secondary = Some(Mutex::new(SecondaryFilesystemMounts {
                 primary: primary.clone(),
-                primary_mount: mount,
+                primary_mount,
                 mounts: Vec::new(),
                 first_close_error: None,
             }));
@@ -252,39 +247,21 @@ impl PoolExportCompletion {
                 .map_err(|error| error.to_string());
         }
         #[cfg(target_os = "linux")]
-        if let Some(unmount) = &self.state.fuse_unmount {
-            let unmount = unmount
-                .lock()
-                .map_err(|_| "Pool export unmount lock poisoned")?;
-            if !shutdown.load(Ordering::Acquire) {
-                // A failed normal unmount must not stop the owner. In particular,
-                // lazy detach can orphan open handles while FUSE receive stays live.
-                // Serialize mount creation with export, including the primary
-                // unmount. No carrier may appear after export has started.
-                let mut secondary = self
-                    .state
-                    .secondary
-                    .as_ref()
-                    .map(|mounts| {
-                        mounts
-                            .lock()
-                            .map_err(|_| "secondary filesystem mount lock poisoned")
-                    })
-                    .transpose()?;
-                if let Some(secondary) = &mut secondary {
-                    let unmount_result = secondary.unmount_all();
-                    if unmount_result.is_err() {
-                        return combine_completion_results(secondary.close_result(), unmount_result);
-                    }
-                }
-                if let Err(error) = unmount.unmount() {
-                    return combine_completion_results(
-                        secondary.as_ref().map_or(Ok(()), |mounts| mounts.close_result()),
-                        Err(error),
-                    );
-                }
-                shutdown.store(true, Ordering::Release);
+        if let Some(mounts) = &self.state.secondary {
+            let mut mounts = mounts.lock().map_err(|_| "filesystem mount lock poisoned")?;
+            if shutdown.load(Ordering::Acquire) {
+                return Ok(());
             }
+            // Serialize export and attachment even when there is no primary FUSE session.
+            if let Err(error) = mounts.unmount_all() {
+                return combine_completion_results(mounts.close_result(), Err(error));
+            }
+            if let Some(primary) = &mounts.primary_mount {
+                if let Err(error) = primary.unmount() {
+                    return combine_completion_results(mounts.close_result(), Err(error));
+                }
+            }
+            shutdown.store(true, Ordering::Release);
             return Ok(());
         }
         shutdown.store(true, Ordering::Release);
@@ -581,7 +558,7 @@ impl SecondaryFilesystemMount {
 #[cfg(target_os = "linux")]
 struct SecondaryFilesystemMounts {
     primary: SharedPoolDatasetOwner,
-    primary_mount: FuseExportUnmount,
+    primary_mount: Option<FuseExportUnmount>,
     mounts: Vec<SecondaryFilesystemMount>,
     // Once detached, the carrier can't retry its final close. Keep the error
     // in the Pool owner's custody until shutdown, even if a later mount succeeds.
@@ -597,7 +574,8 @@ impl SecondaryFilesystemMounts {
             return Err(format!("invalid filesystem mount path '{dataset}'"));
         }
         let parent_mount = if self.primary.borrow().mounted_dataset_path() == parent {
-            &self.primary_mount
+            let Some(mount) = self.primary_mount.as_ref() else { return Ok(None); };
+            mount
         } else if let Some(mount) = self.mounts.iter().find(|mount| mount.dataset == parent) {
             &mount.unmount
         } else {
@@ -618,7 +596,7 @@ impl SecondaryFilesystemMounts {
     }
 
     fn restore_on_pool_mount(&mut self, manifest: &LiveOwnerManifest) -> Result<(), String> {
-        if manifest.rebuild_only {
+        if manifest.rebuild_only || self.primary_mount.is_none() {
             return Ok(());
         }
         let paths: Vec<_> = {
@@ -687,6 +665,26 @@ impl SecondaryFilesystemMounts {
         Ok(())
     }
 
+    fn unmount_one(&mut self, dataset: &str) -> Result<(), String> {
+        let id = self.primary.borrow().dataset_catalog().mount_lookup(dataset)
+            .map_err(|error| format!("filesystem '{dataset}': {error}"))?;
+        let index = self.mounts.iter().position(|mount| mount.dataset_id == *id.as_bytes())
+            .ok_or_else(|| format!("filesystem '{dataset}' has no independently mounted carrier"))?;
+        let mount = &self.mounts[index];
+        // If Linux already removed the mount, collect only our finished session.
+        // An existing mount at the path must still pass the original mount-ID check.
+        if !mount.session.guard.is_finished() || FuseExportUnmount::path_is_mountpoint(&mount.unmount.path)? {
+            mount.unmount.unmount()?;
+        }
+        let mount = self.mounts.remove(index);
+        if let Err(error) = mount.close(&self.primary) {
+            let error = format!("close filesystem '{dataset}': {error}");
+            self.first_close_error.get_or_insert_with(|| error.clone());
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn close_result(&self) -> Result<(), String> {
         self.first_close_error.clone().map_or(Ok(()), Err)
     }
@@ -705,26 +703,21 @@ pub fn start_fuse_owner(
         dataset_replacement,
         pool_owner,
         shutdown,
-        None,
+        PoolExportCompletion::new(),
     )
 }
 
-pub(crate) fn start_mounted_fuse_owner(
+pub(crate) fn start_local_fuse_owner(
     config: LiveOwnerConfig,
     engine: LiveOwnerEngine,
     dataset_replacement: crate::fuse_vfs_adapter::DatasetReplacementHandle,
     pool_owner: SharedPoolDatasetOwner,
     shutdown: Arc<AtomicBool>,
+    mounted: bool,
 ) -> Result<LiveOwnerHandle, String> {
-    let mountpoint = config.mountpoint.clone();
-    start_fuse_owner_with_export(
-        config,
-        engine,
-        dataset_replacement,
-        pool_owner,
-        shutdown,
-        Some(&mountpoint),
-    )
+    let mountpoint = mounted.then_some(config.mountpoint.as_path());
+    let completion = PoolExportCompletion::for_fuse_mount(mountpoint, &pool_owner)?;
+    start_fuse_owner_with_export(config, engine, dataset_replacement, pool_owner, shutdown, completion)
 }
 
 fn start_fuse_owner_with_export(
@@ -733,9 +726,8 @@ fn start_fuse_owner_with_export(
     dataset_replacement: crate::fuse_vfs_adapter::DatasetReplacementHandle,
     pool_owner: SharedPoolDatasetOwner,
     shutdown: Arc<AtomicBool>,
-    mountpoint: Option<&Path>,
+    export_completion: PoolExportCompletion,
 ) -> Result<LiveOwnerHandle, String> {
-    let export_completion = PoolExportCompletion::for_fuse_mount(mountpoint, &pool_owner)?;
     start_owner(
         config,
         "fuse",
@@ -1141,8 +1133,11 @@ fn dispatch_request(
             block_export,
         ),
         LivePoolAdminCommand::PoolImport => already_owned(&request, "import", manifest),
-        LivePoolAdminCommand::PoolMount => {
+        LivePoolAdminCommand::PoolMount | LivePoolAdminCommand::FilesystemMount => {
             mount_secondary_filesystem_request(&request, manifest, export_completion, shutdown)
+        }
+        LivePoolAdminCommand::FilesystemUnmount => {
+            unmount_filesystem_request(&request, manifest, export_completion, shutdown)
         }
         LivePoolAdminCommand::PoolExport => pool_export(
             &request,
@@ -3070,6 +3065,41 @@ fn append_created_mountpoint(
         }
     }
     response
+}
+
+fn unmount_filesystem_request(
+    request: &LivePoolAdminRequest,
+    manifest: &LiveOwnerManifest,
+    completion: &PoolExportCompletion,
+    shutdown: &AtomicBool,
+) -> LivePoolAdminResponse {
+    if let Err(error) = validate_request_arg_names(&request.args, &["dataset"]) {
+        return live_admin_typed_error(error);
+    }
+    let dataset = match required_request_arg_str(&request.args, "dataset") {
+        Ok(dataset) => dataset,
+        Err(error) => return live_admin_typed_error(error),
+    };
+    #[cfg(target_os = "linux")]
+    if let Some(mounts) = &completion.state.secondary {
+        let Ok(mut mounts) = mounts.lock() else {
+            return LivePoolAdminResponse::error(1, "filesystem mount lock poisoned");
+        };
+        if shutdown.load(Ordering::Acquire) {
+            return LivePoolAdminResponse::error(1, "pool owner is shutting down");
+        }
+        if let Err(error) = mounts.unmount_one(dataset) {
+            return LivePoolAdminResponse::error(1, error);
+        }
+        let name = tidefs_dataset_lifecycle::qualified_dataset_name(&manifest.pool_name, dataset);
+        return if request.output.wants_json() {
+            LivePoolAdminResponse::ok_machine_json(json!({"ok": true, "dataset": name}).to_string())
+        } else {
+            LivePoolAdminResponse::ok_text(format!("Unmounted {name}"))
+        };
+    }
+    let _ = (manifest, completion, shutdown, dataset);
+    LivePoolAdminResponse::error(1, "the imported Pool owner does not support filesystem unmount")
 }
 
 fn mount_secondary_filesystem_request(
