@@ -2169,9 +2169,12 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
-**Taken — detached FUSE manifest verification for a bounded short-tail append (snajpagent):**
-verify the small predecessor manifest without the Pool owner for the
-existing short-tail append geometry. Keep exact live checks at seal.
+**Detached FUSE manifest verification for a bounded short-tail append:**
+on one raw member, root fsync completed during either held manifest read
+for a bounded unaligned append. On `62c070f03` both reads blocked it. The
+sparse-tail second-read test also overlapped, the wide control still waited,
+and the zero-only tail remained sparse after reopen. Seal still checks EOF,
+the exact predecessor allocation, and the current dirty write.
 
 **Detached second FUSE manifest read for mixed two-chunk overwrites:**
 one lease verifies the small manifest and the materialized chunk in either
