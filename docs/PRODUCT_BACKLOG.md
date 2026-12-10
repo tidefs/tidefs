@@ -1478,6 +1478,14 @@ full-manifest work and serialized create path instead.
 QA log SHA-256:
 `48714e12a347cb94425c186ba7d12ad41f25025420654204e534914b59adb9f1`.
 
+**Taken — session three, inode-table evidence at mounted filesystem sync.**
+Make the inode table invalidate its remembered canonical inode checksum
+before every mutable access. Reuse that checksum only to match the exact
+authenticated predecessor row; dirty marks alone cannot authorize reuse.
+Compare periodic directory sync and exact replay on raw FUSE. Own the
+filesystem inode table and inode-row staging, not Pool publication, the
+receipt layout, archive extraction, or the on-disk manifest format.
+
 **Completed — reuse exact root verification for buffered metadata intents.**
 Grouped create and setattr can reuse the verified anchor only with the same
 typed root and live raw receipt birth, and only before a memory-only append.
