@@ -2187,6 +2187,10 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
+**Taken — detached second FUSE manifest receipt verification (snajpagent):**
+defer verification of the known manifest receipt to the existing leased
+reread. Keep chunk receipt selection and final publication unchanged.
+
 **Detached first FUSE manifest receipt verification:** on one raw member,
 pin the exact predecessor and receipt locations under the Pool owner and
 verify both outside it. Use the guarded read if the plan cannot prove the
