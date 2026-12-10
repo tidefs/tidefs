@@ -15578,6 +15578,13 @@ comparison and one-retry rules, not Rust or I/O. This is not a power-cut
 result or a fix for near-full mounted refill. QA log SHA-256:
 `ce65ee4618515cc0919defe650f743468b97e41cad74d7430fb5f2a789a48602`.
 
+**Taken — session three, fence a confirmed raw checkpoint stop mismatch.**
+The online Store checkpoint must not leave the original append owner
+writable after reading a nonzero header at its known zero stop. Keep
+failed reads and untouched selected windows distinct. Check exact selector
+and frontier preservation, and reopen on a disposable Linux loop member.
+This does not change idle-retirement policy or selector repair.
+
 **Completed — funded partial raw deletion (`3f2de55ae`).** A plain raw
 singleton now completes the longest verified prefix that fits its existing
 handoff and retirement records. The remainder stays queued. With exactly
