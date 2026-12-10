@@ -25,6 +25,12 @@ clone, mirror, or physical power-loss evidence.
 | Candidate evidence SHA-256 | `2a7a44ebbb15e2a689d473569e4f2ab3903f385894f7c26b21d65c88ce6d1b75` |
 | Negative-control evidence SHA-256 | `c6e9c56f8079dbc752dcde89a5fdc3e7c29de66c4291f17597639b6e1d1ed866` |
 
+**Taken — release integration (b851), protected tail on local named volume shrink.**
+Check the ordinary named-volume CLI against the revision-2 requirement to
+refuse offline shrink across mapped tail blocks. Verify the refused geometry
+and bytes through installed ublk. This does not claim the canonical-member
+CLI, clustered resize, online geometry change, or general reclaim work.
+
 ## Delivery order
 
 1. **Use and recover a local filesystem.** From an installed `tidefsctl`, create, mount, load a real directory tree, list and read it, fsync, snapshot, export, and reopen. Repeat with two members and loss of power during a mutation. Compare representative extract, read and timed xfstests workloads under the same durability contract. Prove valid writes don't fail with space left, and that snapshots and open files see the right bytes.
