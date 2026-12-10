@@ -25,12 +25,14 @@ LINK_SPACE = sys.argv[4:] == ['link-space']
 MIRROR = sys.argv[4:] == ['mirror-capacity']
 RETIRE_SYNC = sys.argv[4:] == ['retire-sync']
 LINK_SYNC = sys.argv[4:] == ['link-sync']
+HEADER_REFUSAL = sys.argv[4:] == ['retire-header-refusal']
+RETIRE_HEADER = sys.argv[4:] == ['retire-header'] or HEADER_REFUSAL
 SHARED = sys.argv[4:] == ['shared-project']
 BUSY = sys.argv[4:] == ['busy-directory']
 ANONYMOUS = sys.argv[4:] == ['anonymous-stage']
 READONLY_TIER = sys.argv[4:] == ['readonly-tier']
 assert not sys.argv[4:] or any((RACE, REUSE, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, SHARED, BUSY,
-                               ANONYMOUS, READONLY_TIER, LINK_SYNC))
+                               ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER))
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -74,7 +76,7 @@ class Volume:
     @contextlib.contextmanager
     def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None,
                  mirror=(), retire_gate=None, pack_dir=None, stage_gate=None, create_trace=None,
-                 link_sync_gate=None):
+                 link_sync_gate=None, retire_header_gate=None):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -110,6 +112,10 @@ class Volume:
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-link-sync.so'),
                        TIDEFS_TEST_LINK_DIR=str(self.directory),
                        TIDEFS_TEST_LINK_GATE=str(link_sync_gate))
+        if retire_header_gate is not None:
+            assert env is None
+            env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-retire-header.so'),
+                       TIDEFS_TEST_HEADER_GATE=str(retire_header_gate))
         with log.open('xb') as fd:
             child = sp.Popen(args, stdout=fd, stderr=sp.STDOUT, stdin=sp.DEVNULL, env=env)
         try:
@@ -669,6 +675,72 @@ def retry_retirement_sync(left, right):
     print('PASS: cold live data and snapshot exact; sibling served continuously', flush=True)
 
 
+def retry_retirement_header(left, right):
+    snapshot = left.target + '@' + '1a' * 16
+    sp.run([CLI, 'snapshot', 'create', snapshot, *left.common], check=True, timeout=30)
+    gate = ROOT / 'retire-header'
+    gate.mkdir()
+    attempts = gate / 'attempts'
+    with right.attached('retire-header', follow=True) as (b, _):
+        sibling = installed(right, b, 0x32)
+        seq_b = right.diskseq
+        with left.attached('retire-header', follow=True, crash=not HEADER_REFUSAL,
+                           retire_header_gate=gate) as (a, log):
+            old = installed(left, a, 0x21)
+            seq_a = left.diskseq
+            assert quota(left.project) == 4 * BLOCK
+            (gate / 'old').symlink_to(old)
+            with old.open('r+b' if HEADER_REFUSAL else 'rb') as pin:
+                before = os.fstat(pin.fileno())
+                write(a, 0x45)
+                until(attempts.exists, log.read_text)
+                exact(a, 0x45)
+                try:
+                    until(lambda: attempts.read_bytes().count(b'EIO\n') >= 3,
+                          lambda: f'no live header retry: {attempts.read_bytes()!r}; {log.read_text()}')
+                    assert left.packs() == {old} and quota(left.project) == 4 * BLOCK
+                    assert os.fstat(pin.fileno()).st_nlink == 1
+                    assert_pack_reads(sibling, b, 0x32)
+                    assert attempts.read_bytes().count(b'EIO\n') <= 4, 'retry loop did not back off'
+                    if HEADER_REFUSAL:
+                        first = os.pread(pin.fileno(), 1, 0)
+                        assert len(first) == 1
+                        assert os.pwrite(pin.fileno(), bytes([first[0] ^ 1]), 0) == 1
+                        os.fsync(pin.fileno())
+                finally:
+                    (gate / 'release').touch()
+                if HEADER_REFUSAL:
+                    until(lambda: b'READ\n' in attempts.read_bytes(), log.read_text)
+                    after = old.stat()
+                    assert before.st_ino == after.st_ino and after.st_nlink == 1
+                    assert left.packs() == {old} and quota(left.project) == 4 * BLOCK
+                else:
+                    until(lambda: not old.exists(), log.read_text)
+                    assert os.fstat(pin.fileno()).st_nlink == 0
+                    assert not left.packs() and quota(left.project) == 4 * BLOCK
+                exact(a, 0x45)
+            if not HEADER_REFUSAL:
+                successor = installed(left, a, 0x45, old)
+                assert left.packs() == {successor} and quota(left.project) == 4 * BLOCK
+                print('PASS: exact header retry enabled new allocation on the original device', flush=True)
+            assert (left.diskseq, right.diskseq) == (seq_a, seq_b)
+        if HEADER_REFUSAL:
+            assert left.packs() == {old} and quota(left.project) == 4 * BLOCK
+            assert 'auxiliary pack retirements refused: 1' in log.read_text(), log.read_text()
+            assert ' retired=0 ' in log.read_text(), log.read_text()
+            print('PASS: completed header mismatch refused unlink and charged no retirement', flush=True)
+        else:
+            assert left.packs() == {successor}, 'the owner must be killed, not drained'
+        with left.attached('retire-header-cold', readonly=True) as (a, _):
+            exact(a, 0x45)
+        sp.run([CLI, 'snapshot', 'rollback', snapshot, *left.common], check=True, timeout=30)
+        with left.attached('retire-header-snapshot', readonly=True) as (a, _):
+            exact(a, 0x21)
+        assert right.diskseq == seq_b
+        assert_pack_reads(sibling, b, 0x32)
+    print('PASS: cold live data and snapshot exact; sibling served continuously', flush=True)
+
+
 def retry_failed_link_sync(left, right):
     snapshot = left.target + '@' + '1a' * 16
     sp.run([CLI, 'snapshot', 'create', snapshot, *left.common], check=True, timeout=30)
@@ -855,6 +927,10 @@ if BUSY:
 
 if LINK_SYNC:
     retry_failed_link_sync(left, right)
+    sys.exit(0)
+
+if RETIRE_HEADER:
+    retry_retirement_header(left, right)
     sys.exit(0)
 
 if RETIRE_SYNC:
