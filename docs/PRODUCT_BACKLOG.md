@@ -7156,6 +7156,10 @@ No runtime change. The renewal and the existing signed serial test
 both passed on repeat. Repeat log SHA-256:
 `53ea138637082fb5568900af33ff177e52eb4463fa01512f52dba5a5c37a13dc`.
 
+**Taken — snajpagent, one signed rebake renewal budget.** Check one
+cumulative read grant and physical staging charge across a clean stale
+attempt and its renewal. No mounted enablement or selector change.
+
 **Mounted rebake slot handoff, private Linux FUSE trial:** after signed
 validation, the fixture reissued the staged destination's identical receipt
 without changing its payload, logical receipt, or canonical root. Two
