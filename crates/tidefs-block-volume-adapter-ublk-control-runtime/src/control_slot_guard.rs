@@ -18,7 +18,8 @@ use tidefs_ublk_abi::UblkDeviceState;
 // Linux preserves this userspace-owned field in the slot even when the owner
 // dies. It is not a feature bit, PID, readiness proof, or grant identifier.
 const LOCAL: u64 = u64::from_le_bytes(*b"TFSLOCAL");
-const MOUNTED: u64 = u64::from_le_bytes(*b"TFSFMNT1");
+// Keep the existing FUSE tag: canonical fresh exports now use the same guard.
+const FRESH_OWNED: u64 = u64::from_le_bytes(*b"TFSFMNT1");
 const SLOT_CLASS: &str = "/sys/class/ublk-char";
 const DELEGATED: u64 = u64::from_le_bytes(*b"TFSDELEG");
 
@@ -78,7 +79,7 @@ pub struct PendingUblkSlot(u64);
 impl PendingUblkSlot {
     /// Reject zero and the fixed tags used by other carriers.
     pub fn from_token(token: u64) -> io::Result<Self> {
-        if matches!(token, 0 | LOCAL | MOUNTED | DELEGATED) {
+        if matches!(token, 0 | LOCAL | FRESH_OWNED | DELEGATED) {
             return Err(io::Error::other("invalid standalone ublk allocation token"));
         }
         Ok(Self(token))
@@ -133,21 +134,21 @@ impl PendingUblkSlot {
     }
 }
 
-/// Reclaim dead FUSE-owned slots and allocate a fresh one. Keep the returned
-/// sysfs directory locked until this carrier has finished all cleanup.
+/// Reclaim dead fresh-only FUSE and canonical slots, then allocate a new slot.
+/// Keep the returned sysfs directory locked until the carrier finishes cleanup.
 ///
 /// # Errors
 /// Refuses a contended control lock, failed allocation, or a new slot whose
 /// sysfs directory could not be pinned and locked.
-pub fn allocate_mounted(
+pub fn allocate_fresh_owned(
     control: File,
     input: UblkControlAddDevInput,
 ) -> io::Result<(UblkControlAddDevOutcome, File)> {
     // Cooperating allocators and numeric detach cannot replace a slot between
     // GET_DEV_INFO2 and DEL_DEV_ASYNC. Never take a blocking slot lock here.
     lock(&control, libc::LOCK_EX)?;
-    retire_dead_mounted(&control)?;
-    let result = add_tagged(&control, input, MOUNTED)?;
+    retire_dead_fresh_owned(&control)?;
+    let result = add_tagged(&control, input, FRESH_OWNED)?;
     let id = result.dev_info.dev_id;
     match lock_slot(&Path::new(SLOT_CLASS).join(format!("ublkc{id}"))) {
         Ok(guard) => Ok((result, guard)),
@@ -169,7 +170,7 @@ fn lock_slot(path: &Path) -> io::Result<File> {
     Ok(slot)
 }
 
-fn retire_dead_mounted(control: &File) -> io::Result<()> {
+fn retire_dead_fresh_owned(control: &File) -> io::Result<()> {
     for entry in fs::read_dir(SLOT_CLASS)? {
         let entry = entry?;
         let Some(id) = slot_id(&entry.file_name()) else { continue };
@@ -180,7 +181,7 @@ fn retire_dead_mounted(control: &File) -> io::Result<()> {
             continue;
         };
         if info.dev_id != id
-            || info.ublksrv_flags != MOUNTED
+            || info.ublksrv_flags != FRESH_OWNED
             || UblkDeviceState::from_raw(info.state) != UblkDeviceState::Dead
         {
             continue;
@@ -188,7 +189,7 @@ fn retire_dead_mounted(control: &File) -> io::Result<()> {
         // Synchronous DEL waits for the last reference, which can still be
         // held by a dead disk's opener. Linux owns the eventual number reuse.
         if let Err(error) = retire_asynchronously(control, id) {
-            eprintln!("tidefs ublk: cannot retire dead mounted slot {id}: {error:?}");
+            eprintln!("tidefs ublk: cannot retire dead fresh export slot {id}: {error:?}");
         }
     }
     Ok(())
