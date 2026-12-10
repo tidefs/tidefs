@@ -14111,13 +14111,24 @@ advance one pinned pack per tick; exact remote readback and bounded retry
 remain in force. This does not collect old remote objects, qualify a remote
 authoritative tier, or improve ordinary durable-write performance.
 
-**Taken — session 926a, live auxiliary unlink sync retry.** On the existing
-canonical ublk pack-follow worker, retry a failed directory sync for an
-already unlinked, exactly held pack without detaching, repeating unlink,
-or crediting an unconfirmed retirement. Keep missing or conflicting names
-fail-closed. Exercise the original attachment, bounded retry, physical
-allocation under ext4 pressure, and independent member recovery. No new
-placement authority, remote deletion, or ordinary named ublk timing work.
+**Live auxiliary retirement survives a failed directory sync.** On Linux
+`7.0.0-44-generic`, the old ublk follow worker stopped after a single
+injected directory-sync error and left the already unlinked inode charged.
+`ee308655d` keeps the exact inode queued and retries only directory sync,
+with backoff from 250 ms to 30 s. No retirement is credited before that
+sync succeeds. A missing or replaced name still stops the worker.
+
+The release CLI built from exact `97995bf2d` retried three injected failures.
+At the unchanged 16 KiB ext4 project limit, it allocated a replacement pack
+and served it on the original direct descriptor and disk sequence, without
+another client write. The sibling kept serving its pack. After the first
+owner was killed, an independent attach verified the live page, and separate
+snapshot rollback and attach recovered the original page. All six auxiliary
+fault and refresh tests passed, including persistent sync failure and
+conflicting names. The [carrier test](../validation/auxiliary-project-quota/README.md#retry-the-sync-after-unlink)
+log SHA-256 is `de786e5f818ee3f708c024b09900c36f71412c49fa9b14ac89129b09fb99f049`.
+Rocq checked the pending-sync transition, not the kernel's allocation or power
+loss. This is auxiliary local space reuse; the member remains authoritative.
 
 **Taken — Pool cache delivery:** verify the aggregate external ext4 project
 limit across two auxiliary directories. Check exact reads through the
