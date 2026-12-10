@@ -23591,6 +23591,58 @@ mod tests {
     }
 
     #[test]
+    fn raw_mirror_readmission_requires_exact_selected_omission() {
+        use std::os::unix::fs::FileExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = two_regular_file_pool_config(dir.path());
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(2),
+            ..PoolProperties::default()
+        };
+        let options = StoreOptions::default();
+        let root = Pool::canonical_root_key();
+        let obsolete = ObjectKey::from_name(b"obsolete mirror dependency");
+        let live = ObjectKey::from_name(b"live mirror dependency");
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, obsolete, b"retired").unwrap();
+        pool.put_with_receipt(IoClass::Data, live, b"live").unwrap();
+        pool.put_with_receipt(IoClass::Data, root, b"current").unwrap();
+        pool.sync_all().unwrap();
+        let canonical = pool.check_raw_mirror_named_projection(digest32(b"current")).unwrap().unwrap();
+        let store = pool.devices[0].store_mut();
+        let pair = [(obsolete, placement_receipt_object_key(obsolete))];
+        let witness = BTreeMap::from([(obsolete, digest32(&receipt.encode().unwrap()))]);
+        let plan = store.plan_raw_checkpoint_with_omissions(&[], false, &[canonical], &pair,
+            None, false, witness).unwrap().unwrap();
+        store.install_raw_checkpoint(plan, &mut Vec::new(), None).unwrap();
+        drop(pool);
+
+        let mut pool = Pool::open(config.clone(), properties, &options).unwrap();
+        assert!(pool.verify_raw_mirror_readmission_omission(obsolete, &receipt).unwrap());
+        assert!(pool.get_with_current_receipt(IoClass::Data, obsolete).is_err());
+        let mut later = receipt;
+        later.generation += 1;
+        assert!(!pool.verify_raw_mirror_readmission_omission(obsolete, &later).unwrap());
+        let guid = pool.device_guids[1];
+        pool.device_offline(guid).unwrap();
+        let position = pool.devices[1].store().location_of(live).unwrap().payload_offset;
+        let disk = std::fs::OpenOptions::new().read(true).write(true)
+            .open(&config.devices[1].path).unwrap();
+        let mut original = [0];
+        disk.read_exact_at(&mut original, position).unwrap();
+        disk.write_all_at(&[original[0] ^ 0x80], position).unwrap();
+        disk.sync_data().unwrap();
+        assert!(pool.device_online(guid).is_err());
+        assert_eq!(pool.devices[1].status().state, DeviceState::Offline);
+        disk.write_all_at(&original, position).unwrap();
+        disk.sync_data().unwrap();
+        assert!(pool.device_online(guid).unwrap().verified_receipts > 0);
+        assert_eq!(pool.devices[1].status().state, DeviceState::Online);
+        assert_eq!(pool.get(IoClass::Data, live).unwrap().as_deref(), Some(b"live".as_slice()));
+    }
+
+    #[test]
     fn raw_mirror_canonical_recovery_accepts_pruned_lagging_grandparent() {
         let dir = tempfile::tempdir().unwrap();
         let config = two_regular_file_pool_config(dir.path());
