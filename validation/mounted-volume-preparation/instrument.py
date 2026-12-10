@@ -8,7 +8,8 @@ path = Path(sys.argv[1]) / 'crates/tidefs-pool-runtime/src/lib.rs'
 text = path.read_text()
 mode = sys.argv[2:]
 assert mode in ([], ['copy'], ['scan'], ['scan-wide'], ['plan'], ['plan-zero'], ['plan-wide'],
-                ['flush-discard'], ['flush-map'], ['flush-map-top'], ['flush-semantic']), 'unknown gate mode'
+                ['flush-discard'], ['flush-map'], ['flush-map-top'], ['flush-map-level-two'],
+                ['flush-semantic']), 'unknown gate mode'
 if mode == ['copy']:
     cut = text.index('leaf.edits.insert(block, bytes.map(Box::<[u8]>::from));')
 elif mode in (['plan'], ['plan-zero'], ['plan-wide']):
@@ -17,7 +18,7 @@ elif mode in (['plan'], ['plan-zero'], ['plan-wide']):
     cut = text.index('let previous_edits = source.edits.len();')
 elif mode == ['flush-discard']:
     cut = text.index('let mut spans = dirty.base.clone();', text.index('    fn prepare_dirty_leaf('))
-elif mode in (['flush-map'], ['flush-map-top']):
+elif mode in (['flush-map'], ['flush-map-top'], ['flush-map-level-two']):
     cut = text.index('let bytes = encode_volume_map_node(node);', text.index('fn encode_volume_map_ref('))
 elif mode == ['flush-semantic']:
     cut = text.index('let geometry = root.geometry;', text.index('fn encode_volume_root('))
@@ -46,8 +47,9 @@ if mode:
     start = hook.index('    let suffix = match')
     end = hook.index('    let named', start)
     hook = hook[:start] + '    let suffix = "";\n' + hook[end:]
-if mode == ['flush-map-top']:
-    hook = 'if node.level == 1 {\n' + ''.join('    ' + line for line in hook.splitlines(keepends=True)) + '}\n'
+if mode in (['flush-map-top'], ['flush-map-level-two']):
+    level = 1 if mode == ['flush-map-top'] else 2
+    hook = f'if node.level == {level} {{\n' + ''.join('    ' + line for line in hook.splitlines(keepends=True)) + '}\n'
 if mode in (['scan'], ['scan-wide']):
     signature = 'fn volume_block_has_data(bytes: &[u8]) -> bool {\n'
     scan = 'bytes.iter().any(|&v| v != 0)'

@@ -31,8 +31,16 @@ For a committed two-level rewrite, use `flush-map-top` with
 `flush-map-two-rewrite-serial` on the flat-only baseline and
 `flush-map-two-rewrite-overlap` on the candidate. A discard and a write
 across the radix boundary update two branches; a third keeps its exact data.
-`flush-map-two-rewrite-deeper` uses the same writes in a sparse three-level
-map and must still wait. Run `flush-map-two-rewrite-plain` without the gate.
+`flush-map-two-rewrite-deeper` was the guarded three-level control for that
+change. Run `flush-map-two-rewrite-plain` without the gate.
+
+For a committed three-level rewrite, use `flush-map-level-two` to hold
+root encoding. Run `flush-map-three-rewrite-serial` on the two-level-only
+baseline and `flush-map-three-rewrite-overlap` on the candidate. A discard
+and three writes touch four leaves across the 64 GiB boundary; a third
+branch keeps its exact data. `flush-map-three-rewrite-wide` adds a fifth
+dirty leaf and must still wait. Run `flush-map-three-rewrite-plain` without
+instrumentation to check recovery.
 
 For `plan-serial`, `plan-overlap`, and `plan-fresh`, run `instrument.py
 SOURCE plan` before building. The gate holds the private leaf scan during

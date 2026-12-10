@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List Bool.
+From Stdlib Require Import List Bool Lia.
 Import ListNotations.
 
 (* Logical view of a fixed-height immutable map. A leaf delta is either a
@@ -151,6 +151,44 @@ Proof.
   destruct (branch_edits parent edits); [contradiction | reflexivity].
 Qed.
 End TwoLevelMap.
+
+(* An outer digit partitions the edits into the same two-level problems.
+   An untouched outer slot has an empty group and keeps its old subtree. *)
+Section ThreeLevelMap.
+Context {Digit Ref : Type}.
+Variable equal_digit : Digit -> Digit -> bool.
+Definition OuterEdit := ((Digit * (Digit * Digit)) * option Ref)%type.
+Definition outer_edits top (edits : list OuterEdit) :=
+  map (fun d => (snd (fst d), snd d))
+    (filter (fun d => equal_digit top (fst (fst d))) edits).
+Definition equal_three (a b : Digit * (Digit * Digit)) :=
+  equal_digit (fst a) (fst b) && equal_path equal_digit (snd a) (snd b).
+
+Theorem three_level_branch_matches_guarded
+    (old : (Digit * (Digit * Digit)) -> option Ref) edits top middle low :
+  batch equal_digit (fun child => old (top, (middle, child)))
+    (branch_edits equal_digit middle (outer_edits top edits)) low =
+  batch equal_three old edits (top, (middle, low)).
+Proof.
+  rewrite (two_level_branch_matches_guarded equal_digit (fun path => old (top, path))).
+  induction edits as [|[[high path] value] rest IH]; [reflexivity |].
+  change (batch (equal_path equal_digit) (fun path => old (top, path))
+    (outer_edits top (((high, path), value) :: rest)) (middle, low) =
+    (if equal_digit top high && equal_path equal_digit (middle, low) path then value
+     else batch equal_three old rest (top, (middle, low)))).
+  unfold outer_edits at 1. cbn [filter fst].
+  destruct (equal_digit top high); cbn [map batch andb fst snd];
+    fold (outer_edits top rest);
+    [now destruct (equal_path equal_digit (middle, low) path) | exact IH].
+Qed.
+End ThreeLevelMap.
+
+(* At most one node per edited path at each level below the root.
+   Sharing a prefix or encountering an absent branch only reduces this. *)
+Theorem three_level_capture_budget leaves upper lower :
+  leaves <= 4 -> upper <= leaves -> lower <= leaves ->
+  1 + upper + lower <= 9.
+Proof. lia. Qed.
 
 (* The Pool batch verifies dependencies before publication begins. An uncertain
    write ends this owner; recovery may select either complete root, never the

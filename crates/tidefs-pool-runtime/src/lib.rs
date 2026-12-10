@@ -3550,7 +3550,7 @@ pub struct PreparedLocalVolumeFlush<'a> {
     prepared: PreparedVolumeObjects,
 }
 
-/// A verified predecessor and its touched children. The exclusive handle
+/// A verified predecessor and its touched paths. The exclusive handle
 /// borrow keeps the captured nodes tied to the same dirty leaves.
 #[must_use]
 pub struct CapturedLocalMapFlush<'a> {
@@ -4317,10 +4317,15 @@ impl PoolVolume {
 
     #[must_use]
     pub fn can_capture_local_flush_map(&self) -> bool {
-        self.root.map_root.is_some() && self.root.geometry.map_level() <= 1
+        self.root.map_root.is_some() && match self.root.geometry.map_level() {
+            0 | 1 => true,
+            // Keep at most eight nodes below the root, even if none share a path.
+            2 => self.dirty_ranges.len() <= 4,
+            _ => false,
+        }
     }
 
-    /// Authenticate the root and at most one child per dirty leaf before
+    /// Authenticate the root and only the touched paths before
     /// the caller releases the Pool to pack and encode the update.
     pub fn capture_local_flush_map(&mut self, runtime: &PoolRuntime) -> Result<CapturedLocalMapFlush<'_>> {
         if !self.can_prepare_local_flush() || !self.can_capture_local_flush_map() {
@@ -4332,18 +4337,9 @@ impl PoolVolume {
         let reference = self.root.map_root.expect("committed volume map");
         let node = load_volume_map_node(runtime.pool(), reference, level)?;
         let mut children = Vec::new();
-        if level == 1 {
-            let mut last = None;
-            for &index in self.dirty_ranges.keys() {
-                let slot = volume_map_digit(index, level);
-                if last == Some(slot) {
-                    continue;
-                }
-                last = Some(slot);
-                if let Some(&reference) = node.children.get(&slot) {
-                    children.push((reference, load_volume_map_node(runtime.pool(), reference, 0)?));
-                }
-            }
+        if level != 0 {
+            let indices: Vec<_> = self.dirty_ranges.keys().copied().collect();
+            capture_volume_map_paths(runtime.pool(), &node, &indices, &mut children)?;
         }
         Ok(CapturedLocalMapFlush { volume: self, node, children })
     }
@@ -5121,6 +5117,28 @@ fn lookup_volume_map(
 
 fn volume_map_digit(index: u64, level: u8) -> u8 {
     ((index >> (u32::from(level) * 8)) & 0xff) as u8
+}
+
+// Sorted indices are already partitioned by each ancestor. Keep one
+// authenticated node per touched, existing edge, even for shared objects.
+fn capture_volume_map_paths(
+    pool: &Pool,
+    node: &VolumeMapNode,
+    indices: &[u64],
+    captured: &mut Vec<(ImmutableObjectRef, VolumeMapNode)>,
+) -> Result<()> {
+    if node.level == 0 {
+        return Ok(());
+    }
+    let digit = |index| volume_map_digit(index, node.level);
+    for group in indices.chunk_by(|&a, &b| digit(a) == digit(b)) {
+        if let Some(&reference) = node.children.get(&digit(group[0])) {
+            let child = load_volume_map_node(pool, reference, node.level - 1)?;
+            capture_volume_map_paths(pool, &child, group, captured)?;
+            captured.push((reference, child));
+        }
+    }
+    Ok(())
 }
 
 enum VolumeMapSource<'a> {
@@ -9064,6 +9082,50 @@ mod tests {
         for (start, byte) in [(0, 0), (stride, 2), (2 * stride, 4)] {
             assert_eq!(live.read_blocks(&owner, start, 2).unwrap(), [[byte; BLOCK], [0; BLOCK]].concat());
         }
+    }
+
+    #[test]
+    fn prepared_committed_three_level_map_caps_capture_at_nine_nodes() {
+        use volume_ranges::BLOCK;
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let stride = 256 * 256 * VOLUME_CHUNK_SIZE as u64;
+        owner.create_volume(
+            "vol", DatasetId::from_bytes([6; 16]), 5 * stride, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local,
+        ).unwrap();
+        let mut volume = owner.open_volume("vol").unwrap();
+        assert_eq!(volume.root.geometry.map_level(), 2);
+        let blocks = stride / BLOCK as u64;
+        for branch in 0..5 {
+            volume.write_blocks(&owner, branch * blocks, &[1; BLOCK]).unwrap();
+        }
+        volume.flush(&mut owner).unwrap();
+
+        for branch in 0..4 {
+            volume.write_blocks(&owner, branch * blocks, &[2; BLOCK]).unwrap();
+        }
+        let mut guarded = Vec::new();
+        let generation = next_generation(volume.root.generation).unwrap();
+        let expected = volume.prepare_volume_write(&owner, generation, &mut guarded).unwrap();
+        let captured = volume.capture_local_flush_map(&owner).unwrap();
+        assert_eq!(1 + captured.children.len(), 9);
+        let prepared = captured.prepare().unwrap();
+        assert_eq!(prepared.prepared.objects, guarded);
+        prepared.flush(&mut owner).unwrap();
+
+        let owner = reopen(owner);
+        let mut volume = owner.open_volume("vol").unwrap();
+        assert_eq!(volume.root.map_root, expected);
+        for branch in 0..5 {
+            let byte = if branch < 4 { 2 } else { 1 };
+            assert_eq!(volume.read_blocks(&owner, branch * blocks, 1).unwrap(), [byte; BLOCK]);
+            volume.write_blocks(&owner, branch * blocks, &[3; BLOCK]).unwrap();
+        }
+        assert!(volume.can_prepare_local_flush());
+        assert!(!volume.can_capture_local_flush_map());
+        assert!(matches!(volume.prepare_local_flush().unwrap().prepared.successor,
+            PreparedVolumeSuccessor::Leaves(edits) if edits.len() == 5));
     }
 
     #[test]
