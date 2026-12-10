@@ -11230,6 +11230,10 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, hosted EC foreground comparison:** alternate the
+private mounted candidate, its same-binary provider-off control and
+OpenZFS RAIDZ1 with explicit sync and exact cold reopen.
+
 **Writable EC read/append overlap, private candidate:** `771020106`
 lets a clean 2+1 file read use the host read lane while the host write lane
 holds an append on the same mount. The Pool checks that the manifest,
