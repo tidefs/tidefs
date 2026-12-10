@@ -11604,8 +11604,13 @@ The held-append tests and all three unchanged four-client runs verified
 exact data after reopen. This fixes request admission, not performance;
 see the [rerun](../validation/performance/hosted-ec/RESULT.md#writable-open-follow-up).
 
-**Taken — snajpagent, natural hosted EC batching:** count naturally
-formed sync groups and attribute the remaining serialized member barriers.
+**Natural hosted EC batching and read saturation:** 40 of 160 syncs
+shared a hosted append in the successful four-client traces; the owner
+still selected eight or nine roots per run. A separate four-reader reopen
+reproduced `EAGAIN` while serial rereads of the same media were byte-exact
+with and without the provider. Keep the candidate private. Before further
+performance work, retain bounded read admission without surfacing ordinary
+queue pressure to the caller. See the [trace and failure evidence](../validation/performance/hosted-ec/NATURAL-BATCH.md).
 
 **Hosted EC commit batching, private candidate:** two already-ready
 ordinary `fsync`s shared a physical hosted append and one selected root.
