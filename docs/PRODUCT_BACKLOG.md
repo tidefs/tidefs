@@ -669,13 +669,23 @@ passed these independent checks on Linux `7.0.0-44-generic`:
   all 1,024 blocks, but the cold RXE reader stopped after the three
   original voter VMs restarted. Its Linux ublk device returned `EIO`
   at sector 20080 after a connection reset. The reader did not report
-  wrong bytes. The cut does not identify which phase reset the connection.
-  This is an integrated reproduction for the existing session-nine
-  transport/readcheck work, not a closed gate.
+  wrong bytes. On the final connection to the surviving frame source,
+  voter 2 acknowledged the first 233-byte client TLS payload, dispatched
+  no server TLS bytes, and then sent a TCP reset 2.527 seconds later.
+  This puts the observed reset before authenticated frame transfer on
+  that connection, but does not explain why the source reset it. This
+  remains an integrated reproduction for the session-nine transport and
+  readcheck work, not a closed gate.
 - **Clustered FUSE:** The warm reply-cut run stopped because the fixture
   could not establish that the dropped edit reply used the already
   authenticated connection. It did not qualify same-connection cut
   recovery on this install.
+
+**Taken — session four, warm FUSE cut witness.** Separate edit-stream
+expiry from a fixture timing failure. Keep the two durable writes,
+exact same-flow requirement, cold readback and committed handback. This
+claim covers the operator test and its diagnosis, not edit-stream policy
+or the session-nine RXE investigation.
 
 The promoted-voter rebuild arm originally stopped before boot because the
 runner could not find `strace`. With the tracer on its path, the same
