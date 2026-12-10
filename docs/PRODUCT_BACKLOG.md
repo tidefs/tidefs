@@ -11217,9 +11217,23 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, writable EC read/append overlap:** serve exact
-committed shard ranges below a posted append on the same FUSE mount.
-Verify independent physical lanes and exact failure recovery.
+**Writable EC read/append overlap, private candidate:** `771020106`
+lets a clean 2+1 file read use the host read lane while the host write lane
+holds an append on the same mount. The Pool checks that the manifest,
+receipt copies and requested data shards fit below each member's reserved
+append start. Only those raw ranges are pinned; the append gate still
+excludes competing mutations and the Pool still owns publication.
+
+Two Linux FUSE runs observed both data shard reads and exact bytes from a
+buffered 4 KiB read before the held member write was released. The prior
+candidate read the same data without using the host read lane. An injected
+partial append returned `EIO` and cold reopen preserved the exact
+predecessor and the independent committed file. Cross-Pool `fsync`, EC
+shard corruption and owner-cut regressions also passed (`aec23326b`).
+
+The runtime remains private. This validates overlap for a committed file
+beside a new-file append on direct 2+1 members, not concurrent allocator
+ownership, degraded EC reads or matched OpenZFS performance.
 
 **Ordinary hosted EC reads, private candidate:** `7776cef2a` routes
 clean file chunks on healthy, direct 2+1 Pools through the host read lane.

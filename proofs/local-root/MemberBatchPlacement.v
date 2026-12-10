@@ -209,3 +209,8 @@ Theorem unverified_hosted_ec_shard_prevents_reply first assembled :
   may_reply_hosted_ec first false assembled = false.
 Proof. now destruct first. Qed.
 Print Assumptions unverified_hosted_ec_shard_prevents_reply.
+
+Theorem committed_record_disjoint_from_reserved_append (read_start read_end append_start write_byte : nat) :
+  read_start <= write_byte < read_end -> read_end <= append_start -> append_start <= write_byte -> False.
+Proof. lia. Qed.
+Print Assumptions committed_record_disjoint_from_reserved_append.
