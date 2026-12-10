@@ -1281,7 +1281,7 @@ pub(crate) fn is_strict_pool_authority_key(key: ObjectKey) -> bool {
         || is_pool_pending_deletion_key(key)
 }
 
-fn is_pool_store_internal_key(key: ObjectKey) -> bool {
+pub(crate) fn is_pool_store_internal_key(key: ObjectKey) -> bool {
     crate::is_pool_placement_scan_internal_key(key)
         || is_pool_pending_deletion_key(key)
         || is_dead_object_reclaim_entry_state_key(key)
@@ -9843,7 +9843,7 @@ impl LocalObjectStore {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn apply_detached_receipt_append(&mut self, verified: VerifiedReceiptAppend) -> Result<(ObjectLocation, ObjectLocation, ObjectLocation)> {
+    pub(crate) fn apply_detached_receipt_append(&mut self, verified: VerifiedReceiptAppend) -> Result<AppliedReceiptLocations> {
         let plan = verified.0;
         let locator = plan.records[0].0.destination;
         let copy = plan.records[1].0.destination;
@@ -9870,7 +9870,9 @@ impl LocalObjectStore {
         self.next_sequence = plan.next;
         self.segment_write_count = self.segment_write_count.saturating_add(plan.records.len() as u64);
         self.detached_append = None;
-        Ok((plan.body.location(), locator, copy))
+        let parent = plan.records.get(2).zip(plan.records.get(3))
+            .map(|((payload, _), (receipt, _))| (payload.destination, receipt.destination));
+        Ok(AppliedReceiptLocations { body: plan.body.location(), locator, copy, parent })
     }
 
     pub(crate) fn append_raw_body_reference(&mut self, sealed: &SealedRawBody) -> Result<StoredObject> {
@@ -13214,6 +13216,14 @@ impl PostedReceiptAppend {
 
 #[cfg(target_os = "linux")]
 pub(crate) struct VerifiedReceiptAppend(DetachedReceiptAppend);
+
+#[cfg(target_os = "linux")]
+pub(crate) struct AppliedReceiptLocations {
+    pub(crate) body: ObjectLocation,
+    pub(crate) locator: ObjectLocation,
+    pub(crate) copy: ObjectLocation,
+    pub(crate) parent: Option<(ObjectLocation, ObjectLocation)>,
+}
 
 /// A complete body verified against its exact reserved range after a barrier.
 pub struct SealedRawBody {

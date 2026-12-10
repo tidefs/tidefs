@@ -3438,11 +3438,11 @@ fn publish_detached_first_chunk(
     let manifest = sparse_manifest_with_generations(grain, record, BTreeMap::new(), &prepared.descriptors, &[generation]);
     let parent = content_object_key_for_version(record.inode_id, record.data_version);
     let manifest_bytes = encode_content_manifest_sparse(&manifest);
-    let manifest_receipt = if let Some(receipt) = applied.parent() {
+    let manifest_receipt = if let Some((receipt, identity)) = applied.parent() {
         if receipt.object_key != request.store.physical_key(parent)
             || receipt.payload_len != manifest_bytes.len() as u64
             || receipt.payload_digest != *blake3::hash(&manifest_bytes).as_bytes()
-            || request.store.current_raw_birth(parent).is_none()
+            || request.store.current_raw_birth(parent) != Some(identity)
         {
             return Err(FileSystemError::CorruptState { reason: "detached manifest does not match applied parent" });
         }

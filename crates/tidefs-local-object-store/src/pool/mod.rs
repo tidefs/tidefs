@@ -6201,7 +6201,7 @@ impl Pool {
         }) {
             let copy = placement_receipt_object_key(key);
             if key == receipt.object_key || key == Self::canonical_root_key()
-                || crate::is_pool_store_internal_key(key)
+                || crate::store::is_pool_store_internal_key(key)
                 || self.pending_deletion_for_subject(IoClass::Data, key).is_some()
                 || self.devices[0].store().location_of(key).is_some()
                 || self.devices[0].store().location_of(copy).is_some()
@@ -6248,13 +6248,19 @@ impl Pool {
         {
             return Err(StoreError::InvalidOptions { reason: "detached receipt lost its Pool authority" });
         }
-        let (body, payload, copy) = self.devices[0].store_mut().apply_detached_receipt_append(append)?;
+        let applied = self.devices[0].store_mut().apply_detached_receipt_append(append)?;
+        let identity = |payload, receipt| RawReceiptIdentity {
+            member: self.device_guids[0], topology: self.placement_epoch, payload, receipt,
+        };
+        let parent = match (parent, applied.parent) {
+            (Some(receipt), Some((body, copy))) => Some((receipt, identity(body, copy))),
+            (None, None) => None,
+            _ => unreachable!("planned and applied parent records are inseparable"),
+        };
         Ok(AppliedBodyReceipt {
             receipt, parent,
-            checksum: body.payload_checksum,
-            identity: RawReceiptIdentity {
-                member: self.device_guids[0], topology: self.placement_epoch, payload, receipt: copy,
-            },
+            checksum: applied.body.payload_checksum,
+            identity: identity(applied.locator, applied.copy),
         })
     }
 
@@ -17177,7 +17183,7 @@ pub struct VerifiedBodyReceipt {
 #[cfg(target_os = "linux")]
 pub struct AppliedBodyReceipt {
     receipt: PlacementReceipt,
-    parent: Option<PlacementReceipt>,
+    parent: Option<(PlacementReceipt, RawReceiptIdentity)>,
     checksum: IntegrityDigest64,
     identity: RawReceiptIdentity,
 }
@@ -17191,7 +17197,9 @@ impl AppliedBodyReceipt {
             && self.checksum == checksum && &self.receipt.payload_digest == digest
     }
 
-    pub fn parent(&self) -> Option<&PlacementReceipt> { self.parent.as_ref() }
+    pub fn parent(&self) -> Option<(&PlacementReceipt, RawReceiptIdentity)> {
+        self.parent.as_ref().map(|(receipt, birth)| (receipt, *birth))
+    }
 
     pub fn identity(&self) -> RawReceiptIdentity { self.identity }
 }
