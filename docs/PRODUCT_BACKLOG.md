@@ -14511,6 +14511,27 @@ claim does not cover named-volume planning, replica repair, or a new
 product mode. Gate on repeated full copies and exact mounted and cold
 readback, including a retained guard and the release and reuse cuts.
 
+**Not shipped — exact release and batched body reuse.** On a 64 MiB Linux
+loop member the private `2997d90b8` branch used ordinary Pool publication to
+release a receipt-verified payload already in the selected inventory. The
+ordinary prepublication batch wrote a replacement at that exact address with
+too little contiguous Data credit for an inline write. Cold read-only import
+verified its payload, dependent receipt, canonical predecessor, and unrelated
+guard. A separate loop case refused release while a reader was pinned and
+refused import after damage to a referenced replacement. Rocq checked the
+ordered-release and stable-prefix properties, not Rust or block I/O.
+
+The installed candidate still failed the unchanged 256 MiB first-write test:
+both FUSE profiles wrote 257,687,552 bytes and 61 complete files on the first
+copy, then returned `ENOSPC` on the first 128 KiB write after a successful
+truncate. Neither reached cold recovery. The batch can spend a released
+extent after checkpoint selection; it does not fund control at the mounted
+full-member frontier or replace mounted admission. Leave the reserve and
+format on `master` unchanged. The next handoff needs to preserve enough
+independently usable control space *before* accepting the data that fills the
+member. Installed candidate SHA-256:
+`f36b4d5eb9e96af8c4e8e95c32d3da98f7b7539690aaa96417c9ee96b63e5783`.
+
 **Taken — session five, mounted `generic/077` space reuse:** finish both
 copy passes on the full 256 MiB carrier, including the first replacement
 write after truncate releases space. Preserve the inode, ACL and unrelated
