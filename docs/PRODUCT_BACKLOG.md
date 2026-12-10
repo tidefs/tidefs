@@ -2127,6 +2127,10 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
+**Taken — second FUSE manifest read for a materialized single-chunk overwrite (snajpagent):**
+verify the small predecessor manifest together with the materialized chunk
+under one lease, then recheck its exact live allocation at seal.
+
 **Detached initial FUSE manifest read for a partial single-chunk overwrite:**
 on one raw member, root fsync completed while the initial manifest read for
 a 64 KiB overwrite was held. On `5a8734179` it waited, as it still does during
