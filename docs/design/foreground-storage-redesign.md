@@ -651,6 +651,25 @@ Compare direct and staged ingest at the same final layout, including
 export, retirement, and foreground sync tail. Until that is faster than
 the existing eligible route and meets the matched gate, leave staging off.
 
+#### Keep the direct payload batch
+
+Ordinary buffered FUSE writeback already writes the final content
+objects before selecting the filesystem root. The filesystem builds
+the content manifest from the exact placement generations returned by
+the Pool batch. The Store reads the appended range back after the
+barrier; selection does not write those payloads a second time.
+
+A [16 MiB streaming trace](../../validation/performance/hosted-singleton/DIRECT-INGEST.md)
+joined all 128 content bodies to one member append and one readback of
+the same range in each of two owner cuts. Cold reopen returned the
+exact file. Preserve that placement path and the readback. The next
+useful question is which preparation and verification work keeps the
+owner occupied, not how to remove a second payload copy that does not
+exist here. Bound memory and move only work that can use an exact
+immutable batch and return verified evidence to the same owner. Do not
+infer that the append's barrier also covers later metadata or selector
+writes.
+
 ### Authenticate an exact extent with one payload hash
 
 Start with a whole, plain data extent on one raw member. The authenticated

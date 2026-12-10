@@ -5635,9 +5635,14 @@ receipt; dirty close and provider-loss fencing stayed on their existing
 paths. The matched sample reduced close latency but remained well
 behind OpenZFS. See the [clean close controls and timing](../validation/performance/hosted-singleton/CLEAN-FLUSH.md).
 
-**Taken — snajpagent, direct ingest payload attribution.** On ordinary
-mounted singleton streaming writes, distinguish appends of final payloads
-from commit I/O. No scheduler, FLUSH, or selection changes.
+**Direct ingest already writes the final payloads once.** In two traced
+FUSE owner cuts after `fsync`, each of 128 streamed chunks had exactly
+one raw frame in a single append. The Pool read back the same range,
+and read-only reopen verified all 16 MiB. The matched clean runs still
+missed OpenZFS through `fsync` (2.743 vs 0.499 s median; noisy arms).
+Keep direct placement and investigate the preparation and verification
+cost without dropping the readback or changing the selector. See the
+[direct-ingest evidence](../validation/performance/hosted-singleton/DIRECT-INGEST.md).
 
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left
