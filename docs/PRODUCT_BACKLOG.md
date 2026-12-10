@@ -2500,12 +2500,33 @@ directory fsyncs took 209.58 s; owner-cut and clean reopen took
 34,582 paths, including eight symlink targets and 239,782,833 file bytes.
 This verifies the shipped commit on the slice, not the full archive.
 
-**Taken — session three, wide singleton Pool-open receipt scans:** lower
-startup latency by batching exact raw reads of current receipts within
-one non-mutating inventory scan. Keep the three separate open phases,
-key and generation checks, error order, and strict frame verification;
-measure the wide Linux FUSE fixture and check damaged authority. This
-is not raw framing replay, live receipt publication or device lifecycle.
+**Completed — bounded receipt reads on wide singleton opens.** A plain
+single raw Store can read up to 256 indexed small receipt frames per
+wave using its existing budgeted checksum workers. The owner consumes
+those results in the same receipt-key order and keeps the existing
+binding, epoch, generation, uniqueness and ceiling checks. A failed or
+oversized small read uses the normal exact reader, and a busy worker
+lane keeps the rest of the scan inline. No read is carried across the
+access probe, writable preflight, or activation. Mirrored and transformed
+Devices still use their existing inventory path.
+
+On Linux loop-backed FUSE with 158,193 names and 1 GiB of data, one
+paired installed run measured writable readiness at 14.466 → 13.413 s
+and read-only readiness at 7.925 → 7.618 s. The integrated `de18fb71`
+build, including direct receipt-publication readback, repeated at
+13.261 s writable and 7.620 s read-only. Each run synced a new name
+between two owner kills and recovered all names and bytes on a fresh
+read-only mount. Seventeen focused tests passed, including damaged frame
+and first-error ordering, generation ceiling checks, and worker budgets.
+`proofs/local-root/RawReceiptScanBatches.v` proves the ordered fold over
+stable exact frame outcomes; it does not prove Rust, device I/O, or loss
+of physical power. This is a startup measurement, not an OpenZFS or
+namespace-write comparison.
+
+Paired run log SHA-256:
+`496e4d6a72bb31bfca39c2d3e48fdb642635f743a59d96cfc8d23c7aab1e3340`.
+Integrated run log SHA-256:
+`f9aa9fe8f5c0ade7a452c8362a697220df2161d13fce16aba2bd635e3c32ac4c`.
 
 **Not shipped — reading raw split tails into the final buffer.** A Linux
 `preadv` candidate (`7bb7202`) removed one heap allocation and one payload
