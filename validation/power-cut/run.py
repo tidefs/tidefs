@@ -523,7 +523,47 @@ def raw_span_cold_repair(opts):
          expect=('M2:ublk-receipt-witness-live-exact', 'M2:ublk-receipt-witness-snapshot-exact'))
 
 
+def raw_receipt_cold_repair(opts):
+    disk = opts.artifacts / 'singleton.raw'
+    with disk.open('xb') as image:
+        image.truncate(128 << 20)
+    boot(opts, 'volume-fence-span-seed', disk, expect=('M2:ublk-receipt-witness-seed',))
+    boot(opts, 'volume-fence-witness-write', disk, cut_when=('M2:ublk-receipt-witness-acked',))
+    base, stride, size = 282624, 4096, 80
+    with disk.open('r+b') as image:
+        image.seek(base)
+        before = image.read(size)
+        image.seek(base + stride)
+        generation, receipt = struct.unpack('<QQ', before[:16])
+        if not generation or not receipt or image.read(size) != before:
+            raise RuntimeError('raw receipt repair fixture needs two exact selected receipts')
+        erased = base + ((generation + 1) & 1) * stride
+        survivor = base + ((erased - base) ^ stride)
+        image.seek(erased)
+        image.write(bytes(size))
+    healthy = opts.artifacts / 'one-copy.raw'
+    shutil.copyfile(disk, healthy)
+    marker = f'M2:ublk-receipt-repair-survivor-lost-at-sync offset={survivor} generation={generation}'
+    boot(opts, 'volume-fence-receipt-repair-sync-loss', disk,
+         cut_when=(marker, 'M2:ublk-receipt-repair-sync-loss-checked'))
+    with disk.open('rb') as image:
+        image.seek(erased)
+        repaired = image.read(size)
+        image.seek(survivor)
+        if repaired != before or image.read(size) != bytes(size):
+            raise RuntimeError('receipt repair sync loss changed the final witness')
+    boot(opts, 'volume-fence-witness-cold-receipt-repair-hole', disk,
+         expect=('M2:ublk-receipt-witness-live-exact', 'M2:ublk-receipt-witness-snapshot-exact'))
+    boot(opts, 'volume-fence-receipt-repair-one', healthy,
+         cut_when=('M2:ublk-receipt-repair-one-checked',))
+    boot(opts, 'volume-fence-witness-cold-receipt-repaired', healthy,
+         expect=('M2:ublk-receipt-witness-live-exact', 'M2:ublk-receipt-witness-snapshot-exact'))
+
+
 def ordinary_ublk_fence(opts):
+    if opts.raw_receipt_cold_repair:
+        raw_receipt_cold_repair(opts)
+        return
     if opts.raw_receipt_final_witness:
         disk = opts.artifacts / 'singleton.raw'
         with disk.open('xb') as image:
@@ -878,6 +918,8 @@ def main():
                    help='erase the first receipt copy during the final selecting sync')
     p.add_argument('--raw-span-final-witness', action='store_true',
                    help='erase the first span copy during the final selecting sync')
+    p.add_argument('--raw-receipt-cold-repair', action='store_true',
+                   help='with --ordinary-ublk-fence, lose the original receipt selector during repair')
     p.add_argument('--raw-span-cold-repair', action='store_true',
                    help='with --ordinary-ublk-fence, test a disappearing recovery witness')
     p.add_argument('--raw-span-mate-fence', choices=('serial-seal', 'inventory'),
@@ -913,6 +955,11 @@ def main():
         p.error('--require-mirror-batch requires a replicated --mixed-mirror with --mixed-receipt')
     if opts.mirror_prepare_workers is not None and not opts.require_mirror_batch:
         p.error('--mirror-prepare-workers requires --require-mirror-batch')
+    if opts.raw_receipt_cold_repair and (not opts.ordinary_ublk_fence or opts.raw_receipt_final_witness
+                                         or opts.raw_span_final_witness or opts.raw_span_cold_repair
+                                         or opts.raw_span_mate_fence or opts.raw_inventory_fence
+                                         or opts.standalone_export):
+        p.error('--raw-receipt-cold-repair requires --ordinary-ublk-fence without another fence arm')
     if opts.raw_receipt_final_witness and (not opts.ordinary_ublk_fence or opts.raw_span_cold_repair
                                            or opts.raw_span_mate_fence or opts.raw_inventory_fence
                                            or opts.standalone_export):
