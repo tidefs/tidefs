@@ -78,7 +78,8 @@ def stage(opts, dst):
             files.append((here / 'volume-fence', 'volume-fence'))
             injector = 'checkpoint-cut' if (opts.reuse_mirror_cut or opts.ordinary_ublk_receipt_witness or
                                               opts.raw_retirement_read_retry or
-                                              opts.raw_predecessor_read_retry) else None
+                                              opts.raw_predecessor_read_retry or
+                                              opts.raw_omission_read_retry) else None
         elif opts.ordinary_ublk_fence or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse:
             files.append((here / 'volume-fence', 'volume-fence'))
             injector = 'checkpoint-cut'
@@ -880,6 +881,8 @@ def main():
                        help='with --ordinary-ublk-reuse, fail one historical receipt read')
     retry.add_argument('--raw-predecessor-read-retry', action='store_true',
                        help='with --ordinary-ublk-reuse, fail the selected inventory read once')
+    retry.add_argument('--raw-omission-read-retry', action='store_true',
+                       help='with --ordinary-ublk-reuse, fail one exact raw omission payload read')
     modes.add_argument('--ordinary-ublk-receipt-witness', action='store_true',
                        help='test exact recovery or refusal after loss of standalone receipt selectors')
     modes.add_argument('--ordinary-ublk-prefix', action='store_true',
@@ -969,7 +972,8 @@ def main():
     # Both modes share the same guest and snapshot corruption regression.
     opts.volume_scrub |= opts.volume_scrub_mirror
     opts.volume_snapshot_scrub |= opts.volume_scrub
-    if (opts.raw_retirement_read_retry or opts.raw_predecessor_read_retry) and not opts.ordinary_ublk_reuse:
+    if (opts.raw_retirement_read_retry or opts.raw_predecessor_read_retry or
+            opts.raw_omission_read_retry) and not opts.ordinary_ublk_reuse:
         p.error('raw read retry requires --ordinary-ublk-reuse')
     opts.reuse_mirror |= opts.reuse_mirror_cut
     if opts.reuse_mirror and (not opts.ordinary_ublk_reuse or opts.raw_retirement_read_retry
@@ -1101,6 +1105,11 @@ def main():
             phase = 'reuse-retry-predecessor'
             retried = ('M2:ublk-idle-checkpoint-predecessor-read-failed ',
                        'M2:ublk-idle-retirement-retried ', 'M2:ublk-idle-checkpoint-unchanged-receipt ')
+        elif opts.raw_omission_read_retry:
+            phase = 'reuse-retry-omission'
+            retried = ('M2:ublk-idle-checkpoint-omission-read-failed ',
+                       'M2:ublk-idle-retirement-retried ', 'M2:ublk-idle-checkpoint-unchanged-receipt ',
+                       'M2:ublk-idle-checkpoint-omission-retired ')
         boot(opts, f'volume-fence-{phase}', disk,
              cut_when=(*retried, 'M2:standalone-reuse-new-block', 'M2:standalone-reuse-4096-exact'),
              forbid=('M2:ublk-idle-retirement-no-retry',))

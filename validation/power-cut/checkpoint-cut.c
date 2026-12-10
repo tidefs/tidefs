@@ -404,6 +404,38 @@ static int selected_metadata_fault(int fd, void *buf, size_t count, off64_t offs
     return 0;
 }
 
+/* The first pressure checkpoint authenticates its nominated 4 KiB
+ * omissions before staging any successor. Restrict this arm to the initial
+ * raw span; the consumer checks that retry omits this exact frame birth. */
+static int fail_omission_read(int fd, size_t count, off64_t offset,
+    ssize_t (*get)(int, void *, size_t, off64_t))
+{
+    const char *arm = "/fail-idle-checkpoint-omission-once";
+    if (count != 4096 + 16 + 112 || offset < 96 || access(arm, F_OK)) return 0;
+    struct stat target, opened;
+    if (stat("/dev/vda", &target) || fstat(fd, &opened)) _exit(97);
+    if (!S_ISBLK(opened.st_mode) || opened.st_rdev != target.st_rdev) return 0;
+    unsigned char header[96], span[88], span_mate[88], receipt[80], receipt_mate[80];
+    if (get(fd, header, sizeof header, offset - 96) != sizeof header ||
+        memcmp(header, "VLOSREC1", 8) || le64_at(header + 24) != 4096 ||
+        get(fd, span, sizeof span, 274432) != sizeof span ||
+        get(fd, span_mate, sizeof span_mate, 278528) != sizeof span_mate ||
+        memcmp(span, "TFRAWSEL", 8) || memcmp(span, span_mate, sizeof span) ||
+        le64_at(span + 8) != 1 || le64_at(header + 88) != 0 ||
+        get(fd, receipt, sizeof receipt, 282624) != sizeof receipt ||
+        get(fd, receipt_mate, sizeof receipt_mate, 286720) != sizeof receipt_mate ||
+        memcmp(receipt, receipt_mate, sizeof receipt)) return 0;
+    if (unlink(arm)) return 0;
+    uint64_t epoch = le64_at(span + 8);
+    FILE *observed = fopen("/checkpoint-omission-observed", "wx");
+    if (!observed || fprintf(observed, "%llu %llu %llu\n",
+            (unsigned long long)epoch, (unsigned long long)le64_at(receipt + 8),
+            (unsigned long long)le64_at(header + 16)) < 0 ||
+        fclose(observed)) _exit(98);
+    mark("ublk-idle-checkpoint-omission-read-failed", offset, epoch);
+    return 1;
+}
+
 /* Replay the immediately preceding canonical receipt copy on the test member.
  * Wait for a selected inventory to enter the live predecessor read. This
  * leaves one exact current copy for a separate cold owner, without forging
@@ -414,7 +446,8 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
     ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
     if (!real) _exit(43);
     ssize_t n = real(fd, buf, count, offset);
-    if (n > 0 && (size_t)n == count && selected_metadata_fault(fd, buf, count, offset, real)) {
+    if (n > 0 && (size_t)n == count && (selected_metadata_fault(fd, buf, count, offset, real) ||
+            fail_omission_read(fd, count, offset, real))) {
         errno = EIO;
         return -1;
     }
