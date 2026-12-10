@@ -15142,6 +15142,14 @@ and 61 full files; both still refused the first aligned 128 KiB write
 after successful truncate. A smaller funded handoff does not release a
 body inside the active replay window.
 
+**Taken — session three, activate the first raw split at publication.**
+Try the pressure-time cut after an ordinary mounted commit has selected
+its root and completed the required maintenance. The runtime checks for
+outstanding payload claims and durable file grants; the Pool and Store
+keep the exact predecessor and selector checks. No change to write
+admission, retry, or publication quotes, which stay with session five.
+Check the unchanged ordinary copy, selector cuts and exact cold recovery.
+
 **Not shipped — first raw replay split near pressure.** The private
 `b92238186` build stages the first inventory at the far end of the unwritten
 tail, with the existing reserve and 4 MiB of ordinary credit before it.
