@@ -11937,6 +11937,13 @@ signal shutdown gates passed on that same package. Combined log SHA-256:
 The model checks retention and label admission, not kernel unmount semantics
 or durability of unsynced writes.
 
+**Taken — session six, local mounted Pool signal shutdown.** Check that
+normal local owner shutdown keeps named ublk serving until Linux releases
+its last opener on a kernel with safe stop. Extend the existing mixed
+shutdown gate to verify the held descriptor and recovery while retaining
+both close-error observations. Cluster fencing and rebake-owned FUSE
+connection stop are separate and unchanged.
+
 **Drain ublk even if a secondary FUSE mount is busy at shutdown.**
 `2b554bd22` waits for the attached block carrier to return custody before
 closing the primary filesystem, even if a secondary unmount fails. The
