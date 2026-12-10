@@ -7381,6 +7381,11 @@ slot after its owner exported and the policy was restored. The check is
 shared with managed clustered readers, but this run did not exercise that
 carrier or coordinate separate policies across mount namespaces.
 
+**Taken — Pool cache delivery:** anchor the existing Linux RAM roster at
+`/run` so a separately mounted `/run/tidefs` cannot supply a second roster
+to a FUSE owner or managed block reader. Validate exact reads while the
+original owner keeps its reservation and after the roster is restored.
+
 An installed clustered reader also refused a separately mounted whole
 `cache-ram` policy while a live local FUSE owner held the original slot.
 On six nested Linux 7.0 KVM guests, the reader reported bypass, returned
