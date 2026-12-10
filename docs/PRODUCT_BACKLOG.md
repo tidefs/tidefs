@@ -5679,10 +5679,27 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
-**Taken — snajpagent, FUSE close retirement batch:** compare the existing
-exact plain-object batch with serial handoff on a quiescent singleton with
-append headroom. Keep the full close retention check and queue publication.
-No change to the append-limit, idle reclaim, or overwrite work.
+**Bounded retirement cuts clean-export time on the roomy FUSE singleton.**
+Three alternating pairs on Linux compared the existing serial close with a
+private prototype that used the existing Pool batch without changing the
+close retention walk. Median export fell from 13.14 to 1.45 seconds;
+the mixed workload plus export fell from 19.20 to 8.31 seconds. The batch
+handed off 128 entries per close rather than 112–128. Both arms left 330
+filesystem entries queued. All eight runs, including the no-overwrite
+pair, reopened with exact bytes. This was not an OpenZFS rerun, and the
+prototype did not reduce foreground `fsync` latency.
+
+In two separate runs, killing the owner after verified retirement but
+before it forgot the completed entries withheld the export reply. A
+read-only import recovered the acknowledged bytes, and a writable reopen
+and export left 330 entries queued. A second read-only import was exact.
+These are process cuts, not power-loss tests. The prototype used a roomy
+fixture guard, not an exact quote for the batch and the following queue
+publication. Keep it off `master` until admission protects both costs and
+the low-headroom path is verified. Summary SHA-256:
+`cd320e0da8b028dff204d7c82490cf92aa384888093aa6779c1f045114922385`.
+Cut log SHA-256:
+`49cc283e9fc24090e89972016a7042ca1cd22304d67ade18ed9bef37ac1beebe`.
 
 **Serial retirement dominates the mixed FUSE export.** On the same
 roomy singleton workload, two private instrumented release builds ran
