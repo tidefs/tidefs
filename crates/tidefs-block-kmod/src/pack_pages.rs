@@ -21,6 +21,7 @@ extern "C" {
     ) -> *mut core::ffi::c_void;
     // release_pages_arg is the kernel's transparent pointer union.
     fn release_pages(pages: *mut *mut core::ffi::c_void, count: i32);
+    fn __fput_sync(file: *mut core::ffi::c_void);
 }
 // Keep the opened inode alive in addition to its pages, even after unlink.
 pub(super) struct Source(ARef<File>);
@@ -141,6 +142,17 @@ impl Pages {
             out = tail;
         }
         Ok(())
+    }
+    /// Only for an admitted ext4 pack, after its last possible RCU reader.
+    /// Call in process context without the job lock; final close may sleep.
+    pub(super) fn release_retired(self) {
+        let Self { rows, _src: Source(file), .. } = self;
+        drop(rows);
+        // SAFETY: transfer this one owned file reference. Unlike ARef::drop,
+        // __fput_sync performs the final close inline if this is the last
+        // reference. The admitted regular ext4 file has no callbacks into
+        // this block device, and there is no RCU section or job lock held.
+        unsafe { __fput_sync(ARef::into_raw(file).cast().as_ptr()) };
     }
     pub(super) fn same_inode(&self, other: &Self) -> bool {
         // SAFETY: both sources hold their respective file+inode references.

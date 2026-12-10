@@ -530,8 +530,10 @@ Use the instance and epoch from status. Submit queues one job. Poll until the
 same instance reports the next epoch idle; check `last_errno=0`, the publish
 count, and active inode/device. A failed verification leaves the previous inode
 active. The worker pins and verifies the replacement before switching readers,
-waits for old reads to finish, then drops its old inode and page references.
-An open block descriptor follows the new replica without a detach.
+waits for old reads to finish, then drops its old page references and completes
+its old file release before reporting successful idle. Other names and
+references remain outside the job. An open block descriptor follows the new
+replica without a detach.
 
 This switch does not update a pool root, create a durable recovery name, or
 unlink either replica. An idle job is **not** permission to delete the last

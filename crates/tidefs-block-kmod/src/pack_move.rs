@@ -189,13 +189,15 @@ impl Core {
         j.dev = dev;
         j.publishes += 1;
         drop(j);
-        // SAFETY: readers only borrow inside an RCU section. This dedicated
-        // process-context worker can sleep. Do not mark the job done until the
-        // former file and page references have actually been released.
-        unsafe {
+        // SAFETY: readers only borrow inside an RCU section. After the grace
+        // period the dedicated worker is the sole owner of the displaced box.
+        let retired = unsafe {
             synchronize_rcu();
-            drop(KBox::from_raw(old));
-        }
+            KBox::into_inner(KBox::from_raw(old))
+        };
+        // NativeReplicaMove.success_after_own_release: a successful idle
+        // status follows page release and synchronous drop of our file pin.
+        retired.release_retired();
         self.job.lock().busy = false;
     }
 }
