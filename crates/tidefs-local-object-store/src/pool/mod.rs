@@ -1992,7 +1992,6 @@ struct PreparedMemberRead {
 enum MemberReadBinding {
     Generation(u64),
     Digest([u8; 32]),
-    CurrentBounded,
 }
 
 enum MemberReadPin {
@@ -2099,6 +2098,40 @@ fn verify_detached_payload(payload: &[u8], receipt: &PlacementReceipt) -> Result
         });
     }
     Ok(())
+}
+
+/// A bounded singleton manifest and its sole receipt location. Neither
+/// indexed location authorizes use until the leased reads verify both.
+pub struct PreparedMemberMetadata {
+    key: ObjectKey,
+    device_guid: [u8; 16],
+    epoch: u64,
+    lease: crate::store::RawReadLease,
+    accounting: Arc<crate::device::SingleReadAccounting>,
+    payload: crate::store::LeasedRawRecord,
+    copy: crate::store::LeasedRawRecord,
+}
+
+impl PreparedMemberMetadata {
+    pub fn read(self) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
+        let Some(raw) = self.accounting.observe(self.lease.read(&self.copy))? else {
+            return Ok(None);
+        };
+        let receipt = decode_strict_receipt(&raw, self.key)?;
+        let [target] = receipt.targets.as_slice() else { return Ok(None); };
+        if receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+            || receipt.epoch != self.epoch
+            || target.device_guid != self.device_guid
+            || receipt.payload_len != self.payload.stored_len()
+        {
+            return Ok(None);
+        }
+        let Some(bytes) = self.accounting.observe(self.lease.read(&self.payload))? else {
+            return Ok(None);
+        };
+        verify_detached_payload(&bytes, &receipt)?;
+        Ok(Some((bytes, receipt)))
+    }
 }
 
 /// One bounded selection of immutable, strictly receipted member reads.
@@ -10615,16 +10648,26 @@ impl Pool {
         )
     }
 
-    /// Select one small current raw object under the live Pool owner.
-    /// Callers must revalidate their logical authority after the read.
+    /// Pin the current payload and receipt positions without reading them.
+    /// Callers must revalidate the exact live birth and logical authority
+    /// under the same imported Pool before using the detached result.
     pub fn prepare_current_member_metadata(
         &self,
         key: ObjectKey,
-    ) -> Result<Option<PreparedMemberReads>> {
-        self.prepare_bound_member_reads(
-            std::iter::once((key, MemberReadBinding::CurrentBounded, 4096)),
-            MemberReadPin::Exclusive,
-        )
+    ) -> Result<Option<(RawReceiptIdentity, PreparedMemberMetadata)>> {
+        let Some(birth) = self.raw_receipt_identity(IoClass::Data, key) else { return Ok(None); };
+        let [Device::Single(single)] = self.devices.as_slice() else { return Ok(None); };
+        let member = self.devices[0].store();
+        let Some(payload) = member.leased_raw_record(key) else { return Ok(None); };
+        let Some(copy) = member.leased_raw_record(placement_receipt_object_key(key)) else { return Ok(None); };
+        if payload.stored_len() > 4096 || copy.stored_len() > 4096 || !payload.precedes(&copy) {
+            return Ok(None);
+        }
+        let Some(lease) = member.lease_raw_read()? else { return Ok(None); };
+        Ok(Some((birth, PreparedMemberMetadata {
+            key, device_guid: self.device_guids[0], epoch: self.placement_epoch,
+            lease, accounting: single.read_accounting(), payload, copy,
+        })))
     }
 
     fn prepare_bound_member_reads(
@@ -10671,7 +10714,6 @@ impl Pool {
                 MemberReadBinding::Digest(digest) => {
                     receipt.payload_digest == digest && receipt.payload_len == len
                 }
-                MemberReadBinding::CurrentBounded => receipt.payload_len <= len,
             };
             if !matches_binding
                 || self.pending_deletion_hides_generation(IoClass::Data, key, Some(receipt.generation))

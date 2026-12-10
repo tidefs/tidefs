@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Exercise complete-file preparation and disjoint FUSE progress."""
 import argparse
+import mmap
 import hashlib
 import os
 from pathlib import Path
@@ -212,6 +213,8 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                     )
                     if manifest_gate:
                         mounted_env["TIDEFS_TEST_STALL_MANIFEST"] = manifest_gate
+                        if manifest_gate == "receipt":
+                            mounted_env["TIDEFS_TEST_STALL_RECEIPT_OFFSET"] = str(row / "receipt-offset")
                 gate_chunk = {"shared-chunk": "1", "four": "2", "five": "2",
                               "overwrite-chunk": "1", "overwrite-chunk-zero": "1",
                               "overwrite-hole-zero": "2", "overwrite-tail": "2",
@@ -273,6 +276,22 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
             (row / "arm").write_text(suffix)
             go(process)
             wait_held(process, suffix)
+
+        def locate_predecessor_receipt(file_size):
+            # Fixture only: find the last committed manifest of this size,
+            # then the sole receipt naming its exact raw object key.
+            with member.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
+                def records(magic):
+                    pos = image.rfind(magic)
+                    while pos >= 0:
+                        if pos >= 96 and image[pos - 96:pos - 88] == b"VLOSREC1":
+                            yield pos
+                        pos = image.rfind(magic, 0, pos)
+                manifest = next(pos for pos in records(b"VFSCMAN")
+                                if int.from_bytes(image[pos + 28:pos + 36], "little") == file_size)
+                key = image[manifest - 40:manifest - 8]
+                receipt = next(records(b"TFSPRC3\0" + key))
+            (row / "receipt-offset").write_text(str(receipt))
 
         def wait_held(process, suffix):
             deadline = time.monotonic() + 8
@@ -424,6 +443,8 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                 detail = "owner available" if mode == "ready-overlap" else "serial baseline held owner"
                 print(f"ready primary synced before held child; {detail}")
             elif mode != "plain":
+                if manifest_gate == "receipt":
+                    locate_predecessor_receipt(len(previous))
                 hold(child, "")
                 go(root)
                 completed = bool(select([root.stdout], [], [], 1.5)[0])
@@ -541,8 +562,8 @@ if __name__ == "__main__":
                                              "fifo-baseline", "fifo-ordered", "siblings-serial", "siblings-overlap"))
         parser.add_argument("--child-sync", choices=("close", "fsync", "fdatasync"), default="close")
         parser.add_argument("--member-read-gate", type=Path, help="use local-read-progress/stall.c's pread gate")
-        parser.add_argument("--manifest-gate", nargs="?", const="second", choices=("first", "second"),
-                            help="hold the first or second predecessor manifest read (default: second)")
+        parser.add_argument("--manifest-gate", nargs="?", const="second", choices=("first", "second", "receipt"),
+                            help="hold a manifest body read or its first exact receipt read (default: second body)")
         geometry = parser.add_mutually_exclusive_group()
         geometry.add_argument("--sparse", action="store_true", help="write one child extent after a leading hole")
         geometry.add_argument("--extents", choices=(*EXTENTS_KIB, *OVERWRITES, *APPENDS, *EXTENSIONS),
