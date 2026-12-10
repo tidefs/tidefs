@@ -144,7 +144,7 @@ def stage(opts, report, tmp):
     if opts.block_replace:
         quiet('cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
               HERE / 'replacement-cut.c', '-ldl', '-o', base / 'replacement-cut.so')
-    if opts.seed_install_interrupt or opts.member_rebuild:
+    if opts.seed_install_interrupt or opts.member_rebuild or opts.rebuild_promoted_member:
         tool = shutil.which('strace')
         require(tool is not None, 'interrupted seed installation or member rebuild requires strace')
         tracer = Path(tool).resolve()
@@ -978,6 +978,15 @@ def block_learner(lab, votes, elected):
         lab.wait('the only successor majority elects a leader',
                  lambda: any(lab.has(s, 'confirmed a fresh majority') for s in (1, 6)),
                  60, holders=(4,))
+        if lab.opts.rebuild_promoted_member:
+            journal, = [m[1] for l in lab.lines[6]
+                        if (m := re.fullmatch(r'cluster learner 4: journal ID ([0-9a-f]{64})', l))]
+            lab.take_down(6, cut=True)
+            replace_member_disk(lab, 6, journal)
+            lab.spawn(6, 'learner-rebuilt')
+            lab.wait('rebuilt voter started with the original journal',
+                     lambda: lab.has(6, 'holder service on'), 90, holders=(4,))
+            require(lab.has(6, f'journal ID {journal}'), 'rebuild changed the promoted journal identity')
         command('REPLACEMENT-RESUME', 'CUT-REPLACEMENT-RESUMED')
         lab.wait('operator node stopped', lambda: 4 not in lab.vm, 30, holders=(4,))
         lab.spawn(5, 'write-after-recovery')
@@ -985,7 +994,10 @@ def block_learner(lab, votes, elected):
         check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
         served_by = {dest for dest, _ in lab.successor_write_calls}
         require(served_by <= {1, 6}, f'write escaped the only successor majority: {served_by}')
-        require(len(lab.boot_ids) == 19, 'missing independent replacement kernel restart')
+        require(len(lab.boot_ids) == (22 if lab.opts.rebuild_promoted_member else 19),
+                'missing independent replacement kernel restart')
+        if lab.opts.rebuild_promoted_member:
+            print('PASS: after the interrupted member rebuild, exact I/O required the promoted voter with its original journal', flush=True)
         print(f'PASS: stale old majority refused after full restart; the only successor majority served exact writes via guest {next(iter(served_by))}', flush=True)
         return
     command('LEARNER-RECOVER', 'CUT-LEARNER-RECOVERED')
@@ -1042,15 +1054,7 @@ def maintenance_hold(lab, votes, elected):
     print('PASS: quorum maintenance survived voter restart and exact resume restored access to the original blocks', flush=True)
 
 
-def member_rebuild(lab, votes, slot):
-    journal, = [m[1] for l in lab.lines[slot]
-                if (m := re.fullmatch(rf'cluster voter {slot}: journal ID ([0-9a-f]{{64}})', l))]
-    lab.spawn(4, 'write')
-    lab.wait('exact original write and return', lambda: 4 not in lab.vm, 120, holders=(4,))
-    require(lab.has(4, 'CUT-EXACT read 2 ') and lab.has(4, 'CUT-HOLDER-DONE write'), 'no original data')
-    for voter in votes:
-        lab.take_down(voter, cut=True)
-
+def replace_member_disk(lab, slot, journal):
     # Replace only the member disk. Keep the original journal disk and inode.
     member = lab.opts.out / f'pool-{slot}.raw'
     member.rename(lab.opts.out / f'lost-member-{slot}.raw')
@@ -1062,9 +1066,22 @@ def member_rebuild(lab, votes, slot):
              lambda: slot not in lab.vm, 90, holders=(slot,))
     require(lab.has(slot, 'CUT-REBUILD-REFUSALS') and lab.has(slot, 'CUT-MEMBER-rebuild-cut'),
             'no rebuild refusal and cut evidence')
+    if lab.opts.rebuild_promoted_member:
+        require(lab.has(slot, 'CUT-REBUILD-WRONG-LEAF'), 'no refusal for a different candidate leaf')
     lab.spawn(slot, 'rebuild-resume', journal=journal)
     lab.wait('offline replay on new kernel', lambda: slot not in lab.vm, 90, holders=(slot,))
     require(lab.has(slot, 'CUT-MEMBER-rebuild-resume'), 'no offline replay receipt')
+
+
+def member_rebuild(lab, votes, slot):
+    journal, = [m[1] for l in lab.lines[slot]
+                if (m := re.fullmatch(rf'cluster voter {slot}: journal ID ([0-9a-f]{{64}})', l))]
+    lab.spawn(4, 'write')
+    lab.wait('exact original write and return', lambda: 4 not in lab.vm, 120, holders=(4,))
+    require(lab.has(4, 'CUT-EXACT read 2 ') and lab.has(4, 'CUT-HOLDER-DONE write'), 'no original data')
+    for voter in votes:
+        lab.take_down(voter, cut=True)
+    replace_member_disk(lab, slot, journal)
 
     # The rebuilt voter is needed for this majority: the third voter stays down.
     majority = (slot, next(v for v in votes if v != slot))
@@ -1998,6 +2015,8 @@ def main():
                         help='admit and confirm the exact nonvoting learner across minority and full restart')
     parser.add_argument('--block-replace', action='store_true',
                         help='replace one held voter, then exercise old and successor majorities')
+    parser.add_argument('--rebuild-promoted-member', action='store_true',
+                        help='with --block-replace, interrupt and resume a member rebuild on the promoted voter')
     parser.add_argument('--maintenance-hold', action='store_true',
                         help='hold block acquisition under the sealed operator key across voter restart')
     parser.add_argument('--member-rebuild', action='store_true',
@@ -2038,6 +2057,8 @@ def main():
     opts = parser.parse_args()
     require(not opts.peer_ram_timing or opts.same_dataset_peer_ram,
             '--peer-ram-timing requires --same-dataset-peer-ram')
+    require(not opts.rebuild_promoted_member or opts.block_replace,
+            '--rebuild-promoted-member requires --block-replace')
     if opts.reader_acquire_cut:
         other = [name for name, value in vars(opts).items()
                  if type(value) is bool and value and name != 'reader_acquire_cut']
@@ -2165,8 +2186,9 @@ def main():
                           if getattr(opts, name)), None)
     if offline_check:
         selected = offline_check
+        allowed = {selected, 'rebuild_promoted_member'} if selected == 'block_replace' else {selected}
         conflicting = {name for name, value in vars(opts).items()
-                       if type(value) is bool and value and name != selected}
+                       if type(value) is bool and value and name not in allowed}
         require(opts.blocks == 2 and not conflicting and not opts.rxe_root and
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 f'--{selected.replace("_", "-")} requires --blocks 2 without other scenarios or RXE')
@@ -2176,7 +2198,9 @@ def main():
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
     # Account for guest state, retained trial members and staging.
-    estimate = (((opts.guests + int(opts.block_learner or opts.block_replace)) * 384 + (3 + 2 * int(opts.block_learner or opts.block_replace)) * opts.member_mib + 128) << 20) + 10 * opts.cli.stat().st_size
+    member_images = (3 + 2 * int(opts.block_learner or opts.block_replace) +
+                     int(opts.member_rebuild or opts.rebuild_promoted_member))
+    estimate = (((opts.guests + int(opts.block_learner or opts.block_replace)) * 384 + member_images * opts.member_mib + 128) << 20) + 10 * opts.cli.stat().st_size
     require(shutil.disk_usage(opts.out.parent).free > estimate, 'insufficient space for private VM images')
     os.umask(0o077)
     opts.out.mkdir(mode=0o700)

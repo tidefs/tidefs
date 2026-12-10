@@ -382,6 +382,24 @@ not the freshness of a copy. Do not use this procedure to restore a journal
 backup, recover lost credentials, or replace a voter identity. The Linux
 qualification scenario is `--member-rebuild --blocks 2`.
 
+For slot 4, use the `journal ID` reported by `volume-learner serve` and the
+same candidate consensus certificate, key, and surviving journal:
+
+```sh
+tidefsctl cluster volume-learner --deployment /etc/tidefs/deployment.toml serve \
+  --address 192.0.2.6:19201 --name voter4.example \
+  --certificate /etc/tidefs/voter4.der --private-key /private/slot4/consensus.key \
+  --state-dir /private/slot4/journal --devices /dev/REPLACEMENT \
+  --rebuild-member "$JOURNAL_ID"
+```
+
+Do not pass `--create` or holder-service options for the offline rebuild.
+When you restart the promoted voter normally, supply its committed
+holder-service configuration again. Offline replay cannot promote a learner,
+change the roster, or establish that a quorum is available. The Linux scenario
+`--block-replace --rebuild-promoted-member --blocks 2` exercises this after
+promotion.
+
 ## Request recall of a live block grant
 
 Use the exact grant serial from `volume-status` and the selected holder's
