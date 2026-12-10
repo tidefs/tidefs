@@ -9591,10 +9591,21 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, unused patch allocation projection:** avoid computing
-an unconsumed logical-capacity projection in the ordinary mounted patch
-rewrite. Keep strict predecessor validation, capped and policy-observed
-admission, actual Pool placement and barriers, and existing batching.
+**Do not ship the unused patch allocation projection shortcut.** The private
+candidate omitted the successor allocation map for an authenticated, in-bounds
+buffered rewrite with no logical cap or policy observer. It retained physical
+admission, strict verification and every barrier. All six alternating Linux
+FUSE `2+1` runs reopened with the exact 8 MiB, including a zero range and
+partial overwrite. Five focused checks passed, including receiptless
+predecessor refusal and capped admission.
+
+Against `tidefs/tidefs@d3f2a0571`, candidate median checkpoint time was
+9.40 s versus 8.32 s and median-run file-sync p95 was 2.53 s versus 2.41 s.
+Guest CPU steal was 18–34%, and neither build met the timing-noise allowance.
+This does not establish a regression or gain. Keep the existing path and
+measure the protected-write and prepare-barrier work inside the ready-content
+drain before choosing another change. No runtime change. Result log SHA-256:
+`f904aad8ea155449808a9ad3df9bf467920b159b38f4bdda1df5b8d2a8424bd2`.
 
 Private phase markers on `tidefs/tidefs@22b25c5de`, without syscall tracing,
 showed 32 root publications in each serial 8 MiB run and four in each
