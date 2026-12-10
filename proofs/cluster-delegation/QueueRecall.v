@@ -158,3 +158,68 @@ Theorem exact_retirement_retry_returns_first_receipt next index receipt :
   holder_retired_at next = Some receipt ->
   retire_holder true true index next = (next, Some receipt).
 Proof. intros E. unfold retire_holder. simpl. now rewrite E. Qed.
+
+(* One committed reservation projection. An index is never reused; a fresh
+   quorum read can report the projection but does not reserve anything. *)
+Record maintenance_state := Maintenance {
+  maintenance_granted : bool;
+  maintenance_queued : bool;
+  maintenance_hold : option nat;
+  maintenance_revision : nat
+}.
+
+Definition maintenance_enter (operator : bool) (expected index : nat)
+    (s : maintenance_state) : maintenance_state :=
+  if operator && (expected =? maintenance_revision s) then
+    match maintenance_hold s with
+    | Some _ => s
+    | None => if maintenance_granted s || maintenance_queued s then s
+              else Maintenance false false (Some index) (maintenance_revision s)
+    end
+  else s.
+
+Definition maintenance_resume (operator : bool) (exact index : nat)
+    (s : maintenance_state) : maintenance_state :=
+  match maintenance_hold s with
+  | Some hold => if operator && (exact =? hold) then
+                   Maintenance (maintenance_granted s) (maintenance_queued s) None index
+                 else s
+  | None => s
+  end.
+
+Definition maintenance_acquire (queued : bool) (s : maintenance_state) : maintenance_state :=
+  match maintenance_hold s with
+  | Some _ => s
+  | None => Maintenance (maintenance_granted s || negb queued)
+                        (maintenance_queued s || queued) None (maintenance_revision s)
+  end.
+
+Theorem maintenance_enter_never_removes_reservations operator expected index s :
+  (maintenance_granted s = true \/ maintenance_queued s = true) ->
+  maintenance_enter operator expected index s = s.
+Proof.
+  unfold maintenance_enter. destruct (operator && _), (maintenance_hold s); auto.
+  intros E. apply orb_true_iff in E. now rewrite E.
+Qed.
+
+Theorem held_maintenance_blocks_both_acquisition_paths s hold queued :
+  maintenance_hold s = Some hold -> maintenance_acquire queued s = s.
+Proof. intros E. unfold maintenance_acquire. now rewrite E. Qed.
+
+Theorem maintenance_wrong_resume_preserves_hold operator exact index s hold :
+  maintenance_hold s = Some hold -> (operator = false \/ exact <> hold) ->
+  maintenance_resume operator exact index s = s.
+Proof.
+  intros E [H|H]; unfold maintenance_resume; rewrite E.
+  - now rewrite H.
+  - apply Nat.eqb_neq in H. now rewrite H, andb_false_r.
+Qed.
+
+Theorem delayed_enter_cannot_reopen_after_resume s hold expected newindex :
+  maintenance_hold s = Some hold -> expected <> newindex ->
+  maintenance_enter true expected (S newindex) (maintenance_resume true hold newindex s) =
+  maintenance_resume true hold newindex s.
+Proof.
+  intros E H. unfold maintenance_resume. rewrite E, Nat.eqb_refl. simpl.
+  unfold maintenance_enter. simpl. apply Nat.eqb_neq in H. now rewrite H.
+Qed.
