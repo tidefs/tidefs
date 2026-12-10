@@ -10174,9 +10174,10 @@ impl LocalObjectStore {
         let (selected, sealed, previous) = if check_live_predecessor {
             active.verify_checkpoint_predecessor(&self.current_file, &self.root, self.capacity_bytes())
                 .inspect_err(|error| {
-                    if matches!(error, StoreError::InvalidOptions {
-                        reason: raw_span::CHECKPOINT_PREDECESSOR_CHANGED,
-                    }) {
+                    // A completed but invalid observation of the selected
+                    // span, descriptor, or inventory invalidates the live
+                    // writer. An incomplete read does not prove a mismatch.
+                    if !matches!(error, StoreError::Io { .. }) {
                         self.fence_raw_checkpoint_predecessor();
                     }
                 })?

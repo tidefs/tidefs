@@ -75,3 +75,31 @@ Proof. now destruct online. Qed.
 Print Assumptions confirmed_online_stop_mismatch_requires_reopen.
 Print Assumptions missing_stop_observation_does_not_fence.
 Print Assumptions uninspected_stop_does_not_change_live_guard.
+
+(* The paired selectors, selected descriptor and inventory are checked
+   before a successor can stage. The verifier reports invalid completed
+   evidence separately from failure to complete a positioned read. *)
+Definition exact_selected_metadata (selectors descriptor inventory : replay) : replay :=
+  match selectors with
+  | Exact => match descriptor with Exact => inventory | _ => descriptor end
+  | _ => selectors
+  end.
+
+Theorem divergent_selected_inventory_stops_online_mutation : forall was_open,
+  inspect (exact_selected_metadata Exact Exact Diverged) <> Select /\
+  writer_open was_open (inspect (exact_selected_metadata Exact Exact Diverged)) = false.
+Proof. now split. Qed.
+
+Theorem divergent_selected_descriptor_stops_online_mutation : forall was_open inventory,
+  inspect (exact_selected_metadata Exact Diverged inventory) <> Select /\
+  writer_open was_open (inspect (exact_selected_metadata Exact Diverged inventory)) = false.
+Proof. now split. Qed.
+
+Theorem missing_selected_inventory_read_does_not_fence : forall was_open,
+  inspect (exact_selected_metadata Exact Exact ReadFailed) = Retry /\
+  writer_open was_open (inspect (exact_selected_metadata Exact Exact ReadFailed)) = was_open.
+Proof. now split. Qed.
+
+Print Assumptions divergent_selected_inventory_stops_online_mutation.
+Print Assumptions divergent_selected_descriptor_stops_online_mutation.
+Print Assumptions missing_selected_inventory_read_does_not_fence.
