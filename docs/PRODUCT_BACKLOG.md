@@ -11854,6 +11854,10 @@ The held-append tests and all three unchanged four-client runs verified
 exact data after reopen. This fixes request admission, not performance;
 see the [rerun](../validation/performance/hosted-ec/RESULT.md#writable-open-follow-up).
 
+**Taken — snajpagent, EC accounting recovery boundary:** measure what
+live dataset accounting reports when the selected root survives but the
+separate counters do not, and record the publication constraint.
+
 **Unchanged EC tables, private candidate:** a complete raw 2+1 Pool
 can retain the quota table and feature-flag directory receipts only after
 all current shards, including parity, verify. A changed quota still gets
