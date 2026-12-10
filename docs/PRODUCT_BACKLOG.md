@@ -17069,12 +17069,19 @@ pass, including exactly one refcount decrement on retry. The broader
 feature-enabled reclaim filter is not green and is not qualified by those
 three tests.
 
-**Taken — session three, avoid duplicate lifetime hashing on append.**
-The Store allocates and hashes identical physical-birth evidence before
-and after an ordinary append. Reuse the preflight identity and encode its
-unchanged digest input without allocating. Keep the collision check,
-receipt, storage format, and sync order. Check raw retirement and mounted
-recovery, and measure at the same durability boundary.
+**Completed — reuse the Store's append lifetime digest (`939ca1975`).**
+The append preflight and installed row now share one digest. Its input is
+fixed-width stack storage with the original field order and bytes. The
+collision checks, on-media identity and barriers are unchanged.
+`RawLifetimeAppend.v` checks identity across address assignment and refusal
+on a conflicting index row, not the Rust encoder or I/O. The exact-byte
+fixture, 19 lifetime tests, 31 raw checkpoint tests, both deletion-prefix
+replay tests, and the 8 MiB Linux loop retirement cutoff passed. Five matched
+64 MiB Linux FUSE runs per arm each recovered all 128 synced overwrites,
+the retained snapshot and an unrelated guard after owner loss. Median
+throughput was 41.692 vs. 41.616 MiB/s (control vs. candidate); median p95
+was 63.888 vs. 63.132 ms. No material speed change or OpenZFS parity claim.
+The integrated release build reran the mounted owner-loss case successfully.
 
 **Taken — session three, mounted overwrite durability without per-sync root folding.**
 The remaining gap is about 20×. Test an authenticated, bounded successor
