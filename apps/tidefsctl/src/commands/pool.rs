@@ -198,6 +198,10 @@ pub enum PoolCommand {
         #[arg(long, hide = true, requires_all = ["foreground", "mountpoint"], conflicts_with = "no_mount")]
         exit_on_unmount: bool,
 
+        /// Import only one surviving mirror member with read-only FUSE and scoped rebuild authority
+        #[arg(long, requires_all = ["foreground", "mountpoint", "read_only"], conflicts_with = "no_mount")]
+        rebuild_only: bool,
+
         #[command(flatten)]
         fuse: super::mount::InitialFuseArgs,
 
@@ -556,6 +560,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             no_mount,
             foreground,
             exit_on_unmount,
+            rebuild_only,
             fuse,
             read_only,
             lock_dir,
@@ -568,6 +573,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             no_mount,
             foreground,
             exit_on_unmount,
+            rebuild_only,
             fuse,
             read_only,
             lock_dir,
@@ -1130,6 +1136,7 @@ fn handle_pool_import(
     no_mount: bool,
     foreground: bool,
     exit_on_unmount: bool,
+    rebuild_only: bool,
     fuse: super::mount::InitialFuseArgs,
     read_only: bool,
     lock_dir: Option<PathBuf>,
@@ -1168,7 +1175,7 @@ fn handle_pool_import(
         }
         super::mount::serve_imported(
             pool_name, devices, mountpoint, read_only, encryption_envelope,
-            fuse.into(), exit_on_unmount,
+            fuse.into(), exit_on_unmount, rebuild_only,
         );
         return;
     }

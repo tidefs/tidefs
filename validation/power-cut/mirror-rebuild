@@ -8,7 +8,7 @@ export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$($bb cat /test-key)"
 pool=rebuildcutpool
 mounted() { $bb grep -q ' /mnt .* - fuse ' /proc/self/mountinfo; }
 mount_pool() {
-    tidefsctl pool mount "$pool" /mnt "$@" & owner=$!
+    tidefsctl pool import "$pool" --foreground --mountpoint /mnt "$@" & owner=$!
     i=0
     until mounted && tidefsctl pool status "$pool" >/dev/null 2>&1; do
         kill -0 "$owner"

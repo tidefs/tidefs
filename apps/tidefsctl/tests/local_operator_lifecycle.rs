@@ -89,7 +89,7 @@ impl<'a> Pool<'a> {
         let log = File::create(&log_path).unwrap();
         let mut command = ctl();
         if dataset.is_none() && options.iter().all(|option| matches!(*option,
-            "--read-only" | "--writeback-cache"))
+            "--read-only" | "--writeback-cache" | "--rebuild-only"))
         {
             command.args(["pool", "import", &target, "--foreground", "--exit-on-unmount", "--mountpoint"]);
         } else {

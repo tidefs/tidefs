@@ -107,3 +107,10 @@ Theorem canonical_fuse_requires_one_mode exact_identity read_only edit :
   may_open_canonical_fuse exact_identity read_only edit = true ->
   exact_identity = true /\ read_only <> edit.
 Proof. now destruct exact_identity, read_only, edit. Qed.
+
+Definition may_request_rebuild_import foreground mounted read_only singleton : bool :=
+  andb foreground (andb mounted (andb read_only singleton)).
+Theorem rebuild_import_keeps_read_only_single_survivor foreground mounted read_only singleton :
+  may_request_rebuild_import foreground mounted read_only singleton = true ->
+  read_only = true /\ singleton = true.
+Proof. now destruct foreground, mounted, read_only, singleton. Qed.

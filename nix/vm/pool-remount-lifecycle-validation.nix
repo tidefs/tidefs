@@ -1579,7 +1579,7 @@ else
 fi
 
 if [ "$MISSING_REBUILD_DEVICE_REMOVED_OK" -eq 1 ]; then
-    tidefsctl pool mount "$POOL_NAME" "$MNT" --devices "$DEV1" \
+    tidefsctl pool import "$POOL_NAME" --foreground --mountpoint "$MNT" --devices "$DEV1" \
         --read-only --rebuild-only > /tmp/missing_rebuild_mount.log 2>&1 &
     RBP=$!
     for _ in $(seq 1 45); do

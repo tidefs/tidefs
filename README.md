@@ -416,8 +416,8 @@ TideFS production-ready.
 
 The same live-owner boundary also implements one bounded missing-member
 rebuild row for an exact two-member `Replicated { copies: 2 }` Pool.
-`tidefsctl pool mount <pool> <mountpoint> --devices <survivor> --read-only
---rebuild-only` imports exactly one authenticated survivor and keeps the FUSE
+`tidefsctl pool import <pool> --foreground --mountpoint <mountpoint>
+--devices <survivor> --read-only --rebuild-only` imports exactly one authenticated survivor and keeps the FUSE
 namespace and ordinary recovery mutation read-only. `tidefsctl device rebuild
 <pool> <missing-member-guid> <replacement-device> --json` is the only scoped
 mutation: it requires the full durable missing GUID, a distinct blank

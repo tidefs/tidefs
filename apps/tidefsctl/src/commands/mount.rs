@@ -788,6 +788,7 @@ pub(super) fn serve_imported(
     encryption_envelope: Option<PathBuf>,
     runtime: PoolMountRuntimeArgs,
     exit_on_unmount: bool,
+    rebuild_only: bool,
 ) {
     let mount = mountpoint.is_some();
     start_userspace(
@@ -798,6 +799,7 @@ pub(super) fn serve_imported(
             mount_point: mountpoint.unwrap_or_default(),
             encryption_envelope,
             read_only,
+            rebuild_only,
             runtime,
             ..PoolMountArgs::default()
         },
@@ -813,15 +815,16 @@ fn start_userspace(
     managed_root: bool,
     exit_on_unmount: bool,
 ) {
+    let operation = if managed_root { "import" } else { "mount" };
     validate_rebuild_only_mount(&args).unwrap_or_else(|error| {
-        eprintln!("tidefsctl pool mount: {error}");
+        eprintln!("tidefsctl pool {operation}: {error}");
         process::exit(1);
     });
 
     #[cfg(feature = "cluster")]
     if args.cluster_client {
         let config = build_cluster_client_mount(&args).unwrap_or_else(|error| {
-            eprintln!("tidefsctl pool mount: {error}");
+            eprintln!("tidefsctl pool {operation}: {error}");
             process::exit(1);
         });
         println!(
@@ -831,7 +834,7 @@ fn start_userspace(
         if let Err(error) =
             tidefs_posix_filesystem_adapter_daemon::run_cluster_vfs_rpc_mount(config)
         {
-            eprintln!("tidefsctl pool mount: {error}");
+            eprintln!("tidefsctl pool {operation}: {error}");
             process::exit(1);
         }
         return;
@@ -848,13 +851,13 @@ fn start_userspace(
             || !args.cluster_trusted_vfs_rpc_peer_identity.is_empty())
     {
         eprintln!(
-            "tidefsctl pool mount: cluster trust records require --cluster or --cluster-client"
+            "tidefsctl pool {operation}: cluster trust records require --cluster or --cluster-client"
         );
         process::exit(1);
     }
 
     if args.encryption_envelope.is_some() {
-        eprintln!("tidefsctl pool mount: {}", tidefs_pool_import::ImportError::EncryptedFilesystemMountUnsupported);
+        eprintln!("tidefsctl pool {operation}: {}", tidefs_pool_import::ImportError::EncryptedFilesystemMountUnsupported);
         process::exit(1);
     }
 
@@ -876,11 +879,11 @@ fn start_userspace(
     // refuse missing or invalid parameters before any pool work.
     if args.cluster {
         if args.cluster_authority_addr.is_none() {
-            eprintln!("tidefsctl pool mount: --cluster requires --cluster-authority-addr");
+            eprintln!("tidefsctl pool {operation}: --cluster requires --cluster-authority-addr");
             process::exit(1);
         }
         if args.cluster_vfs_rpc_bind.is_none() {
-            eprintln!("tidefsctl pool mount: --cluster requires --cluster-vfs-rpc-bind");
+            eprintln!("tidefsctl pool {operation}: --cluster requires --cluster-vfs-rpc-bind");
             process::exit(1);
         }
     }
@@ -915,7 +918,7 @@ fn start_userspace(
     let backing_dir =
         std::path::PathBuf::from("/run/tidefs/pools").join(hex_uuid(&existing_config.pool_uuid));
     std::fs::create_dir_all(&backing_dir).unwrap_or_else(|e| {
-        eprintln!("tidefsctl pool mount: cannot create pool runtime dir: {e}");
+        eprintln!("tidefsctl pool {operation}: cannot create pool runtime dir: {e}");
         process::exit(1);
     });
     let owner_pool_uuid = Some(existing_config.pool_uuid);
@@ -943,10 +946,10 @@ fn start_userspace(
             }
 
             Err(e) => {
-                eprintln!("tidefsctl pool mount: encryption passphrase verification failed: {e}");
+                eprintln!("tidefsctl pool {operation}: encryption passphrase verification failed: {e}");
 
                 eprintln!(
-                    "tidefsctl pool mount: refusing to mount with invalid encryption credentials"
+                    "tidefsctl pool {operation}: refusing to mount with invalid encryption credentials"
                 );
 
                 process::exit(1);
@@ -958,7 +961,7 @@ fn start_userspace(
     // Pool lease or importing the Pool, so no early-exit path can strand
     // either authority.
     let (runtime, coherency_profile) = build_mount_runtime(&args).unwrap_or_else(|error| {
-        eprintln!("tidefsctl pool mount: {error}");
+        eprintln!("tidefsctl pool {operation}: {error}");
         process::exit(1);
     });
 
@@ -986,9 +989,9 @@ fn start_userspace(
                 println!("cluster: pool labels confirmed CLUSTER_POOL_INCOMPAT");
             }
             Err(msg) => {
-                eprintln!("tidefsctl pool mount: cluster label validation failed: {msg}");
+                eprintln!("tidefsctl pool {operation}: cluster label validation failed: {msg}");
                 eprintln!(
-                    "tidefsctl pool mount: refusing to mount without valid cluster authority"
+                    "tidefsctl pool {operation}: refusing to mount without valid cluster authority"
                 );
                 process::exit(1);
             }
@@ -998,7 +1001,7 @@ fn start_userspace(
         let pool_guid = match read_pool_guid(&backing_dir, &args.devices) {
             Ok(guid) => guid,
             Err(msg) => {
-                eprintln!("tidefsctl pool mount: cannot read pool GUID: {msg}");
+                eprintln!("tidefsctl pool {operation}: cannot read pool GUID: {msg}");
                 process::exit(1);
             }
         };
@@ -1007,14 +1010,14 @@ fn start_userspace(
         let local_credential =
             load_cluster_node_credential(args.cluster_node_credential.as_deref().unwrap())
                 .unwrap_or_else(|error| {
-                    eprintln!("tidefsctl pool mount: {error}");
+                    eprintln!("tidefsctl pool {operation}: {error}");
                     process::exit(1);
                 });
         let trusted_authority_identity = load_cluster_public_identity(
             args.cluster_trusted_authority_identity.as_deref().unwrap(),
         )
         .unwrap_or_else(|error| {
-            eprintln!("tidefsctl pool mount: {error}");
+            eprintln!("tidefsctl pool {operation}: {error}");
             process::exit(1);
         });
         let trusted_vfs_rpc_peer_identities = args
@@ -1023,7 +1026,7 @@ fn start_userspace(
             .map(|path| load_cluster_public_identity(path))
             .collect::<Result<Vec<_>, _>>()
             .unwrap_or_else(|error| {
-                eprintln!("tidefsctl pool mount: {error}");
+                eprintln!("tidefsctl pool {operation}: {error}");
                 process::exit(1);
             });
         let owner_node_id = local_credential.node_id();
@@ -1042,7 +1045,7 @@ fn start_userspace(
                 .map(|identity| ("trusted VFS_RPC peer", identity.identity())),
         );
         validate_cluster_identity_consistency(&cluster_identities).unwrap_or_else(|error| {
-            eprintln!("tidefsctl pool mount: {error}");
+            eprintln!("tidefsctl pool {operation}: {error}");
             process::exit(1);
         });
         let vfs_rpc_bind: SocketAddr = args
@@ -1052,7 +1055,7 @@ fn start_userspace(
             .parse()
             .unwrap_or_else(|error| {
                 eprintln!(
-                    "tidefsctl pool mount: invalid --cluster-vfs-rpc-bind '{}': {error}",
+                    "tidefsctl pool {operation}: invalid --cluster-vfs-rpc-bind '{}': {error}",
                     args.cluster_vfs_rpc_bind.as_deref().unwrap()
                 );
                 process::exit(1);
@@ -1068,7 +1071,7 @@ fn start_userspace(
 
         let addr: SocketAddr = authority_addr.parse().unwrap_or_else(|error| {
             eprintln!(
-                "tidefsctl pool mount: invalid --cluster-authority-addr '{authority_addr}': {error}"
+                "tidefsctl pool {operation}: invalid --cluster-authority-addr '{authority_addr}': {error}"
             );
             process::exit(1);
         });
@@ -1079,11 +1082,11 @@ fn start_userspace(
             &trusted_authority_identity,
         )
         .unwrap_or_else(|error| {
-            eprintln!("tidefsctl pool mount: {error}");
+            eprintln!("tidefsctl pool {operation}: {error}");
             process::exit(1);
         });
         let grant = lease_session.acquire().unwrap_or_else(|error| {
-            eprintln!("tidefsctl pool mount: Pool lease acquire failed: {error}");
+            eprintln!("tidefsctl pool {operation}: Pool lease acquire failed: {error}");
             process::exit(1);
         });
         let token = grant.token.clone();
@@ -1095,7 +1098,7 @@ fn start_userspace(
                 )
                 .err();
             eprintln!(
-                "tidefsctl pool mount: authority returned a Pool lease for the wrong owner or Pool{}",
+                "tidefsctl pool {operation}: authority returned a Pool lease for the wrong owner or Pool{}",
                 release_error
                     .map(|error| format!("; release also failed: {error}"))
                     .unwrap_or_default()
@@ -1110,7 +1113,7 @@ fn start_userspace(
                 Box::new(lease_session),
             )
             .unwrap_or_else(|error| {
-                eprintln!("tidefsctl pool mount: {error}");
+                eprintln!("tidefsctl pool {operation}: {error}");
                 process::exit(1);
             });
         if let Err(error) = authority.configure_cluster_vfs_rpc_owner(
@@ -1120,7 +1123,7 @@ fn start_userspace(
         ) {
             let release_error = authority.release_unmounted().err();
             eprintln!(
-                "tidefsctl pool mount: {error}{}",
+                "tidefsctl pool {operation}: {error}{}",
                 release_error
                     .map(|error| format!("; Pool lease release also failed: {error}"))
                     .unwrap_or_default()
@@ -1160,7 +1163,7 @@ fn start_userspace(
             Err(error) => {
                 let release_error = authority.release_unmounted().err();
                 eprintln!(
-                    "tidefsctl pool mount: cluster pool import validation failed: {error}{}",
+                    "tidefsctl pool {operation}: cluster pool import validation failed: {error}{}",
                     release_error
                         .map(|error| format!("; Pool lease release also failed: {error}"))
                         .unwrap_or_default()
@@ -1185,7 +1188,7 @@ fn start_userspace(
             #[cfg(feature = "cluster")]
             if let Err(error) = mount_authority.release_unmounted() {
                 eprintln!(
-                    "tidefsctl pool mount: failed to release Pool lease before routing to existing owner: {error}"
+                    "tidefsctl pool {operation}: failed to release Pool lease before routing to existing owner: {error}"
                 );
                 process::exit(1);
             }
@@ -1206,11 +1209,11 @@ fn start_userspace(
             #[cfg(feature = "cluster")]
             if let Err(error) = mount_authority.release_unmounted() {
                 eprintln!(
-                    "tidefsctl pool mount: pool import failed: {err}; Pool lease release also failed: {error}"
+                    "tidefsctl pool {operation}: pool import failed: {err}; Pool lease release also failed: {error}"
                 );
                 process::exit(1);
             }
-            eprintln!("tidefsctl pool mount: pool import failed: {err}");
+            eprintln!("tidefsctl pool {operation}: pool import failed: {err}");
             process::exit(1);
         }
     };
@@ -1220,7 +1223,7 @@ fn start_userspace(
         let export_error = import_owner.export().err();
         let release_error = mount_authority.release_unmounted().err();
         eprintln!(
-            "tidefsctl pool mount: imported Pool GUID {} differs from cluster-authorized Pool GUID {}{}{}",
+            "tidefsctl pool {operation}: imported Pool GUID {} differs from cluster-authorized Pool GUID {}{}{}",
             hex_uuid(&imported_pool_uuid),
             hex_uuid(&existing_config.pool_uuid),
             export_error
@@ -1273,13 +1276,14 @@ fn start_userspace(
         runtime,
     };
 
-    let run = if managed_root {
+    // The rebuild carrier cannot serve ordinary namespace mutations or
+    // independent mount requests. Keep its original read-only lifetime.
+    let run = if managed_root && !args.rebuild_only {
         tidefs_posix_filesystem_adapter_daemon::run_imported_pool(config, mount, exit_on_unmount)
     } else {
         tidefs_posix_filesystem_adapter_daemon::run_mount(config)
     };
     if let Err(err) = run {
-        let operation = if managed_root { "import" } else { "mount" };
         eprintln!("tidefsctl pool {operation}: {err}");
         process::exit(1);
     }

@@ -253,7 +253,7 @@ elif [ "$mode" = shutdown-fail ] || [ "$mode" = shutdown-recover ] || [ "$mode" 
         [ ! -e "$disk" ]; [ ! -e "/sys/class/ublk-char/ublkc$id" ]
         $bb cat /owner.log
         # Match the joined error from the CLI, not an earlier worker warning.
-        $bb grep -Eq '^tidefsctl pool mount: normal FUSE unmount at /secondary: .*busy.*; additionally block export failed for mirrorcut/v: .*unclean ublk close' /owner.log
+        $bb grep -Eq '^tidefsctl pool import: normal FUSE unmount at /secondary: .*busy.*; additionally block export failed for mirrorcut/v: .*unclean ublk close' /owner.log
         [ ! -e /fail-mixed-shutdown-sync ]
         echo 'M2:mixed-shutdown-both-errors'
         tidefsctl pool scan --devices "$@" > /layout.log
