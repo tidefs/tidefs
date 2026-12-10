@@ -13419,6 +13419,13 @@ witness test does not erase raw inventory selectors, qualify physical
 power loss, or change the write barriers. Output manifest SHA-256:
 `5854b6e7d5a9a508daef367982ef97c1d6f43784d1d71c88f7f359e8337f8df4`.
 
+**Taken — session 926a, rejected standalone ublk target during cold recovery.**
+Check whether a missing or ineligible named volume lets startup write a
+pending roster decision or resume reclaim before admitting the target.
+Keep the exact Pool claim, preserve nonwriting refusal and test recovery
+of a valid target on the same members. This does not change mounted
+admission, durable-write barriers, or placement policy.
+
 **Taken — session 926a, per-dataset intent for ordinary named ublk.** The
 standalone singleton experiment measures the durable-write path; its one
 shared window is not the product layout. Bind a log and replay frontier to
