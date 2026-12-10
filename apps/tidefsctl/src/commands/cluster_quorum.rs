@@ -28,6 +28,9 @@ mod frame_source;
 #[path = "cluster_block_deployment.rs"]
 pub(in crate::commands) mod block_deployment;
 #[cfg(target_os = "linux")]
+#[path = "cluster_volume_bundle.rs"]
+mod volume_bundle;
+#[cfg(target_os = "linux")]
 #[path = "cluster_volume_credentials.rs"]
 pub(super) mod volume_credentials;
 #[cfg(target_os = "linux")]
@@ -63,6 +66,27 @@ struct SeedReport {
     dataset_id: String,
     root: String,
     volume_bytes: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl SeedReport {
+    fn read(path: &Path) -> io::Result<Self> {
+        const LIMIT: u64 = 4096;
+        let file = File::from(open(
+            path,
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+            Mode::empty(),
+        )?);
+        if !file.metadata()?.is_file() {
+            return Err(bad("seed report must be a regular file"));
+        }
+        let mut bytes = Vec::new();
+        file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > LIMIT {
+            return Err(bad("seed report is too large"));
+        }
+        serde_json::from_slice(&bytes).map_err(io::Error::other)
+    }
 }
 
 fn inspect_seed(

@@ -63,11 +63,11 @@ def stage(opts, tmp):
     run(opts.cli, 'volume', 'create', target, '--size', str(BYTES), '--devices', seed)
     report = json.loads(sp.check_output([opts.cli, 'cluster', 'volume-seed', target, '--devices', seed]))
     require(report['volume_bytes'] == BYTES, 'wrong seeded volume size')
-    deployment = STAGING['volume_deployment'](report, Path('/cert'),
-        [f'192.0.2.{i}:19201' for i in VOTERS], [f'192.0.2.{i}:19202' for i in VOTERS], WRITERS)
     certs = tmp / 'certs'
     certs.mkdir()
     STAGING['certificates'](certs)
+    deployment = STAGING['volume_deployment'](opts.cli, tmp / 'deployment', report, certs,
+        [f'192.0.2.{i}:19201' for i in VOTERS], [f'192.0.2.{i}:19202' for i in VOTERS], WRITERS)
     base = tmp / 'base'
     for d in ('bin', 'dev', 'proc', 'sys', 'run', 'state'):
         (base / d).mkdir(parents=True)
@@ -91,7 +91,8 @@ def stage(opts, tmp):
         public += [f'w{j}.der' for j in range(1, len(WRITERS) + 1)]
         for name in public:
             shutil.copyfile(certs / name, keys / name)
-        (role / 'deployment.toml').write_text(deployment)
+        for file in deployment.parent.iterdir():
+            shutil.copyfile(file, role / file.name)
         if i in VOTERS:
             for name, dst in ((f'v{i}.key', 'peer.key'), (f's{i}.key', 'service.key')):
                 shutil.copyfile(certs / name, keys / dst)
@@ -217,9 +218,8 @@ class Lab:
         # verifies the same service name and exact leaf on every route.
         services = ([f'192.0.2.254:{19300 + i}' for i in VOTERS] if via_relay else
                     [f'192.0.2.{i}:19202' for i in VOTERS])
-        deployment = home / 'deployment.toml'
-        deployment.write_text(STAGING['volume_deployment'](self.report, certs,
-            [f'192.0.2.{i}:19201' for i in VOTERS], services, WRITERS))
+        deployment = STAGING['volume_deployment'](self.opts.cli, home / 'deployment', self.report, certs,
+            [f'192.0.2.{i}:19201' for i in VOTERS], services, WRITERS)
         name = f'holder{n}'
         self.spawn(name, [self.opts.cli, 'block', 'cluster-guest', '--deployment', deployment,
             '--holder', WRITERS[n-1], '--private-key', certs / f'w{n}.key',

@@ -67,6 +67,10 @@ pub enum ClusterCommand {
     /// Report quorum-confirmed block reservations without taking a grant
     VolumeStatus(quorum::block_deployment::StatusArgs),
 
+    /// Create a verified, public deployment bundle for three initial block voters
+    #[cfg(target_os = "linux")]
+    VolumeCreateDeployment(quorum::block_deployment::create::Args),
+
     /// Create host-local keys and issue certificates for a block deployment
     #[cfg(target_os = "linux")]
     #[command(subcommand)]
@@ -255,6 +259,13 @@ pub fn handle_cluster(cmd: ClusterCommand) {
                 process::exit(1);
             }
         },
+        #[cfg(target_os = "linux")]
+        ClusterCommand::VolumeCreateDeployment(args) => {
+            if let Err(e) = quorum::block_deployment::create::run(args) {
+                eprintln!("cluster volume-create-deployment: {e}");
+                process::exit(1);
+            }
+        }
         #[cfg(target_os = "linux")]
         ClusterCommand::VolumeCredentials(cmd) => {
             if let Err(e) = quorum::volume_credentials::run(cmd) {

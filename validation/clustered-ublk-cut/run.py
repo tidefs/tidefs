@@ -97,21 +97,19 @@ def block_credentials(cli, out, readers):
     return hosts
 
 
-def volume_deployment(report, certs, consensus, services, writers, readers=()):
-    """Render the single public TOML deployment used by the fixture's voters."""
-    quote = json.dumps  # all fixture strings are TOML basic strings
-    lines = [f'ca = {quote(str(certs / "ca.der"))}', '[seed]', 'volume = "test"']
-    lines.extend(f'{k} = {quote(report[k])}' for k in ('pool_id', 'dataset_id', 'root', 'volume_bytes'))
+def volume_deployment(cli, out, report, certs, consensus, services, writers, readers=()):
+    report_path = out.with_suffix('.seed.json')
+    report_path.write_text(json.dumps(report))
+    args = [cli, 'cluster', 'volume-create-deployment', out, '--volume', 'test',
+            '--seed-report', report_path, '--ca', certs / 'ca.der']
     for i, (peer, service) in enumerate(zip(consensus, services, strict=True), 1):
-        lines.extend(('[[voters]]', f'slot = {i}'))
-        for role, address, leaf in (('consensus', peer, f'v{i}'), ('service', service, f's{i}')):
-            lines.extend((f'[voters.{role}]', f'address = {quote(address)}', f'name = "{leaf}"',
-                          'incarnation = 1', f'certificate = {quote(str(certs / f"{leaf}.der"))}'))
+        args += ['--voter', str(i), peer, f'v{i}', certs / f'v{i}.der',
+                 service, f's{i}', certs / f's{i}.der']
     for role, prefix, ids in (('writer', 'w', writers), ('reader', 'r', readers)):
         for i, ident in enumerate(ids, 1):
-            lines.extend(('[[holders]]', f'id = "{ident}"', 'incarnation = 1', f'role = "{role}"',
-                          f'certificate = {quote(str(certs / f"{prefix}{i}.der"))}'))
-    return '\n'.join(lines) + '\n'
+            args += [f'--{role}', ident, certs / f'{prefix}{i}.der']
+    quiet(*args)
+    return out / 'deployment.toml'
 
 
 def stage(opts, report, tmp):
@@ -188,7 +186,7 @@ def stage(opts, report, tmp):
 
     def stage_key(name, destination):
         shutil.copyfile(host_credentials / name / 'private.key', destination)
-    deployment = volume_deployment(report, Path('/cert'),
+    deployment = volume_deployment(opts.cli, tmp / 'deployment', report, certs,
         [f'192.0.2.{i}:19201' for i in range(1, 4)], [f'192.0.2.{i}:19202' for i in range(1, 4)],
         WRITERS, READERS[:reader_count] if opts.rxe_root else ())
     for slot in range(1, opts.guests + 1):
@@ -227,7 +225,8 @@ def stage(opts, report, tmp):
                     if opts.reader_cache_frames is not None:
                         reader['cache_frames'] = opts.reader_cache_frames
                     (role / f'reader-{src}.json').write_text(json.dumps(reader))
-        (role / 'deployment.toml').write_text(deployment)
+        for file in deployment.parent.iterdir():
+            shutil.copyfile(file, role / file.name)
         if slot <= 3:
             (role / 'seed-report.json').write_text(json.dumps(report))
             for k, dest in [(f'v{slot}', 'peer.key'), (f's{slot}', 'service.key')]:

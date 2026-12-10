@@ -13,6 +13,10 @@ use rustls::{
     RootCertStore,
 };
 use serde::Deserialize;
+
+#[cfg(target_os = "linux")]
+#[path = "cluster_volume_deployment_create.rs"]
+pub(in crate::commands) mod create;
 use std::{
     fs::File,
     io::{self, Read},
@@ -96,6 +100,7 @@ pub struct StatusArgs {
     json: bool,
 }
 
+#[cfg_attr(target_os = "linux", derive(serde::Serialize))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Deployment {
@@ -105,6 +110,7 @@ struct Deployment {
     holders: Vec<HolderConfig>,
 }
 
+#[cfg_attr(target_os = "linux", derive(serde::Serialize))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Seed {
@@ -115,6 +121,7 @@ struct Seed {
     volume_bytes: u64,
 }
 
+#[cfg_attr(target_os = "linux", derive(serde::Serialize))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct VoterConfig {
@@ -123,6 +130,7 @@ struct VoterConfig {
     service: Endpoint,
 }
 
+#[cfg_attr(target_os = "linux", derive(serde::Serialize))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Endpoint {
@@ -132,6 +140,7 @@ struct Endpoint {
     certificate: PathBuf,
 }
 
+#[cfg_attr(target_os = "linux", derive(serde::Serialize))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HolderConfig {
@@ -141,6 +150,7 @@ struct HolderConfig {
     role: Role,
 }
 
+#[cfg_attr(target_os = "linux", derive(serde::Serialize))]
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Role {

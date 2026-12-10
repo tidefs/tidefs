@@ -112,22 +112,18 @@ print(record['pool_id'], record['dataset_id'], record['root'])
 JSON
     )
     [[ $guid =~ ^[a-f0-9]{32}$ && $dataset =~ ^[a-f0-9]{32}$ && $genesis =~ ^[a-f0-9]{64}$ ]]
-    python3 - "$here" "$dir/seed.json" "$creds" "$holder" > "$dir/deployment.toml" <<'PYTHON'
-import json, runpy, sys
-from pathlib import Path
-here, seed, certs, holder = sys.argv[1:]
-with open(seed) as f:
-    report = json.load(f)
-render = runpy.run_path(str(Path(here) / 'run.py'))['volume_deployment']
-print(render(report, Path(certs), [f'127.0.0.{i}:38211' for i in range(1, 4)],
-             [f'127.0.0.{i}:38212' for i in range(1, 4)], [holder]), end='')
-PYTHON
+    "$bin" cluster volume-create-deployment "$dir/deployment" --volume test \
+        --seed-report "$dir/seed.json" --ca "$creds/ca.der" \
+        --voter 1 127.0.0.1:38211 v1 "$creds/v1.der" 127.0.0.1:38212 s1 "$creds/s1.der" \
+        --voter 2 127.0.0.2:38211 v2 "$creds/v2.der" 127.0.0.2:38212 s2 "$creds/s2.der" \
+        --voter 3 127.0.0.3:38211 v3 "$creds/v3.der" 127.0.0.3:38212 s3 "$creds/s3.der" \
+        --writer "$holder" "$creds/w1.der"
     for n in 2 3 1; do
         mkdir "$media/v$n" "$media/v$n/import"
         cp --sparse=always "$media/seed/seed.img" "$media/v$n/member"
         unshare -m --propagation private /bin/sh -c 'mount --bind "$1" /run/tidefs/import || exit; shift; exec "$@"' sh "$media/v$n/import" \
             taskset -c "$((n-1))" "$bin" cluster volume-voter --create --slot "$n" --state-dir "$media/v$n/state" \
-            --deployment "$dir/deployment.toml" --devices "$media/v$n/member" \
+            --deployment "$dir/deployment/deployment.toml" --devices "$media/v$n/member" \
             --private-key "$creds/v$n.key" --holder-service-key "$creds/s$n.key" \
             >"$dir/voter$n.log" 2>&1 &
         pids+=("$!")
@@ -139,7 +135,7 @@ PYTHON
     done
     grep -q 'confirmed a fresh majority' "$dir"/voter{1,2,3}.log
     rm -- "$media/seed/seed.img"
-    taskset -c 3,5 "$bin" block attach-writer --deployment "$dir/deployment.toml" --holder "$holder" \
+    taskset -c 3,5 "$bin" block attach-writer --deployment "$dir/deployment/deployment.toml" --holder "$holder" \
         --private-key "$creds/w1.key" --state-dir "$media/h" --socket "$media/h/s" >"$dir/writer.log" 2>&1 &
     writer=$!
     pids+=("$writer")

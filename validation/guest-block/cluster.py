@@ -45,8 +45,8 @@ def run(opts, base):
             s.bind(('127.0.0.1', 0))
         addrs = [f'127.0.0.1:{s.getsockname()[1]}' for s in six]
     peers = range(1, 4)
-    deployment = base / 'deployment.toml'
-    deployment.write_text(STAGING['volume_deployment'](report, certs, addrs[:3], addrs[3:], WRITERS))
+    deployment = STAGING['volume_deployment'](cli, base / 'deployment', report, certs,
+                                               addrs[:3], addrs[3:], WRITERS)
     processes = []
 
     def start(name, argv):

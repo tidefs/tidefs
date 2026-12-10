@@ -115,37 +115,31 @@ supply an operator-owned offline regular image. The installer copies and
 verifies the payload before writing either Pool label; it does not enroll
 the voter. If it is interrupted, do not enroll the destination. Verify the
 original seed and start again with blank media. The command never clears or
-overwrites a partial copy. Use one trusted deployment file on all voters.
-It contains public certificates
-and routes; private keys stay on their owning hosts. Copy the complete
-`volume-seed` report into `[seed]` and add the volume path:
+overwrites a partial copy.
 
-```toml
-ca = "ca.der"
+Generate one public deployment bundle from the trusted report and issued
+certificates. Use the actual addresses and exact certificate SANs of your
+three voters. Supply the certificate for each holder you intend to enroll:
 
-[seed]
-volume = "test"
-pool_id = "<pool_id from volume-seed>"
-dataset_id = "<dataset_id from volume-seed>"
-root = "<root from volume-seed>"
-volume_bytes = 67108864 # replace with the capacity reported by volume-seed
-
-[[voters]]
-slot = 1
-consensus = { address = "192.0.2.1:19201", name = "v1.example.net", incarnation = 1, certificate = "v1.der" }
-service = { address = "192.0.2.1:19202", name = "s1.example.net", incarnation = 1, certificate = "s1.der" }
-
-# Add distinct [[voters]] entries for slots 2 and 3, in that order.
-
-[[holders]]
-id = "<nonzero 32-digit hexadecimal holder ID>"
-incarnation = 1
-certificate = "writer.der"
-role = "writer" # use "reader" for a read-only holder
+```sh
+umask 077
+mkdir /etc/tidefs/provision
+tidefsctl cluster volume-create-deployment /etc/tidefs/provision/tank \
+  --volume test --seed-report seed-report.json --ca ca.der \
+  --voter 1 192.0.2.1:19201 v1.example.net v1.der 192.0.2.1:19202 s1.example.net s1.der \
+  --voter 2 192.0.2.2:19201 v2.example.net v2.der 192.0.2.2:19202 s2.example.net s2.der \
+  --voter 3 192.0.2.3:19201 v3.example.net v3.der 192.0.2.3:19202 s3.example.net s3.der \
+  --writer 11111111111111111111111111111111 writer.der
 ```
 
-Relative certificate paths resolve next to the deployment file. Keep that
-file and its certificate directory under operator custody. On each host,
+Run the directory setup and generator as the same operator. The generator
+copies only public certificates, validates the completed bundle, and refuses
+to replace an existing directory. Repeat `--writer ID CERT` or `--reader ID
+CERT` for additional holders. All initial incarnations are `1`. Distribute
+that entire public directory under operator custody, and use its
+`deployment.toml` on all voters and writers. Keep the corresponding private
+keys on their owning hosts. This command does not enroll or replace any
+running voter. On each host,
 check its slot and keys before working with devices:
 
 ```sh

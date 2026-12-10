@@ -944,6 +944,13 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
     },
     #[cfg(all(feature = "cluster", target_os = "linux"))]
     CommandSurface {
+        path: "cluster volume-create-deployment",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::NoLivePoolState,
+        summary: "publish a checked public block deployment bundle without changing membership",
+    },
+    #[cfg(all(feature = "cluster", target_os = "linux"))]
+    CommandSurface {
         path: "cluster volume-install-seed",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::OfflineDiscoveryOrImportInput,

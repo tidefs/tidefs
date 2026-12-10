@@ -3,12 +3,7 @@
 
 use super::{bad, export, import, inspect_seed, SeedReport};
 use crate::{commands::authz::require_local_only, parser::DatasetTarget};
-use rustix::fs::{open, Mode, OFlags};
-use std::{
-    fs::File,
-    io::{self, Read},
-    path::{Path, PathBuf},
-};
+use std::{io, path::PathBuf};
 
 #[derive(clap::Args, Debug)]
 pub struct InstallArgs {
@@ -26,27 +21,9 @@ pub struct InstallArgs {
     target_device: PathBuf,
 }
 
-fn read_report(path: &Path) -> io::Result<SeedReport> {
-    const LIMIT: u64 = 4096;
-    let file = File::from(open(
-        path,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-        Mode::empty(),
-    )?);
-    if !file.metadata()?.is_file() {
-        return Err(bad("seed report must be a regular file"));
-    }
-    let mut bytes = Vec::new();
-    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > LIMIT {
-        return Err(bad("seed report is too large"));
-    }
-    serde_json::from_slice(&bytes).map_err(io::Error::other)
-}
-
 pub(in crate::commands) fn install(args: InstallArgs) -> io::Result<()> {
     let guard = require_local_only("cluster volume-install-seed");
-    let expected = read_report(&args.seed_report)?;
+    let expected = SeedReport::read(&args.seed_report)?;
     tidefs_pool_import::seed_copy::copy_seed(
         &guard,
         &args.source,
