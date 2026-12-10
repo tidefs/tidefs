@@ -48,6 +48,12 @@ is still below its OpenZFS target; no performance waiver or M4 exit is claimed.
 | Named FUSE and pinned reset manifest SHA-256 | `ccb5a1c0ac9b4e06047e5d36a123ce664a02f101c6309ea954355058555a94b1` |
 | Ordinary GUID refusal manifest SHA-256 | `1561757ca9e7afdf42feb3c93beaac1be3f3b09211295e723eeb1310478ec79e` |
 
+**Taken — release integration (b851), ordinary guest writer CPU cost.**
+Sample the installed guest block owner on the matched workload. Identify
+work outside the three member waits; compare against an unprofiled run.
+Scope: local guest block attribution, not selector order, mounted prepare,
+read caches, or on-disk changes.
+
 **M4: a failed guest write can leave a selected successor.** The installed
 `tidefs/tidefs@22f93c2cef97852e07f6ed9f46a54c37111df81d` passed `named.py --failed-selector`
 on Linux `7.0.0-44-generic` and QEMU `8.2.2`. The first receipt selector
