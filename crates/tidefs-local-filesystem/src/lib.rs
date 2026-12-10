@@ -2820,7 +2820,12 @@ impl tidefs_vfs_engine::DeferredWrite for DetachedNewFileWrite {
         match self.advance() {
             Ok(Pending) => Pending,
             Ok(Ready(result)) => Ready(Ok(result)),
-            Err(error) => Ready(Err(crate::vfs_engine_impl::map_errno(&error))),
+            Err(error) => {
+                if std::env::var_os("TIDEFS_FUSE_OP_DIAGNOSTICS").is_some() {
+                    eprintln!("tidefs-diagnostic: detached body or receipt failed ino={}: {error}", self.inode.get());
+                }
+                Ready(Err(crate::vfs_engine_impl::map_errno(&error)))
+            }
         }
     }
 }

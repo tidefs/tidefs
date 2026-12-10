@@ -8494,7 +8494,12 @@ impl VfsEngineStatFs for VfsLocalFileSystem {
             return Ok(None);
         }
         self.fs.begin_detached_new_file_write(handle.inode_id, bytes, self.timestamp_policy)
-            .map_err(|error| map_errno(&error))
+            .map_err(|error| {
+                if std::env::var_os("TIDEFS_FUSE_OP_DIAGNOSTICS").is_some() {
+                    eprintln!("tidefs-diagnostic: detached write admission failed ino={}: {error}", handle.inode_id.get());
+                }
+                map_errno(&error)
+            })
     }
 
     #[cfg(target_os = "linux")]

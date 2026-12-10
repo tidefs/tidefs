@@ -5823,7 +5823,11 @@ impl FuseVfsAdapter {
             return Err(Errno::EAGAIN);
         }
         let engine = self.engine.lock().unwrap();
-        let attr = engine.getattr(InodeId::new(ino), Some(&handle), ctx)?;
+        let attr = engine.getattr(InodeId::new(ino), Some(&handle), ctx).inspect_err(|error| {
+            if fuse_op_diagnostics_enabled() {
+                eprintln!("tidefs-diagnostic: detached write getattr failed ino={ino}: {error:?}");
+            }
+        })?;
         let raw_flags = attr.flags.to_raw_flags();
         enforce_immutable_guard(raw_flags)?;
         enforce_append_only_write_guard(raw_flags, attr.posix.size == 0)?;
@@ -7391,6 +7395,9 @@ impl FuseVfsAdapter {
         };
         match result {
             Ok(FileSyncStart::Pending(work)) => {
+                if fuse_op_diagnostics_enabled() {
+                    eprintln!("tidefs-diagnostic: exact selector parked ino={ino}");
+                }
                 drop(gate);
                 assert!(self.deferred_selector_sync.is_none());
                 self.deferred_selector_sync = Some(DeferredSelectorSync {
