@@ -14815,12 +14815,28 @@ witness test does not erase raw inventory selectors, qualify physical
 power loss, or change the write barriers. Output manifest SHA-256:
 `5854b6e7d5a9a508daef367982ef97c1d6f43784d1d71c88f7f359e8337f8df4`.
 
-**Taken — session 926a, rejected standalone ublk target during cold recovery.**
-Check whether a missing or ineligible named volume lets startup write a
-pending roster decision or resume reclaim before admitting the target.
-Keep the exact Pool claim, preserve nonwriting refusal and test recovery
-of a valid target on the same members. This does not change mounted
-admission, durable-write barriers, or placement policy.
+**Standalone ublk refuses a missing target before writable recovery.**
+On `941c4ff45`, a QEMU/KVM cut after the first canonical roster receipt
+selector persisted left an interrupted two-member mirror. Attaching a
+missing volume returned “dataset not found in catalog” but changed a member
+at byte 282624. `bc51c8acf` uses the exact Pool claim to check the volume
+through a read-only projection of the canonical Pool before writable
+recovery. Mounted admission, the format, and write barriers are unchanged.
+
+The Linux `7.0.0-44-generic` release build from `486e04601` refused the
+missing target twice without publishing a ublk slot or changing either
+member image (full SHA-256 comparison). A fresh guest attached the valid
+volume from the same members, checked all 8 MiB including holes, and detached
+cleanly. The mounted successor then wrote through both carriers and reopened
+with exact bytes. Independent VM arms recovered live and snapshot bytes with
+either receipt selector erased, refused without writes with both erased,
+and recovered from two standalone owner losses during startup. The focused
+Pool regression also read exact bytes through a pending replacement without
+changing the member images. `MountLabelActivation.v` checks the admission and
+read-only rules; it does not model device durability. The landed revision
+adds a concurrent online checkpoint transfer change to that tested build.
+These are nested-VM cuts and a startup fix, not physical power-cut or
+OpenZFS performance qualification.
 
 **Taken — session 926a, per-dataset intent for ordinary named ublk.** The
 standalone singleton experiment measures the durable-write path; its one
