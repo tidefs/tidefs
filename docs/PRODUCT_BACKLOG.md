@@ -1382,6 +1382,10 @@ across two committed leaves. On `13ad48177` and for the 260 KiB control,
 it waited. No block write replied early. Reopen verified the exact writes
 and holes; capacity refusal left both leaves and sibling claims unchanged.
 
+**Taken — mounted ublk committed discard and write-zeroes planning (snajpagent):**
+capture fresh leaves for bounded zero/discard callbacks and plan outside the
+Pool lock; preserve tombstones, combined admission, and oversized fallback.
+
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
