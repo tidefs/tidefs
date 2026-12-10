@@ -21,8 +21,11 @@ enroll a separate operator credential when you generate the deployment.
 
 Once voters have opened their members, check
 [committed reservations](../validation/clustered-ublk-cut/README.md#check-committed-reservations)
-before investigating a blocked attachment. Use the
-[writer attachment](../validation/clustered-ublk-cut/README.md#attach-the-initial-writer)
+before investigating a blocked attachment. Use the operator key if you
+enrolled one; you do not need a writer's private key on the operator host.
+Without an operator credential, run the check on an enrolled writer's host.
+
+Follow the [writer attachment](../validation/clustered-ublk-cut/README.md#attach-the-initial-writer)
 or [reader attachment](../validation/clustered-ublk-cut/README.md#read-the-recovered-volume-through-rxe)
 procedure for the device. Read-only attachment requires a working RDMA
 route; it does not fall back to TCP for cold payloads.

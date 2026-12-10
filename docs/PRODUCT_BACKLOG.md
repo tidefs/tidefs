@@ -20008,12 +20008,15 @@ The reader and source both returned their grants. The read used software
 RoCEv2 across independent kernels; physical RNICs were not qualified. The
 Coq check preserves the original attempt and committed busy decision.
 
-**Taken — session nine, clustered block status with the operator key:**
-let the sealed operator inspect the same committed grant list without a
-writer key or a holder activation. Preserve the existing writer-backed CLI
-and JSON output. Use the existing quorum barrier and reservation table.
-Check exact credential, live grants, and minority refusal through the
-installed Linux CLI. No new mutation, holder role, or FUSE change.
+**Landed — session nine, clustered block status with the operator key:**
+`cluster volume-status --operator` uses the sealed operator to query the same
+quorum-confirmed reservations as an enrolled writer. It does not activate a
+holder or give the operator a new mutation. The installed Linux CLI at
+`62e034ece` refused the writer key in operator mode, reported the same live
+grant for both roles, returned `unknown` without a grant list from a minority,
+and reported a confirmed empty list after the voters restarted under hold.
+A new writer recovered the exact data after resume. The focused socket and
+Rocq checks passed. The writer syntax and JSON results are unchanged.
 
 **Landed — session nine, rebuild a promoted block voter's member disk:**
 `cluster volume-learner serve --rebuild-member` uses the recorded journal ID,
