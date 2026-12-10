@@ -68,20 +68,68 @@ not release qualification. No fresh process or power-loss cut was made
 in this comparison. The existing qualification for exact selection is
 not replaced by this clean-reopen test. No runtime change landed.
 
+## What opens the next Store group
+
+A follow-up on `be554d7c5` traced the first tracked put or delete of
+each Store group, the combined-prefix check, and the raw anchor append.
+The ordinary one- and four-client workloads and the current combined
+route were unchanged. Each row reopened read-only and compared 1 MiB
+twice. The probe joined the events by Store transaction number and
+checked the producer's caller stack.
+
+| Clients | Prefix checks | Busy checks opened by preceding `SpaceBook` put | Those anchors appended at the dependency seal's exact frontier |
+| --- | ---: | ---: | ---: |
+| 1 | 16 | 15 | 15 |
+| 4 | 10 | 9 | 9 |
+
+The first prepare in each row was quiet. At each of the other 24 checks,
+the previous final inode sync's `persist_space_accounting` had opened the
+member's group via a tracked `put_named`. This was not a namespace intent
+or the write of the filesystem's independent `space_counters` object.
+The latter opened a separate Store group **after** each selection.
+The final inode sync drained that group and wrote the dirty `SpaceBook`
+row; that write opened the next group. The trace identifies the first
+operation in each group, not every mutation the group may contain.
+
+The protected dependency batch already supplied its initial member
+barrier at the exact frontier in those busy cases. The anchor birth was
+that frontier, and the paired call stacks recorded one dependency-drain
+`fdatasync` per busy check and no `fsync` at that site. On this raw
+member `flush_intent_log_to_segment` frames committed Store intent
+records in memory, not in sidecar files. All 24 drains reported one
+framed region; the Store used those records to build its commit summary
+and appended the digest-bearing anchor before the filesystem selector.
+An idle barrier handoff would not remove that work.
+
+This is producer attribution, not evidence that the Store anchor is
+unnecessary. The filesystem recovery path separately reads the scoped
+counter object, the Store's usage row and the selected reservation
+index. Do not equate exact file bytes with exact accounting. The prior
+2+1 accounting experiment (backlog: “Raw accounting bookkeeping”) kept the
+existing writer after mixed results; this trace does not overturn that
+result or qualify a write-path change.
+
 ## Next gate
 
-Keep the current protected quote, preflight and fallback. An experiment
-on the common busy path must explicitly carry the pending Store
-transaction and its anchor, not treat a successful prefix barrier as
-completion of the Store drain. Account for reclaim and usage changes
-that can move the frontier, keep one selector owner, and prove that a
-short write, barrier failure, owner loss or lost completion cannot
-advance the wrong root or admit a clean retry. Measure the actual
-remaining append and sync count against the current combined route, not
-the forced split. Before enabling a new path require exact preselection,
-first-copy and postselection recovery, ordinary same-mount progress,
-cross-Pool shared capacity and matched OpenZFS runs. This does not claim
-the separate filesystem-accounting or Store-anchor work.
+Keep the current protected quote, preflight and fallback. First test
+whether an already-synchronous **existing** `SpaceBook` row can avoid
+queueing another Store transaction on the qualified raw singleton.
+Keep the cold manifest install, dirty retry, byte and checksum semantics,
+and all directory, replica and geometry fallbacks. Leave an unrelated
+open group intact: either carry its exact transaction and anchor or
+use the protected path. This is a proposed test, not permission to
+reinterpret a prefix seal as a Store commit or to change which usage
+values the filesystem selects.
+
+Require the expected anchor reduction and increased single-prefix use
+against the current combined route, not the forced split. Exercise
+short writes and barrier errors, exact preselection, first-copy and
+postselection cuts, and compare public counters as well as file bytes
+on read-only and writable reopen. Include growth, shrink, untouched
+neighbor data and a new accounting-manifest control. Any executor
+integration also needs ordinary same-mount progress, cross-Pool shared
+capacity and matched OpenZFS runs. Neither maximum prefix size nor
+moving the same sync to a worker addresses the producer observed here.
 
 ## Reproduction pins
 
@@ -104,3 +152,16 @@ and failed before workload; it was corrected to foreground `pool import`.
 | Refusal diagnostic runtime | `79573fa00bb091a7a14979dccff8fe05474bc9df` |
 | Refusal diagnostic CLI | `46db075ca9b9701e7864623da9e86b5eb3c16371ee8ba994f3a4e3f4917f4ea5` |
 | Retained log manifest | `8a64632f1e9eb7941ac9f6cea76d40317723b728b43196cf4da272c034c0791c` |
+
+The opener trace uses the private diagnostic revision below, `native 1`
+and `native 4` with `--routing --phase-trace <new-directory> --sync-stacks`
+and `TIDEFS_TEST_TRACE_BUSY_STORE=1` instead of the earlier opt-ins.
+No host provider is launched. The trace did not inject a cut or alter
+commit behavior.
+
+| Pinned opener evidence | Revision or SHA-256 |
+| --- | --- |
+| Source base | `be554d7c5` |
+| Diagnostic runtime and fixture | `0f9fdd6c4a0d6fc7ae70518e8b8f60a60b659268` |
+| CLI | `e7c181c1ff0b778a167a19082991e19925a629622d6926cade7893dd57518197` |
+| Retained log manifest | `2d4b3a2c232ceada40b21f85dea5abff7c7dd8eb4c794969c3bbf1b2b2191efa` |
