@@ -306,18 +306,56 @@ the scope of a hot-key refusal. It assumes a valid placement price and
 does not prove scheduling fairness, device completion, or steady-state
 physical reuse.
 
-**Is this good enough?** This removes work proportional to the old
-queue from ordinary debt-producing writes, but it can overprice sparse
-updates on a cheap small member. For example, with three tree levels
-and 2 KiB maximum node bodies, reserving 64 rows at seven nodes per
-row charges 896 KiB for node bodies alone. That is a quote example, not
-the format or a measured threshold. If it is too costly, batch nearby
-keys under one proved joint path price or lower the active limit. Never
-discount shared paths based only on typical key locality. Measure held
-bytes per admitted row and test sustained pressure on one member. A
-wide Pool needs placement-bound credits, independent host lanes, and
-bounded replay; a local-only result cannot establish an EC or Ceph
-win. Do not use a larger reserve to hide a deficit in physical reuse.
+#### Price the exact changed paths
+
+For a frozen prefix, load the affected paths from its captured base.
+Apply the rows in commit order, retaining the last value for each key.
+Encode the final changed nodes once, from leaves to root. Keep untouched
+siblings as exact immutable references. Price the new split nodes as
+well as rewritten ancestors. Count a shared node once only when the
+plan names the same typed object and exact bytes; a common key prefix
+does not prove sharing or authorize dropping an intermediate dependency.
+Check that every new reference resolves in the plan or the verified
+base. The Pool still selects only the final root. The generic B+tree
+flush walks all children; do not use it as the changed-path writer.
+
+Check both the turn and the remaining work. The current bounded
+singleton publisher caps a prepare at 128 objects (including the root)
+and 256 KiB of framed bodies and receipts. Its separate append quote
+also charges root sync, cleanup and held Data credit. The bounded path
+requires an existing receipt-generation reservation; a generation
+extension or span transition needs its own price and authority check.
+The two fixed-slot receipt selector writes do not spend append-window
+bytes; neither write nor barrier is optional. Validate this quote in
+the actual legal window and reprice after reopen or a layout change.
+Until the planner can preserve a tighter quote across recoverable
+states, treat exact path sharing as savings when a fold runs, not
+credit to admit more debt earlier. Start with smaller independently
+funded batches if the worst-case reserve is too large.
+
+**Is this good enough?** In a 16 MiB Linux raw file Pool, the existing
+publisher took a six-node test plan with 96 KiB of usable Data credit
+and refused an 81-node plan without an append at the same credit. The
+larger plan fit at 320 KiB. With 2 KiB node bodies, a 2 KiB directory and
+a 4 KiB root, the publisher quoted 24,936 and 232,311 append bytes in
+the clean selected window. It appended 24,168 and 231,543 bytes for the
+fitting plans. This uses the real publisher and sized test objects, not
+the proposed tree codec. Funding the three-level split bound one row at
+a time would reserve about 1.70 MiB for 64 rows and one freeze even in
+that clean geometry. It cannot fit the 508 KiB staging window observed
+in the earlier mixed 16 MiB pressure run, even before other holds. That
+staging window is not usable Data credit. Start with a batch limit that
+fits the legal window and measure the resulting selection rate, held
+bytes and recovery work. On wide Pools, the same
+quote needs exact placement per member and independent worker lanes.
+Neither a local capacity pass nor fewer node writes establishes an
+OpenZFS or Ceph win or proves supercomputer-scale checkpoint progress.
+
+[ReclaimFoldPathQuote.v](../../proofs/local-root/ReclaimFoldPathQuote.v)
+checks that exact-node deduplication retains the needed nodes, and
+that neither the prepare cap nor the window check substitutes for the
+other. It assumes the exact node list and its charge; it does not prove
+tree editing, placement, or sustainable reuse.
 
 For a mounted trial, hold a fold after it authenticates a frozen
 prefix. Append a newer value for the same key and debt for a different
