@@ -333,8 +333,9 @@ int fsync(int fd)
 
 /* Damage the selected predecessor, returning the changed byte in a
  * successful read. Only an agreed pair on the guest test disk arms this
- * fault; a successor with just one selecting write cannot trigger it. */
-static void damage_selected_metadata(int fd, void *buf, size_t count, off64_t offset,
+ * fault; a successor with just one selecting write cannot trigger it.
+ * The retry arm fails the exact selected inventory read without altering it. */
+static int selected_metadata_fault(int fd, void *buf, size_t count, off64_t offset,
     ssize_t (*get)(int, void *, size_t, off64_t))
 {
     static _Thread_local uint64_t tip, generation, inventory_len, selected_birth, tail_len;
@@ -342,27 +343,42 @@ static void damage_selected_metadata(int fd, void *buf, size_t count, off64_t of
     const char *descriptor = "/damage-selected-span-descriptor";
     const char *inventory = "/damage-selected-span-inventory";
     const char *receipt = "/damage-selected-receipt-body";
+    const char *retry = "/fail-idle-checkpoint-predecessor-once";
     if (count == 88 && offset == 278528) {
         tip = inventory_len = selected_birth = 0;
         tail = 0;
-        if ((access(descriptor, F_OK) && access(inventory, F_OK) && access(receipt, F_OK)) ||
-            memcmp(buf, "TFRAWSEL", 8)) return;
+        if ((access(descriptor, F_OK) && access(inventory, F_OK) && access(receipt, F_OK) && access(retry, F_OK)) ||
+            memcmp(buf, "TFRAWSEL", 8)) return 0;
         struct stat target, opened;
         unsigned char mate[88];
         if (stat("/dev/vda", &target) || fstat(fd, &opened)) _exit(92);
         if (!S_ISBLK(opened.st_mode) || opened.st_rdev != target.st_rdev ||
             get(fd, mate, sizeof mate, 274432) != sizeof mate || memcmp(buf, mate, sizeof mate))
-            return;
+            return 0;
         generation = le64_at((unsigned char *)buf + 8);
         tip = le64_at((unsigned char *)buf + 16);
-        return;
+        return 0;
     }
-    if (!tip) return;
+    if (!tip) return 0;
     const char *arm = NULL;
     if (offset == (off64_t)tip && count == 144 && !memcmp(buf, "TFRAWDES", 8)) {
         inventory_len = le64_at((unsigned char *)buf + 72);
         if (inventory_len) arm = descriptor;
     } else if (offset == (off64_t)(tip + 4096) && count == inventory_len) {
+        if (!access(retry, F_OK)) {
+            unsigned char receipt[80], mate[80];
+            if (get(fd, receipt, sizeof receipt, 282624) != sizeof receipt ||
+                get(fd, mate, sizeof mate, 286720) != sizeof mate ||
+                memcmp(receipt, mate, sizeof receipt)) _exit(95);
+            FILE *observed = fopen("/checkpoint-predecessor-observed", "wx");
+            if (!observed || fprintf(observed, "%llu %llu\n",
+                    (unsigned long long)generation,
+                    (unsigned long long)le64_at(receipt + 8)) < 0 ||
+                fclose(observed) || unlink(retry)) _exit(96);
+            tip = 0;
+            mark("ublk-idle-checkpoint-predecessor-read-failed", offset, generation);
+            return 1;
+        }
         arm = inventory;
     } else if (inventory_len && count == 80 && offset == 286720 && !access(receipt, F_OK)) {
         unsigned char mate[80];
@@ -377,7 +393,7 @@ static void damage_selected_metadata(int fd, void *buf, size_t count, off64_t of
     } else if (tail && offset == tail && count == tail_len) {
         arm = receipt;
     }
-    if (!arm || unlink(arm)) return;
+    if (!arm || unlink(arm)) return 0;
     tip = 0;
     ssize_t (*put)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
     int (*sync)(int) = dlsym(RTLD_NEXT, "fdatasync");
@@ -385,6 +401,7 @@ static void damage_selected_metadata(int fd, void *buf, size_t count, off64_t of
     *byte ^= 1;
     if (!put || !sync || put(fd, byte, 1, offset) != 1 || sync(fd)) _exit(93);
     mark("raw-inventory-selected-metadata-damaged", offset, generation);
+    return 0;
 }
 
 /* Replay the immediately preceding canonical receipt copy on the test member.
@@ -397,7 +414,10 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
     ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
     if (!real) _exit(43);
     ssize_t n = real(fd, buf, count, offset);
-    if (n > 0 && (size_t)n == count) damage_selected_metadata(fd, buf, count, offset, real);
+    if (n > 0 && (size_t)n == count && selected_metadata_fault(fd, buf, count, offset, real)) {
+        errno = EIO;
+        return -1;
+    }
     // The consumer issues no I/O while armed. On the background thread,
     // fail a historical receipt header, not a readback after publication.
     if (n == 96 && gettid() != getpid() && !memcmp(buf, "VLOSREC1", 8) &&
