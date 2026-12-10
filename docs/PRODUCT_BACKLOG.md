@@ -10,11 +10,41 @@ checks the release before publication, a surviving file across child creation,
 and exact state after export/reopen. The accounting and admission paths are
 unchanged.
 
-**Taken — release integration (b851), ordinary local virtiofs handoff gate.**
-Check the installed path from a filesystem created and synced under host
-FUSE, through real guest virtiofs, back to a cold FUSE mount. Scope: the
-ordinary local named filesystem and its stored access and identity; no
-native, clustered, or pinned-member transport changes in this gate.
+**M4: ordinary local filesystem handoff to virtiofs remains open.**
+The installed default Nix package from `tidefs/tidefs@267446c5740a15aa862d6ffe2497ef5660f9e886`
+created and synced an ordinary named filesystem under Linux FUSE, then cold
+reopened the same file bytes, directory and mode bits. `filesystem guest`
+was not an installed command. The pinned worker rejected the name syntax.
+Passing the actual Pool, member and filesystem GUIDs with a real QEMU
+handoff did not work either: the worker refused the ordinary member at
+its canonical identity-label check (`LabelMismatch` at offset zero). It
+returned no queue positions and left every member byte unchanged.
+
+The same package passed the [pinned virtiofs reset and successor
+fixture](../validation/guest-virtiofs/README.md#guest-reset-and-host-fuse-reopen)
+on QEMU 8.2.2 with ARM64 Linux 6.8.0-31. The old queues did not acknowledge
+stop while a write was held. After drain and worker exit, a fresh guest
+synced a second file using the same scrubbed RAM. A new read-only guest and
+Linux 7.0.0 host FUSE verified both exact files; host FUSE refused the stale
+digest. This checks the transport, not ordinary Pool interoperability.
+
+Use the ordinary Pool owner and its local VFS semantics for the named
+attachment rather than reinterpreting the member as a pinned-member
+export. Reuse the checked queue lifetime and preserve stored ownership and
+modes, directory topology, effective `access.readonly`, and the ordinary
+file and directory barriers. Require a named FUSE-to-virtiofs-to-FUSE
+history with a guest reset and refusal of a competing owner. The
+[local FUSE source-tree comparison](#local-filesystem-repeat-the-source-tree-gate)
+is still below its OpenZFS target; no performance waiver or M4 exit is claimed.
+
+| Installed baseline artifact | Digest |
+| --- | --- |
+| Source archive SHA-256 | `417182d5bff05a21f96661a86809e50e93b0f2a55fe345edbd56cd26fcd7ea66` |
+| CLI SHA-256 | `0d13d72b2b7c9ffce8c7cac6e1a0e64e77fb57b5e5e073a65ccc4bed8da3ca0d` |
+| virtiofs worker SHA-256 | `e843a9aa2f9d0d73cba883203d0b4316998313ee2858f76e054615ec2ada3d26` |
+| Package NAR | `sha256-wobR8spvJ3ShXO1ke4EfQv2jl3qjitL25T0qgmn+58Y=` |
+| Named FUSE and pinned reset manifest SHA-256 | `ccb5a1c0ac9b4e06047e5d36a123ce664a02f101c6309ea954355058555a94b1` |
+| Ordinary GUID refusal manifest SHA-256 | `1561757ca9e7afdf42feb3c93beaac1be3f3b09211295e723eeb1310478ec79e` |
 
 **M4: hand an ordinary local volume from ublk to guest block and back.**
 Installed `tidefs/tidefs@58b2265bb196d52fbb5bc56d12ee4f6b0ee91ff7` had no guest command
