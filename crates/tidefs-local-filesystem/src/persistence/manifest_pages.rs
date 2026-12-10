@@ -11,9 +11,9 @@ use crate::Result;
 // The root and send/receive still authenticate exactly the logical VLFSPLAN
 // bytes. Only the local storage representation uses a page directory.
 const MAGIC: &[u8; 8] = b"VLFSMPG1";
-const MAX_PAGE: usize = 1024 * 1024;
-const MIN_PAGE: usize = 128 * 1024;
-const INLINE_BYTES: usize = 3 * MAX_PAGE;
+const MAX_PAGE: usize = 256 * 1024;
+const MIN_PAGE: usize = 64 * 1024;
+const INLINE_BYTES: usize = 2 * MAX_PAGE;
 const LOGICAL_HEADER: usize = 36;
 const ROW_BYTES: usize = 44;
 const REF_BYTES: usize = 16;
@@ -48,7 +48,9 @@ fn split(logical: &[u8]) -> impl Iterator<Item = &[u8]> {
         let last = (MAX_PAGE - header) / ROW_BYTES;
         // Cut before a row with a stable key. The minimum keeps the index
         // bounded; the maximum refuses unbounded runs even for adversarial
-        // keys. The first page also contains the logical transaction header.
+        // keys. On otherwise uniform keys the 11-bit anchor needs about
+        // 88 KiB beyond the minimum. The first page contains the logical
+        // transaction header, so every commit rewrites it.
         let end = (first..last)
             .map(|row| header + row * ROW_BYTES)
             .take_while(|&offset| offset + ROW_BYTES <= remaining.len())
@@ -56,7 +58,7 @@ fn split(logical: &[u8]) -> impl Iterator<Item = &[u8]> {
                 // The encoded ObjectKey starts four bytes into each row.
                 let a = remaining[offset + 4];
                 let b = remaining[offset + 5];
-                a == 0 && b & 31 == 0
+                a == 0 && b & 7 == 0
             })
             .unwrap_or_else(|| remaining.len().min(header + last * ROW_BYTES));
         start += end;
