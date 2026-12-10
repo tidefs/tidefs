@@ -51,4 +51,12 @@ Section Write.
     select_write_base base birth verified = Some loaded ->
     base = true /\ birth = true /\ verified = Some loaded.
   Proof. destruct base, birth; cbn; intuition discriminate. Qed.
+
+  Definition verify_pinned_manifest receipt_ok payload_ok (layout : Layout) :=
+    if (receipt_ok && payload_ok)%bool then Some layout else None.
+
+  Theorem indexed_pair_without_io_cannot_authorize_layout base birth receipt_ok payload_ok layout :
+    select_write_base base birth (verify_pinned_manifest receipt_ok payload_ok layout) = Some layout ->
+    base = true /\ birth = true /\ receipt_ok = true /\ payload_ok = true.
+  Proof. destruct base, birth, receipt_ok, payload_ok; cbn; intuition discriminate. Qed.
 End Write.

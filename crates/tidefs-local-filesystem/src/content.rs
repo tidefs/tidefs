@@ -10,7 +10,7 @@ use tidefs_dataset_lifecycle::DatasetId;
 #[cfg(feature = "data-policy")]
 use tidefs_dedup::{decide_inline_dedup, InlineDedupDecision};
 use tidefs_local_object_store::pool::{
-    PlacementReceipt, PoolStoreMut, PreparedMemberReads, PrepublicationParent, RawReceiptIdentity,
+    PlacementReceipt, PoolStoreMut, PreparedMemberMetadata, PreparedMemberReads, PrepublicationParent, RawReceiptIdentity,
 };
 use tidefs_local_object_store::worker_budget::{WorkerBudget, WorkerPermit};
 use tidefs_local_object_store::DeviceIoClass;
@@ -753,15 +753,14 @@ pub(crate) struct PatchManifestRead {
 
 pub(crate) struct InitialPatchManifestRead {
     manifest: PatchManifestRead,
-    read: PreparedMemberReads,
+    read: PreparedMemberMetadata,
 }
 
 impl InitialPatchManifestRead {
     pub(crate) fn read(self) -> Result<Option<(RetainedPatchManifest, PlacementReceipt)>> {
-        let Some(mut rows) = self.read.read_map(None, |_, bytes, receipt| (bytes, receipt.clone())) else {
+        let Some((bytes, receipt)) = self.read.read()? else {
             return Ok(None);
         };
-        let (bytes, receipt) = rows.pop().expect("one leased manifest")?;
         Ok(Some((self.manifest.verify_layout(&bytes)?, receipt)))
     }
 }
@@ -960,8 +959,7 @@ impl<'a> MountedContentReadAuthority<'a> {
         base: &InodeRecord,
     ) -> Result<Option<InitialPatchManifestRead>> {
         let key = self.keyspace.scope(content_object_key_for_version(base.inode_id, base.data_version));
-        let Some(birth) = self.pool.raw_receipt_identity(DeviceIoClass::Data, key) else { return Ok(None); };
-        let Some(read) = self.pool.prepare_current_member_metadata(key)? else { return Ok(None); };
+        let Some((birth, read)) = self.pool.prepare_current_member_metadata(key)? else { return Ok(None); };
         Ok(Some(InitialPatchManifestRead {
             manifest: PatchManifestRead { birth, keyspace: self.keyspace, record: base.clone() },
             read,
