@@ -372,7 +372,6 @@ class Lab:
         self.cut_candidate_service = False
         self.dropped_candidate_service = 0
         self.isolated_voters = set()
-        self.require_candidate_leader = False
         self.dropped_isolated = Counter()
         self.disks = {p: p.stat().st_ino for p in opts.out.glob('*.raw')}
 
@@ -637,11 +636,6 @@ class Lab:
                         if ((self.opts.block_learner or self.opts.block_replace) and dest == 6 and slot <= 3 and
                                 segment and segment[1] == 19201 and segment[2] == 2):
                             self.learner_dials[slot] += 1
-                        if (self.require_candidate_leader and slot == 1 and dest == 6 and
-                                segment and segment[1] == 19201):
-                            # The remaining original cannot solicit the candidate's vote,
-                            # but can vote for it and accept entries on its connections.
-                            continue
                         if self.cut_candidate_service and dest == 6 and slot <= 3 and tcp and tcp[1] == 19202:
                             self.dropped_candidate_service += 1
                             continue
@@ -969,18 +963,20 @@ def block_learner(lab, votes, elected):
                 'no cross-partition traffic withheld during the stale quorum probe')
         lab.isolated_voters.clear()
         lab.isolated_voters.update({2, 3})
-        lab.require_candidate_leader = True
-        lab.wait('promoted voter elected by the only successor majority',
-                 lambda: lab.has(6, 'confirmed a fresh majority'), 60, holders=(4,))
+        # Heal the surviving pair in both directions. Whichever leads
+        # must replicate to the other, including the promoted voter.
+        lab.wait('the only successor majority elects a leader',
+                 lambda: any(lab.has(s, 'confirmed a fresh majority') for s in (1, 6)),
+                 60, holders=(4,))
         command('REPLACEMENT-RESUME', 'CUT-REPLACEMENT-RESUMED')
         lab.wait('operator node stopped', lambda: 4 not in lab.vm, 30, holders=(4,))
         lab.spawn(5, 'write-after-recovery')
         lab.wait('only the successor majority can complete exact I/O', lambda: 5 not in lab.vm, 150, holders=(5,))
         check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
-        require({dest for dest, _ in lab.successor_write_calls} == {6},
-                f'no exact successor write through the promoted voter: {lab.successor_write_calls}')
+        served_by = {dest for dest, _ in lab.successor_write_calls}
+        require(served_by <= {1, 6}, f'write escaped the only successor majority: {served_by}')
         require(len(lab.boot_ids) == 19, 'missing independent replacement kernel restart')
-        print('PASS: stale old majority refused after full restart; the promoted voter led one survivor and served exact successor writes', flush=True)
+        print(f'PASS: stale old majority refused after full restart; the only successor majority served exact writes via guest {next(iter(served_by))}', flush=True)
         return
     command('LEARNER-RECOVER', 'CUT-LEARNER-RECOVERED')
     lab.wait('operator node stopped', lambda: 4 not in lab.vm, 30, holders=(4,))

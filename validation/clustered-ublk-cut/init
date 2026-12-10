@@ -1075,7 +1075,17 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         cat /held
         hold=$(sed -n 's/^maintenance held: hold=\([0-9][0-9]*\) voter=.*/\1/p' /held)
         [ -n "$hold" ] || fail 'missing maintenance hold'
-        admit l1 >/admitted 2>&1 || { cat /admitted; fail 'no learner admission'; }
+        # A fresh hold does not promise that its voter will still lead the
+        # next RPC. An unknown admission permits retry of this exact leaf only.
+        i=0
+        while :; do
+            rc=0
+            admit l1 >/admitted 2>&1 || rc=$?
+            [ "$rc" = 0 ] && break
+            cat /admitted
+            i=$((i+1)); [ "$rc" = 2 ] && [ "$i" -lt 3 ] || fail 'no learner admission'
+            sleep 1
+        done
         cat /admitted
         admission=$(admission_index /admitted)
         [ -n "$admission" ] || fail 'missing learner admission index'

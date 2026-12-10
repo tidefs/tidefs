@@ -345,9 +345,11 @@ an original slot, not arbitrary roster edits, quorum-loss recovery, or
 physical fencing. It does not change FUSE.
 
 `--block-replace --blocks 2` parks the final membership append, cuts all
-participant kernels and restarts the joint configuration. After committing
-and restarting again, the test requires the promoted voter to lead and
-serve the exact writes through ublk, with just one original voter reachable.
+participant kernels, and restarts the joint configuration. After committing
+and restarting again, it first requires the stale original pair to refuse
+fresh status and resume. It then restores connectivity in both directions
+between the promoted voter and one surviving original voter. That pair must
+resume the exact hold and serve verified writes through ublk.
 
 ## Rebuild a stopped voter's member disk
 
