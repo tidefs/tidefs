@@ -8298,6 +8298,12 @@ impl LocalObjectStore {
     }
 
     #[cfg(target_os = "linux")]
+    pub(crate) fn has_hosted_selector_pair(&self) -> bool {
+        self.options.host_foreground_io.is_some()
+            && self.raw_receipt_selection.is_some_and(|selection| !selection.needs_repair())
+    }
+
+    #[cfg(target_os = "linux")]
     pub(crate) fn begin_raw_canonical_selection(&mut self, sequence: u64, payload: &[u8]) -> Result<Option<PendingRawSelection>> {
         let Some(host) = self.host_io() else { return Ok(None); };
         let Some(selection) = self.raw_receipt_selection.filter(|selection| !selection.needs_repair()) else {

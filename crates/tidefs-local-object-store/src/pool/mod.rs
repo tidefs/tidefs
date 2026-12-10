@@ -9948,6 +9948,24 @@ impl Pool {
         root_write_started: &mut bool,
         encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<()> {
+        match self.prepare_canonical_root_with_dependencies(entries, len, protected_data, root_write_started, false, encode)? {
+            SharedCheckpointOutcome::Complete | SharedCheckpointOutcome::Unmoved => Ok(()),
+            #[cfg(target_os = "linux")]
+            SharedCheckpointOutcome::Pending(_) => unreachable!("serial checkpoint cannot park"),
+        }
+    }
+
+    /// The ordinary filesystem dependency path can also park after its
+    /// separate prepare barrier; sharing the append is not a prerequisite.
+    pub fn prepare_canonical_root_with_dependencies(
+        &mut self,
+        entries: &[(ObjectKey, &[u8])],
+        len: usize,
+        protected_data: Option<u64>,
+        root_write_started: &mut bool,
+        defer_selector: bool,
+        encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+    ) -> Result<SharedCheckpointOutcome> {
         if protected_data.is_some()
             && !(self.has_single_raw_checkpoint_inventory() || self.has_complete_raw_protection_mirror())
         {
@@ -9994,6 +10012,48 @@ impl Pool {
             reason: "canonical root append plan lost its placement",
         })?;
         *root_write_started = true;
+        #[cfg(target_os = "linux")]
+        if defer_selector && protected_data.is_none() && authority == [0]
+            && self.has_single_raw_checkpoint_inventory()
+            && self.has_complete_raw_canonical_roster(IoClass::Data, root, &[0])
+            && self.persisted_label_epoch == Some(self.placement_epoch)
+            && self.devices[0].status().state == DeviceState::Online
+            && placement.targets.len() == 1 && self.resolve_receipt_target(&placement.targets[0]) == Some(0)
+            && self.devices[0].store().has_hosted_selector_pair()
+            && self.full_sync_only_barriers_raw_member()
+            && self.next_placement_receipt_generation < self.reserved_placement_receipt_generation_through
+        {
+            let mut receipt = placement;
+            receipt.generation = self.allocate_placement_receipt_generation()?;
+            receipt.payload_digest = digest32(&bytes);
+            let encoded = self.prepare_single_raw_checkpoint(&mut receipt, plan.predecessor.as_ref())?;
+            self.devices[0].begin_prepublication_append_batch();
+            let result = (|| {
+                let (object, birth) = self.append_single_raw_checkpoint(&bytes, &receipt, &encoded)?;
+                self.devices[0].store_mut().sync_raw_checkpoint_prepare()?;
+                self.verify_single_raw_checkpoint_payload(&bytes, &receipt)?;
+                if self.full_sync_only_barriers_raw_member() {
+                    if let Some(selection) = self.devices[0].store_mut().begin_raw_canonical_selection(birth, &encoded)? {
+                        return Ok(SharedCheckpointOutcome::Pending(PendingSharedCheckpoint { selection, receipt: receipt.clone(), birth, object }));
+                    }
+                }
+                self.select_single_raw_checkpoint(&bytes, &receipt, &encoded, birth)?;
+                self.finish_single_raw_checkpoint_attempt(len, &Ok(object));
+                self.finish_shared_checkpoint_barrier(birth, &mut || {})?;
+                Ok(SharedCheckpointOutcome::Complete)
+            })();
+            if let Err(error) = &result {
+                self.devices[0].store_mut().clear_prepublication_batch_readback();
+                self.canonical_root_selection_uncertain = true;
+                self.raw_store_mutation_allowed.store(false, Ordering::Release);
+                if std::env::var_os("TIDEFS_FUSE_OP_DIAGNOSTICS").is_some() {
+                    eprintln!("tidefs-diagnostic: prepared singleton selector failed: {error}");
+                }
+            }
+            return result;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = defer_selector;
         self.put_planned_pool_wide(
             IoClass::Data,
             root,
@@ -10003,7 +10063,8 @@ impl Pool {
             placement,
             ReceiptPublicationDurability::Immediate { reuse_evacuation_flush: false },
         )?;
-        Ok(())
+        // The serial compatibility path still owes the runtime barrier.
+        Ok(SharedCheckpointOutcome::Unmoved)
     }
 
     /// Publish a replacement on a healthy raw singleton only if the exact

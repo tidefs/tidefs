@@ -1492,24 +1492,37 @@ impl PoolRuntime {
                 next.member_next_records = self.pool.raw_member_next_records();
                 let encoded_len = encode_pool_root(&next).len();
                 let mut started = false;
-                match self.pool.prepare_shared_checkpoint(
-                    &encoded_updates, encoded_len, &mut started, &mut || {}, true, |frontiers| {
-                        next.member_next_records = frontiers;
-                        encode_pool_root(&next)
-                    },
-                ) {
-                    Ok(Pending(member)) => {
+                let mut encode = |frontiers| {
+                    next.member_next_records = frontiers;
+                    encode_pool_root(&next)
+                };
+                let shared = self.pool.prepare_shared_checkpoint(
+                    &encoded_updates, encoded_len, &mut started, &mut || {}, true, &mut encode,
+                );
+                let result = match shared {
+                    Ok(Unmoved) => self.pool.prepare_canonical_root_with_dependencies(
+                        &encoded_updates, encoded_len, None, &mut started, true, &mut encode,
+                    ).map(|result| (result, true)),
+                    result => result.map(|result| (result, false)),
+                };
+                match result {
+                    Ok((Pending(member), _)) => {
                         self.metadata_publication_in_flight = true;
                         return Ok(MetadataPublication::Pending(PendingMetadataPublication {
                             member, predecessor_generation: self.root.generation, next, encoded_len,
                         }));
                     }
-                    Ok(Complete) => {
+                    Ok((Complete, _)) => {
                         self.finish_root_publication(next, encoded_len, true)?;
                         self.apply_parity_worker_policy();
                         return Ok(MetadataPublication::Complete);
                     }
-                    Ok(Unmoved) => (),
+                    Ok((Unmoved, true)) => {
+                        self.finish_root_publication(next, encoded_len, false)?;
+                        self.apply_parity_worker_policy();
+                        return Ok(MetadataPublication::Complete);
+                    }
+                    Ok((Unmoved, false)) => unreachable!("unmoved shared prepare runs normal dependencies"),
                     Err(error) if started => {
                         self.publication_requires_reopen = true;
                         return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
