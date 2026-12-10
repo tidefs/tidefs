@@ -6637,12 +6637,17 @@ canonical root, try one verified prepare for both. A clean refusal keeps
 the separate prepares; an uncertain append requires reopen. Held Data
 credit, both selector barriers, and the final scoped sync are unchanged.
 
-**Taken — snajpagent, adjacent reclaim-page readback.** On the ordinary
-raw singleton, try reading a small selected reclaim page together with
-its physically adjacent receipt during checkpoint preparation. Keep the
-initial receipt observation and independently verify both records in the
-pair. Do not change cold import, reclaim eligibility, media format,
-selector progress, or any acknowledgement barrier.
+**Adjacent reclaim-page readback did not improve the mounted path.** A
+private raw-singleton trial joined the page and its adjacent receipt in
+one read while keeping the initial receipt observation. The traced mixed
+run cut member reads from 29,569 to 21,062 without changing the barrier
+count. All three untraced mixed runs were slower than their matched
+controls: median batch time rose from 5.34 to 6.33 seconds and median p95
+for write plus `fsync` rose from 213 to 261 ms. All six mixed runs and four
+no-overwrite controls reopened exactly. Keep the shipped reader. The
+trial reduced requests, but still verified the whole selected queue on
+every commit. Matched run log SHA-256:
+`78f92b749ed9ac9962b5930927c4690891e984b2c7710e939f04241cb64bc6bc`.
 
 On a fresh matched Linux rerun after shared prepare (`tidefs/tidefs@e4aeaa34d`),
 TideFS still missed the foreground gate: 25.84 operations/s versus 91.21
