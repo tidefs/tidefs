@@ -198,10 +198,12 @@ boundary; FUSE must sync while block preparation is held on the candidate.
 wait. All rows check the exact volume data and surrounding holes on reopen.
 
 Use `leaves-serial` on the hash-gated baseline and `leaves-overlap` on the
-candidate. Both stage 64 KiB across four leaves. FUSE must sync while the
-hash is held only on the candidate. `leaves-guarded` stages the same 64 KiB
-across five leaves and must still wait. `leaves-plain` checks the four-leaf
-case on an uninstrumented build. Reopen checks each edit and its neighbors.
+candidate to check the original four-leaf change. Both stage 64 KiB.
+`leaves-guarded` checks five leaves on the four-leaf baseline;
+`leaves-five-overlap` checks the same edits on the five-leaf candidate.
+`leaves-six-guarded` keeps the same byte count but still waits. Use
+`leaves-five-plain` without instrumentation. Reopen checks each edit and
+its neighbors.
 
 Run `instrument.py SOURCE copy` in a disposable source copy before building
 for `copy-serial` (baseline) or `copy-overlap` (candidate). The gate pauses an

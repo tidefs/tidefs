@@ -54,13 +54,13 @@ Proof. unfold select_leaf. intros [-> | ->]; [reflexivity | now destruct current
    patches. Bound the number of leaves separately from the aggregate edit
    budget: preparing one leaf can also copy its existing span metadata. *)
 Definition pack_bounded (edits : Image -> nat) budget (images : list Image) :=
-  if (1 <=? length images) && (length images <=? 4) &&
+  if (1 <=? length images) && (length images <=? 5) &&
      (fold_right (fun image total => edits image + total) 0 images <=? budget)
   then Some (map pack images) else None.
 
 Theorem bounded_preparation_keeps_order_and_budget edits budget images leaves :
   pack_bounded edits budget images = Some leaves ->
-  leaves = map pack images /\ 1 <= length images <= 4 /\
+  leaves = map pack images /\ 1 <= length images <= 5 /\
   fold_right (fun image total => edits image + total) 0 images <= budget.
 Proof.
   unfold pack_bounded. destruct (_ && _) eqn:Bound; [|discriminate].

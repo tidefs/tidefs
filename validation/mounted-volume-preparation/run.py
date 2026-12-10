@@ -64,7 +64,7 @@ READ_EDITS['read-pending-partial-volume'] = READ_EDITS['read-pending-volume']
 
 
 def leaf_writes(count):
-    blocks = (4, 4, 4, 4) if count == 4 else (4, 4, 4, 3, 1)
+    blocks = {4: (4, 4, 4, 4), 5: (4, 4, 4, 3, 1), 6: (4, 4, 4, 2, 1, 1)}[count]
     for leaf, length in enumerate(blocks):
         yield leaf * BOUNDARY + 2 * BLOCK, bytes([0x61 + leaf]) * (length * BLOCK)
 
@@ -186,8 +186,8 @@ def actor(kind, path):
         elif kind.startswith(('plan-discard-', 'plan-zeroout-')) and kind.rsplit('-', 1)[-1] in ZERO_CROSSING:
             start, _ = ZERO_CROSSING[kind.rsplit('-', 1)[-1]]
             block_io(fd, start, DIRTY_BLOCK, write=True)
-        elif kind in ('four-leaves', 'five-leaves'):
-            for offset, data in leaf_writes(4 if kind == 'four-leaves' else 5):
+        elif kind.startswith('flush-leaves-'):
+            for offset, data in leaf_writes(int(kind.rsplit('-', 1)[1])):
                 block_io(fd, offset, data, write=True)
         elif kind in ('cross', 'cross-large'):
             data = CROSS_PAYLOAD + DIRTY_BLOCK if kind == 'cross-large' else CROSS_PAYLOAD
@@ -275,7 +275,9 @@ def scenario(cli, work, mode):
     gap = bytes(BLOCK * (2 if mode == 'block-read-pair-wide-gap'
                          else int(mode.startswith('block-read-pair-gap'))))
     cross = mode.startswith('cross-')
-    leaves = (5 if mode == 'leaves-guarded' else 4) if mode.startswith('leaves-') else 0
+    leaves = (6 if mode == 'leaves-six-guarded'
+              else 5 if mode == 'leaves-guarded' or mode.startswith('leaves-five-')
+              else 4 if mode.startswith('leaves-') else 0)
     gated = not mode.endswith('plain')
     copy = mode.startswith('copy-')
     scan = mode.startswith('scan-')
@@ -499,7 +501,7 @@ def scenario(cli, work, mode):
             elif cross:
                 block = start('cross-large' if mode == 'cross-guarded' else 'cross', disks['volume'])
             elif leaves:
-                block = start('four-leaves' if leaves == 4 else 'five-leaves', disks['volume'])
+                block = start(f'flush-leaves-{leaves}', disks['volume'])
             elif copy:
                 block = start('copy', disks['volume'])
             elif plan:
@@ -747,6 +749,7 @@ if __name__ == '__main__':
                                              'mixed-read-serial', 'mixed-read-overlap',
                                              'cross-serial', 'cross-overlap', 'cross-guarded',
                                              'leaves-serial', 'leaves-overlap', 'leaves-guarded', 'leaves-plain',
+                                             'leaves-five-overlap', 'leaves-five-plain', 'leaves-six-guarded',
                                              'copy-serial', 'copy-overlap',
                                              'plan-serial', 'plan-overlap', 'plan-fresh', 'plan-plain',
                                              'plan-cross-serial', 'plan-cross-overlap',

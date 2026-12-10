@@ -3426,7 +3426,7 @@ impl VolumeReadPlan {
     }
 }
 
-/// Bounded, unpublished work for up to four dirty leaves. The exclusive volume borrow
+/// Bounded, unpublished work for up to five dirty leaves. The exclusive volume borrow
 /// prevents edits, resize and re-prepare until the flush consumes or drops it.
 #[must_use]
 pub struct PreparedLocalVolumeFlush<'a> {
@@ -4155,13 +4155,13 @@ impl PoolVolume {
     /// Whether this handle can prepare its current image without the Pool.
     #[must_use]
     pub fn can_prepare_local_flush(&self) -> bool {
-        (1..=4).contains(&self.dirty_ranges.len())
+        (1..=5).contains(&self.dirty_ranges.len())
             && self.root.generation < u64::MAX
             && self.dirty_ranges.values().map(|dirty| dirty.edits.len()).sum::<usize>()
                 <= volume_ranges::PAYLOAD_BLOCKS
     }
 
-    /// Pack up to 64 KiB across at most four local leaves without touching the
+    /// Pack up to 64 KiB across at most five local leaves without touching the
     /// Pool. No append space, receipts, or root are selected here.
     pub fn prepare_local_flush(&mut self) -> Option<PreparedLocalVolumeFlush<'_>> {
         if !self.can_prepare_local_flush() {
@@ -8686,6 +8686,35 @@ mod tests {
                               (u64::from(BLOCKS) + 1, 0x31), (start + PAYLOAD_BLOCKS as u64, 0x33)] {
             assert_eq!(live.read_blocks(&owner, block, 1).unwrap(), [byte; BLOCK]);
         }
+    }
+
+    #[test]
+    fn prepared_five_leaves_keep_both_preparation_limits() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        owner.create_volume(
+            "vol", DatasetId::from_bytes([5; 16]), 8 * 1024 * 1024,
+            Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local,
+        ).unwrap();
+        let mut volume = owner.open_volume_export("vol").unwrap();
+        let stride = u64::from(BLOCKS);
+        for (leaf, count) in [4, 4, 4, 3, 1].into_iter().enumerate() {
+            volume.write_blocks(&owner, leaf as u64 * stride, &vec![leaf as u8 + 1; count * BLOCK])
+                .unwrap();
+        }
+        let prepared = volume.prepare_local_flush().unwrap();
+        assert_eq!(prepared.leaves.edits.len(), 5);
+        drop(prepared);
+        volume.write_blocks(&owner, 4 * stride + 1, &[6; BLOCK]).unwrap();
+        assert!(volume.prepare_local_flush().is_none());
+        volume.zero_blocks(&owner, 4 * stride + 1, 1).unwrap();
+        volume.prepare_local_flush().unwrap().flush(&mut owner).unwrap();
+
+        for leaf in 0..6 {
+            volume.write_blocks(&owner, leaf * stride, &[7; BLOCK]).unwrap();
+        }
+        assert!(volume.prepare_local_flush().is_none());
     }
 
     #[test]
