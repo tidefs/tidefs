@@ -525,6 +525,13 @@ new cut/recovery log SHA-256
 `c66aeb6c9f830685db46f1fa775f2b8590d4e2c8e3481a4e8f3d2d4151b7c269`.
 This is not physical power-cut or performance qualification.
 
+**Taken — session 926a, cold raw span repair sync witness.** On ordinary
+named Linux ublk, test loss of the original span witness during the sync
+of its replacement mate. Keep the existing selector layout and barriers.
+Check same-descriptor fencing, bootstrap from the repaired witness in a
+separate boot, and the healthy live-reuse control. Does not change receipt
+selection, selector scheduling, or offline repair authority.
+
 **Cold raw span selector repair rechecks its survivor.** The ordinary named
 ublk owner previously retained authority from cold recovery: after one selector
 was already missing, erasing the observed survivor after attach let the first
