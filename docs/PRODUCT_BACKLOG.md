@@ -543,12 +543,21 @@ qualification. All 39 focused Store checks passed. Rocq checked the fence
 decision given the read result, not Rust or I/O. Integrated run log SHA-256:
 `94c7ecc16b14718ace2f7177db002f7674f55b29d948e8b70a388fdf41abd258`.
 
-**Taken — session three, live selected canonical receipt body fence.**
-On ordinary named ublk, a completed online predecessor read that shows
-damage to the selected canonical receipt frame must fence the shared
-writer. A read error without mismatch evidence remains retryable. This
-does not change cold no-fallback selection, receipt-selector repair, or
-the receipt publication order.
+**Completed — live selected canonical receipt body fence.** `749541908`
+fences the Store and Pool writer when a completed read shows damage to the
+exact selected receipt frame. An incomplete read still returns its I/O
+error without fencing. Cold selection, layout, and barriers are unchanged.
+
+The `f066afa9a` ordinary named Linux ublk test flipped one byte in the
+selected receipt body before staging. The negative control acknowledged a
+flush and 4 KiB write; the fix reported `ReopenRequired` and returned `EIO`
+for both. A guest cut left the selectors unchanged. Cold attach refused
+without altering the member; restoring the one test byte recovered both
+guards, and the next boot verified a new synced write. The descriptor and
+inventory damage arms also passed. All 38 focused Store tests passed.
+Rocq checked the fence decision, not Rust or I/O. This is not a physical
+power-loss or media-repair result. Integrated carrier log SHA-256:
+`c93f141f41e479a1b9809eb7f89c7d4d8b84ed1664948dc2f3be9e9aa76ff10e`.
 
 **Taken — session 926a, cold raw receipt repair sync witness.** On
 ordinary named Linux ublk, check loss of the original receipt selector
