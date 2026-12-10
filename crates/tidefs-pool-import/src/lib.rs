@@ -1148,30 +1148,34 @@ fn export_pool_labels(
 // pool_destroy — public entry point
 // ---------------------------------------------------------------------------
 
-/// Destroy a pool: transition every device label to [`PoolState::Destroyed`].
-///
-/// Requires an exact operator-confirmed UUID and all exported local members.
-/// When `zero_superblock` is true, the label area on each device is also
-/// zeroed after the tombstone label is written, preventing accidental
-/// re-import.  After a successful destroy the pool cannot be imported again.
+/// Retire the exact offline local Pool. Optional zeroing first records a
+/// complete-roster witness outside both discovery areas so it can resume
+/// without ever treating an unlabeled replacement as an authorized member.
 pub fn pool_destroy(
     device_paths: &[PathBuf],
     lock_dir: &Path,
     confirmed_pool_uuid: [u8; 16],
+    pool_name: &str,
     zero_superblock: bool,
 ) -> Result<(), ImportError> {
     with_offline_pool_claim(lock_dir, confirmed_pool_uuid, || {
-        destroy_pool_labels(device_paths, confirmed_pool_uuid, zero_superblock)
+        destroy_pool_labels(device_paths, confirmed_pool_uuid, pool_name, zero_superblock)
     })
 }
+
+mod destroy_zeroing;
 
 fn destroy_pool_labels(
     device_paths: &[PathBuf],
     pool_uuid: [u8; 16],
+    pool_name: &str,
     zero_superblock: bool,
 ) -> Result<(), ImportError> {
     use tidefs_types_pool_label_core::PoolState;
 
+    if zero_superblock && destroy_zeroing::resume(device_paths, pool_uuid, pool_name)? {
+        return Ok(());
+    }
     let admitted = open_label_admin_devices(device_paths, pool_uuid, true)?;
     let first = admitted.first().ok_or_else(|| ImportError::Assembly {
         msg: "destroy requires every current Pool member".into(),
@@ -1187,52 +1191,56 @@ fn destroy_pool_labels(
         });
     }
     let mut devices: Vec<PreparedDestroyDevice> = Vec::new();
+    let mut identities = Vec::new();
     for AdmittedAdminLabel {
         mut handle,
         bytes: old_buf,
-        label: old_label,
+        mut label,
     } in admitted
     {
-        if !matches!(old_label.pool_state, PoolState::Exported | PoolState::Destroyed) {
+        if label.pool_name_str() != pool_name {
+            return Err(ImportError::Assembly {
+                msg: "destroy requires the exact Pool name".into(),
+            });
+        }
+        if !matches!(label.pool_state, PoolState::Exported | PoolState::Destroyed) {
             return Err(ImportError::Assembly {
                 msg: "destroy requires an exported Pool on every member".into(),
             });
         }
-        if old_label.is_clustered() {
+        if label.is_clustered() {
             return Err(ImportError::Assembly {
                 msg: "offline destroy does not authorize destroying a clustered Pool".into(),
             });
         }
         let copy_offsets = handle.redundant_label_copy_offsets()?;
-        let mut new_label = old_label;
-        new_label.pool_state = tidefs_types_pool_label_core::PoolState::Destroyed;
-
-        let out_buf = encode_label_update_preserving_device_layout(
-            new_label,
-            &old_buf,
-            &handle.device_path,
-            "destroy",
+        let evidence = destroy_zeroing::evidence(&mut handle, copy_offsets);
+        if zero_superblock {
+            let (id, capacity, _) = destroy_zeroing::require_identity(evidence?, &label)?;
+            identities.push((id, capacity));
+        } else if evidence.is_ok_and(|value| value.is_some_and(|(_, _, witness)| witness != [0; 32])) {
+            return Err(ImportError::Assembly {
+                msg: "label zeroing was requested; retry with --zero-superblock".into(),
+            });
+        }
+        label.pool_state = PoolState::Destroyed;
+        let destroyed_label = encode_label_update_preserving_device_layout(
+            label, &old_buf, &handle.device_path, "destroy",
         )?;
         devices.push(PreparedDestroyDevice {
             handle,
             copy_offsets,
-            destroyed_label: out_buf,
+            destroyed_label,
         });
     }
-
-    // Publish a complete terminal backup family before replacing the primary
-    // family. Even a single matching tombstone fences import; retry selects
-    // it and completes the same copies without opening the data regions.
+    // Publish and verify both terminal families before giving any media
+    // permission to erase its discovery areas.
     write_and_verify_destroyed_label_family(&mut devices, DestroyLabelCopy::Backup)?;
     write_and_verify_destroyed_label_family(&mut devices, DestroyLabelCopy::Primary)?;
-
     if zero_superblock {
-        // Zero the backup family first so the complete primary tombstone
-        // remains authoritative until the final zeroing stage begins.
-        zero_and_verify_destroyed_label_family(&mut devices, DestroyLabelCopy::Backup)?;
-        zero_and_verify_destroyed_label_family(&mut devices, DestroyLabelCopy::Primary)?;
+        let witness = destroy_zeroing::roster_witness(pool_uuid, pool_name, &mut identities)?;
+        destroy_zeroing::publish_and_zero(&mut devices, pool_uuid, &witness)?;
     }
-
     Ok(())
 }
 
@@ -1269,9 +1277,10 @@ fn write_and_verify_destroyed_label_family(
 ) -> Result<(), ImportError> {
     for device in devices.iter_mut() {
         if let Some(offset) = device.copy_offsets.get(target) {
-            device
-                .handle
-                .write_label_bytes_at(offset, &device.destroyed_label)?;
+            let len = device.handle.label_write_len(&device.destroyed_label)?;
+            if device.handle.read_bytes_at(offset, len as u64)? != device.destroyed_label[..len] {
+                device.handle.write_label_bytes_at(offset, &device.destroyed_label)?;
+            }
         }
     }
     sync_destroy_label_family(devices, target)?;
@@ -1280,25 +1289,6 @@ fn write_and_verify_destroyed_label_family(
             device
                 .handle
                 .verify_label_bytes_at(offset, &device.destroyed_label)?;
-        }
-    }
-    Ok(())
-}
-
-fn zero_and_verify_destroyed_label_family(
-    devices: &mut [PreparedDestroyDevice],
-    target: DestroyLabelCopy,
-) -> Result<(), ImportError> {
-    let zeroes = vec![0u8; tidefs_types_pool_label_core::POOL_LABEL_SIZE];
-    for device in devices.iter_mut() {
-        if let Some(offset) = device.copy_offsets.get(target) {
-            device.handle.write_label_bytes_at(offset, &zeroes)?;
-        }
-    }
-    sync_destroy_label_family(devices, target)?;
-    for device in devices.iter_mut() {
-        if let Some(offset) = device.copy_offsets.get(target) {
-            device.handle.verify_label_bytes_at(offset, &zeroes)?;
         }
     }
     Ok(())
@@ -5091,7 +5081,7 @@ mod tests {
                 Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == pool_guid
             ));
             assert!(matches!(
-                pool_destroy(devices, &lock_dir, pool_guid, force),
+                pool_destroy(devices, &lock_dir, pool_guid, "owned", force),
                 Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == pool_guid
             ));
         }
@@ -5572,7 +5562,7 @@ mod tests {
             Err(ImportError::CarrierRecoveryRequired { pool_uuid }) if pool_uuid == uuid
         ));
         assert!(matches!(
-            pool_destroy(devices, &lock_dir, uuid, true),
+            pool_destroy(devices, &lock_dir, uuid, "protected_block", true),
             Err(ImportError::CarrierRecoveryRequired { pool_uuid }) if pool_uuid == uuid
         ));
         let wrong_claim = CarrierImportPredecessor { pool_uuid: uuid, process: process_fixture(other_pid) };
@@ -5706,6 +5696,7 @@ mod tests {
             std::slice::from_ref(&dev_path),
             &dir.path().join("locks"),
             [0xAA; 16],
+            "destroy_me",
             false,
         )
         .unwrap();
@@ -5730,6 +5721,7 @@ mod tests {
             std::slice::from_ref(&dev_path),
             &dir.path().join("locks"),
             [0xAA; 16],
+            "destroy_both",
             false,
         )
         .unwrap();
@@ -5759,7 +5751,7 @@ mod tests {
         let (device_paths, backup_offset, expected_payload) =
             create_backup_lifecycle_pool(dir.path(), "destroy-selected-lifecycle");
 
-        pool_destroy(&device_paths, &dir.path().join("locks"), [0xC7; 16], false).unwrap();
+        pool_destroy(&device_paths, &dir.path().join("locks"), [0xC7; 16], "destroy-selected-lifecycle", false).unwrap();
 
         for path in &device_paths {
             for offset in [0, backup_offset] {
@@ -5781,10 +5773,10 @@ mod tests {
     }
 
     #[test]
-    fn pool_destroy_zero_superblock_zeroes_both_redundant_labels() {
+    fn pool_destroy_zeroing_requires_a_retained_store_identity() {
         let dir = tempfile::tempdir().unwrap();
         let dev_path = dir.path().join("device0");
-        let backup_offset = write_test_redundant_labels(&dev_path, "zero_me");
+        write_test_redundant_labels(&dev_path, "zero_me");
         let sentinel_offset = POOL_LABEL_SIZE as u64 + 4096;
         let sentinel = b"data-region-is-not-label-hygiene";
         let mut file = OpenOptions::new()
@@ -5797,33 +5789,16 @@ mod tests {
         file.sync_all().unwrap();
         drop(file);
 
-        pool_destroy(
+        let before = fs::read(&dev_path).unwrap();
+        assert!(pool_destroy(
             std::slice::from_ref(&dev_path),
             &dir.path().join("locks"),
             [0xAA; 16],
+            "zero_me",
             true,
-        )
-        .unwrap();
+        ).is_err());
+        assert_eq!(fs::read(&dev_path).unwrap(), before);
 
-        let mut file = File::open(&dev_path).unwrap();
-        for offset in [0, backup_offset] {
-            let mut buf = vec![0u8; POOL_LABEL_SIZE];
-            file.seek(SeekFrom::Start(offset)).unwrap();
-            file.read_exact(&mut buf).unwrap();
-            assert!(
-                buf.iter().all(|&b| b == 0),
-                "label area at {offset} must be zeroed after pool_destroy"
-            );
-        }
-        let mut actual_sentinel = vec![0u8; sentinel.len()];
-        file.seek(SeekFrom::Start(sentinel_offset)).unwrap();
-        file.read_exact(&mut actual_sentinel).unwrap();
-        assert_eq!(actual_sentinel, sentinel);
-
-        let entries = tidefs_pool_scan::scan_labels(std::slice::from_ref(&dev_path)).unwrap();
-        assert!(!entries[0].has_tidefs_label);
-        let lock_dir = dir.path().join("locks");
-        assert!(pool_import(&[dev_path], &lock_dir, false, None, None).is_err());
     }
 
     // ── decode_vrbt tests ────────────────────────────────────────

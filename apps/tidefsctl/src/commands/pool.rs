@@ -1309,12 +1309,7 @@ fn assemble_device_pool_config(
             process::exit(1);
         }
     };
-    let assembled = if operation == "destroy" {
-        tidefs_pool_scan::PoolAssembler::assemble_for_destroy(&entries)
-    } else {
-        tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
-    };
-    match assembled {
+    match tidefs_pool_scan::PoolAssembler::assemble(&entries, None) {
         Ok(config) => config,
         Err(err) => {
             eprintln!("tidefsctl pool {operation}: pool assembly failed: {err}");
@@ -1810,31 +1805,40 @@ fn handle_pool_destroy(
         );
     };
 
-    let config = assemble_device_pool_config(&devices, "destroy");
-    ensure_device_pool_name(&pool_name, "destroy", &config);
-    super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
-        "pool",
-        "destroy",
-        &pool_name,
-        config.pool_uuid,
-        config.state == tidefs_types_pool_label_core::PoolState::Active,
-        json,
-        live_args,
-    );
-
-    let printed_uuid = hex_guid(&config.pool_uuid);
-    let confirmed = confirm_uuid.as_deref().is_some_and(|uuid| {
-        uuid.eq_ignore_ascii_case(&printed_uuid)
-            || uuid.eq_ignore_ascii_case(&printed_uuid.replace('-', ""))
+    let supplied = confirm_uuid.as_deref().and_then(|input| {
+        if input.len() == 32 {
+            super::live_owner::parse_hex_uuid(input)
+        } else {
+            let compact = input.replace('-', "");
+            let uuid = super::live_owner::parse_hex_uuid(&compact)?;
+            input.eq_ignore_ascii_case(&hex_guid(&uuid)).then_some(uuid)
+        }
     });
-    let result = if confirmed {
-        let lock_dir = PathBuf::from("/run/tidefs/import");
-        tidefs_pool_import::pool_destroy(&devices, &lock_dir, config.pool_uuid, zero_superblock)
-    } else {
-        Err(tidefs_pool_import::ImportError::Assembly {
+    let result = (|| {
+        let confirmation_error = || tidefs_pool_import::ImportError::Assembly {
             msg: "destroy requires --confirm-uuid matching the exact Pool UUID from pool scan".into(),
-        })
-    };
+        };
+        let uuid = supplied.ok_or_else(confirmation_error)?;
+        let entries = tidefs_pool_scan::scan_labels(&devices)
+            .map_err(|err| tidefs_pool_import::ImportError::Assembly { msg: err.to_string() })?;
+        let config = tidefs_pool_scan::PoolAssembler::assemble_for_destroy(&entries);
+        let active = match config {
+            Ok(config) => {
+                ensure_device_pool_name(&pool_name, "destroy", &config);
+                if config.pool_uuid != uuid {
+                    return Err(confirmation_error());
+                }
+                config.state == tidefs_types_pool_label_core::PoolState::Active
+            }
+            Err(_) if zero_superblock => false,
+            Err(err) => return Err(tidefs_pool_import::ImportError::Assembly { msg: err.to_string() }),
+        };
+        super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
+            "pool", "destroy", &pool_name, uuid, active, json, live_args,
+        );
+        let lock_dir = PathBuf::from("/run/tidefs/import");
+        tidefs_pool_import::pool_destroy(&devices, &lock_dir, uuid, &pool_name, zero_superblock)
+    })();
     match result {
         Ok(()) => {
             if json {

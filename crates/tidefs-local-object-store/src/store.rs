@@ -236,6 +236,13 @@ const BLOCK_DATA_FORMAT_HEADER_SIZE: u64 = 80;
 /// Block-device format version.
 const BLOCK_DATA_FORMAT_VERSION: u32 = 2;
 const BLOCK_DATA_FORMAT_CHECKSUM_OFFSET: usize = 48;
+// Reserve the last 512-byte sector before the raw span selectors for local
+// label retirement. It is outside either discovery label area and outside
+// the Store header and object log. Import never treats it as a discovery root.
+const DESTROY_INTENT_OFFSET: u64 = raw_span::SELECTOR - 512;
+const _: () = assert!(DESTROY_INTENT_OFFSET >=
+    BLOCK_DEVICE_DATA_REGION_OFFSET + BLOCK_DATA_FORMAT_HEADER_SIZE);
+
 mod raw_framing_window;
 mod raw_inventory;
 mod raw_receipt_selection;
@@ -2074,6 +2081,37 @@ impl LocalObjectStore {
                 source,
             })?;
         Self::decode_block_format_header(&encoded)
+    }
+
+    /// Read the immutable Pool/member IDs and optional zeroing witness from
+    /// an already retained media handle. This does not open or replay a Store.
+    pub fn read_open_destroy_evidence(
+        file: &mut File,
+        device_path: &Path,
+        backup_label_offset: u64,
+    ) -> Result<Option<([u8; 16], [u8; 16], [u8; 32])>> {
+        if backup_label_offset < raw_span::SELECTOR {
+            return Ok(None);
+        }
+        let identity = match Self::read_block_format_header(file, BLOCK_DEVICE_DATA_REGION_OFFSET)? {
+            BlockFormatHeaderState::Blank => return Ok(None),
+            BlockFormatHeaderState::Current(header) => header.identity,
+        };
+        let mut witness = [0; 32];
+        file.read_exact_at(&mut witness, DESTROY_INTENT_OFFSET)
+            .map_err(|error| io_error("read_destroy_intent", device_path, error))?;
+        Ok(Some((identity.pool_guid, identity.device_guid, witness)))
+    }
+
+    /// Publish an already admitted zeroing witness. The caller retains full
+    /// Pool custody and must sync and verify the whole roster before zeroing.
+    pub fn write_open_destroy_witness(
+        file: &File,
+        device_path: &Path,
+        witness: &[u8; 32],
+    ) -> Result<()> {
+        file.write_all_at(witness, DESTROY_INTENT_OFFSET)
+            .map_err(|error| io_error("write_destroy_intent", device_path, error))
     }
 
     fn validate_block_format_identity(

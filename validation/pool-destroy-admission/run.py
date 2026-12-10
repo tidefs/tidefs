@@ -34,17 +34,23 @@ def hashes(members):
 
 def data_hashes(members):
     sums = []
-    for member in members:
-        with member.open('rb') as f:
-            h = hashlib.sha256()
-            f.seek(label_size)
-            remaining = member_size - 2 * label_size
-            while remaining:
-                data = f.read(min(1 << 20, remaining))
-                assert data
-                h.update(data)
-                remaining -= len(data)
-            sums.append(h.hexdigest())
+    start = label_size
+    end = member_size - label_size
+    # The only non-label bytes authorized to change are the 32-byte
+    # retirement witness immediately before the first raw span selector.
+    witness_offset = 274432 - 512
+    for path in members:
+        h = hashlib.sha256()
+        with path.open('rb') as f:
+            for begin, limit in ((start, witness_offset), (witness_offset + 32, end)):
+                f.seek(begin)
+                remaining = limit - begin
+                while remaining:
+                    data = f.read(min(remaining, 1 << 20))
+                    assert data
+                    h.update(data)
+                    remaining -= len(data)
+        sums.append(h.hexdigest())
     return sums
 
 

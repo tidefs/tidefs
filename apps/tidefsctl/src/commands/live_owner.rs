@@ -1978,7 +1978,7 @@ fn manifest_backing_dir_matches(manifest: &serde_json::Value, backing_dir: &Path
     paths_refer_to_same_location(Path::new(manifest_backing_dir), backing_dir)
 }
 
-fn parse_hex_uuid(value: &str) -> Option<[u8; 16]> {
+pub(super) fn parse_hex_uuid(value: &str) -> Option<[u8; 16]> {
     if value.len() != 32 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }

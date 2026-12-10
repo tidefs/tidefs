@@ -478,10 +478,14 @@ rereading the primary family. With `--zero-superblock`, it then zeroes and
 verifies each full trailing label area before each primary label area, so
 success leaves no redundant label copy discoverable or importable. If the
 command stops during tombstone publication, retry it with the same UUID and
-complete member roster. Import refuses matching tombstones even before both
-label families are complete. The command reports zeroing as label-area hygiene and explicitly makes no media-privacy,
+complete member roster. If zeroing has started, also repeat `--zero-superblock`.
+Before erasing labels, TideFS syncs a roster witness outside both label areas.
+A retry checks that witness against each original member's retained Store
+identity. Import refuses matching tombstones even before both label families
+are complete. Zeroing is label-area hygiene, not a media-privacy,
 secure-erase, sanitization, or decommissioning claim. It does not erase Pool
-data regions, destroy an imported/live owner, or establish general
+data regions (apart from writing the retirement witness in reserved metadata),
+destroy an imported/live owner, or establish general
 production-ready Pool destruction.
 
 ## Current Policy
