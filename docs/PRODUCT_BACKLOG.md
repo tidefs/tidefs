@@ -4638,6 +4638,11 @@ and orderly export, not device loss, degraded writes or power loss.
 NAR `sha256-06Tblq3So0ltH9i6TefbcSf6i5qTHoYOQyVTL8sojRU=`,
 evidence SHA-256 `0cd709f84d5a9021a350003c62e008e65a42a4d877baa25bb1bd28d3d1cc035f`.
 
+**Taken — release integration (b851), interrupted offline Pool destroy.**
+Cut the installed local mirror destroy during tombstone publication, before
+any label zeroing. Check import refusal and authorized completion with the
+exact roster. This does not cover clustered destruction or physical power.
+
 **Installed exact offline Pool destroy admission.** The offline command now
 requires `--confirm-uuid` from `pool scan`, even with `--force`. Under the
 import lock it rechecks the UUID, disjoint members, and the complete exported
