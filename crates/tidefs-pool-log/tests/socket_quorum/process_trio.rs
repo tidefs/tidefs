@@ -374,7 +374,7 @@ async fn serve_fixture(
         domain,
         id as u64,
         net.clone(),
-        canonical::owner(Path::new("."), Path::new("member")),
+        |read_only| crate::volume::open_member(Path::new("."), Path::new("member"), read_only),
         "vol".to_owned(),
         epoch == 1,
     )

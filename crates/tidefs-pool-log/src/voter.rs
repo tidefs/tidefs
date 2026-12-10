@@ -101,14 +101,14 @@ impl Voter {
         )
         .await
     }
-    /// Open a named canonical member. Compare the selected Pool history to the
-    /// committed Raft prefix before a voter can receive RPCs or campaign.
+    /// Open a named canonical member. The caller holds Pool custody across
+    /// both opens; `open_member(true)` must only inspect the member.
     pub async fn open_canonical(
         dir: &Path,
         domain: Domain,
         node: u64,
         network: impl transport::CanonicalNetwork,
-        owner: tidefs_pool_runtime::PoolRuntime,
+        open_member: impl FnMut(bool) -> io::Result<tidefs_pool_runtime::PoolRuntime>,
         path: String,
         create: bool,
     ) -> io::Result<Self> {
@@ -117,7 +117,7 @@ impl Voter {
         }
         let roster = network.roster_for(&domain, node)?;
         let (canonical, mut store) =
-            canonical::Canonical::open(owner, path, &domain, dir, node, roster, create)?;
+            canonical::Canonical::open(open_member, path, &domain, dir, node, roster, create)?;
         let mut applied = Machine::new(domain.clone(), Some(volume::Volume::canonical(canonical)));
         replay_canonical(&mut store, &mut applied).await?;
         Self::start(domain, node, network, store, applied, create).await

@@ -586,6 +586,7 @@ pub fn pool_import_owned(
         read_only,
         encryption_key,
         false,
+        false,
         ImportClaim::Ordinary,
         None,
     )
@@ -606,8 +607,28 @@ pub fn pool_import_owned_for_filesystem_mount(
         read_only,
         None,
         true,
+        true,
         ImportClaim::Ordinary,
         None,
+    )
+}
+
+/// Hold ordinary Pool custody without activating its labels. A block voter
+/// admits its read-only member and locked journal before activating labels.
+pub fn pool_import_owned_for_block_voter(
+    device_paths: &[PathBuf],
+    lock_dir: &Path,
+    expected_pool: [u8; 16],
+) -> Result<PoolImportOwner, ImportError> {
+    pool_import_owned_inner(
+        device_paths,
+        lock_dir,
+        false,
+        None,
+        false,
+        true,
+        ImportClaim::Ordinary,
+        Some(expected_pool),
     )
 }
 
@@ -633,6 +654,7 @@ pub fn pool_import_owned_for_carrier(
         false,
         None,
         false,
+        true,
         claim,
         Some(expected_pool),
     )
@@ -644,6 +666,7 @@ fn pool_import_owned_inner(
     read_only: bool,
     encryption_key: Option<tidefs_encryption::StoreKey>,
     filesystem_mount: bool,
+    defer_label_activation: bool,
     claim: ImportClaim,
     expected_pool: Option<[u8; 16]>,
 ) -> Result<PoolImportOwner, ImportError> {
@@ -669,7 +692,6 @@ fn pool_import_owned_inner(
     }
     let mut admission =
         PoolImport::new(config, lock_dir, encryption_key, None).with_label_offsets(label_offsets);
-    let defer_label_activation = filesystem_mount || !matches!(&claim, ImportClaim::Ordinary);
     let (stats, import_record) =
         admission.admit_owned(read_only, claim, filesystem_mount, defer_label_activation)?;
     let imported = ImportedPool {

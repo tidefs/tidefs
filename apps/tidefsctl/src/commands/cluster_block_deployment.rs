@@ -2,7 +2,8 @@
 //! Static inputs for the canonical block voter. The member, journal and
 //! committed Raft prefix still decide what that voter may serve.
 use super::{
-    bad, check_directory, export, frame_source, identity, import, open_pool, read_der, serve_voter,
+    bad, check_directory, export, frame_source, identity, open_pool, read_der, serve_voter,
+    IMPORT_DIR,
 };
 use crate::commands::{pool::canonical_hex, quorum_holder::check_address};
 use rustix::fs::{open, Mode, OFlags};
@@ -744,35 +745,6 @@ pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
     if args.devices.iter().any(|p| !p.is_absolute()) {
         return Err(bad("voter devices must be absolute local paths"));
     }
-    // Validate before the writable import, then let Canonical::open check
-    // exact geometry, journal custody and replay under the real owner lock.
-    let owner = import(&args.devices, true)?;
-    let admission = (|| {
-        let pool = open_pool(metadata_dir, &args.devices, domain.pool, &owner, true)?;
-        let v = pool.open_volume(&volume).map_err(io::Error::other)?;
-        if v.dataset_id().as_bytes() != &domain.dataset
-            || v.geometry().capacity_bytes != domain.volume_bytes
-            || v.geometry().block_size_bytes as usize != VOLUME_BLOCK_BYTES
-        {
-            return Err(bad(
-                "local volume identity or geometry differs from the deployment seed",
-            ));
-        }
-        let binding = pool
-            .replicated_volume_journal(&volume, domain.dataset, domain.root)
-            .map_err(io::Error::other)?;
-        if binding.is_none() {
-            if !args.create {
-                return Err(bad(
-                    "canonical volume not enrolled; use --create with the verified seed",
-                ));
-            }
-            pool.verify_volume_commit(&volume, domain.dataset, domain.root)
-                .map_err(io::Error::other)?;
-        }
-        Ok(())
-    })();
-    admission.and(export(owner))?;
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -781,16 +753,24 @@ pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
             let listener = TcpListener::bind(peer_addr).await?;
             let service = TcpListener::bind(service_addr).await?;
             let source = source.map(frame_source::Binding::bind).transpose()?;
-            let owner = import(&args.devices, false)?;
+            let pool_id = domain.pool;
+            let mut owner = tidefs_pool_import::pool_import_owned_for_block_voter(
+                &args.devices, Path::new(IMPORT_DIR), pool_id,
+            )
+            .map_err(|e| configuration_error("claim voter Pool", e))?;
             let result = async {
-                let pool = open_pool(metadata_dir, &args.devices, domain.pool, &owner, false)?;
                 let volume_name = volume.clone();
                 let v = Voter::open_canonical(
                     state_dir,
                     domain,
                     args.slot,
                     net.clone(),
-                    pool,
+                    |read_only| {
+                        if !read_only {
+                            owner.activate_admitted_labels().map_err(io::Error::other)?;
+                        }
+                        open_pool(metadata_dir, &args.devices, pool_id, &owner, read_only)
+                    },
                     volume,
                     args.create,
                 )

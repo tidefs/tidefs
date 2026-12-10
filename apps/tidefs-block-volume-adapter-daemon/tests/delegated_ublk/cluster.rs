@@ -41,20 +41,25 @@ pub(super) struct Group {
     recall: [std::net::SocketAddr; 3],
     creds: [Cred; 9],
 }
-fn owner(dir: &Path, path: &Path) -> PoolRuntime {
-    PoolRuntime::open_block_devices(
+fn open_member(dir: &Path, path: &Path, read_only: bool) -> std::io::Result<PoolRuntime> {
+    let open = if read_only {
+        PoolRuntime::open_block_devices_read_only
+    } else {
+        PoolRuntime::open_block_devices
+    };
+    open(
         dir,
         &[path.to_owned()],
         "tank",
         PoolRedundancyPolicy::default(),
         &StoreOptions::default(),
     )
-    .unwrap()
+    .map_err(std::io::Error::other)
 }
 fn canonical_seed(dir: &Path) -> (Domain, PathBuf) {
     let seed = dir.join("seed.member");
     fs::File::create(&seed).unwrap().set_len(96 << 20).unwrap();
-    let mut pool = owner(dir, &seed);
+    let mut pool = open_member(dir, &seed, false).unwrap();
     let dataset = DatasetId::from_bytes([52; 16]);
     pool.create_volume(
         "vol",
@@ -139,7 +144,7 @@ impl Group {
                 d.clone(),
                 id,
                 net.clone(),
-                owner(dir, &member),
+                |read_only| open_member(dir, &member, read_only),
                 "vol".to_owned(),
                 true,
             )

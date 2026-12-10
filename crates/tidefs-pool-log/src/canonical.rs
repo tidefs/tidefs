@@ -22,7 +22,7 @@ fn bad() -> io::Error {
 
 impl Canonical {
     pub(super) fn open(
-        mut owner: PoolRuntime,
+        mut open_member: impl FnMut(bool) -> io::Result<PoolRuntime>,
         path: String,
         d: &Domain,
         dir: &Path,
@@ -30,10 +30,13 @@ impl Canonical {
         roster: [u8; 32],
         create: bool,
     ) -> io::Result<(Self, LogStore)> {
-        if !d.canonical_volume() || !d.valid_mode() || owner.pool().pool_guid() != d.pool {
+        let probe = open_member(true)?;
+        if !probe.pool().is_read_only() || !d.canonical_volume() || !d.valid_mode()
+            || probe.pool().pool_guid() != d.pool
+        {
             return Err(bad());
         }
-        let v = owner.open_volume(&path).map_err(io::Error::other)?;
+        let v = probe.open_volume(&path).map_err(io::Error::other)?;
         let bytes = v.geometry().capacity_bytes;
         if v.dataset_id().as_bytes() != &d.dataset
             || v.geometry().block_size_bytes != 4096
@@ -42,13 +45,19 @@ impl Canonical {
             return Err(bad());
         }
         drop(v);
-        let binding = owner.replicated_volume_journal(&path, d.dataset, d.root)
+        let binding = probe.replicated_volume_journal(&path, d.dataset, d.root)
             .map_err(io::Error::other)?;
+        if binding.is_none() {
+            if !create {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput,
+                    "canonical volume not enrolled; use --create with the verified seed and original journal path"));
+            }
+            probe.verify_volume_commit(&path, d.dataset, d.root).map_err(io::Error::other)?;
+        }
         let (store, identity) = match fs::symlink_metadata(dir) {
             Ok(metadata) if metadata.is_dir() => LogStore::reopen_volume(dir, d, node, roster)?,
             Ok(_) => return Err(io::Error::new(io::ErrorKind::InvalidInput, "voter journal must be a directory, not a symlink")),
             Err(e) if e.kind() == io::ErrorKind::NotFound && create && binding.is_none() => {
-                owner.verify_volume_commit(&path, d.dataset, d.root).map_err(io::Error::other)?;
                 LogStore::create_volume(dir, d.clone(), node, roster)?
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound && binding.is_some() => {
@@ -64,11 +73,16 @@ impl Canonical {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists,
                 "voter journal already contains Raft state; reopen without --create"));
         }
+        // Keep the journal locked across writable open. The caller holds
+        // Pool custody across both opens.
+        drop(probe);
+        let mut owner = open_member(false)?;
+        if owner.pool().is_read_only() || owner.pool().pool_guid() != d.pool
+            || owner.replicated_volume_journal(&path, d.dataset, d.root).map_err(io::Error::other)? != binding
+        {
+            return Err(bad());
+        }
         if binding.is_none() {
-            if !create {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput,
-                    "canonical volume not enrolled; use --create with the verified seed and original journal path"));
-            }
             // A previous process may have published the complete journal but
             // stopped before its parent was synced. Seal that name first.
             fs::File::open(dir.parent().ok_or_else(bad)?)?.sync_all()?;
@@ -200,7 +214,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let member = dir.path().join("member");
             fs::File::create(&member).unwrap().set_len(96 << 20).unwrap();
-            let mut owner = Self::owner_at(dir.path(), &member);
+            let mut owner = Self::open_member(dir.path(), &member, false).unwrap();
             let dataset = DatasetId::from_bytes([42; 16]);
             owner.create_volume("vol", dataset, 64 << 20, vec![], DatasetFlags::NONE,
                 SyncGuarantee::Local).unwrap();
@@ -210,17 +224,25 @@ mod tests {
             Self { dir, member, domain }
         }
 
-        fn owner_at(dir: &Path, member: &Path) -> PoolRuntime {
-            PoolRuntime::open_block_devices(dir, &[member.to_owned()], "tank",
-                PoolRedundancyPolicy::default(), &StoreOptions::default()).unwrap()
+        fn open_member(dir: &Path, member: &Path, read_only: bool) -> io::Result<PoolRuntime> {
+            let open = if read_only {
+                PoolRuntime::open_block_devices_read_only
+            } else {
+                PoolRuntime::open_block_devices
+            };
+            open(dir, &[member.to_owned()], "tank",
+                PoolRedundancyPolicy::default(), &StoreOptions::default()).map_err(io::Error::other)
         }
 
         fn owner(&self) -> PoolRuntime {
-            Self::owner_at(self.dir.path(), &self.member)
+            Self::open_member(self.dir.path(), &self.member, true).unwrap()
         }
 
         fn open(&self, dir: &Path, create: bool) -> io::Result<(Canonical, LogStore)> {
-            Canonical::open(self.owner(), "vol".to_owned(), &self.domain, dir, 1, [1; 32], create)
+            Canonical::open(
+                |read_only| Self::open_member(self.dir.path(), &self.member, read_only),
+                "vol".to_owned(), &self.domain, dir, 1, [1; 32], create,
+            )
         }
     }
 

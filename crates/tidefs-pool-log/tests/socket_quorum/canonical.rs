@@ -10,7 +10,8 @@ use tidefs_delegation_rpc::{authority::WriteStatus, CacheReadError, GateError, V
 use tidefs_pool_log::write_rpc::{Client, Enrollment, RecallPoll, Server, TryGrant, READ_ALPN};
 use tidefs_pool_runtime::CommittedVolumeWrite;
 
-pub(super) use crate::volume::{copy_member, owner, seed};
+pub(super) use crate::volume::{copy_member, seed};
+use crate::volume::owner;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn canonical_voter_reopens_exact_writes_and_refuses_a_foreign_receipt() {
@@ -132,11 +133,14 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
                 let journal = dir.join(format!("voter-{i}"));
                 let runtime = voters
                     .map_or_else(tokio::runtime::Handle::current, |v| v[i].handle().clone());
-                let (domain, network, pool) = (d.clone(), net.clone(), owner(dir, &members[i]));
+                let (domain, network) = (d.clone(), net.clone());
+                let (pool_dir, member) = (dir.to_path_buf(), members[i].clone());
                 let node = runtime
                     .spawn(async move {
                         Voter::open_canonical(
-                            &journal, domain, slot, network, pool, "vol".to_owned(), create,
+                            &journal, domain, slot, network,
+                            |read_only| crate::volume::open_member(&pool_dir, &member, read_only),
+                            "vol".to_owned(), create,
                         )
                         .await
                     })

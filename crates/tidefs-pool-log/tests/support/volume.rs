@@ -10,14 +10,23 @@ use tidefs_pool_log::Domain;
 use tidefs_pool_runtime::PoolRuntime;
 
 pub(super) fn owner(dir: &Path, file: &Path) -> PoolRuntime {
-    PoolRuntime::open_block_devices(
+    open_member(dir, file, false).unwrap()
+}
+
+pub(super) fn open_member(dir: &Path, file: &Path, read_only: bool) -> std::io::Result<PoolRuntime> {
+    let open = if read_only {
+        PoolRuntime::open_block_devices_read_only
+    } else {
+        PoolRuntime::open_block_devices
+    };
+    open(
         dir,
         &[file.to_owned()],
         "tank",
         PoolRedundancyPolicy::default(),
         &StoreOptions::default(),
     )
-    .unwrap()
+    .map_err(std::io::Error::other)
 }
 
 // Keep unused space in the regular-file members sparse, as on a fresh device.

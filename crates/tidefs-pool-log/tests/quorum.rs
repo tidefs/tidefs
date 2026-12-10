@@ -238,7 +238,7 @@ async fn canonical_read_check_recovers_after_two_complete_failures() {
                 me: id,
                 bus: bus.clone(),
             },
-            volume::owner(dir, &member),
+            |read_only| volume::open_member(dir, &member, read_only),
             "vol".to_owned(),
             true,
         )
