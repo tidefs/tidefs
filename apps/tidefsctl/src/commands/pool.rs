@@ -190,8 +190,21 @@ pub enum PoolCommand {
         #[arg(long, conflicts_with = "mountpoint")]
         no_mount: bool,
 
-        #[arg(long, hide = true, requires = "devices", conflicts_with_all = ["lock_dir", "json"])]
-        foreground_owner: bool,
+        /// Serve in this process instead of starting a background owner
+        #[arg(long, requires = "devices", conflicts_with_all = ["lock_dir", "json"])]
+        foreground: bool,
+
+        // Validation mount helpers use umount(8) and wait for owner exit.
+        #[arg(long, hide = true, requires_all = ["foreground", "mountpoint"])]
+        exit_on_unmount: bool,
+
+        /// Source name to report in the root mount table
+        #[arg(long, requires_all = ["foreground", "mountpoint"])]
+        fs_name: Option<String>,
+
+        /// Comma-separated options for the initial root FUSE mount
+        #[arg(short = 'o', long, requires_all = ["foreground", "mountpoint"])]
+        options: Option<String>,
 
         /// Request read-only import; this does not remount a live pool
         #[arg(long = "read-only")]
@@ -566,7 +579,10 @@ pub fn handle_pool(cmd: PoolCommand) {
             devices,
             mountpoint,
             no_mount,
-            foreground_owner,
+            foreground,
+            exit_on_unmount,
+            fs_name,
+            options,
             read_only,
             lock_dir,
             encryption_envelope,
@@ -576,7 +592,10 @@ pub fn handle_pool(cmd: PoolCommand) {
             devices,
             mountpoint,
             no_mount,
-            foreground_owner,
+            foreground,
+            exit_on_unmount,
+            fs_name,
+            options,
             read_only,
             lock_dir,
             encryption_envelope,
@@ -1199,7 +1218,10 @@ fn handle_pool_import(
     devices: Option<Vec<PathBuf>>,
     mountpoint: Option<PathBuf>,
     no_mount: bool,
-    foreground_owner: bool,
+    foreground: bool,
+    exit_on_unmount: bool,
+    fs_name: Option<String>,
+    options: Option<String>,
     read_only: bool,
     lock_dir: Option<PathBuf>,
     encryption_envelope: Option<PathBuf>,
@@ -1230,12 +1252,20 @@ fn handle_pool_import(
         );
     };
 
-    if foreground_owner {
+    if foreground {
         if !no_mount && mountpoint.is_none() {
-            eprintln!("tidefsctl pool import: missing prepared owner mountpoint");
+            eprintln!("tidefsctl pool import: --foreground requires --mountpoint or --no-mount");
             process::exit(1);
         }
-        super::mount::serve_imported(pool_name, devices, mountpoint, read_only, encryption_envelope);
+        let mut runtime = super::mount::PoolMountRuntimeArgs::default();
+        if let Some(name) = fs_name {
+            runtime.fs_name = name;
+        }
+        runtime.options = options;
+        super::mount::serve_imported(
+            pool_name, devices, mountpoint, read_only, encryption_envelope,
+            runtime, exit_on_unmount,
+        );
         return;
     }
 

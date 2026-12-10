@@ -738,13 +738,13 @@
               )
               machine.succeed(
                   f"sh -c 'TIDEFS_ROOT_AUTHENTICATION_KEY_HEX={auth} RUST_LOG=debug "
-                  "tidefsctl pool mount xfstests_lock_pool /mnt/tidefs --devices /tmp/tidefs-store/device0.tidefs "
+                  "tidefsctl pool import xfstests_lock_pool --foreground --exit-on-unmount --mountpoint /mnt/tidefs --devices /tmp/tidefs-store/device0.tidefs "
                   f"> {mount_log} 2>&1 & echo $! >/tmp/tidefs-xfstests-mount.pid'"
               )
               time.sleep(2)
 
               mount_pid = machine.succeed("cat /tmp/tidefs-xfstests-mount.pid").strip()
-              assert mount_pid, "tidefsctl mount owner failed to start"
+              assert mount_pid, "tidefsctl import owner failed to start"
               record("mount_owner_start", "pass", f"pid={mount_pid}")
 
               machine.wait_until_succeeds("mountpoint /mnt/tidefs", timeout=30)

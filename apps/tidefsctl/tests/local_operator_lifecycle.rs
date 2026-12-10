@@ -146,6 +146,63 @@ impl Drop for Pool<'_> {
     }
 }
 
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn supervised_import_exits_only_after_external_unmount_or_export() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "supervised-import");
+    json(pool.create().arg("--no-mount"));
+    fs::create_dir(&pool.mount).unwrap();
+    let log_path = work.path().join("foreground.log");
+    let log = File::create(&log_path).unwrap();
+    pool.child = Some(ctl()
+        .args(["pool", "import", &pool.name, "--foreground", "--exit-on-unmount", "--mountpoint"])
+        .arg(&pool.mount)
+        .args(["--fs-name", "tidefs-supervised", "--options", "relatime,dev", "--devices"])
+        .arg(&pool.member)
+        .stdout(Stdio::from(log.try_clone().unwrap()))
+        .stderr(Stdio::from(log))
+        .spawn().unwrap());
+    let pid = pool.child.as_ref().unwrap().id();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let output = ctl().args(["pool", "status", &pool.name, "--json"]).output().unwrap();
+        if output.status.success() {
+            let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(status["pid"], pid);
+            break;
+        }
+        assert!(pool.child.as_mut().unwrap().try_wait().unwrap().is_none() && Instant::now() < deadline,
+            "foreground import did not serve: {}", fs::read_to_string(&log_path).unwrap());
+        thread::sleep(Duration::from_millis(50));
+    }
+    let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap();
+    assert!(mounts.lines().any(|line| line.contains(&format!(" {} ", pool.mount.display())) && line.contains(" tidefs-supervised ")));
+    let payload = pool.mount.join("first");
+    fs::write(&payload, b"foreground root data").unwrap();
+    success(ctl().args(["fs", "umount", &pool.name]).output().unwrap());
+    thread::sleep(Duration::from_millis(600));
+    assert!(pool.child.as_mut().unwrap().try_wait().unwrap().is_none());
+    assert_eq!(json(ctl().args(["pool", "status", &pool.name]))["pid"], pid);
+    success(ctl().args(["fs", "mount", &pool.name]).arg(&pool.mount).output().unwrap());
+    assert_eq!(fs::read(&payload).unwrap(), b"foreground root data");
+    assert!(Command::new("umount").arg(&pool.mount).status().unwrap().success());
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        if let Some(status) = pool.child.as_mut().unwrap().try_wait().unwrap() {
+            assert!(status.success(), "{}", fs::read_to_string(&log_path).unwrap());
+            break;
+        }
+        assert!(Instant::now() < deadline, "external unmount did not stop the owner");
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member))["state"], "EXPORTED");
+    json(ctl().args(["pool", "import", &pool.name, "--mountpoint"]).arg(&pool.mount)
+        .arg("--devices").arg(&pool.member));
+    assert_eq!(fs::read(payload).unwrap(), b"foreground root data");
+    pool.export();
+}
+
 #[cfg(feature = "block-volume")]
 #[test]
 #[ignore = "requires FUSE and ublk safe stop on an isolated Linux guest"]

@@ -91,6 +91,19 @@ pub struct LiveOwnerHandle {
 }
 
 impl LiveOwnerHandle {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn exit_on_external_root_unmount(&self) {
+        let Some(mounts) = &self.export_completion.state.secondary else { return };
+        let Ok(mounts) = mounts.try_lock() else { return };
+        // A requested unmount holds the inventory lock until it has removed
+        // the carrier. Only a finished carrier still registered here is external.
+        if mounts.mounts.iter().any(|mount| {
+            mount.primary_read_only.is_some() && mount.session.guard.is_finished()
+        }) {
+            self.shutdown.store(true, Ordering::Release);
+        }
+    }
+
     /// Drain the carriers once the mounted owner is shutting down.
     pub fn drain_carriers(&self) -> Result<(), String> {
         #[cfg(target_os = "linux")]

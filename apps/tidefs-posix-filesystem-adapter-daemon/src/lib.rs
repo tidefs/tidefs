@@ -2455,19 +2455,23 @@ impl From<CanonicalMount> for MountRequest {
 }
 pub fn run_mount(config: impl Into<MountRequest>) -> Result<(), String> {
     match config.into() {
-        MountRequest::Existing(c) => run_existing_mount(*c, true, false),
+        MountRequest::Existing(c) => run_existing_mount(*c, true, false, false),
         MountRequest::Canonical(c) => canonical_mount::run(c),
     }
 }
 
 /// Serve a local userspace import with an independently owned root FUSE session.
 /// If `mount` is false, no FUSE session is opened on startup.
-pub fn run_imported_pool(config: MountConfig, mount: bool) -> Result<(), String> {
+pub fn run_imported_pool(
+    config: MountConfig,
+    mount: bool,
+    exit_on_unmount: bool,
+) -> Result<(), String> {
     #[cfg(not(target_os = "linux"))]
     if mount {
-        return run_existing_mount(config, true, false);
+        return run_existing_mount(config, true, false, false);
     }
-    run_existing_mount(config, mount, true)
+    run_existing_mount(config, mount, true, exit_on_unmount)
 }
 
 /// Bootstrap the TideFS FUSE mount lifecycle.
@@ -2483,7 +2487,12 @@ pub fn run_imported_pool(config: MountConfig, mount: bool) -> Result<(), String>
 ///
 /// Returns a human-readable string on store-open, adapter-init, FUSE mount,
 /// startup-unwind, or clean-export failure.
-fn run_existing_mount(mut config: MountConfig, mount: bool, managed_root: bool) -> Result<(), String> {
+fn run_existing_mount(
+    mut config: MountConfig,
+    mount: bool,
+    managed_root: bool,
+    exit_on_unmount: bool,
+) -> Result<(), String> {
     if managed_root && (config.import_owner.is_none() || config.pool_uuid.is_none()
         || config.pool_name.is_none() || mount == config.mountpoint.as_os_str().is_empty()
         || config.rebuild_only || config.mount_authority.is_cluster_authorized()
@@ -2604,6 +2613,14 @@ fn run_existing_mount(mut config: MountConfig, mount: bool, managed_root: bool) 
             }
             Some(_) => std::thread::yield_now(),
         }
+        #[cfg(target_os = "linux")]
+        if exit_on_unmount {
+            if let Some(owner) = &live_owner {
+                owner.exit_on_external_root_unmount();
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = exit_on_unmount;
         if session.as_ref().is_some_and(|session| session.guard.is_finished()) {
             shutdown.store(true, Ordering::Release);
         }

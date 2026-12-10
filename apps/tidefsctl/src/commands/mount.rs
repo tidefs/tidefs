@@ -673,7 +673,7 @@ fn build_cluster_client_mount(
 /// 2. Launch the FUSE daemon on the runtime metadata directory.
 /// 3. Route already-imported pools through the live runtime owner.
 pub fn handle_mount(args: PoolMountArgs) {
-    start_userspace(args, true, false);
+    start_userspace(args, true, false, false);
 }
 
 pub(super) fn serve_imported(
@@ -682,6 +682,8 @@ pub(super) fn serve_imported(
     mountpoint: Option<PathBuf>,
     read_only: bool,
     encryption_envelope: Option<PathBuf>,
+    runtime: PoolMountRuntimeArgs,
+    exit_on_unmount: bool,
 ) {
     let mount = mountpoint.is_some();
     start_userspace(
@@ -692,14 +694,21 @@ pub(super) fn serve_imported(
             mount_point: mountpoint.unwrap_or_default(),
             encryption_envelope,
             read_only,
+            runtime,
             ..PoolMountArgs::default()
         },
         mount,
         true,
+        exit_on_unmount,
     );
 }
 
-fn start_userspace(args: PoolMountArgs, mount: bool, managed_root: bool) {
+fn start_userspace(
+    args: PoolMountArgs,
+    mount: bool,
+    managed_root: bool,
+    exit_on_unmount: bool,
+) {
     validate_rebuild_only_mount(&args).unwrap_or_else(|error| {
         eprintln!("tidefsctl pool mount: {error}");
         process::exit(1);
@@ -1161,7 +1170,7 @@ fn start_userspace(args: PoolMountArgs, mount: bool, managed_root: bool) {
     };
 
     let run = if managed_root {
-        tidefs_posix_filesystem_adapter_daemon::run_imported_pool(config, mount)
+        tidefs_posix_filesystem_adapter_daemon::run_imported_pool(config, mount, exit_on_unmount)
     } else {
         tidefs_posix_filesystem_adapter_daemon::run_mount(config)
     };

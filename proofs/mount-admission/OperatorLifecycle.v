@@ -83,3 +83,13 @@ Proof. reflexivity. Qed.
 Theorem canonical_probe_requires_exact_identity exact_identity :
   may_attempt_native_mount CanonicalValidation exact_identity = true -> exact_identity = true.
 Proof. auto. Qed.
+
+Inductive RootRemoval := RequestedDetach | ExternalUnmount.
+Definition foreground_owner_exits exit_on_external removal :=
+  match removal with
+  | RequestedDetach => false
+  | ExternalUnmount => exit_on_external
+  end.
+Theorem managed_detach_keeps_even_a_supervised_owner exit_on_external :
+  foreground_owner_exits exit_on_external RequestedDetach = false.
+Proof. reflexivity. Qed.
