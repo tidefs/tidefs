@@ -361,7 +361,7 @@ reuse-mirror-readmission)
     echo M2:mirror-readmission-exported
     exit 0
     ;;
-reuse-mirror-churn|reuse-mirror-cut|reuse-mirror-resume|reuse-mirror-cold)
+reuse-mirror-churn|reuse-mirror-cut|reuse-mirror-resume|reuse-mirror-close|reuse-mirror-cold)
     $bb dmesg -n 1
     [ "$($bb cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
     for member in vda vdb; do
@@ -389,6 +389,12 @@ reuse-mirror-churn|reuse-mirror-cut|reuse-mirror-resume|reuse-mirror-cold)
         exit 1
     fi
     close_disk
+    if [ "$phase" = reuse-mirror-close ]; then
+        tidefsctl pool scan --devices /dev/vda /dev/vdb > /status-exports.out
+        [ "$($bb grep -c 'pool_state=EXPORTED' /status-exports.out)" = 2 ]
+        echo M2:mirror-reuse-clean-close
+        exit 0
+    fi
     tidefsctl snapshot rollback "$volume@before" --devices /dev/vda /dev/vdb
     attach
     m2-consumer volume-reuse-snapshot /dev/ublkb0

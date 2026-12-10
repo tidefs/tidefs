@@ -82,8 +82,10 @@ and guard, then rolls back the snapshot and verifies its bytes and holes.
 Add `--reuse-mirror-readmission` to cut a two-member mirror after one member
 installs a new inventory. The harness independently checks the mixed epochs.
 Before resuming writes, a fresh guest mounts the Pool through the normal FUSE
-owner, takes one member offline and readmits it, then exports the Pool. A third
-guest opens ublk and checks the acknowledged bytes, snapshot, guard, and holes.
+owner, takes one member offline and readmits it, then exports the Pool. The
+next guest checks the acknowledged bytes, guard, and holes through ublk, then
+closes cleanly. The resumed workload must reach 4,096 acknowledged writes and
+advance both inventories before the final cold verification and snapshot rollback.
 
 ## FUSE and named ublk: sustained space reuse and cold recovery
 
