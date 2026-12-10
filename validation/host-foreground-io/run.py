@@ -162,8 +162,12 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-receipt-saturation-provider-loss',
                     'detached-file-frame', 'detached-file-frame-single',
                     'detached-file-frame-cross-pool', 'detached-file-frame-provider-loss',
-                    'detached-file-frame-owner-loss', 'detached-file-frame-predecessor')
+                    'detached-file-frame-owner-loss', 'detached-file-frame-predecessor',
+                    'detached-file-leaf', 'detached-file-leaf-control', 'detached-file-leaf-corrupt')
 detached_file = scenario.startswith('detached-file')
+leaf_receipt = scenario.startswith('detached-file-leaf')
+leaf_control = scenario == 'detached-file-leaf-control'
+leaf_corrupt = scenario == 'detached-file-leaf-corrupt'
 frame_compute = scenario.startswith('detached-file-frame')
 frame_cross_pool = scenario.endswith('-frame-cross-pool')
 frame_single = scenario.endswith('-frame-single')
@@ -392,6 +396,11 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                                TIDEFS_TEST_OBSERVE_WRITE_TAG=observe_tag.decode(),
                                TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / 'a/member'),
                                TIDEFS_TEST_OBSERVE_WRITE_DONE=str(sibling))
+        body_reads = row / 'body-reads'
+        if leaf_receipt:
+            service_env.update(TIDEFS_TEST_STALL_WRITE_TAG='not-the-record-in-this-fixture',
+                               TIDEFS_TEST_OBSERVE_WRITE_TAG=tag.decode(),
+                               TIDEFS_TEST_OBSERVE_BODY_READS=str(body_reads))
         if frame_compute:
             service_env.update(TIDEFS_TEST_STALL_WORKER='tidefs-frame-',
                                TIDEFS_TEST_STALL_FRAME='1',
@@ -438,7 +447,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                 with first.open('rb') as previous:
                     assert previous.read() == b''
                 def direct_writer(path, payload, *flags):
-                    handoff = ['before-sync'] if receipt_hold or frame_compute else []
+                    handoff = ['before-sync'] if receipt_hold or frame_compute or leaf_receipt else []
                     proc = sp.Popen([sys.executable, __file__, 'direct-writer', path, payload, *handoff, *flags],
                                     stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE)
                     writers.append(proc)
@@ -480,6 +489,42 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         else:
                             extra_barriers.append(proc)
                 held = direct_writer(first, row / 'held-data')
+                if leaf_receipt:
+                    arm.touch()
+                    held.stdin.write(b'g')
+                    held.stdin.flush()
+                    assert select([held.stdout], [], [], 6)[0] and held.stdout.readline() == b'write\n'
+                    assert sibling.is_file()
+                    count = lambda: len(body_reads.read_bytes()) if body_reads.exists() else 0
+                    write_reads = count()
+                    held.stdin.write(b's')
+                    held.stdin.flush()
+                    out, err = held.communicate(timeout=6)
+                    assert held.returncode == 0 and out == b'sync\n', (out, err)
+                    sync_reads = count()
+                    a.export()
+                    if leaf_control:
+                        assert write_reads > 0, 'control did not reread the exact detached leaf'
+                    else:
+                        assert write_reads == sync_reads == 0, (write_reads, sync_reads)
+                    a.start('--read-only')
+                    a.exact()
+                    reader = sp.run([sys.executable, __file__, 'actor', first, 'direct'],
+                                    input=b'g', capture_output=True, timeout=6)
+                    assert reader.returncode == 0 and reader.stdout == b'open\n' + held_payload
+                    assert count() > sync_reads, 'strict read did not revisit the exact member leaf'
+                    if leaf_corrupt:
+                        start, _ = map(int, sibling.read_text().split())
+                        with a.member.open('r+b', buffering=0) as member:
+                            member.seek(start + 96 + 44)
+                            member.write(bytes([held_payload[0] ^ 1]))
+                            os.fsync(member.fileno())
+                        reader = sp.run([sys.executable, __file__, 'actor', first, 'direct', 'eio'],
+                                        input=b'g', capture_output=True, timeout=6)
+                        assert reader.returncode == 0 and reader.stdout == b'open\nEIO', reader.stderr
+                    a.export()
+                    print(f'{scenario}: exact body rereads at WRITE={write_reads} and FSYNC={sync_reads}; verified reopen and strict read')
+                    raise SystemExit(0)
                 second = direct_writer(other, row / 'other-data')
                 parked_writers = []
                 parked_payloads = []

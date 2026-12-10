@@ -61,6 +61,23 @@ static void stall_member(int fd, off64_t offset, size_t count) {
 ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
     ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
     if (!real) _exit(196);
+    const char *body_at = getenv("TIDEFS_TEST_OBSERVE_WRITE_DONE");
+    const char *body_reads = getenv("TIDEFS_TEST_OBSERVE_BODY_READS");
+    if (body_at && body_reads && count >= 64 * 1024 &&
+        matches_member(fd, getenv("TIDEFS_TEST_OBSERVE_WRITE_MEMBER"))) {
+        FILE *marker = fopen(body_at, "r");
+        if (marker) {
+            long long start;
+            size_t length;
+            int matched = fscanf(marker, "%lld %zu", &start, &length) == 2 &&
+                start + 96 == offset && length - 96 == count;
+            if (fclose(marker)) _exit(179);
+            if (matched) {
+                int record = open(body_reads, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+                if (record < 0 || write(record, "r", 1) != 1 || close(record)) _exit(180);
+            }
+        }
+    }
     if (getenv("TIDEFS_TEST_STALL_FRAME") && count >= 64 * 1024) {
         stall_member(fd, offset, count);
     }
