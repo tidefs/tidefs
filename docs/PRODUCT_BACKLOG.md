@@ -13194,6 +13194,12 @@ This does not qualify native performance or physical power recovery.
 | Diagnostic module SHA-256 | `3bd21f27e076c03c48abe95e2da0c1824daac27f88f1e1493fa068f638fb7892` |
 | Phase, comparison, and instrumentation evidence manifest SHA-256 | `5f4d5641813c4b22f0e36405650360051e809c07d4797e412f51a346a6e5ad34` |
 
+**Taken — release integration (b851), native checkpoint digest and read accounting.**
+Attribute the two native replayable graph inspections to digest computation,
+lower reads, and remaining validation on the matched 48-write workload.
+Keep both authenticated inspections and all barriers. Do not change raw
+Pool selection or any FUSE/ublk authority.
+
 ### M3/M7: reduce scalar kernel digest work during verification
 
 Do not land the fixed-round scalar BLAKE3 prototype. The proof checked
