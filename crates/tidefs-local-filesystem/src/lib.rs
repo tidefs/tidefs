@@ -433,7 +433,8 @@ use tidefs_types_claim_ledger_core::{
     BudgetDomainId, ClaimEntry, ClaimId, ClaimReason, ObligationLedger, StorageAuthorityToken,
 };
 use tidefs_types_space_accounting_core::{
-    DatasetSpaceCountersV1, DatasetSpaceUsage, PoolPhysicalCountersV1, SpaceDelta, SpaceDomainId,
+    AdmissionResult, DatasetSpaceCountersV1, DatasetSpaceUsage, PoolPhysicalCountersV1,
+    SpaceDelta, SpaceDomainId,
 };
 use tidefs_types_vfs_core::{
     Errno, Generation, InodeAttr, InodeId, NodeKind, SetAttr, FALLOC_FL_COLLAPSE_RANGE,
@@ -4053,7 +4054,7 @@ impl PoolDatasetOwner {
     /// Checks Pool physical admission, this filesystem dataset's logical
     /// projection, and (when configured) the nested dataset quota hierarchy.
     /// Returns `Ok(())` if every layer admits the write, or
-    /// `Err(Errno::ENOSPC)` if any layer refuses.
+    /// `EDQUOT` for logical quota or `ENOSPC` for unavailable space.
     pub fn check_enospc_with_hierarchy(
         &self,
         requested_bytes: u64,
@@ -4098,7 +4099,7 @@ impl PoolDatasetOwner {
             return self
                 .dataset_capacity
                 .reserve(0)
-                .map_err(|_| self.capacity_reservation_error(0));
+                .map_err(|refusal| self.map_dataset_reservation_refusal(refusal, 0));
         }
         self.store
             .ensure_physical_capacity(requested_bytes)
@@ -4110,11 +4111,6 @@ impl PoolDatasetOwner {
         &self,
         requested_bytes: u64,
     ) -> Result<CapacityReservationHandle<'_>> {
-        // Check the dataset logical/quota projection independently.
-        self.filesystem
-            .dataset_capacity
-            .check_enospc(requested_bytes)
-            .map_err(|_| self.capacity_reservation_error(requested_bytes))?;
         // Hierarchy check when configured.
         if let Some(ref hierarchy) = self.filesystem.quota_hierarchy {
             let pool_free = self.filesystem.dataset_capacity.free_bytes();
@@ -4134,7 +4130,7 @@ impl PoolDatasetOwner {
         self.filesystem
             .dataset_capacity
             .reserve(requested_bytes)
-            .map_err(|_| self.capacity_reservation_error(requested_bytes))
+            .map_err(|refusal| self.map_dataset_reservation_refusal(refusal, requested_bytes))
     }
 
     fn reserve_dataset_replacement(
@@ -4147,7 +4143,7 @@ impl PoolDatasetOwner {
             return self
                 .dataset_capacity
                 .reserve(0)
-                .map_err(|_| self.capacity_reservation_error(0));
+                .map_err(|refusal| self.map_dataset_reservation_refusal(refusal, 0));
         }
         let net_new_bytes = requested_bytes.saturating_sub(replacement_credit_bytes);
         if let Some(ref hierarchy) = self.filesystem.quota_hierarchy {
@@ -4166,7 +4162,7 @@ impl PoolDatasetOwner {
         self.filesystem
             .dataset_capacity
             .reserve_with_replacement_credit(requested_bytes, replacement_credit_bytes)
-            .map_err(|_| self.capacity_reservation_error(requested_bytes))
+            .map_err(|refusal| self.map_dataset_reservation_refusal(refusal, requested_bytes))
     }
 
     fn capacity_reservation_error(&self, requested: u64) -> FileSystemError {
@@ -4175,6 +4171,20 @@ impl PoolDatasetOwner {
             |physical| (physical.available_bytes, physical.total_bytes),
         );
         self.content_no_space(requested, available, capacity)
+    }
+
+    fn map_dataset_reservation_refusal(
+        &self,
+        refusal: AdmissionResult,
+        requested: u64,
+    ) -> FileSystemError {
+        match refusal {
+            AdmissionResult::QuotaExceeded { .. } => FileSystemError::from(refusal),
+            AdmissionResult::PhysicalCapacityExceeded { .. } => {
+                self.capacity_reservation_error(requested)
+            }
+            AdmissionResult::Allowed => unreachable!("admission succeeded"),
+        }
     }
 
     fn content_no_space(&self, requested: u64, available: u64, capacity: u64) -> FileSystemError {

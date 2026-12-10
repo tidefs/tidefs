@@ -25,10 +25,7 @@ use tidefs_types_space_accounting_core::{
 };
 use tidefs_types_vfs_core::Errno;
 
-/// POSIX errno constants (no libc dependency).
-const ENOSPC: u16 = 28;
-
-// ── DatasetCapacityProjection ───────────────────────────────────────────
+/// ── DatasetCapacityProjection ───────────────────────────────────────────
 
 /// Logical capacity projection for one mounted filesystem dataset.
 ///
@@ -234,16 +231,15 @@ impl DatasetCapacityProjection {
 
     /// Reserve `bytes` bytes for an in-flight operation.
     ///
-    /// Returns `Err(ENOSPC)` if the reservation would exceed available
-    /// free space. A zero-byte reservation is valid and returns an inert
-    /// handle.
+    /// Preserve the admission refusal so the caller can distinguish quota
+    /// from space exhaustion. A zero-byte reservation is inert.
     ///
     /// Production: callers reserve bytes before performing an allocation,
     /// then call [`CapacityReservationHandle::commit`] on success or
     /// [`CapacityReservationHandle::release`] on failure. This replaces the
     /// former fragmented reservation paths in `SpaceAccounting` and
     /// `BlockAllocator::QuotaTable`.
-    pub(crate) fn reserve(&self, bytes: u64) -> Result<CapacityReservationHandle, Errno> {
+    pub(crate) fn reserve(&self, bytes: u64) -> Result<CapacityReservationHandle, AdmissionResult> {
         if bytes == 0 {
             return Ok(CapacityReservationHandle {
                 authority: self,
@@ -251,7 +247,10 @@ impl DatasetCapacityProjection {
                 resolved: false,
             });
         }
-        self.check_enospc(bytes)?;
+        let admission = self.reservation_admission(bytes);
+        if !matches!(admission, AdmissionResult::Allowed) {
+            return Err(admission);
+        }
         self.reserved_bytes.fetch_add(bytes, Ordering::Release);
         Ok(CapacityReservationHandle {
             authority: self,
@@ -268,7 +267,7 @@ impl DatasetCapacityProjection {
         &self,
         bytes: u64,
         replacement_credit_bytes: u64,
-    ) -> Result<CapacityReservationHandle, Errno> {
+    ) -> Result<CapacityReservationHandle, AdmissionResult> {
         if bytes == 0 {
             return self.reserve(0);
         }
@@ -309,8 +308,16 @@ impl DatasetCapacityProjection {
     /// bytes so concurrent local operations cannot overcommit the committed
     /// counters.
     pub fn check_enospc(&self, requested_bytes: u64) -> Result<(), Errno> {
+        match self.reservation_admission(requested_bytes) {
+            AdmissionResult::Allowed => Ok(()),
+            AdmissionResult::QuotaExceeded { .. } => Err(Errno::EDQUOT),
+            AdmissionResult::PhysicalCapacityExceeded { .. } => Err(Errno::ENOSPC),
+        }
+    }
+
+    fn reservation_admission(&self, requested_bytes: u64) -> AdmissionResult {
         if requested_bytes == 0 {
-            return Ok(());
+            return AdmissionResult::Allowed;
         }
         // This caller-neutral admission path uses the same unprivileged
         // availability boundary reported by available_bytes() and statfs.
@@ -322,11 +329,7 @@ impl DatasetCapacityProjection {
             .committed_accounting
             .read()
             .expect("capacity committed accounting lock poisoned");
-        match accounting.admission_check(needed_bytes) {
-            AdmissionResult::Allowed => Ok(()),
-            AdmissionResult::QuotaExceeded { .. }
-            | AdmissionResult::PhysicalCapacityExceeded { .. } => Err(Errno(ENOSPC)),
-        }
+        accounting.admission_check(needed_bytes)
     }
 
     /// Record pending bytes in the write pipeline.
@@ -725,7 +728,10 @@ mod tests {
     #[test]
     fn reserve_enospc_when_exhausted() {
         let a = authority(1, 1);
-        assert_eq!(a.reserve(1).unwrap_err(), Errno(ENOSPC));
+        assert!(matches!(
+            a.reserve(1),
+            Err(AdmissionResult::PhysicalCapacityExceeded { .. })
+        ));
         assert_eq!(a.reserved_bytes(), 0);
     }
 
@@ -761,7 +767,7 @@ mod tests {
         let a = authority(100, 0);
         assert_eq!(
             a.check_enospc(101 * 1024 * 1024).unwrap_err(),
-            Errno(ENOSPC)
+            Errno::ENOSPC
         );
     }
 
@@ -770,7 +776,7 @@ mod tests {
         let a = authority(100, 80);
         let _h = a.reserve(15 * 1024 * 1024).expect("reserve 15");
         assert!(a.check_enospc(5 * 1024 * 1024).is_ok());
-        assert_eq!(a.check_enospc(6 * 1024 * 1024).unwrap_err(), Errno(ENOSPC));
+        assert_eq!(a.check_enospc(6 * 1024 * 1024).unwrap_err(), Errno::ENOSPC);
     }
 
     #[test]
@@ -778,13 +784,13 @@ mod tests {
         let a = authority_with_reserve(1, 0, 1);
         let available = (1024 * 1024) - 4096;
         assert!(a.check_enospc(available).is_ok());
-        assert_eq!(a.check_enospc(available + 1), Err(Errno(ENOSPC)));
+        assert_eq!(a.check_enospc(available + 1), Err(Errno::ENOSPC));
     }
 
     #[test]
     fn check_enospc_when_request_exceeds_total() {
         let a = authority(1, 0);
-        assert_eq!(a.check_enospc(2 * 1024 * 1024).unwrap_err(), Errno(ENOSPC));
+        assert_eq!(a.check_enospc(2 * 1024 * 1024).unwrap_err(), Errno::ENOSPC);
     }
 
     #[test]
@@ -891,7 +897,7 @@ mod tests {
         let consumed = 18 * 1024 * 1024;
         assert_eq!(s.free_blocks, (total - consumed) / u64::from(block_size));
         assert!(a.check_enospc(total - consumed).is_ok());
-        assert_eq!(a.check_enospc(total - consumed + 1), Err(Errno(ENOSPC)));
+        assert_eq!(a.check_enospc(total - consumed + 1), Err(Errno::ENOSPC));
     }
 
     #[test]
@@ -920,7 +926,7 @@ mod tests {
         assert_eq!(a.free_bytes(), total - used);
         assert_eq!(s.free_blocks, (total - used) / u64::from(block_size));
         assert!(a.check_enospc(total - used).is_ok());
-        assert_eq!(a.check_enospc(total - used + 1), Err(Errno(ENOSPC)));
+        assert_eq!(a.check_enospc(total - used + 1), Err(Errno::ENOSPC));
     }
 
     #[test]
@@ -951,7 +957,7 @@ mod tests {
         assert_eq!(a.available_bytes(), free);
         assert_eq!(s.free_blocks, free / u64::from(block_size));
         assert!(a.check_enospc(free).is_ok());
-        assert_eq!(a.check_enospc(free + 1), Err(Errno(ENOSPC)));
+        assert_eq!(a.check_enospc(free + 1), Err(Errno::ENOSPC));
     }
 
     #[test]
@@ -978,7 +984,7 @@ mod tests {
         assert_eq!(s.total_blocks, 0);
         assert_eq!(s.free_blocks, 0);
         assert_eq!(s.avail_blocks, 0);
-        assert_eq!(a.check_enospc(1), Err(Errno(ENOSPC)));
+        assert_eq!(a.check_enospc(1), Err(Errno::ENOSPC));
     }
 
     #[test]
@@ -1006,7 +1012,7 @@ mod tests {
         let _h = a.reserve(10 * 1024 * 1024).expect("reserve");
         assert_eq!(a.free_bytes(), free_before - (10 * 1024 * 1024));
         assert!(a.check_enospc(50 * 1024 * 1024).is_ok());
-        assert_eq!(a.check_enospc(51 * 1024 * 1024), Err(Errno(ENOSPC)));
+        assert_eq!(a.check_enospc(51 * 1024 * 1024), Err(Errno::ENOSPC));
     }
 
     #[test]
@@ -1055,8 +1061,14 @@ mod tests {
         // Fill the authority to exactly 100% capacity.
         let a = authority(100, 100);
         // Any reservation must fail.
-        assert_eq!(a.reserve(1).unwrap_err(), Errno(ENOSPC));
-        assert_eq!(a.reserve(4096).unwrap_err(), Errno(ENOSPC));
+        assert!(matches!(
+            a.reserve(1),
+            Err(AdmissionResult::PhysicalCapacityExceeded { .. })
+        ));
+        assert!(matches!(
+            a.reserve(4096),
+            Err(AdmissionResult::PhysicalCapacityExceeded { .. })
+        ));
         // Used bytes unchanged by failed reservation.
         assert_eq!(a.used_bytes(), 100 * 1024 * 1024);
         assert_eq!(a.reserved_bytes(), 0);
@@ -1074,7 +1086,10 @@ mod tests {
         assert_eq!(a.reserved_bytes(), 4096);
         assert_eq!(a.available_bytes(), 0);
         // Additional reservation must fail.
-        assert_eq!(a.reserve(4096).unwrap_err(), Errno(ENOSPC));
+        assert!(matches!(
+            a.reserve(4096),
+            Err(AdmissionResult::PhysicalCapacityExceeded { .. })
+        ));
         // Commit the reservation — pool is now full.
         handle.commit();
         assert_eq!(a.used_bytes(), 10 * 1024 * 1024);
@@ -1132,7 +1147,10 @@ mod tests {
         // Prove that the capacity boundary is a hard gate: no overcommit.
         let a = authority(100, 100);
         for _ in 0..100 {
-            assert_eq!(a.reserve(1).unwrap_err(), Errno(ENOSPC));
+            assert!(matches!(
+                a.reserve(1),
+                Err(AdmissionResult::PhysicalCapacityExceeded { .. })
+            ));
         }
         // Used/reserved/free all stable after repeated attempts.
         assert_eq!(a.used_bytes(), 100 * 1024 * 1024);

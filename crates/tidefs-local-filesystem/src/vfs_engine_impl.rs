@@ -141,6 +141,10 @@ fn map_errno(err: &FileSystemError) -> Errno {
         FileSystemError::DirectoryNotEmpty { .. } => Errno::ENOTEMPTY,
         FileSystemError::NoSpace { .. } => Errno::ENOSPC,
         FileSystemError::NotFile { .. } => Errno::EINVAL,
+        FileSystemError::QuotaExceeded {
+            kind: crate::QuotaExceededKind::HardBytes | crate::QuotaExceededKind::HardInodes,
+            ..
+        } => Errno::EDQUOT,
         FileSystemError::QuotaExceeded { .. } => Errno::ENOSPC,
         FileSystemError::InvalidName { .. } => Errno::ENAMETOOLONG,
         FileSystemError::InvalidPath { .. } => Errno::EINVAL,
