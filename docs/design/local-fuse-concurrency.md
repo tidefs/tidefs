@@ -173,8 +173,10 @@ policy. Resuming that cursor is not mounted recovery.
 
 Qualify a serial [receipt-backed move](foreground-storage-redesign.md#select-a-rebake-replacement-through-the-current-pool-root)
 under the existing Pool publisher before adding workers or changing the
-protection policy. Only the owner can publish a verified replacement.
-Selecting it and retiring the old placement are separate operations.
+protection policy. Only the owner can publish a verified replacement. The
+[mounted install boundary](foreground-storage-redesign.md#install-the-sealed-successor-before-replying-to-the-mounted-caller)
+specifies when that owner can reply and how to query an interrupted attempt.
+Selecting a replacement and retiring the old placement are separate operations.
 
 On disposable mounted media, verify exact live and snapshot bytes and the
 selected receipt after cuts before and after the selecting commit. Include

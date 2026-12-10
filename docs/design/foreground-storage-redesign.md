@@ -933,6 +933,67 @@ count both copies, refused attempts, publication, and retirement through
 actual reuse, as well as foreground tail latency. A move whose source is
 still pinned has not reclaimed space.
 
+#### Install the sealed successor before replying to the mounted caller
+
+Use the supervised live Pool owner for the first serial trial. Target the
+exact Pool UUID, mounted dataset ID, and committed source mapping and
+receipt. Do not route the trial through defrag, scrub repair, or a CLI that
+opens a second writable Pool. Start with one clean writable filesystem
+carrier; refuse a second writable attachment rather than drain its dirty
+state. Retained snapshots and admitted reads of the old birth still count
+against retirement. Use the same caller and durability sequence for the
+later worker comparison.
+
+The signed fixture installs the changed inode and metadata indexes by hand
+after Pool publication. For a live caller, prepare that bounded install
+before the selector can change. Bind it to the old and new typed
+filesystem roots and include the exact inode, content mapping, transaction
+indexes, and detached read-view changes. Validate it under the owner before
+selection. Close admission to the old view, without waiting for already
+admitted readers. After the Runtime's final seal, install the prepared state
+under the same mounted owner and resume admission from the new mapping. Do
+not rescan the dataset, clear unrelated transactions, or do more device I/O
+to install it. If the owner cannot establish a bounded install before
+selection, refuse. If the install cannot finish after selection, fence the
+mounted owner until reopen rather than serving through mismatched roots or
+returning a clean refusal.
+
+For the first trial, issue one mount-incarnation ticket for an explicit new
+admission. Bind it to the captured source and consume it before staging.
+Keep the current ticket and its result in one owner slot; never recycle a
+ticket within the incarnation. Expire an unused ticket without writing, but
+do not replace an in-flight ticket or release its credit on disconnect. A
+retry of the same ticket queries its state without staging. An expired or
+foreign ticket cannot start work. If the connection drops before the client
+gets a ticket, the client cannot have submitted it to start staging.
+
+Return success only after the seal and mounted install. After reconnect,
+strictly read the selected Pool root and authenticate the signed filesystem
+root. Given the exact typed predecessor and successor references, report
+which is selected. If neither matches or the exact successor is unknown,
+report an unknown outcome, not an unexecuted move. A cold observation does
+not establish that the old owner completed the seal, installed the live
+state, or sent a reply. Reopen or a lost reply never authorizes a fresh
+destination or transaction for the old attempt. A new move requires fresh
+admission. Do not add a durable job log to the first carrier.
+
+[MountedRebakeInstall.v](../../proofs/local-root/MountedRebakeInstall.v)
+checks that the seal alone cannot acknowledge the move, install failure
+fences the owner, and recovery observes selection without retrying a write.
+It assumes exact bindings and does not model filesystem cache code or media.
+
+**Is this good enough?** A prebuilt delta keeps a small host from copying
+the whole inode index or adding a journal flush for every move. Refuse an
+install that would clone an unbounded shared map. At checkpoint scale,
+measure owner hold time and foreground p95, and count deferred attempts;
+one move per owner is a starting bound, not a throughput target. Before
+enabling this path, test a real supervised mount with cuts before selection,
+after selection before install, and after install before the reply. Verify
+exact receipts, live and snapshot bytes, admitted-reader custody, and no
+second append on a duplicate query. Compare with matched OpenZFS or Ceph
+guarantees as described above; this boundary has no mounted performance
+result.
+
 #### Bound signed rebake validation separately
 
 The protected batch caps **newly staged writes** at 32 objects and 2 MiB.

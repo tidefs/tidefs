@@ -4597,9 +4597,12 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
-**Taken — snajpagent, signed rebake mounted install boundary:** define
-how the mounted owner installs the verified replacement before replying,
-and what a retry can report without starting a second move.
+The [mounted rebake install design](design/foreground-storage-redesign.md#install-the-sealed-successor-before-replying-to-the-mounted-caller)
+specifies one supervised serial move. The owner prepares a bounded install
+before selection, applies it after the Runtime seal, and only then replies.
+A duplicate query cannot start a second append. Cold recovery can identify
+the selected signed root but does not attest that the old owner replied.
+The model was checked; no mounted command or runtime behavior changed.
 
 Serial rebake now reuses the exact predecessor receipt checked under the
 same Pool borrow for read-only append planning. The later prepare still
