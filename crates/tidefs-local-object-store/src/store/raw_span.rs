@@ -499,6 +499,7 @@ impl Active {
             digest: bytes[DESCRIPTOR_BODY_LEN..].try_into().unwrap(),
         };
         Ok(Transition {
+            predecessor: self.selection,
             next: Self {
                 id: self.id,
                 selection: Selector { generation, tip },
@@ -762,6 +763,7 @@ pub(super) struct Checkpoint {
 }
 
 pub(super) struct Transition {
+    predecessor: Selector,
     pub next: Active,
     bytes: [u8; DESCRIPTOR_LEN],
     payload: Vec<u8>,
@@ -810,6 +812,20 @@ impl Transition {
             return Err(invalid(
                 "raw span descriptor failed verification after sync",
             ));
+        }
+        // RawCheckpointActivation.v: staging is predecessor-free, but the
+        // first selecting write may overwrite the last exact old copy. A
+        // live transition has no cold-recovery repair ticket, so require
+        // both predecessor witnesses immediately before changing either.
+        let predecessor = self.predecessor.encode(self.next.id);
+        for offset in [SELECTOR, SELECTOR + ALIGN] {
+            let mut observed = [0; SELECTOR_LEN];
+            RawPositionedIo::SingleAttempt
+                .read_at(file, &mut observed, offset)
+                .map_err(|source| io_error("read raw span transition predecessor", path, source))?;
+            if observed != predecessor {
+                return Err(invalid(CHECKPOINT_PREDECESSOR_CHANGED));
+            }
         }
         let first = self.next.selection.first_copy_offset();
         let second = SELECTOR + ((first - SELECTOR) ^ ALIGN);
@@ -981,5 +997,42 @@ mod checkpoint_activation_tests {
             .0
             .repair_copy
             .is_none());
+    }
+
+    #[test]
+    fn transition_refuses_a_lost_predecessor_mate_before_selection() {
+        let file = tempfile::tempfile().unwrap();
+        let path = Path::new("span predecessor member");
+        let limit = DATA_START + TARGET + 4 * ALIGN;
+        file.set_len(limit).unwrap();
+        let id = BlockStoreIdentity {
+            pool_guid: [3; 16],
+            device_guid: [4; 16],
+        };
+        Active::initialize(&file, path, id).unwrap();
+        let (active, _, _) = Active::recover(&file, path, id, limit).unwrap();
+        let transition = active.prepare_seal(DATA_START + TARGET).unwrap().unwrap();
+        transition.stage(&file, path, RawPositionedIo::Recovery).unwrap();
+        file.sync_data().unwrap();
+
+        let predecessor = active.selection.encode(id);
+        let erased = [0; SELECTOR_LEN];
+        let lost = SELECTOR + (active.selection.generation % 2) * ALIGN;
+        file.write_all_at(&erased, lost).unwrap();
+        file.sync_data().unwrap();
+
+        assert!(matches!(
+            transition.publish(&file, path, RawPositionedIo::Recovery),
+            Err(StoreError::InvalidOptions {
+                reason: CHECKPOINT_PREDECESSOR_CHANGED,
+            })
+        ));
+        let mut survivor = [0; SELECTOR_LEN];
+        file.read_exact_at(&mut survivor, SELECTOR + ((lost - SELECTOR) ^ ALIGN))
+            .unwrap();
+        assert_eq!(survivor, predecessor);
+        let mut missing = [1; SELECTOR_LEN];
+        file.read_exact_at(&mut missing, lost).unwrap();
+        assert_eq!(missing, erased);
     }
 }

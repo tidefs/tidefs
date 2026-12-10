@@ -2,6 +2,27 @@
 From Stdlib Require Import Arith List Lia.
 Require Import RawCheckpointWindow.
 
+(* Each observation means a full read of the owner's exact predecessor
+   bytes, not just a successful read or a decodable selector. A stale,
+   unreadable, erased or short copy does not match. Staged metadata is
+   already known not to overwrite anything needed by the predecessor.
+   Assuming no independent media change after verification, either first
+   selecting write leaves one exact predecessor copy untouched. *)
+Definition may_select_span (first_matches untouched_matches : bool) :=
+  andb first_matches untouched_matches.
+
+Theorem first_span_write_preserves_untouched_witness first_matches untouched_matches :
+  may_select_span first_matches untouched_matches = true -> untouched_matches = true.
+Proof. destruct first_matches, untouched_matches; simpl; congruence. Qed.
+
+Theorem span_publication_refuses_either_lost_witness first_matches untouched_matches :
+  (first_matches = false \/ untouched_matches = false) ->
+  may_select_span first_matches untouched_matches = false.
+Proof. destruct first_matches, untouched_matches; simpl; intuition congruence. Qed.
+
+Print Assumptions first_span_write_preserves_untouched_witness.
+Print Assumptions span_publication_refuses_either_lost_witness.
+
 (* Old records can intersect the selected future window. Only the inventory
    is staged early. The member writer cannot enter that window until both
    selector copies confirm selection. The new epoch makes its initial bytes

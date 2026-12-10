@@ -2529,7 +2529,15 @@ impl PoolRuntime {
         files: &[ObjectKey],
         permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
     ) -> Result<(u64, Vec<ObjectKey>)> {
-        volume_retirement::checkpoint(self, latest, files, permits_file_payload)
+        match volume_retirement::checkpoint(self, latest, files, permits_file_payload) {
+            // Write admission may be the caller that discovers the fence.
+            // Preserve its cause, but report it as a storage failure on
+            // this request as well as on all subsequent mutations.
+            Err(PoolRuntimeError::Store(error)) if self.publication_requires_reopen() => {
+                Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
+            }
+            result => result,
+        }
     }
 
     /// Reuse the Pool's named retirement path from a standalone idle worker
