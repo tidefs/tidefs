@@ -14920,6 +14920,17 @@ and also hit the deadline; the last progress marker was 10,240. It did not
 qualify cold recovery either. Short console SHA-256:
 `340cd85293c9ef1078f4f69a9a04a09fbb331906d08d2f39b96fc0add21e2f24`.
 
+With no concurrent package build, the exact default Nix install from
+`456cf77c0` completed the short profile: 12,288 synced 4 KiB block
+and 1,536 synced 4 KiB FUSE overwrites on one 16 MiB raw member with the
+original descriptors and clone open. The runner cut QEMU at the final
+acknowledgement; both inventory selectors agreed at generation 43. A
+fresh Linux `7.0.0-44-generic` guest verified the live volume and file,
+clone, saved file, and rolled-back volume including the unwritten block.
+This verifies short fixed-working-set reuse, not long-run completion,
+physical power loss, or matched OpenZFS performance. Run log SHA-256:
+`34009fa8ff4203e31d6a4bfebc764257a652a6f1b7c990e0e84e7fb377fe681b`.
+
 The optional canonical pack worker polls every 250 ms after an idle
 follow-mode tick, rather than every 25 ms. Active work retains its 25 ms
 pacing, and shutdown wakes a parked worker before joining it. Linux traces
