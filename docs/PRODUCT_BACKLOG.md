@@ -15875,12 +15875,16 @@ regressions with exact cold file, guard and snapshot readback. The Rocq
 model checks the gate decision, not the Rust or member I/O. This is not
 near-full refill or a physical power-cut result.
 
-**Taken — session three, transient mounted checkpoint replay read.**
-Exercise a single `EIO` in the exact online predecessor framing read on
-ordinary FUSE over a Linux loop member. Retry just that positioned read
-before any staging; preserve the mutation fence for successful but
-invalid evidence and keep selector and publication attempts unchanged.
-This does not change standalone idle retirement or mounted admission.
+**Completed — transient mounted checkpoint replay read.** `b5a122376`
+retries one Linux `EIO` at the same online predecessor framing read before
+staging. It preserves the existing `EINTR` retry and does not retry selector
+or publication I/O. On Strict FUSE over a 64 MiB Linux loop member the old
+build fenced the mount after the injected error. The candidate completed
+all 128 synced overwrites and recovered the exact file, guard and snapshot
+after killing the owner. The separate `EINTR` and divergent-read runs also
+passed: the latter still fenced mutation. All 33 focused checkpoint tests
+passed. Rocq checked the retry decision, not Rust or I/O. This is not a
+power-cut result or a fix for near-full mounted refill.
 
 **Completed — funded partial raw deletion (`3f2de55ae`).** A plain raw
 singleton now completes the longest verified prefix that fits its existing
