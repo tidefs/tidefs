@@ -70,7 +70,7 @@
 -            mark = 'M2:exact-final-drain-a' if mode == 'select-a' else 'M2:exact-final-drain-before-barrier'
 +            member = mode[-1]
 +            failed = both[member == 'b']
-@@ -111,19 +100,10 @@
+@@ -111,19 +100,11 @@
 -                     cut_when=(mark,), forbid=('M2:unexpected-ack',))
 -        generations = []
 -        attachments = []
@@ -94,7 +94,8 @@
 +                     forbid=forbidden+(failed,))
 +        else:
 +            marker = 'M2:exact-both-pending-prepares' if mode == 'select-a' else 'M2:exact-pending-prepare-before-barrier'
-+            lib.boot(options, mode, disks[0], members=disks[1:], cut_when=(marker,), forbid=forbidden)
++            lib.boot(options, mode, disks[0], members=disks[1:], cut_when=(marker,),
++                     expect=both if mode == 'select-a' else (), forbid=forbidden)
 +        left, right = (selected_and_pending(disk) for disk in disks)
 +        if left[0][:8] != right[0][:8]:
 +            raise RuntimeError('strict prepare changed the selected generation on only one member')

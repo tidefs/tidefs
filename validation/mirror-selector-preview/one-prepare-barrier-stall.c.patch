@@ -17,7 +17,7 @@
 -static _Thread_local unsigned char expected[80];
 -static _Thread_local off64_t slot;
 +static _Thread_local int row_checked;
-@@ -38,9 +37,4 @@
+@@ -38,9 +37,10 @@
 -    if (!real) _exit(74);
 -    ssize_t done = real(fd, buf, count, off);
 -    if (done == 80 && count == 80 && (off == 282624 || off == 286720) &&
@@ -30,8 +30,14 @@
 +    if (!real) _exit(72);
 +    if (!exists("/select-armed") || member(fd) < 0) return real(fd, buf, count, off);
 +    if (count == 80 && (off == 282624 || off == 286720)) {
++        if (exists("/select-a") && atomic_load(&checked) == 3) {
++            // Pool reached selection after both Rust verifies returned. Do
++            // not issue even the first subsequent selector write.
++            mark("exact-both-pending-prepares");
++            for (;;) pause();
++        }
 +        mark("pending-prepare-unexpected-selector"); _exit(73);
-@@ -48,14 +42,4 @@
+@@ -48,14 +48,4 @@
 -    return done;
 -}
 -int fdatasync(int fd) {
@@ -50,63 +56,63 @@
 +    if (result > 0 && memmem(buf, (size_t)result, "TFSPOOL1", 8) && memmem(buf, (size_t)result, "TFSPRC3\0", 8)) {
 +        if ((size_t)result != count || prefix_offset != -1) _exit(74);
 +        prefix_offset = off; prefix_size = count;
-@@ -63,4 +47 @@
+@@ -63,4 +53 @@
 -    int m = member(fd);
 -    if (m < 0 || atomic_fetch_or(&selected[m], copy_number) != copy_number - 1) _exit(79);
 -    selector = -1;
 -    return rc;
 +    return result;
-@@ -70,2 +51 @@
+@@ -70,2 +57 @@
 -    if (!real) _exit(80);
 -    int m;
 +    if (!real) _exit(75);
-@@ -73,2 +53 @@
+@@ -73,2 +59 @@
 -        memcmp((const char *)buf+56, "TFSRQE1\0", 8) || (m = member(fd)) < 0 ||
 -        atomic_load(&selected[0]) != 3 || atomic_load(&selected[1]) != 3)
 +        memcmp((const char *)buf+56, "TFSRQE1\0", 8) || member(fd) < 0)
-@@ -76,3 +55,3 @@
+@@ -76,3 +61,3 @@
 -    if (final_fd != -1) _exit(85);
 -    final_row = lseek64(fd, 0, SEEK_CUR);
 -    if (final_row < 0) _exit(82);
 +    if (row_fd != -1 || prefix_offset < 0) _exit(76);
 +    row_offset = lseek64(fd, 0, SEEK_CUR);
 +    if (row_offset != prefix_offset + (off64_t)prefix_size - 96) _exit(77);
-@@ -80 +59 @@
+@@ -80 +65 @@
 -    final_fd = fd;
 +    row_fd = fd;
-@@ -82,0 +62,6 @@
+@@ -82,0 +68,6 @@
 +int fdatasync(int fd) {
 +    int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
 +    if (!real) _exit(78);
 +    if (fd == row_fd) { mark("pending-prepare-extra-record-sync"); _exit(79); }
 +    return real(fd);
 +}
-@@ -85,3 +70,3 @@
+@@ -85,3 +76,3 @@
 -    if (!real) _exit(81);
 -    if (fd != final_fd) return real(fd);
 -    final_fd = -1;
 +    if (!real) _exit(80);
 +    if (fd != row_fd) return real(fd);
 +    row_fd = -1;
-@@ -88,0 +74 @@
+@@ -88,0 +80 @@
 +    if (m < 0) _exit(81);
-@@ -90 +76 @@
+@@ -90 +82 @@
 -        mark("exact-final-drain-before-barrier");
 +        mark("exact-pending-prepare-before-barrier");
-@@ -94 +80 @@
+@@ -94 +86 @@
 -        mark(m ? "final-drain-b-sync-eio" : "final-drain-a-sync-eio");
 +        mark(m ? "pending-prepare-b-sync-eio" : "pending-prepare-a-sync-eio");
-@@ -99 +85 @@
+@@ -99 +91 @@
 -    if (!rc) final_readback = fd;
 +    if (!rc) sealed_fd = fd;
-@@ -104,3 +90,3 @@
+@@ -104,3 +96,3 @@
 -    if (!real) _exit(83);
 -    ssize_t done = real(fd, buf, count, off);
 -    if (fd != final_readback || off != final_row || count != 427) return done;
 +    if (!real) _exit(82);
 +    ssize_t n = real(fd, buf, count, off);
 +    if (fd != sealed_fd) return n;
-@@ -108,7 +94,16 @@
+@@ -108,7 +100,13 @@
 -    if (done != 427 || memcmp(p, "VLOSREC1", 8) || memcmp(p+56, row_key, sizeof row_key) ||
 -        memcmp(p+96, "DRCL", 4) || p[96+12+65] != 1) _exit(84);
 -    final_readback = -1;
@@ -126,11 +132,8 @@
 +        int m = member(fd);
 +        if (m < 0) _exit(85);
 +        mark(m ? "pending-prepare-b-readback" : "pending-prepare-a-readback");
-+        if ((atomic_fetch_or(&checked, 1u << m) | (1u << m)) == 3 && exists("/select-a")) {
-+            mark("exact-both-pending-prepares");
-+            for (;;) pause();
-+        }
-@@ -116,2 +111 @@
++        if (atomic_fetch_or(&checked, 1u << m) & (1u << m)) _exit(86);
+@@ -116,2 +114 @@
 -    mark(m ? "final-drain-b-exact-readback" : "final-drain-a-exact-readback");
 -    return done;
 +    return n;
