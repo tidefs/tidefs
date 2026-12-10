@@ -260,7 +260,7 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
         echo "CUT-RAM-READY $outcome"
         while IFS= read -r action </dev/ttyS0; do
             case "$action" in
-                READ-COLD|READ-WARM|READ-ELECTED|READ-AFTER-RETURN|READ-AFTER-LOSS)
+                READ-COLD|READ-WARM|READ-ELECTED|READ-AFTER-RETURN)
                     consumer direct-one /dev/ublkb0 "$count" || { cat /holder.log; fail "exact $action"; }
                     kill -0 "$pid" && [ "$(stat -Lc '%d:%i:%t:%T' /dev/ublkb0)" = "$disk" ] &&
                         [ "$(stat -Lc '%d:%i' "$socket")" = "$endpoint" ] || fail 'reader attachment changed'

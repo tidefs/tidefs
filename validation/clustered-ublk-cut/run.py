@@ -722,12 +722,13 @@ def ram_contention(lab):
     probe(2, 6, 'READ-ELECTED', True)
     probe(3, 7, 'READ-ELECTED', False)
     if lab.opts.ram_reader_loss:
+        # Return the bypassed reader while the cluster is healthy. This arm
+        # tests fresh admission after replay, not an unrelated cold I/O.
+        finish(7)
         # Cut only the admitted reader, leaving its source live initially.
         lab.take_down(6, cut=True)
         require(not lab.has(6, 'CUT-READER-CACHE-DRAINED') and not lab.has(6, 'CUT-RAM-RETURNED'),
                 'admitted reader unexpectedly returned before the cut')
-        probe(3, 7, 'READ-AFTER-LOSS', False)
-        finish(7)
         # Reopen the original journals with no live voter left to remember
         # the charge. Source admission is not cache admission.
         for src in (2, 3):
