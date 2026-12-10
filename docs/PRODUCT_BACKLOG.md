@@ -2,12 +2,32 @@
 
 The [README product contract](../README.md#product-contract) defines the product. This file orders the remaining work, not the features TideFS supports today. The [review register](REVIEW_TODO_REGISTER.md) tracks longer-lived architectural debt. Neither is a substitute for testing the installed product.
 
-**Taken — release integration (b851), local named ublk read-only authority.**
-Check that `volume attach` honors the `access.readonly` property on a local
-named volume and its ancestors, through the mounted FUSE Pool owner and the
-standalone Pool owner. Check that a property change cannot leave a live
-attachment with stale authority. Scope: these ordinary host ublk paths; not
-canonical `block attach`, clustered or native block, or guest exports.
+**Local named ublk attachments honor `access.readonly`.** Both ordinary
+owners on installed `tidefs/tidefs@c2f21428a3076a425309c0e69c58b1b7e574525c` let
+Linux write and sync through a direct or inherited `on`. On installed
+`tidefs/tidefs@b062ddec366d092de7d1012b2f7c271bd9d7468e`, Linux advertised the disk read-only and no discard,
+refused writes, and read back the synced canary. A local `off` overrode an
+inherited `on`. The mounted owner refused property changes or an ancestor
+rename while the affected volume was attached. After detach, disabling the
+property allowed a write that survived export and cold standalone reattach.
+The standalone owner continues to refuse live dataset property edits.
+
+The same package passed the nested `--ordinary-ublk-startup recover` and
+`--ordinary-ublk-siblings recover` workflows for the existing writable path.
+Exact orphan recovery now checks the kernel disk mode before accepting the
+queue. These runs did not inject a mode mismatch. Coq 8.18 checked property
+precedence, pin exclusion, and mode agreement in
+[NamedUblkAccess](../proofs/host-device/NamedUblkAccess.v). See the
+[installed fixture](../validation/local-volume-readonly/README.md).
+This does not qualify clustered, native, or guest block export.
+
+| Exact default Nix install, Linux `7.0.0-44-generic` | Digest |
+| --- | --- |
+| Source archive SHA-256 | `5604af53c9923da4c93bfbb30733cea29fec89c915fadf8305197eadf72d23a3` |
+| CLI SHA-256 | `0d165ac5a933adf18e4a74ee1ea4570619fd3d17191a28f9d80bb23e07fb8da8` |
+| Workspace NAR | `sha256-pf8ed8QQLOBNQT2bMZU20ZwRYIYZuflxmPpWv9UEges=` |
+| Candidate evidence SHA-256 | `5def55e93aac4266a5e32726104ade04135271657bd4509ccc43afdd00a41d46` |
+| Negative-control evidence SHA-256 | `8863d4d121d6c5c5fd5e75d484c204f8030c6e938d8468ed2a98fb1577dfc1cb` |
 
 **Local volume clones receive fresh IDs on same-name recreation.** An
 installed `tidefs/tidefs@8d5e0539330f3555fed0c8a508d48aa823e036d5` reused one ID
