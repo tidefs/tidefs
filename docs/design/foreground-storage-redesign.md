@@ -688,9 +688,10 @@ to the foreground alone is not acceptance.
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a
 second file and reopen. Write distinct nonzero data into the grant with direct
 I/O and sync after every write. At 4 KiB per write the control stopped at
-6,787,072 bytes. Its recovered inventory had 3,200 reclaim entries: each
-identified a different obsolete physical birth of the same filesystem usage
-counter. Do not drop those entries from reclaim; stop creating the replacements.
+6,787,072 bytes. Its recovered inventory had 1,716 reclaim entries, each for a
+distinct obsolete physical record of the same filesystem usage counter. A
+separate trial that retried compaction had 3,200 such entries. Do not drop
+those entries from reclaim; stop creating the replacements.
 
 A trial put the filesystem counters in the transaction's authenticated
 superblock and checked the reserved subtotal against the selected Pool grant.
