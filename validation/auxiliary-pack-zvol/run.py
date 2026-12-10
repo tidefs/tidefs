@@ -147,16 +147,17 @@ def fixture(cli, work, replayable, seed_bytes=SIZE):
 def wait_for_packs(packs, log, seed_bytes=SIZE):
     wait_for(lambda: sum(p.stat().st_size // BLOCK - 1 for p in packs.glob('*.tpack'))
              == (seed_bytes + CHUNK - 1) // CHUNK, log.read_text)
+    named_at = time.monotonic_ns()
     # Names precede verified readback. A later check of the carrier's hit
     # count is required, not just this wait.
     time.sleep(0.5)
+    return named_at
 
 
-def compare(cli, work, replayable, control):
+def compare(cli, work, replayable, control, samples):
     _, packs, args, data = fixture(cli, work, replayable)
     attach_args = {'member': args, 'pack': args}
     orders = (('zvol', 'member', 'pack'), ('pack', 'zvol', 'member'), ('member', 'pack', 'zvol'))
-    samples = SAMPLES
     if control is not None:
         attach_args['pack-before'] = [control, *args[1:]]
         # Each arm appears in each position and follows each other arm once.
@@ -164,7 +165,11 @@ def compare(cli, work, replayable, control):
                   ('pack-before', 'member', 'zvol', 'pack'),
                   ('member', 'pack', 'pack-before', 'zvol'),
                   ('pack', 'zvol', 'member', 'pack-before'))
-        samples = 4 * SAMPLES
+        if samples is None:
+            samples = 4 * SAMPLES
+    if samples is None:
+        samples = SAMPLES
+    print(f'{samples} exact reads per batch; orders={orders}', flush=True)
     rng = random.Random(301)
     offsets = {size: [rng.randrange(0, SIZE, size) for _ in range(samples)] for size in READ_SIZES}
 
@@ -190,13 +195,21 @@ def compare(cli, work, replayable, control):
                 log = work / f'{arm}-{trial}.log'
                 dest = packs if arm in ('pack', 'pack-before') else None
                 device = contextlib.nullcontext(zvol) if arm == 'zvol' else attach(attach_args[arm], log, dest)
+                started = time.monotonic_ns()
                 with device as disk:
-                    if dest is not None:
-                        wait_for_packs(packs, log)
+                    attached = time.monotonic_ns()
+                    named_at = wait_for_packs(packs, log) if dest is not None else None
                     for size in READ_SIZES:
                         result = measure(disk, data, size, offsets[size])
                         print(json.dumps(dict(result, arm=arm, trial=trial, size=size)), flush=True)
                         results.setdefault((arm, size), []).append(result)
+                    draining = time.monotonic_ns()
+                if arm != 'zvol':
+                    done = time.monotonic_ns()
+                    print(json.dumps({'arm': arm, 'trial': trial,
+                                      'attach_ms': (attached - started) / 1e6,
+                                      'pack_names_ms': (named_at - attached) / 1e6 if named_at is not None else None,
+                                      'drain_ms': (done - draining) / 1e6}), flush=True)
                 if dest is not None:
                     report = log.read_text()
                     hits = sum(frame_reads(size, range(0, SIZE, size)) + frame_reads(size, offsets[size])
@@ -543,7 +556,10 @@ if __name__ == '__main__':
     parser.add_argument('--flat-map-alloc-probe', type=Path, help='trace the size of an eight-row flat manifest')
     parser.add_argument('--control', nargs=2, metavar=('CLI', 'SHA256'),
                         help='interleave a second pinned pack build with this build and the zvol')
+    parser.add_argument('--samples', type=int, help='exact reads per timed batch (256 to 65536)')
     opts = parser.parse_args()
+    if opts.samples is not None and (opts.trace_reads or not SAMPLES <= opts.samples <= 65536):
+        parser.error('--samples requires a timing comparison and 256 to 65536 reads')
     if opts.flat_map_alloc_probe and (not opts.trace_reads or any((
             opts.replayable, opts.expect_combined, opts.expect_root_pairs, opts.expect_spans, opts.fail_pack_span,
             opts.short_root_read, opts.fail_first_pack_pair, opts.expect_binding_pair, opts.short_binding_pair,
@@ -598,5 +614,5 @@ if __name__ == '__main__':
                 opts.frame_alloc_probe.resolve(strict=True) if opts.frame_alloc_probe else None)
     else:
         print(command('zfs', 'version'), flush=True)
-        compare(cli, work, opts.replayable, control)
+        compare(cli, work, opts.replayable, control, opts.samples)
     assert not ublk_present()
