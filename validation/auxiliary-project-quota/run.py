@@ -24,12 +24,13 @@ FULL = sys.argv[4:] == ['full']
 LINK_SPACE = sys.argv[4:] == ['link-space']
 MIRROR = sys.argv[4:] == ['mirror-capacity']
 RETIRE_SYNC = sys.argv[4:] == ['retire-sync']
+LINK_SYNC = sys.argv[4:] == ['link-sync']
 SHARED = sys.argv[4:] == ['shared-project']
 BUSY = sys.argv[4:] == ['busy-directory']
 ANONYMOUS = sys.argv[4:] == ['anonymous-stage']
 READONLY_TIER = sys.argv[4:] == ['readonly-tier']
 assert not sys.argv[4:] or any((RACE, REUSE, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, SHARED, BUSY,
-                               ANONYMOUS, READONLY_TIER))
+                               ANONYMOUS, READONLY_TIER, LINK_SYNC))
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -72,7 +73,8 @@ class Volume:
 
     @contextlib.contextmanager
     def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None,
-                 mirror=(), retire_gate=None, pack_dir=None, stage_gate=None, create_trace=None):
+                 mirror=(), retire_gate=None, pack_dir=None, stage_gate=None, create_trace=None,
+                 link_sync_gate=None):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -103,6 +105,11 @@ class Volume:
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-stage-sync.so'),
                        TIDEFS_TEST_STAGE_DIR=str(self.directory),
                        TIDEFS_TEST_STAGE_GATE=str(stage_gate))
+        if link_sync_gate is not None:
+            assert env is None
+            env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-link-sync.so'),
+                       TIDEFS_TEST_LINK_DIR=str(self.directory),
+                       TIDEFS_TEST_LINK_GATE=str(link_sync_gate))
         with log.open('xb') as fd:
             child = sp.Popen(args, stdout=fd, stderr=sp.STDOUT, stdin=sp.DEVNULL, env=env)
         try:
@@ -662,6 +669,47 @@ def retry_retirement_sync(left, right):
     print('PASS: cold live data and snapshot exact; sibling served continuously', flush=True)
 
 
+def retry_failed_link_sync(left, right):
+    snapshot = left.target + '@' + '1a' * 16
+    sp.run([CLI, 'snapshot', 'create', snapshot, *left.common], check=True, timeout=30)
+    gate = ROOT / 'link-sync'
+    gate.mkdir()
+    with right.attached('link-sync', follow=True) as (b, _):
+        sibling = installed(right, b, 0x32)
+        seq_b = right.diskseq
+        with left.attached('link-sync', follow=True, crash=True, link_sync_gate=gate) as (a, log):
+            seq_a = left.diskseq
+            until((gate / 'entered').exists, log.read_text)
+            failed, = left.packs()
+            assert quota(left.project) == 4 * BLOCK
+            with failed.open('rb') as pin:
+                before = os.fstat(pin.fileno())
+                assert before.st_nlink == 1 and before.st_blocks * 512 == 3 * BLOCK
+                exact(a, 0x21)
+                write(a, 0x45)
+                exact(a, 0x45)
+                (gate / 'release').touch()
+                until(lambda: not failed.exists(),
+                      lambda: f'failed link sync did not retire on the live attachment: {log.read_text()}')
+                assert os.fstat(pin.fileno()).st_nlink == 0
+                assert not left.packs() and quota(left.project) == 4 * BLOCK
+                exact(a, 0x45)
+                assert_pack_reads(sibling, b, 0x32)
+            successor = installed(left, a, 0x45, failed)
+            assert left.packs() == {successor} and quota(left.project) == 4 * BLOCK
+            assert (left.diskseq, right.diskseq) == (seq_a, seq_b)
+            print('PASS: failed pack retired and replacement allocated on the same ublk', flush=True)
+        assert left.packs() == {successor}, 'the owner must be killed, not drained'
+        with left.attached('link-sync-live', readonly=True) as (a, _):
+            exact(a, 0x45)
+        sp.run([CLI, 'snapshot', 'rollback', snapshot, *left.common], check=True, timeout=30)
+        with left.attached('link-sync-snapshot', readonly=True) as (a, _):
+            exact(a, 0x21)
+        assert right.diskseq == seq_b
+        assert_pack_reads(sibling, b, 0x32)
+    print('PASS: separate cold live and snapshot recovery; exact uninterrupted sibling', flush=True)
+
+
 def mirror_capacity(left, right):
     objects = {}
     puts = []
@@ -803,6 +851,10 @@ if ANONYMOUS:
 
 if BUSY:
     busy_directory(left, right)
+    sys.exit(0)
+
+if LINK_SYNC:
+    retry_failed_link_sync(left, right)
     sys.exit(0)
 
 if RETIRE_SYNC:
