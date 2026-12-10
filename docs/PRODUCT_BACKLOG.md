@@ -6929,12 +6929,39 @@ checks correspondence, not electrical loss or execution on an FPGA.
 
 ### M2: mirror replacement after VM loss on the installed guest-carrier package
 
-**Taken — release integration (b851), real-loop overlap through foreground import.**
-Move the real-loop initial-import and live replacement/rebuild fixtures to
-`pool import --foreground`. Check overlap refusal before writes, including
-remapping a pending replacement at the same locator after owner loss, and
-verify the original disjoint mapping can resume. Scope: these two validation
-runners and their documentation, not owner lifecycle implementation.
+**Initial real-loop admission passes; mounted replacement is blocked on
+supervised import.** The offline default package for the product sources at
+`tidefs/tidefs@b30c0778b` passed the real-loop import fixture on Linux
+`7.0.0-44-generic`. Foreground writable import and reversed read-only import
+both refused distinct valid labels over overlapping ranges. Neither created
+an owner claim or changed the full backing image. Forced export and both
+forced-destroy modes also refused unchanged. Adjacent ranges imported,
+returned the exact fsynced file, exported and cold-reopened. The fixture
+verified label-only zeroing on its adjacent copies.
+
+The companion lifecycle fixture attempted `device replace` with just one
+mounted root started by `pool import --foreground`. The live owner refused
+before checking candidate geometry. Its pool-wide topology guard treats every
+element of `mounts` as a secondary attachment, but supervised import puts
+the primary root in that same list. The images were unchanged; neither the
+geometry check nor the adjacent replacement ran. Recovery-only import
+registers its root differently, so the passing missing-member rebuild is
+not evidence that regular replacement works.
+
+Follow up under the operator pool lifecycle cutover: preserve exclusion while
+a distinct filesystem is attached. Admit topology operations through the
+exact primary engine when it is the only live carrier, without admitting a
+detached, replaced or unsuccessfully closed mount. Then rerun the six real-loop
+lifecycle cases through foreground import, including same-locator remap after
+owner loss. The old command remains in the lifecycle fixture until the
+migration passes; it is not evidence for the new path.
+
+Installed CLI SHA-256
+`11169bd4a36c581305dabaf2f4521ce3da8dcce141254391048ff80d17de35fa`;
+evidence manifest SHA-256
+`4e34452d3c5ca43690a56f82d5ed9c1271732d837b3db45cf216c8b2c6957bf9`.
+The guest evidence ref `integration/evidence-foreground-loop-overlap` pins
+the test source (`46ae77397`), and b851 `loop-import.cfn1tq` retains both logs.
 
 **Mirror rebuild through supervised import.** Both whole-VM cuts passed
 with the offline default package from
