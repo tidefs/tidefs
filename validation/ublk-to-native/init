@@ -116,7 +116,7 @@ $bb mount -t ext4 "$lower" /work
 case "$mode" in
     native-ext4-*) space=67108864; capacity=25165824; sectors=49152 ;;
     flat|native-rw|native-cut|native-flush-error|ublk-recovery) space=8388608; capacity=131072; sectors=256 ;;
-    native-height-refusal|native-zero-*|native-flat-promotion-*|native-flush-trace|native-replay-trace|native-checkpoint-error-*|compare-*) space=67108864; capacity=8388608; sectors=16384 ;;
+    native-height-*|native-zero-*|native-flat-promotion-*|native-flush-trace|native-replay-trace|native-checkpoint-error-*|compare-*) space=67108864; capacity=8388608; sectors=16384 ;;
     cost-small-*|cost-large-*) space=50331648; capacity=8388608; sectors=16384 ;;
     indexed|native-indexed-cut|native-indexed-corrupt|indexed-recovery) space=33554432; capacity=2097152; sectors=4096 ;;
     *) exit 3 ;;
@@ -282,13 +282,17 @@ if [ "$mode" = native-ext4-recovery ]; then
     $bb umount /work
     exit 0
 fi
-if [ "$mode" = native-flat-promotion-recovery ] || [ "$mode" = native-zero-recovery ]; then
+case "$mode" in native-height-mixed-*) export M3B_HEIGHT_MIXED=1;; esac
+if [ "$mode" = native-flat-promotion-recovery ] || [ "$mode" = native-zero-recovery ] ||
+    [ "$mode" = native-height-recovery ] || [ "$mode" = native-height-mixed-recovery ]; then
     if pool_status >/pending 2>&1; then exit 34; fi
     $bb grep -Fq 'VolumeIntentNeedsReplay' /pending
     run_block & srv=$!
     wait_for block_exists
     if [ "$mode" = native-zero-recovery ]; then
         indexed-cost zero-verify-final /dev/ublkb0
+    elif [ "$mode" = native-height-recovery ] || [ "$mode" = native-height-mixed-recovery ]; then
+        indexed-cost height-verify-final /dev/ublkb0
     else
         indexed-cost promotion-verify-final /dev/ublkb0
     fi
@@ -321,15 +325,15 @@ if [ "${mode##*-}" = recovery ]; then
 fi
 umask 077
 set --
-case "$mode" in native-height-refusal|native-replay-trace|native-checkpoint-error-cut|native-ext4-cut|native-flat-promotion-cut|native-zero-cut) replayable=--replayable;; esac
+case "$mode" in native-height-refusal|native-height-cut|native-height-mixed-cut|native-replay-trace|native-checkpoint-error-cut|native-ext4-cut|native-flat-promotion-cut|native-zero-cut) replayable=--replayable;; esac
 if [ -n "$replayable" ]; then
-    case "$mode" in native-height-refusal|compare-native-cut|compare-native-checkpoint|native-replay-trace|native-checkpoint-error-cut|native-ext4-cut|native-flat-promotion-cut|native-zero-cut) ;; *) exit 3;; esac
+    case "$mode" in native-height-refusal|native-height-cut|native-height-mixed-cut|compare-native-cut|compare-native-checkpoint|native-replay-trace|native-checkpoint-error-cut|native-ext4-cut|native-flat-promotion-cut|native-zero-cut) ;; *) exit 3;; esac
     set -- "$replayable"
 fi
 tidefsctl pool create "$pool" --canonical-member "$member" --file-devices --member-bytes "$space" --devices "$v" "$@"
 tidefsctl volume create "$pool/$dataset" --size "$capacity" --canonical-member "$member" --devices "$v"
 old=$(tidefsctl pool status "$pool" --canonical-member "$member" --devices "$v" | $bb sed -n 's/^Root digest: //p')
-if [ "$mode" = native-height-refusal ] || [ "$mode" = native-zero-cut ] || [ "$mode" = native-flat-promotion-cut ] || [ "$mode" = native-ext4-cut ] || [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-flush-error ] || [ "$mode" = native-indexed-cut ] || [ "$mode" = native-indexed-corrupt ] || [ -n "$cost" ]; then
+if [ "$mode" = native-height-refusal ] || [ "$mode" = native-height-cut ] || [ "$mode" = native-height-mixed-cut ] || [ "$mode" = native-zero-cut ] || [ "$mode" = native-flat-promotion-cut ] || [ "$mode" = native-ext4-cut ] || [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-flush-error ] || [ "$mode" = native-indexed-cut ] || [ "$mode" = native-indexed-corrupt ] || [ -n "$cost" ]; then
     spec="${pool}/${member}/${dataset}/${old}"
     # The caller only supplies an identifying read descriptor, not the
     # writable descriptor or lock that the controller must own itself.
@@ -350,7 +354,7 @@ if [ "$mode" = native-height-refusal ] || [ "$mode" = native-zero-cut ] || [ "$m
         $bb mount -t ext4 -o rw /dev/ublkb0 /mnt
         ext4-files seed /mnt
         $bb umount /mnt
-    elif [ "$mode" = native-height-refusal ]; then
+    elif [ "$mode" = native-height-refusal ] || [ "$mode" = native-height-cut ] || [ "$mode" = native-height-mixed-cut ]; then
         indexed-cost height-seed /dev/ublkb0
         indexed-cost height-verify /dev/ublkb0
     elif [ "$mode" = native-zero-cut ]; then
@@ -453,6 +457,27 @@ if [ "$mode" = native-height-refusal ] || [ "$mode" = native-zero-cut ] || [ "$m
         echo M3B:height-original-root-reopened
         $bb umount /work
         exit 0
+    fi
+    if [ "$mode" = native-height-cut ] || [ "$mode" = native-height-mixed-cut ]; then
+        if [ "$mode" = native-height-mixed-cut ]; then
+            indexed-cost height-grow-mixed /dev/tidefs
+        else
+            indexed-cost height-grow /dev/tidefs
+        fi
+        tidefsctl block checkpoint-native
+        indexed-cost height-verify-grown /dev/tidefs
+        $bb rmmod tidefs_block_kmod
+        [ ! -e /sys/class/block/tidefs ]
+        grown=$(pool_status | $bb sed -n 's/^Root digest: //p')
+        [ "${#grown}" = 64 ] && [ "$grown" != "$old" ]
+        exec 9<"$v"
+        $bb insmod /block.ko canonical_member_fd=9 canonical_writable=1 "canonical_spec=${pool}/${member}/${dataset}/${grown}"
+        exec 9<&-
+        indexed-cost height-verify-grown /dev/tidefs
+        indexed-cost height-final /dev/tidefs
+        indexed-cost height-verify-final /dev/tidefs
+        echo M3B:native-height-final-flush-acked
+        while :; do $bb sleep 10; done
     fi
     if [ "$mode" = native-flat-promotion-cut ]; then
         indexed-cost promotion-grow /dev/tidefs

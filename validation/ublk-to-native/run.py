@@ -115,7 +115,7 @@ def main():
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'ordinary-native-refusal'))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-refusal'))
     p.add_argument('--ext4-tools', type=Path, help='directory containing mkfs.ext4 and e2fsck')
     p.add_argument('--without-index-seeding', action='store_true',
                    help='do not write outside the inner ext4 filesystem to force a radix index')
@@ -248,7 +248,8 @@ def measure_indexed(opts, dst):
 def exercise(opts, dst, profile):
     disk = dst / f'{profile}.raw'
     disk_mib = 128 if profile.startswith('compare-') or profile in ('native-flush-trace', 'native-replay-trace', 'native-checkpoint-error-cut') else 96 if profile.startswith('cost-') else 64
-    if profile in ('native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut'):
+    if profile in ('native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut',
+                   'native-height-cut', 'native-height-mixed-cut'):
         disk_mib = 128
     if profile == 'ordinary-native-refusal':
         disk_mib = 768
@@ -267,6 +268,8 @@ def exercise(opts, dst, profile):
         boot(opts, dst, disk, 'native-ext4-recovery')
     if profile == 'native-zero-cut' and not opts.expect_native_zero_refusal:
         boot(opts, dst, disk, 'native-zero-recovery')
+    if profile in ('native-height-cut', 'native-height-mixed-cut'):
+        boot(opts, dst, disk, profile.removesuffix('cut') + 'recovery')
     if profile == 'native-flat-promotion-cut':
         boot(opts, dst, disk, 'native-flat-promotion-recovery')
     if profile == 'native-checkpoint-error-cut':
@@ -303,6 +306,8 @@ def boot(opts, dst, disk, profile, expected_root=None):
             'compare-zvol-cut': b'M3B:zvol-write-flush-acked',
             'native-ext4-cut': b'M3B:native-ext4-rename-synced',
             'native-zero-cut': b'M3B:native-zero-final-flush-acked',
+            'native-height-cut': b'M3B:native-height-final-flush-acked',
+            'native-height-mixed-cut': b'M3B:native-height-final-flush-acked',
             'native-flat-promotion-cut': b'M3B:native-promotion-final-flush-acked',
             'native-checkpoint-error-cut': b'M3B:native-checkpoint-failed-and-fenced',
         }.get(profile, b'M3B:native-write-flush-acked')
@@ -380,6 +385,14 @@ def boot(opts, dst, disk, profile, expected_root=None):
             else:
                 markers += ['M3B:ext4-replace-files-exact', 'M3B:native-ext4-rename-synced',
                             'M3B-host: SIGKILL QEMU after ext4 file and directory fsync']
+    if profile in ('native-height-cut', 'native-height-mixed-cut'):
+        if lines.count('M3B:height-grown-exact blocks=2048') != 2:
+            raise SystemExit(f'height growth not verified before and after native reattach; see {console}')
+        markers = ['M3B:height-exact rows=80 blocks=2048', 'M3B:native-replayable-volume',
+                   'M3B:height-final-exact blocks=2048', 'M3B:native-height-final-flush-acked',
+                   'M3B-host: SIGKILL QEMU after block flush']
+    if profile in ('native-height-recovery', 'native-height-mixed-recovery'):
+        markers = ['M3B:height-final-exact blocks=2048', 'M3B:exit=0']
     if profile == 'native-height-refusal':
         if lines.count('M3B:height-exact rows=80 blocks=2048') != 3:
             raise SystemExit(f'height refusal did not preserve all blocks across carriers; see {console}')

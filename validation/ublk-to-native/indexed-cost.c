@@ -180,9 +180,14 @@ static int height(const char *mode, const char *path)
 {
     const int seed = !strcmp(mode, "height-seed");
     const int reject = !strcmp(mode, "height-reject");
-    const int check = !strcmp(mode, "height-verify");
-    if (!seed && !reject && !check) return 2;
-    int fd = open(path, (check ? O_RDONLY : O_RDWR | O_DSYNC) | O_DIRECT | O_CLOEXEC);
+    const int grow = !strcmp(mode, "height-grow");
+    const int mixed = !strcmp(mode, "height-grow-mixed");
+    const int final = !strcmp(mode, "height-final");
+    const int stage = !strcmp(mode, "height-verify") ? 1 :
+                      !strcmp(mode, "height-verify-grown") ? 2 :
+                      !strcmp(mode, "height-verify-final") ? 3 : 0;
+    if (!seed && !reject && !grow && !mixed && !final && !stage) return 2;
+    int fd = open(path, (stage ? O_RDONLY : O_RDWR | O_DSYNC) | O_DIRECT | O_CLOEXEC);
     if (fd < 0) fail("height open");
     uint64_t bytes;
     if (ioctl(fd, BLKGETSIZE64, &bytes) || bytes != CAPACITY) fail("height size");
@@ -194,13 +199,24 @@ static int height(const char *mode, const char *path)
         if (pwrite(fd, expected, BLOCK, (off_t)HEIGHT_BOUNDARY * BLOCK) != -1 ||
             errno != EOPNOTSUPP) fail("height expected EOPNOTSUPP");
         printf("M3B:native-height-pwrite-refused block=%u\n", HEIGHT_BOUNDARY);
+    } else if (grow || mixed || final) {
+        if (mixed) put(fd, 0, 0);
+        put(fd, HEIGHT_BOUNDARY + (final ? 32 : 0), final ? 0x92 : 0xcb);
+        if (fdatasync(fd)) fail("height grown fdatasync");
     } else {
         for (unsigned b = 0; b < CAPACITY / BLOCK; b++) {
-            memset(expected, b % 4 == 0 && b / 4 < HEIGHT_SEEDS ? b / 4 + 1 : 0, BLOCK);
+            unsigned byte = b % 4 == 0 && b / 4 < HEIGHT_SEEDS ? b / 4 + 1 : 0;
+            if (stage >= 2 && b == HEIGHT_BOUNDARY) byte = 0xcb;
+            if (stage >= 3 && b == HEIGHT_BOUNDARY + 32) byte = 0x92;
+            if (stage >= 2 && b == 0 && getenv("M3B_HEIGHT_MIXED")) byte = 0;
+            memset(expected, byte, BLOCK);
             if (pread(fd, actual, BLOCK, (off_t)b * BLOCK) != BLOCK ||
                 memcmp(expected, actual, BLOCK)) fail("height readback");
         }
-        printf("M3B:height-exact rows=%u blocks=%u\n", HEIGHT_SEEDS, CAPACITY / BLOCK);
+        if (stage == 1)
+            printf("M3B:height-exact rows=%u blocks=%u\n", HEIGHT_SEEDS, CAPACITY / BLOCK);
+        else
+            printf("M3B:height-%s-exact blocks=%u\n", stage == 2 ? "grown" : "final", CAPACITY / BLOCK);
     }
     if (close(fd)) fail("height close");
     return 0;

@@ -118,13 +118,22 @@ impl Plan {
         tip_marks: usize,
         mark_limit: usize,
     ) -> Result<usize, OpenError> {
-        if !self.chunks[..self.len]
-            .last()
-            .is_some_and(|&q| index.contains(q))
-        {
-            return Err(OpenError::ShapeChange);
-        }
-        let frames = volume_wire::indexed_path_frames(index, &self.chunks[..self.len])
+        let dirty = &self.chunks[..self.len];
+        let max = *dirty.last().ok_or(GraphError::InvalidGraph)?;
+        let top = if index.contains(max) {
+            index
+        } else {
+            Node::for_tip(max)
+        };
+        let frames =
+            volume_wire::indexed_path_frames(top, dirty).ok_or(GraphError::InvalidGraph)?;
+        // Count newly keyed base-zero children not already charged by a
+        // dirty path. The new manifest itself is included in the three roots.
+        let clean_spine = (index.level..top.level)
+            .filter(|&level| Node::containing(level, dirty[0]).base != 0)
+            .count() as u64;
+        let frames = frames
+            .checked_add(clean_spine)
             .ok_or(GraphError::InvalidGraph)?;
         reserve(frames, frontier, end, tip_marks, mark_limit)
     }
@@ -495,18 +504,30 @@ impl<P: ExclusiveMember> CleanWriter<P> {
         let (manifest, next_index) = match (self.index, staged, removed.is_empty()) {
             (index, 0, true) => (self.volume.manifest, index),
             (Some(index), _, true) => {
+                let tip = Node::for_tip(
+                    edits[..plan.len]
+                        .iter()
+                        .flatten()
+                        .last()
+                        .ok_or(GraphError::InvalidGraph)?
+                        .frame
+                        .key
+                        .ordinal,
+                );
+                let tip = if tip.level > index.level { tip } else { index };
                 let (manifest, replaced) = IndexEdit {
                     volume: self.volume,
                     g,
                     edits: &edits[..plan.len],
                     insert: true,
+                    graft: (tip != index).then_some((index, self.volume.manifest)),
                     removed,
                     hash,
                 }
                 .rewrite(
-                    index,
+                    tip,
                     true,
-                    Some(self.volume.manifest),
+                    (tip == index).then_some(self.volume.manifest),
                     work.map,
                     scratch,
                     &mut batch,
@@ -514,7 +535,7 @@ impl<P: ExclusiveMember> CleanWriter<P> {
                 if replaced != staged {
                     return Err(GraphError::InvalidGraph.into());
                 }
-                (manifest.ok_or(GraphError::InvalidGraph)?, Some(index))
+                (manifest.ok_or(GraphError::InvalidGraph)?, Some(tip))
             }
             (Some(index), _, false) => stage_index_removal(
                 self.volume,
@@ -607,10 +628,9 @@ fn stage_index_removal(
         return stage_merged_flat(volume, edits, pages, scratch, batch, g, hash);
     }
     let tip = Node::for_tip(max.ok_or(GraphError::InvalidGraph)?);
-    if tip.level > index.level {
-        return Err(GraphError::InvalidGraph);
-    }
-    let prior = if tip == index {
+    let prior = if tip.level > index.level {
+        None
+    } else if tip == index {
         Some(volume.manifest)
     } else {
         left[tip.level as usize]
@@ -620,6 +640,7 @@ fn stage_index_removal(
         g,
         edits: dirty,
         insert: true,
+        graft: (tip.level > index.level).then_some((index, volume.manifest)),
         removed,
         hash,
     }
@@ -696,6 +717,7 @@ fn stage_merged_flat(
             g,
             edits: rows,
             insert: true,
+            graft: None,
             removed: &[],
             hash,
         }
@@ -797,9 +819,34 @@ mod sparse_tests {
             plan.frames(top, frontier, end, 100, 199 + frames),
             Err(OpenError::NoSpace)
         );
+        // A dirty path through base zero already charges the old root.
         assert_eq!(
             plan.frames(Node::for_tip(0), frontier, end, 100, 200 + frames),
-            Err(OpenError::ShapeChange)
+            Ok(frames)
+        );
+    }
+
+    #[test]
+    fn charges_each_clean_left_spine_page_before_growth() {
+        let q = 32768;
+        let index = Node::for_tip(0);
+        let plan = Plan::touched(core::iter::once(q * CHUNK)).unwrap();
+        let tip = Node::for_tip(q);
+        let dirty = &plan.chunks[..plan.len];
+        assert_eq!(dirty, &[q, q + 1]);
+        let frames = volume_wire::indexed_path_frames(tip, dirty).unwrap() as usize + 2;
+        let end = LABEL_AREA_BYTES + frames as u64 * BLOCK;
+        assert_eq!(
+            plan.frames(index, LABEL_AREA_BYTES, end, 100, 200 + frames),
+            Ok(frames)
+        );
+        assert_eq!(
+            plan.frames(index, LABEL_AREA_BYTES, end - BLOCK, 100, 200 + frames),
+            Err(OpenError::NoSpace)
+        );
+        assert_eq!(
+            plan.frames(index, LABEL_AREA_BYTES, end, 100, 199 + frames),
+            Err(OpenError::NoSpace)
         );
     }
 }
