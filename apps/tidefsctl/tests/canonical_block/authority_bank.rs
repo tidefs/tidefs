@@ -220,3 +220,112 @@ fn exercise(grouped: bool, fault: bool) {
     assert!(v.read_volume_snapshot(VOL, [9; 16], 0, img.len()).unwrap() == img);
     eprintln!("bank: grouped={grouped} snapshot pinned slot 0, slot 1 replaced eight times, source offset {source} reused; 96 writes, {retries} refusals on same FD; cold live and snapshot exact at {tip}");
 }
+
+#[test]
+#[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
+fn owned_stage_can_be_replaced_after_the_live_cut_advances() {
+    let (f, vol) = Fixture::with_slots(192, Some(2));
+    let (mut srv, dev, fd) = f.attach(vol["generation"].as_u64().unwrap(), vol["root_digest"].as_str().unwrap());
+    let rdev = fd.metadata().unwrap().rdev();
+    let seq = format!("/sys/dev/block/{}:{}/diskseq", libc::major(rdev), libc::minor(rdev));
+    let diskseq = fs::read_to_string(&seq).unwrap();
+    let st = f.job("status", None);
+    let token = st["instance"].as_str().unwrap();
+    let recycle = |want| {
+        f.job("recycle-one", Some(token));
+        f.wait(want)["generation"].as_u64().unwrap()
+    };
+    let write = |v| fd.write_all_at(&Page([v; 4096]).0, 0).unwrap();
+    let zero = f.tier.join("tidefs-bank-0.tpack");
+    let one = f.tier.join("tidefs-bank-1.tpack");
+    let stage = f.tier.join(".tidefs-bank-stage-1");
+    write(0x11);
+    let captured = recycle("complete");
+    f.snap(&"09".repeat(16), token, captured);
+    let pinned = fs::read(&zero).unwrap();
+    write(0x22);
+    fs::write(&one, b"foreign destination").unwrap();
+    let conflict = fs::metadata(&one).unwrap().ino();
+    let cut = recycle("failed");
+    assert_eq!(cut, captured + 2);
+    assert_eq!(fs::metadata(&one).unwrap().ino(), conflict);
+    assert_eq!(fs::read(&one).unwrap(), b"foreign destination");
+    let stale = File::open(&stage).unwrap();
+    assert!(tidefs_linux_fsverity::enforced(&stale).unwrap());
+    let mut stale_bytes = [0; 8192];
+    stale.read_exact_at(&mut stale_bytes, 0).unwrap();
+    write(0x33);
+    let prior = fs::read(&f.member).unwrap();
+    assert_eq!(recycle("failed"), cut + 1);
+    assert_eq!(fs::metadata(&one).unwrap().ino(), conflict);
+    assert_eq!(fs::read(&stage).unwrap(), stale_bytes);
+    assert_eq!(fs::read(&f.member).unwrap(), prior);
+    fs::remove_file(&one).unwrap();
+
+    // The writer's old stage cannot authorize unlink of a substitute.
+    let moved = f.tier.join("held-stage");
+    fs::rename(&stage, &moved).unwrap();
+    fs::write(&stage, &stale_bytes).unwrap();
+    let substitute = fs::metadata(&stage).unwrap().ino();
+    assert_eq!(recycle("failed"), cut + 1);
+    assert_eq!(fs::metadata(&stage).unwrap().ino(), substitute);
+    assert_eq!(fs::read(&f.member).unwrap(), prior);
+    fs::remove_file(&stage).unwrap();
+    fs::rename(&moved, &stage).unwrap();
+
+    f.job("recycle-one", Some(token));
+    let end = Instant::now() + Duration::from_secs(8);
+    let published = loop {
+        let status = f.job("status", None);
+        match status["state"].as_str() {
+            Some("complete") => break status["generation"].as_u64().unwrap(),
+            Some("pending") if Instant::now() < end => thread::sleep(Duration::from_millis(5)),
+            _ => panic!("a superseded stage blocked the live writer: {status}"),
+        }
+    };
+    assert_eq!(published, cut + 2);
+    assert_eq!(stale.metadata().unwrap().nlink(), 0);
+    assert!(!stage.exists());
+    assert_ne!(fs::metadata(&one).unwrap().ino(), stale.metadata().unwrap().ino());
+    assert_eq!(fs::read(&zero).unwrap(), pinned);
+    let replacement = fs::read(&one).unwrap();
+    let mut sources = prior.chunks_exact(4096).enumerate().filter(|(_, b)| *b == &replacement[4096..]);
+    let source = sources.next().unwrap().0 * 4096;
+    assert!(sources.next().is_none());
+    assert_eq!(&fs::read(&f.member).unwrap()[source..source + 4096], &replacement[4096..]);
+    let mut page = Page([0; 4096]);
+    for i in 1..=96 {
+        let end = Instant::now() + Duration::from_secs(8);
+        loop {
+            match fd.write_at(&Page([i; 4096]).0, 16384) {
+                Ok(4096) => break,
+                Err(e) if e.raw_os_error() == Some(libc::ENOSPC) && Instant::now() < end => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                other => panic!("churn: {other:?}"),
+            }
+        }
+        fd.read_exact_at(&mut page.0, 0).unwrap();
+        assert_eq!(page.0, [0x33; 4096]);
+    }
+    assert_eq!(fs::read_to_string(&seq).unwrap(), diskseq);
+    let tip = f.job("status", None)["generation"].as_u64().unwrap();
+    assert_eq!(tip, published + 96);
+    let after = fs::read(&f.member).unwrap();
+    assert_eq!(after.len(), prior.len());
+    assert_ne!(&after[source..source + 4096], &replacement[4096..]);
+    srv.0.kill().unwrap();
+    assert_eq!(srv.0.wait().unwrap().signal(), Some(9));
+    drop(fd);
+    drop(dev);
+    let reader = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
+    let view = reader.recover_pool(tip).unwrap();
+    let mut expected = [0; 20480];
+    expected[..4096].fill(0x33);
+    expected[16384..].fill(96);
+    assert_eq!(view.read_volume(VOL, 0, expected.len()).unwrap(), expected);
+    expected[..4096].fill(0x11);
+    expected[16384..].fill(0);
+    assert_eq!(view.read_volume_snapshot(VOL, [9; 16], 0, expected.len()).unwrap(), expected);
+    eprintln!("stage retry: source {source} overwritten, original diskseq retained, cold live and snapshot exact at {tip}");
+}
