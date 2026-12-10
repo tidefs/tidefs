@@ -353,3 +353,49 @@ Proof. destruct selected, bl, br, el, er; simpl; intuition discriminate. Qed.
 Print Assumptions unsealed_handoff_preserves_selection_or_refuses.
 Print Assumptions pending_or_unverified_handoff_never_reclaims.
 Print Assumptions two_existing_full_barriers_and_readbacks_required.
+
+(* One new receiptless row outside the combined prepare prefix. Skipping
+   its local append sync never makes it an attachment. The strict prepare
+   crosses the same member's full barrier after both ordinary writes, then
+   reads the exact pending row and the exact prefix. A partial write may be
+   absent after a cut, survive exactly, or prevent recovery; durability and
+   parsing of the actual member frames are assumptions outside this model. *)
+Inductive pending_tail := NoPendingRow | ExactPendingRow | UnreadablePendingTail.
+
+Definition recover_before_mirror_selection tail :=
+  match tail with
+  | NoPendingRow | ExactPendingRow => Previous
+  | UnreadablePendingTail => Refuse
+  end.
+
+Definition authorize_pending_reclaim (tail : pending_tail) : bool :=
+  match tail with NoPendingRow | ExactPendingRow | UnreadablePendingTail => false end.
+
+Definition strict_prepare_result (tail : pending_tail) full_barrier prefix_exact :=
+  match tail with
+  | ExactPendingRow => if full_barrier && prefix_exact then Verified else Failed
+  | _ => Failed
+  end.
+
+Theorem unselected_pending_append_cannot_replace_or_reclaim tail :
+  (recover_before_mirror_selection tail = Previous \/
+   recover_before_mirror_selection tail = Refuse) /\ authorize_pending_reclaim tail = false.
+Proof. destruct tail; simpl; auto. Qed.
+
+Lemma strict_prepare_verified_requires_pending_and_prefix tail barrier prefix :
+  strict_prepare_result tail barrier prefix = Verified ->
+  tail = ExactPendingRow /\ barrier = true /\ prefix = true.
+Proof. destruct tail, barrier, prefix; simpl; intuition discriminate. Qed.
+
+Theorem both_pending_rows_and_prefixes_are_verified_before_selection worker joined l r lb rb lp rp :
+  may_consume_joins worker joined (strict_prepare_result l lb lp) (strict_prepare_result r rb rp) = true ->
+  (worker = true -> joined = true) /\ l = ExactPendingRow /\ r = ExactPendingRow /\
+  lb = true /\ rb = true /\ lp = true /\ rp = true.
+Proof.
+  intros H. apply parallel_prepare_never_selects_with_unjoined_or_failed_work in H.
+  destruct H as [J [L R]].
+  apply strict_prepare_verified_requires_pending_and_prefix in L, R. tauto.
+Qed.
+
+Print Assumptions unselected_pending_append_cannot_replace_or_reclaim.
+Print Assumptions both_pending_rows_and_prefixes_are_verified_before_selection.
