@@ -10710,6 +10710,10 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, host write lane for mounted EC appends:** send
+exact staged member bytes through the host write pool. Keep offset
+allocation, durable receipt checks and root selection with the owner.
+
 **Cross-Pool EC readback capacity, private candidate:** two independent
 mounted Linux FUSE `2+1` Pools shared one host provider. In two runs with
 two read workers, Pool B completed `fsync` before Pool A's held member
