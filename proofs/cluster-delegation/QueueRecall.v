@@ -30,6 +30,40 @@ Theorem queued_writer_still_needs_each_release b w t h g es : holds b h g ->
 Proof. intros (r & I & W & G) H. apply writer_waits_for_each_committed_return; auto.
  exists (closed r); split; [now apply in_map|split;assumption]. Qed.
 
+(* Principal abstracts the exact TLS leaf and holder scope, including its
+   incarnation. A confirmed request is an applied recall, not a local drain
+   or the submission of a return. A lost reply can hide a committed recall. *)
+Definition planned_recall b caller target g majority report : book * bool :=
+ if majority && (caller =? target) && existsb (exact target g) (rows b)
+ then (start_recall b target g, report) else (b, false).
+
+Theorem planned_confirmation_needs_exact_live_grant b c h g majority report :
+ snd (planned_recall b c h g majority report) = true ->
+ majority = true /\ c = h /\ holds b h g.
+Proof.
+ unfold planned_recall. destruct (_ && _) eqn:E; [|discriminate]. intros _.
+ apply andb_true_iff in E as [A B]. apply andb_true_iff in A as [M C].
+ apply Nat.eqb_eq in C. apply existsb_exists in B as (r & I & R).
+ unfold exact in R. apply andb_true_iff in R as [W G].
+ apply Nat.eqb_eq in W,G. repeat split; auto. now exists r.
+Qed.
+
+Theorem planned_recall_preserves_every_blocker b c h g majority report w s :
+ holds b w s -> holds (fst (planned_recall b c h g majority report)) w s.
+Proof.
+ unfold planned_recall. destruct (_ && _); simpl; auto.
+ intros (r & I & W & G). exists (mark h g r). split; [now apply in_map|].
+ unfold mark. now destruct (exact h g r).
+Qed.
+
+Theorem planned_recall_never_closes_another_grant b c h g majority report r :
+ In r (rows b) -> exact h g r = false ->
+ In r (rows (fst (planned_recall b c h g majority report))).
+Proof.
+ intros I E. unfold planned_recall. destruct (_ && _); simpl; auto.
+ apply in_map_iff. exists r; split; auto. unfold mark. now rewrite E.
+Qed.
+
 (* One authenticated queue sequence, projected out of the committed ledger.
    Fresh means admissible next sequence, not arbitrary absent history. Other
    sequences cannot reset this projection: once superseded it stays Past.
