@@ -85,11 +85,11 @@ Print Assumptions exhausted_idle_read_budget_stops.
    previous history at this frontier, including its initial absence.
    Other outcomes cannot erase an earlier terminal refusal. *)
 Inductive checkpoint_observation :=
-  IncompletePredecessor | IncompletePoolPlanningRead | OtherOutcome.
+  IncompletePredecessor | IncompletePoolPlanningRead | IncompleteRelocationSource | OtherOutcome.
 
 Definition finish_attempt {A : Type} (previous marked : option A) observed :=
   match observed with
-  | IncompletePredecessor | IncompletePoolPlanningRead => previous
+  | IncompletePredecessor | IncompletePoolPlanningRead | IncompleteRelocationSource => previous
   | OtherOutcome => marked
   end.
 
@@ -115,3 +115,13 @@ Print Assumptions unobserved_predecessor_does_not_spend_an_idle_attempt.
 Print Assumptions incomplete_predecessor_preserves_exact_earlier_attempts.
 Print Assumptions terminal_checkpoint_does_not_reopen_attempt.
 Print Assumptions interrupted_pool_planning_restores_only_that_attempt.
+
+(* Source reads occur before the selecting barrier. Any earlier staged
+   copies are disjoint from the predecessor (RawRelocationStaging).
+   Retry starts a new plan and does not inherit their install witnesses. *)
+Theorem incomplete_relocation_source_preserves_exact_earlier_attempts
+    (previous marked : option (list nat)) :
+  finish_attempt previous marked IncompleteRelocationSource = previous.
+Proof. reflexivity. Qed.
+
+Print Assumptions incomplete_relocation_source_preserves_exact_earlier_attempts.
