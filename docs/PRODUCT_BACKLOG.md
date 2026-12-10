@@ -14299,12 +14299,29 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
-**Taken — session six, foreground standalone ublk signal with Linux openers.**
-Check the ordinary named attach owner's signal-driven stop on a kernel with
-`TRY_STOP_DEV`: retain the live disk and Pool ownership while the kernel
-reports a busy opener, then drain and verify exact cold reopen once it closes.
-This does not change `pool export` refusal, mounted or delegated authority,
-standalone startup admission, or the durable-write protocol.
+**Foreground standalone ublk keeps serving while signal shutdown is busy.**
+The installed `d96360d00` control removed the disk after `SIGTERM` even with
+an open block descriptor. `c5d0e7fb1` sends the signal request through the
+existing `TRY_STOP_DEV` worker and starts drain only after Linux stops the
+disk. Ordinary `pool export` still returns `EBUSY`. Kernels without safe stop
+still require the operator to close all block users before signaling.
+
+The exact default Nix install from `de4914ab84e60e555e0088a9c809fc3c056df78f`
+(CLI SHA-256 `52eeb3a4e9f032cc2360c53ca10286cee1bab77dda7cd23cff8a35f4c49e7b80`)
+passed the [raw inventory and shutdown check](../validation/power-cut/README.md#named-ublk-refuse-io-on-a-fenced-pool-owner)
+on Linux `7.0.0-44-generic`. After a VM cut, it kept the same disk serving
+past the drain deadline, refused `pool export` with `EBUSY`, and synced a
+new direct write through the descriptor held before the signal. Once that
+descriptor closed, the owner exited successfully, removed both ublk nodes,
+and left the Pool `EXPORTED`. A third boot recovered the last acknowledged
+page and its guard exactly. The same build recovered interrupted startup
+before slot allocation and after kernel start but before publication.
+[`ServeSignal.v`](../proofs/host-device/ServeSignal.v) checks the stop and
+close ordering, assuming the kernel excludes openers on successful safe stop.
+No on-media or write-barrier change; this is not physical power-loss or
+performance evidence.
+Gate log SHA-256: `5628c7f78493453c8fce1b822a637704a84bcf610dddf27bf1ad47033d234c14`
+and `fa71ff69a4dfcb6b709a230536c9e1a1d5f4a02d96282d2dbbe886ebd387d5f1`.
 
 **Foreground standalone ublk drains on `SIGTERM` after recovery.** The
 installed `a9e516c7e` control had two unmasked checksum workers after a VM
