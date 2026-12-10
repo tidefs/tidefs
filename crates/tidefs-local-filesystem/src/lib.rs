@@ -408,7 +408,8 @@ use tidefs_local_object_store::{
 };
 use tidefs_orphan_index::OrphanIndex;
 pub use tidefs_pool_runtime::ExternalMutationDeadline;
-use tidefs_pool_runtime::{DatasetRootKind, PoolRuntime, PoolRuntimeError};
+use tidefs_local_object_store::pool::RawReceiptIdentity;
+use tidefs_pool_runtime::{DatasetRootKind, DatasetRootRef, PoolRuntime, PoolRuntimeError};
 #[cfg(feature = "quorum-write")]
 use tidefs_quorum_write_runtime::{QuorumConfig, QuorumObjectStore};
 #[cfg(feature = "policy-observation")]
@@ -2235,6 +2236,14 @@ pub struct IdleReclaimSlice {
     pub preparing: bool,
 }
 
+/// A live verified base for memory-only intent admission, never publication.
+#[derive(Debug)]
+struct GroupedIntentAnchor {
+    root: DatasetRootRef,
+    birth: RawReceiptIdentity,
+    anchor: IntentLogRootAnchor,
+}
+
 #[derive(Debug)]
 pub struct FilesystemDatasetEngine {
     mounted_reclaim_cursor: Option<ReclaimObjectKey>,
@@ -2298,6 +2307,7 @@ pub struct FilesystemDatasetEngine {
     /// Per-mutation delta recording old values of modified objects.
     /// Used for O(dirty) rollback instead of O(all) state clone.
     intent_log: IntentLog,
+    grouped_intent_anchor: Option<GroupedIntentAnchor>,
     /// Latest local write/barrier ack receipts emitted for sync-style callers.
     ack_receipts: LocalAckReceiptLedger,
     /// Metadata-level intent-log buffer for crash-safe namespace operations
@@ -6469,6 +6479,7 @@ impl PoolDatasetOwner {
             buffered_space: BTreeMap::new(),
             dirty_set: DirtySet::default(),
             intent_log,
+            grouped_intent_anchor: None,
             ack_receipts: LocalAckReceiptLedger::new(),
             intent_log_buffer: None,
             commit_group: CommitGroupStateMachine::with_starting_commit_group(
@@ -16359,8 +16370,7 @@ impl PoolDatasetOwner {
         parent_change_time: i64,
     ) -> Result<IntentLogReplyState> {
         self.ensure_mutation_allowed("record grouped namespace create intent")?;
-        let committed_root = self.selected_committed_root_summary()?;
-        let root_anchor = IntentLogRootAnchor::from_committed_root_summary(&committed_root);
+        let root_anchor = self.grouped_intent_anchor()?;
         // The create entry header carries the exact parent mtime and ctime.
         let timestamp_ns = parent_change_time as u64;
         MountedMetadataIntentRawStateAuthority::raw_metadata_only(
@@ -16408,8 +16418,7 @@ impl PoolDatasetOwner {
         updated_inode: &InodeRecord,
     ) -> Result<IntentLogReplyState> {
         self.ensure_mutation_allowed("record grouped metadata setattr intent")?;
-        let committed_root = self.selected_committed_root_summary()?;
-        let root_anchor = IntentLogRootAnchor::from_committed_root_summary(&committed_root);
+        let root_anchor = self.grouped_intent_anchor()?;
         let timestamp_ns = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -16430,9 +16439,11 @@ impl PoolDatasetOwner {
     /// can coalesce entries without waiting for the next explicit sync.
     pub fn flush_intent_log_if_needed(&mut self) -> Result<bool> {
         self.ensure_mutation_allowed("flush mounted intent log")?;
-        self.filesystem
-            .intent_log
-            .flush_if_needed(self.store.pool_mut().raw_primary_store_mut())
+        if !self.filesystem.intent_log.should_flush() {
+            return Ok(false);
+        }
+        self.flush_mounted_intents(false)?;
+        Ok(true)
     }
 
     /// Return the current pending (unflushed) intent log entry count.
@@ -16635,9 +16646,7 @@ impl PoolDatasetOwner {
             .intent_log
             .has_pending_data_for_inode(attr.inode_id)
         {
-            self.filesystem
-                .intent_log
-                .flush_and_sync(self.store.pool_mut().raw_primary_store_mut())?;
+            self.flush_mounted_intents(true)?;
             // Flushed intent-log entries remain replayable until the
             // do_commit() below publishes their replacement root.
             self.store
@@ -16885,9 +16894,7 @@ impl PoolDatasetOwner {
             .intent_log
             .has_pending_data_for_inode(inode_id)
         {
-            self.filesystem
-                .intent_log
-                .flush_and_sync(self.store.pool_mut().raw_primary_store_mut())?;
+            self.flush_mounted_intents(true)?;
             self.filesystem
                 .fsync_stats
                 .fsync_intent_log_fast_path_count
@@ -17072,9 +17079,7 @@ impl PoolDatasetOwner {
             .intent_log
             .has_pending_namespace_for_dir(attr.inode_id)
         {
-            self.filesystem
-                .intent_log
-                .flush_and_sync(self.store.pool_mut().raw_primary_store_mut())?;
+            self.flush_mounted_intents(true)?;
             self.filesystem
                 .fsync_stats
                 .fsync_intent_log_fast_path_count
@@ -18007,6 +18012,49 @@ impl PoolDatasetOwner {
             }
             // Clear the metadata intent-log buffer if present.
             self.filesystem.intent_log_buffer = None;
+        }
+    }
+
+    fn grouped_intent_anchor(&mut self) -> Result<IntentLogRootAnchor> {
+        let dataset = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
+        let witness = self.store.dataset_root(dataset).and_then(|root| {
+            self.store
+                .pool()
+                .raw_receipt_identity(DeviceIoClass::Data, root.object_key)
+                .map(|birth| (*root, birth))
+        });
+        let cached = self.filesystem.grouped_intent_anchor.take();
+        if self.filesystem.intent_log.next_append_is_memory_only() {
+            if let Some(cached) =
+                cached.filter(|cached| witness == Some((cached.root, cached.birth)))
+            {
+                let anchor = cached.anchor.clone();
+                self.filesystem.grouped_intent_anchor = Some(cached);
+                return Ok(anchor);
+            }
+        }
+        let root = self.selected_committed_root_summary()?;
+        let anchor = IntentLogRootAnchor::from_committed_root_summary(&root);
+        self.filesystem.grouped_intent_anchor = witness.map(|(root, birth)| GroupedIntentAnchor {
+            root,
+            birth,
+            anchor: anchor.clone(),
+        });
+        Ok(anchor)
+    }
+
+    fn flush_mounted_intents(&mut self, sync: bool) -> Result<()> {
+        // A raw birth is not a new disk read. Recheck the selected base
+        // before making any memory-only admission durable.
+        self.filesystem.grouped_intent_anchor = None;
+        if self.filesystem.intent_log.pending_flush_count() != 0 {
+            self.selected_committed_root_summary()?;
+        }
+        let store = self.store.pool_mut().raw_primary_store_mut();
+        if sync {
+            self.filesystem.intent_log.flush_and_sync(store)
+        } else {
+            self.filesystem.intent_log.flush(store)
         }
     }
 

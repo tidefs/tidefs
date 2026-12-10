@@ -1226,6 +1226,22 @@ impl IntentLog {
         })
     }
 
+    /// Reusing prior root verification is safe only when this append does
+    /// not touch storage. Use the same boundaries as `append`.
+    pub(crate) fn next_append_is_memory_only(&self) -> bool {
+        !self.has_log_device()
+            && !self.at_entry_pressure()
+            && !self.next_entry_fills_batch()
+    }
+
+    fn at_entry_pressure(&self) -> bool {
+        self.entries.len() >= self.config.pressure_depth_threshold
+    }
+
+    fn next_entry_fills_batch(&self) -> bool {
+        self.pending_flush_count().saturating_add(1) >= self.config.max_batch_entries
+    }
+
     /// Append an entry to the in-memory log.
     ///
     /// The entry is queued for group-commit. It will be flushed to durable
@@ -1245,7 +1261,7 @@ impl IntentLog {
     ) -> Result<bool> {
         self.ensure_usable()?;
         // Pressure admission: if log depth exceeds threshold, emit fallback
-        if self.entries.len() >= self.config.pressure_depth_threshold {
+        if self.at_entry_pressure() {
             let fallback = IntentLogEntry {
                 entry_id: self.next_entry_id,
                 entry_kind: IntentLogEntryKind::PressureFallback,
@@ -1309,6 +1325,7 @@ impl IntentLog {
         // Track batch start time for adaptive flush interval tuning.
         let was_empty_batch = self.entries.len() == self.flushed_entry_count;
 
+        let flush_after_append = self.next_entry_fills_batch();
         self.next_entry_id += 1;
         // Main-store write is deferred to flush() for group commit.
         self.entries.push(entry);
@@ -1318,8 +1335,7 @@ impl IntentLog {
         }
 
         // Auto-flush when batch reaches threshold
-        let batch_len = self.entries.len().saturating_sub(self.flushed_entry_count);
-        if batch_len >= self.config.max_batch_entries {
+        if flush_after_append {
             self.flush(store)?;
         }
 
@@ -1549,18 +1565,6 @@ impl IntentLog {
             return 0;
         }
         total / weight_sum
-    }
-
-    /// Flush if the batch is non-empty and the flush interval has elapsed.
-    /// Returns Ok(true) if a flush was performed, Ok(false) if no flush was
-    /// needed, or an error.
-    pub fn flush_if_needed(&mut self, store: &mut LocalObjectStore) -> Result<bool> {
-        if self.should_flush() {
-            self.flush(store)?;
-            Ok(true)
-        } else {
-            Ok(false)
-        }
     }
 
     /// Flush any batched entries and sync to durable storage.
