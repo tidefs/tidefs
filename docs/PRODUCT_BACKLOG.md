@@ -982,9 +982,13 @@ the read returned exact bytes during a held FUSE member barrier. On
 `3963af3ba` and with one uncovered block it waited. The FUSE writer did
 not reply early. Direct reads and reopen verified exact bytes.
 
-**Taken — mounted ublk cross-leaf reads fully covered by pending edits (snajpagent):**
-serve both halves from the live export before entering the Pool owner, or
-use the authenticated path if either leaf lacks an edit for a requested block.
+**Mounted ublk cross-leaf reads fully covered by pending edits:** a read of
+up to 64 KiB can cross a leaf boundary without entering the Pool owner if
+the live export has an edit for every block. In the
+[Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+the read returned the exact overwrite and tombstone during a held FUSE
+member barrier. On `9212d6b99` and with an uncovered block it waited. The
+FUSE writer did not reply early, and direct readback and reopen were exact.
 
 **Mounted ublk reads disjoint from pending edits:** in the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
