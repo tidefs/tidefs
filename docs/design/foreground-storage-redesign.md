@@ -1805,11 +1805,47 @@ repeat the extra work on every read.
 checks the measured proposal gate, including matched completed demand,
 positive margin, and an adequate cheaper alternative blocking a tier move.
 It assumes the measurements and forecast bounds; it does not estimate
-confidence or authorize a grant or locator. Stop new optional work under
-pressure. Keep charges until I/O, grants, or retirement actually finish.
-Reversing a selected move requires a new, independently authorized commit.
-The model does not check feedback timing or hysteresis. Required repair
-is not an optional move and does not need to pass a payback test.
+confidence or authorize a grant or locator.
+
+#### Require fresh demand after a change
+
+Retain at most the last two completed windows per entry in the bounded
+sample table. Bind the entry to the candidate action and direction, exact
+source view, owner incarnation, policy, topology, and measured workload.
+If the table cannot hold the entry, leave the ordinary route in place.
+Use the owner's monotonic clock and consecutive window numbers, including
+failed and incomplete windows. For a new read grant or tier move, require
+two consecutive, nonoverlapping passing windows in that same scope. Check
+both against a predeclared age limit at acceptance, not only when the
+sampler posts them. A failed or missing window breaks the streak. Do not
+start more trial work to rescue an expired window. This gate does not delay
+serving an already authorized hit or using the ordinary route.
+
+Accept a proposal and consume its two windows in one owner interval, with
+current credit and no conflicting optional action in flight for that source.
+Changing direction does not free an in-flight slot or its charges. On
+refusal, keep the ordinary route. Once accepted, neither window can
+authorize another attempt, even if the action fails. Keep credit charged
+until I/O, grant recall, or retirement actually finishes. Pressure
+immediately stops new optional work; restart observation
+only after pressure drops below the low watermark and any accepted work
+settles. A new owner, source, policy, topology, or direction discards the old
+windows rather than reinterpreting them. After a selection, drain, or
+pressure recovery, start the next windows after a configured positive
+cooldown. A selected move is neither undone nor refunded by this gate:
+reversal requires new evidence and a separately authorized commit. Required
+repair is not optional and does not wait for this observation cycle.
+
+[AdaptiveFeedbackWindow.v](../../proofs/local-root/AdaptiveFeedbackWindow.v)
+checks the acceptance rule, including the recovery cut and the consumed
+window boundary. It assumes the caller supplies the current scope, pressure
+and in-flight state, the monotonic timestamps, the post-cooldown cut, and
+the measured result of each window. It does not choose thresholds or grant
+authority. Keep sampling off the owner and request path except for bounded
+counter updates and the final admission check. This trades slower promotion
+for less grant churn and fewer speculative copies. Set no optional policy
+by default until a real carrier shows that sustained reuse pays for the
+extra observation and drain work.
 
 On small hosts, a zero optional budget keeps normal reads and recovery
 working without another service or accelerator. On many-host workloads,
