@@ -2658,6 +2658,42 @@ preserve file/directory fsync and exact owner-cut recovery. This is the healthy
 filesystem write path, not shared admission, full-member export, named-volume
 flush, or physical reuse.
 
+**Matched guest cuts on the first 128 Linux source files.** Installed
+`33bca8c2` and OpenZFS 2.2.2 used the same Linux guest and sparse file-backed
+storage. The writer called `fsync` before each of 128 closes and then synced
+eight directories, including the mount root. After the last acknowledgement,
+the controller killed QEMU without an export. On a fresh guest, each of the
+six runs verified 135 paths and 631,857 bytes twice. This slice has no symlinks.
+OpenZFS used `sync=standard`, checksums on, compression and atime off; both
+used QEMU `cache=none` with flushes enabled.
+
+Through the last sync, TideFS took 18.359/9.457/9.040 s (median 9.457 s)
+and OpenZFS took 1.888/1.513/1.004 s (median 1.513 s), about 6.25× apart.
+Order was TideFS/OpenZFS/OpenZFS/TideFS/TideFS/OpenZFS. This is a guest cut,
+not physical power loss or a full-archive result. The full-unpack gate remains
+closed. Comparison log SHA-256:
+`2a6e5309f274ecab07d94867277aadefff21320774ee0750963d86ae997f8317`.
+
+A separate outer-guest owner-cut trace on the same installed build found
+14 backing-file sync calls inside 127 of 128 file `fsync` callbacks, despite
+no final Runtime sync after any of the 135 canonical publications. Backing
+sync calls occupied 3.524 of the 5.359 s inside file callbacks; they are
+syscalls, not a count of physical flushes. Part of that work occurs while
+publishing independent dataset usage after root selection. Trace summary
+SHA-256: `825fc612efba315c0b0dbdc08f0a651286fabce2c755c7281a8b2e8893268168`.
+
+**Taken — session eight, select filesystem usage with its root.** Fix
+stale logical and accounted physical usage on local mounted recovery by
+publishing checked dataset counters with the authenticated filesystem
+transaction. Use the existing [accounting recovery constraint](../validation/performance/hosted-ec/ACCOUNTING-CUT.md)
+and [selection model](../proofs/local-root/SelectedFilesystemAccounting.v).
+Inventory every current filesystem producer and reader before choosing the
+encoding. Preserve the selected reservation index, admission, and sync error
+behavior. Test both sides of selection for growth, shrink, and an independent
+named dataset. Remove the post-selection counter write only after its consumers
+use the selected accounting. This does not claim Store reclaim or raw selector
+changes, hosted EC worker throughput, or overwrite intent admission.
+
 **Do not ship the singleton virtual-ring shortcut.** The Linux default
 candidate `9bd0335d` used the same placement eligibility, selected target,
 receipt, and member barrier as `01022d62`. In three alternating runs each
