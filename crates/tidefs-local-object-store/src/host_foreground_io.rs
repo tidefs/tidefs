@@ -507,6 +507,10 @@ impl PendingWrite {
         }
     }
 
+    pub(crate) fn is_complete(&self) -> bool {
+        matches!(self.handoff, WriteHandoff::Complete)
+    }
+
     pub(crate) fn check_post_ready(&mut self) -> io::Result<bool> {
         match &mut self.handoff {
             WriteHandoff::Unposted { retry: Some(retry), .. } => retry.expired(),

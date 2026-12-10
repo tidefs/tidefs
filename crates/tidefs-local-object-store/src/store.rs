@@ -8266,7 +8266,7 @@ impl LocalObjectStore {
             && record.payload == payload).then_some(loc.sequence))
     }
 
-    fn verify_raw_canonical_prepare(&self, sequence: u64, payload: &[u8]) -> Result<(ObjectLocation, raw_receipt_selection::ReceiptBirth)> {
+    pub(crate) fn verify_raw_canonical_prepare(&self, sequence: u64, payload: &[u8]) -> Result<(ObjectLocation, raw_receipt_selection::ReceiptBirth)> {
         self.ensure_writable("select prepared canonical receipt")?;
         if self.prepublication_tail_verification_deferred {
             return Err(StoreError::InvalidOptions {
@@ -8298,7 +8298,7 @@ impl LocalObjectStore {
     }
 
     #[cfg(target_os = "linux")]
-    fn begin_raw_canonical_selection(&mut self, sequence: u64, payload: &[u8]) -> Result<Option<PendingRawSelection>> {
+    pub(crate) fn begin_raw_canonical_selection(&mut self, sequence: u64, payload: &[u8]) -> Result<Option<PendingRawSelection>> {
         let Some(host) = self.host_io() else { return Ok(None); };
         let Some(selection) = self.raw_receipt_selection.filter(|selection| !selection.needs_repair()) else {
             return Ok(None);
@@ -8321,7 +8321,7 @@ impl LocalObjectStore {
     }
 
     #[cfg(target_os = "linux")]
-    fn accept_raw_canonical_selection(&mut self, verified: VerifiedRawSelection) -> Result<()> {
+    pub(crate) fn accept_raw_canonical_selection(&mut self, verified: VerifiedRawSelection) -> Result<()> {
         let RawSelectionPlan { ticket, activation, location, frontier } = verified.0;
         if self.host_writes_uncertain() || self.raw_span_transition_uncertain
             || !self.detached_append.as_ref().is_some_and(|held| held.ptr_eq(&Arc::downgrade(&ticket)))
@@ -13231,17 +13231,32 @@ struct RawSelectionPlan {
 }
 
 #[cfg(target_os = "linux")]
-struct PendingRawSelection {
+pub(crate) struct PendingRawSelection {
     write: crate::host_foreground_io::PendingWrite,
     plan: RawSelectionPlan,
     path: PathBuf,
 }
 
 #[cfg(target_os = "linux")]
-struct VerifiedRawSelection(RawSelectionPlan);
+pub(crate) struct VerifiedRawSelection(RawSelectionPlan);
 
 #[cfg(target_os = "linux")]
 impl PendingRawSelection {
+    pub(crate) fn readiness(&self, out: &mut Vec<i32>) {
+        self.write.readiness(out);
+    }
+
+    pub(crate) fn poll(&mut self) -> Result<bool> {
+        self.write.poll().map_err(|source| io_error("poll raw selector pair", &self.path, source))
+    }
+
+    pub(crate) fn verified(self) -> Result<VerifiedRawSelection> {
+        if !self.write.is_complete() {
+            return Err(StoreError::InvalidOptions { reason: "raw selector is not verified" });
+        }
+        Ok(VerifiedRawSelection(self.plan))
+    }
+
     fn wait(self) -> Result<VerifiedRawSelection> {
         self.write.wait().map_err(|source| io_error("finish raw selector pair", &self.path, source))?;
         Ok(VerifiedRawSelection(self.plan))

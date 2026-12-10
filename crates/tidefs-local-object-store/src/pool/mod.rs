@@ -1963,17 +1963,51 @@ enum BatchParent<'a> {
     ProtectedStaging(u64),
 }
 
+/// Outcome of an optional shared checkpoint attempt. Only `Unmoved`
+/// permits fallback: the append prefix did not run.
+pub enum SharedCheckpointOutcome {
+    Unmoved,
+    Complete,
+    #[cfg(target_os = "linux")]
+    Pending(PendingSharedCheckpoint),
+}
+
+/// The prepared singleton root and exact member selection. This token has
+/// no authority to alter the live Pool; completion must return to its owner.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub struct PendingSharedCheckpoint {
+    selection: crate::store::PendingRawSelection,
+    receipt: PlacementReceipt,
+    birth: u64,
+    object: StoredObject,
+}
+
+#[cfg(target_os = "linux")]
+impl PendingSharedCheckpoint {
+    pub fn readiness(&self, out: &mut Vec<i32>) {
+        self.selection.readiness(out);
+    }
+
+    pub fn poll(&mut self) -> Result<bool> {
+        self.selection.poll()
+    }
+}
+
 struct SharedCheckpoint<'a> {
     root: RootAppendPlan,
     encode: &'a mut dyn FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     write_started: &'a mut bool,
     before_unscoped: &'a mut dyn FnMut(),
+    defer_selector: bool,
 }
 
 struct PreparedDependencyBatch {
     placements: Vec<(PlacementReceipt, IntegrityDigest64)>,
     // Set only by this operation's successful batch barrier and readback.
     direct_member_frontier: Option<u64>,
+    #[cfg(target_os = "linux")]
+    pending_checkpoint: Option<PendingSharedCheckpoint>,
 }
 
 struct PreparedMemberRead {
@@ -7648,6 +7682,13 @@ impl Pool {
         encoded: &[u8],
         birth: u64,
     ) -> Result<()> {
+        self.verify_single_raw_checkpoint_payload(payload, receipt)?;
+        // Read the exact prepared receipt birth and parent before changing
+        // either selector copy.
+        self.select_canonical_roster_receipt(&[0], receipt, encoded, &[(0, birth)])
+    }
+
+    fn verify_single_raw_checkpoint_payload(&mut self, payload: &[u8], receipt: &PlacementReceipt) -> Result<()> {
         if self.devices[0].get(receipt.object_key)?.as_deref() != Some(payload) {
             return Err(StoreError::InvalidOptions {
                 reason: "canonical checkpoint did not persist the exact prepared root",
@@ -7659,9 +7700,29 @@ impl Pool {
                 reason: "test fault: placement receipt verification failed",
             });
         }
-        // Read the exact prepared receipt birth and parent before changing
-        // either selector copy.
-        self.select_canonical_roster_receipt(&[0], receipt, encoded, &[(0, birth)])
+        Ok(())
+    }
+
+    /// Apply the provider's verified result under the same mutable owner.
+    /// A lost barrier witness is not grounds for retry or a second choice.
+    #[cfg(target_os = "linux")]
+    pub fn complete_shared_checkpoint(&mut self, pending: PendingSharedCheckpoint) -> Result<()> {
+        let PendingSharedCheckpoint { selection, receipt, birth, object } = pending;
+        let result = (|| {
+            self.ensure_writable_authority("accept shared checkpoint")?;
+            if !self.has_complete_raw_canonical_roster(IoClass::Data, Self::canonical_root_key(), &[0]) {
+                return Err(StoreError::InvalidOptions { reason: "shared checkpoint lost its raw singleton roster" });
+            }
+            self.devices[0].store_mut().accept_raw_canonical_selection(selection.verified()?)?;
+            self.verify_placement_receipt_publication(&[0], &receipt)?;
+            if !self.devices[0].store().selector_covers_final_barrier(birth) {
+                return Err(StoreError::InvalidOptions { reason: "shared checkpoint lost its final barrier witness" });
+            }
+            self.validate_receipt_generation_high_water()?;
+            Ok(object)
+        })();
+        self.finish_single_raw_checkpoint_attempt(receipt.payload_len as usize, &result);
+        result.map(|_| ())
     }
 
     fn finish_single_raw_checkpoint_attempt(&mut self, len: usize, result: &Result<StoredObject>) {
@@ -9116,6 +9177,8 @@ impl Pool {
             return Ok(PreparedDependencyBatch {
                 placements: Vec::new(),
                 direct_member_frontier: None,
+                #[cfg(target_os = "linux")]
+                pending_checkpoint: None,
             });
         }
         if self.requires_receipt_authority_recovery() {
@@ -9437,7 +9500,7 @@ impl Pool {
                 }
                 self.devices[0].store_mut().sync_raw_checkpoint_prepare()?;
                 self.devices[0].store_mut().verify_raw_checkpoint_prefix(first, end)?;
-                shared_root = Some((bytes, receipt, encoded, birth, object, &mut *shared.before_unscoped));
+                shared_root = Some((bytes, receipt, encoded, birth, object, &mut *shared.before_unscoped, shared.defer_selector));
             } else {
                 let mut tail_error = None;
                 #[cfg(target_os = "linux")]
@@ -9533,7 +9596,19 @@ impl Pool {
             }
         }
         let placements = readback_result?;
-        let direct_member_frontier = if let Some((bytes, receipt, encoded, birth, object, before_unscoped)) = shared_root {
+        let direct_member_frontier = if let Some((bytes, receipt, encoded, birth, object, before_unscoped, defer_selector)) = shared_root {
+            #[cfg(target_os = "linux")]
+            if defer_selector && self.devices[0].store().full_sync_only_barriers_raw_member() {
+                self.verify_single_raw_checkpoint_payload(&bytes, &receipt)?;
+                if let Some(selection) = self.devices[0].store_mut().begin_raw_canonical_selection(birth, &encoded)? {
+                    return Ok(PreparedDependencyBatch {
+                        placements, direct_member_frontier: None,
+                        pending_checkpoint: Some(PendingSharedCheckpoint { selection, receipt, birth, object }),
+                    });
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = defer_selector;
             let result = self.select_single_raw_checkpoint(&bytes, &receipt, &encoded, birth).map(|()| object);
             self.finish_single_raw_checkpoint_attempt(bytes.len(), &result);
             result?;
@@ -9547,6 +9622,8 @@ impl Pool {
         Ok(PreparedDependencyBatch {
             placements,
             direct_member_frontier,
+            #[cfg(target_os = "linux")]
+            pending_checkpoint: None,
         })
     }
 
@@ -9983,8 +10060,27 @@ impl Pool {
         len: usize,
         write_started: &mut bool,
         before_unscoped: &mut dyn FnMut(),
-        mut encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+        encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<bool> {
+        match self.prepare_shared_checkpoint(entries, len, write_started, before_unscoped, false, encode)? {
+            SharedCheckpointOutcome::Unmoved => Ok(false),
+            SharedCheckpointOutcome::Complete => Ok(true),
+            #[cfg(target_os = "linux")]
+            SharedCheckpointOutcome::Pending(_) => unreachable!("serial caller does not defer"),
+        }
+    }
+
+    /// Try the same bounded shared prepare, but leave a qualified selector
+    /// pair for the owner to poll instead of joining inside this call.
+    pub fn prepare_shared_checkpoint(
+        &mut self,
+        entries: &[(ObjectKey, &[u8])],
+        len: usize,
+        write_started: &mut bool,
+        before_unscoped: &mut dyn FnMut(),
+        defer_selector: bool,
+        mut encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+    ) -> Result<SharedCheckpointOutcome> {
         // Bound both the positioned append and its post-barrier readback,
         // including framing and ordinary placement receipts. Larger requests
         // must not force a new split or change ordinary write admission.
@@ -10001,7 +10097,7 @@ impl Pool {
             || self.next_placement_receipt_generation.checked_add(entries.len() as u64)
                 .is_none_or(|last| last == u64::MAX || last > self.reserved_placement_receipt_generation_through)
         {
-            return Ok(false);
+            return Ok(SharedCheckpointOutcome::Unmoved);
         }
         if entries.iter().any(|(dependency, _)| *dependency == key) {
             return Err(StoreError::InvalidOptions {
@@ -10016,7 +10112,7 @@ impl Pool {
         let root_bound = store.payload_append_cost(len as u64).saturating_add(receipt);
         let bound = dependency_bound.saturating_add(root_bound);
         if bound > MAX_SHARED_PREPARE_BYTES || !store.can_share_raw_checkpoint_prefix(bound) {
-            return Ok(false);
+            return Ok(SharedCheckpointOutcome::Unmoved);
         }
         // Place the root against the space left after the largest possible
         // dependency prefix. The ordinary batch still does its own exact
@@ -10026,17 +10122,17 @@ impl Pool {
         let mut root = RootAppendPlan { key, len, predecessor: None, placement: None, protected_data: None };
         match self.reserve_root_append(&mut root, &[0], &mut credit) {
             Ok(()) => {}
-            Err(StoreError::NoSpace) => return Ok(false),
+            Err(StoreError::NoSpace) => return Ok(SharedCheckpointOutcome::Unmoved),
             Err(error) => return Err(error),
         }
         if root.predecessor.is_none() && !self.has_unselected_canonical_genesis(IoClass::Data, key, &[0]) {
-            return Ok(false);
+            return Ok(SharedCheckpointOutcome::Unmoved);
         }
         let placement = root.placement.as_ref().expect("successful root planning");
         if placement.targets.len() != 1 || self.resolve_receipt_target(&placement.targets[0]) != Some(0) {
-            return Ok(false);
+            return Ok(SharedCheckpointOutcome::Unmoved);
         }
-        let mut attempt = SharedCheckpoint { root, encode: &mut encode, write_started, before_unscoped };
+        let mut attempt = SharedCheckpoint { root, encode: &mut encode, write_started, before_unscoped, defer_selector };
         let result = self.put_prepublication_batch_and_dependent(
             IoClass::Data, entries, Some(BatchParent::SharedCheckpoint(&mut attempt)),
         );
@@ -10045,7 +10141,14 @@ impl Pool {
             self.canonical_root_selection_uncertain = true;
             self.raw_store_mutation_allowed.store(false, Ordering::Release);
         }
-        result.map(|_| true)
+        result.map(|batch| {
+            #[cfg(target_os = "linux")]
+            if let Some(pending) = batch.pending_checkpoint {
+                return SharedCheckpointOutcome::Pending(pending);
+            }
+            let _ = batch;
+            SharedCheckpointOutcome::Complete
+        })
     }
 
     /// Durably publish one immutable filesystem-metadata transaction batch.
