@@ -1488,6 +1488,10 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
+**Taken — detached FUSE append predecessor decoding (snajpagent):**
+keep receipt-bound reads under the Pool owner; check the captured chunk's
+filesystem checksum and decode it outside the lock before encoding.
+
 **Detached FUSE append across a short committed EOF chunk:** a contiguous
 append can also encode one wholly new chunk outside the Pool lock. The old
 tail still needs its exact live birth; an all-zero new chunk remains a hole.
