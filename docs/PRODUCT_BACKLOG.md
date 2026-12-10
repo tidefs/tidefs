@@ -13616,6 +13616,11 @@ back to the member and was rebuilt at a fixed 52 KiB limit. The live sibling
 and both read-only reopens returned exact bytes. Mirrored and authoritative
 packs are unchanged. This is not a native quota or a latency result.
 
+**Taken — Pool cache delivery:** remove per-read leaf serialization from
+the canonical small-volume map comparison. Check every row against the
+authenticated manifest before using a pack or returning a hole. Verify
+the allocation change and refusal on Linux canonical ublk.
+
 When a combined auxiliary-pack header and first-frame read fails, the
 canonical ublk reader retries the two sectors on the same receipt-pinned
 inode. In a Linux fault test this recovered two intact frames from the
