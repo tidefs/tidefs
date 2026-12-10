@@ -20235,13 +20235,23 @@ be read after readmission; it cannot authorize retirement in a new epoch.
 | Older `device online` refusal console | `2fc646ebb8156955efcc1599eb68032ecbd14d1717fa1cbb0d97e6ad89c2312c` |
 
 **Taken — session six, sustained reuse after administrative readmission:**
-continuing the same fixed-page writes after the mounted handoff hit `ENOSPC`
-after 1,288 acknowledgments on `5feda9798` instead of reaching 4,096
-(resume console SHA-256
-`2dc302823b9c168d536b4eca6f8f04d0e974f172762ce258acbfca5e257ff424`).
-Retain the cold close and rollback checks and extend the same carrier gate
-through continued writes. Verify retirement resumes without treating older
-history as current publication authority.
+The extended carrier gate confirmed that `89d64ab0f` completes readmission
+and clean close, then returns `ENOSPC` after 1,288 acknowledgments rather than
+reaching 4,096. Allowing older canonical ancestors from the same member roster
+to nominate obsolete objects reached 1,863. The lagging member selected a new
+inventory but retained 674 old-epoch canonical reclaim rows and their births.
+The retained births then exceeded the 1,024-root history bound. The current
+candidate also matches those specific rows to their exact replacement in the
+member's verified ancestry so one inventory can retire the birth and row
+together. This does not relax the current-epoch check for selecting an inventory.
+Keep the gate open until the exact landed build passes sustained writes,
+exact cold reopen, snapshot rollback and clean export.
+
+| Follow-up evidence | SHA-256 |
+| --- | --- |
+| Extended gate against installed `89d64ab0f` | `df34dc01cb0437df2b835ede0b7d27460969cbe31cb0a7ff9ee9bc006beb1422` |
+| Installed Linux FUSE damaged-copy refusal and restored readmission | `d6cdee7514bbed670ec3ea837bdb4adc68b515b3d9bbc371191c3829bd1996d6` |
+| QA trace of the 1,863-write control | `be9ac200fdf48998f4e515c416937a90b1c94c66ca5adb43568af12c4836faa0` |
 
 The default Nix install from `afc020411` returned write-time `ENOSPC`
 on overwrite 1,298 of 32 fixed 4 KiB pages (sync after each overwrite).
