@@ -13984,6 +13984,15 @@ in-flight turn and grant-return ordering under its synchronous-turn model.
 | Rust suite | `6bae3208f43b76820c0d6e52fde1aaa473f9d8a751bc477ac61c388641bcc953` |
 | Delegation and virtiofs proof suites | `43cef49345f07fa79630e8c19d1eb43342b101115a498f3673cae7ac50363ed4` |
 
+**Taken — release integration (b851), recall a live virtiofs writer.**
+Use the existing queued-writer protocol from an explicitly waiting
+filesystem successor. Verify that a real Linux guest worker stops on
+recall while the VM is alive, returns its drained grant, and permits the
+successor to read the exact namespace. Keep ordinary Busy acquisition
+and unresolved-write refusal unchanged. Scope this to the existing
+filesystem CLI and mounted guest fixture; do not change clustered block
+or the voter media format.
+
 The sandboxed offline install from `bfe05fd67f8ec11a6b4e33a3c271ff7a7d50f0a1`
 passed the mounted clean handback and lost-reply tests using the same CLI
 for provisioning, voters, guest worker, and FUSE successor. In the
