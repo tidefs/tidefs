@@ -16964,14 +16964,17 @@ attach from an unused local state path. A different enrolled writer read
 the original two blocks and wrote and read a third. The Rocq model and
 focused grant/queue test also passed.
 
-**Taken — session nine, rebuild a block voter's member disk:** from the
-exact original installed seed and the surviving voter journal, rebuild
-that slot's local member offline through `cluster volume-voter`. Do not
-start Raft, replace the journal, reset membership, or release a grant.
-Refuse missing or foreign journal authority without modifying the member;
-verify interrupted rebuild and exact I/O after returning to the same
-quorum. Scope: fixed canonical block voter startup, replay and its Linux
-carrier; not loss of the journal or voter credentials, FUSE, or eviction.
+**Landed — session nine, rebuild a block voter's member disk:**
+[`cluster volume-voter --rebuild-member`](../validation/clustered-ublk-cut/README.md#rebuild-a-stopped-voters-member-disk)
+uses the original seed and surviving, matching journal without starting Raft.
+In nine Linux boots, missing and wrong journal IDs left the member unchanged.
+After a kill at the member sync, the restarted rebuild reported local commit
+index 6 and left the journal bytes unchanged. The same voter rejoined a
+two-voter majority. A different writer read the original two blocks exactly,
+then wrote and read a third. The installed CLI SHA-256 was
+`e1704c04e10d2bfed9529a3ef47d1ccb03c3c68a789f6e62ef41e06ecc53971e`.
+This does not restore a lost or stale journal, replace voter credentials,
+change grants or membership, or change FUSE.
 
 **Taken — release integration agent:** qualify the first quorum-backed
 canonical FUSE mutation and readback. Use the same logical filesystem
