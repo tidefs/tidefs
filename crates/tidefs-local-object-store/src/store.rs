@@ -8420,7 +8420,20 @@ impl LocalObjectStore {
         let parent = match parent {
             0 if selection.is_initial_publication() => Some(None),
             0 => None,
-            parent => Some(Some(self.raw_receipt_at_birth(parent)?.1.payload)),
+            parent => {
+                // An inventory can prune the selected receipt's ancestry
+                // without changing the receipt. This member can still prove
+                // its *current* bytes in a mixed roster decision; it cannot
+                // authorize a successor without its exact retained parent.
+                let history = self.version_locations(crate::pool::canonical_root_receipt_key());
+                if history.binary_search_by_key(&parent, |record| record.sequence).is_ok()
+                    && !self.retired_raw_births.contains(&parent)
+                {
+                    Some(Some(self.raw_receipt_at_birth(parent)?.1.payload))
+                } else {
+                    None
+                }
+            }
         };
         Ok(Some(RawCanonicalReceiptChoice {
             bytes: decoded.payload,

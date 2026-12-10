@@ -15570,12 +15570,13 @@ impl Pool {
         if let Some(error) = unreadable { return Err(error); }
         let root = Self::canonical_root_key();
         let result = (|| {
-            let Some(left) = self.read_raw_named_mirror_pair(0, root)? else { return Ok(None); };
-            let Some(right) = self.read_raw_named_mirror_pair(1, root)? else { return Ok(None); };
-            if left != right || left.payload_digest != current_digest {
-                return Err(StoreError::InvalidOptions {
-                    reason: "named mirror checkpoint lost its exact current Pool receipt",
-                });
+            let invalid = || StoreError::InvalidOptions {
+                reason: "named mirror checkpoint lost its exact current Pool receipt",
+            };
+            let left = self.read_raw_named_mirror_pair(0, root)?.ok_or_else(invalid)?;
+            let right = self.read_raw_named_mirror_pair(1, root)?.ok_or_else(invalid)?;
+            if left != right || left.payload_digest != current_digest || left.epoch != self.placement_epoch {
+                return Err(invalid());
             }
             Ok(Some(crate::store::RawPoolCheckpointProjection {
                 root,
@@ -15609,7 +15610,8 @@ impl Pool {
         let receipt = decode_strict_receipt(&store.get_at_location(copy)?, key)?;
         let bytes = store.get_at_location(payload)?;
         if receipt.policy != self.properties.redundancy_policy
-            || receipt.epoch != self.placement_epoch
+            || receipt.epoch > self.placement_epoch
+            || receipt.generation > self.reserved_placement_receipt_generation_through
             || !receipt.targets.iter().filter_map(|target| self.resolve_receipt_target(target))
                 .collect::<BTreeSet<_>>().into_iter().eq([0, 1])
             || bytes.len() as u64 != receipt.payload_len
@@ -15630,6 +15632,15 @@ impl Pool {
         if candidates.len() != named.len() { return Ok(0); }
         // Quote both due inventories before writing either. A member can have
         // a different physical frontier after a cut or a prior idle slice.
+        for &key in named {
+            let a = self.read_raw_named_mirror_pair(0, key)?;
+            let b = self.read_raw_named_mirror_pair(1, key)?;
+            if matches!((&a, &b), (Some(a), Some(b)) if a != b) {
+                return Err(StoreError::InvalidOptions {
+                    reason: "named mirror checkpoint found different receipt copies",
+                });
+            }
+        }
         let ceiling = receipt_generation_high_water_key();
         let mut plans = Vec::new();
         for idx in 0..2 {
@@ -15643,15 +15654,6 @@ impl Pool {
             plans.push((idx, attempt, plan));
         }
         if plans.is_empty() { return Ok(0); }
-        for &key in named {
-            let a = self.read_raw_named_mirror_pair(0, key)?;
-            let b = self.read_raw_named_mirror_pair(1, key)?;
-            if matches!((&a, &b), (Some(a), Some(b)) if a != b) {
-                return Err(StoreError::InvalidOptions {
-                    reason: "named mirror checkpoint found different receipt copies",
-                });
-            }
-        }
         let mut bytes = 0u64;
         for (idx, attempt, plan) in plans {
             let (installed, _) = self.devices[idx].store_mut()
@@ -23449,6 +23451,52 @@ mod tests {
             reopened.put_with_receipt(IoClass::Data, root, b"advance").unwrap();
             reopened.sync_all().unwrap();
         }
+    }
+
+    #[test]
+    fn raw_mirror_canonical_recovery_accepts_pruned_lagging_grandparent() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = two_regular_file_pool_config(dir.path());
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(2),
+            ..PoolProperties::default()
+        };
+        let options = StoreOptions::default();
+        let root = Pool::canonical_root_key();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        pool.put_with_receipt(IoClass::Data, root, b"older").unwrap();
+        let (_, prior) = pool.put_with_receipt(IoClass::Data, root, b"prior").unwrap();
+        pool.sync_all().unwrap();
+        let projection = pool.check_raw_mirror_named_projection(digest32(b"prior"))
+            .unwrap().unwrap();
+        for member in &mut pool.devices {
+            let store = member.store_mut();
+            let plan = store.plan_raw_checkpoint(&[], false, std::slice::from_ref(&projection),
+                &[], None, false).unwrap().unwrap();
+            store.install_raw_checkpoint(plan, &mut Vec::new(), None).unwrap();
+            let choice = store.read_raw_canonical_choice().unwrap().unwrap();
+            assert_eq!(choice.parent, None);
+            assert_eq!(choice.bytes, prior.encode().unwrap());
+        }
+        let next = b"newer"; // Same length keeps the exact planner replay request.
+        let mut receipt = prior;
+        receipt.generation = pool.allocate_placement_receipt_generation().unwrap();
+        receipt.payload_digest = digest32(next);
+        let encoded = pool.prepare_mirror_checkpoint_receipt(&mut receipt).unwrap();
+        let mut prepared = Vec::new();
+        for idx in 0..2 {
+            let (_, birth) = pool.append_raw_checkpoint(idx, next, &receipt, &encoded).unwrap();
+            pool.devices[idx].sync_strict_pool_authority().unwrap();
+            prepared.push((idx, birth));
+        }
+        pool.verify_canonical_roster_prepare(&receipt, &encoded, &prepared, false).unwrap();
+        pool.devices[0].store_mut().select_raw_canonical_prepare(prepared[0].1, &encoded).unwrap();
+        drop(pool);
+        let mut pool = Pool::open(config, properties, &options).unwrap();
+        let (bytes, pending) = pool.read_canonical_root_for_open().unwrap();
+        assert_eq!(bytes.as_deref(), Some(next.as_slice()));
+        pool.finish_canonical_root_open(pending.expect("lagging canonical receipt")).unwrap();
+        assert_eq!(pool.get_with_current_receipt(IoClass::Data, root).unwrap(), Some((next.to_vec(), receipt)));
     }
 
     #[test]
