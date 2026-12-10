@@ -12850,6 +12850,12 @@ with exact data. Denying the worker's capability change stopped copying
 without stopping authoritative block I/O. TideFS still does not provision
 or attest the external quota.
 
+**Taken — session 926a, auxiliary S3 mirror during local capacity retry.**
+A follow retry must not allocate another remote object for a locally sealed
+prefix of the same view that cannot finish sealing under tier pressure.
+Keep bounded work, exact readback, and local member fallback on the same
+canonical ublk device. Scope: auxiliary pack worker and its pressure gate.
+
 **Recover auxiliary follow packs after capacity returns.** The worker
 retries anonymous `ENOSPC` or `EDQUOT` for the same committed root with
 monotonic backoff from one to thirty seconds. A new root does not inherit
