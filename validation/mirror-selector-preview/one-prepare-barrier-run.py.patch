@@ -1,0 +1,102 @@
+--- a/run.py
++++ b/run.py
+@@ -58 +58 @@
+-def exact_final_attachment(disk, slot):
++def selected_and_pending(disk):
+@@ -60 +59,0 @@
+-    birth = slot[8:16]
+@@ -61,0 +61,5 @@
++        slots = [media[off:off+80] for off in (282624, 286720)]
++        if slots[0] != slots[1] or not int.from_bytes(slots[0][8:16], 'little'):
++            raise RuntimeError('strict prepare changed a receipt selector')
++        selected = int.from_bytes(slots[0][8:16], 'little')
++        latest = []
+@@ -63 +66,0 @@
+-        generations = []
+@@ -66,2 +69,3 @@
+-            if h[:8] == b'VLOSREC1' and h[15] == 2 and h[16:24] == birth and h[56:64] == b'TFSPRCPT':
+-                generations.append(media[at+48:at+56])
++            birth = int.from_bytes(h[16:24], 'little')
++            if h[:8] == b'VLOSREC1' and h[15] == 2 and birth > selected and h[56:64] == b'TFSPRCPT':
++                latest.append((at, birth, media[at+48:at+56]))
+@@ -69,6 +73,6 @@
+-        generation, = generations
+-        present = []
+-        pending = set()
+-        start = 0
+-        while (key := media.find(b'TFSRQE1\0', start)) != -1:
+-            h = media[key-56:key-56+96]
++        pending = []
++        for at, birth, generation in latest:
++            key = media.find(b'TFSRQE1\0', at, at+4096)
++            if key < 56:
++                continue
++            h = media[key-56:key+40]
+@@ -76,13 +80,6 @@
+-            if (h[:8] == b'VLOSREC1' and h[24:32] == (203).to_bytes(8, 'little')
+-                    and payload[:12] == b'DRCL\x02\0\0\0\x01\0\0\0'):
+-                item = (media[key:key+32], payload[12:44])
+-                if payload[77] == 0 and h[16:24] == (int.from_bytes(birth, 'little')+1).to_bytes(8, 'little'):
+-                    pending.add(item)
+-                if payload[77] == 1 and payload[118:126] == generation:
+-                    if payload[78:110] != payload[12:44] or item not in pending:
+-                        raise RuntimeError('replacement receipt does not match the prepared pending row')
+-                    present.append(item)
+-            start = key+8
+-        if len(pending) != 1:
+-            raise RuntimeError('the preselection durable pending row is missing')
+-        return present
++            if (h[:8] == b'VLOSREC1' and int.from_bytes(h[16:24], 'little') == birth+1
++                    and int.from_bytes(h[24:32], 'little') == 203
++                    and payload[:12] == b'DRCL\x02\0\0\0\x01\0\0\0'
++                    and payload[77] == 0 and payload[60:68] == generation and payload[69:77] == generation):
++                pending.append(media[key:key+32])
++        return slots[0], pending
+@@ -92,0 +90,2 @@
++    both = ('M2:pending-prepare-a-readback', 'M2:pending-prepare-b-readback')
++    forbidden = ('M2:unexpected-ack', 'M2:pending-prepare-unexpected-selector', 'M2:pending-prepare-extra-record-sync')
+@@ -98,12 +97,2 @@
+-            result = f'M2:final-drain-{mode[-1]}-sync-eio'
+-            left = 'M2:final-drain-a-exact-readback'
+-            expected = ((left,) if mode == 'fault-b' else ()) + (
+-                result, 'M2:final-drain-flush-refused-and-fenced')
+-            forbidden = ('M2:unexpected-ack', 'M2:final-drain-b-exact-readback')
+-            if mode == 'fault-a': forbidden += (left,)
+-            lines = lib.boot(options, mode, disks[0], members=disks[1:], expect=expected,
+-                             forbid=forbidden)
+-            if sorted(lines.index(s) for s in expected) != [lines.index(s) for s in expected]:
+-                raise RuntimeError('final handoff did not fail in serial member order')
+-        else:
+-            mark = 'M2:exact-final-drain-a' if mode == 'select-a' else 'M2:exact-final-drain-before-barrier'
++            member = mode[-1]
++            failed = both[member == 'b']
+@@ -111,19 +100,10 @@
+-                     cut_when=(mark,), forbid=('M2:unexpected-ack',))
+-        generations = []
+-        attachments = []
+-        for disk in disks:
+-            with disk.open('rb') as f:
+-                slots = []
+-                for offset in (282624, 286720):
+-                    f.seek(offset)
+-                    slots.append(f.read(80))
+-                if slots[0] != slots[1] or not int.from_bytes(slots[0][8:16], 'little'):
+-                    raise RuntimeError('the final-drain fixture lost a selecting copy')
+-                generations.append(int.from_bytes(slots[0][:8], 'little'))
+-            attachments.append(exact_final_attachment(disk, slots[0]))
+-        if len(set(generations)) != 1:
+-            raise RuntimeError('final-drain fixture had a divergent selector generation')
+-        if mode in ('select-a', 'fault-b') and len(attachments[0]) != 1:
+-            raise RuntimeError('first Store completed without its one exact attached row')
+-        if mode != 'fault-b' and attachments[1]:
+-            raise RuntimeError('second Store attached before the cut or first-member error')
++                     expect=(f'M2:pending-prepare-{member}-sync-eio', 'M2:pending-prepare-flush-refused-and-fenced'),
++                     forbid=forbidden+(failed,))
++        else:
++            marker = 'M2:exact-both-pending-prepares' if mode == 'select-a' else 'M2:exact-pending-prepare-before-barrier'
++            lib.boot(options, mode, disks[0], members=disks[1:], cut_when=(marker,), forbid=forbidden)
++        left, right = (selected_and_pending(disk) for disk in disks)
++        if left[0][:8] != right[0][:8]:
++            raise RuntimeError('strict prepare changed the selected generation on only one member')
++        if mode == 'select-a' and (len(left[1]), len(right[1])) != (1, 1):
++            raise RuntimeError(f'exact receiptless rows absent after both prepares: {left[1]}, {right[1]}')

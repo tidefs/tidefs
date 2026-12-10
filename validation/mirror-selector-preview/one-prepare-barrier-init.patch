@@ -1,0 +1,5 @@
+--- a/init
++++ b/init
+@@ -83 +83 @@
+-            start "$@"; consumer check-new /dev/ublkb0; stop "$@"
++            start "$@"; consumer check-prime /dev/ublkb0; stop "$@"

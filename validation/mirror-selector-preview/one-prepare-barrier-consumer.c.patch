@@ -1,0 +1,11 @@
+--- a/consumer.c
++++ b/consumer.c
+@@ -54 +54 @@
+-        puts("M2:final-drain-flush-refused-and-fenced");
++        puts("M2:pending-prepare-flush-refused-and-fenced");
+@@ -59 +59 @@
+-    } else if (!strcmp(mode, "check-old") || !strcmp(mode, "check-new") || !strcmp(mode, "check")) {
++    } else if (!strcmp(mode, "check-old") || !strcmp(mode, "check-prime") || !strcmp(mode, "check")) {
+@@ -62 +62 @@
+-        if (!strcmp(mode, "check-new")) wanted[0] = 203;
++        if (!strcmp(mode, "check-prime")) wanted[0] = 202;

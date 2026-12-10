@@ -52,3 +52,13 @@ stops before the first full barrier, the other after its exact attachment
 readback. Fault A must not complete either readback; fault B must follow
 successful A readback. The failed flush and retry must return `EIO` and
 no arm may lose the exact live image or retained snapshot.
+
+For the single strict-prepare barrier variant, apply the four
+`one-prepare-barrier-*.patch` files after the final-drain variants above.
+The observer separates the combined root prefix from its receiptless
+row. It refuses a separate `fdatasync` or any selector write before the
+cut. It cuts before the first member's strict full sync and after both
+full syncs and their row and prefix reads. Fault arms fail each member's
+strict sync separately and check the caller sees a fenced retry. Reboot
+and compare the complete primed volume, then roll back its retained
+snapshot and compare every byte again.
