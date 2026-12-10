@@ -14949,14 +14949,14 @@ zero bytes on its second fill in both FUSE profiles. Neither the wider
 byte-granular relocation nor a separate aggregate reserve prevented the
 third-fill shorts on the workspace branch. Keep those experiments unmerged.
 
-**Taken — session three, encode only the chosen raw checkpoint.** The
-current Store serializes and hashes a projected inventory before it knows
-whether geometry will use it, then serializes it again when relocation
-wins. Let the raw planner choose using the checked encoded length first;
-serialize the final projection once, or not at all on no-fit. Preserve
-geometry, exact receipt checks, held addresses and the selector protocol.
-Verify relocation, no-fit and cold recovery; this removes wasted pressure
-work but does not itself increase refill capacity.
+**Completed — encode only the chosen raw checkpoint (`cfd8ad66c`).**
+Placement uses the checked fixed-width inventory length. A rejected
+placement is not serialized; the selected projection is serialized once,
+after any relocation. No change to placement policy or selector protocol.
+Both 32 MiB Linux loop tests passed: the relocated record reopened exactly,
+and a damaged staged copy could not displace its predecessor. The CLI/FUSE
+regression recovered the live file, guard and snapshot after 128 synced
+1 MiB overwrites and owner kill. No new capacity or performance claim.
 
 **Taken — session three, receipt-backed raw extent reuse.** The installed
 `f9f9aafc0` control still refused the first 128 KiB replacement after a
