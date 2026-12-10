@@ -197,6 +197,8 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-receipt-resumed-selector', 'detached-file-receipt-resumed-selector-control',
                     'detached-file-mounted-selector-open', 'detached-file-mounted-selector-open-loss',
                     'detached-file-mounted-selector-queued', 'detached-file-mounted-selector-queued-loss',
+                    'detached-file-mounted-selector-prepare-release',
+                    'detached-file-mounted-selector-prepare-cut',
                     'detached-file-mounted-selector-release', 'detached-file-mounted-selector-first-cut',
                     'detached-file-mounted-selector-second-cut', 'detached-file-mounted-selector-lose-first',
                     'detached-file-host-selector-release', 'detached-file-host-selector-first-cut',
@@ -210,7 +212,8 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-leaf', 'detached-file-leaf-control', 'detached-file-leaf-corrupt')
 detached_file = scenario.startswith('detached-file')
 mounted_selector = scenario.startswith('detached-file-mounted-selector')
-late_open = '-selector-open' in scenario
+checkpoint_prepare = '-selector-prepare-' in scenario
+late_open = '-selector-open' in scenario or checkpoint_prepare
 queued_selector = '-selector-queued' in scenario or scenario.endswith('-selector-open-loss')
 queued_loss = queued_selector and scenario.endswith('-loss')
 resumed_selector = scenario.startswith('detached-file-receipt-resumed-selector')
@@ -357,6 +360,8 @@ class Pool:
                              TIDEFS_TEST_DEFER_FILE_BARRIERS='1', TIDEFS_TEST_DEFER_SELECTOR='1')
         if mounted_selector and self.member.parent.name == 'a' and '--read-only' not in flags:
             mount_env['TIDEFS_TEST_DEFER_SELECTOR'] = '1'
+            if checkpoint_prepare:
+                mount_env['TIDEFS_TEST_DEFER_CHECKPOINT_PREPARE'] = '1'
         if host_selector:
             mount_env.pop('TIDEFS_TEST_STALL_SELECTOR_COPY', None)
         if input_budget:
@@ -514,6 +519,9 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                                TIDEFS_TEST_STALL_SELECTOR_COPY='2' if scenario.endswith('-second-cut') or selector_loss else '1')
             if selector_loss:
                 service_env['TIDEFS_TEST_LOSE_FIRST_SELECTOR'] = '1'
+        if checkpoint_prepare:
+            service_env.pop('TIDEFS_TEST_STALL_SELECTOR_COPY', None)
+            service_env['TIDEFS_TEST_STALL_WRITE_TAG'] = 'TFSPOOL1'
         if manifest_hold:
             service_env['TIDEFS_TEST_STALL_WRITE_TAG'] = 'VFSCMAN2'
         if receipt_media_cut:
@@ -770,14 +778,21 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     prior = choices()
                     assert prior[0] == prior[1] and any(prior[0])
                     arm.touch()
+                    diagnostic_start = a.log.stat().st_size
                     held.stdin.write(b's')
                     held.stdin.flush()
                     until(lambda: ready.is_file() and ready.stat().st_size != 0, held)
                     offset, width = map(int, ready.read_text().split())
                     assert arrived(held, 20, a_inode)  # FUSE_FSYNC
-                    assert offset in (282624, 286720) and width == 80
-                    slot = int(offset == 286720)
                     current = choices()
+                    if checkpoint_prepare:
+                        assert width > 80 and current == prior
+                        until(lambda: f'raw checkpoint prepare queued offset={offset} len={width}' in a.log.read_text(), held)
+                        assert not any(f'exact selector parked ino={a_inode}' in line for line in
+                                       a.log.read_bytes()[diagnostic_start:].decode().splitlines())
+                    else:
+                        assert offset in (282624, 286720) and width == 80
+                    slot = int(offset == 286720)
                     assert current[slot] == prior[slot]
                     changed = int(scenario.endswith('-second-cut') or selector_loss)
                     assert sum(before != after for before, after in zip(prior, current)) == changed
