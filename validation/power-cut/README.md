@@ -286,15 +286,17 @@ verifies the new bytes and the unchanged guard page. The test does not require
 a particular sibling resize outcome or claim to recover the previous kernel's
 ublk device across reboot.
 
-Add `--raw-inventory-fence` to run a separate standalone fault on a 16 MiB
-member. The injector fails the first selector write for an online inventory
-checkpoint. Status must report `ReopenRequired`; flush and write must return
-`EIO`. After the VM cut, the new disk must recover both acknowledged pages
-and sync a replacement. Once the client closes, send `SIGTERM` to the
-foreground owner. It must exit successfully, release both ublk device
-nodes, and leave the Pool `EXPORTED`. A second attach verifies the
-replacement and guard and exports normally. This variant does not run
-the sibling-resize fault above.
+Add `--raw-inventory-fence` on a kernel with `TRY_STOP_DEV` to run a separate
+standalone fault on a 16 MiB member. The injector fails the first selector
+write for an online inventory checkpoint. Status must report `ReopenRequired`;
+flush and write must return `EIO`. After the VM cut, the new disk must recover
+both acknowledged pages and sync a replacement. Send `SIGTERM` while a client
+holds the disk open beyond the drain deadline. The owner must keep serving the
+same disk, refuse `pool export` with `EBUSY`, and sync another direct write
+through the held descriptor. Once it closes, the owner must exit successfully,
+release both ublk nodes, and leave the Pool `EXPORTED`. A third boot verifies
+the last synced page and its guard and exports normally. This variant does not
+run the sibling-resize fault above.
 
 On the next boot the test kills just the standalone owner while a consumer
 keeps the Linux block device open. Ordinary FUSE mount must refuse rather
