@@ -369,18 +369,29 @@ impl CopyService {
                     self.stage_retry = Some(StageRetry::after_refusal(
                         self.stage_retry.as_ref(), refused, Instant::now(),
                     ));
+                    // A publication can advance while seal runs outside the
+                    // owner lock. Select a changed pack only at the failed
+                    // cut; otherwise keep the existing stale-copy fallback.
+                    let (withdrawn, old) = {
+                        let mut owner = shared.lock().map_err(|_| Error::WriterFenced)?;
+                        let withdrawn = if self.mirror.is_none() {
+                            plan.withdraw_failed_pack(&mut owner, count as usize)?
+                        } else {
+                            None
+                        };
+                        let old = if withdrawn.is_none() {
+                            owner.take_stale_pack_after_capacity_refusal(&self.store)?
+                        } else {
+                            None
+                        };
+                        (withdrawn, old)
+                    };
                     self.plan = None;
                     self.repairs.clear();
-                    // A publication can advance while seal runs outside the
-                    // owner lock. Do not let our stale copy block that head.
-                    let old = shared
-                        .lock()
-                        .map_err(|_| Error::WriterFenced)?
-                        .take_stale_pack_after_capacity_refusal(&self.store)?;
                     // Release the owner's reference outside its lock. Only
                     // the last pin can enqueue, and the kernel still owns
                     // allocation accounting after exact retirement.
-                    drop(old);
+                    drop((withdrawn, old));
                     let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
                     if cause.raw_os_error() == Some(libc::ENOSPC) {
                         p.space_bypasses = p.space_bypasses.saturating_add(1);

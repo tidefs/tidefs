@@ -168,6 +168,17 @@ Proof.
   unfold quota_withdraw. now rewrite andb_true_iff, negb_true_iff, Nat.eqb_neq.
 Qed.
 
+(* Selective withdrawal starts from a changed live row in this exact
+   failed batch. It removes references to one held pack, not disk credit. *)
+Definition selective_withdraw current failed owned changed :=
+  (current =? failed) && owned && changed.
+
+Theorem selective_withdraw_needs_exact_failed_batch current failed owned changed :
+  selective_withdraw current failed owned changed = true ->
+  current = failed /\ owned = true /\ changed = true.
+Proof. unfold selective_withdraw. rewrite !andb_true_iff, Nat.eqb_eq. tauto. Qed.
+Print Assumptions selective_withdraw_needs_exact_failed_batch.
+
 Theorem superseded_refusal_can_free_stale_copy refused current installed now deadline :
   refused <> current -> installed <> current ->
   capacity_waits refused current now deadline = false /\

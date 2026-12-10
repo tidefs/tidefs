@@ -20,7 +20,8 @@ CLI, ROOT, DEVICE = sys.argv[1:4]
 RACE = sys.argv[4:] == ['race']
 DAMAGE = sys.argv[4:] == ['reuse-damaged']
 REUSE = sys.argv[4:] == ['reuse'] or DAMAGE
-REUSE_BOUNDARY = sys.argv[4:] == ['reuse-boundary']
+SELECTIVE = sys.argv[4:] == ['selective-pressure']
+REUSE_BOUNDARY = sys.argv[4:] == ['reuse-boundary'] or SELECTIVE
 SHORT_REUSE = sys.argv[4:] == ['reuse-short'] or REUSE_BOUNDARY
 FULL = sys.argv[4:] == ['full']
 LINK_SPACE = sys.argv[4:] == ['link-space']
@@ -584,9 +585,12 @@ def follow_reuse_short(left, right):
     if failure:
         raise failure
     retired = 3 if REUSE_BOUNDARY else 2
-    assert f' retired={retired} ' in report and ' quota_bypasses=0 error=None' in report, report
+    expect_bypasses = 1 if SELECTIVE else 0
+    assert f' retired={retired} ' in report and f' quota_bypasses={expect_bypasses} error=None' in report, report
     assert ' quota_bypasses=0 error=None' in blog.read_text(), blog.read_text()
-    if REUSE_BOUNDARY:
+    if SELECTIVE:
+        print('PASS: only changed pack withdrawn and replaced after EDQUOT at 28 KiB; sibling and reopens exact', flush=True)
+    elif REUSE_BOUNDARY:
         print('PASS: later pack kept across earlier overwrite under 40 KiB quota; sibling and reopens exact', flush=True)
     else:
         print('PASS: complete short pack kept across append under 28 KiB quota; sibling and reopens exact', flush=True)
