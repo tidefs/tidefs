@@ -254,7 +254,10 @@ impl PackDirectory {
                 OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
                 Mode::from_raw_mode(0o600),
             )
-            .map_err(|e| prepare_error(e.into()))?,
+            .map_err(|e| match e {
+                rustix::io::Errno::ROFS => Error::ReadOnlyPackCreate(e.into()),
+                _ => prepare_error(e.into()),
+            })?,
         );
         #[cfg(not(target_os = "linux"))]
         let f = self.object(id, OFlags::CREATE | OFlags::EXCL | OFlags::RDWR)?;

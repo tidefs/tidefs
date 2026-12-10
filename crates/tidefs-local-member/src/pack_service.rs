@@ -37,6 +37,7 @@ pub struct PackProgress {
     pub retirement_sync_last_error: Option<String>,
     pub quota_bypasses: u64,
     pub space_bypasses: u64,
+    pub readonly_bypasses: u64,
     pub detach_retirement_error: Option<String>,
     pub stale_passes: u64,
     pub installed: bool,
@@ -141,8 +142,8 @@ fn respect_local_quota() -> rustix::io::Result<()> {
     Ok(())
 }
 
-// Only anonymous capacity failures back off. The exact current root is
-// still copied from scratch through normal custody and seal admission.
+// Only known anonymous-stage refusals back off. Retry the exact current
+// root through normal custody and seal admission.
 struct CapacityRetry {
     root: RootStamp,
     not_before: Instant,
@@ -308,6 +309,23 @@ impl CopyService {
         if let Some(b) = batch {
             let count = b.len() as u64;
             let receipt = match b.seal() {
+                Err(error @ Error::ReadOnlyPackCreate(_))
+                    if self.follow && self.mirror.is_none() && !plan.has_staged_prefix() =>
+                {
+                    let refused = plan.stamp();
+                    self.capacity_retry = Some(CapacityRetry::after_refusal(
+                        self.capacity_retry.as_ref(), refused, Instant::now(),
+                    ));
+                    self.plan = None;
+                    // No new inode exists. Keep verified readable placements;
+                    // in particular do not attempt unlink on the read-only tier.
+                    let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
+                    p.readonly_bypasses = p.readonly_bypasses.saturating_add(1);
+                    p.error = Some(error.to_string());
+                    r.items_consumed = count;
+                    r.bytes_consumed = (3 * count + 2) * BLOCK;
+                    return Ok(r);
+                }
                 Err(Error::AnonymousPackCapacity(cause)) if self.follow => {
                     let refused = plan.stamp();
                     self.capacity_retry = Some(CapacityRetry::after_refusal(
