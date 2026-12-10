@@ -7089,11 +7089,48 @@ backing, physical power loss, FPGA, or matched performance.
 
 ### Exact-package M2–M4 VM run
 
-**Taken — release integration (b851), current candidate M2 correspondence.**
-Run the disk rotation guard, file-backed receipt replay and circuit/RTL
-checks on frozen `tidefs/tidefs@6aa4b1809`. If the locked Nix package installs,
-exercise acknowledged replacement and flush followed by the two VM cuts
-on that same source. Keep hardware power and physical FPGA gates open.
+**Installed recovery and frame correspondence on one source revision.**
+The locked Nix workspace package from
+`tidefs/tidefs@6aa4b1809ba6518c195706a8ea5706d8778faa8e` built with sandboxing
+and no network and installed into a fresh profile. The 12 missing crate
+archives were acquired separately and matched `Cargo.lock` and their
+fixed-output store paths. The executable and source/model checks used the
+same source archive and pinned Nix vendor derivation.
+
+The installed CLI recovered the acknowledged mounted FUSE replacement and
+ublk flush exactly after whole-VM loss and a second cut that tore both root
+updates during recovery. The explicit corrupted-frame read returned `EIO`;
+a new attachment also refused the corruption. The two 64 MiB cut images
+are retained losslessly (25,896 compressed bytes together) with consoles and
+checksums. Both decompressed images matched the original byte hashes.
+
+Coq 8.20.1 and Verus checked the production rotation guard and acknowledgement
+floor. The producer correspondence suite matched the production frame write,
+batch, persistence receipt and software Join blocks. Fresh Rust vectors
+passed the extracted Kôika replay and the regenerated, clocked RTL checks
+(186 frame checks, 24 full hashes, 2,189 verifier clock edges). The registered
+file-backed Join replay also passed, including volume takeover and retained
+namespace/guest observations under the model. The first run refused direct
+tmpfs backing as designed; the successful rerun exposed loop-mounted ext4
+and did not change the source or disable backing admission.
+
+| Artifact | Digest |
+| --- | --- |
+| Source archive, SHA-256 | `b17649765c0834c47478b16ef7976eb3e98834447df1af97e20952ab5ed0c318` |
+| Installed `tidefsctl`, SHA-256 | `3a9b5581773259b524128c0f5f62ce481648cd5c95606e0827b22909185e6d88` |
+| Workspace output NAR hash | `sha256-HOXjlfCCICur4q3sxGvNIpPiU4CVr/vsr1GNqVojeqI=` |
+| Package and recovery evidence manifest, SHA-256 | `6667434f63b8eab259fe34eced41c49a787e5c528904c61f39ccf9819b30c89b` |
+| Correspondence log, SHA-256 | `1592211551f0106b6630759313d77863f8d13045baeb9e4f14e6d11061644bac` |
+| Compressed media manifest, SHA-256 | `0fbb860996da2396765e9b8495084804bc0cbd6b21f1b315ed3710b5bb73bca8` |
+
+Evidence is in `m2-candidate.GY6bDr` (`m2-candidate.latest` in the b851
+staging workspace). The new Nix output was not retained when the temporary
+store was released. This covers one identifiable revision, not later changes
+to `master`. It does not cover controller or device persistence under physical
+power loss, or establish on-board timing, DMA/reset or mixed FPGA/software
+behavior. The physical run still needs approved persistent media and an
+out-of-band cut mechanism for both the acknowledged write and the recovery
+attempt.
 
 **VM durability and guest reset on the native mount cutover package.**
 The offline Nix package from `tidefs/tidefs@a64cd422d76f8b029b4ff289131d8986f53aea17`
