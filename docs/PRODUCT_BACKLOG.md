@@ -13726,11 +13726,27 @@ ordinary raw volume and ensure foreground shutdown drains and releases the
 exact disk, then reopens with exact data. Keep refused-target and mounted
 owner lifecycle changes with their existing owners.
 
-**Taken — session six, failed raw inventory publication.** Verify that a
-Store requiring reopen after a failed raw inventory transition closes ordinary
-Pool mutation admission and reports that state on live Linux ublk. Recover
-acknowledged bytes under a fresh owner. Do not change inventory placement,
-transaction ordering, or refused-target startup.
+**A failed raw inventory transition fences the live Pool.** On the installed
+`b8c0b60d1` control, a fault before the first raw inventory selector write
+left `pool status` at `ReadWrite`. A clean flush returned `EIO` and a new
+write returned `ENOSPC` even though the owner needed to reopen. `ae2690010`
+shares the Store's failure with the Pool mutation gate; renewing receipt
+admission cannot clear it. The exact installed `a9e516c7ee97a4dbed94d5df92ad9a4213be2a01`
+on Linux `7.0.0-44-generic` reported `ReopenRequired` in text and JSON while
+staying `Active` and `Online`. A clean flush and a new direct write both
+returned `EIO`. After the KVM cut, a new owner recovered both acknowledged
+pages, synced a replacement, and exported. A second attach verified the
+replacement and guard exactly and exported again. The test injects an error
+before the first selector write, not a physical power cut during selection.
+The [model](../proofs/local-root/VolumeOwnerFence.v) checks the latched
+admission rule. No on-disk, barrier, or performance change.
+
+| Installed artifact or run | SHA-256 |
+| --- | --- |
+| Exact landed `tidefsctl` | `721c2fb4797e9e6e7f148da15a67400b117c226e98f93ec33fae45cbccbea932` |
+| Control console | `81799717e3da1e3fe38d35233240a70af0b3b9e16e5490589bde137ad4e63cdc` |
+| Fault and VM cut console | `96a81c9045d12c83049f815128f6fcf16fc11f85c435c4a5d201bc9296834b54` |
+| Cold recovery and export console | `b89d3ee4a08753e9417b670d829d775568312312c4ab66d61a4d61369bbfe003` |
 
 **Reuse one post-publication receipt read on a direct raw member.**
 `992e5dc87` checks the same strict read for both decoded identity and exact

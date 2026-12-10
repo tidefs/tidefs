@@ -286,6 +286,14 @@ verifies the new bytes and the unchanged guard page. The test does not require
 a particular sibling resize outcome or claim to recover the previous kernel's
 ublk device across reboot.
 
+Add `--raw-inventory-fence` to run a separate standalone fault on a 16 MiB
+member. The injector fails the first selector write for an online inventory
+checkpoint. Status must report `ReopenRequired`; flush and write must return
+`EIO`. After the VM cut, the new disk must recover both acknowledged pages,
+sync a replacement, and export. A second attach verifies the replacement
+and guard and exports again. This variant does not run the sibling-resize
+fault above.
+
 On the next boot the test kills just the standalone owner while a consumer
 keeps the Linux block device open. Ordinary FUSE mount must refuse rather
 than claim that Pool. Named attach must recover the same disk sequence and
