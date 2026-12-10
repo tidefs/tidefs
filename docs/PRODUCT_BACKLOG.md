@@ -8619,6 +8619,10 @@ produced the documented owner-local or bypass behavior. This is a fixed
 reservation for participating local FUSE Pools, not a node RSS limit, block
 or clustered admission, or a performance result.
 
+**Taken — Pool cache delivery:** keep exact eviction-history weight totals
+for the mounted inode ARC without summing both history lists at each
+admission. Preserve victim selection, resident charges and recovery.
+
 Ordinary mounted FUSE now gives its inode ARC a separate reservation in the
 same Pool governor as retained file payloads. `pool status --json` reports
 `mounted_inode_cache`: at most 8 MiB of resident record weight per owner and
