@@ -14242,6 +14242,12 @@ unmount still retained the unresolved grant across voter restart.
 | Lost reply and refusal log | `6e9d6c62d5eac5554a5e8444b602c25fb3d5b929a3996468c54b3a5e8f650c71` |
 | Fixed development CLI | `a0374e7af93e67ea6772aaa73f85523b4bf0775e035c3ae0511cab63c9299e7d` |
 
+**Taken — release integration (b851), interrupt a queued FUSE successor.**
+Stop a real waiting `filesystem-mount --handoff-timeout` before it has
+attached. Verify authenticated withdrawal, no change to member bytes,
+and admission of a distinct successor after the old grant returns.
+Do not change existing ublk handoff or the voter format.
+
 **Mounted guest exact edit retry.** The installed CLI from
 `6bf25d1cad3912bb2cce842c411a926fed735207` passed `--virtiofs-retry`.
 The ARM64 guest's write returned `EIO` after the voters committed the
