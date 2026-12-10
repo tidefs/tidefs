@@ -380,7 +380,9 @@ int main(int argc, char **argv) {
         return 1;
     }
     const int busy = !strcmp(argv[1], "busy-seed");
-    const int seed = busy || !strcmp(argv[1], "seed"), advance = !strcmp(argv[1], "advance");
+    const int held = !strcmp(argv[1], "advance-held");
+    const int seed = busy || !strcmp(argv[1], "seed");
+    const int advance = held || !strcmp(argv[1], "advance");
     const int interrupt = !strcmp(argv[1], "interrupt");
     const int verify_seed = !strcmp(argv[1], "verify-seed");
     const int selected = !strcmp(argv[1], "selected");
@@ -391,7 +393,12 @@ int main(int argc, char **argv) {
     int f = open("/mnt/data", mode | (seed ? O_CREAT|O_EXCL : 0), 0600);
     if (f < 0) fail("open mounted file");
     const char *disk = getenv("M2_MIXED_DISK");
-    int v = open(disk ? disk : "/dev/ublkb0", mode); if (v < 0) fail("open named volume");
+    int v = held ? 9 : open(disk ? disk : "/dev/ublkb0", mode);
+    if (v < 0) fail("open named volume");
+    if (held) {
+        int flags = fcntl(v, F_GETFL);
+        if (flags < 0 || fcntl(v, F_SETFL, flags | O_DIRECT)) fail("use held block descriptor directly");
+    }
     uint64_t len = 0; struct stat st;
     if (ioctl(v, BLKGETSIZE64, &len) || len != (uint64_t)VOLUME_PAGES*PAGE) fail("volume geometry");
     if (seed) {

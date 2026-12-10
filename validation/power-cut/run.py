@@ -145,6 +145,8 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_
         pressure = (opts.ordinary_fuse_pressure or opts.mixed_pressure or
                     opts.mixed_resize_pressure or opts.mixed_hold_pressure)
         seconds = 420 if opts.mixed_pressure_mirror or opts.ordinary_ublk_reuse or opts.raw_inventory_fence else 220 if pressure or opts.ordinary_ublk_siblings else 55
+        if opts.mixed_export:
+            seconds = 220
         if mode.startswith("mixed-sustained-write:"):
             seconds = 1200
         deadline = time.monotonic() + seconds
@@ -447,7 +449,8 @@ def mixed_export(opts):
     with disk.open('xb') as image:
         image.truncate(128 << 20)
     boot(opts, 'mixed-busy-export:volume-first', disk,
-         expect=('M2:mixed-export-refused-with-carriers-live', 'M2:mixed-clean-export'))
+         expect=('M2:mixed-export-refused-with-carriers-live',
+                 'M2:mixed-disconnect-held-descriptor-synced', 'M2:mixed-clean-export'))
     boot(opts, 'mixed-final:volume-first', disk,
          expect=('M2:mixed-successor-exact', 'M2:mixed-clean-export'))
 

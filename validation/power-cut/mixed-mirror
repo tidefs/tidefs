@@ -430,9 +430,28 @@ elif [ "$mode" = busy-export ]; then
     $bb grep -Fq "block attachment 'v' is busy" /busy.log
     kill -0 "$client"; kill -0 "$owner"
     [ "$($bb cat "$diskseq")" = "$before" ]
-    m2-consumer advance "$order"
     echo M2:mixed-export-refused-with-carriers-live
+    # Lose only the foreground attach command. The FUSE Pool owner and the
+    # independent Linux block opener must survive the disconnect.
+    kill -KILL "$client"
+    wait "$client" || [ "$?" = 137 ]
+    i=0
+    until $bb grep -Fq 'waiting for Linux block openers' /owner.log; do
+        if $bb grep -Fq 'shutdown signal received, draining I/O loop' /owner.log || [ ! -b "$disk" ]; then
+            $bb cat /owner.log
+            echo M2:mixed-disconnect-started-drain-with-opener
+            exit 1
+        fi
+        kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 200 ]; $bb sleep .05
+    done
+    [ "$($bb cat "$diskseq")" = "$before" ]
+    $bb timeout -s KILL 20 m2-consumer advance-held "$order"
+    echo M2:mixed-disconnect-held-descriptor-synced
     exec 9>&-
+    i=0
+    while [ -e "$disk" ] || [ -e "/sys/class/ublk-char/ublkc$id" ]; do
+        kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 300 ]; $bb sleep .05
+    done
 else
     m2-consumer "$mode" "$order"
 fi
@@ -445,7 +464,7 @@ if [ "$mode" = pressure-resize ]; then
     kill -0 "$owner"
     $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo
     echo M2:mixed-resize-detach-acked
-else
+elif [ "$mode" != busy-export ]; then
     detach
 fi
 if [ "$mode" = pressure-hold-resize ] || [ "${catalog:-}" = resize ]; then

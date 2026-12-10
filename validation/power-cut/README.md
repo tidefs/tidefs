@@ -225,9 +225,12 @@ python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ART
 
 In a KVM guest, keep the Linux block disk open while requesting export. The command must
 return busy without initiating shutdown, unmounting FUSE, or replacing the
-disk. Both carriers must accept and sync another write. After closing the
-block descriptor and stopping the foreground attach, export normally, boot
-a second guest, and verify both changed pages and all untouched bytes.
+disk. Kill only the foreground attach command. The mounted owner must
+keep the same disk serving and sync a write through the descriptor opened
+before the kill. The FUSE file must still sync. After the last block
+opener closes, require the disk and control slot to disappear. Export
+normally, boot a second guest, and verify both changed pages and all
+untouched bytes. This check needs a kernel with `TRY_STOP_DEV`.
 
 ## FUSE-owned Pool: report failures from both carriers during shutdown
 
