@@ -19099,6 +19099,16 @@ Direction log SHA-256:
 `315ffc244c47a629539f792a5e786e3f46002417cdf2b91a68564ac70cce7677`;
 paired log: `ac97d549eb9c0176a7b4f5d71896d75916fd3ac91767d473b960042287354bba`.
 
+**Taken — session six, final barriers on the bounded direct mirror.** Test
+running the unchanged final member drains independently after canonical
+selection and reclaim handoff staging. Keep the same receipt ceiling check,
+member barriers and readbacks, and wait for both results before returning.
+Cut after either member's final drain; refusals must fence after a started
+checkpoint, and reopens must preserve the exact selected graph and retained
+payloads even if reclaim credit is not yet attached on the other member.
+Do not change reclaim rows, append admission, the format, singleton provider,
+or the public Pool-wide sync path. Re-run the matched ublk comparison.
+
 **Taken — session six:** reproduce and reduce the cost of a flush-acknowledged
 4 KiB overwrite on ordinary named ublk. Compare both throughput and p95 on
 the same QA host and media, and verify exact data after reopen. Keep the
