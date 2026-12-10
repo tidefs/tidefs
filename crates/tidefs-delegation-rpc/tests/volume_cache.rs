@@ -7,6 +7,41 @@ use tidefs_delegation_rpc::{
     Access, BoundView, CacheReadError, GateError, GrantOffer, Holder, Recall, Scope, VolumeCache,
 };
 use tidefs_local_member::{LocalPool, MemberIdentity, MemberReader, LABEL_AREA_BYTES};
+// Count payload buffers on the current test thread only. No allocations
+// occur in the probe, including when a buffer is released under the cache lock.
+struct PayloadProbe;
+#[global_allocator]
+static ALLOCATOR: PayloadProbe = PayloadProbe;
+thread_local! {
+    static PAYLOAD: std::cell::Cell<Option<(isize, isize)>> = const { std::cell::Cell::new(None) };
+}
+fn payload_event(layout: std::alloc::Layout, delta: isize) {
+    // Box holds exactly the payload; the old Arc added two usize counters.
+    let size = layout.size();
+    if matches!(size, MAX_PAYLOAD | 64) || size == MAX_PAYLOAD + 2 * size_of::<usize>()
+        || size == 64 + 2 * size_of::<usize>()
+    {
+        let _ = PAYLOAD.try_with(|p| {
+            if let Some((live, peak)) = p.get() {
+                p.set(Some((live + delta, peak.max(live + delta))));
+            }
+        });
+    }
+}
+unsafe impl std::alloc::GlobalAlloc for PayloadProbe {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        let ptr = unsafe { std::alloc::System.alloc(layout) };
+        if !ptr.is_null() {
+            payload_event(layout, 1);
+        }
+        ptr
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        payload_event(layout, -1);
+        unsafe { std::alloc::System.dealloc(ptr, layout) };
+    }
+}
+
 const DATASET: DatasetId = DatasetId([4; 16]);
 const POOL: [u8; 16] = [3; 16];
 fn nz(i: u64) -> NonZeroU64 {
@@ -346,6 +381,19 @@ fn witnessed_block_is_atomic_across_mismatch_and_recall() {
         config: nz(1),
         term: nz(1),
     };
+    let one = VolumeCache::default();
+    one.set_frame_limit(1).unwrap();
+    PAYLOAD.set(Some((0, 0)));
+    let pending = one.prepare_witnessed_block(&h, o, refs, fill).unwrap();
+    let during_fetch = PAYLOAD.get();
+    assert_eq!(pending.publish_owned().unwrap(), block);
+    let after_publish = PAYLOAD.get();
+    drop(one);
+    assert_eq!(PAYLOAD.replace(None), Some((0, 1)));
+    assert_eq!(during_fetch, Some((0, 0)));
+    assert_eq!(after_publish, Some((1, 1)));
+
+    PAYLOAD.set(Some((0, 0)));
     let prepared = cache
         .prepare_witnessed_block(&h, o, refs, |r, dst| {
             fill(r, dst)?;
@@ -360,6 +408,7 @@ fn witnessed_block_is_atomic_across_mismatch_and_recall() {
         prepared.publish(&mut dst),
         Err(CacheReadError::Gate(GateError::Retired))
     ));
+    assert_eq!(PAYLOAD.replace(None), Some((0, 0)));
     assert_eq!(dst, [0x11; 4096]);
     assert!(
         h.recall(&recall).unwrap().is_some(),
