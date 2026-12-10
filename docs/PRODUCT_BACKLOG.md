@@ -7014,6 +7014,12 @@ live owner without retry. Canonical receipt verification, mandatory selector
 repair, and cold recovery are unchanged. Trace and test report SHA-256:
 `074effe8c5321207cc208749a88ac4dbaa3b8ddd4897406adf310ca7572d4b19`.
 
+**Taken — live-packs delivery agent, interrupted raw relocation source.**
+Use the exact retained source read, not omission verification or a staged
+readback. Check whether a transient source `EIO` stalls reuse on the same
+live owner. Keep attempts for any changed authority and preserve the
+post-barrier fence. This does not claim mirror retirement or new placement.
+
 The serial raw checkpoint relocator now submits each copy transfer once.
 Fresh 32 MiB Linux loop-device runs kept the healthy 384 KiB write and exact
 read ranges. An interrupted source read, a simulated 100-byte result from
