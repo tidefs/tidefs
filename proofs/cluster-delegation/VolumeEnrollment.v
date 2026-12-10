@@ -185,3 +185,33 @@ Definition inspect_only exact expected sealed barrier view :=
 Theorem volume_status_never_releases_grants exact expected sealed barrier view :
   snd (inspect_only exact expected sealed barrier view) = view.
 Proof. reflexivity. Qed.
+
+(* Installing an offline seed never writes an existing pool. The two label
+   regions publish the already durable byte-for-byte payload; interruption
+   before that point may dirty the target but cannot select a Pool. *)
+Record seed_install := SeedInstall {
+  blank : bool;
+  verified_payload : bool;
+  backup_label : bool;
+  primary_label : bool
+}.
+
+Inductive install_step (source_verified exclusive exact_disjoint : bool) :
+    seed_install -> seed_install -> Prop :=
+| WritePayload : source_verified = true -> exclusive = true -> exact_disjoint = true ->
+    install_step source_verified exclusive exact_disjoint
+      (SeedInstall true false false false) (SeedInstall false false false false)
+| ReadBack : install_step source_verified exclusive exact_disjoint
+    (SeedInstall false false false false) (SeedInstall false true false false)
+| PublishBackup : install_step source_verified exclusive exact_disjoint
+    (SeedInstall false true false false) (SeedInstall false true true false)
+| PublishPrimary : install_step source_verified exclusive exact_disjoint
+    (SeedInstall false true true false) (SeedInstall false true true true).
+
+Theorem seed_install_write_needs_verified_blank_target s e d a b :
+  install_step s e d a b -> blank a = true -> s = true /\ e = true /\ d = true.
+Proof. intros H. inversion H; simpl; intuition discriminate. Qed.
+
+Theorem seed_install_selected_label_implies_exact_payload s e d a b :
+  install_step s e d a b -> backup_label b || primary_label b = true -> verified_payload b = true.
+Proof. intros H. now inversion H. Qed.
