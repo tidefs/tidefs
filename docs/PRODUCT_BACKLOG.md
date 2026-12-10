@@ -919,9 +919,12 @@ for each command. On `bb6748bde`, with an all-fresh range, and for a
 verified before flush and after reopen. Fresh authentication and combined
 capacity admission remain guarded.
 
-**Taken — mounted ublk pinned reads with three pending edits (snajpagent):**
-keep one authenticated payload pin and the exact dirty overlay through the
-reply. Four edits and dirty cross-leaf reads stay on the guarded path.
+**Mounted ublk pinned reads with three pending edits:** in the
+[Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+FUSE synced during a held member read that combined two overwrites, a
+tombstone, and one committed block. On `3fe48d9de` it waited. The read did
+not reply early; direct readback and reopen verified the bytes. Four edits
+and dirty cross-leaf reads still use the guarded path.
 
 **Mounted ublk reads disjoint from pending edits:** in the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
@@ -947,8 +950,8 @@ after reopen.
 one authenticated allocation can apply two pending edits after payload I/O.
 In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
 FUSE synced during the held read of a range with a pending overwrite and
-zero; on `40516bf6f` it waited. Three edits and dirty cross-leaf reads still
-waited. Exact bytes were verified before flush and after reopen.
+zero; on `40516bf6f` it waited. Exact bytes were verified before flush and
+after reopen.
 
 **Mounted ublk reads across two adjacent allocations:** an unedited read of
 up to 64 KiB in one leaf verifies both allocations under one raw pin. In the
