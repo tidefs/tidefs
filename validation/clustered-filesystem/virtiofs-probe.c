@@ -48,6 +48,16 @@ int main(void)
     puts("clustered-virtiofs:committed");
     check(!fflush(stdout));
     check(fgets(action, sizeof(action), stdin));
+    if (!strcmp(action, "recall\n")) {
+        puts("clustered-virtiofs:old-writer-attempt");
+        check(!fflush(stdout));
+        errno = 0;
+        check(pwrite(fd, "X", 1, 0) == -1 && (errno == EIO || errno == ENOTCONN));
+        puts("clustered-virtiofs:old-writer-refused");
+        check(!fflush(stdout));
+        while (fgets(action, sizeof(action), stdin)) { }
+        return 2;
+    }
     if (!strcmp(action, "drop-reply\n")) {
         check(pwrite(fd, "Q", 1, 0) == -1 && errno == EIO);
         puts("clustered-virtiofs:unknown-edit");

@@ -2,21 +2,26 @@
 //! Common fixed holder-service roster, credential loading and exact control retries.
 use super::cluster::quorum::{identity, read_der};
 use rustls::{
-    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName},
     RootCertStore,
+    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName},
 };
 use serde::Deserialize;
 use std::{
-    fs, io, net::SocketAddr, num::NonZeroU64 as Nz, os::unix::fs::MetadataExt, path::PathBuf,
+    fs, io,
+    net::SocketAddr,
+    num::NonZeroU64 as Nz,
+    os::unix::fs::MetadataExt,
+    path::PathBuf,
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 use tidefs_delegation_rpc::{Access, GrantOffer, Holder, Scope};
 use tidefs_pool_log::{
-    transport::Peer,
-    write_rpc::{Client, TryGrant},
     Domain,
+    transport::Peer,
+    write_rpc::{Client, QueueResult, TryGrant},
 };
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout, timeout_at};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -142,10 +147,7 @@ impl Quorum {
             filesystem: false,
             volume_bytes,
         };
-        if volume_bytes == 0
-            || !volume_bytes.is_multiple_of(4096)
-            || root == [0; 32]
-        {
+        if volume_bytes == 0 || !volume_bytes.is_multiple_of(4096) || root == [0; 32] {
             return Err(bad(
                 "expected a provisioned volume genesis and nonzero 4 KiB aligned capacity",
             ));
@@ -309,6 +311,109 @@ pub(super) async fn route<T>(
         }
     }
     Err(last)
+}
+
+pub(super) async fn wait_for_handoff(
+    client: &Client,
+    holder: &Holder,
+    stop: &AtomicBool,
+    budget: Duration,
+    log_prefix: &str,
+    unattached: &str,
+) -> io::Result<(u64, GrantOffer)> {
+    const POLL: Duration = Duration::from_millis(100);
+    const CLEANUP: Duration = Duration::from_secs(12);
+    let deadline = Instant::now() + budget;
+    let mut slot = 1;
+    let mut ticket = None;
+    let waiting = async {
+        loop {
+            if stop.load(Ordering::Acquire) {
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            // Every retry, including an interrupted attempt, uses the same
+            // sequence and enrollment. Only a granted offer admits the new consumer.
+            match route(slot, async |id| {
+                client.queue_writer(id, holder, Nz::MIN).await
+            })
+            .await
+            {
+                Ok((id, QueueResult::Granted(offer))) => return Ok((id, offer)),
+                Ok((id, QueueResult::Waiting(t))) => {
+                    slot = id;
+                    if ticket.is_none() {
+                        eprintln!(
+                            "{log_prefix}: queued writer ticket {t}; waiting for grant returns"
+                        );
+                        ticket = Some(t);
+                    }
+                }
+                Ok((_, QueueResult::Busy)) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "another writer owns the queue",
+                    ));
+                }
+                Ok((_, _)) => {
+                    return Err(io::Error::other("writer handoff attempt is no longer live"));
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::InvalidInput
+                            | io::ErrorKind::InvalidData
+                            | io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    return Err(e);
+                }
+                Err(_) => (),
+            }
+            sleep(POLL).await;
+        }
+    };
+    let (refusal, unused) = match timeout_at(deadline, waiting).await {
+        Ok(Ok((id, offer))) if !stop.load(Ordering::Acquire) => return Ok((id, offer)),
+        Ok(Ok((id, offer))) => (
+            io::Error::from(io::ErrorKind::Interrupted),
+            Some((id, offer.serial)),
+        ),
+        Ok(Err(e)) => (e, None),
+        Err(_) => (io::Error::from(io::ErrorKind::TimedOut), None),
+    };
+    let cleanup = async {
+        if let Some((id, serial)) = unused {
+            return_serial(client, holder, serial, id).await?;
+            return Ok("unused grant returned");
+        }
+        // A final lost reply might have created a ticket or issued this grant.
+        // Withdraw the same sequence, never a new attempt or another ticket.
+        let (id, outcome) = route(slot, async |id| {
+            client.withdraw_writer(id, holder, Nz::MIN).await
+        })
+        .await?;
+        match outcome {
+            QueueResult::Cancelled => Ok("withdrawal committed"),
+            QueueResult::Issued(serial) => {
+                let index = return_serial(client, holder, serial, id).await?;
+                eprintln!(
+                    "{log_prefix}: previously issued unused grant {serial} returned at committed index {index}"
+                );
+                Ok("unused grant returned")
+            }
+            QueueResult::Busy => Ok("attempt refused as busy"),
+            _ => Err(io::Error::other("unexpected withdrawal decision")),
+        }
+    };
+    let cleanup = tokio::time::timeout(CLEANUP, cleanup).await;
+    let status = match cleanup {
+        Ok(Ok(status)) => status.to_owned(),
+        Ok(Err(err)) => format!("withdrawal or return unconfirmed: {err}"),
+        Err(_) => "withdrawal or return unconfirmed: timed out".to_owned(),
+    };
+    Err(io::Error::other(format!(
+        "writer handoff refused: {refusal}; {status}; {unattached}"
+    )))
 }
 
 #[derive(Deserialize)]

@@ -33,6 +33,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('cli', type=lambda path: Path(path).resolve(strict=True))
     p.add_argument('work', type=lambda path: Path(path).resolve())
+    p.add_argument('--virtiofs-recall', action='store_true', help='recall a live guest for a waiting FUSE writer')
     p.add_argument('--virtiofs-lost-reply', action='store_true', help='lose an edit reply, reset the guest and verify custody')
     p.add_argument('--virtiofs', action='store_true', help='attach a real ARM64 guest and hand back to host FUSE')
     for name in ('guest-kernel', 'guest-busybox', 'guest-module'):
@@ -53,7 +54,9 @@ def main():
     p.add_argument('--reclaim-follower', action='store_true',
                    help='run overwrite, cold catch-up and failover on a smaller reclaimable voter')
     args = p.parse_args()
-    args.virtiofs |= args.virtiofs_lost_reply
+    if sum((args.virtiofs, args.virtiofs_lost_reply, args.virtiofs_recall)) > 1:
+        p.error('select one virtiofs scenario')
+    args.virtiofs |= args.virtiofs_lost_reply or args.virtiofs_recall
     if args.virtiofs and (args.mounted or args.reply_cut or args.observe_stream or args.overwrite
                           or args.resize or args.rename_preflight or args.measure_overwrite
                           or args.exhaust_overwrite or args.exhaust_reply_cut or args.reclaim_follower
@@ -250,8 +253,9 @@ def main():
         target.mkdir(exist_ok=True)
         return target, ['cluster', 'filesystem-mount', target, *holder_options(number)]
 
-    def start_mount(number):
+    def start_mount(number, *additional):
         target, argv = mount_cmd(number)
+        argv.extend(additional)
         log = args.work / f'holder-{number}.log'
         with log.open('wb') as out:
             proc = sp.Popen([args.cli, *argv], stdout=out, stderr=out)
@@ -299,8 +303,8 @@ def main():
                         start('virtiofs-restored', i)
                 wait_for(lambda: ready(0), 'majority did not return after virtiofs cut')
 
-            def successor(expected):
-                mount, client, log = start_mount(2)
+            def successor(expected, *additional):
+                mount, client, log = start_mount(2, *additional)
                 mounted.append((mount, client, log))
                 require(os.listdir(mount) == ['renamed'] and (mount / 'renamed').read_bytes() == expected,
                         'a second authenticated FUSE holder did not read the exact guest state')
@@ -349,7 +353,25 @@ def main():
                       flush=True)
 
             lost = (arm_lost_reply, verify_lost_reply) if args.virtiofs_lost_reply else None
-            guest(args, ['cluster', 'filesystem-guest', *holder_options(1)], cut, restore, successor, lost)
+            def recall(expected, stale_probe):
+                mount, client, log = start_mount(2, '--handoff-timeout', '15')
+                mounted.append((mount, client, log))
+                require('queued writer ticket' in log.read_text(), 'successor never queued a recall')
+                floor = max(boundary(i)['committed']['index'] for i in SLOTS)
+                wait_for(lambda: all(boundary(i)['committed']['index'] == floor for i in SLOTS),
+                         'successor grant did not settle')
+                selected = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
+                stale_probe()
+                require(all(boundary(i)['committed']['index'] == floor and
+                            fingerprint(seeded[i][1][0]) == selected[i] for i in SLOTS),
+                        'old guest advanced the journal or changed any member')
+                require(os.listdir(mount) == ['renamed'] and (mount / 'renamed').read_bytes() == expected,
+                        'successor did not select the exact guest state')
+                sp.run(['umount', mount], timeout=10, check=True)
+                require(client.wait(timeout=15) == 0, f'second holder handback failed: {log.read_text()}')
+
+            guest(args, ['cluster', 'filesystem-guest', *holder_options(1)], cut, restore, successor,
+                  lost, recall if args.virtiofs_recall else None)
             return
         mount, client, log = start_mount(1)
         mounted.append((mount, client, log))

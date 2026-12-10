@@ -4,6 +4,7 @@ use rustls::{
     RootCertStore,
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
 };
+use std::sync::atomic::AtomicBool;
 use std::{
     io,
     net::SocketAddr,
@@ -23,6 +24,9 @@ use tidefs_pool_log::{
 pub struct Args {
     /// Existing empty directory for the uncached canonical FUSE attachment.
     mountpoint: PathBuf,
+    /// Request recall and wait up to this many seconds for all grants to return.
+    #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..=600))]
+    handoff_timeout: Option<u64>,
     #[command(flatten)]
     cluster: ClusterFilesystem,
 }
@@ -72,15 +76,20 @@ pub(super) fn run(args: Args) -> io::Result<()> {
             "need an empty mountpoint outside the holder state directory",
         ));
     }
-    with_writer(args.cluster, |c, h, rt, slot, grant| {
-        let mut queue = c.attach_filesystem_queue(h, grant, slot)?;
-        tidefs_posix_filesystem_adapter_daemon::run_quorum_mount(&path, &mut queue, rt)?;
-        rt.block_on(queue.finish_unmounted())
-    })
+    with_writer(
+        args.cluster,
+        args.handoff_timeout,
+        |c, h, rt, slot, grant| {
+            let mut queue = c.attach_filesystem_queue(h, grant, slot)?;
+            tidefs_posix_filesystem_adapter_daemon::run_quorum_mount(&path, &mut queue, rt)?;
+            rt.block_on(queue.finish_unmounted())
+        },
+    )
 }
 
 pub(super) fn with_writer<T>(
     cfg: ClusterFilesystem,
+    handoff_timeout: Option<u64>,
     serve: impl FnOnce(&Client, &Holder, &tokio::runtime::Runtime, u64, GrantOffer) -> io::Result<T>,
 ) -> io::Result<T> {
     if [
@@ -155,39 +164,50 @@ pub(super) fn with_writer<T>(
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let (slot, grant) = rt.block_on(async {
-        let deadline = Instant::now() + Duration::from_secs(8);
-        loop {
-            for id in 1..=3 {
-                match c.try_acquire(id, &h, Access::Write, Nz::MIN).await {
-                    Ok(TryGrant::Granted(grant)) => return Ok((id, grant)),
-                    Ok(TryGrant::Busy) => {
-                        let snapshot = c
-                            .filesystem_busy_reservations(id, &h, Nz::MIN)
-                            .await
-                            .ok()
-                            .flatten();
-                        let message = blocked_message(snapshot);
-                        return Err(io::Error::new(io::ErrorKind::PermissionDenied, message));
+    let (slot, grant) = if let Some(seconds) = handoff_timeout {
+        rt.block_on(crate::commands::quorum_holder::wait_for_handoff(
+            &c,
+            &h,
+            &AtomicBool::new(false),
+            Duration::from_secs(seconds),
+            "cluster filesystem",
+            "no filesystem mounted",
+        ))?
+    } else {
+        rt.block_on(async {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                for id in 1..=3 {
+                    match c.try_acquire(id, &h, Access::Write, Nz::MIN).await {
+                        Ok(TryGrant::Granted(grant)) => return Ok((id, grant)),
+                        Ok(TryGrant::Busy) => {
+                            let snapshot = c
+                                .filesystem_busy_reservations(id, &h, Nz::MIN)
+                                .await
+                                .ok()
+                                .flatten();
+                            let message = blocked_message(snapshot);
+                            return Err(io::Error::new(io::ErrorKind::PermissionDenied, message));
+                        }
+                        Ok(TryGrant::Stale) => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::PermissionDenied,
+                                "filesystem writer is blocked; acquisition attempt is stale",
+                            ));
+                        }
+                        Err(_) => (),
                     }
-                    Ok(TryGrant::Stale) => {
-                        return Err(io::Error::new(
-                            io::ErrorKind::PermissionDenied,
-                            "filesystem writer is blocked; acquisition attempt is stale",
-                        ));
-                    }
-                    Err(_) => (),
                 }
+                if Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "no majority granted the filesystem writer",
+                    ));
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            if Instant::now() >= deadline {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "no majority granted the filesystem writer",
-                ));
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })?;
+        })?
+    };
     serve(&c, &h, &rt, slot, grant)
 }
 

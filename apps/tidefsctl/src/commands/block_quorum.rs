@@ -2,7 +2,7 @@
 //! The holder never imports Pool media. Its sole consumer endpoint owns a
 //! verified direct ublk descriptor, and a clean device close alone is not a return.
 use super::super::quorum_holder::{
-    acquire, return_grant, return_serial, route, Credential, PeerConfig, Quorum,
+    Credential, PeerConfig, Quorum, acquire, return_grant, wait_for_handoff,
 };
 use crate::commands::cluster::quorum::read_der;
 use serde::Deserialize;
@@ -10,18 +10,14 @@ use std::{
     io,
     num::NonZeroU64 as Nz,
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
+    sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
 use tidefs_block_volume_adapter_daemon::{
     delegated_device::ManagedEndpoint, signal_shutdown::install_signal_shutdown_thread,
 };
 use tidefs_delegation_rpc::{Access, GrantOffer, Holder};
-use tidefs_pool_log::write_rpc::{Client, QueueResult};
-use tokio::time::{sleep, timeout_at, Instant};
+use tidefs_pool_log::write_rpc::Client;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -105,6 +101,8 @@ fn launch_writer<S>(
                     &holder,
                     &shutdown,
                     Duration::from_secs(seconds),
+                    log_prefix,
+                    "no device attached",
                 ))?,
             };
             serve(endpoint, &client, &holder, offer, id, shutdown)?;
@@ -116,103 +114,6 @@ fn launch_writer<S>(
         result
     })();
     result.map_err(|e: io::Error| e.to_string())
-}
-
-async fn wait_for_handoff(
-    client: &Client,
-    holder: &Holder,
-    stop: &AtomicBool,
-    budget: Duration,
-) -> io::Result<(u64, GrantOffer)> {
-    const POLL: Duration = Duration::from_millis(100);
-    const CLEANUP: Duration = Duration::from_secs(12);
-    let deadline = Instant::now() + budget;
-    let mut slot = 1;
-    let mut ticket = None;
-    let waiting = async {
-        loop {
-            if stop.load(Ordering::Acquire) {
-                return Err(io::Error::from(io::ErrorKind::Interrupted));
-            }
-            // Every retry, including an interrupted attempt, uses the same
-            // sequence and enrollment. Only a granted offer admits ublk.
-            match route(slot, async |id| {
-                client.queue_writer(id, holder, Nz::MIN).await
-            })
-            .await
-            {
-                Ok((id, QueueResult::Granted(offer))) => return Ok((id, offer)),
-                Ok((id, QueueResult::Waiting(t))) => {
-                    slot = id;
-                    if ticket.is_none() {
-                        eprintln!("cluster block attach: queued writer ticket {t}; waiting for grant returns");
-                        ticket = Some(t);
-                    }
-                }
-                Ok((_, QueueResult::Busy)) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::WouldBlock,
-                        "another writer owns the queue",
-                    ))
-                }
-                Ok((_, _)) => {
-                    return Err(io::Error::other("writer handoff attempt is no longer live"))
-                }
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::InvalidInput
-                            | io::ErrorKind::InvalidData
-                            | io::ErrorKind::PermissionDenied
-                    ) =>
-                {
-                    return Err(e)
-                }
-                Err(_) => (),
-            }
-            sleep(POLL).await;
-        }
-    };
-    let (refusal, unused) = match timeout_at(deadline, waiting).await {
-        Ok(Ok((id, offer))) if !stop.load(Ordering::Acquire) => return Ok((id, offer)),
-        Ok(Ok((id, offer))) => (
-            io::Error::from(io::ErrorKind::Interrupted),
-            Some((id, offer.serial)),
-        ),
-        Ok(Err(e)) => (e, None),
-        Err(_) => (io::Error::from(io::ErrorKind::TimedOut), None),
-    };
-    let cleanup = async {
-        if let Some((id, serial)) = unused {
-            return_serial(client, holder, serial, id).await?;
-            return Ok("unused grant returned");
-        }
-        // A final lost reply might have created a ticket or issued this grant.
-        // Withdraw the same sequence, never a new attempt or another ticket.
-        let (id, outcome) = route(slot, async |id| {
-            client.withdraw_writer(id, holder, Nz::MIN).await
-        })
-        .await?;
-        match outcome {
-            QueueResult::Cancelled => Ok("withdrawal committed"),
-            QueueResult::Issued(serial) => {
-                let index = return_serial(client, holder, serial, id).await?;
-                eprintln!("cluster block attach: previously issued unused grant {serial} returned at committed index {index}");
-                Ok("unused grant returned")
-            }
-            QueueResult::Busy => Ok("attempt refused as busy"),
-            _ => Err(io::Error::other("unexpected withdrawal decision")),
-        }
-    };
-    let cleanup = tokio::time::timeout(CLEANUP, cleanup).await;
-    let status = match cleanup {
-        Ok(Ok(status)) => status.to_owned(),
-        Ok(Err(err)) => format!("withdrawal or return unconfirmed: {err}"),
-        Err(_) => "withdrawal or return unconfirmed: timed out".to_owned(),
-    };
-    Err(io::Error::other(format!(
-        "writer handoff refused: {refusal}; {status}; no device attached"
-    )))
 }
 
 #[derive(Deserialize)]
@@ -239,7 +140,10 @@ pub(super) fn attach_reader(target: &str, path: &Path) -> io::Result<()> {
     let cache = VolumeCache::default();
     if let Some(limit) = config.cache_frames {
         cache.set_frame_limit(limit).map_err(|error| {
-            io::Error::new(io::ErrorKind::InvalidInput, format!("cache_frames: {error:?}"))
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("cache_frames: {error:?}"),
+            )
         })?;
     }
     check_address(config.source_address)?;
@@ -255,10 +159,14 @@ pub(super) fn attach_reader(target: &str, path: &Path) -> io::Result<()> {
         .then(|| PeerReadReservation::on_host(owner.scope.pool, owner.scope.dataset));
     if let Some(admission) = &reservation {
         if !admission.permits_retention() {
-            cache.set_frame_limit(0)
+            cache
+                .set_frame_limit(0)
                 .map_err(|error| io::Error::other(format!("cache admission: {error:?}")))?;
         }
-        eprintln!("cluster block attach-reader: cache host admission {}", admission.status());
+        eprintln!(
+            "cluster block attach-reader: cache host admission {}",
+            admission.status()
+        );
     }
     // Tuple fields drop in order even when attachment or drain fails.
     let cache_residency = (cache, reservation);

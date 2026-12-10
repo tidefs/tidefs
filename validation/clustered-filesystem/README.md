@@ -132,6 +132,15 @@ QEMU and restarts the voters. It verifies one committed edit, no return,
 and refusal of the successor's mount with the exact old reservation.
 This case does not exercise recovering that unresolved attachment.
 
+Run with `--virtiofs-recall` to test transfer while the first VM remains
+alive. The successor requests recall with `cluster filesystem-mount
+--handoff-timeout 15`. It may mount only after the old grant returns.
+The fixture keeps the successor mounted as the old guest attempts another
+write, stops the old VM, and checks that no journal index or member
+bytes changed during the stale attempt. The original guest can block
+instead of receiving an I/O error after backend disconnection. Its
+supervisor must stop or reset it before reusing that mount.
+
 ## Dedicated Linux block members
 
 `cluster filesystem-seed`, `cluster filesystem-enroll`, and `cluster voter`

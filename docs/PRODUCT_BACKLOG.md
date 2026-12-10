@@ -14103,14 +14103,30 @@ in-flight turn and grant-return ordering under its synchronous-turn model.
 | Rust suite | `6bae3208f43b76820c0d6e52fde1aaa473f9d8a751bc477ac61c388641bcc953` |
 | Delegation and virtiofs proof suites | `43cef49345f07fa79630e8c19d1eb43342b101115a498f3673cae7ac50363ed4` |
 
-**Taken — release integration (b851), recall a live virtiofs writer.**
-Use the existing queued-writer protocol from an explicitly waiting
-filesystem successor. Verify that a real Linux guest worker stops on
-recall while the VM is alive, returns its drained grant, and permits the
-successor to read the exact namespace. Keep ordinary Busy acquisition
-and unresolved-write refusal unchanged. Scope this to the existing
-filesystem CLI and mounted guest fixture; do not change clustered block
-or the voter media format.
+**Live recall and handback.** `cluster filesystem-mount --handoff-timeout`
+uses the existing queued-writer protocol; without that option, a Busy
+request does not ask the current holder to return. An ARM64 guest kept
+its file open when a second holder queued a recall. The worker stopped
+and returned the drained grant while the original VM was still alive.
+The successor mounted and read exact bytes through FUSE. The old guest
+then issued another write. It did not complete before the test stopped
+the VM; all three journals and all member bytes stayed unchanged.
+The same full-feature development CLI also passed the minority/clean
+handback and lost-reply refusal tests. `QueueRecall.v` and
+`GuestFilesystem.v` cover withdrawal, committed return, and drain ordering.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Full-feature development CLI | `941fc29adb8c1ef03fe7e7ce6a7d79250ec5579767421142ff4a4d862acf41ad` |
+| Live recall run | `667f1c20086852115924d19ec35660a30d2c0a7a88d3e4e0cd02a019a5b0edcb` |
+| Live recall inputs | `6898d794a29ca674ffbe8396053348e2d98d36dcbf0ba25b45febb5415f0073d` |
+| Delegation and virtiofs proof suites | `43cef49345f07fa79630e8c19d1eb43342b101115a498f3673cae7ac50363ed4` |
+
+A running guest does not necessarily see a Linux error when the
+vhost-user backend exits; use supervisor stop or reset before reusing
+the old mount. The recall run proves custody transfer on the exercised
+path, not transparent guest recovery, installed acceptance for queued
+handoff, or retirement of a permanently lost holder.
 
 The sandboxed offline install from `bfe05fd67f8ec11a6b4e33a3c271ff7a7d50f0a1`
 passed the mounted clean handback and lost-reply tests using the same CLI

@@ -7,13 +7,16 @@ import runpy
 import socket
 import subprocess as sp
 import tempfile
+import time
 
 from seed import DATA, require
 
 HERE = Path(__file__).resolve().parent
 
 
-def run(opts, argv, cut, restore, successor, lost_reply=None):
+def run(opts, argv, cut, restore, successor, lost_reply=None, recall=None):
+    patch = b'persisted by virtiofs'
+    expected = (patch + DATA[len(patch):]).ljust(640, b'\0')
     reset = runpy.run_path(str(HERE.parent / 'guest-virtiofs/reset.py'))
     with tempfile.TemporaryDirectory(prefix='tfs-cluster-fs.', dir='/tmp') as tmp, reset['guest_ram']() as ram:
         work = Path(tmp)
@@ -65,6 +68,27 @@ def run(opts, argv, cut, restore, successor, lost_reply=None):
                             vm.stdin.flush()
 
                         wait('committed', vm, wt)
+                        if recall is not None:
+                            def check_old_guest():
+                                require(vm.poll() is None, 'VMM died before live recall handback')
+                                require(wt.wait(timeout=15) == 0 and 'writer returned' in log.read_text(),
+                                        'worker did not return after live recall')
+                                send('recall')
+                                wait('old-writer-attempt', vm)
+                                time.sleep(2)
+                                require(vm.poll() is None and not any('init-exit=' in line
+                                        for line in reset['lines'](console)),
+                                        'old guest reported an unexpected completion or died')
+                                refused = 'clustered-virtiofs:old-writer-refused' in reset['lines'](console)
+                                print('old guest write refused' if refused else
+                                      'old guest write did not complete before VM stop', flush=True)
+                                vm.kill()
+                                vm.wait(timeout=8)
+                            recall(expected, check_old_guest)
+                            print('cluster virtiofs: live recall returned the drained grant; '
+                                  'successor retained exact bytes and old guest made no further edit', flush=True)
+                            return
+
                         if lost_reply is not None:
                             arm, verify = lost_reply
                             arm()
@@ -91,7 +115,6 @@ def run(opts, argv, cut, restore, successor, lost_reply=None):
                         vm.wait(timeout=8)
                         require(wt.wait(timeout=15) == 0 and 'writer returned' in log.read_text(),
                                 'guest worker did not return its grant after teardown')
-        patch = b'persisted by virtiofs'
-        successor((patch + DATA[len(patch):]).ljust(640, b'\0'))
+        successor(expected)
         print('cluster virtiofs: held inode, durable overwrite/resize/rename, minority EIO, '
               'same-guest recovery and exact successor FUSE handback passed', flush=True)
