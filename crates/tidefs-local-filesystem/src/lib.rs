@@ -2639,12 +2639,13 @@ impl DetachedNewFileWrite {
                 let prepared = self.prepared.take();
                 return self.owner.scoped_file_change(false, |owner| {
                     owner.ensure_mutation_allowed("complete stable detached receipt")?;
-                    owner.store.pool_mut().complete_plain_body_receipt(ticket)?;
+                    let applied = owner.store.pool_mut().complete_plain_body_receipt(ticket)?;
                     if !self.current(owner)? {
                         return Ok(Ready(None));
                     }
                     let ancestors = owner.quota_ancestors_for_inode(self.inode);
-                    let prepared = prepared.expect("stable body enters acceptance once");
+                    let mut prepared = prepared.expect("stable body enters acceptance once");
+                    prepared.attach_applied_body(applied);
                     owner.write_file_by_inode_with_ancestors(self.inode, &ancestors, "deferred file handle", 0,
                         &self.bytes, Some((self.version, prepared)))?;
                     let _ = owner.apply_deferred_timestamp_update(self.inode, TimestampUpdate::Write, self.timestamp);

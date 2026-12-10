@@ -6186,7 +6186,7 @@ impl Pool {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn complete_plain_body_receipt(&mut self, verified: VerifiedBodyReceipt) -> Result<PlacementReceipt> {
+    pub fn complete_plain_body_receipt(&mut self, verified: VerifiedBodyReceipt) -> Result<AppliedBodyReceipt> {
         self.ensure_writable_authority("complete detached body receipt")?;
         let VerifiedBodyReceipt { receipt, append } = verified;
         if receipt.epoch != self.placement_epoch || !self.has_single_raw_checkpoint_inventory()
@@ -6195,8 +6195,14 @@ impl Pool {
         {
             return Err(StoreError::InvalidOptions { reason: "detached receipt lost its Pool authority" });
         }
-        self.devices[0].store_mut().apply_detached_receipt_append(append)?;
-        Ok(receipt)
+        let (body, payload, copy) = self.devices[0].store_mut().apply_detached_receipt_append(append)?;
+        Ok(AppliedBodyReceipt {
+            receipt,
+            checksum: body.payload_checksum,
+            identity: RawReceiptIdentity {
+                member: self.device_guids[0], topology: self.placement_epoch, payload, receipt: copy,
+            },
+        })
     }
 
     /// Install the locator and normal placement receipt for a verified
@@ -17107,6 +17113,28 @@ impl PendingBodyReceipt {
 pub struct VerifiedBodyReceipt {
     receipt: PlacementReceipt,
     append: crate::store::VerifiedReceiptAppend,
+}
+
+/// Live evidence that the exact detached frame and its ordinary receipt
+/// passed their original barriers and were entered into the current index.
+/// This is only for constructing an unpublished parent, never a user read.
+#[cfg(target_os = "linux")]
+pub struct AppliedBodyReceipt {
+    receipt: PlacementReceipt,
+    checksum: IntegrityDigest64,
+    identity: RawReceiptIdentity,
+}
+
+#[cfg(target_os = "linux")]
+impl AppliedBodyReceipt {
+    pub fn receipt(&self) -> &PlacementReceipt { &self.receipt }
+
+    pub fn matches_content(&self, key: ObjectKey, len: u64, checksum: IntegrityDigest64, digest: &[u8; 32]) -> bool {
+        self.receipt.object_key == key && self.receipt.payload_len == len
+            && self.checksum == checksum && &self.receipt.payload_digest == digest
+    }
+
+    pub fn identity(&self) -> RawReceiptIdentity { self.identity }
 }
 
 fn placement_receipt_object_key(key: ObjectKey) -> ObjectKey {

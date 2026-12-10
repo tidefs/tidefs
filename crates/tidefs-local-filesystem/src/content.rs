@@ -12,6 +12,8 @@ use tidefs_dedup::{decide_inline_dedup, InlineDedupDecision};
 use tidefs_local_object_store::pool::{
     PlacementReceipt, PoolStoreMut, PrepublicationParent, RawReceiptIdentity,
 };
+#[cfg(target_os = "linux")]
+use tidefs_local_object_store::pool::AppliedBodyReceipt;
 use tidefs_local_object_store::worker_budget::WorkerBudget;
 use tidefs_local_object_store::DeviceIoClass;
 use tidefs_local_object_store::Pool;
@@ -28,6 +30,8 @@ use crate::encoding::{
     decode_manifest_header, decode_manifest_row, encode_content, encode_content_chunk,
     encode_content_manifest, encode_content_manifest_sparse, is_dedup_redirect, split_inline_checksum,
 };
+#[cfg(target_os = "linux")]
+use crate::encoding::decode_content_chunk_frame;
 use crate::error::FileSystemError;
 use crate::object_keys::{
     content_chunk_object_key_for_version, content_dedup_object_key, content_object_key_for_version,
@@ -2595,6 +2599,8 @@ pub(crate) struct PreparedFileChunks {
     batch: Vec<ChunkPayload>,
     descriptors: Vec<ChunkDescriptor>,
     zero_chunks: Vec<u64>,
+    #[cfg(target_os = "linux")]
+    detached: Option<(blake3::Hash, Option<AppliedBodyReceipt>)>,
 }
 
 impl PreparedFileChunks {
@@ -2603,12 +2609,21 @@ impl PreparedFileChunks {
         -> Result<Self>
     {
         let (payload, descriptor) = prepare_encoded_chunk(record, 0, bytes, policy)?;
-        Ok(Self { batch: vec![payload], descriptors: vec![descriptor], zero_chunks: Vec::new() })
+        let digest = blake3::hash(&payload.1);
+        Ok(Self {
+            batch: vec![payload], descriptors: vec![descriptor], zero_chunks: Vec::new(),
+            detached: Some((digest, None)),
+        })
     }
 
     #[cfg(target_os = "linux")]
     pub(crate) fn first_encoded_chunk(&self) -> &[u8] {
         &self.batch[0].1
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn attach_applied_body(&mut self, receipt: AppliedBodyReceipt) {
+        self.detached.as_mut().expect("only a first-chunk plan accepts a detached receipt").1 = Some(receipt);
     }
 
     pub(crate) fn encode(
@@ -2664,7 +2679,11 @@ impl PreparedFileChunks {
             }
             index += 1;
         }
-        Ok(Some(Self { batch, descriptors, zero_chunks }))
+        Ok(Some(Self {
+            batch, descriptors, zero_chunks,
+            #[cfg(target_os = "linux")]
+            detached: None,
+        }))
     }
 
     fn omit_zeros_over_holes(&mut self, old: &ContentManifestObject) {
@@ -3380,8 +3399,47 @@ pub(crate) fn is_detached_replacement_extent(
         && start.checked_add(len).is_some_and(|end| end <= size && (end == size || end % grain == 0))
 }
 
+#[cfg(target_os = "linux")]
+fn publish_detached_first_chunk(
+    request: &mut WriteChunkedContentPatchBatch<'_, FilesystemContentWriteStore<PoolStoreMut<'_>>>,
+    prepared: &mut PreparedFileChunks,
+    grain: u32,
+) -> Result<Option<ContentWriteOutcome>> {
+    let Some((digest, applied)) = prepared.detached.take() else { return Ok(None); };
+    let Some(applied) = applied else { return Ok(None); };
+    let ([(key, bytes)], &[(index, len, checksum)]) = (prepared.batch.as_slice(), prepared.descriptors.as_slice()) else {
+        return Err(FileSystemError::CorruptState { reason: "detached first chunk has unexpected batch geometry" });
+    };
+    let record = request.new_record;
+    let physical = request.store.physical_key(*key);
+    let frame = decode_content_chunk_frame(bytes)?;
+    if request.old_record.size != 0 || request.dedup_enabled || len != grain || record.size != u64::from(len)
+        || index != 0 || frame.chunk_index != index || frame.inode_id != record.inode_id
+        || frame.data_version != record.data_version || frame.algorithm != ContentCompressionAlgorithm::None
+        || frame.payload.len() != len as usize || *key != content_chunk_object_key_for_version(record.inode_id, record.data_version, index)
+        || !applied.matches_content(physical, bytes.len() as u64, checksum, digest.as_bytes())
+    {
+        return Err(FileSystemError::CorruptState { reason: "detached receipt does not match the first chunk" });
+    }
+    let birth = applied.identity();
+    if request.store.current_raw_birth(*key) != Some(birth) {
+        // If checkpointing moved the locator after its seal, only the strict
+        // existing path may re-establish evidence for the current placement.
+        return Ok(None);
+    }
+    let generation = applied.receipt().generation;
+    let manifest = sparse_manifest_with_generations(grain, record, BTreeMap::new(), &prepared.descriptors, &[generation]);
+    let parent = content_object_key_for_version(record.inode_id, record.data_version);
+    let manifest_receipt = request.store.put_prepublication_data_with_parent(&[], parent, |_| encode_content_manifest_sparse(&manifest))?;
+    let reference = manifest.chunks[0].clone();
+    let mut outcome = ContentWriteOutcome::chunked(manifest, manifest_receipt);
+    outcome.checked_batch_chunks.push((physical, reference, birth));
+    request.dedup_index.record_chunks_written(1);
+    Ok(Some(outcome))
+}
+
 pub(crate) fn write_mounted_content_with_patch_batch(
-    request: WriteChunkedContentPatchBatch<'_, FilesystemContentWriteStore<PoolStoreMut<'_>>>,
+    #[allow(unused_mut)] mut request: WriteChunkedContentPatchBatch<'_, FilesystemContentWriteStore<PoolStoreMut<'_>>>,
     predecessor: &MountedPatchPredecessor,
     prepared: Option<PreparedFileChunks>,
 ) -> Result<ContentWriteOutcome> {
@@ -3425,6 +3483,10 @@ pub(crate) fn write_mounted_content_with_patch_batch(
             }
         };
         if let Some(inherited) = inherited {
+            #[cfg(target_os = "linux")]
+            if let Some(outcome) = publish_detached_first_chunk(&mut request, &mut prepared, grain)? {
+                return Ok(outcome);
+            }
             prepared.omit_zeros_over_holes(old);
             return publish_sparse_patch_batch(
                 grain,

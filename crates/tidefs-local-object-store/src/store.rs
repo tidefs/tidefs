@@ -9823,7 +9823,7 @@ impl LocalObjectStore {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn apply_detached_receipt_append(&mut self, verified: VerifiedReceiptAppend) -> Result<()> {
+    pub(crate) fn apply_detached_receipt_append(&mut self, verified: VerifiedReceiptAppend) -> Result<(ObjectLocation, ObjectLocation, ObjectLocation)> {
         let plan = verified.0;
         let [locator, copy] = &plan.records;
         let same_ticket = self.detached_append.as_ref().is_some_and(|held| held.ptr_eq(&Arc::downgrade(&plan.ticket)));
@@ -9849,7 +9849,7 @@ impl LocalObjectStore {
         self.next_sequence = plan.next;
         self.segment_write_count = self.segment_write_count.saturating_add(2);
         self.detached_append = None;
-        Ok(())
+        Ok((plan.body.location(), locator.destination, copy.destination))
     }
 
     pub(crate) fn append_raw_body_reference(&mut self, sealed: &SealedRawBody) -> Result<StoredObject> {
