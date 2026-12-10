@@ -15090,6 +15090,28 @@ runs then filled 257,687,552 bytes and 61 files, and refused the first
 128 KiB replacement after truncate. Bundle SHA-256:
 `e0913df39decca68df6c12f7e3ce3325632d8cbd7a88ea4ed0b9d41f3bf5e9f0`.
 
+**Mounted handoff result — still open.** Both handoffs were verified.
+On the pinned second copy, the current selector/usage control, the first
+receipt-backed handoff, and that handoff with short manifest pages all
+accepted zero data bytes in Strict and Writeback. The short-page build
+reduced pathname refusals from 140 to 104 in each run, but did not make
+body writes possible. The rebased handoff with bounded short-page reads
+still refused the first aligned 128 KiB write after a successful truncate
+on two 256 MiB Linux loop mounts. At that refusal, mounted admission
+priced 132,642 bytes with zero other claims and zero ordinary append
+credit; the ordinary two-object control quote also refused. No successful
+physical release was observed. This does not show that an exact smaller
+body could not fit: the diagnostic raw probe used the full priced length,
+not the actual encoded body length. Trace the selected old location and
+exact release cut before allowing mounted admission to spend it.
+
+A separate syscall trace on the earlier funded prototype explains the
+reported inode mismatch: `cp -f` unlinked and recreated the destination
+only after `open(O_TRUNC)` returned `ENOSPC`. It did not observe a silent
+inode change. Two short-manifest representations recovered the same
+signed logical bytes in a focused cold test and refused changed page
+bytes. This does not qualify the new format or sustained refill.
+
 A guarded foreground retry on the existing allocator settled the truncate
 but still refused the first aligned 128 KiB write in both 256 MiB loop-backed
 FUSE profiles. The checkpoint considered all 15 obsolete pairs. Its largest
