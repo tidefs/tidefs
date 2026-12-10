@@ -198,7 +198,7 @@ impl VolumeCache {
         }
         staged.bytes.resize(VOLUME_BLOCK_BYTES, 0);
         let pool = offer.scope.pool;
-        let mut missing = [None; 2];
+        let mut missing = [false; 2];
         let mut frame = [0; tidefs_canonical_frame::FRAME_BYTES];
         for ((frame_ref, dst), fill) in refs
             .into_iter()
@@ -220,10 +220,10 @@ impl VolumeCache {
             // Until publication, the private result is the only copy of a
             // fetched fragment owned by this read. A bypass records no fill.
             if retain {
-                *fill = Some(frame_ref);
+                *fill = true;
             }
         }
-        staged.fills = Some(Fills::Witnessed { pool, missing });
+        staged.fills = Some(Fills::Witnessed { pool, refs, missing });
         Ok(staged)
     }
 }
@@ -241,7 +241,8 @@ enum Fills {
     Mapped(Vec<Entry>),
     Witnessed {
         pool: [u8; 16],
-        missing: [Option<FrameRef>; 2],
+        refs: [FrameRef; 2],
+        missing: [bool; 2],
     },
 }
 impl PreparedRead<'_> {
@@ -275,10 +276,24 @@ impl PreparedRead<'_> {
                             state.insert(e.pool, e.frame, || e.data);
                         }
                     }
-                    Some(Fills::Witnessed { pool, missing }) => {
-                        for (frame, bytes) in missing.iter().zip(self.bytes.chunks(MAX_PAYLOAD)) {
-                            if let Some(frame) = frame {
-                                state.insert(*pool, *frame, || bytes.into());
+                    Some(Fills::Witnessed { pool, refs, missing }) => {
+                        // With one slot, keeping either matching fragment
+                        // saves one fetch on another read of this block. Do
+                        // not evict it just to retain its sibling instead.
+                        let single = state.limit == 1;
+                        let keep = single && state.frames.front().is_some_and(|e| {
+                            e.pool == *pool && refs.contains(&e.frame)
+                        });
+                        if !keep {
+                            for ((frame, retain), bytes) in
+                                refs.iter().zip(missing.iter()).zip(self.bytes.chunks(MAX_PAYLOAD))
+                            {
+                                if *retain {
+                                    state.insert(*pool, *frame, || bytes.into());
+                                    if single {
+                                        break;
+                                    }
+                                }
                             }
                         }
                     }

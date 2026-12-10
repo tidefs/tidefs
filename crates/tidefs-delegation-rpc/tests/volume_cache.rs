@@ -14,6 +14,7 @@ struct PayloadProbe;
 static ALLOCATOR: PayloadProbe = PayloadProbe;
 thread_local! {
     static PAYLOAD: std::cell::Cell<Option<(isize, isize)>> = const { std::cell::Cell::new(None) };
+    static PAYLOAD_ALLOCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 fn payload_event(layout: std::alloc::Layout, delta: isize) {
     // Box holds exactly the payload; the old Arc added two usize counters.
@@ -24,6 +25,9 @@ fn payload_event(layout: std::alloc::Layout, delta: isize) {
         let _ = PAYLOAD.try_with(|p| {
             if let Some((live, peak)) = p.get() {
                 p.set(Some((live + delta, peak.max(live + delta))));
+                if delta > 0 {
+                    let _ = PAYLOAD_ALLOCS.try_with(|count| count.set(count.get() + 1));
+                }
             }
         });
     }
@@ -316,19 +320,30 @@ fn witnessed_block_is_atomic_across_mismatch_and_recall() {
     );
     assert_eq!(dst, block);
 
-    // Make the head the sole resident fragment. At one slot a cold
-    // publication retains the tail; the next publication can append the head
-    // behind it at two slots. Shrinking then evicts that older tail.
+    // At one slot a cold publication retains the head. Repeated reads
+    // fetch only the tail, without replacing the head's allocation.
     let small = VolumeCache::default();
-    for slots in [1, 2] {
-        small.set_frame_limit(slots).unwrap();
-        small
-            .prepare_witnessed_block(&h, o, refs, fill)
-            .unwrap()
-            .publish(&mut dst)
-            .unwrap();
-    }
     small.set_frame_limit(1).unwrap();
+    small
+        .prepare_witnessed_block(&h, o, refs, fill)
+        .unwrap()
+        .publish(&mut dst)
+        .unwrap();
+    for _ in 0..3 {
+        PAYLOAD.set(Some((1, 1)));
+        PAYLOAD_ALLOCS.set(0);
+        let out = small
+            .prepare_witnessed_block(&h, o, refs, |r, dst| {
+                assert_eq!(r, refs[1]);
+                fill(r, dst)
+            })
+            .unwrap()
+            .publish_owned()
+            .unwrap();
+        assert_eq!(out, block);
+        assert_eq!(PAYLOAD.replace(None), Some((1, 1)));
+        assert_eq!(PAYLOAD_ALLOCS.get(), 0);
+    }
     let prepared = small
         .prepare_witnessed_block(&h, o, refs, |r, dst| {
             assert_eq!(r, refs[1], "the head must already be captured");
