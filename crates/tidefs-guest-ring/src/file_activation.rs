@@ -377,12 +377,55 @@ pub fn serve_with_access(
         Ok(export.with_guest_open_abi(config.guest_open_abi))
     })
 }
-fn activate_with<N: crate::FileNamespace>(
+/// A negotiated, authorized pair of rings. No namespace is opened until
+/// setup has accepted the peer, memory and event objects.
+pub struct BoundFilePeer {
+    memory: FileQueueMemory,
+    hiprio: WorkerLane,
+    requests: WorkerLane,
+    socket: UnixStream,
+}
+
+impl BoundFilePeer {
+    /// A private stop eventfd is never a guest-selected notifier. This
+    /// method consumes the mapping and ends the synchronous worker before
+    /// returning; a caller may then start grant handback.
+    pub fn serve<N: crate::FileNamespace>(
+        self,
+        view: N,
+        guest_owner: (u32, u32),
+        grants: crate::FileGrants,
+        max_nodes: usize,
+        abi: crate::GuestOpenAbi,
+        stop: &File,
+    ) -> Result<FileQueueBases> {
+        let Self {
+            memory,
+            hiprio,
+            requests,
+            socket,
+        } = self;
+        let id = event_id(stop)?;
+        for fd in [&hiprio.kick, &hiprio.call, &requests.kick, &requests.call]
+            .into_iter()
+            .chain(hiprio.error.as_ref())
+            .chain(requests.error.as_ref())
+        {
+            if event_id(fd)? == id {
+                return Err(invalid("stop event aliases a guest notifier"));
+            }
+        }
+        FileExport::from_namespace(view, guest_owner, grants, max_nodes, memory)
+            .with_guest_open_abi(abi)
+            .run_on_control(hiprio, requests, &socket, Some(stop))
+    }
+}
+
+pub fn bind_file_peer(
     peer: UnixStream,
     approved_ram: &File,
     window: FileRamWindow,
-    open: impl FnOnce(FileQueueMemory) -> Result<FileExport<N>>,
-) -> Result<Option<FileQueueBases>> {
+) -> Result<Option<BoundFilePeer>> {
     let mut control = FileControlStream::from_authorized_peer(peer);
     let mut pending = Pending::default();
     while !pending.ready() {
@@ -392,6 +435,31 @@ fn activate_with<N: crate::FileNamespace>(
         pending.apply(message)?;
     }
     let socket = control.into_socket()?;
-    let (memory, h, r) = pending.bind(approved_ram, window)?;
-    Ok(Some(open(memory)?.run_on_control(h, r, &socket)?))
+    let (memory, hiprio, requests) = pending.bind(approved_ram, window)?;
+    Ok(Some(BoundFilePeer {
+        memory,
+        hiprio,
+        requests,
+        socket,
+    }))
+}
+
+fn activate_with<N: crate::FileNamespace>(
+    peer: UnixStream,
+    approved_ram: &File,
+    window: FileRamWindow,
+    open: impl FnOnce(FileQueueMemory) -> Result<FileExport<N>>,
+) -> Result<Option<FileQueueBases>> {
+    let Some(BoundFilePeer {
+        memory,
+        hiprio,
+        requests,
+        socket,
+    }) = bind_file_peer(peer, approved_ram, window)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(
+        open(memory)?.run_on_control(hiprio, requests, &socket, None)?,
+    ))
 }

@@ -33,6 +33,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('cli', type=lambda path: Path(path).resolve(strict=True))
     p.add_argument('work', type=lambda path: Path(path).resolve())
+    p.add_argument('--virtiofs', action='store_true', help='attach a real ARM64 guest and hand back to host FUSE')
+    for name in ('guest-kernel', 'guest-busybox', 'guest-module'):
+        p.add_argument('--' + name, type=lambda path: Path(path).resolve(strict=True))
     p.add_argument("--mounted", action="store_true", help="exercise real quorum FUSE I/O and clean handback")
     p.add_argument('--reply-cut', choices=('retry', 'abandon'),
                    help='drop encrypted mutation replies; retry exactly or refuse unmount return')
@@ -49,6 +52,11 @@ def main():
     p.add_argument('--reclaim-follower', action='store_true',
                    help='run overwrite, cold catch-up and failover on a smaller reclaimable voter')
     args = p.parse_args()
+    if args.virtiofs and (args.mounted or args.reply_cut or args.observe_stream or args.overwrite
+                          or args.resize or args.rename_preflight or args.measure_overwrite
+                          or args.exhaust_overwrite or args.exhaust_reply_cut or args.reclaim_follower
+                          or not args.guest_kernel or not args.guest_busybox):
+        p.error('--virtiofs requires its own scenario with --guest-kernel and --guest-busybox')
     if args.reclaim_follower and (not args.mounted or args.exhaust_overwrite or args.overwrite or args.resize
                                   or args.rename_preflight or args.reply_cut or args.observe_stream
                                   or args.measure_overwrite):
@@ -209,7 +217,7 @@ def main():
         require(fingerprint(member) == checksum, 'control-plane start changed filesystem member')
     print('wrong/missing journal, wrong mode, and repeated bootstrap refused; members unchanged')
 
-    if not args.mounted:
+    if not (args.mounted or args.virtiofs):
         return
 
     cutting = Event()
@@ -224,12 +232,10 @@ def main():
         else:
             raise RuntimeError(failure)
 
-    def mount_cmd(number):
-        target = args.work / f'cluster-mount-{number}'
+    def holder_options(number):
         state = args.work / f'holder-{number}'
-        target.mkdir(exist_ok=True)
         state.mkdir(mode=0o700, exist_ok=True)
-        return target, ['cluster', 'filesystem-mount', target, '--pool-id', POOL,
+        return ['--pool-id', POOL,
                         '--dataset-id', FS, '--root', root, '--holder-id', ('aa' if number == 1 else 'bb') * 16,
                         '--holder-incarnation', '1', '--state-dir', state, '--ca', certificate('ca.der'),
                         '--holder-certificate', certificate(f'w{number}.der'), '--holder-key', certificate(f'w{number}.key'),
@@ -238,7 +244,9 @@ def main():
                         '--service-certificate', *[certificate(f's{slot}.der') for slot in SLOTS]]
 
     def start_mount(number):
-        target, argv = mount_cmd(number)
+        target = args.work / f'cluster-mount-{number}'
+        target.mkdir(exist_ok=True)
+        argv = ['cluster', 'filesystem-mount', target, *holder_options(number)]
         log = args.work / f'holder-{number}.log'
         with log.open('wb') as out:
             proc = sp.Popen([args.cli, *argv], stdout=out, stderr=out)
@@ -269,6 +277,33 @@ def main():
             for i in SLOTS:
                 start('mounted', i)
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no voter majority for mounted workload')
+        if args.virtiofs:
+            from virtiofs import run as guest
+
+            def cut():
+                leader = next(i for i in SLOTS if reported(i, 'confirmed a fresh majority'))
+                for i in SLOTS:
+                    if i != leader:
+                        proc, _ = running.pop(i)
+                        proc.kill()
+                        proc.wait(timeout=5)
+
+            def restore():
+                for i in SLOTS:
+                    if i not in running:
+                        start('virtiofs-restored', i)
+                wait_for(lambda: ready(0), 'majority did not return after virtiofs cut')
+
+            def successor(expected):
+                mount, client, log = start_mount(2)
+                mounted.append((mount, client, log))
+                require(os.listdir(mount) == ['renamed'] and (mount / 'renamed').read_bytes() == expected,
+                        'a second authenticated FUSE holder did not read the exact guest state')
+                sp.run(['umount', mount], timeout=10, check=True)
+                require(client.wait(timeout=15) == 0, f'second holder handback failed: {log.read_text()}')
+
+            guest(args, ['cluster', 'filesystem-guest', *holder_options(1)], cut, restore, successor)
+            return
         mount, client, log = start_mount(1)
         mounted.append((mount, client, log))
         def mirrored_generation(slot):

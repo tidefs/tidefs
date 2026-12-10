@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+bb=/bin/busybox
+$bb mount -t devtmpfs dev /dev
+exec </dev/console >/dev/console 2>&1
+trap 'rc=$?; echo "clustered-virtiofs:init-exit=$rc"; $bb poweroff -f' EXIT
+if [ -f /virtiofs.ko ]; then $bb insmod /virtiofs.ko; fi
+$bb mount -t virtiofs tidefs-cluster /mnt
+/bin/probe
+$bb umount /mnt
+echo 'clustered-virtiofs:unmounted'
+# The supervisor stops this VM and verifies the returned grant independently.
+read -r _

@@ -75,8 +75,8 @@ pub use file_namespace::{FileNamespace, FilePublication};
 mod lookup_reply;
 #[cfg(feature = "canonical-lookup")]
 pub use lookup_reply::{
-    FileExport, FileGrants, FilePortExportConfig, FileQueueBases,
-    FileQueueMemory, FileTurn, GuestOpenAbi, ReadOnlyFileExport,
+    FileExport, FileGrants, FilePortExportConfig, FileQueueBases, FileQueueMemory, FileTurn,
+    GuestOpenAbi, ReadOnlyFileExport,
 };
 #[cfg(all(target_os = "linux", feature = "canonical-lookup"))]
 pub use lookup_reply::{FileQueueEvents, FileRamWindow, FileVringMessages};
@@ -87,12 +87,16 @@ pub use file_control::{FileControlStream, FileSetupMessage};
 #[cfg(all(target_os = "linux", feature = "canonical-lookup"))]
 mod file_activation;
 #[cfg(all(target_os = "linux", feature = "canonical-lookup"))]
+mod file_handoff;
+#[cfg(all(target_os = "linux", feature = "canonical-lookup"))]
 pub use file_activation::{
-    serve_authorized_edits_peer, serve_authorized_edits_peer_with_file_port,
+    bind_file_peer, serve_authorized_edits_peer, serve_authorized_edits_peer_with_file_port,
     serve_authorized_file_peer, serve_authorized_link_peer, serve_authorized_rename_peer,
     serve_authorized_resize_peer, serve_authorized_unlink_peer, serve_authorized_write_peer,
-    serve_with_access, FileAccess, FileExportConfig,
+    serve_with_access, BoundFilePeer, FileAccess, FileExportConfig,
 };
+#[cfg(all(target_os = "linux", feature = "canonical-lookup"))]
+pub use file_handoff::receive_file_handoff;
 mod forget;
 pub use forget::ForgetBinding;
 mod lookup;

@@ -13914,12 +13914,36 @@ assumption audit; the extracted holder test passed.
 | Retained descriptors and minority refusal | `ea92d1d9be9267f506b61a7c3681163291261b0f1fe19fc2fce34d84c07c2233` |
 | Rocq and extracted holder model | `a3309efd4890c892e9a4a90f62abd836dd6e22a94a798051e5af7b01367d0991` |
 
-**Taken — release integration (b851), connect the guest filesystem to quorum.**
-Use the existing clustered namespace queue behind virtiofs. Keep guest
-node and handle identity across the covered mutations; prove reset drains
-before releasing the grant. Validate on a real guest backed by the three
-canonical voters, including minority refusal and a fresh attach. Do not
-mount a local voter disk or copy its data into a second filesystem.
+**Clustered filesystem through virtiofs.** An authenticated Linux VMM
+handoff now serves the existing quorum namespace queue without opening a
+voter disk or staging a local copy. The guest worker stops publication
+on authenticated recall and drops its mapping and notifiers before
+handback. An unresolved edit still blocks handback. In the ARM64 Linux
+[carrier test](../validation/clustered-filesystem/README.md#clustered-virtiofs),
+file and directory `fsync` acknowledged overwrite, resize, and rename.
+A retained descriptor, an uncached lookup, and sync refused with only
+one voter alive. After restarting the two voters, the same descriptor
+read exact bytes. After guest teardown, a different holder opened those
+bytes through host FUSE and returned its own grant. This run used three
+voter processes and a full-feature development CLI, not an installed
+release candidate or a power cut. `GuestFilesystem.v` checks the mapping,
+in-flight turn and grant-return ordering under its synchronous-turn model.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Full-feature development CLI | `39f4f800c8f6bfd9f33a1d66f26d986817f346a3c2bf1768c760248eb24f5216` |
+| Mounted quorum run | `c519fb1b87e26a7e2d60991ca23eabb30b3e862ae3da8e8f88db42a696c39154` |
+| Mounted test inputs | `9607e3bf11e8fcd3de9184ed41ead7243b0c981b24e935c4ffd963287d38d8ad` |
+| Guest console | `1063d68da7e8126e53cce65a6b24b113be54e7d4e6552793d66ab41f07fe2428` |
+| Guest worker | `76249592d2728ca9099d57ec43d0ca1a22bb7586ac75b4527e439d5e3ef33fb8` |
+| Rust suite | `6bae3208f43b76820c0d6e52fde1aaa473f9d8a751bc477ac61c388641bcc953` |
+| Delegation and virtiofs proof suites | `43cef49345f07fa79630e8c19d1eb43342b101115a498f3673cae7ac50363ed4` |
+
+**Taken — release integration (b851), validate clustered virtiofs custody.**
+Use an exact install for the mounted gate, then exercise a real lost
+edit reply and reset. Verify that a successor cannot write while the old
+holder's edit is unresolved. A clean guest exit is not evidence that an
+authenticated recall or permanently lost owner can be handed back.
 
 The guest queue now separates storage I/O from bounded writes to guest
 RAM and the used ring. A backend can gate those stores on current
@@ -13940,15 +13964,10 @@ local media; they do not exercise quorum or a new caller yet.
 | Worker, kernel and fixture inputs | `5732ad265d67271a1f72dde6b2ecbbf722219d5497174c4c1fb36610700765d2` |
 | Mounted artifact manifests | `074439c225e5dfbcb9a073e5bb1ed60920e940adf7c2909f6e3707264125f4cd` |
 
-The clustered filesystem queue already provides quorum-confirmed barrier,
-lookup, inode read and listing, and committed overwrite, resize and rename.
-The virtiofs worker instead opens `AttachedNamespace` on a local member;
-there is no clustered virtiofs attachment on this revision. A route through
-the quorum queue must preserve the open guest descriptor and stop before
-grant return, not expose a voter disk to the worker or materialize a local
-copy. The existing queue does not provide clustered space observations,
-create, link or unlink. The host-path results above do not establish matched
-performance, supply those missing operations, or qualify physical fencing.
+The clustered namespace still lacks space observations, create, link,
+unlink and replacement that needs a distributed orphan pin. These are
+not filled in by enabling the guest queue. This does not qualify
+matched performance, separate voter-machine loss or physical fencing.
 
 **Raw reclaimable filesystem voter VM cuts:** the installed
 candidate `a7bced66db6e33fac6b477f2635e1295e504d6b7` staged six reused frames

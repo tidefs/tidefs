@@ -655,14 +655,24 @@ fn ordinary(
                     view.entries().map_err(|_| 5)
                 })
             } else {
-                handles.open(
-                    persona,
-                    request_owner,
-                    node,
-                    flags,
-                    extra,
-                    credits.count(node),
-                )
+                handles
+                    .open(
+                        persona,
+                        request_owner,
+                        node,
+                        flags,
+                        extra,
+                        credits.count(node),
+                    )
+                    .and_then(|fh| {
+                        let n = std::num::NonZeroU64::new(node).ok_or(5)?;
+                        if view.check_open_file(n).is_ok() {
+                            Ok(fh)
+                        } else {
+                            handles.release(node, fh)?;
+                            Err(5)
+                        }
+                    })
             };
             match opened {
                 Ok(fh) => {

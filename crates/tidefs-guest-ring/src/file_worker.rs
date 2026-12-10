@@ -113,21 +113,23 @@ impl<N: FileNamespace> FileExport<N> {
         if !fcntl_getfl(&stop)?.contains(OFlags::NONBLOCK) {
             return Err(invalid("file stop eventfd must be nonblocking"));
         }
-        self.drive(hiprio.into(), requests.into(), Source::Stop(&stop))
+        self.drive(hiprio.into(), requests.into(), Source::Stop(&stop), None)
     }
     pub(crate) fn run_on_control(
         self,
         hiprio: WorkerLane,
         requests: WorkerLane,
         socket: &UnixStream,
+        recall: Option<&File>,
     ) -> Result<FileQueueBases> {
-        self.drive(hiprio, requests, Source::Control(socket))
+        self.drive(hiprio, requests, Source::Control(socket), recall)
     }
     fn drive(
         mut self,
         hiprio: WorkerLane,
         requests: WorkerLane,
         source: Source<'_>,
+        recall: Option<&File>,
     ) -> Result<FileQueueBases> {
         let (map, _) = self.live.as_ref().ok_or_else(lookup::closed)?;
         // Split rings without EVENT_IDX: the device owns used.flags. Never
@@ -152,7 +154,7 @@ impl<N: FileNamespace> FileExport<N> {
         loop {
             // Compact the active kicks into a stack array. A stopped descriptor
             // is not polled, drained or used for notifications again.
-            let mut fds = std::array::from_fn::<_, 3, _>(|_| PollFd::new(&source, PollFlags::IN));
+            let mut fds = std::array::from_fn::<_, 4, _>(|_| PollFd::new(&source, PollFlags::IN));
             let mut count = 1;
             let mut indices = [None; 2];
             for (i, lane) in lanes.iter().enumerate() {
@@ -162,11 +164,23 @@ impl<N: FileNamespace> FileExport<N> {
                     count += 1;
                 }
             }
+            let recall_index = recall.map(|fd| {
+                let i = count;
+                fds[i] = PollFd::new(fd, PollFlags::IN);
+                count += 1;
+                i
+            });
             match poll(&mut fds[..count], again.then_some(&zero)) {
                 Ok(_) => (),
                 Err(Errno::INTR) => continue,
                 Err(e) => return Err(e.into()),
             };
+            if recall_index.is_some_and(|i| !fds[i].revents().is_empty()) {
+                return Ok(FileQueueBases {
+                    hiprio: self.hiprio.base,
+                    requests: self.requests.base,
+                });
+            }
             let s = fds[0].revents();
             let [h, r] = indices.map(|ix| ix.map_or(PollFlags::empty(), |j| fds[j].revents()));
             let high = h.contains(PollFlags::IN);

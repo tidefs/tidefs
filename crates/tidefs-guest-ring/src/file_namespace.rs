@@ -32,6 +32,11 @@ pub trait FileNamespace {
     fn check_root(&mut self) -> Result<()>;
     fn check_directory(&mut self) -> Result<()>;
     fn check_file(&mut self, n: Nz) -> Result<()>;
+    /// After local handle admission, a remote namespace must also verify
+    /// current authority before returning an OPEN success.
+    fn check_open_file(&mut self, _n: Nz) -> Result<()> {
+        Ok(())
+    }
     fn space(&mut self) -> Result<MountSpace>;
     fn lookup_entry(&mut self, name: &[u8]) -> Result<NamedFile>;
     fn entries(&mut self) -> Result<DirectoryEntries>;

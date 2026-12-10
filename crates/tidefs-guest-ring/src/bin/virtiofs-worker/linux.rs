@@ -1,26 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use rustix::{
-    fs::{fcntl_get_seals, fcntl_getfl, OFlags, SealFlags},
-    net::{
-        recvmsg,
-        sockopt::{socket_acceptconn, socket_domain, socket_peercred, socket_type},
-        AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
-        SocketType,
-    },
-};
-use std::{
-    env,
-    ffi::OsStr,
-    fs::File,
-    io::{self, IoSliceMut},
-    mem::MaybeUninit,
-    os::{fd::AsFd, unix::net::UnixStream},
-    path::Path,
-    time::Duration,
-};
+use std::{env, ffi::OsStr, io, path::Path, time::Duration};
 use tidefs_guest_ring::{
-    serve_with_access, FileAccess, FileExportConfig, FileGrants, FileQueueBases, FileRamWindow,
-    GuestOpenAbi,
+    receive_file_handoff, serve_with_access, FileAccess, FileExportConfig, FileGrants,
+    FileQueueBases, FileRamWindow, GuestOpenAbi,
 };
 use tidefs_local_member::{DatasetId, MemberIdentity};
 fn invalid(why: &'static str) -> io::Error {
@@ -47,44 +29,6 @@ const USAGE: &str = concat!(
     "expected: MEMBER_PATH POOL_ID MEMBER_ID DATASET_ID MIN_GENERATION ",
     "VMM_PID GUEST_UID GUEST_GID GPA LENGTH FILE_OFFSET MAX_NODES [--expected-root-digest DIGEST | --allow-unlink|--allow-rename|--allow-write|--allow-resize|--allow-link|--allow-create EXACT_ROOT_DIGEST | --allow-ops OP[,OP...] EXACT_ROOT_DIGEST]"
 );
-/// Receives one datagram from the supervisor, never from the vhost frontend.
-fn handoff(input: impl AsFd, pid: i32, window: FileRamWindow) -> io::Result<(UnixStream, File)> {
-    include!("worker-channel.inc");
-    let mut tag = [0u8; 4];
-    let mut buf = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
-    let mut aux = RecvAncillaryBuffer::new(&mut buf);
-    let msg = loop {
-        match recvmsg(
-            &input,
-            &mut [IoSliceMut::new(&mut tag)],
-            &mut aux,
-            RecvFlags::CMSG_CLOEXEC,
-        ) {
-            Err(rustix::io::Errno::INTR) => continue,
-            r => break r?,
-        }
-    };
-    include!("worker-packet.inc");
-    let mut fds = Vec::new();
-    for c in aux.drain() {
-        match c {
-            RecvAncillaryMessage::ScmRights(rights) => fds.extend(rights),
-            _ => return Err(invalid("unexpected handoff ancillary data")),
-        }
-    }
-    include!("worker-rights.inc");
-    let [peer, ram] = fds
-        .try_into()
-        .map_err(|_| invalid("expected two descriptors"))?;
-    let peer = UnixStream::from(peer);
-    let ram = File::from(ram);
-    include!("worker-peer.inc");
-    include!("worker-identity.inc");
-    let sealed = fcntl_get_seals(&ram)?.contains(SealFlags::GROW | SealFlags::SHRINK);
-    let meta = ram.metadata()?;
-    include!("worker-ram.inc");
-    Ok((peer, ram))
-}
 pub(super) fn run() -> io::Result<FileQueueBases> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let [path, pool, member, dataset, minimum, pid, uid, gid, gpa, len, offset, nodes, tail @ ..] =
@@ -132,7 +76,7 @@ pub(super) fn run() -> io::Result<FileQueueBases> {
         len: number(len)?,
         file_offset: number(offset)?,
     };
-    let (peer, ram) = handoff(io::stdin(), number(pid)?, window)?;
+    let (peer, ram) = receive_file_handoff(io::stdin(), number(pid)?, window)?;
     peer.set_read_timeout(Some(Duration::from_secs(10)))?;
     peer.set_write_timeout(Some(Duration::from_secs(10)))?;
     let bases = serve_with_access(peer, &ram, window, cfg, access)?;

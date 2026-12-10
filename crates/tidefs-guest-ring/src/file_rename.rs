@@ -46,6 +46,7 @@ pub(super) fn apply(
             Error::NameExists => 17,
             Error::InvalidName => 22,
             Error::NoSpace => 28,
+            Error::Io(e) if e.kind() == std::io::ErrorKind::Unsupported => 95,
             _ => 5,
         })
     })();

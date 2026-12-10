@@ -12,7 +12,7 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-use tidefs_delegation_rpc::{Access, Holder, Scope};
+use tidefs_delegation_rpc::{Access, GrantOffer, Holder, Scope};
 use tidefs_pool_log::{
     Domain,
     transport::Peer,
@@ -23,6 +23,12 @@ use tidefs_pool_log::{
 pub struct Args {
     /// Existing empty directory for the uncached canonical FUSE attachment.
     mountpoint: PathBuf,
+    #[command(flatten)]
+    cluster: ClusterFilesystem,
+}
+
+#[derive(clap::Args, Debug)]
+pub(super) struct ClusterFilesystem {
     #[arg(long, value_parser = identity)]
     pool_id: [u8; 16],
     #[arg(long, value_parser = identity)]
@@ -58,59 +64,70 @@ fn invalid(text: &'static str) -> io::Error {
 }
 
 pub(super) fn run(args: Args) -> io::Result<()> {
+    let path = args.mountpoint.canonicalize()?;
+    if std::fs::read_dir(&path)?.next().is_some()
+        || args.cluster.state_dir.canonicalize()?.starts_with(&path)
+    {
+        return Err(invalid(
+            "need an empty mountpoint outside the holder state directory",
+        ));
+    }
+    with_writer(args.cluster, |c, h, rt, slot, grant| {
+        let mut queue = c.attach_filesystem_queue(h, grant, slot)?;
+        tidefs_posix_filesystem_adapter_daemon::run_quorum_mount(&path, &mut queue, rt)?;
+        rt.block_on(queue.finish_unmounted())
+    })
+}
+
+pub(super) fn with_writer<T>(
+    cfg: ClusterFilesystem,
+    serve: impl FnOnce(&Client, &Holder, &tokio::runtime::Runtime, u64, GrantOffer) -> io::Result<T>,
+) -> io::Result<T> {
     if [
-        args.service_address.len(),
-        args.service_name.len(),
-        args.service_incarnation.len(),
-        args.service_certificate.len(),
+        cfg.service_address.len(),
+        cfg.service_name.len(),
+        cfg.service_incarnation.len(),
+        cfg.service_certificate.len(),
     ] != [3; 4]
     {
         return Err(invalid(
             "need exactly three service endpoints in voter slot order",
         ));
     }
-    let dir = std::fs::symlink_metadata(&args.state_dir)?;
+    let dir = std::fs::symlink_metadata(&cfg.state_dir)?;
     if !dir.is_dir() || dir.mode() & 0o077 != 0 || dir.uid() != rustix::process::geteuid().as_raw()
     {
         return Err(invalid("holder state must be an owner-only directory"));
     }
-    let path = args.mountpoint.canonicalize()?;
-    if std::fs::read_dir(&path)?.next().is_some()
-        || args.state_dir.canonicalize()?.starts_with(&path)
-    {
-        return Err(invalid(
-            "need an empty mountpoint outside the holder state directory",
-        ));
-    }
     let mut roots = RootCertStore::empty();
     roots
-        .add(CertificateDer::from(read_der(&args.ca, false)?))
+        .add(CertificateDer::from(read_der(&cfg.ca, false)?))
         .map_err(io::Error::other)?;
     let chain = vec![CertificateDer::from(read_der(
-        &args.holder_certificate,
+        &cfg.holder_certificate,
         false,
     )?)];
-    let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(read_der(&args.holder_key, true)?));
+    let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(read_der(&cfg.holder_key, true)?));
     let mut peers = Vec::new();
     for i in 0..3 {
-        let addr = args.service_address[i];
+        let addr = cfg.service_address[i];
         if addr.ip().is_unspecified() || addr.ip().is_multicast() || addr.port() == 0 {
             return Err(invalid("invalid holder service address"));
         }
         peers.push(Peer {
             addr,
-            name: args.service_name[i]
+            name: cfg.service_name[i]
                 .clone()
                 .try_into()
                 .map_err(|_| invalid("invalid holder service name"))?,
-            incarnation: args.service_incarnation[i],
-            leaf: CertificateDer::from(read_der(&args.service_certificate[i], false)?),
+            incarnation: cfg.service_incarnation[i],
+            leaf: CertificateDer::from(read_der(&cfg.service_certificate[i], false)?),
         });
     }
     let domain = Domain {
-        pool: args.pool_id,
-        dataset: args.dataset_id,
-        root: *args.root.as_bytes(),
+        pool: cfg.pool_id,
+        dataset: cfg.dataset_id,
+        root: *cfg.root.as_bytes(),
         filesystem: true,
         volume_bytes: 0,
     };
@@ -124,12 +141,12 @@ pub(super) fn run(args: Args) -> io::Result<()> {
         key.clone_key(),
     )?;
     let h = Holder::start(
-        &args.state_dir,
+        &cfg.state_dir,
         Scope {
-            pool: args.pool_id,
-            dataset: args.dataset_id,
-            holder: args.holder_id,
-            incarnation: args.holder_incarnation,
+            pool: cfg.pool_id,
+            dataset: cfg.dataset_id,
+            holder: cfg.holder_id,
+            incarnation: cfg.holder_incarnation,
         },
         roots,
         chain,
@@ -171,9 +188,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })?;
-    let mut queue = c.attach_filesystem_queue(&h, grant, slot)?;
-    tidefs_posix_filesystem_adapter_daemon::run_quorum_mount(&path, &mut queue, &rt)?;
-    rt.block_on(queue.finish_unmounted())
+    serve(&c, &h, &rt, slot, grant)
 }
 
 fn blocked_message(snapshot: Option<tidefs_delegation_rpc::authority::WriterWait>) -> String {

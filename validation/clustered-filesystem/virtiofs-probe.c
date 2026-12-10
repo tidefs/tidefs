@@ -1,0 +1,58 @@
+/* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define check(c) do { if (!(c)) { fprintf(stderr, "%s: %s\n", #c, strerror(errno)); exit(1); } } while (0)
+
+static void checkpoint(const char *phase, const char *expected)
+{
+    char line[32];
+    puts(phase);
+    check(!fflush(stdout));
+    check(fgets(line, sizeof(line), stdin) && !strcmp(line, expected));
+}
+
+static const char seed[] = "canonical filesystem seed contents";
+static const char change[] = "persisted by virtiofs";
+
+static void contents(int fd)
+{
+    char want[640] = {0}, actual[641];
+    const size_t initial = 13 * (sizeof(seed) - 1);
+    for (size_t i = 0; i < 13; ++i)
+        memcpy(want + i * (sizeof(seed) - 1), seed, sizeof(seed) - 1);
+    memcpy(want, change, sizeof(change) - 1);
+    check(pread(fd, actual, sizeof(actual), 0) == (ssize_t)sizeof(want));
+    check(!memcmp(actual, want, initial) && !memcmp(actual + initial, want + initial, sizeof(want) - initial));
+}
+
+int main(void)
+{
+    char byte;
+    struct stat renamed;
+    int fd = open("/mnt/source", O_RDWR), dir = open("/mnt", O_RDONLY | O_DIRECTORY);
+    check(fd >= 0 && dir >= 0);
+    check(pwrite(fd, change, sizeof(change) - 1, 0) == (ssize_t)(sizeof(change) - 1));
+    check(!ftruncate(fd, 640) && !fsync(fd));
+    check(!rename("/mnt/source", "/mnt/renamed") && !fsync(dir));
+    check(!fstatat(dir, "renamed", &renamed, 0) && renamed.st_size == 640);
+    check(fstatat(dir, "source", &renamed, 0) == -1 && errno == ENOENT);
+    contents(fd);
+    checkpoint("clustered-virtiofs:committed", "minority\n");
+    check(pread(fd, &byte, 1, 0) == -1 && errno == EIO);
+    /* Do not issue an ambiguous edit here. A separate lost-reply gate must
+       prove that the attachment with an unknown write cannot hand back. */
+    check(fsync(fd) == -1 && errno == EIO);
+    check(fstatat(dir, "never-cached", &renamed, 0) == -1 && errno == EIO);
+    checkpoint("clustered-virtiofs:minority-refused", "majority\n");
+    contents(fd);
+    check(!fsync(fd) && !close(fd) && !close(dir));
+    puts("clustered-virtiofs:recovered");
+    return 0;
+}

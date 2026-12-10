@@ -98,6 +98,33 @@ pairs, reports pairs per second and p95, and verifies guarded bytes and
 inode identity before restarting all voters. A different holder must see
 the exact result after recovery. This is not a matched OpenZFS gate.
 
+## Clustered virtiofs
+
+Run this fixture as root in a disposable Linux guest with `/dev/fuse`,
+QEMU for AArch64, a static AArch64 cross compiler, and an ARM64 kernel
+with virtiofs built in or available as a matching module. Use a fresh
+output directory on supported local storage. Use the same `tidefsctl`
+binary for provisioning, all voters, the guest worker, and the host
+FUSE successor:
+
+```sh
+unshare --mount --propagation private --net \
+  python3 validation/clustered-filesystem/voter.py \
+  "$TIDEFSCTL" "$OUTPUT" --virtiofs \
+  --guest-kernel "$ARM64_IMAGE" --guest-busybox "$ARM64_BUSYBOX" \
+  --guest-module "$ARM64_VIRTIOFS_KO"
+```
+
+Omit `--guest-module` if the kernel has virtiofs built in. The fixture
+passes a connected QEMU control socket and a sealed memory object over a
+private `SOCK_SEQPACKET` `TFS1` handoff to `cluster filesystem-guest`.
+The worker has no voter-disk path. The Linux probe keeps its file open
+through overwrite, resize, rename, and temporary loss of two voter
+processes. It requires `EIO` on read, uncached lookup, and sync without a
+majority. After recovery, it checks exact bytes, unmounts and stops the
+VM. A second authenticated holder then verifies the committed name and
+bytes through host FUSE. This is not a voter-machine or power-loss test.
+
 ## Dedicated Linux block members
 
 `cluster filesystem-seed`, `cluster filesystem-enroll`, and `cluster voter`

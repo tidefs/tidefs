@@ -24,6 +24,8 @@ block-volume = [
     "tidefs-posix-filesystem-adapter-daemon/block-volume",
 ]
 cluster = [
+    "dep:tidefs-guest-ring",
+    "rustix/event",
     "dep:serde",
     "dep:bincode",
     "dep:rustls",
@@ -68,6 +70,7 @@ full = [
 ]
 
 [dependencies]
+tidefs-canonical-frame = { path = "../../crates/tidefs-canonical-frame" }
 rustls = { version = "0.23", default-features = false, features = ["std"], optional = true }
 tidefs-delegation-rpc = { path = "../../crates/tidefs-delegation-rpc", optional = true }
 tidefs-cache-core = { workspace = true, optional = true }
@@ -112,7 +115,6 @@ tidefs-dataset-catalog = { workspace = true }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }
 zstd = { version = "0.13", default-features = false }
 libc = "0.2"
-tidefs-canonical-frame = { path = "../../crates/tidefs-canonical-frame" }
 tempfile = { workspace = true }
 
 [[bin]]
@@ -123,6 +125,7 @@ path = "src/main.rs"
 tidefs-guest-block = { path = "../../crates/tidefs-guest-block", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+tidefs-guest-ring = { path = "../../crates/tidefs-guest-ring", features = ["canonical-lookup"], optional = true }
 tidefs-rdma-stage = { path = "../../crates/tidefs-rdma-stage", optional = true }
 tidefs-linux-fsverity = { path = "../../crates/tidefs-linux-fsverity", optional = true }
 

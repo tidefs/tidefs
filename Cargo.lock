@@ -4438,6 +4438,7 @@ dependencies = [
  "tidefs-delegation-rpc",
  "tidefs-encryption",
  "tidefs-guest-block",
+ "tidefs-guest-ring",
  "tidefs-linux-fsverity",
  "tidefs-local-filesystem",
  "tidefs-local-member",

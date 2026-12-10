@@ -27,6 +27,9 @@ pub(super) mod quorum;
 #[cfg(target_os = "linux")]
 #[path = "cluster_filesystem_mount.rs"]
 mod filesystem_mount;
+#[cfg(target_os = "linux")]
+#[path = "cluster_filesystem_guest.rs"]
+mod filesystem_guest;
 
 use tidefs_cluster::{
     ClusterPlacementPolicy, ClusterPoolConfig, ClusterPoolMessage, ClusterPoolOrchestrator,
@@ -71,6 +74,10 @@ pub enum ClusterCommand {
     /// Mount the quorum-backed canonical filesystem (lookup, read and rename).
     #[cfg(target_os = "linux")]
     FilesystemMount(filesystem_mount::Args),
+
+    /// Attach the quorum-backed canonical filesystem to an authorized virtiofs peer.
+    #[cfg(target_os = "linux")]
+    FilesystemGuest(filesystem_guest::Args),
 
     /// Provision host-local node credentials and shareable peer identities
     Identity {
@@ -244,6 +251,13 @@ pub fn handle_cluster(cmd: ClusterCommand) {
         ClusterCommand::FilesystemMount(args) => {
             if let Err(e) = filesystem_mount::run(args) {
                 eprintln!("cluster filesystem mount: {e}");
+                process::exit(1);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        ClusterCommand::FilesystemGuest(args) => {
+            if let Err(e) = filesystem_guest::run(args) {
+                eprintln!("cluster filesystem-guest: {e}");
                 process::exit(1);
             }
         }
