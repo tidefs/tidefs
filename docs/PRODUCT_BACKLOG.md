@@ -19460,11 +19460,14 @@ after restart. Covers the canonical block deployment, pool log, membership
 epoch projection, and installed ublk runner. No FUSE, forced holder release,
 or physical fencing.
 
-**Taken — session nine, retry one unconfirmed block reader acquisition:**
-keep one authenticated reader activation and attempt across a bounded
-transport retry in the ublk reader and frame source. Verify the installed
-reader attaches and returns after the first acquisition reply is lost on
-each original voter. No writer change, new attempt, or membership change.
+**Landed — retry the same unconfirmed block reader acquisition.** The ublk
+reader and frame source keep one authenticated activation and attempt during
+a bounded retry. A committed refusal is not retried. On Linux 7.0.0-44, the
+installed CLI from `a9a578dbf` refused a lone voter, then read two exact
+blocks after the first acquisition reply from each original voter was lost.
+The reader and source both returned their grants. The read used software
+RoCEv2 across independent kernels; physical RNICs were not qualified. The
+Coq check preserves the original attempt and committed busy decision.
 
 **Taken — session nine, rebuild a promoted block voter's member disk:**
 from a verified seed and the stopped slot's surviving journal, rebuild slot 4
