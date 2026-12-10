@@ -1261,10 +1261,12 @@ FUSE waited on `a625642c7` and for a fresh leaf in a committed map on the
 candidate. Direct readback and reopen verified the writes and holes. The
 live owner still checks writability and reserves capacity before editing.
 
-**Taken — mounted ublk committed fresh-leaf write planning (snajpagent):**
-authenticate one source leaf under the Pool lock and plan its bounded edit
-outside it. Recheck the live predecessor and capacity before applying it.
-Keep committed cross-leaf authentication and standalone writes unchanged.
+**Write planning for one committed leaf on mounted ublk:** authenticate
+the selected leaf under the Pool lock, then plan the bounded edit outside
+it. In the matched Linux run, FUSE synced during held planning before the
+block write replied. It waited on `f9f9aafc0` and on the two-fresh-leaf
+control. Direct reads and reopen verified the retained prefix, overwrite,
+and holes. Live admission rechecks the exact predecessor and capacity.
 
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
