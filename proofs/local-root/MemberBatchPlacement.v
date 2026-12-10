@@ -164,3 +164,10 @@ Theorem hosted_read_requires_pin_and_exact_bytes pinned record_exact receipt_exa
   pinned = true /\ record_exact = true /\ receipt_exact = true.
 Proof. unfold may_serve_hosted_read. now rewrite !andb_true_iff, and_assoc. Qed.
 Print Assumptions hosted_read_requires_pin_and_exact_bytes.
+
+(* Reply lifetime and physical read custody are separate. *)
+Definition hosted_read_pin_held (terminal : bool) (_reply_cancelled : bool) := negb terminal.
+
+Theorem interrupted_hosted_read_keeps_pin : hosted_read_pin_held false true = true.
+Proof. reflexivity. Qed.
+Print Assumptions interrupted_hosted_read_keeps_pin.

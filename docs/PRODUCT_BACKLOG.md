@@ -10905,9 +10905,23 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, FUSE readiness for hosted file reads:** return
-read-only mount ingress to the kernel while an exact raw payload read
-is posted. Check same-mount progress and terminal pin custody.
+**Same-mount hosted file reads, private candidate:** `4b60c9990`
+returns eligible read-only singleton mounts to FUSE ingress while a
+hosted read is pending. The posted single-chunk read pins its member
+generation until terminal I/O. Cancelling the reply does not cancel the
+physical read or release import custody.
+
+With two host read workers, a second ordinary 4 KiB buffered read on
+the same mount returned exact bytes before the held physical read was
+released. The inline control stalled. Interrupting a direct read returned
+`EINTR` without blocking the sibling. In two runs, killing the owner after
+interruption refused reimport until provider release and cold reopen
+returned the exact committed files (`16ed9305d`). Cross-Pool capacity and
+corruption controls also passed.
+
+The runtime remains private. This covers single-chunk reads on read-only
+mounts only; read-write mounts, multiple chunks and saturation behavior
+remain unqualified.
 
 **Mounted file reads on the host read pool, private candidate:**
 `16c528baf` routes payload reads for eligible clean, uncompressed files
