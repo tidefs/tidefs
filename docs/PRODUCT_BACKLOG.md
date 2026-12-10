@@ -10468,6 +10468,11 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, EC prepare readback fan-out:** post disjoint
+member reads before collecting any results, with a byte and request cap.
+Keep the existing barrier, receipt checks and root selector. This does
+not yet move the mounted `fsync` wait out of the Pool owner.
+
 **Host EC prepare readback, private candidate:** `a99fdb573` sends a
 bounded, pinned member prefix to the existing host read protocol with the
 exact import description. The provider does positioned I/O and returns
