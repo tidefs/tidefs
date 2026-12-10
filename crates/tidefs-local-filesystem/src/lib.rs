@@ -2999,11 +2999,11 @@ impl SharedPoolDatasetOwner {
             let (ticket, permit) = credits.reserve();
             let _permit = permit.unwrap_or_else(|| credits.wait(ticket));
             // This callback holds the volume exclusively through the wait.
-            let prepared = if volume.has_committed_flat_map() {
+            let prepared = if volume.can_capture_local_flush_map() {
                 let captured = {
                     let mut owner = self.lock_selected();
                     let runtime = owner.pool_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
-                    volume.capture_local_flat_flush(runtime)
+                    volume.capture_local_flush_map(runtime)
                         .inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?
                 };
                 captured.prepare().inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?

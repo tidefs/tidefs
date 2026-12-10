@@ -24,8 +24,15 @@ Use the `flush-map` gate with `flush-map-flat-rewrite-serial` and
 `flush-map-flat-rewrite-overlap`. Both start with a committed flat map,
 discard the only populated block in one leaf, and write into a third leaf.
 The untouched leaf must retain its data. Run `flush-map-two-existing`
-with the same gate as the guarded control, and run
+with the same gate as the guarded control on the flat-only candidate. Run
 `flush-map-flat-rewrite-plain` without instrumentation to check recovery.
+
+For a committed two-level rewrite, use `flush-map-top` with
+`flush-map-two-rewrite-serial` on the flat-only baseline and
+`flush-map-two-rewrite-overlap` on the candidate. A discard and a write
+across the radix boundary update two branches; a third keeps its exact data.
+`flush-map-two-rewrite-deeper` uses the same writes in a sparse three-level
+map and must still wait. Run `flush-map-two-rewrite-plain` without the gate.
 
 For `plan-serial`, `plan-overlap`, and `plan-fresh`, run `instrument.py
 SOURCE plan` before building. The gate holds the private leaf scan during

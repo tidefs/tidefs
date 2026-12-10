@@ -225,6 +225,13 @@ def actor(kind, path):
         elif kind == 'flush-map-two':
             block_io(fd, RADIX_BOUNDARY - BLOCK, RADIX_PAIR, write=True)
             block_io(fd, RADIX_BOUNDARY - 2 * BLOCK, bytes(BLOCK) + RADIX_PAIR + bytes(BLOCK))
+        elif kind == 'flush-map-two-rewrite':
+            block_io(fd, 0, PREFIX + bytes(BLOCK))
+            block_io(fd, 2 * RADIX_BOUNDARY, DIRTY_BLOCK + bytes(BLOCK))
+            fcntl.ioctl(fd, BLKDISCARD, struct.pack('=QQ', 0, BLOCK))
+            block_io(fd, RADIX_BOUNDARY - BLOCK, RADIX_PAIR, write=True)
+            block_io(fd, 0, bytes(2 * BLOCK))
+            block_io(fd, RADIX_BOUNDARY - 2 * BLOCK, bytes(BLOCK) + RADIX_PAIR + bytes(BLOCK))
         elif kind == 'flush-map-flat-rewrite':
             block_io(fd, 0, PREFIX + bytes(BLOCK))
             block_io(fd, BOUNDARY, SECOND_PAYLOAD[:BLOCK] + bytes(BLOCK))
@@ -320,7 +327,8 @@ def scenario(cli, work, mode):
     cross = mode.startswith('cross-')
     flush_discard = mode.startswith('flush-discard-')
     flat_rewrite = mode.startswith('flush-map-flat-rewrite-')
-    first_map = mode.startswith('flush-map-') and not (mode.endswith('-existing') or flat_rewrite)
+    two_level_rewrite = mode.startswith('flush-map-two-rewrite-')
+    first_map = mode.startswith('flush-map-') and not (mode.endswith('-existing') or flat_rewrite or two_level_rewrite)
     two_level_map = mode.startswith('flush-map-two-')
     fragmented = mode == 'leaves-eight-fragmented'
     # Together with PREFIX, the first leaf has 65 committed spans.
@@ -487,6 +495,9 @@ def scenario(cli, work, mode):
                        check=True, timeout=30)
             for volume in volumes:
                 size = RADIX_BOUNDARY + 2 * BLOCK if two_level_map else (12 if leaves > 8 else 8) << 20
+                if two_level_rewrite:
+                    parents = 256 if mode.endswith('-deeper') else 2
+                    size = parents * RADIX_BOUNDARY + 2 * BLOCK
                 ok('volume', 'create', pool + '/' + volume, '--size',
                    str(size), '--devices', member)
             if cold:
@@ -509,6 +520,8 @@ def scenario(cli, work, mode):
                         block_io(fd, 0, PREFIX, write=True)
                     if flat_rewrite:
                         block_io(fd, BOUNDARY, SECOND_PAYLOAD[:BLOCK], write=True)
+                    if two_level_rewrite:
+                        block_io(fd, 2 * RADIX_BOUNDARY, DIRTY_BLOCK, write=True)
                     if flush_discard:
                         block_io(fd, 2 * BLOCK, DISCARD_FLUSH_SEED, write=True)
                     if fragmented:
@@ -565,6 +578,8 @@ def scenario(cli, work, mode):
                 block = start('cross-large' if mode == 'cross-guarded' else 'cross', disks['volume'])
             elif flush_discard:
                 block = start(mode, disks['volume'])
+            elif two_level_rewrite:
+                block = start('flush-map-two-rewrite', disks['volume'])
             elif two_level_map:
                 block = start('flush-map-two', disks['volume'])
             elif flat_rewrite:
@@ -743,6 +758,10 @@ def scenario(cli, work, mode):
                                  + right + bytes(BLOCK))
                     elif flush_discard:
                         block_io(fd, 0, PREFIX + bytes(BLOCK) + discard_flush_image(mode) + bytes(BLOCK))
+                    elif two_level_rewrite:
+                        block_io(fd, 0, bytes(2 * BLOCK))
+                        block_io(fd, RADIX_BOUNDARY - 2 * BLOCK, bytes(BLOCK) + RADIX_PAIR + bytes(BLOCK))
+                        block_io(fd, 2 * RADIX_BOUNDARY - BLOCK, bytes(BLOCK) + DIRTY_BLOCK + bytes(BLOCK))
                     elif two_level_map:
                         block_io(fd, 0, bytes(2 * BLOCK) if first_map else PREFIX + bytes(BLOCK))
                         block_io(fd, RADIX_BOUNDARY - 2 * BLOCK, bytes(BLOCK) + RADIX_PAIR + bytes(BLOCK))
@@ -798,6 +817,8 @@ if __name__ == '__main__':
                                              'flush-map-existing',
                                              'flush-map-two-serial', 'flush-map-two-overlap',
                                              'flush-map-two-plain', 'flush-map-two-existing',
+                                             'flush-map-two-rewrite-serial', 'flush-map-two-rewrite-overlap',
+                                             'flush-map-two-rewrite-deeper', 'flush-map-two-rewrite-plain',
                                              'flush-map-flat-rewrite-serial', 'flush-map-flat-rewrite-overlap',
                                              'flush-map-flat-rewrite-plain',
                                              'full-serial', 'full-overlap',

@@ -83,9 +83,9 @@ Proof.
 Qed.
 End EmptyFlatMap.
 
-(* An empty branch has no old child to load. With two radix levels,
-   route each edit to its parent, then apply the same empty flat fold. *)
-Section EmptyTwoLevelMap.
+(* With two radix levels, route each edit to its parent and apply the
+   flat fold to the authenticated child, or to an empty child slot. *)
+Section TwoLevelMap.
 Context {Digit Ref : Type}.
 Variable equal_digit : Digit -> Digit -> bool.
 Definition RadixEdit := ((Digit * Digit) * option Ref)%type.
@@ -95,19 +95,62 @@ Definition branch_edits (parent : Digit) (edits : list RadixEdit) :=
 Definition equal_path (a b : Digit * Digit) :=
   equal_digit (fst a) (fst b) && equal_digit (snd a) (snd b).
 
+Theorem two_level_branch_matches_guarded (old : (Digit * Digit) -> option Ref) edits parent slot :
+  batch equal_digit (fun child => old (parent, child)) (branch_edits parent edits) slot =
+  batch equal_path old edits (parent, slot).
+Proof.
+  induction edits as [|[[high low] value] rest IH]; [reflexivity |].
+  change (batch equal_digit (fun child => old (parent, child))
+    (branch_edits parent (((high, low), value) :: rest)) slot =
+    (if equal_digit parent high && equal_digit slot low then value
+     else batch equal_path old rest (parent, slot))).
+  unfold branch_edits at 1. cbn [filter fst].
+  destruct (equal_digit parent high); cbn [map batch andb fst snd];
+    fold (branch_edits parent rest); [now destruct (equal_digit slot low) | exact IH].
+Qed.
+
 Theorem detached_empty_two_levels_match_guarded edits parent slot :
   flat_children equal_digit (branch_edits parent edits) slot =
   batch equal_path empty edits (parent, slot).
 Proof.
-  induction edits as [|[[high low] value] rest IH]; [reflexivity |].
-  change (flat_children equal_digit (branch_edits parent (((high, low), value) :: rest)) slot =
-    (if equal_digit parent high && equal_digit slot low then value
-     else batch equal_path empty rest (parent, slot))).
-  unfold branch_edits at 1. cbn [filter fst].
-  destruct (equal_digit parent high); cbn [map flat_children andb fst snd];
-    fold (branch_edits parent rest); [now destruct (equal_digit slot low) | exact IH].
+  rewrite detached_empty_flat_matches_guarded.
+  exact (two_level_branch_matches_guarded empty edits parent slot).
 Qed.
-End EmptyTwoLevelMap.
+
+(* A nonempty edit group needs an authenticated child (or a proved empty
+   child slot). A parent with no edits does not need its child captured. *)
+Definition captured_branch (current : bool) (old : (Digit * Digit) -> option Ref)
+    (captured : option (Digit -> option Ref)) edits parent slot :=
+  if current then
+    match branch_edits parent edits with
+    | [] => Some (old (parent, slot))
+    | group => option_map (fun node => batch equal_digit node group slot) captured
+    end
+  else None.
+
+Theorem detached_committed_two_levels_match_guarded old captured edits parent slot :
+  captured = Some (fun child => old (parent, child)) ->
+  captured_branch true old captured edits parent slot =
+  Some (batch equal_path old edits (parent, slot)).
+Proof.
+  intros ->. rewrite <- two_level_branch_matches_guarded.
+  unfold captured_branch. now destruct (branch_edits parent edits).
+Qed.
+
+Theorem detached_two_levels_need_only_touched_child old edits parent slot :
+  branch_edits parent edits = [] ->
+  captured_branch true old None edits parent slot = Some (old (parent, slot)).
+Proof. intro H. unfold captured_branch. now rewrite H. Qed.
+
+Theorem detached_two_levels_refuse_missing_or_stale_child current old captured edits parent slot :
+  current = false \/ (captured = None /\ branch_edits parent edits <> []) ->
+  captured_branch current old captured edits parent slot = None.
+Proof.
+  intros [-> | [-> Touched]]; [reflexivity |].
+  unfold captured_branch. destruct current; [|reflexivity].
+  destruct (branch_edits parent edits); [contradiction | reflexivity].
+Qed.
+End TwoLevelMap.
 
 (* The Pool batch verifies dependencies before publication begins. An uncertain
    write ends this owner; recovery may select either complete root, never the

@@ -3545,21 +3545,24 @@ pub struct PreparedLocalVolumeFlush<'a> {
     prepared: PreparedVolumeObjects,
 }
 
-/// One verified flat predecessor. The exclusive handle borrow binds the
-/// captured node to the edits until the prepared flush consumes it.
+/// A verified predecessor and its touched children. The exclusive handle
+/// borrow keeps the captured nodes tied to the same dirty leaves.
 #[must_use]
-pub struct CapturedLocalFlatFlush<'a> {
+pub struct CapturedLocalMapFlush<'a> {
     volume: &'a mut PoolVolume,
     node: VolumeMapNode,
+    children: Vec<(ImmutableObjectRef, VolumeMapNode)>,
 }
 
-impl<'a> CapturedLocalFlatFlush<'a> {
+impl<'a> CapturedLocalMapFlush<'a> {
     pub fn prepare(self) -> Result<PreparedLocalVolumeFlush<'a>> {
-        let Self { volume, node } = self;
+        let Self { volume, node, children } = self;
         let generation = next_generation(volume.root.generation)?;
         let mut objects = Vec::new();
         let edits = volume.pack_dirty_leaves(generation, volume_ranges::PAYLOAD_BLOCKS, &mut objects);
-        let map_root = rewrite_volume_map_node(None, volume.dataset_id, node, &edits, &mut objects)?;
+        let map_root = rewrite_volume_map_node(
+            &mut VolumeMapSource::Captured(children), volume.dataset_id, node, &edits, &mut objects,
+        )?;
         let successor = PreparedVolumeSuccessor::Ready(volume.encode_successor(generation, map_root));
         Ok(PreparedLocalVolumeFlush { volume, prepared: PreparedVolumeObjects { successor, objects } })
     }
@@ -4308,21 +4311,36 @@ impl PoolVolume {
     }
 
     #[must_use]
-    pub fn has_committed_flat_map(&self) -> bool {
-        self.root.map_root.is_some() && self.root.geometry.map_level() == 0
+    pub fn can_capture_local_flush_map(&self) -> bool {
+        self.root.map_root.is_some() && self.root.geometry.map_level() <= 1
     }
 
-    /// Capture one authenticated node while the caller owns the live Pool.
-    /// The caller can then release it before packing and encoding the update.
-    pub fn capture_local_flat_flush(&mut self, runtime: &PoolRuntime) -> Result<CapturedLocalFlatFlush<'_>> {
-        if !self.can_prepare_local_flush() || !self.has_committed_flat_map() {
-            return Err(PoolRuntimeError::InvalidVolume("flush requires a bounded committed flat map"));
+    /// Authenticate the root and at most one child per dirty leaf before
+    /// the caller releases the Pool to pack and encode the update.
+    pub fn capture_local_flush_map(&mut self, runtime: &PoolRuntime) -> Result<CapturedLocalMapFlush<'_>> {
+        if !self.can_prepare_local_flush() || !self.can_capture_local_flush_map() {
+            return Err(PoolRuntimeError::InvalidVolume("flush requires a bounded committed map"));
         }
         self.check_flush_predecessor(runtime, false)?;
         self.check_dirty_flush_capacity(runtime, false)?;
-        let reference = self.root.map_root.expect("committed flat map");
-        let node = load_volume_map_node(runtime.pool(), reference, 0)?;
-        Ok(CapturedLocalFlatFlush { volume: self, node })
+        let level = self.root.geometry.map_level();
+        let reference = self.root.map_root.expect("committed volume map");
+        let node = load_volume_map_node(runtime.pool(), reference, level)?;
+        let mut children = Vec::new();
+        if level == 1 {
+            let mut last = None;
+            for &index in self.dirty_ranges.keys() {
+                let slot = volume_map_digit(index, level);
+                if last == Some(slot) {
+                    continue;
+                }
+                last = Some(slot);
+                if let Some(&reference) = node.children.get(&slot) {
+                    children.push((reference, load_volume_map_node(runtime.pool(), reference, 0)?));
+                }
+            }
+        }
+        Ok(CapturedLocalMapFlush { volume: self, node, children })
     }
 
     /// Pack bounded edits across at most eight local leaves without touching the
@@ -4341,7 +4359,7 @@ impl PoolVolume {
             // With no committed predecessor there are no old children to load.
             // Reuse the same bottom-up encoder without access to the Pool.
             let map_root = prepare_volume_map(
-                None, self.dataset_id, None, level, &edits, &mut objects,
+                &mut VolumeMapSource::Captured(Vec::new()), self.dataset_id, None, level, &edits, &mut objects,
             ).ok()?;
             PreparedVolumeSuccessor::Ready(self.encode_successor(generation, map_root))
         } else {
@@ -4420,7 +4438,7 @@ impl PoolVolume {
                 PreparedVolumeSuccessor::Ready(encoded) => encoded,
                 PreparedVolumeSuccessor::Leaves(edits) => {
                     let map_root = prepare_volume_map(
-                        Some(runtime.pool()), self.dataset_id, self.root.map_root,
+                        &mut VolumeMapSource::Guarded(runtime.pool()), self.dataset_id, self.root.map_root,
                         self.root.geometry.map_level(), &edits, &mut objects,
                     )?;
                     self.encode_successor(next_volume_generation, map_root)
@@ -4511,7 +4529,7 @@ impl PoolVolume {
     ) -> Result<Option<ImmutableObjectRef>> {
         let edits = self.pack_dirty_leaves(generation, self.payload_limit(runtime), objects);
         prepare_volume_map(
-            Some(runtime.pool()),
+            &mut VolumeMapSource::Guarded(runtime.pool()),
             self.dataset_id,
             self.root.map_root,
             self.root.geometry.map_level(),
@@ -5096,8 +5114,30 @@ fn lookup_volume_map(
     }
 }
 
+fn volume_map_digit(index: u64, level: u8) -> u8 {
+    ((index >> (u32::from(level) * 8)) & 0xff) as u8
+}
+
+enum VolumeMapSource<'a> {
+    Guarded(&'a Pool),
+    Captured(Vec<(ImmutableObjectRef, VolumeMapNode)>),
+}
+
+impl VolumeMapSource<'_> {
+    fn load(&mut self, reference: ImmutableObjectRef, level: u8) -> Result<VolumeMapNode> {
+        match self {
+            Self::Guarded(pool) => load_volume_map_node(pool, reference, level),
+            Self::Captured(children) => {
+                let index = children.iter().position(|(key, node)| *key == reference && node.level == level)
+                    .ok_or(PoolRuntimeError::CorruptRoot("detached volume map is missing a touched child"))?;
+                Ok(children.swap_remove(index).1)
+            }
+        }
+    }
+}
+
 fn prepare_volume_map(
-    pool: Option<&Pool>,
+    source: &mut VolumeMapSource<'_>,
     id: DatasetId,
     current: Option<ImmutableObjectRef>,
     level: u8,
@@ -5105,33 +5145,31 @@ fn prepare_volume_map(
     changed_nodes: &mut Vec<(ObjectKey, Vec<u8>)>,
 ) -> Result<Option<ImmutableObjectRef>> {
     let node = match current {
-        Some(reference) => load_volume_map_node(pool.ok_or(PoolRuntimeError::CorruptRoot(
-            "detached volume map has a committed child",
-        ))?, reference, level)?,
+        Some(reference) => source.load(reference, level)?,
         None => VolumeMapNode {
             level,
             children: BTreeMap::new(),
         },
     };
-    rewrite_volume_map_node(pool, id, node, edits, changed_nodes)
+    rewrite_volume_map_node(source, id, node, edits, changed_nodes)
 }
 
 fn rewrite_volume_map_node(
-    pool: Option<&Pool>,
+    source: &mut VolumeMapSource<'_>,
     id: DatasetId,
     mut node: VolumeMapNode,
     edits: &[(u64, Option<ImmutableObjectRef>)],
     changed_nodes: &mut Vec<(ObjectKey, Vec<u8>)>,
 ) -> Result<Option<ImmutableObjectRef>> {
     let level = node.level;
-    let digit = |index: u64| ((index >> (u32::from(level) * 8)) & 0xff) as u8;
+    let digit = |index| volume_map_digit(index, level);
     for group in edits.chunk_by(|a, b| digit(a.0) == digit(b.0)) {
         let slot = digit(group[0].0);
         let child = if level == 0 {
             group[0].1
         } else {
             prepare_volume_map(
-                pool,
+                source,
                 id,
                 node.children.get(&slot).copied(),
                 level - 1,
@@ -8982,10 +9020,10 @@ mod tests {
         let mut live = owner.open_volume("vol").unwrap();
         let mut stale = owner.open_volume("vol").unwrap();
         stale.write_blocks(&owner, stride, &[9; BLOCK]).unwrap();
-        let captured = stale.capture_local_flat_flush(&owner).unwrap();
+        let captured = stale.capture_local_flush_map(&owner).unwrap();
         live.zero_blocks(&owner, 0, 1).unwrap();
         live.write_blocks(&owner, 2 * stride, &[4; BLOCK]).unwrap();
-        let prepared = live.capture_local_flat_flush(&owner).unwrap().prepare().unwrap();
+        let prepared = live.capture_local_flush_map(&owner).unwrap().prepare().unwrap();
         assert!(matches!(prepared.prepared.successor, PreparedVolumeSuccessor::Ready(_)));
         prepared.flush(&mut owner).unwrap();
         let selected = *owner.dataset_root(id).unwrap();
@@ -8999,6 +9037,53 @@ mod tests {
         let live = owner.open_volume("vol").unwrap();
         for (start, byte) in [(0, 0), (stride, 2), (2 * stride, 4)] {
             assert_eq!(live.read_blocks(&owner, start, 2).unwrap(), [[byte; BLOCK], [0; BLOCK]].concat());
+        }
+    }
+
+    #[test]
+    fn prepared_committed_two_level_map_captures_only_touched_children() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = DatasetId::from_bytes([6; 16]);
+        let boundary = 256 * VOLUME_CHUNK_SIZE as u64;
+        owner.create_volume(
+            "vol", id, 3 * boundary + 2 * BLOCK as u64, Vec::new(), DatasetFlags::NONE,
+            SyncGuarantee::Local,
+        ).unwrap();
+        let mut volume = owner.open_volume("vol").unwrap();
+        let stride = boundary / BLOCK as u64;
+        for (start, byte) in [(0, 1), (stride, 2), (2 * stride, 3)] {
+            volume.write_blocks(&owner, start, &[byte; BLOCK]).unwrap();
+        }
+        volume.flush(&mut owner).unwrap();
+        let before = load_volume_map_node(&owner.pool, volume.root.map_root.unwrap(), 1).unwrap();
+        volume.zero_blocks(&owner, 0, 1).unwrap();
+        volume.write_blocks(&owner, stride, &[4; BLOCK]).unwrap();
+        let next_leaf = stride + u64::from(BLOCKS);
+        volume.write_blocks(&owner, next_leaf, &[5; BLOCK]).unwrap();
+        volume.write_blocks(&owner, 3 * stride, &[6; BLOCK]).unwrap();
+        let mut guarded = Vec::new();
+        let generation = next_generation(volume.root.generation).unwrap();
+        let expected = volume.prepare_volume_write(&owner, generation, &mut guarded).unwrap();
+
+        let captured = volume.capture_local_flush_map(&owner).unwrap();
+        assert_eq!(captured.children.iter().map(|(key, _)| *key).collect::<Vec<_>>(),
+            [before.children[&0], before.children[&1]]);
+        let prepared = captured.prepare().unwrap();
+        assert!(matches!(&prepared.prepared.successor,
+            PreparedVolumeSuccessor::Ready(encoded) if encoded.root.map_root == expected));
+        assert_eq!(prepared.prepared.objects, guarded);
+        prepared.flush(&mut owner).unwrap();
+
+        let owner = reopen(owner);
+        let volume = owner.open_volume("vol").unwrap();
+        let after = load_volume_map_node(&owner.pool, volume.root.map_root.unwrap(), 1).unwrap();
+        assert!(!after.children.contains_key(&0));
+        assert_eq!(after.children[&2], before.children[&2]);
+        for (start, bits) in [(0, [0, 0]), (stride, [4, 0]), (next_leaf, [5, 0]),
+                              (2 * stride, [3, 0]), (3 * stride, [6, 0])] {
+            assert_eq!(volume.read_blocks(&owner, start, 2).unwrap(), bits.map(|byte| [byte; BLOCK]).concat());
         }
     }
 
