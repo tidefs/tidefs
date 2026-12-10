@@ -247,6 +247,11 @@ def ordinary_ublk_receipt_witness(opts):
             raise RuntimeError(f'{mode}: refused standalone attach changed the member')
 
     recover('split', split)
+    live_mate = write_arm('live-mate', before)
+    boot(opts, 'volume-fence-witness-live-mate', live_mate,
+         cut_when=('M2:ublk-receipt-live-mate-fenced',),
+         expect=('M2:ublk-receipt-live-mate-erased', 'M2:ublk-receipt-live-mate-refused'))
+    recover('after-live-mate-loss', live_mate)
     # Damage the selected receipt body, not the selectors, frame, or old
     # receipt. The two selectors still authenticate, but the only selected
     # successor body fails authentication. The old selector is not a fallback.

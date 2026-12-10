@@ -315,6 +315,49 @@ static void volume_sibling(const char *operation, const char *path, const char *
     CHECK(close(fd) == 0);
 }
 
+// Reproduce loss of the current mate while the owner is still live. The
+// next generation will write the surviving slot first. Check that refusing
+// its flush neither overwrote that slot nor repaired the erased one online.
+static void volume_receipt_mate_lost(const char *volume, const char *member)
+{
+    const off_t first = 282624, stride = 4096;
+    unsigned char current[80], mate[80], check[80], erased[80] = {0};
+    _Alignas(FRAME) unsigned char page[FRAME];
+    int fd = open(volume, O_RDWR | O_DIRECT | O_NOFOLLOW);
+    int raw = open(member, O_RDWR | O_NOFOLLOW);
+    CHECK(fd >= 0 && raw >= 0);
+    map_page(fd, 0, 'M', 1);
+    map_page(fd, 8 * FRAME, 'N', 1);
+    CHECK(fdatasync(fd) == 0);
+    CHECK(pread(raw, current, sizeof current, first) == sizeof current);
+    CHECK(pread(raw, mate, sizeof mate, first + stride) == sizeof mate);
+    CHECK(memcmp(current, mate, sizeof current) == 0);
+    // The generation is nonzero and little-endian. The mate to the next
+    // first write is the slot selected by the current generation parity.
+    CHECK(memcmp(current, erased, 8) != 0 && memcmp(current + 8, erased, 8) != 0);
+    off_t damaged = first + (current[0] & 1) * stride;
+    off_t surviving = first + ((current[0] & 1) ^ 1) * stride;
+    CHECK(pwrite(raw, erased, sizeof erased, damaged) == sizeof erased);
+    CHECK(fdatasync(raw) == 0);
+    CHECK(pread(raw, check, sizeof check, damaged) == sizeof check);
+    CHECK(memcmp(check, erased, sizeof check) == 0);
+    puts("M2:ublk-receipt-live-mate-erased");
+    memset(page, 'Q', sizeof page);
+    CHECK(pwrite(fd, page, FRAME, 0) == FRAME);
+    int flush = fdatasync(fd);
+    int sync_error = errno;
+    printf("M2:ublk-receipt-live-mate-flush result=%d errno=%d\n", flush, sync_error);
+    CHECK(flush == -1 && sync_error == EIO);
+    CHECK(pread(raw, check, sizeof check, surviving) == sizeof check);
+    CHECK(memcmp(check, current, sizeof check) == 0);
+    CHECK(pread(raw, check, sizeof check, damaged) == sizeof check);
+    CHECK(memcmp(check, erased, sizeof check) == 0);
+    CHECK(pwrite(fd, page, FRAME, FRAME) == -1 && errno == EIO);
+    CHECK(fdatasync(fd) == -1 && errno == EIO);
+    CHECK(close(raw) == 0 && close(fd) == 0);
+    puts("M2:ublk-receipt-live-mate-refused");
+}
+
 static void volume_sparse_batch(const char *path, const char *peer, int write)
 {
     const off_t stride = 1024 * 1024;
@@ -517,6 +560,8 @@ int main(int argc, char **argv)
         volume_sparse_batch(argv[2], argv[3], 1);
     else if (strcmp(argv[1], "volume-sparse-batch-check") == 0 && argc == 4)
         volume_sparse_batch(argv[2], argv[3], 0);
+    else if (strcmp(argv[1], "volume-receipt-mate-lost") == 0 && argc == 4)
+        volume_receipt_mate_lost(argv[2], argv[3]);
     else if (strncmp(argv[1], "volume-sibling-", 15) == 0 && argc == 4)
         volume_sibling(argv[1], argv[2], argv[3]);
     else if (strcmp(argv[1], "volume-fence-signal-held") == 0 && argc == 3) {

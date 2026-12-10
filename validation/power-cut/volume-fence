@@ -208,6 +208,15 @@ witness-write|witness-cut-first)
     echo M2:ublk-receipt-witness-acked
     while :; do $bb sleep 60; done
     ;;
+witness-live-mate)
+    attach
+    sequence=$($bb cat /sys/class/block/ublkb0/diskseq)
+    m2-consumer volume-receipt-mate-lost /dev/ublkb0 /dev/vda
+    [ "$($bb cat /sys/class/block/ublkb0/diskseq)" = "$sequence" ]
+    check_pool_access ReopenRequired
+    echo M2:ublk-receipt-live-mate-fenced
+    while :; do $bb sleep 60; done
+    ;;
 witness-cold-*)
     attach
     m2-consumer volume-sibling-check /dev/ublkb0 M
