@@ -927,16 +927,26 @@ def block_learner(lab, votes, elected):
         command('REPLACEMENT-SERVICE-CUT', 'CUT-REPLACEMENT-SERVICE-REFUSED')
         require(lab.dropped_candidate_service > 0, 'did not withhold the candidate service proof')
         lab.cut_candidate_service = False
-        lab.vm[4].stdin.write(b'LEARNER-REPLACE\n')
-        lab.vm[4].stdin.flush()
-        lab.wait('a voter reached the final WAL append without writing it',
-                 lambda: any(lab.has(s, 'CUT-PARK-BEFORE-FINAL') for s in votes), 90, holders=(4,))
-        cut = [s for s in votes if lab.has(s, 'CUT-PARK-BEFORE-FINAL')]
+        def parked():
+            return [s for s in votes if lab.has(s, 'CUT-PARK-BEFORE-FINAL')]
+
+        for attempt in range(1, 4):
+            # A request can commit the joint entry and lose its reply before
+            # proposing final. Replay only the frozen operands in guest 4.
+            unconfirmed = f'CUT-REPLACEMENT-UNCONFIRMED {attempt}'
+            lab.vm[4].stdin.write(b'LEARNER-REPLACE\n')
+            lab.vm[4].stdin.flush()
+            lab.wait('final WAL append parked or exact replacement reply unconfirmed',
+                     lambda: parked() or lab.has(4, unconfirmed), 90, holders=(4,))
+            cut = parked()
+            if cut:
+                break
+        require(cut, 'no voter parked before final WAL append after exact replacement replay')
         print(f'HOST: SIGKILL all participant kernels before final append on {cut}', flush=True)
         for slot in (*votes, 6):
             lab.take_down(slot, cut=True)
-        lab.wait('first replacement reply did not confirm',
-                 lambda: lab.has(4, 'CUT-REPLACEMENT-UNCONFIRMED'), 40, holders=(4,))
+        lab.wait('interrupted replacement did not confirm',
+                 lambda: lab.has(4, unconfirmed), 40, holders=(4,))
         for slot in votes:
             lab.spawn(slot, 'reopen-joint')
         lab.spawn(6, 'learner-joint')
