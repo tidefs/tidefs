@@ -5532,9 +5532,11 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, clean hosted singleton FLUSH:** qualify a proven
-clean close without taking publication exclusion. Preserve dirty close,
-POSIX locks, recovery fencing and the existing durability boundary.
+**Clean hosted singleton FLUSH, private candidate:** exact clean
+write-through close and POSIX lock release progressed during a held
+receipt; dirty close and provider-loss fencing stayed on their existing
+paths. The matched sample reduced close latency but remained well
+behind OpenZFS. See the [clean close controls and timing](../validation/performance/hosted-singleton/CLEAN-FLUSH.md).
 
 **Taken — snajpagent, bounded dirty range admission.** Replace the full
 range scan used to price a buffered WRITE's dirty-operation increment.
@@ -5547,8 +5549,7 @@ later `RELEASE`. Fifteen of sixteen slow closes in the routed samples
 parked on file-barrier admission. Most slow WRITE time was after ingress;
 the owner still issued 167–251 member sync calls per sixteen writes.
 See the [boundary traces](../validation/performance/hosted-singleton/DISPATCH-ATTRIBUTION.md).
-Qualify clean `FLUSH` without skipping dirty or failed-owner checks;
-attribute the owner's sync calls before trying to coalesce them.
+Attribute the owner's sync calls before trying to coalesce them.
 
 **Hosted singleton selector timing, private candidate:** separating a
 handle-only writable `open()` from publication admission removed the
