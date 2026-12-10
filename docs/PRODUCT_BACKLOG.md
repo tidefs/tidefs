@@ -15989,6 +15989,11 @@ from a killed worker was not adopted or retired. Five signed loopback
 mirror tests passed. This does not change ordinary Pool writes, establish
 OpenZFS or xfstests parity, or qualify native or cluster placement.
 
+**Taken — Pool cache delivery:** retain a complete short auxiliary pack
+when more rows are appended to a live local ublk volume. Verify the whole
+old object and copy only new rows, without enlarging the ext4 project
+limit or changing mirror or recovery authority.
+
 The canonical local follow worker can reuse a complete unchanged pack.
 It verifies the same inode, header, and every selected frame before accepting
 the pack for the current view. At the [same 40 KiB ext4 project limit](../validation/auxiliary-project-quota/README.md#reuse-a-complete-pack-on-refresh),
