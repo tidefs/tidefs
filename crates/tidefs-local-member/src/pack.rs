@@ -86,6 +86,7 @@ fn prepare_error(error: io::Error) -> Error {
 pub(super) struct PackRead<'a> {
     dir: &'a PackDirectory,
     opened: Option<CheckedPack<'a>>,
+    rejected_header: Option<(PackId, &'a PackPin)>,
     span: Vec<u8>,
     span_start: u32,
     span_failed: bool,
@@ -98,6 +99,12 @@ struct CheckedPack<'a> {
     count: u32,
 }
 impl<'a> PackRead<'a> {
+    fn check_header(&mut self, p: &'a PackedFrame, bytes: &[u8], len: u64) -> Result<u32, Error> {
+        PackDirectory::check_header(bytes, len, p.id).inspect_err(|_| {
+            self.rejected_header = Some((p.id, p.pin.as_ref()));
+        })
+    }
+
     pub(super) fn with_frame<T>(
         &mut self,
         p: &'a PackedFrame,
@@ -109,10 +116,15 @@ impl<'a> PackRead<'a> {
             .as_ref()
             .is_none_or(|o| !std::ptr::eq(o.pin, Arc::as_ref(&p.pin)) || o.id != p.id)
         {
+            if self.rejected_header.is_some_and(|(id, pin)| {
+                id == p.id && std::ptr::eq(pin, p.pin.as_ref())
+            }) {
+                return Err(Error::InvalidPack);
+            }
             self.opened = None;
             self.span.clear();
+            let (file, len) = self.dir.open_pinned(p.id, &p.pin)?;
             if p.slot == 0 {
-                let (file, len) = self.dir.open_pinned(p.id, &p.pin)?;
                 let mut first = [0; 2 * FRAME_BYTES];
                 let paired = matches!(file.read_at(&mut first, 0), Ok(n) if n == first.len());
                 let (header, bytes) = first.split_at_mut(FRAME_BYTES);
@@ -121,7 +133,7 @@ impl<'a> PackRead<'a> {
                     // failed pair supplies no bytes to either check.
                     file.read_exact_at(header, 0)?;
                 }
-                let count = PackDirectory::check_header(header, len, p.id)?;
+                let count = self.check_header(p, header, len)?;
                 if !paired {
                     file.read_exact_at(bytes, BLOCK)?;
                 }
@@ -134,7 +146,9 @@ impl<'a> PackRead<'a> {
                 // A checked header does not authenticate even the adjacent frame.
                 return Ok(consume(verify(&p.frame, bytes)?));
             }
-            let (file, count) = self.dir.checked(p.id, &p.pin)?;
+            let mut header = [0; FRAME_BYTES];
+            file.read_exact_at(&mut header, 0)?;
+            let count = self.check_header(p, &header, len)?;
             self.opened = Some(CheckedPack {
                 pin: &p.pin,
                 id: p.id,
@@ -406,6 +420,7 @@ impl PackDirectory {
         PackRead {
             dir: self,
             opened: None,
+            rejected_header: None,
             span: Vec::new(),
             span_start: 0,
             span_failed: false,

@@ -41,6 +41,30 @@ Proof.
   intro R. apply copy_read_sound in R. tauto.
 Qed.
 
+(* One rejected header can be remembered in a request. A failed transfer or
+   body check cannot condemn a different frame, and the next request is fresh. *)
+Inductive pack_failure := HeaderRejected | ReadFailed | FrameRejected.
+Definition remember_rejection (key : nat * nat) failure :=
+  match failure with HeaderRejected => Some key | _ => None end.
+Definition skip_header (rejected : option (nat * nat)) pin pack :=
+  match rejected with
+  | Some (p, id) => (pin =? p) && (pack =? id)
+  | None => false
+  end.
+
+Theorem skip_only_same_rejected_header key failure pin pack :
+  skip_header (remember_rejection key failure) pin pack = true <->
+  key = (pin, pack) /\ failure = HeaderRejected.
+Proof.
+  destruct key as [p id], failure; simpl; try (split; intuition discriminate).
+  rewrite andb_true_iff, !Nat.eqb_eq. split.
+  - intros [-> ->]. auto.
+  - intros [H _]. now inversion H.
+Qed.
+
+Theorem fresh_request_rechecks_header pin pack : skip_header None pin pack = false.
+Proof. reflexivity. Qed.
+
 (* The create descriptor holds the inode live. Reopening its name is only
    admissible if the descriptor names that same device and inode. *)
 Definition reopen_exact (held observed : nat * nat) :=
