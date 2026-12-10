@@ -2096,12 +2096,15 @@ fn block_attach(
         return LivePoolAdminResponse::error(1, "live owner is shutting down");
     }
 
+    // Losing the attach process requests a kernel safe stop, not the
+    // Pool owner's shutdown. A busy disk must keep serving its openers.
+    let client_disconnected = Arc::new(AtomicBool::new(false));
     let disconnect_stop = Arc::new(AtomicBool::new(false));
     let disconnect_join = disconnect_monitor.map(|stream| {
         monitor_client_disconnect(
             stream,
             Arc::clone(&disconnect_stop),
-            Arc::clone(&export_shutdown),
+            Arc::clone(&client_disconnected),
         )
     });
 
@@ -2109,6 +2112,7 @@ fn block_attach(
         &mut backend,
         Arc::clone(&export_shutdown),
         stop_requests,
+        client_disconnected,
         block_export.original.is_some(),
         nr_hw_queues,
         queue_depth,
@@ -2147,7 +2151,7 @@ fn block_attach(
 fn monitor_client_disconnect(
     mut stream: UnixStream,
     stop: Arc<AtomicBool>,
-    export_shutdown: Arc<AtomicBool>,
+    client_disconnected: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
@@ -2155,11 +2159,11 @@ fn monitor_client_disconnect(
         while !stop.load(Ordering::Acquire) {
             match stream.read(&mut byte) {
                 Ok(0) => {
-                    export_shutdown.store(true, Ordering::Release);
+                    client_disconnected.store(true, Ordering::Release);
                     break;
                 }
                 Ok(_) => {
-                    export_shutdown.store(true, Ordering::Release);
+                    client_disconnected.store(true, Ordering::Release);
                     break;
                 }
                 Err(error)
@@ -2168,7 +2172,7 @@ fn monitor_client_disconnect(
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                     ) => {}
                 Err(_) => {
-                    export_shutdown.store(true, Ordering::Release);
+                    client_disconnected.store(true, Ordering::Release);
                     break;
                 }
             }
@@ -4588,16 +4592,16 @@ mod tests {
 
     #[cfg(feature = "block-volume")]
     #[test]
-    fn client_disconnect_stops_block_export() {
+    fn client_disconnect_requests_block_stop() {
         let (server, client) = UnixStream::pair().expect("create client socket pair");
         let stop = Arc::new(AtomicBool::new(false));
-        let export_shutdown = Arc::new(AtomicBool::new(false));
-        let monitor = monitor_client_disconnect(server, stop, Arc::clone(&export_shutdown));
+        let client_disconnected = Arc::new(AtomicBool::new(false));
+        let monitor = monitor_client_disconnect(server, stop, Arc::clone(&client_disconnected));
 
         drop(client);
         monitor.join().expect("join disconnect monitor");
 
-        assert!(export_shutdown.load(Ordering::Acquire));
+        assert!(client_disconnected.load(Ordering::Acquire));
     }
 
     #[test]

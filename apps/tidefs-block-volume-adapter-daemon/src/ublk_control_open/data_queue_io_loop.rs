@@ -44,7 +44,7 @@ struct UblkDataQueueIoLoopConfig<'a> {
     ready: Option<Notify<'a>>,
     serving: Option<&'a mut dyn FnMut(u32)>,
     export_requests: Option<mpsc::Receiver<StandaloneExportRequest>>,
-    standalone_signal: Option<Arc<AtomicBool>>,
+    stop_requested: Option<Arc<AtomicBool>>,
     shutdown_needs_safe_stop: bool,
     publish_disk: Option<PublishUblkDisk<'a>>,
     require_no_openers: bool,
@@ -165,7 +165,7 @@ fn dispatch_queued_request(
 }
 
 const UBLK_DATA_QUEUE_SHUTDOWN_POLL: Duration = Duration::from_millis(100);
-const STANDALONE_SIGNAL_STOP_RETRY: Duration = Duration::from_secs(1);
+const ASYNC_STOP_RETRY: Duration = Duration::from_secs(1);
 
 // A FETCH or COMMIT_AND_FETCH submission owns one counter slot until its
 // CQE is consumed, including cancellation during STOP_DEV.
@@ -334,6 +334,7 @@ pub fn run_attached_ublk_device(
     backend: &mut dyn BlockVolumeStorageBackend,
     shutdown: Arc<AtomicBool>,
     stop_requests: mpsc::Receiver<StandaloneExportRequest>,
+    client_disconnected: Arc<AtomicBool>,
     shutdown_needs_safe_stop: bool,
     nr_hw_queues: u16,
     queue_depth: u16,
@@ -346,7 +347,7 @@ pub fn run_attached_ublk_device(
         backend,
         shutdown,
         Some(stop_requests),
-        None,
+        Some(client_disconnected),
         shutdown_needs_safe_stop,
         Some(serving),
         false,
@@ -390,7 +391,7 @@ fn run_pool_ublk_live_device<'a>(
     backend: &mut dyn BlockVolumeStorageBackend,
     shutdown: Arc<AtomicBool>,
     export_requests: Option<mpsc::Receiver<StandaloneExportRequest>>,
-    standalone_signal: Option<Arc<AtomicBool>>,
+    stop_requested: Option<Arc<AtomicBool>>,
     shutdown_needs_safe_stop: bool,
     serving: Option<&'a mut dyn FnMut(u32)>,
     io_uring_enabled: bool,
@@ -409,7 +410,7 @@ fn run_pool_ublk_live_device<'a>(
             ready: None,
             serving,
             export_requests,
-            standalone_signal,
+            stop_requested,
             shutdown_needs_safe_stop,
             publish_disk,
             require_no_openers: false,
@@ -446,7 +447,7 @@ pub(crate) fn run_delegated_ublk_device(
             ready,
             serving: None,
             export_requests: None,
-            standalone_signal: None,
+            stop_requested: None,
             shutdown_needs_safe_stop: false,
             publish_disk: None,
             require_no_openers: true,
@@ -521,7 +522,7 @@ pub(super) fn inspect_private_image<T: Send>(
                 ready: Some(&mut notify),
                 serving: None,
                 export_requests: None,
-                standalone_signal: None,
+                stop_requested: None,
                 shutdown_needs_safe_stop: false,
                 publish_disk: None,
                 require_no_openers: false,
@@ -562,7 +563,7 @@ pub fn run_ublk_data_queue_io_loop_boundary(
             ready: None,
             serving: None,
             export_requests: None,
-            standalone_signal: None,
+            stop_requested: None,
             shutdown_needs_safe_stop: false,
             publish_disk: None,
             require_no_openers: false,
@@ -587,7 +588,7 @@ fn run_ublk_data_queue_io_loop_impl(
         mut ready,
         mut serving,
         export_requests,
-        standalone_signal,
+        stop_requested,
         shutdown_needs_safe_stop,
         mut publish_disk,
         require_no_openers,
@@ -1113,7 +1114,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                     mask & UblkFeatureFlags::SAFE_STOP_DEV.bits() != 0
                                                 });
                                                 let mut standalone_stop: Option<StandaloneStop> = None;
-                                                let mut signal_retry_at = None;
+                                                let mut stop_retry_at = None;
                                                 'io_loop: while unpublished_removed.is_none() {
                                                     if let Err(error) =
                                                         backend.maintain_writer_authority()
@@ -1136,17 +1137,16 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                 } else {
                                                                     let busy = error.raw_os_error() == Some(libc::EBUSY);
                                                                     let errno = error.raw_os_error();
-                                                                    if !signal_retry_at.is_some_and(|(_, last_errno)| last_errno == errno) {
+                                                                    if !stop_retry_at.is_some_and(|(_, last_errno)| last_errno == errno) {
                                                                         if busy {
-                                                                            eprintln!("tidefs ublk-serve: waiting for Linux block openers before signal shutdown (device {})", add_outcome.dev_info.dev_id);
+                                                                            eprintln!("tidefs ublk-serve: waiting for Linux block openers before requested shutdown (device {})", add_outcome.dev_info.dev_id);
                                                                         } else {
-                                                                            eprintln!("tidefs ublk-serve: signal shutdown refused; keeping the disk live: {error}");
+                                                                            eprintln!("tidefs ublk-serve: requested shutdown refused; keeping the disk live: {error}");
                                                                         }
                                                                     }
-                                                                    // A standalone sibling has no independent Pool owner to
-                                                                    // retry its stop. Keep the owner's shutdown request pending.
-                                                                    signal_retry_at = (busy || shutdown_needs_safe_stop)
-                                                                        .then(|| (Instant::now() + STANDALONE_SIGNAL_STOP_RETRY, errno));
+                                                                    // No caller is waiting to retry an asynchronous stop.
+                                                                    // Keep the request pending without withdrawing the disk.
+                                                                    stop_retry_at = Some((Instant::now() + ASYNC_STOP_RETRY, errno));
                                                                 }
                                                             }
                                                             Ok(()) => {
@@ -1168,7 +1168,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                         // before shutdown. Mounted and delegated paths own their stops.
                                                         let shutdown_pending = shutdown.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire));
                                                         if let Some(flag) = &shutdown {
-                                                            let manual_stop = !supports_safe_stop && standalone_signal.as_ref()
+                                                            let manual_stop = !supports_safe_stop && stop_requested.as_ref()
                                                                 .is_some_and(|signal| signal.load(Ordering::Acquire));
                                                             if (shutdown_pending && (!shutdown_needs_safe_stop || !supports_safe_stop)) || manual_stop {
                                                                 flag.store(true, Ordering::Release);
@@ -1179,18 +1179,18 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             }
                                                         }
                                                         let request = export_requests.as_ref().and_then(|inbox| inbox.try_recv().ok());
-                                                        let signal_stop = request.is_none() && supports_safe_stop && match signal_retry_at {
+                                                        let async_stop = request.is_none() && supports_safe_stop && match stop_retry_at {
                                                             Some((retry, _)) => Instant::now() >= retry,
                                                             None => (shutdown_needs_safe_stop && shutdown_pending)
-                                                                || standalone_signal.as_ref().is_some_and(|signal| {
-                                                                    // Only this queue clears the standalone owner's latch.
+                                                                || stop_requested.as_ref().is_some_and(|signal| {
+                                                                    // Only the serving queue consumes an asynchronous stop request.
                                                                     signal.load(Ordering::Acquire) && signal.swap(false, Ordering::AcqRel)
                                                                 }),
                                                         };
                                                         if let Some(request) = request.as_ref().filter(|_| !supports_safe_stop) {
                                                             let _ = request.send(Err(io::Error::new(io::ErrorKind::Unsupported,
                                                                 "kernel does not support ublk TRY_STOP_DEV; ordinary export cannot safely exclude block openers")));
-                                                        } else if request.is_some() || signal_stop {
+                                                        } else if request.is_some() || async_stop {
                                                             // Linux may wait on partition I/O. Keep serving the
                                                             // queue while normal stop is still undecided.
                                                             match StandaloneStop::start(&control_device, add_outcome.dev_info.dev_id, request.as_ref()) {
@@ -1199,11 +1199,10 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                     if let Some(request) = request {
                                                                         let _ = request.send(Err(error));
                                                                     } else {
-                                                                        if !signal_retry_at.is_some_and(|(_, last_errno)| last_errno == error.raw_os_error()) {
-                                                                            eprintln!("tidefs ublk-serve: could not start signal shutdown; keeping the disk live: {error}");
+                                                                        if !stop_retry_at.is_some_and(|(_, last_errno)| last_errno == error.raw_os_error()) {
+                                                                            eprintln!("tidefs ublk-serve: could not start requested shutdown; keeping the disk live: {error}");
                                                                         }
-                                                                        signal_retry_at = shutdown_needs_safe_stop.then(||
-                                                                            (Instant::now() + STANDALONE_SIGNAL_STOP_RETRY, error.raw_os_error()));
+                                                                        stop_retry_at = Some((Instant::now() + ASYNC_STOP_RETRY, error.raw_os_error()));
                                                                     }
                                                                 }
                                                             }
