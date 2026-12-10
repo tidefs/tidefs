@@ -6350,6 +6350,19 @@ index and its pages. Keep the existing selected-root and receipt checks;
 leave overwrite acknowledgement, replay split, and idle retirement to
 their existing owners.
 
+Two scoped Linux FUSE traces attributed 88% of member reads during
+`fsync` to selected reclaim-page verification. A private trial widened
+the key prefix groups for small singleton queues, using the same index
+format and verifying every old page. It cut the median member read count
+from 507–510 to 103–104 per `fsync`, but left the barrier count unchanged.
+In three untraced pairs, the median mixed batch grew from 6.74 to 8.60
+seconds and write plus `fsync` p95 rose from 239 to 285 ms. All six mixed
+runs and both no-overwrite controls reopened with exact file bytes.
+Keep the wider pages off `master`: fewer reads did not make this workload
+faster. Attribute the remaining publication and barrier work without
+relaxing the acknowledgement boundary. Matched run log SHA-256:
+`3a8e27c60d3dc9f1e43eb34e690f213b38bf4f55a36177de0c9348086550e1f5`.
+
 **The mounted path that rebake would share misses the OpenZFS gate.**
 Release `tidefs/tidefs@acb41b073` and OpenZFS ran the same 64 pairs of a
 128 KiB positioned read and a separate file's 4 KiB overwrite plus
