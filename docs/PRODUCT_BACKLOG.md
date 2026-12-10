@@ -10395,10 +10395,21 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, EC prepare readback window custody:** reserve
-one prepare pin on the existing raw-window reuse fence without consuming
-ordinary read slots. Test disjoint append and checkpoint refusal; do not
-claim mounted dispatch or retire the live receipt checks.
+**EC prepare readback window custody, private candidate:** `63d772c18`
+reserves one prepare pin on the existing raw-window reuse fence without
+consuming either ordinary read slot. It pins only the bounded record
+prefix, not the stop header where the next append starts.
+
+A Linux raw-member test held the prepare pin while a disjoint append
+succeeded. Both ordinary read slots remained available. Checkpoint
+reuse refused until the prepare pin was released, then advanced the
+window; the old capture could not reacquire and both values reopened
+exactly. On Linux FUSE `2+1`, the clean control synced and recovered
+983,137 bytes. In two runs, EOF injected on the pinned prefix after all
+three prepare syncs returned `EIO`; reopen kept the exact predecessors
+(`1a8fa123a`). This uses synchronous collection and does not qualify
+mounted overlap, membership changes, or a node-wide byte budget. The
+runtime remains private.
 
 **EC prepare readback evidence, private candidate:** `0184a290d`
 separates the exact member-range read and record verification from

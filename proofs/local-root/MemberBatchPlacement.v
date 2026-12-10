@@ -76,3 +76,19 @@ Theorem verified_prepare_alone_does_not_select old new :
   select_drain old new false true = Some old.
 Proof. reflexivity. Qed.
 Print Assumptions drain_receipts_bind_each_chunk.
+
+(* One prepare reservation is separate from the two ordinary read places.
+   Physical reuse requires both kinds of reservation to be absent. *)
+Definition raw_window_reusable (readers : nat) (prepare : bool) :=
+  (readers =? 0) && negb prepare.
+
+Theorem prepare_blocks_reuse_without_charging_readers readers :
+  readers <= 2 -> raw_window_reusable readers true = false.
+Proof. intro H. unfold raw_window_reusable. now rewrite andb_false_r. Qed.
+
+(* The successor/stop header is at the append cursor; the next append may
+   overwrite it. Only the half-open record prefix is immutable. *)
+Theorem later_append_does_not_overlap_prepare start stop append offset :
+  start <= offset < stop -> stop <= append -> offset < append.
+Proof. lia. Qed.
+Print Assumptions later_append_does_not_overlap_prepare.
