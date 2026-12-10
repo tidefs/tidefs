@@ -1126,11 +1126,9 @@ impl VfsLocalFileSystem {
 
         let inode_ancestors = fs.quota_ancestors_for_parent(parent_id);
         let delta_bytes = crate::quota::allocation_grains_for_len(0);
-        let pool_free = fs.pool_free_bytes_for_quota();
-        let decision =
-            fs.state
-                .quota_table
-                .check_delta(&inode_ancestors, delta_bytes, 1, pool_free);
+        let decision = fs.state.quota_table.check_delta(&inode_ancestors, delta_bytes, 1, || {
+            fs.pool_free_bytes_for_quota()
+        });
         if decision.is_refusal() {
             return Err(map_errno(&FileSystemError::from(decision)));
         }

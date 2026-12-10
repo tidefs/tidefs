@@ -7227,7 +7227,7 @@ impl PoolDatasetOwner {
             &inode_ancestors,
             inode_bytes,
             1,
-            self.pool_free_bytes_for_quota(),
+            || self.pool_free_bytes_for_quota(),
         );
         if decision.is_refusal() {
             return Err(FileSystemError::from(decision));
@@ -10629,12 +10629,11 @@ impl PoolDatasetOwner {
         // Quota preflight: same space cost as a regular file of this size.
         let inode_ancestors = self.quota_ancestors_for_parent(parent_id);
         let delta_bytes = crate::quota::allocation_grains_for_len(source_record.size);
-        let pool_free = self.pool_free_bytes_for_quota();
         let decision = self.filesystem.state.quota_table.check_delta(
             &inode_ancestors,
             delta_bytes,
             1,
-            pool_free,
+            || self.pool_free_bytes_for_quota(),
         );
         if decision.is_refusal() {
             return Err(FileSystemError::from(decision));
@@ -12517,12 +12516,11 @@ impl PoolDatasetOwner {
             let new_grains = crate::quota::allocation_grains_for_len(new_size);
             let delta_bytes = new_grains.saturating_sub(old_grains);
             if delta_bytes > 0 {
-                let pool_free = self.pool_free_bytes_for_quota();
                 let decision = self.filesystem.state.quota_table.check_delta(
                     inode_ancestors,
                     delta_bytes,
                     0,
-                    pool_free,
+                    || self.pool_free_bytes_for_quota(),
                 );
                 if decision.is_refusal() {
                     return Err(FileSystemError::from(decision));
@@ -12876,12 +12874,11 @@ impl PoolDatasetOwner {
         let delta_bytes = new_grains.saturating_sub(old_grains);
         if delta_bytes > 0 {
             let inode_ancestors = self.quota_ancestor_chain_for_parts(&parts);
-            let pool_free = self.pool_free_bytes_for_quota();
             let decision = self.filesystem.state.quota_table.check_delta(
                 &inode_ancestors,
                 delta_bytes,
                 0,
-                pool_free,
+                || self.pool_free_bytes_for_quota(),
             );
             if decision.is_refusal() {
                 return Err(FileSystemError::from(decision));
@@ -13135,12 +13132,11 @@ impl PoolDatasetOwner {
         // reservations. Bytes already represented by DATA/UNWRITTEN extents
         // have already consumed quota and capacity.
         if reserve_bytes > 0 {
-            let pool_free = self.pool_free_bytes_for_quota();
             let decision = self.filesystem.state.quota_table.check_delta(
                 inode_ancestors,
                 reserve_bytes,
                 0,
-                pool_free,
+                || self.pool_free_bytes_for_quota(),
             );
             if decision.is_refusal() {
                 return Err(FileSystemError::from(decision));
@@ -13303,12 +13299,11 @@ impl PoolDatasetOwner {
         // UNWRITTEN reservations. Existing DATA/UNWRITTEN extents already
         // consumed quota and capacity when they were first allocated.
         if reserve_bytes > 0 {
-            let pool_free = self.pool_free_bytes_for_quota();
             let decision = self.filesystem.state.quota_table.check_delta(
                 inode_ancestors,
                 reserve_bytes,
                 0,
-                pool_free,
+                || self.pool_free_bytes_for_quota(),
             );
             if decision.is_refusal() {
                 return Err(FileSystemError::from(decision));
@@ -14311,12 +14306,11 @@ impl PoolDatasetOwner {
         let new_grains = crate::quota::allocation_grains_for_len(new_size);
         let delta_bytes = new_grains.saturating_sub(old_grains);
         if delta_bytes > 0 {
-            let pool_free = self.pool_free_bytes_for_quota();
             let decision = self.filesystem.state.quota_table.check_delta(
                 inode_ancestors,
                 delta_bytes,
                 0,
-                pool_free,
+                || self.pool_free_bytes_for_quota(),
             );
             if decision.is_refusal() {
                 return Err(FileSystemError::from(decision));
@@ -15638,12 +15632,11 @@ impl PoolDatasetOwner {
         let delta_bytes = crate::quota::allocation_grains_for_len(
             u64::try_from(initial_content.len()).unwrap_or(0),
         );
-        let pool_free = self.pool_free_bytes_for_quota();
         let decision = self.filesystem.state.quota_table.check_delta(
             &inode_ancestors,
             delta_bytes,
             1,
-            pool_free,
+            || self.pool_free_bytes_for_quota(),
         );
         if decision.is_refusal() {
             return Err(FileSystemError::from(decision));

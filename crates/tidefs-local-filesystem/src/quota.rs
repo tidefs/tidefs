@@ -139,9 +139,10 @@ impl QuotaTable {
         ancestors: &[InodeId],
         delta_bytes: u64,
         delta_inodes: u64,
-        pool_free_bytes: u64,
+        mut observe_pool_free_bytes: impl FnMut() -> u64,
     ) -> QuotaDecision {
         let mut decision = QuotaDecision::Allowed;
+        let mut pool_free_bytes = None;
         for &ancestor in ancestors {
             if let Some(entry) = self.entries.get(&ancestor) {
                 let cfg = &entry.config;
@@ -185,11 +186,12 @@ impl QuotaTable {
                 }
                 if cfg.reservation_bytes > 0 {
                     let total_reserved = self.total_reserved_bytes();
-                    let after_alloc = pool_free_bytes.saturating_sub(delta_bytes);
+                    let free = *pool_free_bytes.get_or_insert_with(&mut observe_pool_free_bytes);
+                    let after_alloc = free.saturating_sub(delta_bytes);
                     if after_alloc < total_reserved {
                         return QuotaDecision::ReservationViolation {
                             reserved_bytes: total_reserved,
-                            free_bytes: pool_free_bytes,
+                            free_bytes: free,
                         };
                     }
                 }
@@ -387,7 +389,7 @@ mod tests {
             },
         );
         table.apply_delta(&[inode(10)], 800, 0);
-        let decision = table.check_delta(&[inode(10)], 300, 0, u64::MAX);
+        let decision = table.check_delta(&[inode(10)], 300, 0, || u64::MAX);
         assert!(decision.is_refusal());
         assert!(matches!(decision, QuotaDecision::HardBytesExceeded { .. }));
     }
@@ -403,7 +405,7 @@ mod tests {
             },
         );
         assert!(!table
-            .check_delta(&[inode(10)], 500, 0, u64::MAX)
+            .check_delta(&[inode(10)], 500, 0, || u64::MAX)
             .is_refusal());
     }
 
@@ -425,7 +427,7 @@ mod tests {
             },
         );
         assert!(table
-            .check_delta(&[inode(5), inode(10)], 200, 0, u64::MAX)
+            .check_delta(&[inode(5), inode(10)], 200, 0, || u64::MAX)
             .is_refusal());
     }
 
@@ -461,7 +463,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(table.check_delta(&[inode(1)], 100, 0, 300).is_refusal());
+        assert!(table.check_delta(&[inode(1)], 100, 0, || 300).is_refusal());
     }
 
     #[test]
