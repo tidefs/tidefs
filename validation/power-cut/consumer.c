@@ -628,7 +628,7 @@ static void volume_span_repair(const char *volume, const char *member,
     CHECK(close(raw) == 0 && close(fd) == 0);
 }
 
-static void volume_receipt_repair(const char *volume, const char *member, int fault)
+static void volume_receipt_repair(const char *volume, const char *member, int fault, int clean)
 {
     const off_t base = 282624, stride = 4096;
     unsigned char copies[2][80], before[80], erased[80] = {0};
@@ -648,22 +648,28 @@ static void volume_receipt_repair(const char *volume, const char *member, int fa
     CHECK(lost == ((before[0] + 1U) & 1U));
     memset(page, 'R', sizeof page);
     errno = 0;
-    ssize_t written = pwrite(fd, page, FRAME, 2 * FRAME);
+    ssize_t written = clean ? 0 : pwrite(fd, page, FRAME, 2 * FRAME);
     int write_error = errno;
     errno = 0;
-    int flush = written == FRAME ? fdatasync(fd) : -1;
+    int flush = clean || written == FRAME ? fdatasync(fd) : -1;
     int flush_error = errno;
-    printf("M2:ublk-receipt-repair-%s-outcome write=%zd errno=%d flush=%d errno=%d\n",
-           fault ? "sync-loss" : "one", written, write_error, flush, flush_error);
+    printf("M2:ublk-receipt-repair-%s%s-outcome write=%zd errno=%d flush=%d errno=%d\n",
+           clean ? "clean-" : "", fault ? "sync-loss" : "one", written, write_error, flush, flush_error);
     for (size_t i = 0; i < 2; ++i)
         CHECK(pread(raw, copies[i], sizeof copies[i], base + (off_t)i * stride) == sizeof copies[i]);
     if (fault) {
-        CHECK((written == -1 && write_error == EIO) ||
+        CHECK(clean ? flush == -1 && flush_error == EIO :
+              (written == -1 && write_error == EIO) ||
               (written == FRAME && flush == -1 && flush_error == EIO));
         CHECK(!memcmp(copies[lost], before, sizeof before));
         CHECK(!memcmp(copies[lost ^ 1], erased, sizeof erased));
         CHECK(pwrite(fd, page, FRAME, 3 * FRAME) == -1 && errno == EIO);
         CHECK(fdatasync(fd) == -1 && errno == EIO);
+    } else if (clean) {
+        CHECK(flush == 0);
+        CHECK(!memcmp(copies[0], before, sizeof before));
+        CHECK(!memcmp(copies[1], before, sizeof before));
+        map_page(fd, 2 * FRAME, 0, 0);
     } else {
         CHECK(written == FRAME && flush == 0);
         CHECK(memcmp(copies[0], before, sizeof before));
@@ -922,10 +928,13 @@ int main(int argc, char **argv)
         int fd = open(argv[2], O_RDONLY | O_DIRECT | O_NOFOLLOW);
         map_page(fd, 2 * FRAME, 'R', 0);
         CHECK(close(fd) == 0);
-    } else if ((strcmp(argv[1], "volume-receipt-repair-one") == 0 ||
-                strcmp(argv[1], "volume-receipt-repair-sync-loss") == 0) && argc == 4)
-        volume_receipt_repair(argv[2], argv[3], strcmp(argv[1], "volume-receipt-repair-one"));
-    else if (strcmp(argv[1], "volume-receipt-repair-cold-hole") == 0 && argc == 3) {
+    } else if (strncmp(argv[1], "volume-receipt-repair-", 22) == 0 && argc == 4) {
+        const char *arm = argv[1] + 22;
+        int clean = strncmp(arm, "clean-", 6) == 0;
+        if (clean) arm += 6;
+        CHECK(!strcmp(arm, "one") || !strcmp(arm, "sync-loss"));
+        volume_receipt_repair(argv[2], argv[3], !strcmp(arm, "sync-loss"), clean);
+    } else if (strcmp(argv[1], "volume-receipt-repair-cold-hole") == 0 && argc == 3) {
         int fd = open(argv[2], O_RDONLY | O_DIRECT | O_NOFOLLOW);
         CHECK(fd >= 0);
         map_page(fd, 2 * FRAME, 0, 0);
