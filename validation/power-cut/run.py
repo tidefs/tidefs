@@ -507,6 +507,32 @@ def raw_span_cold_repair(opts):
 
 
 def ordinary_ublk_fence(opts):
+    if opts.raw_receipt_final_witness:
+        disk = opts.artifacts / 'singleton.raw'
+        with disk.open('xb') as image:
+            image.truncate(128 << 20)
+        boot(opts, 'volume-fence-span-seed', disk,
+             expect=('M2:ublk-receipt-witness-seed',))
+        observed = boot(opts, 'volume-fence-witness-final-pair', disk,
+                        cut_when=('M2:ublk-receipt-first-copy-lost-at-final-sync ',
+                                  'M2:ublk-receipt-final-pair-fenced'))
+        marker, = [line for line in observed
+                   if line.startswith('M2:ublk-receipt-first-copy-lost-at-final-sync ')]
+        # The target slot stays erased; the other slot must still carry the
+        # exact successor generation reported at the cut, not a later retry.
+        first_offset, generation = (int(field.split('=', 1)[1]) for field in marker.split()[1:])
+        if first_offset not in (282624, 286720):
+            raise RuntimeError(f'unexpected receipt offset {first_offset}')
+        with disk.open('rb') as image:
+            image.seek(first_offset)
+            if image.read(80) != bytes(80):
+                raise RuntimeError('the erased receipt copy was rewritten')
+            image.seek(282624 if first_offset == 286720 else 286720)
+            if int.from_bytes(image.read(8), 'little') != generation:
+                raise RuntimeError('the surviving receipt copy did not retain the cut generation')
+        boot(opts, 'volume-fence-witness-cold-final-pair', disk,
+             expect=('M2:ublk-receipt-witness-live-exact', 'M2:ublk-receipt-witness-snapshot-exact'))
+        return
     if opts.raw_span_cold_repair:
         raw_span_cold_repair(opts)
         return
@@ -749,6 +775,8 @@ def main():
                        help='exercise clean refusal, export and cold reopen on 64 MiB plus the selected member size')
     modes.add_argument('--ordinary-first-publication', action='store_true',
                        help='cut the first writable Pool mount before a catalog is selected')
+    p.add_argument('--raw-receipt-final-witness', action='store_true',
+                   help='erase the first receipt copy during the final selecting sync')
     p.add_argument('--raw-span-cold-repair', action='store_true',
                    help='with --ordinary-ublk-fence, test a disappearing recovery witness')
     p.add_argument('--raw-span-mate-fence', choices=('serial-seal', 'inventory'),
@@ -776,6 +804,10 @@ def main():
     opts.volume_snapshot_scrub |= opts.volume_scrub
     if opts.require_mirror_batch and not (opts.mixed_mirror and opts.mixed_receipt and not opts.mixed_erasure):
         p.error('--require-mirror-batch requires a replicated --mixed-mirror with --mixed-receipt')
+    if opts.raw_receipt_final_witness and (not opts.ordinary_ublk_fence or opts.raw_span_cold_repair
+                                           or opts.raw_span_mate_fence or opts.raw_inventory_fence
+                                           or opts.standalone_export):
+        p.error('--raw-receipt-final-witness requires --ordinary-ublk-fence without another fence arm')
     if opts.raw_span_cold_repair and (not opts.ordinary_ublk_fence or opts.raw_span_mate_fence
                                       or opts.raw_inventory_fence or opts.standalone_export):
         p.error('--raw-span-cold-repair requires --ordinary-ublk-fence without another fence arm')

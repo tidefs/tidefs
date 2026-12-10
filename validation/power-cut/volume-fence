@@ -239,6 +239,17 @@ witness-live-mate)
     echo M2:ublk-receipt-live-mate-fenced
     while :; do $bb sleep 60; done
     ;;
+witness-final-pair)
+    export LD_PRELOAD=/checkpoint-cut.so
+    attach
+    sequence=$($bb cat /sys/class/block/ublkb0/diskseq)
+    $bb dmesg -n 3
+    m2-consumer volume-receipt-first-lost /dev/ublkb0
+    [ "$($bb cat /sys/class/block/ublkb0/diskseq)" = "$sequence" ]
+    check_pool_access ReopenRequired
+    echo M2:ublk-receipt-final-pair-fenced
+    while :; do $bb sleep 60; done
+    ;;
 span-repair-one|span-repair-lost)
     attach
     sequence=$($bb cat /sys/class/block/ublkb0/diskseq)
@@ -263,9 +274,10 @@ span-repair-refuse)
     ;;
 witness-cold-*)
     attach
-    if [ "$phase" = witness-cold-span-repaired ]; then
-        m2-consumer volume-span-repaired-page /dev/ublkb0
-    fi
+    case "$phase" in
+        witness-cold-span-repaired) m2-consumer volume-span-repaired-page /dev/ublkb0;;
+        witness-cold-final-pair) m2-consumer volume-receipt-final-recovered /dev/ublkb0;;
+    esac
     m2-consumer volume-sibling-check /dev/ublkb0 M
     echo M2:ublk-receipt-witness-live-exact
     close_disk

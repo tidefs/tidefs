@@ -364,6 +364,30 @@ static void volume_receipt_mate_lost(const char *volume, const char *member)
     puts("M2:ublk-receipt-live-mate-refused");
 }
 
+static void volume_receipt_first_lost(const char *volume)
+{
+    _Alignas(FRAME) unsigned char page[FRAME];
+    int fd = open(volume, O_RDWR | O_DIRECT | O_NOFOLLOW);
+    CHECK(fd >= 0);
+    map_page(fd, 0, 'M', 1);
+    map_page(fd, 8 * FRAME, 'N', 1);
+    CHECK(fdatasync(fd) == 0);
+    int arm = open("/lose-first-receipt-copy", O_WRONLY | O_CREAT | O_EXCL, 0600);
+    CHECK(arm >= 0 && close(arm) == 0);
+    map_page(fd, 2 * FRAME, 'Q', 1);
+    errno = 0;
+    int flush = fdatasync(fd);
+    int sync_error = errno;
+    printf("M2:ublk-receipt-final-pair-flush result=%d errno=%d\n", flush, sync_error);
+    CHECK(flush == -1 && sync_error == EIO);
+    memset(page, 'R', sizeof page);
+    CHECK(pwrite(fd, page, FRAME, 3 * FRAME) == -1 && errno == EIO);
+    CHECK(fdatasync(fd) == -1 && errno == EIO);
+    map_page(fd, 0, 'M', 0);
+    map_page(fd, 8 * FRAME, 'N', 0);
+    CHECK(close(fd) == 0);
+}
+
 static void volume_span_mate_lost(const char *volume, const char *member)
 {
     const off_t base = 274432, stride = 4096;
@@ -693,7 +717,13 @@ int main(int argc, char **argv)
         volume_sparse_batch(argv[2], argv[3], 0);
     else if (strcmp(argv[1], "volume-receipt-mate-lost") == 0 && argc == 4)
         volume_receipt_mate_lost(argv[2], argv[3]);
-    else if (strcmp(argv[1], "volume-span-mate-lost") == 0 && argc == 4)
+    else if (strcmp(argv[1], "volume-receipt-first-lost") == 0 && argc == 3)
+        volume_receipt_first_lost(argv[2]);
+    else if (strcmp(argv[1], "volume-receipt-final-recovered") == 0 && argc == 3) {
+        int fd = open(argv[2], O_RDONLY | O_DIRECT | O_NOFOLLOW);
+        map_page(fd, 2 * FRAME, 'Q', 0);
+        CHECK(close(fd) == 0);
+    } else if (strcmp(argv[1], "volume-span-mate-lost") == 0 && argc == 4)
         volume_span_mate_lost(argv[2], argv[3]);
     else if (strncmp(argv[1], "volume-span-repair-", 19) == 0 && argc == 4) {
         CHECK(!strcmp(argv[1] + 19, "one") || !strcmp(argv[1] + 19, "lost"));

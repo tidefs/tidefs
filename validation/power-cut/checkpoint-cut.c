@@ -241,6 +241,13 @@ static _Thread_local off64_t final_offset;
 static _Thread_local uint64_t final_generation;
 static _Thread_local unsigned int final_synced;
 
+// A real member I/O erases the first copy during the second selecting sync.
+// This is an injected media error, not a cut between the ordered writes.
+static _Thread_local int lose_first_fd = -1;
+static _Thread_local off64_t lose_first_offset;
+static _Thread_local unsigned char lose_first_expected[80];
+
+
 int fsync(int fd)
 {
     int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
@@ -436,6 +443,21 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
             final_generation = generation;
         }
     }
+    if (n == 80 && count == 80 && (offset == 282624 || offset == 286720) &&
+        access("/lose-first-receipt-copy", F_OK) == 0) {
+        struct stat target, opened;
+        if (stat("/dev/vda", &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode))
+            _exit(88);
+        uint64_t generation = le64_at(buf);
+        off64_t first = 282624 + (off64_t)(generation & 1) * 4096;
+        if (opened.st_rdev == target.st_rdev && offset != first) {
+            if (!generation || !le64_at((const unsigned char *)buf + 8) ||
+                unlink("/lose-first-receipt-copy") != 0) _exit(89);
+            lose_first_fd = fd;
+            lose_first_offset = first;
+            memcpy(lose_first_expected, buf, sizeof lose_first_expected);
+        }
+    }
     if (n >= 0 && (size_t)n == count && access("/arm", F_OK) == 0)
         observe_checkpoint_batch(fd, buf, count, offset);
     return n;
@@ -445,6 +467,23 @@ int fdatasync(int fd)
 {
     int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
     if (!real) _exit(23);
+    if (fd >= 0 && fd == lose_first_fd) {
+        ssize_t (*get)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
+        ssize_t (*put)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
+        unsigned char observed[80], erased[80] = {0};
+        off64_t second = lose_first_offset == 282624 ? 286720 : 282624;
+        lose_first_fd = -1;
+        if (!get || !put || get(fd, observed, sizeof observed, lose_first_offset) != sizeof observed ||
+            memcmp(observed, lose_first_expected, sizeof observed) ||
+            put(fd, erased, sizeof erased, lose_first_offset) != sizeof erased || real(fd) ||
+            get(fd, observed, sizeof observed, lose_first_offset) != sizeof observed ||
+            memcmp(observed, erased, sizeof observed) ||
+            get(fd, observed, sizeof observed, second) != sizeof observed ||
+            memcmp(observed, lose_first_expected, sizeof observed)) _exit(90);
+        mark("ublk-receipt-first-copy-lost-at-final-sync", lose_first_offset,
+             le64_at(lose_first_expected));
+        return 0;
+    }
     if (fd >= 0 && fd == final_fd) {
         int rc = real(fd);
         if (rc == 0) ++final_synced;

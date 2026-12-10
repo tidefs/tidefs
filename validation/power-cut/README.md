@@ -346,6 +346,16 @@ refuse to attach without changing the image. An independent one-copy control
 repairs and accepts a new durable write on that same attachment; a fresh boot
 checks the new write, existing live data, and retained snapshot.
 
+Use `--raw-receipt-final-witness` with `--ordinary-ublk-fence` to erase the
+first newly selected receipt copy during the second selecting sync. Both
+copies had named the successor; the sync persists the second copy and the
+erasure together. The original descriptor must report `EIO` and reject
+later writes and flushes while retaining exact prior acknowledged bytes.
+After a whole-VM cut, the erased record must remain empty. A separate boot
+must recover from the survivor, including the newly selected but unacknowledged
+page, previously acknowledged pages, and the retained snapshot. A failed
+flush does not guarantee rollback.
+
 Also add `--raw-inventory-receipt-fence` to replace one canonical receipt
 selector with an authentic preceding copy at the live inventory predecessor
 read. The owner must report `ReopenRequired`; flush and write must return
