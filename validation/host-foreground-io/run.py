@@ -181,6 +181,7 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-node-credit', 'detached-file-node-credit-control',
                     'detached-file-frame-cross-pool', 'detached-file-frame-provider-loss',
                     'detached-file-frame-owner-loss', 'detached-file-frame-predecessor',
+                    'detached-file-mounted-selector-queued',
                     'detached-file-mounted-selector-release', 'detached-file-mounted-selector-first-cut',
                     'detached-file-mounted-selector-second-cut', 'detached-file-mounted-selector-lose-first',
                     'detached-file-host-selector-release', 'detached-file-host-selector-first-cut',
@@ -194,6 +195,7 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-leaf', 'detached-file-leaf-control', 'detached-file-leaf-corrupt')
 detached_file = scenario.startswith('detached-file')
 mounted_selector = scenario.startswith('detached-file-mounted-selector')
+queued_selector = scenario.endswith('-selector-queued')
 host_selector = mounted_selector or scenario.startswith('detached-file-host-selector')
 selector_loss = scenario.endswith('-selector-lose-first')
 selector_hold = host_selector or scenario.startswith('detached-file-selector')
@@ -478,6 +480,11 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
         if buffered and not (buffered_body or selector_hold):
             service_env.update(TIDEFS_TEST_STALL_WRITE_TAG=(tag.decode() if buffered_control else 'TFSPRC3' if receipt_media_cut else 'VFSCMAN2'),
                                TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / ('b' if buffered_cross_pool else 'a') / 'member'))
+        next_ready, next_gate = row / 'next-ready', row / 'next-gate'
+        if queued_selector:
+            os.mkfifo(next_gate, 0o600)
+            service_env.update(TIDEFS_TEST_STALL_NEXT_SELECTOR_READY=str(next_ready),
+                               TIDEFS_TEST_STALL_NEXT_SELECTOR_RELEASE=str(next_gate))
         if host_selector:
             service_env.update(TIDEFS_TEST_STALL_WRITE_TAG='not-the-record-in-this-fixture',
                                TIDEFS_TEST_STALL_SELECTOR_COPY='2' if scenario.endswith('-second-cut') or selector_loss else '1')
@@ -629,6 +636,17 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     finally:
                         os.close(fd)
                     peer_writer = direct_writer(peer_path, row / 'other-data')
+                    def start_barrier(path):
+                        proc = sp.Popen([sys.executable, __file__, 'file-barrier', 'fsync', path],
+                                        stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, bufsize=0)
+                        writers.append(proc)
+                        assert select([proc.stdout], [], [], 5)[0] and proc.stdout.readline() == b'open\n'
+                        return proc
+
+                    if queued_selector:
+                        waiter = start_barrier(other)
+                        interrupted = start_barrier(a.mount / 'guard')
+                        cancel_inode = (a.mount / 'guard').stat().st_ino
                     held.stdin.write(b'g')
                     held.stdin.flush()
                     assert select([held.stdout], [], [], 6)[0] and held.stdout.readline() == b'write\n'
@@ -681,6 +699,13 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                             stack = Path(f'/proc/{second.pid}/stack')
                             until(lambda: 'fuse_simple_request' in stack.read_text(), second)
                             print('B blocked in the kernel FUSE request:', stack.read_text().splitlines()[0], flush=True)
+                    if queued_selector:
+                        waiter.stdin.write(b'g')
+                        waiter.stdin.flush()
+                        parks = lambda ino: any('fuse file barrier parked' in line and f' ino={ino} ' in line
+                                                for line in a.log.read_text().splitlines())
+                        until(lambda: arrived(waiter, 20, b_inode) and parks(b_inode), waiter)
+                        assert not select([waiter.stdout], [], [], .15)[0] and choices() == current
                     peer_writer.stdin.write(b'g')
                     peer_writer.stdin.flush()
                     assert select([peer_writer.stdout], [], [], 6)[0] and peer_writer.stdout.readline() == b'write\n'
@@ -693,7 +718,51 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         assert not arrived(second, 16, b_inode), 'B reached the owner while A held the selector'
                         assert not sibling.exists(), 'B reached the member while A held the selector'
                     assert choices() == current
-                    if selector_loss:
+                    if queued_selector:
+                        with os.fdopen(os.open(next_gate, os.O_RDWR | os.O_NONBLOCK), 'wb', buffering=0) as next_release:
+                            release.write(b'g')
+                            until(lambda: next_ready.is_file() and next_ready.stat().st_size != 0, waiter)
+                            until(lambda: f'exact selector parked ino={b_inode}' in a.log.read_text(), waiter)
+                            assert select([held.stdout], [], [], 5)[0] and held.stdout.readline() == b'sync\n'
+                            assert select([second.stdout], [], [], 5)[0] and second.stdout.readline() == b'write\n'
+                            # B's first selector copy is held. A's choice is
+                            # identical in both positions; B still has no reply.
+                            selected_a = choices()
+                            assert selected_a[0] == selected_a[1]
+                            assert int.from_bytes(selected_a[0][:8], 'little') == int.from_bytes(prior[0][:8], 'little') + 1
+                            assert not select([waiter.stdout], [], [], .15)[0]
+
+                            # The owner consumes and interrupts another real
+                            # barrier while the *resumed* selector is held.
+                            interrupted.stdin.write(b'g')
+                            interrupted.stdin.flush()
+                            until(lambda: arrived(interrupted, 20, cancel_inode) and parks(cancel_inode), interrupted)
+                            interrupted.send_signal(signal.SIGUSR1)
+                            assert select([interrupted.stdout], [], [], 4)[0]
+                            assert interrupted.stdout.readline() == b'interrupted\n'
+                            assert choices() == selected_a and not select([waiter.stdout], [], [], .15)[0]
+                            next_release.write(b'g')
+                            assert select([waiter.stdout], [], [], 5)[0] and waiter.stdout.readline() == b'barrier\n'
+                            selected_b = choices()
+                            assert selected_b[0] == selected_b[1]
+                            assert int.from_bytes(selected_b[0][:8], 'little') == int.from_bytes(selected_a[0][:8], 'little') + 1
+                            for proc in (interrupted, waiter):
+                                proc.stdin.write(b'c')
+                                proc.stdin.flush()
+                                out, err = proc.communicate(timeout=6)
+                                assert proc.returncode == 0 and not out, (out, err)
+                            second.stdin.write(b's')
+                            second.stdin.flush()
+                            out, err = second.communicate(timeout=6)
+                            assert second.returncode == 0 and out == b'sync\n', (out, err)
+                            out, err = held.communicate(timeout=6)
+                            assert held.returncode == 0 and not out, (out, err)
+                        print('queued B fsync parked and selected after A; another fsync was interrupted during B selection', flush=True)
+                        a.export()
+                        a.start('--read-only')
+                        a.exact()
+                        assert first.read_bytes() == held_payload and other.read_bytes() == other_payload
+                    elif selector_loss:
                         release.write(b'g')
                         out, err = held.communicate(timeout=10)
                         assert held.returncode == 0 and out == b'sync error and fenced retry\n', (out, err)

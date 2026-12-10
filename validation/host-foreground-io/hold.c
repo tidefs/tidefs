@@ -53,6 +53,18 @@ ssize_t read(int fd, void *buf, size_t count) {
     return n;
 }
 
+static void wait_gate(const char *ready, const char *release, off64_t offset, size_t count) {
+    int gate = open(release, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    int marker = open(ready, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (gate < 0 || marker < 0 ||
+        dprintf(marker, "%lld %zu\n", (long long)offset, count) < 0 || close(marker)) _exit(191);
+    struct pollfd wait = {.fd = gate, .events = POLLIN};
+    int result;
+    do { result = poll(&wait, 1, 15000); } while (result < 0 && errno == EINTR);
+    char byte;
+    if (result != 1 || read(gate, &byte, 1) != 1 || byte != 'g' || close(gate)) _exit(192);
+}
+
 /* Hold a syscall without stopping workers that can make independent progress. */
 static void stall_member(int fd, off64_t offset, size_t count) {
     static atomic_flag taken = ATOMIC_FLAG_INIT;
@@ -69,15 +81,7 @@ static void stall_member(int fd, off64_t offset, size_t count) {
 
     if (!matches_member(fd, member) || atomic_flag_test_and_set(&taken)) return;
 
-    int gate = open(release, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-    int marker = open(ready, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if (gate < 0 || marker < 0 ||
-        dprintf(marker, "%lld %zu\n", (long long)offset, count) < 0 || close(marker)) _exit(191);
-    struct pollfd wait = {.fd = gate, .events = POLLIN};
-    int result;
-    do { result = poll(&wait, 1, 15000); } while (result < 0 && errno == EINTR);
-    char byte;
-    if (result != 1 || read(gate, &byte, 1) != 1 || byte != 'g' || close(gate)) _exit(192);
+    wait_gate(ready, release, offset, count);
 }
 
 /* Stop one large raw record, not its header or placement receipt. */
@@ -164,7 +168,13 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
     const int selector_write = selector && count == 80 && (offset == 282624 || offset == 286720) &&
         arm_file && !access(arm_file, F_OK) && matches_member(fd, getenv("TIDEFS_TEST_STALL_MEMBER"));
     static unsigned copies;
-    if (selector_write && ++copies == (unsigned)atoi(selector)) stall_member(fd, offset, count);
+    if (selector_write) {
+        unsigned copy = ++copies;
+        if (copy == (unsigned)atoi(selector)) stall_member(fd, offset, count);
+        const char *again = getenv("TIDEFS_TEST_STALL_NEXT_SELECTOR_READY");
+        if (copy == 3 && again)
+            wait_gate(again, getenv("TIDEFS_TEST_STALL_NEXT_SELECTOR_RELEASE"), offset, count);
+    }
     if (tag ? match != NULL : count >= 4096)
         stall_member(fd, offset, count);
     ssize_t n = real(fd, buf, count, offset);
