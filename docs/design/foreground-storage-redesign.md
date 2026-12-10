@@ -1369,6 +1369,18 @@ identity still matched and the worker's exact receipt reread refused it.
 Keep these two checks separate. This fixture used the Pool member reader,
 not the signed filesystem validator or canonical publisher.
 
+A separate private Linux FUSE fixture carried one exact destination pair
+through the signed mounted path. After the serial loader verified the
+successor, the fixture rewrote only the staged destination's receipt slot.
+The mounted owner rejected the old pair before calling the canonical
+publisher. Starting the write count after the injection, the repeated
+guarded handoff wrote zero sectors; disabling only the pair comparison
+let the same injection proceed to selection and write 32 sectors. Fresh
+read-only opens found the predecessor and successor respectively, with
+identical file bytes and the original snapshot in both. The trial does
+not replace the serial loader, move it off-owner, or establish complete
+dependency coverage for a detached result.
+
 **Existing validation and commit evidence.**
 
 [PreparedMetadata.v](../../proofs/local-root/PreparedMetadata.v) separates

@@ -5210,10 +5210,18 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
-**Taken — snajpagent, mounted rebake slot handoff:** after signed validation,
-reissue an identical receipt in the private mounted fixture and check that
-stale physical evidence refuses selection before any selector writes. No
-new release API or overlap with the cold-import reader.
+**Mounted rebake slot handoff, private Linux FUSE trial:** after signed
+validation, the fixture reissued the staged destination's identical receipt
+without changing its payload, logical receipt, or canonical root. Two
+guarded trials refused stale physical evidence before selection and recovered
+transaction 7 after `SIGKILL`. Two trials with only the slot check disabled
+selected transaction 8. The repeated pair recorded 0 versus 32 sectors
+written from the end of injection to reply. In both paths the snapshot and
+exact file bytes survived; duplicate and previous-import tickets made no
+further writes. This checks one destination edge under the serial owner.
+It does not run detached signed validation or change the release path.
+Repeated pair log SHA-256:
+`db3cdab836714eaeb5d3336ae8a005ba9f855ba0c6e37639d2c1201040679b90`.
 
 **Rebake exact read-slot evidence, private Linux trial:** the existing member
 plan returned the physical payload and receipt identities from the reads it
