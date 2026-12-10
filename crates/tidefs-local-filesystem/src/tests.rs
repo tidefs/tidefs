@@ -8491,7 +8491,8 @@ fn pool_intent_replay_applies_sequential_generations_across_unrelated_live_mutat
         &committed_base,
     )
     .expect("replay sequential generations");
-    assert_eq!(replayed, 2);
+    assert_eq!(replayed.entries, 2);
+    assert_eq!(replayed.data_inodes, vec![inode_id]);
     assert_eq!(
         fs.filesystem.state.inodes[&inode_id].data_version,
         second_data_version
@@ -8538,6 +8539,32 @@ fn sync_write_intent_marks_state_dirty() {
     assert!(fs.filesystem.intent_log.is_empty());
     assert!(!fs.has_dirty_metadata());
 
+    cleanup(&root);
+}
+
+#[test]
+fn live_read_after_intent_fold_uses_the_selected_inode_version() {
+    let root = temp_root("intent-fold-live-inode-cache");
+    let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open filesystem");
+    fs.set_auto_commit(false).expect("turn off auto commit");
+    let inode = fs.create_file("/f", 0o644).expect("create file").inode_id;
+    fs.write_file("/f", 0, b"base").expect("write predecessor");
+    fs.commit().expect("select predecessor");
+    assert_eq!(fs.read_file("/f").expect("warm predecessor"), b"base");
+    let payload = b"longer committed content";
+    assert_eq!(
+        fs.sync_write_intent(inode, 0, payload.len() as u64, checksum64(payload), payload)
+            .expect("persist data intent"),
+        IntentLogReplyState::IntentDurable,
+    );
+    assert_eq!(fs.read_file("/f").expect("read before fold"), b"base");
+    fs.commit().expect("select the folded data");
+    let (selected, _) =
+        recovery::load_canonical_committed_state(&fs.store, fs.filesystem.root_authentication_key)
+            .expect("read the canonical root after fold");
+    assert_eq!(selected.inodes[&inode].size, payload.len() as u64);
+    assert_eq!(fs.read_file("/f").expect("read without remounting"), payload);
+    drop(fs);
     cleanup(&root);
 }
 
