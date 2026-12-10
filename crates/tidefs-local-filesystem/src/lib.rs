@@ -2664,7 +2664,14 @@ impl DetachedNewFileWrite {
                 self.phase = ReceiptSlot(body, wait);
                 return Ok(Pending);
             }
-            match owner.store.pool_mut().prepare_plain_body_receipt(body) {
+            let mut target = self.predecessor.clone();
+            target.size = self.bytes.len() as u64;
+            target.data_version = self.version;
+            let parent = owner.object_keyspace().scope(content_object_key_for_version(self.inode, self.version));
+            let first_chunk = self.prepared.as_ref().expect("stable body has a prepared chunk");
+            match owner.store.pool_mut().prepare_plain_body_with_parent(body, parent, |generation| {
+                first_chunk.first_chunk_parent(&target, generation)
+            }) {
                 Err(StoreError::ImmutableKeyOccupied { .. }) => return Ok(Ready(None)),
                 result => result?,
             }

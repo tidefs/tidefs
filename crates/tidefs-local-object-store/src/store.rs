@@ -9746,12 +9746,13 @@ impl LocalObjectStore {
         self.detached_append.as_ref().is_some_and(|ticket| ticket.strong_count() == 0)
     }
 
-    /// Plan only two absent ordinary records, in a selected append window
+    /// Plan an absent locator pair and, optionally, one dependent object pair, in a selected append window
     /// that requires neither selector repair nor a new span. Do not advance
     /// the live index or the replay frontier until the exact bytes are stable.
     #[cfg(target_os = "linux")]
     pub(crate) fn prepare_detached_receipt_append(
         &mut self, body: SealedRawBody, receipt_key: ObjectKey, receipt: &[u8],
+        parent: Option<(ObjectKey, &[u8], ObjectKey, &[u8])>,
     ) -> Result<DetachedReceiptAppend> {
         self.ensure_writable("reserve detached receipt append")?;
         self.ensure_pool_raw_mutation_allowed()?;
@@ -9776,7 +9777,16 @@ impl LocalObjectStore {
         }
         let start = self.current_offset;
         let first = self.next_sequence;
-        let next = first.checked_add(2).ok_or_else(invalid)?;
+        let next = first.checked_add(if parent.is_some() { 4 } else { 2 }).ok_or_else(invalid)?;
+        if let Some((parent, _, parent_copy, _)) = parent {
+            Self::ensure_public_pool_key_mutation_allowed(parent)?;
+            if parent == key || parent_copy == receipt_key || !is_pool_placement_receipt_key(parent_copy)
+                || parent_copy == crate::pool::canonical_root_receipt_key()
+                || self.index_location(&parent).is_some() || self.index_location(&parent_copy).is_some()
+            {
+                return Err(invalid());
+            }
+        }
         let epoch = active.epoch();
         let mut cursor = start;
         let mut record = |key, seq, encoding, payload: &[u8]| {
@@ -9798,58 +9808,69 @@ impl LocalObjectStore {
         };
         let (mut bytes, locator) = record(key, first, RAW_BODY_REFERENCE_ENCODING, &reference.encode())?;
         let (encoded_receipt, copy) = record(receipt_key, first + 1, 0, receipt)?;
+        let mut records = vec![
+            (locator, body.read_checksum),
+            (copy, ObjectDigest::compute(receipt, &DomainTag::ReadVerify.derive_key())),
+        ];
+        bytes.extend_from_slice(&encoded_receipt);
+        if let Some((key, content, copy, receipt)) = parent {
+            for (key, sequence, payload) in [(key, first + 2, content), (copy, first + 3, receipt)] {
+                let (encoded, entry) = record(key, sequence, 0, payload)?;
+                bytes.extend_from_slice(&encoded);
+                records.push((entry, ObjectDigest::compute(payload, &DomainTag::ReadVerify.derive_key())));
+            }
+        }
         let end = cursor;
         if end.checked_add(RECORD_HEADER_LEN_U64).is_none_or(|stop| stop > active.end.min(self.capacity_bytes()))
             || active.strict_barrier_has_work(end)
         {
             return Err(StoreError::NoSpace);
         }
-        for entry in [&locator, &copy] {
+        for (entry, _) in &records {
             let loc = entry.destination;
             if self.receipt_bound_physical_lifetimes.contains_key(&receipt_bound_physical_lifetime_id(loc.key, loc)) {
                 return Err(invalid());
             }
         }
         let file = self.current_file.try_clone().map_err(|source| io_error("retain receipt member", &self.root, source))?;
-        bytes.extend_from_slice(&encoded_receipt);
         bytes.extend_from_slice(&[0; RECORD_HEADER_LEN]);
         let ticket = DetachedAppendTicket::new(&self.root)?;
         self.detached_append = Some(Arc::downgrade(&ticket));
         Ok(DetachedReceiptAppend {
             end, next, epoch, ticket, file, path: self.root.clone(), host, bytes,
-            records: [locator, copy], body,
-            receipt_checksum: ObjectDigest::compute(receipt, &DomainTag::ReadVerify.derive_key()),
+            records, body,
         })
     }
 
     #[cfg(target_os = "linux")]
     pub(crate) fn apply_detached_receipt_append(&mut self, verified: VerifiedReceiptAppend) -> Result<(ObjectLocation, ObjectLocation, ObjectLocation)> {
         let plan = verified.0;
-        let [locator, copy] = &plan.records;
+        let locator = plan.records[0].0.destination;
+        let copy = plan.records[1].0.destination;
         let same_ticket = self.detached_append.as_ref().is_some_and(|held| held.ptr_eq(&Arc::downgrade(&plan.ticket)));
         if !same_ticket || self.host_writes_uncertain() || self.raw_span_transition_uncertain
             || self.raw_span.map(raw_span::Active::epoch) != Some(plan.epoch)
-            || self.current_offset != locator.destination.record_offset
-            || self.next_sequence != locator.destination.sequence
+            || self.current_offset != locator.record_offset
+            || self.next_sequence != locator.sequence
             || !self.owns_sealed_raw_body(&plan.body)
-            || plan.records.iter().any(|r| self.index_location(&r.destination.key).is_some())
+            || plan.records.iter().any(|(r, _)| self.index_location(&r.destination.key).is_some())
         {
             return Err(StoreError::InvalidOptions { reason: "detached append lost its exact frontier" });
         }
-        for (entry, digest) in [(locator, plan.body.read_checksum), (copy, plan.receipt_checksum)] {
+        for (entry, digest) in &plan.records {
             let location = entry.destination;
             self.index_receipt_bound_physical_lifetime(location.key, location)?;
             self.history.entry(location.key).or_default().push(location);
             self.set_index_location(location.key, location);
-            self.checksums.insert(location.key, digest);
+            self.checksums.insert(location.key, *digest);
             self.segment_record_digests.push(entry.digest);
             self.enospc_bytes_written = self.enospc_bytes_written.saturating_add(location.payload_len);
         }
         self.current_offset = plan.end;
         self.next_sequence = plan.next;
-        self.segment_write_count = self.segment_write_count.saturating_add(2);
+        self.segment_write_count = self.segment_write_count.saturating_add(plan.records.len() as u64);
         self.detached_append = None;
-        Ok((plan.body.location(), locator.destination, copy.destination))
+        Ok((plan.body.location(), locator, copy))
     }
 
     pub(crate) fn append_raw_body_reference(&mut self, sealed: &SealedRawBody) -> Result<StoredObject> {
@@ -13148,18 +13169,17 @@ pub(crate) struct DetachedReceiptAppend {
     path: PathBuf,
     host: crate::host_foreground_io::Client,
     bytes: Vec<u8>,
-    records: [InventoryInstall; 2],
+    records: Vec<(InventoryInstall, ObjectDigest)>,
     end: u64,
     next: u64,
     epoch: u64,
     body: SealedRawBody,
-    receipt_checksum: ObjectDigest,
 }
 
 #[cfg(target_os = "linux")]
 impl DetachedReceiptAppend {
     pub(crate) fn submit(self) -> Result<PostedReceiptAppend> {
-        let offset = self.records[0].destination.record_offset;
+        let offset = self.records[0].0.destination.record_offset;
         let pending = self.host.begin_stable_write(&self.file, offset, &self.bytes)
             .map_err(|source| io_error("submit detached receipt append", &self.path, source))?;
         Ok(PostedReceiptAppend { pending, plan: Some(self) })

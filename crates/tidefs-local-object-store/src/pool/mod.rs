@@ -6169,35 +6169,88 @@ impl Pool {
         self.devices[0].store_mut().establish_raw_body_arena(length)
     }
 
-    /// Reserve exactly one ordinary locator/receipt pair without touching media.
-    /// A caller must post and poll outside the owner, then return the verified
-    /// result to that same owner. No competing append may reuse this frontier.
+    /// Reserve an ordinary locator and receipt without touching media.
     #[cfg(target_os = "linux")]
     pub fn prepare_plain_body_receipt(&mut self, body: SealedRawBody) -> Result<PreparedBodyReceipt> {
+        self.prepare_body_append(body, None::<(ObjectKey, fn(u64) -> Vec<u8>)>)
+    }
+
+    /// Add one small immutable parent to the same append, using only existing
+    /// receipt-generation credit. This cannot prepare a canonical selector.
+    #[cfg(target_os = "linux")]
+    pub fn prepare_plain_body_with_parent(
+        &mut self, body: SealedRawBody, key: ObjectKey, encode: impl FnOnce(u64) -> Vec<u8>,
+    ) -> Result<PreparedBodyReceipt> {
+        self.prepare_body_append(body, Some((key, encode)))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn prepare_body_append(
+        &mut self, body: SealedRawBody, parent: Option<(ObjectKey, impl FnOnce(u64) -> Vec<u8>)>,
+    ) -> Result<PreparedBodyReceipt> {
         self.ensure_writable("prepare detached body receipt")?;
         let receipt = self.plan_plain_body_receipt(&body)?;
         if self.persisted_label_epoch != Some(self.placement_epoch) {
             return Err(StoreError::InvalidOptions { reason: "detached receipt requires already durable Pool labels" });
         }
+        let parent = if let Some((key, encode)) = parent.filter(|_| {
+            self.next_placement_receipt_generation != 0
+                && self.next_placement_receipt_generation < u64::MAX
+                && self.next_placement_receipt_generation <= self.reserved_placement_receipt_generation_through
+                && self.properties.low_watermark_bytes == 0
+        }) {
+            let copy = placement_receipt_object_key(key);
+            if key == receipt.object_key || key == Self::canonical_root_key()
+                || crate::is_pool_store_internal_key(key)
+                || self.pending_deletion_for_subject(IoClass::Data, key).is_some()
+                || self.devices[0].store().location_of(key).is_some()
+                || self.devices[0].store().location_of(copy).is_some()
+            {
+                return Err(StoreError::ImmutableKeyOccupied { key });
+            }
+            let bytes = encode(receipt.generation);
+            if !(1..=512).contains(&bytes.len()) {
+                return Err(StoreError::InvalidOptions { reason: "detached parent must fit the small append" });
+            }
+            let credit = self.batch_member_credit(IoClass::Data, &[0], 2, false)?;
+            let device = &self.devices[0];
+            if credit.get(&0).is_none_or(|&free| free < device.payload_append_cost(crate::store::RawBodyRef::LEN as u64)
+                .saturating_add(device.payload_append_cost(bytes.len() as u64)))
+            {
+                return Err(StoreError::NoSpace);
+            }
+            let mut parent = self.plan_pool_wide_placement(IoClass::Data, key, bytes.len(), &[0])?;
+            parent.generation = self.allocate_placement_receipt_generation()?;
+            parent.payload_digest = *blake3::hash(&bytes).as_bytes();
+            parent.targets[0].stored_digest = parent.payload_digest;
+            self.validate_placement_receipt_publication(&parent, ReceiptPublicationDurability::PreflightedAbsentBatch)?;
+            Some((parent, bytes, copy))
+        } else { None };
+        let encoded_parent = parent.as_ref().map(|(receipt, _, _)| receipt.encode()).transpose()?;
+        let parent_records = parent.as_ref().zip(encoded_parent.as_ref()).map(|((receipt, bytes, copy), encoded)| {
+            (receipt.object_key, bytes.as_slice(), *copy, encoded.as_slice())
+        });
         let receipt_key = placement_receipt_object_key(receipt.object_key);
         let append = self.devices[0].store_mut()
-            .prepare_detached_receipt_append(body, receipt_key, &receipt.encode()?)?;
-        Ok(PreparedBodyReceipt { receipt, append })
+            .prepare_detached_receipt_append(body, receipt_key, &receipt.encode()?, parent_records)?;
+        Ok(PreparedBodyReceipt { receipt, parent: parent.map(|(receipt, _, _)| receipt), append })
     }
 
     #[cfg(target_os = "linux")]
     pub fn complete_plain_body_receipt(&mut self, verified: VerifiedBodyReceipt) -> Result<AppliedBodyReceipt> {
         self.ensure_writable_authority("complete detached body receipt")?;
-        let VerifiedBodyReceipt { receipt, append } = verified;
+        let VerifiedBodyReceipt { receipt, parent, append } = verified;
         if receipt.epoch != self.placement_epoch || !self.has_single_raw_checkpoint_inventory()
             || self.devices[0].status().state != DeviceState::Online
             || self.pending_deletion_for_subject(IoClass::Data, receipt.object_key).is_some()
+            || parent.as_ref().is_some_and(|parent| parent.epoch != self.placement_epoch
+                || self.pending_deletion_for_subject(IoClass::Data, parent.object_key).is_some())
         {
             return Err(StoreError::InvalidOptions { reason: "detached receipt lost its Pool authority" });
         }
         let (body, payload, copy) = self.devices[0].store_mut().apply_detached_receipt_append(append)?;
         Ok(AppliedBodyReceipt {
-            receipt,
+            receipt, parent,
             checksum: body.payload_checksum,
             identity: RawReceiptIdentity {
                 member: self.device_guids[0], topology: self.placement_epoch, payload, receipt: copy,
@@ -17078,13 +17131,14 @@ pub enum RawBodyAdmission {
 #[cfg(target_os = "linux")]
 pub struct PreparedBodyReceipt {
     receipt: PlacementReceipt,
+    parent: Option<PlacementReceipt>,
     append: crate::store::DetachedReceiptAppend,
 }
 
 #[cfg(target_os = "linux")]
 impl PreparedBodyReceipt {
     pub fn submit(self) -> Result<PendingBodyReceipt> {
-        Ok(PendingBodyReceipt { receipt: Some(self.receipt), append: self.append.submit()? })
+        Ok(PendingBodyReceipt { receipt: Some(self.receipt), parent: self.parent, append: self.append.submit()? })
     }
 }
 
@@ -17092,6 +17146,7 @@ impl PreparedBodyReceipt {
 #[cfg(target_os = "linux")]
 pub struct PendingBodyReceipt {
     receipt: Option<PlacementReceipt>,
+    parent: Option<PlacementReceipt>,
     append: crate::store::PostedReceiptAppend,
 }
 
@@ -17103,7 +17158,7 @@ impl PendingBodyReceipt {
 
     pub fn poll(&mut self) -> Result<Option<VerifiedBodyReceipt>> {
         Ok(self.append.poll()?.map(|append| VerifiedBodyReceipt {
-            receipt: self.receipt.take().expect("only one terminal receipt result"), append,
+            receipt: self.receipt.take().expect("only one terminal receipt result"), parent: self.parent.take(), append,
         }))
     }
 }
@@ -17112,6 +17167,7 @@ impl PendingBodyReceipt {
 #[cfg(target_os = "linux")]
 pub struct VerifiedBodyReceipt {
     receipt: PlacementReceipt,
+    parent: Option<PlacementReceipt>,
     append: crate::store::VerifiedReceiptAppend,
 }
 
@@ -17121,6 +17177,7 @@ pub struct VerifiedBodyReceipt {
 #[cfg(target_os = "linux")]
 pub struct AppliedBodyReceipt {
     receipt: PlacementReceipt,
+    parent: Option<PlacementReceipt>,
     checksum: IntegrityDigest64,
     identity: RawReceiptIdentity,
 }
@@ -17133,6 +17190,8 @@ impl AppliedBodyReceipt {
         self.receipt.object_key == key && self.receipt.payload_len == len
             && self.checksum == checksum && &self.receipt.payload_digest == digest
     }
+
+    pub fn parent(&self) -> Option<&PlacementReceipt> { self.parent.as_ref() }
 
     pub fn identity(&self) -> RawReceiptIdentity { self.identity }
 }

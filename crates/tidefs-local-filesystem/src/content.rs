@@ -2622,6 +2622,13 @@ impl PreparedFileChunks {
     }
 
     #[cfg(target_os = "linux")]
+    pub(crate) fn first_chunk_parent(&self, record: &InodeRecord, leaf_generation: u64) -> Vec<u8> {
+        encode_content_manifest_sparse(&sparse_manifest_with_generations(
+            content_chunk_size(), record, BTreeMap::new(), &self.descriptors, &[leaf_generation],
+        ))
+    }
+
+    #[cfg(target_os = "linux")]
     pub(crate) fn attach_applied_body(&mut self, receipt: AppliedBodyReceipt) {
         self.detached.as_mut().expect("only a first-chunk plan accepts a detached receipt").1 = Some(receipt);
     }
@@ -3430,7 +3437,19 @@ fn publish_detached_first_chunk(
     let generation = applied.receipt().generation;
     let manifest = sparse_manifest_with_generations(grain, record, BTreeMap::new(), &prepared.descriptors, &[generation]);
     let parent = content_object_key_for_version(record.inode_id, record.data_version);
-    let manifest_receipt = request.store.put_prepublication_data_with_parent(&[], parent, |_| encode_content_manifest_sparse(&manifest))?;
+    let manifest_bytes = encode_content_manifest_sparse(&manifest);
+    let manifest_receipt = if let Some(receipt) = applied.parent() {
+        if receipt.object_key != request.store.physical_key(parent)
+            || receipt.payload_len != manifest_bytes.len() as u64
+            || receipt.payload_digest != *blake3::hash(&manifest_bytes).as_bytes()
+            || request.store.current_raw_birth(parent).is_none()
+        {
+            return Err(FileSystemError::CorruptState { reason: "detached manifest does not match applied parent" });
+        }
+        receipt.clone()
+    } else {
+        request.store.put_prepublication_data_with_parent(&[], parent, |_| manifest_bytes.clone())?
+    };
     let reference = manifest.chunks[0].clone();
     let mut outcome = ContentWriteOutcome::chunked(manifest, manifest_receipt);
     outcome.checked_batch_chunks.push((physical, reference, birth));
