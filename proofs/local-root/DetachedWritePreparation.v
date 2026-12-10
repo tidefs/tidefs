@@ -554,3 +554,19 @@ Qed.
 Theorem two_predecessor_overwrite_refuses_stale_birth lr rr lb rb :
   lb = false \/ rb = false -> live_predecessor_pair lr rr lb rb = false.
 Proof. destruct lr, rr, lb, rb; cbn; intuition discriminate. Qed.
+
+(* A data-to-hole overwrite neither inherits bytes on the right nor
+   discards the verified left prefix. The right stays sparse for zeros. *)
+Theorem partial_data_to_hole_matches_guarded
+    split i left right captured patch start len verified live_birth :
+  right i = 0 ->
+  (verified && live_birth)%bool = true ->
+  (verified = true -> live_birth = true -> captured i = left i) ->
+  partial_chunk_byte (fun j => if j <? split then captured j else 0) patch start len i =
+  partial_chunk_byte (fun j => if j <? split then left j else right j) patch start len i.
+Proof.
+  intros Hole Live Exact. apply andb_true_iff in Live as [Read Birth].
+  unfold partial_chunk_byte.
+  destruct ((start <=? i) && (i <? start + len))%bool; auto.
+  destruct (i <? split); auto.
+Qed.

@@ -954,7 +954,15 @@ impl<'a> MountedContentReadAuthority<'a> {
                 return Ok(None);
             }
             let Some(right) = find_chunk_in_manifest(&layout, index + 1).filter(|r| !r.is_hole()) else {
-                return Ok(None);
+                if find_chunk_in_manifest(&layout, index).is_none_or(ContentChunkRef::is_hole) {
+                    return Ok(None);
+                }
+                let Some(left) = self.capture_chunk_from_layout(inode, &layout, index, true)? else {
+                    return Ok(None);
+                };
+                let len = content_chunk_len(grain, layout.file_size, index + 1)? as usize;
+                let hole = CapturedChunkPredecessor::Hole { index: index + 1, len };
+                return Ok(Some(CapturedChunkPredecessors::Mixed(left, hole)));
             };
             if let Some(left) = find_chunk_in_manifest(&layout, index).filter(|r| !r.is_hole()) {
                 let keys = [left, right].map(|row| self.keyspace.scope(content_chunk_object_key_for_version(
@@ -991,7 +999,7 @@ impl<'a> MountedContentReadAuthority<'a> {
                 return Ok(None);
             };
             let hole = CapturedChunkPredecessor::Hole { index, len: grain as usize };
-            return Ok(Some(CapturedChunkPredecessors::HoleToData(hole, right)));
+            return Ok(Some(CapturedChunkPredecessors::Mixed(hole, right)));
         }
         Ok(self.capture_chunk_from_layout(inode, &layout, index, false)?.map(CapturedChunkPredecessors::One))
     }
@@ -2725,7 +2733,7 @@ struct ChunkPredecessorProof {
 
 pub(crate) enum CapturedChunkPredecessors {
     One(CapturedChunkPredecessor),
-    HoleToData(CapturedChunkPredecessor, CapturedChunkPredecessor),
+    Mixed(CapturedChunkPredecessor, CapturedChunkPredecessor),
     LeasedPair {
         rows: [(ContentChunkRef, RawReceiptIdentity); 2],
         read: PreparedMemberReads,
@@ -2737,7 +2745,12 @@ impl CapturedChunkPredecessors {
     pub(crate) fn resolve(self) -> Result<Option<(CapturedChunkPredecessor, Option<CapturedChunkPredecessor>, Option<RetainedPatchManifest>)>> {
         match self {
             Self::One(chunk) => Ok(Some((chunk, None, None))),
-            Self::HoleToData(left, right) => Ok(Some((left, Some(right), None))),
+            Self::Mixed(left, right) => {
+                // Release the one lease before either side starts encoding.
+                let Some(left) = left.read_owned()? else { return Ok(None); };
+                let Some(right) = right.read_owned()? else { return Ok(None); };
+                Ok(Some((left, Some(right), None)))
+            }
             Self::LeasedPair { rows: [left, right], read, manifest } => {
                 // Consume both exact reads and release their common lease
                 // before either encoder runs. A refusal on either side
@@ -2779,6 +2792,17 @@ pub(crate) enum CapturedChunkPredecessor {
 pub(crate) enum PredecessorChunkPayload {
     Owned(Vec<u8>),
     Leased(PreparedMemberReads),
+}
+
+impl CapturedChunkPredecessor {
+    fn read_owned(self) -> Result<Option<Self>> {
+        match self {
+            Self::Materialized { reference, birth, payload } => Ok(payload.read()?.map(|bytes| {
+                Self::Materialized { reference, birth, payload: PredecessorChunkPayload::Owned(bytes) }
+            })),
+            hole => Ok(Some(hole)),
+        }
+    }
 }
 
 impl PredecessorChunkPayload {
@@ -2928,17 +2952,14 @@ impl PreparedFileChunks {
             predecessors: None,
             retained_manifest: None,
         };
-        // Release the right chunk's lease before the left encoder runs.
+        let Some(proof) = prepared.push_partial_chunk(record, predecessor, start, first, policy)? else { return Ok(None); };
         let right_proof = if let Some(right) = right {
             let Some(proof) = prepared.push_partial_chunk(record, right, 0, rest, policy)? else { return Ok(None); };
             Some(proof)
         } else {
             None
         };
-        let Some(proof) = prepared.push_partial_chunk(record, predecessor, start, first, policy)? else { return Ok(None); };
         prepared.predecessors = Some((proof, right_proof));
-        prepared.batch.reverse();
-        prepared.descriptors.reverse();
         Ok(Some(prepared))
     }
 
@@ -3787,7 +3808,7 @@ pub(crate) fn write_mounted_content_with_patch_batch(
                         partial_chunk_crossing(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
                             == Some(first.index)
                             && right.index == first.index + 1
-                            && right.materialized.is_some()
+                            && (first.materialized.is_some() || right.materialized.is_some())
                             && matches_live(first) && matches_live(right)
                     } else {
                         short_tail_append(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
