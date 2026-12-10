@@ -5433,6 +5433,11 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
+**Taken — snajpagent, in-kernel rebake read drain:** hold one debited
+validation read in the Linux block path; observe cancellation, exclusive pin
+conflict, and cold recovery in the private mounted fixture. No release
+reader or new executor.
+
 **Detached bounded rebake validation, private Linux FUSE trial:** while a
 single admitted worker held a raw read pin, a mounted attribute request
 and a signed observation of the live predecessor completed. The worker
