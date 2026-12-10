@@ -740,6 +740,13 @@ refusal without payload or a committed return. The workload is limited to
 slots. The reported sweep times diagnose this path; they are not a matched
 OpenZFS or RNIC hardware benchmark.
 
+To check a one-frame cache, use `--warm-minority-read --blocks 3
+--reader-cache-frames 1 --reader-host-ram free` with `--rxe-root`. Three
+direct reads of the last block must each return exact bytes, fetch one
+fragment from the source, and receive a voter response. After the same
+voter cut, the read must fail without sending peer payload. These checks
+cover traffic and authority, not latency or a cluster-wide budget.
+
 Add `--reader-control-cut` to the warm case to drop only the reader's TCP
 routes to the voters before the final kernel cut. The read must return
 EIO without payload, leaving the same managed socket, process, and Linux
