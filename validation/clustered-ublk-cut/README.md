@@ -202,6 +202,15 @@ the deployment identities, and majority health. Exit `1` reports invalid
 local inputs or a local setup error. Status is not proof that a holder's
 device is live, stopped, or fenced. Never use it to release a grant.
 
+If a direct `block attach-writer`, `block attach-reader`, or
+`block cluster-guest` attempt reports `grant unconfirmed`, it did not
+attach a local device. The attempt may have reached a majority before
+its reply was lost. Check reachability and confirmed reservation status
+before attempting another attachment. A committed `writer grant busy`
+refusal is a different result: leave the old owner's grant in place
+until that holder drains and returns it. Neither message fences the
+old holder or authorizes another writer.
+
 ## Hold block acquisition for planned maintenance
 
 When you create the deployment, issue a separate client credential with
