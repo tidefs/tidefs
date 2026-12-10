@@ -15338,10 +15338,17 @@ release. Nomination limits and selector publication are unchanged. This
 measures positioned transfers, not latency. Trace and test report SHA-256:
 `739afe88b4cce31edf84377155747fd2a2836e049b5424c19c1659b47a9d1b5f`.
 
-**Taken — session 926a, standalone checkpoint receipt custody.** Check the
-live raw member's receipt selectors before online inventory installation;
-a verified mismatch must not let the live owner spend the predecessor's
-history. Exercise a disposable Linux member and exact cold recovery.
+**Live raw checkpoint receipt custody.** Online inventory installation now
+checks both canonical receipt selectors against the Pool owner's exact choice.
+On Linux `7.0.0-44-generic`, replacing one selector with its immediate
+predecessor made the old standalone ublk owner accept a flush and a write.
+The fixed owner reported `ReopenRequired` and returned `EIO` for both. After
+a whole-guest kill, the inventory and receipt choices were unchanged. An
+independent boot read both acknowledged guards and synced a new block image;
+a second boot verified it. With no injected fault, 4,096 synced writes and a
+fresh allocation reused space on the original attachment, and an independent
+boot recovered the live and snapshot data exactly. The change does not add
+write-path barriers or qualify OpenZFS parity.
 
 **Standalone idle admission remains unqualified.** On a release build of
 `5a6246b1a`, three alternating pairs ran 160 direct 4 KiB QD1 overwrites
