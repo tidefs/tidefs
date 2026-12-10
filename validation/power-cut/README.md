@@ -670,8 +670,11 @@ carriers and verify exact cold recovery.
 For the direct two-member mirror, add `--require-mirror-batch` to either
 receipt phase. Before permitting the cut, the hook must see a single write
 containing the complete root frame, its prepared receipt and the zero tail
-on each member, followed by a successful member sync on both. This checks
-that these cuts exercise the batched path rather than its serial fallback.
+on each member, followed by a successful member sync on both. If the write
+includes immutable dependencies, the hook also checks their receipt bindings.
+If a predecessor reclaim row follows the root receipt, the hook checks its
+birth, matching generation, and empty replacement evidence. The test allows
+both root-only and shared batches, but not separate root and receipt writes.
 
 Add `--mixed-erasure` to run the same boundaries on a three-member `2+1`
 Pool, or use `--mixed-erasure-3plus1` for four members with `3+1`.

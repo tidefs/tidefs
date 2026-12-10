@@ -31,7 +31,8 @@ static _Thread_local struct {
     unsigned int prefixes, extra;
 } root_readback = { .fd = -1 };
 static _Thread_local int mirror_prepare_fd[2] = {-1, -1};
-static _Thread_local uint64_t mirror_prepare_generation[2];
+static _Thread_local uint64_t mirror_prepare_generation[2], mirror_prepare_birth[2];
+static _Thread_local int mirror_prepare_handoff[2];
 static _Thread_local int mirror_prepare_synced[2];
 
 static int is_pool_root(const unsigned char *header, size_t len)
@@ -129,9 +130,9 @@ ssize_t write(int fd, const void *buf, size_t count)
     return n;
 }
 
-// Direct raw members may stage two complete frames and the zero stop header in
-// one positioned write. Check the record framing and exact logical key;
-// do not identify a root or a receipt by magic found inside user data.
+// Direct raw members can stage a checkpoint in one positioned write.
+// Identify the shape by walking record boundaries and connecting exact
+// keys; magic found inside user data cannot identify a checkpoint.
 static uint64_t le64_at(const unsigned char *p)
 {
     uint64_t value;
@@ -146,12 +147,13 @@ static void observe_checkpoint_batch(int fd, const unsigned char *buf, size_t co
     if (count < 2 * OVERHEAD + HEADER || memcmp(buf, "VLOSREC1", 8)) return;
     int count_root = access("/count-prepared-root-readback", F_OK) == 0;
     int want_prefix = count_root || access("/mixed-single-prefix", F_OK) == 0;
+    int mirror = access("/require-mirror-batch", F_OK) == 0;
     size_t root = 0, records = 0;
     const unsigned char *dependency = NULL;
     uint64_t first_birth = le64_at(buf + 16);
     // Walk only complete physical record frames. A user payload that
     // contains matching magic cannot arm the checkpoint witness.
-    if (want_prefix) {
+    if (want_prefix || mirror) {
         while (root < count - HEADER) {
             size_t remaining = count - HEADER - root;
             const unsigned char *candidate = buf + root;
@@ -171,7 +173,8 @@ static void observe_checkpoint_batch(int fd, const unsigned char *buf, size_t co
             root += OVERHEAD + len;
             ++records;
         }
-        if (!records || (records & 1) || root > count - 2 * OVERHEAD - HEADER) return;
+        if ((want_prefix && !records) || (records & 1) ||
+            root > count - 2 * OVERHEAD - HEADER) return;
     }
     const unsigned char *root_frame = buf + root;
     if (root_frame[15] || !is_pool_root(root_frame + HEADER, count - root - HEADER)) return;
@@ -180,23 +183,44 @@ static void observe_checkpoint_batch(int fd, const unsigned char *buf, size_t co
     size_t receipt = root + OVERHEAD + root_len;
     const unsigned char *row = buf + receipt;
     uint64_t receipt_len = le64_at(row + 24);
-    if (receipt_len < 77 || receipt_len != count - receipt - OVERHEAD - HEADER ||
+    if (receipt_len < 77 || receipt_len > count - receipt - OVERHEAD - HEADER ||
         memcmp(row, "VLOSREC1", 8) || row[15] != 2 ||
         le64_at(row + 16) != le64_at(root_frame + 16) + 1 ||
         memcmp(row + 56, "TFSPRCPT", 8) ||
         memcmp(row + HEADER, "TFSPRC3\0", 8) ||
         memcmp(row + HEADER + 8, root_frame + 56, 32)) return;
+    size_t end = receipt + OVERHEAD + receipt_len;
+    int has_handoff = end != count - HEADER;
+    if (has_handoff) {
+        enum { QUEUE_HEADER = 12, ENTRY = 159, QUEUE_DIGEST = 32 };
+        static const unsigned char single_entry[] = {'D','R','C','L',2,0,0,0,1,0,0,0};
+        if (!mirror || !records ||
+            count - HEADER - end != OVERHEAD + QUEUE_HEADER + ENTRY + QUEUE_DIGEST) return;
+        const unsigned char *handoff = buf + end;
+        const unsigned char *queue = handoff + HEADER;
+        uint64_t generation = le64_at(row + HEADER + 48);
+        if (memcmp(handoff, "VLOSREC1", 8) || handoff[15] ||
+            le64_at(handoff + 16) != le64_at(row + 16) + 1 ||
+            le64_at(handoff + 24) != QUEUE_HEADER + ENTRY + QUEUE_DIGEST ||
+            memcmp(handoff + 56, "TFSRQE1\0", 8) || memcmp(queue, single_entry, sizeof(single_entry))) return;
+        const unsigned char *entry = queue + QUEUE_HEADER;
+        if (!generation || le64_at(entry + 48) != generation || entry[56] != 1 ||
+            le64_at(entry + 57) != generation) return;
+        for (size_t i = 65; i < ENTRY; ++i) if (entry[i]) return;
+    }
     for (size_t i = count - HEADER; i < count; ++i) if (buf[i]) return;
     struct stat target, opened;
     const char *member = access("/cut-on-b", F_OK) == 0 ? "/dev/vdb" : "/dev/vda";
     if (stat(member, &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode)) _exit(37);
-    if (access("/require-mirror-batch", F_OK) == 0) {
+    if (mirror) {
         struct stat left, right;
         if (stat("/dev/vda", &left) || stat("/dev/vdb", &right)) _exit(73);
         int member = opened.st_rdev == left.st_rdev ? 0 : opened.st_rdev == right.st_rdev ? 1 : -1;
         if (member >= 0) {
             mirror_prepare_fd[member] = fd;
             mirror_prepare_generation[member] = le64_at(row + HEADER + 48);
+            mirror_prepare_birth[member] = le64_at(row + 16);
+            mirror_prepare_handoff[member] = has_handoff;
             mirror_prepare_synced[member] = 0;
         }
         return;
@@ -415,8 +439,11 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
             }
             if (access("/require-mirror-batch", F_OK) == 0 && selector_fd < 0) {
                 if (!mirror_prepare_synced[0] || !mirror_prepare_synced[1] ||
-                    !mirror_prepare_generation[0] || mirror_prepare_generation[0] != mirror_prepare_generation[1])
+                    !mirror_prepare_generation[0] || mirror_prepare_generation[0] != mirror_prepare_generation[1] ||
+                    le64toh(birth) != mirror_prepare_birth[0] || mirror_prepare_handoff[0] != mirror_prepare_handoff[1])
                     _exit(74);
+                if (mirror_prepare_handoff[0])
+                    mark("mixed-mirror-both-handoffs-synced", offset, mirror_prepare_generation[0]);
                 mark("mixed-mirror-both-pairs-synced", offset, mirror_prepare_generation[0]);
             }
             if (access("/cut-before-selection", F_OK) == 0) {
