@@ -666,7 +666,13 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         second.stdin.flush()
                         if mounted_selector:
                             until(lambda: arrived(second, 16, b_inode), second)
-                            until(lambda: sibling.exists() and f'body stable before selector completion ino={b_inode}' in a.log.read_text(), second)
+                            try:
+                                until(lambda: sibling.exists() and f'body stable before selector completion ino={b_inode}' in a.log.read_text(), second)
+                            except AssertionError:
+                                if second.poll() is not None:
+                                    print('B result:', second.communicate(timeout=1), file=sys.stderr)
+                                print('B media marker:', sibling.read_text() if sibling.exists() else 'absent', file=sys.stderr)
+                                raise
                             body_offset, body_len = map(int, sibling.read_text().split())
                             with a.member.open('rb', buffering=0) as member:
                                 assert other_payload in os.pread(member.fileno(), body_len, body_offset)
