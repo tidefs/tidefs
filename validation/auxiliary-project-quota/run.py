@@ -324,28 +324,22 @@ def full_tier(left, right):
             finally:
                 filler.unlink()
         if failure is None:
-            until(lambda: quota(21) == BLOCK, alog.read_text)
-            for _ in range(24):
-                exact(a, 0x45)
-                assert not left.packs()
-                time.sleep(0.04)
-        write(a, 0x78)
-        exact(a, 0x78)
-        if failure is None:
-            assert installed(left, a, 0x78) != old_a
+            new_a = installed(left, a, 0x45, old_a)
+            assert left.packs() == {new_a} and quota(21) == 4 * BLOCK
+        exact(a, 0x45)
         assert_pack_reads(old_b, b, 0x32)
         assert (left.diskseq, right.diskseq) == seq
     report, sibling = alog.read_text(), blog.read_text()
     print(report, sibling, sep='', end='', flush=True)
     assert not left.packs() and not right.packs() and (quota(21), quota(22)) == (BLOCK, BLOCK)
-    for v, value in ((left, 0x78), (right, 0x32)):
+    for v, value in ((left, 0x45), (right, 0x32)):
         with v.attached('full-reopen', readonly=True) as (disk, _):
             exact(disk, value)
     if failure:
         raise failure
-    assert ' retired=2 ' in report and ' space_bypasses=1 quota_bypasses=0 error=None' in report, report
+    assert ' retired=2 ' in report and re.search(r' space_bypasses=[1-9]\d* quota_bypasses=0 error=None', report), report
     assert ' space_bypasses=0 quota_bypasses=0 error=None' in sibling, sibling
-    print('PASS: full tier bypassed only the refused root; sibling and reopens exact', flush=True)
+    print('PASS: full tier retried the same committed root; sibling and reopens exact', flush=True)
 
 
 def link_space(left, right):
@@ -367,21 +361,15 @@ def link_space(left, right):
             except AssertionError as error:
                 failure = error
         if failure is None:
-            until(lambda: quota(21) == BLOCK, alog.read_text)
-            for _ in range(12):
-                exact(a, 0x45)
-                assert not left.packs()
-                time.sleep(0.04)
-        write(a, 0x78)
-        exact(a, 0x78)
-        if failure is None:
-            assert installed(left, a, 0x78) != old_a
+            new_a = installed(left, a, 0x45, old_a)
+            assert left.packs() == {new_a} and quota(21) == 4 * BLOCK
+        exact(a, 0x45)
         assert_pack_reads(old_b, b, 0x32)
         assert (left.diskseq, right.diskseq) == seq
     report, sibling = alog.read_text(), blog.read_text()
     print(report, sibling, sep='', end='', flush=True)
     assert not left.packs() and not right.packs() and (quota(21), quota(22)) == (BLOCK, BLOCK)
-    for v, value in ((left, 0x78), (right, 0x32)):
+    for v, value in ((left, 0x45), (right, 0x32)):
         with v.attached('link-space-reopen', readonly=True) as (disk, _):
             exact(disk, value)
     calls = [line for line in trace.read_text().splitlines() if 'linkat(' in line]
@@ -393,7 +381,7 @@ def link_space(left, right):
     assert len(calls) == 3 and ' = 0' in calls[2], calls
     assert ' retired=2 ' in report and ' space_bypasses=1 quota_bypasses=0 error=None' in report, report
     assert ' space_bypasses=0 quota_bypasses=0 error=None' in sibling, sibling
-    print('PASS: link refusal bypassed one root; successor, sibling and reopens exact', flush=True)
+    print('PASS: anonymous link refusal retried the same root; sibling and reopens exact', flush=True)
 
 
 left, right = Volume('a', '07', 21), Volume('b', '09', 22)
@@ -422,10 +410,13 @@ if RACE:
     sys.exit(0)
 
 assert (quota(21), quota(22)) == (4096, 4096)
-with left.attached('follow', follow=True) as (a, alog), right.attached('follow', follow=True) as (b, blog):
+with contextlib.ExitStack() as pins, \
+        left.attached('follow', follow=True) as (a, alog), \
+        right.attached('follow', follow=True) as (b, blog):
     old_a = installed(left, a, 0x21)
     old_b = installed(right, b, 0x32)
     assert (quota(21), quota(22)) == (16384, 16384)
+    pinned_left = pins.enter_context(old_a.open('rb'))
     write(a, 0x45)
     # Verify a real failed allocation without inferring it from a wait.
     # The worker's exact error is collected on clean detach; the usage and
@@ -441,11 +432,11 @@ with left.attached('follow', follow=True) as (a, alog), right.attached('follow',
         assert quota(22) == 28672
     until(lambda: quota(22) == 16384, blog.read_text)
     until(lambda: not old_a.exists(), alog.read_text)
-    until(lambda: quota(21) == BLOCK, alog.read_text)
+    assert os.fstat(pinned_left.fileno()).st_nlink == 0
     for _ in range(20):
         exact(a, 0x45)
         exact(b, 0x56)
-        assert not left.packs() and quota(21) == BLOCK
+        assert not left.packs() and quota(21) == 4 * BLOCK
         assert quota(22) == 16384
         time.sleep(0.03)
     print('16 KiB project retired its stale pack; sibling replaced its 12 KiB pack', flush=True)
@@ -515,27 +506,21 @@ with left.attached('recovery-guard', readonly=True) as (a, _), right.attached('q
         assert not right.packs() and quota(22) == 4 * BLOCK
         exact(a, 0x78)
         exact(b, 0x89)
-    until(lambda: quota(22) == BLOCK, log.read_text)
-    for _ in range(24):
-        exact(a, 0x78)
-        exact(b, 0x89)
-        assert not right.packs() and quota(22) == BLOCK
-        time.sleep(0.04)  # Actual free space alone does not retry the refused root.
-    write(b, 0x9a)
-    new = installed(right, b, 0x9a)
+    new = installed(right, b, 0x89, old)
     assert right.packs() == {new} and quota(22) == 4 * BLOCK
     assert right.diskseq == seq
     exact(a, 0x78)
-    exact(b, 0x9a)
-assert ' retired=2 ' in log.read_text() and ' quota_bypasses=1 error=None' in log.read_text(), log.read_text()
+    exact(b, 0x89)
+report = log.read_text()
+assert ' retired=2 ' in report and re.search(r' quota_bypasses=[1-9]\d* error=None', report), report
 assert not right.packs() and quota(22) == BLOCK
 with right.attached('quota-recovery-reopen', readonly=True) as (b, _):
-    exact(b, 0x9a)
-print('PASS: an unlinked pack stayed charged until close; a newer root fit the unchanged limit', flush=True)
+    exact(b, 0x89)
+print('PASS: an unlinked pack stayed charged until close; the same root fit without a write', flush=True)
 
 set_limit(22, 40)
 with right.attached('inode-substitution', follow=True) as (b, log):
-    pack = installed(right, b, 0x9a)
+    pack = installed(right, b, 0x89)
     seq = right.diskseq
     contents = pack.read_bytes()
     inode = pack.stat().st_ino
@@ -547,11 +532,11 @@ with right.attached('inode-substitution', follow=True) as (b, log):
     foreign.rename(pack)
     assert pack.read_bytes() == contents and quota(22) == 7 * BLOCK
     for _ in range(8):
-        exact(b, 0x9a)
+        exact(b, 0x89)
     pack.rename(foreign)
     original.rename(pack)
     assert pack.stat().st_ino == inode and right.diskseq == seq
-    exact(b, 0x9a)
+    exact(b, 0x89)
 report = log.read_text()
 match = re.search(r'auxiliary pack reads=(\d+) fallbacks=(\d+) retired=(\d+) ', report)
 assert match is not None, report
@@ -559,5 +544,5 @@ hits, fallbacks, retired = map(int, match.groups())
 assert hits > 0 and fallbacks == 16 and retired == 1, report
 assert not right.packs() and foreign.read_bytes() == contents
 with right.attached('inode-substitution-reopen', readonly=True) as (b, _):
-    exact(b, 0x9a)
+    exact(b, 0x89)
 print('PASS: byte-identical foreign inode bypassed; restored receipt served exact bytes', flush=True)
