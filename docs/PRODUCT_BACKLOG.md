@@ -6597,6 +6597,20 @@ canonical root, try one verified prepare for both. A clean refusal keeps
 the separate prepares; an uncertain append requires reopen. Held Data
 credit, both selector barriers, and the final scoped sync are unchanged.
 
+**Taken — snajpagent, adjacent reclaim-page readback.** On the ordinary
+raw singleton, try reading a small selected reclaim page together with
+its physically adjacent receipt during checkpoint preparation. Keep the
+initial receipt observation and independently verify both records in the
+pair. Do not change cold import, reclaim eligibility, media format,
+selector progress, or any acknowledgement barrier.
+
+On a fresh matched Linux rerun after shared prepare (`tidefs/tidefs@e4aeaa34d`),
+TideFS still missed the foreground gate: 25.84 operations/s versus 91.21
+on OpenZFS, and 197.93 versus 81.14 ms p95 for write plus `fsync`. All six
+read-only reopens verified the final bytes. These runs do not isolate the
+change from earlier revisions. Mounted rebake remains gated. Run log
+SHA-256: `4851b452ff0c502355992b7bcee14dec639d396248a3e3f5bd24fc81330d133a`.
+
 Two scoped Linux FUSE traces attributed 88% of member reads during
 `fsync` to selected reclaim-page verification. A private trial widened
 the key prefix groups for small singleton queues, using the same index
