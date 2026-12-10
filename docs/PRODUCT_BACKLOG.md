@@ -15090,6 +15090,24 @@ claim does not cover named-volume planning, replica repair, or a new
 product mode. Gate on repeated full copies and exact mounted and cold
 readback, including a retained guard and the release and reuse cuts.
 
+The `3f2de55ae` partial-deletion build was rerun on separate 256 MiB
+Strict and Writeback loop mounts. Both initially wrote 257,687,552 bytes
+and 61 full files; both still refused the first aligned 128 KiB write
+after successful truncate. A smaller funded handoff does not release a
+body inside the active replay window.
+
+**Taken — session three, switch the first replay boundary near pressure.**
+Try placing the first inventory at the far end of the still-unwritten
+append tail, before ordinary credit is exhausted. Keep the existing
+recovery reserve and the whole remaining funded publication in the new
+control window. This must not set aside fixed banks on an empty Pool.
+Only after the inventory is selected may a subsequent exact retirement
+and readback release older bodies. Keep the existing selectors, verifier,
+and Pool ownership. Do not credit a released extent until the ordinary
+Pool can place the body and its publication. Session five retains mounted
+retry policy; the bounded mapping and allocator-root design remains with
+its existing owner. Qualify through the repeated-copy and cold checks.
+
 **Not shipped — exact release and batched body reuse.** On a 64 MiB Linux
 loop member the private `2997d90b8` branch used ordinary Pool publication to
 release a receipt-verified payload already in the selected inventory. The
