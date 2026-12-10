@@ -140,6 +140,21 @@ Proof.
 Qed.
 Print Assumptions short_reuse_checks_complete_prefix.
 
+(* Lookahead only bounds staging. A placement found later is not a
+   receipt; it must still pass whole-pack verification on its own tick. *)
+Fixpoint rows_before_reuse (later : list bool) : nat :=
+  match later with
+  | [] => 1
+  | true :: _ => 1
+  | false :: tail => S (rows_before_reuse tail)
+  end.
+
+Theorem fresh_batch_stops_before_reusable_row before after :
+  Forall (eq false) before ->
+  rows_before_reuse (List.app before (true :: after)) = S (List.length before).
+Proof. induction 1 as [|x tail E All IH]; simpl; [reflexivity|now subst x; rewrite IH]. Qed.
+Print Assumptions fresh_batch_stops_before_reusable_row.
+
 (* A contended optional local directory supplies no pack capability. It does
    not decide whether the independently checked member may attach. *)
 Inductive directory_result := DirectoryOpen | DirectoryBusy | DirectoryInvalid.

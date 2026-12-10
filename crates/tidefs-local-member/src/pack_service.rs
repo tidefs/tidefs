@@ -292,12 +292,14 @@ impl CopyService {
             if self.stop.load(Ordering::Acquire) {
                 return Err(Error::WriterFenced);
             }
-            let reuse = if self.follow && self.mirror.is_none() {
+            let local_follow = self.follow && self.mirror.is_none();
+            let reuse = if local_follow {
                 plan.offer_reuse(&o, self.target, limit)?
             } else {
                 None
             };
             let batch = if reuse.is_none() {
+                let limit = if local_follow { plan.local_stage_limit(&o, self.target, limit) } else { limit };
                 plan.stage(&mut o, self.target, limit, None)?
             } else {
                 None

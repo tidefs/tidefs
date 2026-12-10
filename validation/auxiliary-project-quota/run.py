@@ -20,7 +20,8 @@ CLI, ROOT, DEVICE = sys.argv[1:4]
 RACE = sys.argv[4:] == ['race']
 DAMAGE = sys.argv[4:] == ['reuse-damaged']
 REUSE = sys.argv[4:] == ['reuse'] or DAMAGE
-SHORT_REUSE = sys.argv[4:] == ['reuse-short']
+REUSE_BOUNDARY = sys.argv[4:] == ['reuse-boundary']
+SHORT_REUSE = sys.argv[4:] == ['reuse-short'] or REUSE_BOUNDARY
 FULL = sys.argv[4:] == ['full']
 LINK_SPACE = sys.argv[4:] == ['link-space']
 MIRROR = sys.argv[4:] == ['mirror-capacity']
@@ -528,6 +529,7 @@ def follow_reuse(left, right):
 
 def follow_reuse_short(left, right):
     tail = 2 * BLOCK
+    head_value = 0x21
     failure = None
     with left.attached('reuse-short', follow=True, pack_bytes=4 * BLOCK) as (a, alog), \
             right.attached('reuse-short', follow=True) as (b, blog):
@@ -549,6 +551,22 @@ def follow_reuse_short(left, right):
             assert before.stat().st_ino == inode and new.stat().st_size == 3 * BLOCK
             assert_pack_reads(before, a, 0x21)
             assert_pack_reads(new, a, 0x78, tail)
+            if REUSE_BOUNDARY:
+                tail_inode = new.stat().st_ino
+                head_value = 0x63
+                write(a, head_value)
+                exact(a, head_value)
+                exact(a, 0x78, tail)
+
+                def boundary_replaced():
+                    packs = left.packs()
+                    assert new in packs, 'refresh withdrew the unchanged later pack'
+                    return packs - {new} if before not in packs and len(packs) == 2 and quota(21) == 7 * BLOCK else None
+
+                (replaced,) = until(boundary_replaced, lambda: f'no narrow replacement: {left.packs()}')
+                assert new.stat().st_ino == tail_inode and replaced.stat().st_size == 3 * BLOCK
+                assert_pack_reads(replaced, a, head_value)
+                assert_pack_reads(new, a, 0x78, tail)
         except AssertionError as error:
             failure = error
         assert_pack_reads(sibling, b, 0x32)
@@ -558,16 +576,20 @@ def follow_reuse_short(left, right):
     print(report, end='', flush=True)
     assert not left.packs() and not right.packs() and (quota(21), quota(22)) == (BLOCK, BLOCK)
     with left.attached('reuse-short-reopen', readonly=True) as (a, _):
-        exact(a, 0x21)
+        exact(a, head_value)
         exact(a, 0, BLOCK)
         exact(a, 0x78, tail)
     with right.attached('reuse-short-reopen', readonly=True) as (b, _):
         exact(b, 0x32)
     if failure:
         raise failure
-    assert ' retired=2 ' in report and ' quota_bypasses=0 error=None' in report, report
+    retired = 3 if REUSE_BOUNDARY else 2
+    assert f' retired={retired} ' in report and ' quota_bypasses=0 error=None' in report, report
     assert ' quota_bypasses=0 error=None' in blog.read_text(), blog.read_text()
-    print('PASS: complete short pack kept across append under 28 KiB quota; sibling and reopens exact', flush=True)
+    if REUSE_BOUNDARY:
+        print('PASS: later pack kept across earlier overwrite under 40 KiB quota; sibling and reopens exact', flush=True)
+    else:
+        print('PASS: complete short pack kept across append under 28 KiB quota; sibling and reopens exact', flush=True)
 
 
 def fill_tier(path):
