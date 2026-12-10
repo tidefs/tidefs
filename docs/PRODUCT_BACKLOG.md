@@ -383,11 +383,30 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
-**Taken — session 926a, authoritative bank stage custody at link.**
-Fault the first post-link read-only stage open on Linux ublk. A fresh
-job must be able to replace a stale stage this writer created without
-adopting an inherited stage, moving selection early, or adding a barrier.
-Verify bounded live member reuse and independent cold recovery.
+**An authoritative pack stage keeps custody from its successful link.**
+The writer retains the original descriptor before reopening the stage by
+name. An inspection error cannot publish the pack. The next job can
+replace the stale stage only if the current retained graph leaves the slot
+unused and the stage still names that exact inode. An inherited stage
+still grants no cleanup authority. Publication barriers and format are
+unchanged.
+
+On Linux `7.0.0-44-generic` and ext4 fs-verity, an injected `EIO` during
+the first post-link identity check blocked the control at generation 9.
+The fixed release build (`8a984adcae57`) passed twelve real ublk cases.
+The new case left both substitute names untouched, then used the original
+ublk descriptor for 96 more writes, overwriting the reclaimed member frame
+at offset 1138688. After `SIGKILL`, a separate reader recovered exact live
+and snapshot bytes at generation 106. Six QEMU kills and cold boots also
+passed: prepared, renamed and published, on both single and grouped packs.
+Rocq checked the custody transition and rejection of inherited or
+substituted stages. This does not qualify hardware power loss or the named
+Pool, native, S3, or cluster paths.
+
+CLI SHA-256 `44faf3e7f57b54266fd738971439afa419850be36d3c3f461ab9d0ae0b7fa903`.
+Carrier and VM log SHA-256:
+`20511c5ec0d0a554f31b088421da093855ac14f1f482486c01a93679c0a2ec9d`,
+`9ba0aa1e88877358bcaad930c7941e002edb3b36179972441c6268434381b082`.
 
 **A failed preparation sync no longer strands an authoritative pack stage.**
 The writer retains the exact inode after its successful link even when
