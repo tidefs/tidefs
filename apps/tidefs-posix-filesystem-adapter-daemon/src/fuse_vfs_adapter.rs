@@ -9909,10 +9909,10 @@ impl Filesystem for FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     fn interrupt_deferred(&mut self, unique: u64) -> bool {
         if let Some(i) = self.deferred_writes.iter().position(|write| {
-            write.unique == unique && write.pending.is_waiting_for_admission()
+            write.unique == unique && write.work.pending.is_waiting_for_admission()
         }) {
-            let DeferredFuseWrite { pending, reply, .. } = self.deferred_writes.remove(i);
-            drop(pending);
+            let DeferredFuseWrite { work, reply, .. } = self.deferred_writes.remove(i);
+            drop(work);
             reply.reply_errno(Errno::EINTR);
             return true;
         }
