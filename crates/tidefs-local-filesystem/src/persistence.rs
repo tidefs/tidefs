@@ -1879,6 +1879,100 @@ mod prior_manifest_tests {
         pool.put_prepublication_metadata_batch(&entries).unwrap();
     }
 
+    #[test]
+    fn staged_manifest_rejects_bad_page_even_with_exact_signed_draft() {
+        use tidefs_local_object_store::{
+            DeviceBacking, DeviceClass, DeviceConfig, DeviceKind, PoolConfig, PoolProperties,
+            StoreOptions,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let pool = Pool::create(
+            PoolConfig {
+                name: "exact-staged-pages".into(),
+                root_path: dir.path().join("pool"),
+                devices: vec![DeviceConfig {
+                    path: data.clone(),
+                    backing: DeviceBacking::DirectoryObjectStoreCompat,
+                    media_class: Default::default(),
+                    class: DeviceClass::Data,
+                    kind: DeviceKind::Single { path: data },
+                    encryption: None,
+                    compression: None,
+                }],
+            },
+            PoolProperties::default(),
+            &StoreOptions::test_fast(),
+        ).unwrap();
+        let dataset = tidefs_pool_runtime::ROOT_DATASET_ID;
+        let keyspace = FilesystemObjectKeyspace::new(dataset);
+        let auth = RootAuthenticationKey::demo_key();
+        let tx = 8;
+        let count = 20_000;
+        let superblock = encode_superblock(&SuperblockRecord {
+            generation: tx,
+            next_inode_id: 2,
+            inode_count: 1,
+            inode_allocation_bitmap: vec![1],
+            format_version_min: CURRENT_FORMAT_VERSION,
+            format_version_max: CURRENT_FORMAT_VERSION,
+        });
+        let superblock_key = keyspace.transaction_superblock(tx);
+        let record = TransactionManifestRecord {
+            transaction_id: tx,
+            generation: tx,
+            entries: (0_u64..count).map(|id| {
+                manifest_entry(TransactionManifestObjectRole::VersionedContentChunk,
+                    ObjectKey::from_name(id.to_le_bytes()), b"checked content")
+            }).chain(std::iter::once(manifest_entry(
+                TransactionManifestObjectRole::TransactionSuperblock, superblock_key, &superblock,
+            ))).collect(),
+        };
+        let manifest = encode_transaction_manifest(&record);
+        let root = RootCommitRecord {
+            slot: root_slot_for_transaction(tx),
+            transaction_id: tx,
+            generation: tx,
+            next_inode_id: 2,
+            inode_count: 1,
+            superblock_checksum: checksum64(&superblock),
+            manifest_checksum: checksum64(&manifest),
+            manifest_entry_count: count + 1,
+            root_authentication: Some(root_authentication_record_for_bytes(&superblock, Some(&manifest))),
+        };
+        let draft = EncodedTransaction { root, manifest };
+        let signed = sign_root_commit(&draft.root, auth).unwrap();
+        let prior = decode_indexed_transaction_manifest(&draft.manifest).unwrap();
+        let mut batch = PoolTransactionMetadataBatch::new(&pool);
+        batch.pending.insert(superblock_key, superblock);
+        manifest_pages::write(keyspace, tx, &draft.manifest, None, |key, page| {
+            batch.put_transaction_metadata(key, page)
+        }).unwrap();
+        let (_, pages) = validate_staged_runtime_successor(
+            &batch, dataset, &draft, &signed, auth, &prior,
+        ).unwrap();
+        assert!(pages.len() >= 3);
+        let key = *pages.iter().next().unwrap();
+        let body = batch.pending.remove(&key).unwrap();
+        assert!(matches!(
+            validate_staged_runtime_successor(&batch, dataset, &draft, &signed, auth, &prior),
+            Err(FileSystemError::CorruptState {
+                reason: "filesystem transaction manifest page is missing"
+            })
+        ));
+        let mut changed = body.clone();
+        changed[44] ^= 1;
+        batch.pending.insert(key, changed);
+        assert!(matches!(
+            validate_staged_runtime_successor(&batch, dataset, &draft, &signed, auth, &prior),
+            Err(FileSystemError::CorruptState {
+                reason: "prepared filesystem transaction manifest differs from the signed bytes"
+            })
+        ));
+        batch.pending.insert(key, body);
+        assert!(validate_staged_runtime_successor(&batch, dataset, &draft, &signed, auth, &prior).is_ok());
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn fused_manifest_keeps_the_content_span_and_refuses_an_unplaced_change() {
