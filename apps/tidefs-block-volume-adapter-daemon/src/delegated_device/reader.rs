@@ -88,7 +88,8 @@ pub(super) fn serve_reads<'a>(
         offer,
         first,
     } = spec;
-    if !(1..=3).contains(&first) || tokio::runtime::Handle::try_current().is_ok() {
+    let _ = client.route_slots(first)?;
+    if tokio::runtime::Handle::try_current().is_ok() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let q = client.attach_reader_queue(holder, offer)?;

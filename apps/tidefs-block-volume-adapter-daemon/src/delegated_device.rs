@@ -147,7 +147,8 @@ fn serve_writer<'a>(
     shutdown: Arc<AtomicBool>,
     ready: Option<Ready<'_>>,
 ) -> io::Result<BlockQueue<'a>> {
-    if !(1..=3).contains(&first) || tokio::runtime::Handle::try_current().is_ok() {
+    let _ = client.route_slots(first)?;
+    if tokio::runtime::Handle::try_current().is_ok() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let rt = runtime()?;
@@ -187,6 +188,7 @@ pub fn observe_writer_recall<T>(
     shutdown: Arc<AtomicBool>,
     serve: impl FnOnce(Arc<AtomicBool>) -> io::Result<T>,
 ) -> io::Result<T> {
+    let mut routes = client.route_slots(first)?.cycle();
     let observer = runtime()?;
     // Poll independently of the blocking kernel fetch loop. Draining is a request
     // to stop the device, never evidence that its last completion has run.
@@ -195,7 +197,7 @@ pub fn observe_writer_recall<T>(
         let guard = Stop(done.clone());
         let signal = shutdown.clone();
         scope.spawn(move || {
-            let mut id = first;
+            let mut id = routes.next().expect("validated initial route");
             while !done.load(Ordering::Acquire) {
                 // Another control path can observe recall on this same holder
                 // even if none of our RPC routes works. Stop on a poisoned
@@ -211,7 +213,7 @@ pub fn observe_writer_recall<T>(
                         signal.store(true, Ordering::Release);
                         break;
                     }
-                    Err(_) => id = id % 3 + 1,
+                    Err(_) => id = routes.next().expect("validated recall route"),
                 }
                 thread::sleep(Duration::from_millis(100));
             }
