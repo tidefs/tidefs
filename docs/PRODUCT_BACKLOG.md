@@ -10815,6 +10815,10 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, host cold file reads:** route a bounded ordinary
+mounted file read through the shared read pool using its pinned member
+plan. Verify exact bytes under cross-Pool contention and provider failure.
+
 **Mounted EC appends on the host write pool, private candidate:**
 `b7ab859d6` delegates the exact coalesced member spans for eligible
 immutable Data batches from mounted `fsync`. Each group covers at most
