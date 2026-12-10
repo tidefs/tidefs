@@ -4,8 +4,8 @@ set -eu
 umask 077
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 case ${1-}:${2-}:${3-} in
-    /*:/*:|/*:/*:race|/*:/*:reuse|/*:/*:reuse-short|/*:/*:reuse-boundary|/*:/*:selective-pressure|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync|/*:/*:retire-header|/*:/*:retire-header-refusal|/*:/*:link-sync|/*:/*:shared-project|/*:/*:busy-directory|/*:/*:anonymous-stage|/*:/*:readonly-tier) ;;
-    *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|reuse|reuse-short|reuse-boundary|selective-pressure|reuse-damaged|full|link-space|mirror-capacity|retire-sync|retire-header|retire-header-refusal|link-sync|shared-project|busy-directory|anonymous-stage|readonly-tier]' >&2; exit 2;;
+    /*:/*:|/*:/*:race|/*:/*:reuse|/*:/*:reuse-short|/*:/*:reuse-boundary|/*:/*:selective-pressure|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync|/*:/*:retire-header|/*:/*:retire-header-refusal|/*:/*:retire-header-s3|/*:/*:link-sync|/*:/*:shared-project|/*:/*:busy-directory|/*:/*:anonymous-stage|/*:/*:readonly-tier) ;;
+    *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|reuse|reuse-short|reuse-boundary|selective-pressure|reuse-damaged|full|link-space|mirror-capacity|retire-sync|retire-header|retire-header-refusal|retire-header-s3|link-sync|shared-project|busy-directory|anonymous-stage|readonly-tier]' >&2; exit 2;;
 esac
 test "${TIDEFS_TEST_ISOLATED_UBLK-}" = 1
 test "$(id -u)" = 0
@@ -13,6 +13,9 @@ test "$(readlink /proc/self/ns/mnt)" != "$(readlink /proc/1/ns/mnt)"
 test -c /dev/ublk-control
 test -z "$(find /sys/class/block -maxdepth 1 -name 'ublkb*')"
 test -x "$1"
+if [ "${3-}" = retire-header-s3 ]; then
+    case ${TIDEFS_TEST_VERSITYGW-} in /*) test -x "$TIDEFS_TEST_VERSITYGW";; *) exit 2;; esac
+fi
 case ${3-} in link-space|readonly-tier) command -v strace >/dev/null;; esac
 mkdir -m 700 -- "$2"
 root=$(realpath "$2")
@@ -43,7 +46,7 @@ case ${3-} in
         cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-edquot.so" "$here/hold-edquot.c";;
     link-sync)
         cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-link-sync.so" "$here/hold-link-sync.c" -ldl;;
-    retire-header|retire-header-refusal)
+    retire-header|retire-header-refusal|retire-header-s3)
         cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-retire-header.so" "$here/hold-retire-header.c" -ldl;;
     retire-sync)
         cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-retire-sync.so" "$here/hold-retire-sync.c" -ldl;;

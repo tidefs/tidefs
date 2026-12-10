@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import socket
 import secrets
 import subprocess as sp
 import sys
@@ -29,7 +30,8 @@ MIRROR = sys.argv[4:] == ['mirror-capacity']
 RETIRE_SYNC = sys.argv[4:] == ['retire-sync']
 LINK_SYNC = sys.argv[4:] == ['link-sync']
 HEADER_REFUSAL = sys.argv[4:] == ['retire-header-refusal']
-RETIRE_HEADER = sys.argv[4:] == ['retire-header'] or HEADER_REFUSAL
+HEADER_S3 = sys.argv[4:] == ['retire-header-s3']
+RETIRE_HEADER = sys.argv[4:] == ['retire-header'] or HEADER_REFUSAL or HEADER_S3
 SHARED = sys.argv[4:] == ['shared-project']
 BUSY = sys.argv[4:] == ['busy-directory']
 ANONYMOUS = sys.argv[4:] == ['anonymous-stage']
@@ -746,6 +748,44 @@ def retry_retirement_sync(left, right):
     print('PASS: cold live data and snapshot exact; sibling served continuously', flush=True)
 
 
+@contextlib.contextmanager
+def retirement_mirror():
+    if not HEADER_S3:
+        yield (), None
+        return
+    gateway = ROOT / 'gateway'
+    bucket = gateway / 'tidefs-test'
+    bucket.mkdir(parents=True)
+    # Use a root-owned credential path even when QA scratch is in a user home.
+    with tempfile.TemporaryDirectory(prefix='tidefs-gateway-', dir='/tmp') as credentials:
+        netrc = Path(credentials) / 'gateway.netrc'
+        login, password = secrets.token_hex(24), secrets.token_hex(24)
+        with os.fdopen(os.open(netrc, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as f:
+            f.write(f'machine 127.0.0.1 login {login} password {password}\n')
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            address = listener.getsockname()
+        endpoint = f'{address[0]}:{address[1]}'
+        child = sp.Popen([os.environ['TIDEFS_TEST_VERSITYGW'], '--port', endpoint, 'posix', gateway],
+                         cwd=ROOT, env={'HOME': str(ROOT), 'ROOT_ACCESS_KEY_ID': login,
+                                        'ROOT_SECRET_ACCESS_KEY': password}, stdin=sp.DEVNULL,
+                         stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        try:
+            def ready():
+                assert child.poll() is None, 'VersityGW exited'
+                try:
+                    with socket.create_connection(address, timeout=1):
+                        return True
+                except ConnectionRefusedError:
+                    return False
+            until(ready, lambda: 'VersityGW did not start')
+            yield ('--s3-region', 'us-east-1', '--s3-mirror',
+                   f'http://{endpoint}/{bucket.name}/node', '--s3-netrc', netrc), bucket / 'node'
+        finally:
+            child.kill()
+            child.wait(timeout=10)
+
+
 def retry_retirement_header(left, right):
     snapshot = left.target + '@' + '1a' * 16
     sp.run([CLI, 'snapshot', 'create', snapshot, *left.common], check=True, timeout=30)
@@ -755,11 +795,16 @@ def retry_retirement_header(left, right):
     with right.attached('retire-header', follow=True) as (b, _):
         sibling = installed(right, b, 0x32)
         seq_b = right.diskseq
-        with left.attached('retire-header', follow=True, crash=not HEADER_REFUSAL,
-                           retire_header_gate=gate) as (a, log):
+        with retirement_mirror() as (mirror, remote), left.attached(
+            'retire-header', follow=True, crash=not HEADER_REFUSAL,
+            retire_header_gate=gate, mirror=mirror,
+        ) as (a, log):
             old = installed(left, a, 0x21)
             seq_a = left.diskseq
             assert quota(left.project) == 4 * BLOCK
+            if remote is not None:
+                original = old.read_bytes()
+                assert (remote / old.name).read_bytes() == original
             (gate / 'old').symlink_to(old)
             with old.open('r+b' if HEADER_REFUSAL else 'rb') as pin:
                 before = os.fstat(pin.fileno())
@@ -771,6 +816,8 @@ def retry_retirement_header(left, right):
                           lambda: f'no live header retry: {attempts.read_bytes()!r}; {log.read_text()}')
                     assert left.packs() == {old} and quota(left.project) == 4 * BLOCK
                     assert os.fstat(pin.fileno()).st_nlink == 1
+                    if remote is not None:
+                        assert list(remote.glob('*.tpack')) == [remote / old.name]
                     assert_pack_reads(sibling, b, 0x32)
                     assert attempts.read_bytes().count(b'EIO\n') <= 4, 'retry loop did not back off'
                     if HEADER_REFUSAL:
@@ -793,6 +840,10 @@ def retry_retirement_header(left, right):
             if not HEADER_REFUSAL:
                 successor = installed(left, a, 0x45, old)
                 assert left.packs() == {successor} and quota(left.project) == 4 * BLOCK
+                if remote is not None:
+                    assert (remote / old.name).read_bytes() == original
+                    assert (remote / successor.name).read_bytes() == successor.read_bytes()
+                    print('PASS: S3 contains both exact objects after local physical quota reuse', flush=True)
                 print('PASS: exact header retry enabled new allocation on the original device', flush=True)
             assert (left.diskseq, right.diskseq) == (seq_a, seq_b)
         if HEADER_REFUSAL:
