@@ -73,3 +73,6 @@ gates also remain open.
 | Alternating probe rows | `b7b25212f653e8137a7cbdbe13dd5034e07e0d9c07053d47c1b4eb2193d362cc` |
 | Mounted sparse result | `9a0462eed2ba5b9a3b517392ffe3fef361a7d521f9588305a607c752829eb3b4` |
 | Ordinary comparison | `d8effd833d8e1bada82ca6f7c73ecab70118fceee7f7599a0da677c34217c018` |
+
+The [collision budget follow-up](REPLAY-COLLISION-BUDGET.md) tests the limit
+on extra candidate generations; it does not cap total replay work.

@@ -12436,9 +12436,10 @@ The held-append tests and all three unchanged four-client runs verified
 exact data after reopen. This fixes request admission, not performance;
 see the [rerun](../validation/performance/hosted-ec/RESULT.md#writable-open-follow-up).
 
-**Taken — snajpagent, replay collision budget:** bound candidate-generation
-search per replay group, preserve the authenticated predecessor and durable
-intent prefix on exhaustion, and verify the refusal on disposable media.
+**Replay collision budget, private candidate:** sixteen identity advances
+can recover; an occupied seventeenth candidate refuses writable import
+without losing the selected root, intent, or conflicting objects. See the
+[collision budget checks](../validation/performance/hosted-ec/REPLAY-COLLISION-BUDGET.md).
 
 **Sparse replay key admission, private candidate:** six candidate identity
 probes replaced 524,292 on a 16 GiB sparse replay case. Real mounted import
