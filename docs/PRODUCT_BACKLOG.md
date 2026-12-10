@@ -7810,9 +7810,14 @@ No runtime change. The renewal and the existing signed serial test
 both passed on repeat. Repeat log SHA-256:
 `53ea138637082fb5568900af33ff177e52eb4463fa01512f52dba5a5c37a13dc`.
 
-**Taken — snajpagent, signed rebake publication issue credit.** Bind the
-successful path's quote to exact ranges and separate write issue from the
-later canonical-append marker. No selector, runtime, or caller change.
+**Bounded signed rebake must charge the tail write before root append.**
+Two retained Linux loop traces showed a 96-byte tail write before the
+canonical append marker and a reread of the first selector copy after
+the second copy's barrier. The [issue-credit design](design/foreground-storage-redesign.md#charge-each-physical-submission)
+and checked model bind each debit to the exact command and require
+recovery on failure after possible write issue. The trace split is not
+a live quote. No runtime or caller change. Trace summary SHA-256:
+`021c4b3d853cd7e6790df6502e4ec865840134b075c3263c2875318bead8232f`.
 
 **Signed rebake refusal does not always leave final-read credit unspent.**
 In two Linux loop traces, a stale capture issued no member calls. A

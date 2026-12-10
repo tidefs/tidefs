@@ -2273,13 +2273,61 @@ format, not from the trace. Count every issued transfer, and reserve
 buffer and completion credit with the physical ranges. A clean lane
 must not fall back to a broad seal or repair after admission.
 
-After the first modifying submission, an error, a partial transfer that
-cannot finish within credit, or loss of the owner cannot be reported as a
-preflight refusal. Keep the existing uncertainty fence. Cancellation does
-not release the ticket while I/O is outstanding. Recovery can choose the
-successor from one authenticated newer selector copy; the live publisher
-must still finish both copies, verify the selected receipt, complete the
-final seal, and confirm the current owner before acknowledging success.
+#### Charge each physical submission
+
+Reserve the aggregate grant under the Pool owner, then give the ticket
+an ordered list of exact member commands. Each command binds its
+offset and requested length, or the required sync kind. Debit its command
+and byte credit before submission, not after reading the return count.
+The provider can issue only the next command and must collect its terminal
+result before issuing another. For the first lane, fail a short transfer
+or interruption rather than calling helpers that can resubmit on their own.
+An issued read still consumes credit if verification fails.
+
+Track the first possible **member write**, not just the first canonical
+root append. The ordinary path can write the 96-byte zero tail and sync
+the member before `root_write_started` becomes true. Once a write might
+have reached the member, preserve the issue state and require recovery
+on failure; do not report a clean refusal or reuse the range. At selector
+activation, quote both predecessor-slot reads, each new slot's write,
+barrier and readback, and the final reread of the first new slot after the
+second barrier. A read of the other slot or a sync of the wrong kind cannot
+satisfy the ticket, even if it costs the same.
+
+The successful traces from the [renewal boundary](#keep-one-grant-across-renewal)
+show where the ordinary path spent its I/O. Both Linux loop runs had the
+same counts; two `lseek` calls in the prepare phase also queried member
+length. Resolve and bind that geometry before issue in the bounded path.
+
+| Observed span | Positioned reads (bytes) | Positioned writes (bytes) | Syncs |
+| --- | ---: | ---: | ---: |
+| Final typed-root observation | 3 (1,402) | 0 | 0 |
+| After the typed-root observation through the dependency seal | 5 (1,453) | 1 (96) | 1 |
+| After the seal through the selector predecessor check | 10 (3,512) | 1 (1,532) | 1 |
+| From the first selector write through the final seal | 5 (1,021) | 2 (160) | 3 |
+
+These are observed costs, not admissible constants. A live quote must
+account for current authority reads and derive the sizes and addresses
+from exact records. If pending Store work, label changes, generation
+extension, or selector repair could add commands, defer before issue.
+On a small host, one outstanding command lets the attempt reuse its
+scratch and avoids spending optional credit on repair. At checkpoint
+scale, reserve completion custody independently of the I/O allowance;
+do not make foreground queue progress depend on optional work completing.
+This changes neither the serial publisher nor the performance gate.
+
+[RebakeIssueCredit.v](../../proofs/local-root/RebakeIssueCredit.v) checks
+exact command matching and debit, prevents another issue before terminal
+collection, and checks that a failed command after a write needs recovery.
+It assumes a valid live ticket and exact terminal evidence; it does not
+derive a quote from the Store or implement a provider.
+
+Keep the existing uncertainty fence if ownership is lost after a possible
+write. Cancellation does not release the ticket while I/O is outstanding.
+Recovery can choose the successor from one authenticated newer selector
+copy. Before acknowledging success, the live publisher must finish both
+copies, verify the selected receipt, complete the final seal, and confirm
+that it still owns publication.
 Do not roll back or start another optional attempt on an uncertain result.
 
 [RebakePreparedSuccessor.v](../../proofs/local-root/RebakePreparedSuccessor.v)
