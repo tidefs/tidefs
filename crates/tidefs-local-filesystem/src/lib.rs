@@ -17254,7 +17254,25 @@ impl PoolDatasetOwner {
     }
 
     fn finish_inode_sync(&mut self, inode_id: InodeId, started: Instant) -> Result<()> {
+        let trace = std::env::var_os("TIDEFS_TEST_TRACE_FILESYSTEM_TAIL").is_some();
+        if trace {
+            eprintln!("tidefs-tail: before final inode sync ino={} frontier={:?}", inode_id.get(), self.store.pool().raw_member_next_records().values().collect::<Vec<_>>());
+        }
+        if let Some(gate) = std::env::var_os("TIDEFS_TEST_FINAL_INODE_SYNC_GATE").map(std::path::PathBuf::from) {
+            if gate.with_extension("arm").exists() {
+                eprintln!("tidefs-tail: final inode sync held ino={}", inode_id.get());
+                let mut byte = [0];
+                let ok = std::fs::File::open(&gate).and_then(|mut gate| std::io::Read::read_exact(&mut gate, &mut byte)).is_ok() && byte == [b'g'];
+                if !ok {
+                    self.arm_mutation_reopen_fence();
+                    return Err(FileSystemError::CorruptState { reason: "final inode sync test gate failed" });
+                }
+            }
+        }
         let result = self.finish_scoped_sync();
+        if trace {
+            eprintln!("tidefs-tail: after final inode sync ino={} ok={} frontier={:?}", inode_id.get(), result.is_ok(), self.store.pool().raw_member_next_records().values().collect::<Vec<_>>());
+        }
         self.filesystem
             .fsync_stats
             .fsync_do_commit_fallback_count
@@ -17684,6 +17702,13 @@ impl PoolDatasetOwner {
         if protect_snapshot_append {
             return Ok(());
         }
+        let trace = std::env::var_os("TIDEFS_TEST_TRACE_FILESYSTEM_TAIL").is_some();
+        let observe = |phase: &str, owner: &Self| {
+            if trace {
+                eprintln!("tidefs-tail: {phase} frontier={:?}", owner.store.pool().raw_member_next_records().values().collect::<Vec<_>>());
+            }
+        };
+        observe("selected", self);
         // Persist quota table alongside committed state
         let keyspace = self.object_keyspace();
         persist_latest_filesystem_table(
@@ -17691,9 +17716,11 @@ impl PoolDatasetOwner {
             keyspace.scope(quota_table_object_key()),
             &self.filesystem.state.quota_table.encode(),
         )?;
+        observe("quota table", self);
         // Apply and persist accumulated space delta
         self.commit_space_delta()?;
 
+        observe("space delta", self);
         // Drain derivative markers only after the canonical state is durable.
         let pending: Vec<u64> = {
             let mut lock = self.filesystem.pending_orphan_deletions.lock().unwrap();
@@ -17761,6 +17788,7 @@ impl PoolDatasetOwner {
                 }
             }
         }
+        observe("orphan index or flags", self);
         // Only clear the intent log after a successful state persist.
         // Uncommitted entries survive until the next state commit or
         // replay on remount (#862).
@@ -17774,6 +17802,7 @@ impl PoolDatasetOwner {
             }
             result?;
         }
+        observe("intent clear", self);
         // Rotate the current segment if rotation thresholds have been
         // exceeded. This provides flush-boundary rotation (#875).
         check_crash_hook(CrashInjectionPoint::CommitGroupBeforeCheckpoint);
@@ -17785,6 +17814,7 @@ impl PoolDatasetOwner {
                 eprintln!("quorum sync warning: {e}");
             }
         }
+        observe("rotation and quorum", self);
         // COMMIT_GROUP STATE MACHINE: complete SYNC only if we transitioned.
         // No-op commits do not advance generation.
         if self.filesystem.commit_group.phase == CommitGroupPhase::Sync {
@@ -17816,6 +17846,7 @@ impl PoolDatasetOwner {
         };
         self.tick_background_services_with_reclaim(reclaim_limit)?;
 
+        observe("background tick", self);
         // ── Intent log trimming after commit ───────────────────────────
         // Trim flushed entries from the intent log: after a successful
         // COMMIT_GROUP commit, all flushed entries are durably committed and no
@@ -17832,6 +17863,8 @@ impl PoolDatasetOwner {
                 );
             }
         }
+
+        observe("intent trim", self);
 
         // Every successful commit path above has either published the dirty
         // state or proved that there was no state left to publish.  Keep the
