@@ -45,6 +45,7 @@ struct UblkDataQueueIoLoopConfig<'a> {
     serving: Option<&'a mut dyn FnMut(u32)>,
     export_requests: Option<mpsc::Receiver<StandaloneExportRequest>>,
     standalone_signal: Option<Arc<AtomicBool>>,
+    shutdown_needs_safe_stop: bool,
     publish_disk: Option<PublishUblkDisk<'a>>,
     require_no_openers: bool,
     no_reissue: bool,
@@ -319,6 +320,7 @@ pub fn run_ublk_live_device(
         shutdown,
         None,
         None,
+        false,
         None,
         io_uring_enabled,
         nr_hw_queues,
@@ -332,6 +334,7 @@ pub fn run_attached_ublk_device(
     backend: &mut dyn BlockVolumeStorageBackend,
     shutdown: Arc<AtomicBool>,
     stop_requests: mpsc::Receiver<StandaloneExportRequest>,
+    shutdown_needs_safe_stop: bool,
     nr_hw_queues: u16,
     queue_depth: u16,
     drain_deadline_secs: u64,
@@ -344,6 +347,7 @@ pub fn run_attached_ublk_device(
         shutdown,
         Some(stop_requests),
         None,
+        shutdown_needs_safe_stop,
         Some(serving),
         false,
         nr_hw_queues,
@@ -370,6 +374,7 @@ pub fn run_standalone_ublk_device<'a>(
         shutdown,
         Some(export_requests),
         Some(signal_requested),
+        false,
         Some(serving),
         false,
         nr_hw_queues,
@@ -386,6 +391,7 @@ fn run_pool_ublk_live_device<'a>(
     shutdown: Arc<AtomicBool>,
     export_requests: Option<mpsc::Receiver<StandaloneExportRequest>>,
     standalone_signal: Option<Arc<AtomicBool>>,
+    shutdown_needs_safe_stop: bool,
     serving: Option<&'a mut dyn FnMut(u32)>,
     io_uring_enabled: bool,
     nr_hw_queues: u16,
@@ -404,6 +410,7 @@ fn run_pool_ublk_live_device<'a>(
             serving,
             export_requests,
             standalone_signal,
+            shutdown_needs_safe_stop,
             publish_disk,
             require_no_openers: false,
             no_reissue,
@@ -440,6 +447,7 @@ pub(crate) fn run_delegated_ublk_device(
             serving: None,
             export_requests: None,
             standalone_signal: None,
+            shutdown_needs_safe_stop: false,
             publish_disk: None,
             require_no_openers: true,
             no_reissue: false,
@@ -514,6 +522,7 @@ pub(super) fn inspect_private_image<T: Send>(
                 serving: None,
                 export_requests: None,
                 standalone_signal: None,
+                shutdown_needs_safe_stop: false,
                 publish_disk: None,
                 require_no_openers: false,
                 no_reissue: false,
@@ -554,6 +563,7 @@ pub fn run_ublk_data_queue_io_loop_boundary(
             serving: None,
             export_requests: None,
             standalone_signal: None,
+            shutdown_needs_safe_stop: false,
             publish_disk: None,
             require_no_openers: false,
             no_reissue: false,
@@ -578,6 +588,7 @@ fn run_ublk_data_queue_io_loop_impl(
         mut serving,
         export_requests,
         standalone_signal,
+        shutdown_needs_safe_stop,
         mut publish_disk,
         require_no_openers,
         no_reissue,
@@ -1122,14 +1133,20 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             Err(error) => {
                                                                 if let Some(request) = request {
                                                                     let _ = request.send(Err(error));
-                                                                } else if error.raw_os_error() == Some(libc::EBUSY) {
-                                                                    if signal_retry_at.is_none() {
-                                                                        eprintln!("tidefs ublk-serve: waiting for Linux block openers before signal shutdown");
-                                                                    }
-                                                                    signal_retry_at = Some(Instant::now() + STANDALONE_SIGNAL_STOP_RETRY);
                                                                 } else {
-                                                                    signal_retry_at = None;
-                                                                    eprintln!("tidefs ublk-serve: signal shutdown refused; keeping the disk live: {error}");
+                                                                    let busy = error.raw_os_error() == Some(libc::EBUSY);
+                                                                    let errno = error.raw_os_error();
+                                                                    if !signal_retry_at.is_some_and(|(_, last_errno)| last_errno == errno) {
+                                                                        if busy {
+                                                                            eprintln!("tidefs ublk-serve: waiting for Linux block openers before signal shutdown (device {})", add_outcome.dev_info.dev_id);
+                                                                        } else {
+                                                                            eprintln!("tidefs ublk-serve: signal shutdown refused; keeping the disk live: {error}");
+                                                                        }
+                                                                    }
+                                                                    // A standalone sibling has no independent Pool owner to
+                                                                    // retry its stop. Keep the owner's shutdown request pending.
+                                                                    signal_retry_at = (busy || shutdown_needs_safe_stop)
+                                                                        .then(|| (Instant::now() + STANDALONE_SIGNAL_STOP_RETRY, errno));
                                                                 }
                                                             }
                                                             Ok(()) => {
@@ -1147,12 +1164,13 @@ fn run_ublk_data_queue_io_loop_impl(
                                                         }
                                                     }
                                                     if standalone_stop.is_none() {
-                                                        // Without TRY_STOP_DEV, retain the existing operator stop
-                                                        // for a manually quiesced device. Other carriers own their stops.
+                                                        // On older kernels, the operator must quiesce all block users
+                                                        // before shutdown. Mounted and delegated paths own their stops.
+                                                        let shutdown_pending = shutdown.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire));
                                                         if let Some(flag) = &shutdown {
                                                             let manual_stop = !supports_safe_stop && standalone_signal.as_ref()
                                                                 .is_some_and(|signal| signal.load(Ordering::Acquire));
-                                                            if flag.load(Ordering::Acquire) || manual_stop {
+                                                            if (shutdown_pending && (!shutdown_needs_safe_stop || !supports_safe_stop)) || manual_stop {
                                                                 flag.store(true, Ordering::Release);
                                                                 eprintln!("tidefs ublk-serve: shutdown signal received, draining I/O loop");
                                                                 io_loop_failure_class = UblkDataQueueIoLoopFailureClass::None;
@@ -1162,11 +1180,12 @@ fn run_ublk_data_queue_io_loop_impl(
                                                         }
                                                         let request = export_requests.as_ref().and_then(|inbox| inbox.try_recv().ok());
                                                         let signal_stop = request.is_none() && supports_safe_stop && match signal_retry_at {
-                                                            Some(retry) => Instant::now() >= retry,
-                                                            None => standalone_signal.as_ref().is_some_and(|signal| {
-                                                                // Keep the idle path read-only; only this queue clears the latch.
-                                                                signal.load(Ordering::Acquire) && signal.swap(false, Ordering::AcqRel)
-                                                            }),
+                                                            Some((retry, _)) => Instant::now() >= retry,
+                                                            None => (shutdown_needs_safe_stop && shutdown_pending)
+                                                                || standalone_signal.as_ref().is_some_and(|signal| {
+                                                                    // Only this queue clears the standalone owner's latch.
+                                                                    signal.load(Ordering::Acquire) && signal.swap(false, Ordering::AcqRel)
+                                                                }),
                                                         };
                                                         if let Some(request) = request.as_ref().filter(|_| !supports_safe_stop) {
                                                             let _ = request.send(Err(io::Error::new(io::ErrorKind::Unsupported,
@@ -1180,8 +1199,11 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                     if let Some(request) = request {
                                                                         let _ = request.send(Err(error));
                                                                     } else {
-                                                                        signal_retry_at = None;
-                                                                        eprintln!("tidefs ublk-serve: could not start signal shutdown; keeping the disk live: {error}");
+                                                                        if !signal_retry_at.is_some_and(|(_, last_errno)| last_errno == error.raw_os_error()) {
+                                                                            eprintln!("tidefs ublk-serve: could not start signal shutdown; keeping the disk live: {error}");
+                                                                        }
+                                                                        signal_retry_at = shutdown_needs_safe_stop.then(||
+                                                                            (Instant::now() + STANDALONE_SIGNAL_STOP_RETRY, error.raw_os_error()));
                                                                     }
                                                                 }
                                                             }

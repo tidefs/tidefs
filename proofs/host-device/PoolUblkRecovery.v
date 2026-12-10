@@ -323,6 +323,38 @@ Proof. destruct serving, closing; simpl; intuition discriminate. Qed.
 
 Print Assumptions sibling_requires_serving_original.
 
+(* On safe-stop kernels every admitted sibling continues serving while its
+   requested stop is refused. The original's close only requests those
+   stops; it does not attest that any sibling's Linux disk stopped. *)
+Inductive SiblingStop := SiblingServing | SiblingStopPending | SiblingDraining | SiblingClosed.
+
+Inductive SiblingStopStep : SiblingStop -> SiblingStop -> Prop :=
+  | request_sibling_stop : SiblingStopStep SiblingServing SiblingStopPending
+  | sibling_stop_refused : SiblingStopStep SiblingStopPending SiblingStopPending
+  | kernel_stopped_sibling : SiblingStopStep SiblingStopPending SiblingDraining
+  | sibling_closed_cleanly : SiblingStopStep SiblingDraining SiblingClosed.
+
+Definition sibling_serves state :=
+  match state with SiblingServing | SiblingStopPending => true | _ => false end.
+
+Theorem sibling_refusal_preserves_serving :
+  SiblingStopStep SiblingStopPending SiblingStopPending /\
+  sibling_serves SiblingStopPending = true.
+Proof. split; [constructor | reflexivity]. Qed.
+
+Theorem pending_sibling_cannot_skip_kernel_stop next :
+  SiblingStopStep SiblingStopPending next ->
+  sibling_serves next = false -> next = SiblingDraining.
+Proof. intros Hstate Hserves. inversion Hstate; subst; discriminate || reflexivity. Qed.
+
+Theorem only_drained_sibling_reports_clean_close previous :
+  SiblingStopStep previous SiblingClosed -> previous = SiblingDraining.
+Proof. intros H. now inversion H. Qed.
+
+Print Assumptions sibling_refusal_preserves_serving.
+Print Assumptions pending_sibling_cannot_skip_kernel_stop.
+Print Assumptions only_drained_sibling_reports_clean_close.
+
 (* The PID claim continues to exclude ordinary import throughout this
    boot-local protocol. Before taking a fresh claim, publish Starting with
    the boot, exact Pool and volume, and an allocation token. ADD uses only

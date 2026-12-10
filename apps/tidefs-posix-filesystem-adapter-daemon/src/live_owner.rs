@@ -2053,6 +2053,7 @@ fn block_attach(
         &mut backend,
         Arc::clone(&export_shutdown),
         stop_requests,
+        block_export.original.is_some(),
         nr_hw_queues,
         queue_depth,
         drain_deadline_secs,
