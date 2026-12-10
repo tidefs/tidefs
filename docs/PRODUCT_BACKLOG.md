@@ -6836,6 +6836,11 @@ keeps exact shared-path savings separate from the reserve for future
 turns. No runtime change. Run log SHA-256:
 `c2cf974a9cb1d2f3d4321c584e1d7768fe6480e8c79574811f3e2c5efb160d26`.
 
+**Taken — snajpagent, authenticated reclaim changed-path fixture.** Verify
+ordered leaf routing, unchanged sibling retention, and cold validation
+on a disposable raw singleton using the existing Pool publisher. No
+mounted writer, selector, layout migration, or retirement change.
+
 **Shipped reclaim recovery baseline.** On Linux FUSE, after 64
 acknowledged overwrites and owner loss, the unmodified shared-prepare
 build (`tidefs/tidefs@e4aeaa34d`) reopened with the exact updated file
