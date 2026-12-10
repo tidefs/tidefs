@@ -15018,6 +15018,10 @@ mod block_device_open_tests {
         assert_eq!(borrowed, payload);
         assert!(std::ptr::eq(borrowed.as_ptr(), tail.bytes.as_ptr()));
         assert_eq!(digest, Some(expected.digest));
+        let positioned = tail.bytes.as_ptr();
+        let decoded = tail.into_verified_record(&image, location).unwrap();
+        assert_eq!(decoded.payload, payload);
+        assert!(std::ptr::eq(decoded.payload.as_ptr(), positioned));
         header.compression_algorithm = 1;
         let other = install(header);
         file.sync_data().unwrap();

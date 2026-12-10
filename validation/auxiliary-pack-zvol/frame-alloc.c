@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-// Test-only glibc probe. Records malloc sizes equal to one frame payload.
+// Test-only glibc probe. Records allocations of one selected size.
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <stdint.h>
@@ -8,6 +8,13 @@
 #include <unistd.h>
 
 extern void *__libc_malloc(size_t size);
+#ifdef TIDEFS_COUNT_CALLOC
+extern void *__libc_calloc(size_t count, size_t size);
+#endif
+
+#ifndef TIDEFS_PROBE_BYTES
+#define TIDEFS_PROBE_BYTES (4096 - 64)
+#endif
 
 static int log_fd = -1;
 
@@ -19,10 +26,9 @@ static void open_log(void)
         _exit(191);
 }
 
-void *malloc(size_t size)
+static void record_size(size_t size)
 {
-    void *result = __libc_malloc(size);
-    if (size == 4096 - 64 && log_fd >= 0) {
+    if (size == TIDEFS_PROBE_BYTES && log_fd >= 0) {
         struct timespec now;
         if (clock_gettime(CLOCK_REALTIME, &now))
             _exit(192);
@@ -30,5 +36,22 @@ void *malloc(size_t size)
         if (write(log_fd, &stamp, sizeof stamp) != sizeof stamp)
             _exit(193);
     }
+}
+
+void *malloc(size_t size)
+{
+    void *result = __libc_malloc(size);
+    if (result)
+        record_size(size);
     return result;
 }
+
+#ifdef TIDEFS_COUNT_CALLOC
+void *calloc(size_t count, size_t size)
+{
+    void *result = __libc_calloc(count, size);
+    if (result && size && count <= SIZE_MAX / size)
+        record_size(count * size);
+    return result;
+}
+#endif
