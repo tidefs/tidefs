@@ -5513,6 +5513,10 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, hosted singleton WRITE and close attribution:**
+join ordinary application phase timings to FUSE ingress/replies and
+member calls on disposable media. Do not change scheduling or durability.
+
 **Hosted singleton selector timing, private candidate:** separating a
 handle-only writable `open()` from publication admission removed the
 four-client `EAGAIN` regression. `O_TRUNC` still refused during selection;
