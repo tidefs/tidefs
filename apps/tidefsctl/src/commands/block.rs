@@ -591,7 +591,7 @@ fn attach_canonical(
             }
             let (s3_hits,s3_fallbacks)=backend.remote_read_counts().map_err(|e|e.to_string())?;
             backend.pack_read_counts().map(|(reads, fallbacks)| {
-                eprintln!("auxiliary pack reads={reads} fallbacks={fallbacks} retired={} s3_frame_reads={s3_hits} s3_read_fallbacks={s3_fallbacks} remote_verified_bytes={} remote_failures={} remote_retries={} remote_retries_omitted={} remote_last_error={:?} quota_bypasses={} error={:?}", report.retired_packs, crate::output::bytes(report.remote_verified_bytes), report.remote_failures, report.remote_retries, report.remote_retries_omitted, report.remote_last_error, report.quota_bypasses, report.error);
+                eprintln!("auxiliary pack reads={reads} fallbacks={fallbacks} retired={} s3_frame_reads={s3_hits} s3_read_fallbacks={s3_fallbacks} remote_verified_bytes={} remote_failures={} remote_retries={} remote_retries_omitted={} remote_last_error={:?} space_bypasses={} quota_bypasses={} error={:?}", report.retired_packs, crate::output::bytes(report.remote_verified_bytes), report.remote_failures, report.remote_retries, report.remote_retries_omitted, report.remote_last_error, report.space_bypasses, report.quota_bypasses, report.error);
             }).map_err(|e|e.to_string())
         });
         if let Err(e) = stats {
