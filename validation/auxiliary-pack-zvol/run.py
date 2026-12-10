@@ -103,7 +103,7 @@ def frame_reads(size, offsets):
     return sum((at + size - 1) // CHUNK - at // CHUNK + 1 for at in offsets)
 
 
-def measure(disk, data, size, offsets):
+def measure(disk, data, size, offsets, *, warm_offsets=None):
     with direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, size) as page:
         def read(at):
             start = time.monotonic_ns()
@@ -112,7 +112,7 @@ def measure(disk, data, size, offsets):
             assert count == size and page[:] == data[at:at + size], (disk, at, size, count)
             return ns
 
-        for at in range(0, len(data), size):
+        for at in range(0, len(data), size) if warm_offsets is None else warm_offsets:
             read(at)
         before = cpu()
         start = time.monotonic_ns()

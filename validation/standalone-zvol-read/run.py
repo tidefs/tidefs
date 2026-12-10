@@ -29,6 +29,10 @@ MEMBER = 256 << 20
 REQUEST = 4096
 SAMPLES = 65536
 ORDERS = (('zvol', 'named'), ('named', 'zvol'), ('zvol', 'named'))
+# Only the first half of the 1 MiB leaf 0 is written. Leaf 1 is absent.
+SPARSE_START = {'populated': 0, 'mapped-hole': PAYLOAD, 'absent-leaf': 2 * PAYLOAD}
+SPARSE_ORDERS = (tuple(SPARSE_START), ('mapped-hole', 'absent-leaf', 'populated'),
+                 ('absent-leaf', 'populated', 'mapped-hole'))
 # strace -yy adds a block major:minor annotation inside the fd's path.
 BLOCK_PREAD = re.compile(r'^pread64\(\d+<([^<>]+)<block \d+:\d+>>, .*?, (\d+), (\d+)\)\s+= (\d+)$')
 
@@ -82,6 +86,23 @@ def summaries(rows):
         yield arm, medians, spread
 
 
+def member_reads(trace, device, intervals):
+    for line in trace.read_text().splitlines():
+        event = block.TRACE_EVENT.fullmatch(line)
+        assert event, line
+        seconds, fraction, syscall = event.groups()
+        stamp = int(seconds) * 10**9 + int(fraction.ljust(9, '0'))
+        for at, start, end in intervals:
+            if not start <= stamp <= end:
+                continue
+            match = BLOCK_PREAD.fullmatch(syscall) or block.PREAD.fullmatch(syscall)
+            assert match, line
+            path, requested, offset, received = match.groups()
+            if path == device:
+                assert requested == received, line
+                yield at, int(received), int(offset)
+
+
 def trace_reads(attach, device, work, data, probe):
     trace = work / 'named.trace'
     alloc_log = work / 'named.allocs'
@@ -98,22 +119,10 @@ def trace_reads(attach, device, work, data, probe):
 
     counts = {at: Counter() for at, _, _ in intervals}
     first_tail = []
-    for line in trace.read_text().splitlines():
-        event = block.TRACE_EVENT.fullmatch(line)
-        assert event, line
-        seconds, fraction, syscall = event.groups()
-        stamp = int(seconds) * 10**9 + int(fraction.ljust(9, '0'))
-        for at, start, end in intervals:
-            if not start <= stamp <= end:
-                continue
-            match = BLOCK_PREAD.fullmatch(syscall) or block.PREAD.fullmatch(syscall)
-            assert match, line
-            path, requested, offset, received = match.groups()
-            if path == device:
-                assert requested == received, line
-                counts[at][int(received)] += 1
-                if at == 0 and int(received) == (64 << 10) + 128:
-                    first_tail.append(int(offset))
+    for at, size, offset in member_reads(trace, device, intervals):
+        counts[at][size] += 1
+        if at == 0 and size == (64 << 10) + 128:
+            first_tail.append(offset)
     stamps = [stamp for (stamp,) in struct.iter_unpack('=Q', alloc_log.read_bytes())] if probe else []
     if probe:
         assert len(first_tail) == 1, first_tail
@@ -158,6 +167,72 @@ def check_damage(attach, device, work, data, payload_at):
             block.direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, len(data)) as page:
         assert os.preadv(fd, [page], 0) == len(data) and page[:] == data
     print('PASS: damage outside the reply refused; restored allocation and fresh reopen exact', flush=True)
+
+
+def sparse_trace(attach, device, work, data):
+    trace = work / 'sparse.trace'
+    intervals, bad = [], []
+    with block.attach(attach, work / 'sparse-trace.log', trace=trace) as disk, \
+            block.direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, REQUEST) as page:
+        for base in SPARSE_START.values():
+            for step in (0, 15, 127):
+                at = base + step * REQUEST
+                start = time.time_ns()
+                got = os.preadv(fd, [page], at)
+                end = time.time_ns()
+                if got != REQUEST or page[:] != data[at:at + REQUEST]:
+                    bad.append((at, got))
+                intervals.append((at, start, end))
+    assert not bad, bad
+    counts = {at: Counter() for at, _, _ in intervals}
+    for at, size, _ in member_reads(trace, device, intervals):
+        counts[at][size] += 1
+    expected = {
+        'absent-leaf': Counter({493: 1, 334: 1}),
+        'mapped-hole': Counter({493: 2, 334: 1, 842: 1}),
+        'populated': Counter({493: 4, 334: 1, 842: 1, 96: 1, 65664: 1}),
+    }
+    for arm, base in SPARSE_START.items():
+        observed = [count for at, count in counts.items() if base <= at < base + PAYLOAD]
+        assert len(observed) == 3 and all(row == expected[arm] for row in observed), (arm, observed)
+        counter = observed[0]
+        print(json.dumps(dict(arm=arm, traced=len(observed), member_calls=sum(counter.values()),
+                              member_bytes=sum(n * count for n, count in counter.items()),
+                              read_sizes=counter)), flush=True)
+
+
+def sparse_control(cli, work, samples, only_trace):
+    pool = 'tfssparse' + hashlib.sha256(os.fsencode(work)).hexdigest()[:12]
+    target = f'{pool}/read'
+    seed = random.Random(20261210).randbytes(PAYLOAD)
+    data = seed.ljust(SPARSE_START['absent-leaf'] + PAYLOAD, b'\0')
+    rng = random.Random(301)
+    offsets = [rng.randrange(0, PAYLOAD, REQUEST) for _ in range(samples)]
+    with loop_device(work / 'named.img') as device:
+        command(cli, 'pool', 'create', pool, '--no-mount', '--devices', device)
+        command(cli, 'volume', 'create', target, '--size', str(VOLUME), '--devices', device)
+        attach = [cli, 'block', 'attach', target, '--devices', device, '--queue-depth', '8']
+        with block.attach(attach, work / 'seed.log') as disk:
+            block.seed(disk, seed)
+        if only_trace:
+            sparse_trace(attach, device, work, data)
+            return True
+        rows = {arm: [] for arm in SPARSE_START}
+        for trial, order in enumerate(SPARSE_ORDERS, 1):
+            for arm in order:
+                base = SPARSE_START[arm]
+                with block.attach(attach, work / f'{arm}-{trial}.log') as disk:
+                    before = loop_reads(device)
+                    result = block.measure(disk, data, REQUEST, [base + at for at in offsets],
+                                           warm_offsets=range(base, base + PAYLOAD, REQUEST))
+                    after = loop_reads(device)
+                result['loop_reads_including_warmup'] = after[0] - before[0]
+                rows[arm].append(result)
+                print(json.dumps(dict(result, arm=arm, trial=trial)), flush=True)
+        report = list(summaries(rows))
+        stable = all(max(spread.values()) <= 5 for _, _, spread in report)
+        print(json.dumps(dict(stable=stable)), flush=True)
+        return stable
 
 
 def run(cli, work, trace, probe):
@@ -236,9 +311,17 @@ def main():
                         help='count exact member preads in a separate run, without timing')
     parser.add_argument('--allocation-probe', type=Path,
                         help='count 65536-byte allocations and check corrupt allocation refusal')
+    parser.add_argument('--sparse-control', action='store_true',
+                        help='compare populated and sparse reads on the same TideFS volume')
+    parser.add_argument('--sparse-samples', type=int, default=8192,
+                        help='number of timed reads per sparse-control arm')
     opts = parser.parse_args()
     if opts.allocation_probe and not opts.trace_named:
         parser.error('--allocation-probe requires --trace-named')
+    if opts.sparse_control and opts.allocation_probe:
+        parser.error('--allocation-probe cannot be used with --sparse-control')
+    if not 1 <= opts.sparse_samples <= SAMPLES:
+        parser.error('--sparse-samples must be between 1 and 65536')
     cli = opts.cli.resolve(strict=True)
     work = opts.scratch.resolve()
     assert os.geteuid() == 0 and os.environ.get('TIDEFS_TEST_ISOLATED_UBLK') == '1'
@@ -249,11 +332,16 @@ def main():
     assert stat.f_bavail * stat.f_frsize >= 2 * MEMBER
     assert command('sha256sum', cli).split()[0] == opts.sha256
     work.mkdir(mode=0o700)
-    print(opts.sha256, command('uname', '-r'), command('zfs', 'version'), sep='\n', flush=True)
+    print(opts.sha256, command('uname', '-r'), sep='\n', flush=True)
+    if not opts.sparse_control:
+        print(command('zfs', 'version'), flush=True)
     assert 'LD_PRELOAD' not in os.environ
     os.environ['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '53' * 32
     probe = opts.allocation_probe.resolve(strict=True) if opts.allocation_probe else None
-    qualified = run(cli, work, opts.trace_named, probe)
+    if opts.sparse_control:
+        qualified = sparse_control(cli, work, opts.sparse_samples, opts.trace_named)
+    else:
+        qualified = run(cli, work, opts.trace_named, probe)
     assert not block.ublk_present()
     for image in work.glob('*.img'):
         assert not command('losetup', '-j', image)
