@@ -82,9 +82,10 @@ def actor(kind, path):
         dirty = kind in ('read-cross-leaf-dirty', 'read-cross-leaf-two-edits')
         same_side = kind == 'read-cross-leaf-same-side'
         zero = same_side or kind in ('read-cross-leaf-zero', 'read-cross-leaf-two-edits')
-        gap_edit = kind == 'read-cross-leaf-gap-edit'
+        gap_edit = kind in ('read-cross-leaf-gap-edit', 'read-cross-leaf-wide-gap-edit')
         gap = bytes(BLOCK * {'read-cross-leaf-gap': 1, 'read-cross-leaf-gap-edit': 1,
-                             'read-cross-leaf-wide-gap': 2}.get(kind, 0))
+                             'read-cross-leaf-wide-gap': 2, 'read-cross-leaf-wide-gap-edit': 2,
+                             'read-cross-leaf-three-gap': 3}.get(kind, 0))
         fd = os.open(path, (os.O_RDWR if dirty or zero or gap_edit else os.O_RDONLY) | os.O_DIRECT)
         try:
             if dirty:
@@ -101,7 +102,8 @@ def actor(kind, path):
             prefix = PAIR_PREFIX[2 * BLOCK:3 * BLOCK] + bytes(BLOCK) if zero else PAIR_PREFIX[2 * BLOCK:]
             if same_side:
                 prefix = PAIR_PREFIX[BLOCK:2 * BLOCK] + DIRTY_BLOCK + bytes(BLOCK)
-            block_io(fd, BOUNDARY - len(prefix), prefix + (DIRTY_BLOCK if gap_edit else gap) + suffix)
+            gap_bytes = DIRTY_BLOCK + gap[BLOCK:] if gap_edit else gap
+            block_io(fd, BOUNDARY - len(prefix), prefix + gap_bytes + suffix)
             print('done', flush=True)
             if dirty or zero or gap_edit:
                 os.fsync(fd)
@@ -243,9 +245,10 @@ def scenario(cli, work, mode):
     disjoint_read = mode.startswith('block-read-disjoint-')
     pair_read = mode.startswith('block-read-pair-')
     leaf_read = mode.startswith('block-read-leaves-')
-    leaf_gap = bytes(BLOCK * (2 if mode == 'block-read-leaves-wide-gap'
+    leaf_gap = bytes(BLOCK * (3 if mode == 'block-read-leaves-three-gap'
+                              else 2 if mode.startswith('block-read-leaves-wide-gap')
                               else int(mode.startswith('block-read-leaves-gap'))))
-    leaf_gap_edit = mode.startswith('block-read-leaves-gap-edit')
+    leaf_gap_edit = mode.startswith(('block-read-leaves-gap-edit', 'block-read-leaves-wide-gap-edit'))
     leaf_two = mode.startswith('block-read-leaves-two-edits')
     leaf_same_side = mode == 'block-read-leaves-same-side'
     leaf_dirty = mode.startswith('block-read-leaves-dirty') or leaf_two
@@ -457,14 +460,15 @@ def scenario(cli, work, mode):
                 kind = 'read-wide-gap' if len(gap) > BLOCK else 'read-gap' if gap else 'read-pair'
                 block = start(kind, disks['volume'])
             elif leaf_read:
-                kind = {BLOCK: 'read-cross-leaf-gap', 2 * BLOCK: 'read-cross-leaf-wide-gap'}.get(
+                kind = {BLOCK: 'read-cross-leaf-gap', 2 * BLOCK: 'read-cross-leaf-wide-gap',
+                        3 * BLOCK: 'read-cross-leaf-three-gap'}.get(
                     len(leaf_gap), 'read-cross-leaf-dirty' if leaf_dirty else 'read-cross-leaf')
                 if leaf_zero:
                     kind = 'read-cross-leaf-two-edits' if leaf_dirty else 'read-cross-leaf-zero'
                 if leaf_same_side:
                     kind = 'read-cross-leaf-same-side'
                 if leaf_gap_edit:
-                    kind = 'read-cross-leaf-gap-edit'
+                    kind += '-edit'
                 block = start(kind, disks['volume'])
             elif block_read:
                 block = start(read_kind, disks['volume'])
@@ -619,7 +623,7 @@ def scenario(cli, work, mode):
                         if leaf_same_side:
                             left = PAIR_PREFIX[:2 * BLOCK] + DIRTY_BLOCK + bytes(BLOCK)
                         block_io(fd, BOUNDARY - len(PAIR_PREFIX) - BLOCK,
-                                 bytes(BLOCK) + left + (DIRTY_BLOCK if leaf_gap_edit else leaf_gap)
+                                 bytes(BLOCK) + left + (DIRTY_BLOCK + leaf_gap[BLOCK:] if leaf_gap_edit else leaf_gap)
                                  + right + bytes(BLOCK))
                     elif leaves:
                         block_io(fd, 0, PREFIX + bytes(BLOCK))
@@ -685,6 +689,8 @@ if __name__ == '__main__':
                                              'block-read-leaves-gap-edit', 'block-read-leaves-gap-edit-overlap',
                                              'block-read-leaves-gap-edit-plain',
                                              'block-read-leaves-wide-gap', 'block-read-leaves-gap-plain',
+                                             'block-read-leaves-wide-gap-overlap', 'block-read-leaves-wide-gap-edit-overlap',
+                                             'block-read-leaves-wide-gap-edit-plain', 'block-read-leaves-three-gap',
                                              'block-read-leaves-dirty',
                                              'block-read-leaves-dirty-overlap', 'block-read-leaves-dirty-plain',
                                              'block-read-leaves-zero-overlap', 'block-read-leaves-two-edits',

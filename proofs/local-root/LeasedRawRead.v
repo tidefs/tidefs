@@ -109,17 +109,24 @@ Qed.
    boundary must have a verified allocation and no overlapping edit. *)
 Definition read_across_volume_leaves block gap (left_clean right_clean : bool)
     (left right : option (list nat)) : option (list nat) :=
-  if left_clean && right_clean then read_volume_pair block gap left right else None.
+  if left_clean && right_clean && (gap <=? 2 * block) then
+    match left, right with
+    | Some a, Some b => Some (a ++ repeat 0 gap ++ b)
+    | _, _ => None
+    end
+  else None.
 
 Theorem cross_leaf_read_requires_both_exact_clean_slices block gap lc rc left right bytes :
   read_across_volume_leaves block gap lc rc left right = Some bytes ->
-  exists a b, lc = true /\ rc = true /\ (gap = 0 \/ gap = block) /\
+  exists a b, lc = true /\ rc = true /\ gap <= 2 * block /\
     left = Some a /\ right = Some b /\ bytes = a ++ repeat 0 gap ++ b.
 Proof.
   unfold read_across_volume_leaves.
-  destruct lc, rc; try discriminate.
-  intro H. apply volume_pair_returns_both_in_order in H as [a [b H]].
-  now exists a, b.
+  destruct lc, rc; simpl; try discriminate.
+  destruct (gap <=? block + (block + 0)) eqn:Bound; try discriminate.
+  apply Nat.leb_le in Bound.
+  destruct left as [a|], right as [b|]; try discriminate.
+  intro H. injection H as <-. exists a, b. repeat split; lia.
 Qed.
 
 (* The export borrow fixes the staged block until the read finishes.

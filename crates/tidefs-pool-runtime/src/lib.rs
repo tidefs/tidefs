@@ -3540,7 +3540,7 @@ impl PoolVolume {
     }
 
     /// Select up to two committed payloads. A read may cross one leaf boundary
-    /// with one allocation on each side, at most one hole block between them,
+    /// with one allocation on each side, at most two hole blocks between them,
     /// and at most one edit per leaf without masking either complete slice.
     /// Up to three edits can replace blocks in a single allocation. A lone
     /// leading edit can also supply a block before an allocation in that leaf.
@@ -3658,8 +3658,9 @@ impl PoolVolume {
         if left_end <= within || usize::from(left.start) * BLOCK > within {
             return Ok(None);
         }
+        const MAX_LEAF_GAP: usize = 2 * BLOCK;
         let left_gap = VOLUME_CHUNK_SIZE - left_end;
-        if left_gap > BLOCK {
+        if left_gap > MAX_LEAF_GAP {
             return Ok(None);
         }
         let right_len = len - first_len;
@@ -3673,7 +3674,7 @@ impl PoolVolume {
         let Some(right) = next.first() else { return Ok(None); };
         let right_start = usize::from(right.start) * BLOCK;
         let gap = left_gap + right_start;
-        if gap > BLOCK || right_start >= right_len || usize::from(right.end()) * BLOCK < right_len
+        if gap > MAX_LEAF_GAP || right_start >= right_len || usize::from(right.end()) * BLOCK < right_len
             || left.reference.object_key == right.reference.object_key
         {
             return Ok(None);
@@ -8339,7 +8340,7 @@ mod tests {
     }
 
     #[test]
-    fn prepared_volume_read_across_leaves_joins_one_hole_block() {
+    fn prepared_volume_read_across_leaves_joins_up_to_two_hole_blocks() {
         use volume_ranges::{BLOCK, BLOCKS};
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());
@@ -8363,7 +8364,13 @@ mod tests {
         volume.write_blocks(&pool, boundary - 2, &[3; BLOCK]).unwrap();
         volume.zero_blocks(&pool, boundary - 1, 1).unwrap();
         volume.flush(&mut pool).unwrap();
-        assert!(volume.prepare_local_export_read(&pool, boundary - 2, 4).unwrap().is_none());
+        let read = volume.prepare_local_export_read(&pool, boundary - 2, 4).unwrap().unwrap();
+        assert_eq!(read.read().unwrap().unwrap(), [[3; BLOCK], [0; BLOCK], [0; BLOCK], [6; BLOCK]].concat());
+        volume.write_blocks(&pool, boundary - 1, &[7; BLOCK]).unwrap();
+        volume.write_blocks(&pool, boundary, &[8; BLOCK]).unwrap();
+        let read = volume.prepare_local_export_read(&pool, boundary - 2, 4).unwrap().unwrap();
+        assert_eq!(read.read().unwrap().unwrap(), [[3; BLOCK], [7; BLOCK], [8; BLOCK], [6; BLOCK]].concat());
+        volume.zero_blocks(&pool, boundary - 1, 1).unwrap();
         volume.write_blocks(&pool, boundary, &[4; BLOCK]).unwrap();
         volume.flush(&mut pool).unwrap();
         let read = volume.prepare_local_export_read(&pool, boundary - 2, 3).unwrap().unwrap();
