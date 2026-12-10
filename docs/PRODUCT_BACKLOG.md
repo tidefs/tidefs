@@ -10,6 +10,13 @@ checks the release before publication, a surviving file across child creation,
 and exact state after export/reopen. The accounting and admission paths are
 unchanged.
 
+**Taken — release integration (b851), local named guest block handoff.**
+Exercise M4 with an ordinary `POOL/VOLUME`: host ublk seeds the volume, a
+real guest uses the same object via vhost-user-blk under local Pool custody,
+and ublk recovers it after guest disconnect. Enforce direct and inherited
+read-only authority in the guest. Scope: standalone local named volumes and
+shared guest transport, not clustered, native, or mounted-owner exports.
+
 **FUSE refuses live read-only changes on every attached filesystem.**
 Installed `tidefs/tidefs@453ace176222f5a4f4e76ecfb4c29424286a09db` accepted
 `access.readonly=on` on a mounted child and on its unmounted parent, then
