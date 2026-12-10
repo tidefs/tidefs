@@ -1541,6 +1541,12 @@ and after clean export and read-only reopen. Failed seeks at EOF returned
 checks passed, including on the debug build at `f8732bcbd` with immutable
 extent-map retention. This does not qualify FIEMAP or hardware power loss.
 
+**Taken — live-packs delivery agent, selective local reuse with an S3 mirror.**
+Check the live ublk follow worker under ext4 project quota. Preserve the
+unchanged verified pack across append and overwrite with a real gateway
+configured; replace only the changed pack. Keep whole-view upload and
+exact mirror verification. This does not claim remote retirement.
+
 **Local pack retirement retries a header read with S3 mirroring enabled.**
 The Linux follow worker keeps the exact local inode queued on an incomplete
 header read. Retrying does not authorize unlink: the original inode, link
