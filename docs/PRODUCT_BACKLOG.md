@@ -6357,6 +6357,11 @@ outside the requested block and reopened with exact bytes after restoration.
 Three warm timing pairs were mixed and too noisy to establish a latency gain.
 Receipt observations, relocation, and the on-disk format are unchanged.
 
+**Taken — Pool cache delivery, standalone warm read attribution:** separate
+map and receipt preparation, raw record verification, positioned member I/O,
+and the rest of the 4 KiB ublk read. Use the existing exact-byte workload;
+do not change admission, receipt checks, or carrier behavior.
+
 The warm zvol alone still fails the timing noise gate on shared Linux QA.
 Four batches of 4,096 exact direct reads each used a 512 KiB working set,
 4 KiB volume blocks, checksums on, compression off, and `sync=standard`.
