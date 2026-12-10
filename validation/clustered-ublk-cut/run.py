@@ -185,6 +185,7 @@ def stage(opts, pool, dataset, genesis, tmp):
                                       f'host_ram={opts.reader_host_ram if slot == 6 or (opts.ram_contention and slot in (7, 8)) else "none"}\n'
                                       f'cache_return_check={int(opts.cache_return_check or opts.reader_host_ram.startswith("fuse-"))}\n'
                                       f'ram_contention={int(opts.ram_contention)}\n'
+                                      f'ram_reader_loss={int(opts.ram_reader_loss)}\n'
                                       f'source_remote={remote if opts.rxe_root else 0}\n'
                                       f'reader3={RAM_READERS[2]}\nreader4={RAM_READERS[3]}\n'
                                       f'reader5={RAM_READERS[4]}\nreader6={RAM_READERS[5]}\n'
