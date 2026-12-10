@@ -15139,17 +15139,25 @@ and 61 full files; both still refused the first aligned 128 KiB write
 after successful truncate. A smaller funded handoff does not release a
 body inside the active replay window.
 
-**Taken — session three, switch the first replay boundary near pressure.**
-Try placing the first inventory at the far end of the still-unwritten
-append tail, before ordinary credit is exhausted. Keep the existing
-recovery reserve and the whole remaining funded publication in the new
-control window. This must not set aside fixed banks on an empty Pool.
-Only after the inventory is selected may a subsequent exact retirement
-and readback release older bodies. Keep the existing selectors, verifier,
-and Pool ownership. Do not credit a released extent until the ordinary
-Pool can place the body and its publication. Session five retains mounted
-retry policy; the bounded mapping and allocator-root design remains with
-its existing owner. Qualify through the repeated-copy and cold checks.
+**Not shipped — first raw replay split near pressure.** The private
+`b92238186` build stages the first inventory at the far end of the unwritten
+tail, with the existing reserve and 4 MiB of ordinary credit before it.
+The ordinary CLI/FUSE probe still filled 257,687,552 bytes and 61 files in
+both profiles, then refused the first aligned 128 KiB replacement.
+Both selector copies remained at serial generation 31 with no selected
+inventory, before and after the truncate. This trial did not cross the
+release boundary. It does not show that an activated split would enable
+refill: the branch also does not offer exact detached credit to the mounted
+admission path. Keep it off `master`.
+
+The next implementation needs a funded transition at an existing clean
+publication boundary available to ordinary copy, not a sync or sleep
+inserted in the fixture. The Pool must admit the whole publication from
+exact control placements and exact reusable extents after selection; the
+runtime must preserve already accepted claims. Do not rely on a coarse
+append-tail number to grant a detached body, or split off fixed banks.
+Session five retains the mounted retry and publication boundary; the
+bounded mapping and allocation-root work stays with its existing owner.
 
 **Not shipped — exact release and batched body reuse.** On a 64 MiB Linux
 loop member the private `2997d90b8` branch used ordinary Pool publication to
