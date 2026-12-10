@@ -16761,6 +16761,15 @@ attach from an unused local state path. A different enrolled writer read
 the original two blocks and wrote and read a third. The Rocq model and
 focused grant/queue test also passed.
 
+**Taken — session nine, rebuild a block voter's member disk:** from the
+exact original installed seed and the surviving voter journal, rebuild
+that slot's local member offline through `cluster volume-voter`. Do not
+start Raft, replace the journal, reset membership, or release a grant.
+Refuse missing or foreign journal authority without modifying the member;
+verify interrupted rebuild and exact I/O after returning to the same
+quorum. Scope: fixed canonical block voter startup, replay and its Linux
+carrier; not loss of the journal or voter credentials, FUSE, or eviction.
+
 **Taken — release integration agent:** qualify the first quorum-backed
 canonical FUSE mutation and readback. Use the same logical filesystem
 transaction and canonical member as the local carrier. Scope the first
