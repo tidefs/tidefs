@@ -7153,6 +7153,42 @@ mod tests {
     }
 
     #[test]
+    fn volume_map_point_selection_checks_unselected_rows() {
+        const HEADER: usize = 8 + 2 + 1 + 2;
+        const ENTRY: usize = 1 + 32 + 32;
+        let children: BTreeMap<_, _> = [2_u8, 63, 64, 128, 255].into_iter().map(|digit| {
+            (digit, ImmutableObjectRef {
+                object_key: ObjectKey::from_bytes32([digit; 32]),
+                digest: [digit ^ 1; 32],
+            })
+        }).collect();
+        let mut bytes = encode_volume_map_node(&VolumeMapNode { level: 1, children: children.clone() });
+        let seal = |bytes: &mut [u8]| {
+            let (body, checksum) = bytes.split_at_mut(bytes.len() - CHECKSUM_LEN);
+            checksum.copy_from_slice(blake3::hash(body).as_bytes());
+        };
+        // The historical decoder also accepts unique children out of order.
+        let (first, rest) = bytes[HEADER..].split_at_mut(ENTRY);
+        first.swap_with_slice(&mut rest[..ENTRY]);
+        seal(&mut bytes);
+        assert_eq!(decode_volume_map_node(&bytes).unwrap().children, children);
+        for digit in 0..=u8::MAX {
+            assert_eq!(select_volume_map_child(&bytes, 1, digit).unwrap(), children.get(&digit).copied());
+        }
+        assert!(select_volume_map_child(&bytes, 0, 63).is_err());
+        let mut damaged = bytes.clone();
+        damaged[HEADER + 4 * ENTRY + 1] ^= 1;
+        assert!(select_volume_map_child(&damaged, 1, 63).is_err());
+        // Duplicate an unselected digit after the selected row, with a valid checksum.
+        bytes[HEADER + 4 * ENTRY] = 128;
+        seal(&mut bytes);
+        for digit in [63, 127] {
+            assert!(matches!(select_volume_map_child(&bytes, 1, digit),
+                Err(PoolRuntimeError::InvalidVolume("volume-map node contains a duplicate child"))));
+        }
+    }
+
+    #[test]
     fn volume_map_depth_grows_shrinks_and_restores_across_radix_boundary() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
