@@ -51,7 +51,7 @@ def archive(src, dst):
 
 
 def certificates(out, readers=0):
-    # Filesystem and guest-node fixtures use voters and writers only.
+    # Kept for the distinct filesystem and guest-node fixtures that import it.
     def run(*cmd):
         quiet('openssl', *cmd, cwd=out, stderr=sp.DEVNULL)
     run('req', '-new', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
@@ -66,6 +66,35 @@ def certificates(out, readers=0):
         run('x509', '-req', '-in', 'leaf.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key',
             '-set_serial', str(serial), '-days', '7', '-extfile', 'leaf.ext', '-outform', 'DER', '-out', f'{name}.der')
         run('pkcs8', '-topk8', '-nocrypt', '-in', 'leaf.pem', '-outform', 'DER', '-out', f'{name}.key')
+
+
+def block_credentials(cli, out, readers):
+    # Each role gets its own request and key. Only the public request goes
+    # through the issuer, and only the leaf and the public CA go back.
+    def credential(*args):
+        quiet(cli, 'cluster', 'volume-credentials', *args)
+
+    offline, hosts = out / 'offline', out / 'hosts'
+    for location in (offline, hosts):
+        location.mkdir(mode=0o700)
+    ca = offline / 'ca'
+    credential('init-ca', ca, '--name', 'TideFS isolated block cut', '--days', '7')
+    shutil.copyfile(ca / 'ca.der', out / 'ca.der')
+    for prefix, role, count in (('v', 'consensus', 3), ('s', 'service', 3),
+                                ('w', 'holder', len(WRITERS)), ('r', 'frame-source', readers)):
+        for i in range(1, count + 1):
+            name = f'{prefix}{i}'
+            cert_role = 'holder' if prefix == 'r' and i % 2 == 0 else role
+            local = hosts / name
+            credential('request', local)
+            # The signer gets the public copy, not access to a node directory.
+            request = shutil.copyfile(local / 'request.der', offline / f'{name}.request.der')
+            issued = offline / name
+            credential('issue', issued, '--ca', ca, '--request', request,
+                       '--role', cert_role, '--days', '1',
+                       *(() if cert_role == 'holder' else ('--name', name)))
+            shutil.copyfile(issued / 'leaf.der', out / f'{name}.der')
+    return hosts
 
 
 def volume_deployment(report, certs, consensus, services, writers, readers=()):
@@ -147,7 +176,10 @@ def stage(opts, report, tmp):
     base_gz = tmp / 'base.gz'
     archive(base, base_gz)
     reader_count = 6 if opts.same_dataset_peer_ram else 2
-    certificates(certs, reader_count)
+    host_credentials = block_credentials(opts.cli, certs, reader_count)
+
+    def stage_key(name, destination):
+        shutil.copyfile(host_credentials / name / 'private.key', destination)
     deployment = volume_deployment(report, Path('/cert'),
         [f'192.0.2.{i}:19201' for i in range(1, 4)], [f'192.0.2.{i}:19202' for i in range(1, 4)],
         WRITERS, READERS[:reader_count] if opts.rxe_root else ())
@@ -174,12 +206,12 @@ def stage(opts, report, tmp):
                                (SUCCESSOR_SOURCE, f'192.0.2.{SUCCESSOR_SOURCE}', 5, 6, '/state/reader6')))
             for src, addr, sender, sink, state in routes:
                 if slot == src:
-                    shutil.copyfile(certs / f'r{sender}.key', role / f'cert/r{sender}.key')
+                    stage_key(f'r{sender}', role / f'cert/r{sender}.key')
                     source = {'quorum': quorum, 'source': credentials(sender), 'sink': route(sink, 6),
                               'local_gid': gid(slot), 'listen': f'{addr}:19203'}
                     (role / 'source.json').write_text(json.dumps(source))
                 if slot == 6:
-                    shutil.copyfile(certs / f'r{sink}.key', role / f'cert/r{sink}.key')
+                    stage_key(f'r{sink}', role / f'cert/r{sink}.key')
                     reader = {'quorum': quorum, 'reader': credentials(sink, state),
                               'source': route(sender, src), 'source_address': f'{addr}:19203',
                               'source_name': f'r{sender}', 'local_gid': gid(slot),
@@ -190,10 +222,10 @@ def stage(opts, report, tmp):
         if slot <= 3:
             (role / 'deployment.toml').write_text(deployment)
             for k, dest in [(f'v{slot}', 'peer.key'), (f's{slot}', 'service.key')]:
-                shutil.copyfile(certs / f'{k}.key', role / 'cert' / dest)
+                stage_key(k, role / 'cert' / dest)
         else:
             writer = slot - 3
-            shutil.copyfile(certs / f'w{writer}.key', role / 'cert/writer.key')
+            stage_key(f'w{writer}', role / 'cert/writer.key')
             config = {
                 **quorum,
                 'writer_id': WRITERS[writer-1], 'writer_incarnation': 1,

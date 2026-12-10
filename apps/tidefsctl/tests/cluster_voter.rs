@@ -456,6 +456,69 @@ fn cli_command() -> Command {
     )
 }
 
+#[test]
+fn block_credentials_are_local_and_never_overwrite_an_identity() {
+    use std::os::unix::fs::PermissionsExt;
+
+    fn credential(args: &[&str], out: &Path) -> std::process::Output {
+        cli_command()
+            .args(["cluster", "volume-credentials", args[0]])
+            .arg(out)
+            .args(&args[1..])
+            .output()
+            .unwrap()
+    }
+    fn success(output: std::process::Output) {
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let public_parent = dir.path().join("public");
+    fs::create_dir(&public_parent).unwrap();
+    fs::set_permissions(&public_parent, fs::Permissions::from_mode(0o755)).unwrap();
+    let refusal = credential(&["request"], &public_parent.join("wrong"));
+    assert!(!refusal.status.success());
+    assert!(String::from_utf8_lossy(&refusal.stderr).contains("expected an owner-only directory"));
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let signer = dir.path().join("signer");
+    let request = dir.path().join("local");
+    let signed = dir.path().join("issued");
+    success(credential(&["init-ca", "--name", "isolated signer"], &signer));
+    success(credential(&["request"], &request));
+    assert_eq!(fs::metadata(&request).unwrap().permissions().mode() & 0o777, 0o700);
+    let key_path = request.join("private.key");
+    assert_eq!(fs::metadata(&key_path).unwrap().permissions().mode() & 0o777, 0o600);
+    let key = fs::read(&key_path).unwrap();
+    let public = fs::read(request.join("request.der")).unwrap();
+    assert!(!credential(&["request"], &request).status.success());
+    assert!(fs::read(&key_path).unwrap() == key, "private key changed");
+    assert_eq!(fs::read(request.join("request.der")).unwrap(), public);
+
+    let transfer = dir.path().join("transfer.der");
+    let mut damaged = public.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(&transfer, damaged).unwrap();
+    let issue = ["issue", "--ca", signer.to_str().unwrap(), "--request", transfer.to_str().unwrap(),
+        "--role", "service", "--name", "voter1.example.net"];
+    let rejected = credential(&issue, &signed);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("invalid signed certificate request"));
+    assert!(!signed.exists());
+
+    fs::write(&transfer, public).unwrap();
+    success(credential(&issue, &signed));
+    let leaf = fs::read(signed.join("leaf.der")).unwrap();
+    assert_eq!(fs::read_dir(&signed).unwrap().count(), 1);
+    assert!(!credential(&issue, &signed).status.success());
+    assert_eq!(fs::read(signed.join("leaf.der")).unwrap(), leaf);
+
+    let second_ca = dir.path().join("wrong-ca");
+    success(credential(&["init-ca", "--name", "other signer"], &second_ca));
+    fs::copy(second_ca.join("ca.der"), signer.join("ca.der")).unwrap();
+    let rejected = credential(&issue, &dir.path().join("wrong"));
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("key does not match"));
+}
+
 #[cfg(feature = "block-volume")]
 #[path = "cluster_voter/ublk.rs"]
 mod ublk;
