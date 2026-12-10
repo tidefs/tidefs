@@ -166,6 +166,15 @@ impl Owner {
             Holder::start(&self.dir, self.scope, self.roots, self.chain, self.key)?,
         ))
     }
+    #[cfg(all(feature = "block-volume", target_os = "linux"))]
+    pub fn recover_return(self, grant: Nz) -> io::Result<(Client, tidefs_delegation_rpc::ReturnPermit)> {
+        let permit = tidefs_delegation_rpc::ReturnPermit::recover(
+            &self.dir, self.scope, grant, self.roots, self.chain, self.key,
+        )
+        .map_err(|e| io::Error::new(e.kind(), format!("no valid checkpoint for grant {grant}: {e}")))?;
+        Ok((self.client, permit))
+    }
+
     pub fn rdma_identity(&self) -> io::Result<tidefs_rdma_stage::peer::Identity> {
         tidefs_rdma_stage::peer::Identity::new(
             self.roots.clone(),
@@ -272,8 +281,17 @@ pub(super) async fn return_serial(
                 Err(e) => return Err(e),
             }
         };
-        stage = "confirm exact return";
+        let block = client.volume_bytes() != 0;
+        let mut checkpoint = block;
         loop {
+            if checkpoint {
+                stage = "checkpoint drained return";
+                let saved = permit.clone();
+                tokio::task::spawn_blocking(move || saved.checkpoint())
+                    .await.map_err(io::Error::other)??;
+                checkpoint = false;
+            }
+            stage = "confirm exact return";
             match route(slot, async |id| client.finish_return(id, &permit).await).await {
                 Ok((_, committed)) => return Ok(committed.get()),
                 Err(e) if routing_error(&e) => (),
@@ -291,6 +309,7 @@ pub(super) async fn return_serial(
                     {
                         slot = id;
                         permit = next;
+                        checkpoint = block;
                     }
                 }
                 Ok((_, None)) => return Err(io::Error::other("holder has not drained")),

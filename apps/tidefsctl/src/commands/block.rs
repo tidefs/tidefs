@@ -132,6 +132,16 @@ pub enum BlockCommand {
         quorum_config: PathBuf,
     },
 
+    /// Recover a drain checkpoint without attaching a reader (experimental).
+    #[cfg(all(target_os = "linux", feature = "cluster"))]
+    RecoverReaderReturn {
+        target: String,
+        #[arg(long)]
+        quorum_config: PathBuf,
+        #[arg(long)]
+        grant: std::num::NonZeroU64,
+    },
+
     /// Serve a quorum-owned writer to one local vhost-user-blk VMM.
     #[cfg(all(feature = "cluster", target_os = "linux", target_endian = "little"))]
     ClusterGuest {
@@ -262,6 +272,14 @@ pub fn handle_block(cmd: BlockCommand) {
             let _guard = super::authz::require_local_only("block attach-reader");
             if let Err(e) = quorum::attach_reader(&target, &quorum_config) {
                 eprintln!("tidefsctl block attach-reader: {e}");
+                process::exit(1);
+            }
+        }
+        #[cfg(all(target_os = "linux", feature = "cluster"))]
+        BlockCommand::RecoverReaderReturn { target, quorum_config, grant } => {
+            let _guard = super::authz::require_local_only("block recover-reader-return");
+            if let Err(e) = quorum::recover_reader_return(&target, &quorum_config, grant) {
+                eprintln!("tidefsctl block recover-reader-return: {e}");
                 process::exit(1);
             }
         }

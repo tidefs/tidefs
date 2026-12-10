@@ -186,13 +186,32 @@ impl Client {
         grant: Nz,
         voluntary: bool,
     ) -> io::Result<RecallPoll> {
+        let (scope, leaf) = h.principal();
+        let Some(recall) = self.recall_round(id, scope, leaf, grant, voluntary).await? else {
+            return Ok(RecallPoll::NoRecall);
+        };
+        h.recall(&recall)
+            .map(|permit| permit.map_or(RecallPoll::Draining, RecallPoll::Ready))
+            .map_err(|_| denied())
+    }
+
+    pub async fn renew_block_recall(&self, id: u64, permit: &ReturnPermit) -> io::Result<Recall> {
+        let (r, leaf) = permit.binding();
+        if !self.domain.canonical_volume() {
+            return Err(denied());
+        }
+        self.recall_round(id, r.scope, leaf, r.grant, true).await?.ok_or_else(bad)
+    }
+
+    async fn recall_round(
+        &self, id: u64, scope: Scope, leaf: &rustls::pki_types::CertificateDer<'_>, grant: Nz, voluntary: bool,
+    ) -> io::Result<Option<Recall>> {
         let (call, reply_kind) = if voluntary {
             (ASK, ROUND)
         } else {
             (POLL, POLLED)
         };
         let p = self.recall_peer(id)?;
-        let (scope, leaf) = h.principal();
         if (scope.pool, scope.dataset, leaf) != (self.domain.pool, self.domain.dataset, &self.leaf)
         {
             return Err(denied());
@@ -234,23 +253,18 @@ impl Client {
                 return Err(bad());
             }
             if !voluntary && b[32..].iter().all(|&x| x == 0) {
-                return Ok(RecallPoll::NoRecall);
+                return Ok(None);
             }
             if nz(&b, 40)? != Nz::MIN {
                 return Err(bad());
             }
-            h.recall(&Recall {
+            Ok(Some(Recall {
                 scope,
                 grant,
                 term: nz(&b, 32)?,
                 config: Nz::MIN,
                 correlation: nz(&b, 48)?,
-            })
-            .map(|permit| match permit {
-                Some(p) => RecallPoll::Ready(p),
-                None => RecallPoll::Draining,
-            })
-            .map_err(|_| denied())
+            }))
         })
         .await
         .map_err(|_| io::ErrorKind::TimedOut)?

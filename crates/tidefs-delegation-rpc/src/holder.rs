@@ -262,7 +262,7 @@ impl Holder {
         }
         Ok(Some(ReturnPermit {
             record: r.clone(),
-            outbox: Some(self.outbox.clone()),
+            custody: ReturnCustody::Live(self.outbox.clone()),
             leaf: self.leaf.clone(),
             tls: self.tls.clone(),
         }))
@@ -385,10 +385,15 @@ impl Use<'_> {
 /// replayed on a fresh connection after an unknown delivery outcome.
 #[derive(Clone)]
 pub struct ReturnPermit {
-    outbox: Option<Arc<Outbox>>,
+    custody: ReturnCustody,
     leaf: CertificateDer<'static>,
     record: Recall,
     tls: Arc<ClientConfig>,
+}
+#[derive(Clone)]
+enum ReturnCustody {
+    Live(Arc<Outbox>),
+    Saved(Arc<Outbox>),
 }
 impl ReturnPermit {
     /// Immutable identity of a return that already passed the local drain gate.

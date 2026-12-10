@@ -373,6 +373,21 @@ fn checkpoint_binds_record_holder_key_and_burned_incarnation() {
     assert!(saved(scope, &other).is_err());
     assert!(recover(scope, nz(5), &me).is_err());
     assert!(recover(scope, r.grant, &other).is_err());
+    let next = Recall {
+        correlation: nz(later.correlation.get() + 1),
+        term: nz(later.term.get() + 1),
+        ..later.clone()
+    };
+    assert!(p.renew_checkpoint(next.clone()).is_err());
+    assert!(replay.renew_checkpoint(later.clone()).is_err());
+    assert!(replay.renew_checkpoint(Recall { grant: nz(5), ..next.clone() }).is_err());
+    assert!(replay.renew_checkpoint(Recall {
+        scope: Scope { incarnation: nz(2), ..scope }, ..next.clone()
+    }).is_err());
+    let renewed = replay.renew_checkpoint(next.clone()).unwrap();
+    assert_eq!(renewed.binding(), recover(scope, r.grant, &me).unwrap().binding());
+    assert_eq!(renewed.binding().0, &next);
+    assert!(p.checkpoint().is_err());
     let entries = || fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().path());
     let slot = entries()
         .find(|p| p.extension().unwrap() == "returned")

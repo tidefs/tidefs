@@ -232,6 +232,29 @@ struct ReaderConfig {
 }
 
 #[cfg(target_os = "linux")]
+pub(super) fn recover_reader_return(target: &str, path: &Path, grant: Nz) -> io::Result<()> {
+    let config: ReaderConfig = serde_json::from_slice(&read_der(path, true)?)?;
+    let (client, permit) = config.quorum.open(target, config.reader)?.recover_return(grant)?;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let (_, committed) = rt.block_on(async {
+        let first = route(1, async |slot| client.finish_return(slot, &permit).await).await;
+        let Err(first) = first else { return first };
+        let (slot, recall) = match route(1, async |slot| client.renew_block_recall(slot, &permit).await).await {
+            Ok(round) => round,
+            Err(_) => return Err(first),
+        };
+        if &recall == permit.binding().0 {
+            return Err(first);
+        }
+        let next = tokio::task::spawn_blocking(move || permit.renew_checkpoint(recall))
+            .await.map_err(io::Error::other)??;
+        route(slot, async |id| client.finish_return(id, &next).await).await
+    })?;
+    println!("reader return confirmed: grant {grant} committed at index {committed}");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 pub(super) fn attach_reader(target: &str, path: &Path) -> io::Result<()> {
     use super::super::quorum_holder::{acquire_reader, check_address};
     use tidefs_block_volume_adapter_daemon::delegated_device::{PeerSource, ReaderDevice};
