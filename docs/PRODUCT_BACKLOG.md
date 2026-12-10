@@ -12364,12 +12364,52 @@ These are short nested-VM samples, not release acceptance.
 Paired log SHA-256 `4cfb7c73070bb391e167c6df6656a1402cc860ab3241e5424ab171a7eea54858`.
 Clean, cut and fault log SHA-256 `9254367108ffb151594a3e38e09b8b0686859f22bc247924bd93de51c707c8f5`.
 
-**Taken — release integration (b851), native replayable checkpoint intent readback.**
-Try joining the reads of the two exact acknowledged intent prefixes when
-folding the existing native block replayable window. Retain byte equality
-for both copies of every intent, fence on any mismatch or I/O failure,
-and keep the existing staging, graph checks, and barriers. Compare paired
-clean and cut runs; do not extend ordinary Pool replay or receipt selection.
+### M3/M7: reading the native intent prefix in two runs did not help
+
+Keep the current replayable checkpoint. The unshipped candidate replaced
+48 lower-file reads at a full 24-intent window with two 192 KiB reads.
+It compared both complete copies against the same encoded intents, reused
+existing scratch, and changed neither the format nor the graph scans or
+barriers. `NativeIntentPrefixReadback.v` passed Coq 8.20.1 compilation and
+kernel recheck for exact paired equality and bank bounds. All ten focused
+Rust tests passed, including damaged slots and short I/O.
+
+| Median | Unchanged native | Candidate | OpenZFS |
+| --- | ---: | ---: | ---: |
+| Clean run, write throughput (MiB/s) | 6.831 | 6.874 | 9.673 |
+| Clean checkpoint and backing sync (ms) | 19.991 | 20.005 | 6.618 |
+| VM cut run, write throughput (MiB/s) | 6.847 | 6.813 | 9.616 |
+| VM cut run, write p95 (ms) | 0.400 | 0.382 | 0.461 |
+
+Each comparison used the same Nix-installed CLI and Ubuntu Linux
+`7.0.0-44-generic` in KVM. Its 48 serial `O_DIRECT|O_DSYNC` AIO writes
+ended with an explicit `fdatasync`. Each row includes six control,
+three candidate and nine OpenZFS trials, with control trials bracketing
+the candidate. All 36 trials verified all 2,048 blocks after a fresh
+boot; every clean native reopen matched the same selected digest.
+The candidate still missed the throughput target and did not shorten
+checkpoint. Do not retry intent read grouping as a checkpoint fix.
+These are nested-VM results, not physical-power or pinned-kernel qualification.
+
+When the fault fixture damaged the checksum in the last acknowledged slot
+of either copy, the checkpoint returned `EIO` and native reads and flushes
+remained fenced. A fresh ublk boot replayed the intact copy and verified
+all 2,048 blocks. The lower checkpoint-write and standalone-flush fault
+checks also passed. The backup-copy retry rebuilt the module from the
+same archive; its module hash differs, though its installed CLI and kernel
+hashes match the comparison.
+
+| Artifact | Exact identity |
+| --- | --- |
+| Control source | `tidefs/tidefs@475e63d257e7c6c17b15635c3995d9098e637fd0` |
+| Unshipped candidate source | `tidefs/tidefs@bf5c798be09e49bdc5b1d959e3e99140e20cb52e` |
+| Candidate source archive SHA-256 | `98ff316d547a05142c734866c8a017f287e9967465fcd64e463de9e5832b6ba2` |
+| Installed CLI NAR | `sha256-biJ5BKZCZz8fsITMaVuVEMaksKD+1Wkd4TlPhxtTdck=` |
+| Installed CLI SHA-256 | `1b84c97f140f2afad3cc457cb7fa95b42c8e9d3cc774d036bee13e2525a1ff0d` |
+| Comparison candidate module SHA-256 | `31b854f88071dbdd6db4aecff9914258539b8e306ffaf5e9a9f1a2adf632d881` |
+| Comparison control module SHA-256 | `f8e41a0feb0a39e9cce1a25bd15f24396b62b454620b5bd1c5cf00e1e1cdf24e` |
+| Backup fault module SHA-256 | `d2780f20b752b0b5a9946f541529bd39ba31435efe3604cec4afd714e2747d2c` |
+| Evidence manifest SHA-256 | `f60e2b161a0af96093ba5977bd5ddad07067e06f8594bf8f53274a5d77a8e275` |
 
 ### M3/M7: reduce scalar kernel digest work during verification
 
