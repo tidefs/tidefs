@@ -301,3 +301,65 @@ Print Assumptions neither_selector_can_advance_before_prepare.
 Print Assumptions first_selector_on_either_member_is_an_exact_choice.
 Print Assumptions overlapping_selection_without_a_durable_new_choice_keeps_previous.
 Print Assumptions overlapped_selection_ack_requires_both_verified_pairs.
+
+(* The final drain begins only after both local selector pairs and the
+   exact roster have been accepted. A pending obsolete-lifetime row
+   was sealed with the prepare. Attaching the exact selected receipt to
+   that row does not decide the root or, by itself, reuse the old bytes.
+   The checked recovery guard below is distinct from acknowledgement:
+   one-sided final progress cannot change the selected graph or license
+   reclaim on the member whose row is still pending. *)
+Inductive handoff_row := Pending | ExactAttachment | InvalidAttachment.
+Definition may_consume_handoff roster_exact row :=
+  roster_exact && match row with ExactAttachment => true | _ => false end.
+
+Record drain_member := {
+  durable_choice : selector_cursor;
+  obsolete_row : handoff_row;
+}.
+
+(* The restricted drain only advances the receipt-bound row on this
+   member. An interrupted or failed drain can keep the row pending;
+   a successful durability result is checked separately below. *)
+Definition drain_member_step (attached : bool) member :=
+  {| durable_choice := durable_choice member;
+     obsolete_row := if attached then ExactAttachment else obsolete_row member |}.
+
+Definition recover_after_final_drain a b left right :=
+  recover_direct_mirror (durable_choice left) (durable_choice right) a b.
+
+Theorem one_sided_final_progress_does_not_change_the_selected_graph
+    a b left right (advance_left attached : bool) :
+  let after := if advance_left
+    then (drain_member_step attached left, right)
+    else (left, drain_member_step attached right) in
+  recover_after_final_drain a b (fst after) (snd after) =
+  recover_after_final_drain a b left right.
+Proof. destruct advance_left; reflexivity. Qed.
+
+Theorem reclaim_lag_does_not_authorize_reuse localselected row :
+  may_consume_handoff localselected row = true ->
+  localselected = true /\ row = ExactAttachment.
+Proof. destruct localselected, row; simpl; intros H; try discriminate; auto. Qed.
+
+Definition may_drain_mirror both_pairs roster_exact ceiling :=
+  both_pairs && roster_exact && ceiling.
+
+Definition may_ack_mirror_drain both_pairs roster_exact ceiling admitted joined left right :=
+  may_drain_mirror both_pairs roster_exact ceiling &&
+  may_consume_joins admitted joined left right.
+
+Theorem final_drain_requires_selected_roster_ceiling_and_both_verified_results
+    both_pairs roster_exact ceiling admitted joined left right :
+  may_ack_mirror_drain both_pairs roster_exact ceiling admitted joined left right = true ->
+  both_pairs = true /\ roster_exact = true /\ ceiling = true /\
+  (admitted = true -> joined = true) /\ left = Verified /\ right = Verified.
+Proof.
+  unfold may_ack_mirror_drain, may_drain_mirror. intros H.
+  repeat rewrite andb_true_iff in H. destruct H as [[[P R] C] J].
+  apply parallel_prepare_never_selects_with_unjoined_or_failed_work in J. tauto.
+Qed.
+
+Print Assumptions one_sided_final_progress_does_not_change_the_selected_graph.
+Print Assumptions reclaim_lag_does_not_authorize_reuse.
+Print Assumptions final_drain_requires_selected_roster_ceiling_and_both_verified_results.
