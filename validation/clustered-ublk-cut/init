@@ -138,6 +138,22 @@ create|reopen|reopen-minority|reopen-after-source|source)
     (voter "$@") || fail 'voter exited before scheduled cut'
     fail 'unexpected clean voter exit'
     ;;
+recover-ram-reader)
+    replay() { tidefsctl block recover-reader-return "$pool/$dataset" \
+        --quorum-config /reader-2.json --grant "$1"; }
+    echo 'CUT-RAM-RECOVERY-READY'
+    IFS=' ' read -r action grant </dev/ttyS0 && [ "$action" = REPLAY ] || fail 'missing saved grant'
+    set -- /state/private/*.returned
+    [ "$#" = 1 ] && [ -f "$1" ] || fail 'no saved drain on the original reader disk'
+    busybox cp "$1" /before || fail 'capture the original checkpoint'
+    if replay "$((grant+1))" >/wrong.log 2>&1; then fail 'wrong grant confirmed'; fi
+    grep -Fq 'no valid checkpoint for grant' /wrong.log || { cat /wrong.log; fail 'wrong grant not rejected locally'; }
+    replay "$grant" || fail 'renewed return did not reach quorum'
+    replay "$grant" || fail 'exact receipt could not be replayed'
+    ! busybox cmp -s /before "$1" || fail 'return used the superseded recall round'
+    [ ! -S /state/private/block.sock ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'recovery opened reader admission'
+    echo 'CUT-RAM-RECOVERY-RENEWED'
+    poweroff -f;;
 write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-ram-contention|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
@@ -287,6 +303,21 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
                         [ "$(stat -Lc '%d:%i' "$socket")" = "$endpoint" ] || fail 'noise reader attachment changed'
                     noise_pid=
                     echo 'CUT-RAM-NOISE-STOPPED';;
+                HOLD-DRAINED-RETURN)
+                    [ "$slot" = 6 ] && [ -z "$noise_pid" ] || fail 'wrong reader selected for drain cut'
+                    kill -TERM "$pid" || fail 'signal reader drain'
+                    if wait "$pid"; then cat /holder.log; fail 'held reader return unexpectedly confirmed'; fi
+                    cat /holder.log
+                    grep -Fq 'cache drained before grant return' /holder.log &&
+                        grep -Fq 'confirm exact return unconfirmed' /holder.log || fail 'reader did not reach return after drain'
+                    [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'drained reader left a device'
+                    set -- /state/private/*.returned
+                    [ "$#" = 1 ] && [ -f "$1" ] || fail 'no checkpoint of drained reader'
+                    grant=$(busybox sed -n 's/.*grant \([0-9][0-9]*\): confirm exact return unconfirmed.*/\1/p' /holder.log)
+                    [ -n "$grant" ] || fail 'no drained reader grant identity'
+                    echo "CUT-RAM-DRAIN-CHECKPOINT $grant"
+                    IFS= read -r _ </dev/ttyS0 || :
+                    fail 'drained reader kernel was not cut';;
                 RETURN-READER)
                     [ -z "$noise_pid" ] || fail 'noise still running at return'
                     kill -TERM "$pid" || fail 'signal reader'

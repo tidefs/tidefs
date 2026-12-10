@@ -275,6 +275,8 @@ class Lab:
         self.issue_flows = set()
         self.dropped_issues = Counter()
         self.return_flows = set()
+        self.hold_reader_returns = False
+        self.held_reader_return = set()
         self.return_cut = set()
         self.dropped_returns = Counter()
         self.write_flows = set()
@@ -312,7 +314,7 @@ class Lab:
             serial_input = mode in ('source', 'read-cut', 'read-leader-cut', 'read-minority',
                                     'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority',
                                     'read-fragment-cut', 'read-ram-contention', 'write-leader-cut', 'read-source-kill', 'read-connect-cut',
-                                    'read-source-return', 'read-reply-cut', 'read-fragment-recall', 'handoff-fragment')
+                                    'read-source-return', 'read-reply-cut', 'read-fragment-recall', 'handoff-fragment', 'recover-ram-reader')
             serial_input |= successor_probe
             p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if serial_input else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
@@ -354,6 +356,15 @@ class Lab:
                 self.dropped_issues[slot, dst_port] += 1
             return bool(payload or flags & 5)
         return False
+
+    def cut_reader_return(self, slot, dest, tcp):
+        src, dst, flags, payload = tcp
+        if slot != 6 or dest > 3 or dst != 19202:
+            return False
+        key = dest, src
+        if offers_alpn(payload, b'tidefs-return/1'):
+            self.held_reader_return.add(key)
+        return key in self.held_reader_return and bool(payload or flags & 1)
 
     def cut_return_reply(self, slot, dest, tcp):
         src, dst, flags, payload = tcp
@@ -515,7 +526,8 @@ class Lab:
                                 segment and self.observe_fragment_cut(dest, segment)):
                             continue
                         if tcp and ((self.opts.issue_cut and self.cut_issue_reply(slot, dest, tcp)) or
-                                    (self.opts.return_cut and self.cut_return_reply(slot, dest, tcp))):
+                                    (self.opts.return_cut and self.cut_return_reply(slot, dest, tcp)) or
+                                    (self.hold_reader_returns and self.cut_reader_return(slot, dest, tcp))):
                             continue
                         if tcp and self.opts.write_cut:
                             self.observe_write_call(slot, dest, tcp)
@@ -710,6 +722,43 @@ def ram_contention(lab):
 
     start(2, 6, 'allowed')
     probe(2, 6, 'READ-COLD', False)
+    if lab.opts.ram_drained_return:
+        probe(2, 6, 'READ-WARM', True)
+        lab.hold_reader_returns = True
+        command(6, 'HOLD-DRAINED-RETURN')
+        lab.wait('reader saved drain after removing cache and device',
+                 lambda: lab.has(6, 'CUT-RAM-DRAIN-CHECKPOINT'), 90)
+        require(lab.held_reader_return, 'no unsent reader return handshake')
+        grant = next(int(line.split()[-1]) for line in lab.lines[6]
+                     if line.startswith('CUT-RAM-DRAIN-CHECKPOINT '))
+        lab.take_down(6, cut=True)
+        require(lab.has(1, 'confirmed a fresh majority'), 'leader is not the independent voter')
+        lab.take_down(1, cut=True)
+        lab.wait('different leader after withholding the drained return',
+                 lambda: any(lab.has(v, 'confirmed a fresh majority') for v in (2, 3)), 90)
+        start(3, 7, 'bypassed')
+        probe(3, 7, 'READ-COLD', False)
+        probe(3, 7, 'READ-WARM', False)
+        lab.hold_reader_returns = False
+        lab.spawn(6, 'recover-ram-reader')
+        lab.wait('original reader booted without opening the device',
+                 lambda: lab.has(6, 'CUT-RAM-RECOVERY-READY'), 60, holders=(6,))
+        command(6, f'REPLAY {grant}')
+        lab.wait('saved reader return renewed and confirmed', lambda: 6 not in lab.vm, 90, holders=(6,))
+        indices = [m.group(1) for line in lab.lines[6] if (m := re.fullmatch(
+            f'reader return confirmed: grant {grant} committed at index (\\d+)', line))]
+        require(len(indices) == 2 and indices[0] == indices[1] and
+                lab.has(6, 'CUT-RAM-RECOVERY-RENEWED'), 'missing exact renewed checkpoint and receipt')
+        probe(3, 7, 'READ-AFTER-RETURN', False)
+        lab.spawn(1, 'source')
+        start(1, 8, 'allowed')
+        probe(1, 8, 'READ-COLD', False)
+        probe(1, 8, 'READ-WARM', True)
+        finish(8)
+        finish(7)
+        print(f'PASS: drained reader {grant} held its allowance until renewed return {indices[0]}; successor cached',
+              flush=True)
+        return
     start(3, 7, 'bypassed')
     probe(3, 7, 'READ-COLD', False)
     probe(2, 6, 'READ-WARM', True)
@@ -1480,7 +1529,11 @@ def main():
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
     parser.add_argument('--ram-reader-loss', action='store_true',
                         help='cut the admitted reader and replay voters before attaching its replacement')
+    parser.add_argument('--ram-drained-return', action='store_true',
+                        help='hold a drained return over election and use it to release the exact RAM charge')
     opts = parser.parse_args()
+    require(not opts.ram_drained_return or (opts.ram_contention and not (opts.ram_reader_loss or opts.ram_latency)),
+            '--ram-drained-return requires --ram-contention without another RAM scenario')
     require(not opts.ram_latency or opts.ram_contention, '--ram-latency requires --ram-contention')
     require(not opts.ram_reader_loss or (opts.ram_contention and not opts.ram_latency),
             '--ram-reader-loss requires --ram-contention without a timing workload')
