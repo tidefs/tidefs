@@ -66,11 +66,6 @@ pub(super) fn bad(why: &'static str) -> io::Error {
 }
 
 impl Quorum {
-    pub fn open(self, target: &str, credential: Credential) -> io::Result<Owner> {
-        let domain = self.domain(target)?;
-        self.open_domain(domain, credential)
-    }
-
     pub fn open_domain(self, domain: Domain, credential: Credential) -> io::Result<Owner> {
         if self.domain_values()? != (domain.root, domain.volume_bytes) {
             return Err(bad(
@@ -115,27 +110,6 @@ impl Quorum {
             .map_err(io::Error::other)?
             .as_bytes();
         Ok((root, self.volume_bytes))
-    }
-
-    fn domain(&self, target: &str) -> io::Result<Domain> {
-        let (p, d) = target
-            .split_once('/')
-            .ok_or_else(|| bad("cluster target requires POOL_ID/VOLUME_ID"))?;
-        let (pool, dataset) = (identity(p).map_err(bad)?, identity(d).map_err(bad)?);
-        let (root, volume_bytes) = self.domain_values()?;
-        let domain = Domain {
-            pool,
-            dataset,
-            root,
-            filesystem: false,
-            volume_bytes,
-        };
-        if volume_bytes == 0 || !volume_bytes.is_multiple_of(4096) || root == [0; 32] {
-            return Err(bad(
-                "expected a provisioned volume genesis and nonzero 4 KiB aligned capacity",
-            ));
-        }
-        Ok(domain)
     }
 }
 
@@ -448,12 +422,20 @@ impl Owner {
             incarnation: remote.incarnation,
             ..self.scope
         };
-        let gids = [local_gid.octets(), remote.gid.octets()];
-        if peer.holder == self.scope.holder
-            || !gids.iter().all(tidefs_rdma_stage::peer::valid_unicast_gid)
-        {
+        if peer.holder == self.scope.holder {
             return Err(bad("expected distinct holders and unicast RDMA GIDs"));
         }
-        Ok((peer, gids))
+        Ok((peer, paired_gids(local_gid, remote.gid)?))
     }
+}
+
+pub(super) fn paired_gids(
+    local: std::net::Ipv6Addr,
+    remote: std::net::Ipv6Addr,
+) -> io::Result<[[u8; 16]; 2]> {
+    let gids = [local.octets(), remote.octets()];
+    if !gids.iter().all(tidefs_rdma_stage::peer::valid_unicast_gid) {
+        return Err(bad("expected distinct holders and unicast RDMA GIDs"));
+    }
+    Ok(gids)
 }

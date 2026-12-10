@@ -200,17 +200,18 @@ def stage(opts, report, tmp):
                        'certificate': f'/cert/s{i}.der'} for i in (1, 2, 3)],
         }
         source_ip = SOURCE_TEST_IP if opts.source_connect_cut else f'192.0.2.{SOURCE_SLOT}'
+        readers = ''
         if opts.rxe_root:
             def credentials(i, state='/state/private'):
                 return {'id': READERS[i-1], 'incarnation': 1, 'certificate': f'/cert/r{i}.der',
                         'key': f'/cert/r{i}.key', 'state_dir': state}
             def route(i, slot):
                 return {'id': READERS[i-1], 'incarnation': 1, 'gid': gid(slot)}
-            routes = [(SOURCE_SLOT, source_ip, 1, 2, '/state/private')]
+            routes = [(SOURCE_SLOT, source_ip, 1, 2)]
             if opts.same_dataset_peer_ram:
-                routes.extend(((SECOND_SOURCE, f'192.0.2.{SECOND_SOURCE}', 3, 4, '/state/reader4'),
-                               (SUCCESSOR_SOURCE, f'192.0.2.{SUCCESSOR_SOURCE}', 5, 6, '/state/reader6')))
-            for src, addr, sender, sink, state in routes:
+                routes.extend(((SECOND_SOURCE, f'192.0.2.{SECOND_SOURCE}', 3, 4),
+                               (SUCCESSOR_SOURCE, f'192.0.2.{SUCCESSOR_SOURCE}', 5, 6)))
+            for src, addr, sender, sink in routes:
                 if slot == src:
                     stage_key(f'r{sender}', role / f'cert/r{sender}.key')
                     source = {'quorum': quorum, 'source': credentials(sender), 'sink': route(sink, 6),
@@ -218,10 +219,9 @@ def stage(opts, report, tmp):
                     (role / 'source.json').write_text(json.dumps(source))
                 if slot == 6:
                     stage_key(f'r{sink}', role / f'cert/r{sink}.key')
-                    reader = {'quorum': quorum, 'reader': credentials(sink, state),
-                              'source': route(sender, src), 'source_address': f'{addr}:19203',
-                              'source_name': f'r{sender}', 'local_gid': gid(slot),
-                              'socket': f'{state}/block.sock'}
+                    reader = {'source': READERS[sender-1], 'source_address': f'{addr}:19203',
+                              'source_name': f'r{sender}', 'source_gid': gid(src), 'local_gid': gid(slot)}
+                    readers += f'reader_{sink}_holder={READERS[sink-1]}\n'
                     if opts.reader_cache_frames is not None:
                         reader['cache_frames'] = opts.reader_cache_frames
                     (role / f'reader-{src}.json').write_text(json.dumps(reader))
@@ -240,7 +240,7 @@ def stage(opts, report, tmp):
                                       f'successor_source={SUCCESSOR_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'host_ram={opts.reader_host_ram if slot == 6 else "none"}\n'
                                       f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.same_dataset_peer_ram or opts.reader_host_ram.startswith("fuse-"))}\n'
-                                      f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n')
+                                      f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n' + readers)
         overlay = tmp / f'role-{slot}.gz'
         archive(role, overlay)
         with (tmp / f'boot-{slot}.gz').open('xb') as f:

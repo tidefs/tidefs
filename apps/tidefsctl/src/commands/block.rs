@@ -110,7 +110,7 @@ pub enum BlockCommand {
     #[cfg(all(feature = "cluster", target_os = "linux"))]
     AttachWriter {
         #[command(flatten)]
-        writer: super::cluster::quorum::block_deployment::WriterArgs,
+        writer: super::cluster::quorum::block_deployment::HolderArgs,
         /// Request recall and wait up to this many seconds for all grants to return.
         #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..=600))]
         handoff_timeout: Option<u64>,
@@ -118,19 +118,13 @@ pub enum BlockCommand {
 
     /// Attach a fresh managed read-only clustered volume; cold blocks require native RDMA.
     #[cfg(all(target_os = "linux", feature = "cluster"))]
-    AttachReader {
-        /// Exact POOL_ID/VOLUME_ID (32 hex digits each).
-        target: String,
-        /// Private reader JSON with its voter roster and pinned source route.
-        #[arg(long, value_name = "PATH")]
-        quorum_config: PathBuf,
-    },
+    AttachReader(quorum::ReaderArgs),
 
     /// Serve a quorum-owned writer to one local vhost-user-blk VMM.
     #[cfg(all(feature = "cluster", target_os = "linux", target_endian = "little"))]
     ClusterGuest {
         #[command(flatten)]
-        writer: super::cluster::quorum::block_deployment::WriterArgs,
+        writer: super::cluster::quorum::block_deployment::HolderArgs,
     },
 
     /// Serve one read-only canonical volume to one local vhost-user-blk VMM.
@@ -254,12 +248,9 @@ pub fn handle_block(cmd: BlockCommand) {
             }
         }
         #[cfg(all(target_os = "linux", feature = "cluster"))]
-        BlockCommand::AttachReader {
-            target,
-            quorum_config,
-        } => {
+        BlockCommand::AttachReader(reader) => {
             let _guard = super::authz::require_local_only("block attach-reader");
-            if let Err(e) = quorum::attach_reader(&target, &quorum_config) {
+            if let Err(e) = quorum::attach_reader(reader) {
                 eprintln!("tidefsctl block attach-reader: {e}");
                 process::exit(1);
             }

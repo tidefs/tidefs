@@ -66,6 +66,10 @@ for word in $(cat /proc/cmdline); do
     esac
 done
 . /role.env
+reader() {
+    exec tidefsctl block attach-reader --deployment /deployment.toml --holder "$1" \
+        --private-key "/cert/r$2.key" --state-dir "$3" --socket "$3/block.sock" --rdma-route "/reader-$4.json"
+}
 links=0
 for p in /sys/class/net/*; do
     [ "${p##*/}" = lo ] && continue
@@ -293,7 +297,7 @@ write|write-leader-cut|write-minority|write-recall|write-successor|probe|probe-b
             busybox mount --bind /run/tidefs/other-policy /run/tidefs/cache-ram ||
                 fail 'install disposable bind-mounted policy'
         fi
-        tidefsctl block attach-reader "$pool/$dataset" --quorum-config "/reader-$source.json" 4<&- >/holder.log 2>&1 &
+        reader "$reader_2_holder" 2 /state/private "$source" 4<&- >/holder.log 2>&1 &
     fi
     pid=$!
     if [ "$mode" = read-idle-return ]; then
@@ -386,7 +390,7 @@ write|write-leader-cut|write-minority|write-recall|write-successor|probe|probe-b
                     echo 'CUT-DATASET-RAM-EXACT READ-BOTH';;
                 START-CONTENDER)
                     mkdir -m 700 /state/reader4
-                    tidefsctl block attach-reader "$pool/$dataset" --quorum-config "/reader-$second_source.json" >/contender.log 2>&1 &
+                    reader "$reader_4_holder" 4 /state/reader4 "$second_source" >/contender.log 2>&1 &
                     contender=$!
                     wait_reader "$contender" /contender.log bypassed ublkb1
                     echo 'CUT-DATASET-RAM-BYPASSED';;
@@ -395,7 +399,7 @@ write|write-leader-cut|write-minority|write-recall|write-successor|probe|probe-b
                     echo 'CUT-DATASET-RAM-OWNER-RETURNED';;
                 START-SUCCESSOR)
                     mkdir -m 700 /state/reader6
-                    tidefsctl block attach-reader "$pool/$dataset" --quorum-config "/reader-$successor_source.json" >/successor.log 2>&1 &
+                    reader "$reader_6_holder" 6 /state/reader6 "$successor_source" >/successor.log 2>&1 &
                     successor=$!
                     wait_reader "$successor" /successor.log reserved ublkb0
                     echo 'CUT-DATASET-RAM-REUSED';;

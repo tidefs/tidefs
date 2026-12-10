@@ -67,9 +67,9 @@ pub struct Args {
 
 #[cfg(feature = "block-volume")]
 #[derive(clap::Args, Debug)]
-pub struct WriterArgs {
+pub struct HolderArgs {
     #[command(flatten)]
-    identity: WriterIdentityArgs,
+    identity: HolderIdentityArgs,
     /// Existing absolute owner-only holder state directory
     #[arg(long)]
     state_dir: PathBuf,
@@ -79,14 +79,14 @@ pub struct WriterArgs {
 }
 
 #[derive(clap::Args, Debug)]
-struct WriterIdentityArgs {
+struct HolderIdentityArgs {
     /// Shared public TOML deployment used by the voters
     #[arg(long)]
     deployment: PathBuf,
-    /// Enrolled writer ID (32 hexadecimal digits)
+    /// Enrolled holder ID (32 hexadecimal digits)
     #[arg(long)]
     holder: String,
-    /// Local writer PKCS#8 private key (DER, owner-only)
+    /// Local holder PKCS#8 private key (DER, owner-only)
     #[arg(long)]
     private_key: PathBuf,
 }
@@ -94,7 +94,7 @@ struct WriterIdentityArgs {
 #[derive(clap::Args, Debug)]
 pub struct StatusArgs {
     #[command(flatten)]
-    identity: WriterIdentityArgs,
+    identity: HolderIdentityArgs,
     /// Output as JSON, including when quorum confirmation fails
     #[arg(long)]
     json: bool,
@@ -403,65 +403,86 @@ impl Validated {
     }
 }
 
-struct WriterIdentity {
+struct HolderIdentity {
     scope: Scope,
     chain: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
 }
 
 impl Validated {
-    fn writer(&self, args: &WriterIdentityArgs) -> io::Result<WriterIdentity> {
-        let id = identity(&args.holder).map_err(bad)?;
+    fn enrollment(&self, id: &str, role: Access) -> io::Result<&Enrollment> {
+        let id = identity(id).map_err(bad)?;
         let enrollment = self
             .holders
             .iter()
             .find(|row| row.holder.scope.holder == id)
-            .ok_or_else(|| bad("writer ID is absent from the deployment"))?;
-        if enrollment.maximum != Access::Write {
-            return Err(bad("the selected holder is not enrolled as a writer"));
+            .ok_or_else(|| bad("holder ID is absent from the deployment"))?;
+        if enrollment.maximum != role {
+            return Err(bad(match role {
+                Access::Read => "the selected holder is not enrolled as a reader",
+                Access::Write => "the selected holder is not enrolled as a writer",
+            }));
         }
+        Ok(enrollment)
+    }
+
+    fn holder(&self, args: &HolderIdentityArgs, role: Access) -> io::Result<HolderIdentity> {
+        let enrollment = self.enrollment(&args.holder, role)?;
         let private_key = key(&args.private_key)?;
         let chain = vec![enrollment.holder.leaf.clone()];
         let provider = rustls::crypto::ring::default_provider();
         rustls::sign::CertifiedKey::from_der(chain.clone(), private_key.clone_key(), &provider)
             .and_then(|cert| cert.keys_match())
-            .map_err(|e| {
-                configuration_error(
-                    "local writer private key does not match the enrolled certificate",
-                    e,
-                )
-            })?;
-        Ok(WriterIdentity {
+            .map_err(|e| configuration_error(
+                "local holder private key does not match the enrolled certificate", e,
+            ))?;
+        Ok(HolderIdentity {
             scope: enrollment.holder.scope,
             chain,
             key: private_key,
         })
     }
+
+    #[cfg(feature = "block-volume")]
+    fn owner(
+        self,
+        id: HolderIdentity,
+        state_dir: PathBuf,
+    ) -> io::Result<crate::commands::quorum_holder::Owner> {
+        crate::commands::quorum_holder::Owner::prepare(
+            self.domain, id.scope, self.services, self.roots, id.chain, id.key, state_dir,
+        )
+        .map_err(|e| configuration_error("local holder identity or state", e))
+    }
 }
 
 #[cfg(feature = "block-volume")]
-impl WriterArgs {
-    pub(in crate::commands) fn prepare(
+impl HolderArgs {
+    pub(in crate::commands) fn prepare_writer(
         self,
     ) -> io::Result<(crate::commands::quorum_holder::Owner, PathBuf)> {
-        use crate::commands::quorum_holder::Owner;
         let deployment = validate(&self.identity.deployment)?;
-        let WriterIdentity { scope, chain, key } = deployment.writer(&self.identity)?;
-        let Validated {
-            domain,
-            services,
-            roots,
-            ..
-        } = deployment;
-        let owner = Owner::prepare(domain, scope, services, roots, chain, key, self.state_dir)
-            .map_err(|e| configuration_error("local writer identity or state", e))?;
-        Ok((owner, self.socket))
+        let id = deployment.holder(&self.identity, Access::Write)?;
+        Ok((deployment.owner(id, self.state_dir)?, self.socket))
+    }
+
+    pub(in crate::commands) fn prepare_reader(
+        self,
+        source: &str,
+    ) -> io::Result<(crate::commands::quorum_holder::Owner, PathBuf, Scope)> {
+        let deployment = validate(&self.identity.deployment)?;
+        let id = deployment.holder(&self.identity, Access::Read)?;
+        let source = deployment.enrollment(source, Access::Read)?.holder.scope;
+        if id.scope == source {
+            return Err(bad("expected distinct reader and source holders"));
+        }
+        Ok((deployment.owner(id, self.state_dir)?, self.socket, source))
     }
 }
 
 pub(in crate::commands::cluster) fn status(args: StatusArgs) -> io::Result<bool> {
     let deploy = validate(&args.identity.deployment)?;
-    let WriterIdentity { scope, chain, key } = deploy.writer(&args.identity)?;
+    let HolderIdentity { scope, chain, key } = deploy.holder(&args.identity, Access::Write)?;
     let roster = roster_digest(&deploy.peers);
     let client = Arc::new(Client::new(
         deploy.domain,

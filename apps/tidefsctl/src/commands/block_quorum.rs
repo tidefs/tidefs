@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! The holder never imports Pool media. Its sole consumer endpoint owns a
 //! verified direct ublk descriptor, and a clean device close alone is not a return.
-use super::super::quorum_holder::{acquire, return_grant, wait_for_handoff, Credential, Quorum};
-use crate::commands::cluster::quorum::{block_deployment::WriterArgs, read_der};
+use super::super::quorum_holder::{acquire, return_grant, wait_for_handoff, paired_gids};
+use crate::commands::cluster::quorum::{block_deployment::HolderArgs, read_der};
 use serde::Deserialize;
 use std::{
     io,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
@@ -16,7 +16,7 @@ use tidefs_block_volume_adapter_daemon::{
 use tidefs_delegation_rpc::{Access, GrantOffer, Holder};
 use tidefs_pool_log::write_rpc::Client;
 
-pub(super) fn attach(writer: WriterArgs, handoff: Option<u64>) -> Result<(), String> {
+pub(super) fn attach(writer: HolderArgs, handoff: Option<u64>) -> Result<(), String> {
     launch_writer(
         writer,
         handoff,
@@ -29,7 +29,7 @@ pub(super) fn attach(writer: WriterArgs, handoff: Option<u64>) -> Result<(), Str
 }
 
 #[cfg(target_endian = "little")]
-pub(super) fn attach_guest(writer: WriterArgs) -> Result<(), String> {
+pub(super) fn attach_guest(writer: HolderArgs) -> Result<(), String> {
     launch_writer(
         writer,
         None,
@@ -40,14 +40,14 @@ pub(super) fn attach_guest(writer: WriterArgs) -> Result<(), String> {
 }
 
 fn launch_writer<S>(
-    writer: WriterArgs,
+    writer: HolderArgs,
     handoff: Option<u64>,
     log_prefix: &'static str,
     prepare: impl FnOnce(PathBuf) -> io::Result<S>,
     serve: impl FnOnce(S, &Client, &Holder, GrantOffer, u64, Arc<AtomicBool>) -> io::Result<()>,
 ) -> Result<(), String> {
     let result = (|| {
-        let (owner, socket) = writer.prepare()?;
+        let (owner, socket) = writer.prepare_writer()?;
         let endpoint = prepare(socket)?;
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -79,27 +79,32 @@ fn launch_writer<S>(
     result.map_err(|e: io::Error| e.to_string())
 }
 
+#[derive(clap::Args, Debug)]
+pub struct ReaderArgs {
+    #[command(flatten)]
+    holder: HolderArgs,
+    /// Private RDMA endpoint and GIDs for an enrolled frame source
+    #[arg(long)]
+    rdma_route: PathBuf,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg(target_os = "linux")]
-struct ReaderConfig {
-    quorum: Quorum,
-    reader: Credential,
-    source: super::super::quorum_holder::RoutePeer,
+struct ReaderRoute {
+    source: String,
     source_address: std::net::SocketAddr,
     source_name: String,
+    source_gid: std::net::Ipv6Addr,
     local_gid: std::net::Ipv6Addr,
-    socket: PathBuf,
     cache_frames: Option<usize>,
 }
 
-#[cfg(target_os = "linux")]
-pub(super) fn attach_reader(target: &str, path: &Path) -> io::Result<()> {
+pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
     use super::super::quorum_holder::check_address;
     use tidefs_block_volume_adapter_daemon::delegated_device::{PeerSource, ReaderDevice};
     use tidefs_cache_core::PeerReadReservation;
     use tidefs_delegation_rpc::VolumeCache;
-    let config: ReaderConfig = serde_json::from_slice(&read_der(path, true)?)?;
+    let config: ReaderRoute = serde_json::from_slice(&read_der(&args.rdma_route, true)?)?;
     let cache = VolumeCache::default();
     if let Some(limit) = config.cache_frames {
         cache.set_frame_limit(limit).map_err(|error| {
@@ -112,8 +117,8 @@ pub(super) fn attach_reader(target: &str, path: &Path) -> io::Result<()> {
     check_address(config.source_address)?;
     rustls::pki_types::ServerName::try_from(config.source_name.as_str())
         .map_err(io::Error::other)?;
-    let owner = config.quorum.open(target, config.reader)?;
-    let (source, gids) = owner.peer(&config.source, config.local_gid)?;
+    let (owner, socket, source) = args.holder.prepare_reader(&config.source)?;
+    let gids = paired_gids(config.local_gid, config.source_gid)?;
     let identity = owner.rdma_identity()?;
     const {
         assert!(VolumeCache::MAX_RETAINED_PAYLOAD_BYTES <= PeerReadReservation::PAYLOAD_BYTES);
@@ -133,7 +138,7 @@ pub(super) fn attach_reader(target: &str, path: &Path) -> io::Result<()> {
     }
     // Tuple fields drop in order even when attachment or drain fails.
     let cache_residency = (cache, reservation);
-    let endpoint = ManagedEndpoint::bind(config.socket)?;
+    let endpoint = ManagedEndpoint::bind(socket)?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

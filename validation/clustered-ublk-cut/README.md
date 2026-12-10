@@ -246,26 +246,30 @@ both ends of its private link; the source and sink pin those trusted GIDs.
 The fixture enrolls two separate read-only leaves on all three voters. Voter
 2 starts `cluster volume-voter --frame-source-config /source.json` when it reopens
 its original disk. The source stages from that voter's applied Pool. The
-reader VM starts `block attach-reader POOL_ID/DATASET_ID --quorum-config …`;
-its managed socket owns the only consumer descriptor. The runner requires
-exact data, bidirectional RoCEv2 traffic, device and socket retirement, and
-separate committed sink and source returns. Without `--handoff`, it sends `SIGTERM` to the source voter after the sink
-exits.
+reader VM starts `block attach-reader` with the same deployment bundle as the
+voters and writer. Its managed socket owns the only consumer descriptor.
+The runner requires exact data, bidirectional RoCEv2 traffic, device and
+socket retirement, and separate committed sink and source returns. Without
+`--handoff`, it sends `SIGTERM` to the source voter after the sink exits.
 
-On an operator network, use the actual pinned voter service addresses,
-leaves, DNS names and incarnations in `quorum.peers`. Configure the source
-with `quorum`, `source`, `sink`, `local_gid`, and `listen`; configure the
-reader with `quorum`, `reader`, `source`, `source_address`, `source_name`,
-`local_gid`, and `socket`. The fixture's `run.py` emits the schema and example
-values. The optional reader `cache_frames` sets the limit for retained peer
-payloads to 0–32 canonical frames (default 32). A 4 KiB block uses two
-frames. A zero limit leaves read verification in place but retains no payload
-for the next request. The limit excludes in-flight buffers and is per
-attachment, not a dataset-wide or node-wide quota. Each local
-`source`/`reader` credential specifies `id`, `incarnation`,
-`certificate`, `key`, and `state_dir`; a remote endpoint specifies `id`,
-`incarnation`, and `gid`. Keep local keys and state private and durable. Do
-not delete activation markers to retry or infer a return from process exit.
+```sh
+tidefsctl block attach-reader --deployment /etc/tidefs/volume/deployment.toml \
+  --holder "$reader_id" --private-key /etc/tidefs/private/reader.key \
+  --state-dir /var/lib/tidefs/reader --socket /var/lib/tidefs/reader/block.sock \
+  --rdma-route /etc/tidefs/private/reader-route.json
+```
+
+The owner-only route JSON has `source` (the read-only source holder ID),
+`source_address`, `source_name`, `source_gid`, and `local_gid`. The reader
+and source must be distinct read-only holders in the deployment. The
+optional `cache_frames` caps retained payloads at 0–32 canonical frames
+(default 32); a 4 KiB block uses two. Zero disables payload retention, not
+verification. The limit excludes in-flight buffers and applies per attachment.
+The source's separate configuration still takes `quorum`, `source`, `sink`,
+`local_gid`, and `listen`; its `quorum.peers` must describe the same three
+voter services. The fixture's `run.py` emits the JSON structures. Keep local
+keys and state private and durable. Do not delete activation markers to
+retry or infer a return from process exit.
 Control uses mutually authenticated TLS. Cold payloads require a working
 verbs route; there is no TCP payload fallback. RXE is not physical RNIC DMA
 qualification. An eight-block run is a smoke test, not a package or performance
