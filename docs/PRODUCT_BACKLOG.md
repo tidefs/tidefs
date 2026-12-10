@@ -935,6 +935,10 @@ not reply early, and direct readback and reopen verified exact bytes.
 A second edit, an edit in the gap, or a fully masked slice still uses the
 guarded path.
 
+**Taken — mounted ublk cross-leaf reads with one edit per leaf (snajpagent):**
+overlay one pending block on each of two pinned allocations. Preserve the
+guarded path for multiple edits on one side or a fully masked slice.
+
 **Mounted ublk reads disjoint from pending edits:** in the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
 FUSE synced during a held member read that stopped immediately before a
