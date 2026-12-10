@@ -245,6 +245,24 @@ Proof.
     split; intros H; try discriminate; auto.
 Qed.
 
+(* A previously private plan or an authenticated fresh leaf both supply an
+   exact source. Neither half can spend the grant or install on its own. *)
+Definition admit_captured_pair live current reserve left right old next :=
+  admit_private_pair (live && current) reserve left right old next.
+
+Theorem captured_pair_matches_guarded live reserve left right old next :
+  admit_captured_pair live true reserve left right old next =
+  admit_private_pair live reserve left right old next.
+Proof. unfold admit_captured_pair. now rewrite andb_true_r. Qed.
+
+Theorem captured_pair_refusal_keeps_both_leaves live current reserve left right old next :
+  current = false \/ live = false \/ reserve (left + right) = false ->
+  admit_captured_pair live current reserve left right old next = (old, false).
+Proof.
+  unfold admit_captured_pair, admit_private_pair.
+  intros [-> | [-> | ->]]; now rewrite ?andb_false_r.
+Qed.
+
 (* A zero/discard keeps a tombstone only when committed data exists at that
    block. Cancelling an edit over a hole removes it instead. *)
 Definition planned_zero (in_base : bool) : option (option nat) :=

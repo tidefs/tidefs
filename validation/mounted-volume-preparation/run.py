@@ -379,7 +379,8 @@ def scenario(cli, work, mode):
     plan_committed = mode.startswith('plan-committed-')
     plan_cross = mode.startswith('plan-cross-')
     plan_wide = mode.startswith('plan-wide-')
-    wide_kind = mode if mode in PLAN_WIDE_WRITES else 'plan-wide'
+    wide_kind = ('plan-wide-fresh' if mode.startswith('plan-wide-committed-') else
+                 mode if mode in PLAN_WIDE_WRITES else 'plan-wide')
     plan_zero = mode.startswith(('plan-discard-', 'plan-zeroout-'))
     zero_kind = mode.rsplit('-', 1)[0] if mode.endswith(('-serial', '-overlap', '-plain')) else mode
     zero_crossing = ZERO_CROSSING.get(zero_kind.rsplit('-', 1)[-1]) if plan_zero else None
@@ -943,6 +944,8 @@ if __name__ == '__main__':
                                              'plan-cross-clean',
                                              'plan-wide-serial', 'plan-wide-overlap', 'plan-wide-plain',
                                              'plan-wide-fresh', 'plan-wide-oversized',
+                                             'plan-wide-committed-serial', 'plan-wide-committed-overlap',
+                                             'plan-wide-committed-plain',
                                              'plan-discard-serial', 'plan-discard-overlap',
                                              'plan-discard-fresh', 'plan-discard-plain',
                                              'plan-zeroout-serial', 'plan-zeroout-overlap',

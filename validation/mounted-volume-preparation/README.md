@@ -77,7 +77,7 @@ Run `plan-empty-plain` without the gate to check the write and holes on reopen.
 
 With the same gate, use `plan-committed-serial` and `plan-committed-overlap`
 for the first edit to one committed leaf. `plan-cross-clean` still waits
-when both leaves require authentication. `plan-committed-plain` checks
+on the single-leaf-only candidate. `plan-committed-plain` checks
 the retained prefix, exact update, and holes on reopen.
 
 With the same gate, use `plan-cross-serial` on the baseline and
@@ -88,14 +88,21 @@ two-dirty-leaf case without instrumentation.
 Use `plan-cross-fresh` on the baseline and `plan-cross-fresh-overlap` on the
 candidate with only the first leaf dirty. The gate holds the dirty leaf
 scan; the fresh leaf's authentication still runs under the Pool lock.
-`plan-cross-clean` keeps both maps fresh, so FUSE still waits.
+`plan-cross-clean` keeps both maps fresh and was the guarded control on
+the single-leaf-only candidate.
 `plan-cross-fresh-plain` checks the mixed case without instrumentation.
 
 Use `plan-wide-serial` and `plan-wide-overlap` with `instrument.py SOURCE
 plan-wide` to hold private-map planning for one 256 KiB cross-leaf write.
-Only the first leaf is dirty. `plan-wide-fresh` and `plan-wide-oversized`
-(260 KiB) still hold the Pool lock during the scan. Use `plan-wide-plain`
+Only the first leaf is dirty. `plan-wide-oversized` (260 KiB) still holds
+the Pool lock during the scan. Use `plan-wide-plain`
 without instrumentation to check the full range after reopen.
+
+With `plan-wide`, use `plan-wide-committed-serial` on the single-leaf-only
+baseline and `plan-wide-committed-overlap` on the candidate. Both leaves
+start with committed data and no dirty edits. The write spans both leaves
+in one 256 KiB request; the 260 KiB control remains guarded. Use
+`plan-wide-committed-plain` for the uninstrumented reopen.
 
 For `plan-discard-serial` and `plan-zeroout-serial` on the baseline, and their
 `-overlap` counterparts on the candidate, instrument with `plan-zero`. The

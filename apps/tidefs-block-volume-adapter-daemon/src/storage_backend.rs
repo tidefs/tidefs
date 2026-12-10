@@ -905,11 +905,11 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
             (PoolVolumeOwner::Mounted(owner), volume) => {
                 let write = tidefs_pool_runtime::ClassifiedVolumeWrite::classify(payload);
                 let write = volume.plan_mounted_write(start_block, write);
-                let write = if self.clustered_authority.is_none() && write.can_capture_fresh_leaf() {
+                let write = if self.clustered_authority.is_none() && write.can_capture_fresh_leaves() {
                     let captured = {
                         let guard = owner.borrow();
                         guard.ensure_mutation_allowed("write Pool volume blocks").map_err(map_filesystem_error)?;
-                        write.capture_fresh_leaf(guard.pool_runtime()).map_err(map_pool_runtime_error)?
+                        write.capture_fresh_leaves(guard.pool_runtime()).map_err(map_pool_runtime_error)?
                     };
                     captured.prepare()
                 } else {
