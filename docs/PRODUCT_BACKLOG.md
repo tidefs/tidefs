@@ -7391,6 +7391,35 @@ the prior durable bytes and the failed block write left a hole.
 | Gate input list | `36e7f7a103a6c187bf3705736df4bba5f4ab793b9347e2ed8b8f55175844d7ae` |
 | Media and console manifest | `10720fe2589b75bf74cab73edd679d5bbfe12848b044b5e18838422a521fe794` |
 
+### M5: installed deployment generator and clustered recovery
+
+On the exact default package from `tidefs/tidefs@f6cee443`, both raw
+clustered ublk rows generated their public deployment with `cluster
+volume-create-deployment`. Three Linux voter VMs enrolled their copied
+seed, the writer synced and read back 8 or 1,024 exact blocks, and the
+fixture cut all three voters. A lone voter refused a fresh reader. After
+quorum returned, a separate reader verified every block over software RoCEv2
+and returned its grant, as did the frame source. The switch saw traffic in
+both directions. The newer reader deployment introduced in
+`tidefs/tidefs@c2bdd227` was not part of this package.
+
+The same CLI passed raw filesystem seed and enrollment, mounted minority
+refusal, and both lost-reply cuts. The minority and first-edit runs each
+recovered one committed edit at index 3. The second-edit run withheld the
+reply on the same authenticated stream as the first edit and stopped the
+leader before forwarding it. All three original members reopened with
+exactly two edits, ending at index 4. In all three rows the original open
+descriptor read the exact bytes after voter restart and a replacement
+holder verified the bytes and returned its grant. The earlier unqualified
+warm cut remains a separate result. These are VM cuts on one physical host,
+not physical power cuts or matched throughput results.
+
+| Remote artifact (`cluster-deployment-combined.ZeGodurC/recovery.aZtqCBHQ`) | SHA-256 |
+| --- | --- |
+| Installed `tidefsctl` | `e2b1511beaa92390236381a24660cad5299b1c6ce139a7a98560cad41c87f273` |
+| Validation inputs | `4c4ac04070fa005977f7c4520fc90adcd047088a05ee0e8edb7b70a0314af01d` |
+| All recovery rows and media and switch hashes | `bb8fc5029314cc893e6e6c1e9cfcb1b951c61e01594ccbe1f7fc7b7f8316ce73` |
+
 ### M5: clustered FUSE and ublk recovery after the mount command split
 
 The installed package from `fe7f82139a57d0719b50d756d0585a1d107a4273`
