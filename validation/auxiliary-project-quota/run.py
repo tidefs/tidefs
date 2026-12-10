@@ -37,7 +37,8 @@ RETIRE_HEADER = sys.argv[4:] == ['retire-header'] or HEADER_REFUSAL or HEADER_S3
 SHARED = sys.argv[4:] == ['shared-project']
 BUSY = sys.argv[4:] == ['busy-directory']
 ANONYMOUS = sys.argv[4:] == ['anonymous-stage']
-READONLY_TIER = sys.argv[4:] == ['readonly-tier']
+READONLY_S3 = sys.argv[4:] == ['readonly-tier-s3']
+READONLY_TIER = sys.argv[4:] == ['readonly-tier'] or READONLY_S3
 assert not sys.argv[4:] or any((RACE, REUSE, SHORT_REUSE, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, SHARED, BUSY,
                                ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER))
 ROOT = Path(ROOT)
@@ -103,7 +104,7 @@ class Volume:
             args = ['strace', '-D', '-f', '-qq', '-s', '120', '-e', 'trace=linkat',
                     '-e', 'inject=linkat:error=ENOSPC:when=2', '-o', link_trace, *args]
         if create_trace is not None:
-            args = ['strace', '-D', '-f', '-qq', '-y', '-e', 'trace=openat', '-o', create_trace, *args]
+            args = ['strace', '-D', '-ff', '-qq', '-y', '-e', 'trace=openat', '-o', create_trace, *args]
         env = None
         if gate is not None:
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-edquot.so'),
@@ -135,6 +136,7 @@ class Volume:
                 assert child.poll() is None, log.read_text()
                 return re.search(r'^tidefs ublk carrier: serving (/dev/ublkb\d+)$', log.read_text(), re.M)
             path = until(serving, log.read_text)[1]
+            self.pid = child.pid
             status = dict(line.split(':', 1) for line in Path(f'/proc/{child.pid}/status').read_text().splitlines())
             assert all(int(status[key], 16) & SYS_RESOURCE for key in ('CapEff', 'CapBnd')), status
             self.sysfs = Path('/sys/class/block', Path(path).name)
@@ -298,79 +300,101 @@ def shared_project(left, right):
           'waiting ublk device installed without write or reattach; both members reopened exact', flush=True)
 
 
+@contextlib.contextmanager
+def watch_readonly_create(pid):
+    # Use a private tracefs ring, not ptrace: follow must stay on the normal
+    # ublk execution path while curl children exit.
+    parent = Path('/sys/kernel/tracing/instances')
+    name = f'tidefs-pack-create-{os.getpid()}'
+    trace = parent / name
+    trace.mkdir()
+    active = trace / 'tracing_on'
+    try:
+        event = trace / 'events/syscalls/sys_exit_openat'
+        active.write_text('0')
+        tasks = Path(f'/proc/{pid}/task')
+        tids = [tid.name for tid in tasks.iterdir()
+                if (tid / 'comm').read_text().strip() == 'tidefs-pack-cop']
+        assert len(tids) == 1, 'expected one live pack-copy thread'
+        (event / 'filter').write_text(f'common_pid == {tids[0]} && ret == {-errno.EROFS}')
+        (event / 'enable').write_text('1')
+        active.write_text('1')
+        yield lambda: len(re.findall(r': sys_(?:exit_openat:|openat ->)', (trace / 'trace').read_text()))
+    finally:
+        active.write_text('0')
+        trace.rmdir()
+
+
 def readonly_tier(left, right):
     def remount(access):
         sp.run(['mount', '-o', f'remount,{access}', ROOT / 'tier'], check=True, timeout=15)
 
-    def refusals(trace, directory):
-        return sum(str(directory) in line and 'O_TMPFILE' in line and 'EROFS' in line
-                   for line in trace.read_text().splitlines())
+    def refusal_lines(trace, directory):
+        return [line for thread in trace.parent.glob(f'{trace.name}.*')
+                for line in thread.read_text().splitlines()
+                if str(directory) in line and 'O_TMPFILE' in line and 'EROFS' in line]
 
-    remount('ro')
-    restored = False
-    failure = None
-    try:
-        trace = ROOT / 'follow-create.trace'
-        with left.attached('readonly-tier', follow=True, create_trace=trace) as (a, alog):
-            seq = left.diskseq
-            until(lambda: refusals(trace, left.directory) >= 1, alog.read_text)
-            # ext4 suspends project quota queries during a read-only remount.
-            assert not left.packs()
-            exact(a, 0x21)
-            write(a, 0x56)
-            exact(a, 0x56)
-            try:
-                until(lambda: refusals(trace, left.directory) >= 2, alog.read_text)
-            except AssertionError as error:
-                failure = error
-            assert not left.packs()
-            remount('rw')
-            restored = True
-            assert left.diskseq == seq
-            exact(a, 0x56)
-            if not failure:
-                installed(left, a, 0x56)
-                assert left.diskseq == seq and quota(left.project) == 4 * BLOCK
-        if failure:
-            print(alog.read_text(), end='', flush=True)
-            raise failure
-        report = alog.read_text()
-        assert re.search(r'auxiliary pack read-only create refusals: (?:[2-9]|[1-9]\d+)\b', report), report
-        assert ' retired=1 ' in report and ' quota_bypasses=0 error=None' in report, report
-        assert not left.packs() and quota(left.project) == BLOCK
-    finally:
-        if not restored:
-            remount('rw')
+    snapshot = left.target + '@' + '1a' * 16
+    if READONLY_S3:
+        sp.run([CLI, 'snapshot', 'create', snapshot, *left.common], check=True, timeout=30)
+    with versity_gateway(READONLY_S3) as (mirror, remote):
+        remount('ro')
+        try:
+            trace = ROOT / 'oneshot-create.trace'
+            with right.attached('oneshot', pack_dir=right.directory, mirror=mirror, create_trace=trace) as (b, log):
+                until(lambda: refusal_lines(trace, right.directory), log.read_text)
+                exact(b, 0x32)
+                # Longer than the first follow retry delay.
+                time.sleep(2)
+            refused = refusal_lines(trace, right.directory)
+            assert len(refused) == 1, refused
+            assert 'read-only create refusals:' not in log.read_text()
+            assert 'Read-only file system' in log.read_text()
+            assert not right.packs()
 
-    remount('ro')
-    try:
-        # A requested copy or mirror is not an optional local-follow retry.
-        with tempfile.TemporaryDirectory(prefix='tidefs-mirror-') as credentials:
-            netrc = Path(credentials) / 'netrc'
-            netrc.write_text('machine 127.0.0.1 login fixture password fixture\n')
-            netrc.chmod(0o600)
-            mirror = ['--s3-region', 'us-east-1', '--s3-mirror', 'http://127.0.0.1:1/bucket',
-                      '--s3-netrc', netrc]
-            for tag, follow, opts in (('oneshot', False, ()), ('mirror', True, mirror)):
-                trace = ROOT / f'{tag}-create.trace'
-                with right.attached(tag, follow=follow, pack_dir=right.directory, mirror=opts,
-                                    create_trace=trace) as (b, log):
-                    until(lambda: refusals(trace, right.directory) >= 1, log.read_text)
-                    exact(b, 0x32)
-                    # Longer than the first local follow retry delay.
-                    time.sleep(2)
-                assert refusals(trace, right.directory) == 1, trace.read_text()
-                assert 'read-only create refusals:' not in log.read_text()
-                assert 'Read-only file system' in log.read_text()
-                assert not right.packs()
-    finally:
-        remount('rw')
+            with right.attached('readonly-sibling') as (b, _), left.attached(
+                'readonly-tier', follow=True, mirror=mirror, crash=READONLY_S3,
+            ) as (a, alog), watch_readonly_create(left.pid) as refused:
+                seq = left.diskseq, right.diskseq
+                until(lambda: refused() >= 1, alog.read_text)
+                # ext4 suspends project quota queries during a read-only remount.
+                assert not left.packs()
+                exact(a, 0x21)
+                write(a, 0x56)
+                exact(a, 0x56)
+                until(lambda: refused() >= 2,
+                      lambda: f'follow stopped retrying the read-only local create: {refused()} traced refusals')
+                assert not left.packs()
+                if remote is not None:
+                    assert not list(remote.glob('*.tpack'))
+                remount('rw')
+                successor = installed(left, a, 0x56)
+                assert left.packs() == {successor} and quota(left.project) == 4 * BLOCK
+                if remote is not None:
+                    mirrored_bytes(remote / successor.name, successor.read_bytes())
+                    assert list(remote.glob('*.tpack')) == [remote / successor.name]
+                exact(b, 0x32)
+                assert (left.diskseq, right.diskseq) == seq
+            if READONLY_S3:
+                assert left.packs() == {successor}, 'the owner must be killed, not drained'
+            else:
+                report = alog.read_text()
+                assert re.search(r'auxiliary pack read-only create refusals: (?:[2-9]|[1-9]\d+)\b', report), report
+                assert ' retired=1 ' in report and ' quota_bypasses=0 error=None' in report, report
+                assert not left.packs() and quota(left.project) == BLOCK
+        finally:
+            remount('rw')
     assert quota(right.project) == BLOCK
-
     for v, value in ((left, 0x56), (right, 0x32)):
         with v.attached('readonly-tier-reopen', readonly=True) as (disk, _):
             exact(disk, value)
-    print('PASS: read-only auxiliary tier recovered on the same ublk device; strict copies did not retry', flush=True)
+    if READONLY_S3:
+        sp.run([CLI, 'snapshot', 'rollback', snapshot, *left.common], check=True, timeout=30)
+        with left.attached('readonly-tier-snapshot', readonly=True) as (disk, _):
+            exact(disk, 0x21)
+        print('PASS: mirrored follow recovered from EROFS on the same ublk; exact cold live and snapshot', flush=True)
+    else:
+        print('PASS: local follow recovered from EROFS on the same ublk; strict copy did not retry', flush=True)
 
 
 def anonymous_stage(left, right):
