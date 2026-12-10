@@ -800,6 +800,8 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     prior = choices()
                     assert prior[0] == prior[1] and any(prior[0])
                     arm.touch()
+                    if accepted_cut:
+                        gate.with_suffix('.arm').touch()
                     held.stdin.write(b's')
                     held.stdin.flush()
                     if accepted_cut:
