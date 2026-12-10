@@ -180,6 +180,14 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
+**Taken — session 926a, authoritative canonical pack-bank unlink sync.**
+Retry a failed post-unlink directory sync under the same canonical ublk
+writer and current retained graph, keeping the old inode held and giving
+no reuse credit until the sync succeeds. Check fresh recycle control,
+conflicting-name refusal, same-attachment physical reuse and independent
+live/snapshot recovery. Does not cover ordinary Pool selector timing,
+auxiliary quotas, mounted namespace, native packs, or remote authority.
+
 **Native read-only pack-move release completion.** `c395dc6d1` completes
 the module's exact old file release before successful idle; `574d4065b`
 requires the same held allocation descriptor to allocate immediately after
