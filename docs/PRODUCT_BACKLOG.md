@@ -16734,14 +16734,21 @@ writer read both original blocks and wrote and read a third. The Rocq
 model, enrollment tests and cross-roster socket check passed. This does
 not change membership or fence a holder.
 
-**Taken — session nine, planned block holder retirement:** let an enrolled
-holder irrevocably surrender its own admission through `tidefsctl`. Apply the
-change in the existing block quorum reservation authority, serialized with
-acquisition. Refuse an outstanding grant or ticket; never release or fence
-anything. Verify refusal in a minority, exact retry after voter restart, and
-that the retired key cannot acquire while another enrolled holder reads the
-same data. Scope: one holder in one volume, not FUSE, cross-holder authority,
-replacement, or forced eviction.
+**Landed — session nine, planned block holder retirement:**
+`cluster volume-retire-holder` commits irreversible self-retirement in the
+same reservation log as acquisition. A live grant or queue ticket refuses;
+retirement releases neither. This is not holder replacement, eviction,
+cross-holder authority, or a change to FUSE.
+
+The installed build from `ec3ad8214` (CLI SHA-256
+`7d17f848036a54456f32a3c2508416c5ed9bd625bf2b062c6e447e2b2a7aeb03`)
+passed `--holder-retirement --blocks 2 --member-mib 192` across eight
+distinct Linux kernel boots. The live grant refused retirement and a
+minority could not confirm it. After majority commit and restart of all
+three voters, the same holder got the original receipt and could not
+attach from an unused local state path. A different enrolled writer read
+the original two blocks and wrote and read a third. The Rocq model and
+focused grant/queue test also passed.
 
 **Taken — release integration agent:** qualify the first quorum-backed
 canonical FUSE mutation and readback. Use the same logical filesystem
