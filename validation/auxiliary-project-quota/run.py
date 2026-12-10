@@ -17,7 +17,8 @@ RACE = sys.argv[4:] == ['race']
 DAMAGE = sys.argv[4:] == ['reuse-damaged']
 REUSE = sys.argv[4:] == ['reuse'] or DAMAGE
 FULL = sys.argv[4:] == ['full']
-assert not sys.argv[4:] or RACE or REUSE or FULL
+LINK_SPACE = sys.argv[4:] == ['link-space']
+assert not sys.argv[4:] or RACE or REUSE or FULL or LINK_SPACE
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -59,7 +60,7 @@ class Volume:
         return int((self.sysfs / 'diskseq').read_text())
 
     @contextlib.contextmanager
-    def attached(self, tag, follow=False, readonly=False, crash=False, gate=None):
+    def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -67,6 +68,9 @@ class Volume:
             args += ['--pack-copy-dir', self.directory, '--pack-bytes', '12288', '--pack-follow']
         if readonly:
             args += ['--read-only']
+        if link_trace is not None:
+            args = ['strace', '-D', '-f', '-qq', '-s', '120', '-e', 'trace=linkat',
+                    '-e', 'inject=linkat:error=ENOSPC:when=2', '-o', link_trace, *args]
         env = None
         if gate is not None:
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-edquot.so'),
@@ -344,6 +348,54 @@ def full_tier(left, right):
     print('PASS: full tier bypassed only the refused root; sibling and reopens exact', flush=True)
 
 
+def link_space(left, right):
+    trace = ROOT / 'left-links.log'
+    failure = None
+    with left.attached('link-space', follow=True, link_trace=trace) as (a, alog), \
+            right.attached('link-space', follow=True) as (b, blog):
+        old_a = installed(left, a, 0x21)
+        old_b = installed(right, b, 0x32)
+        seq = left.diskseq, right.diskseq
+        with old_a.open('rb') as pinned:
+            write(a, 0x45)
+            until(lambda: 'ENOSPC' in trace.read_text(), trace.read_text)
+            exact(a, 0x45)
+            try:
+                until(lambda: not old_a.exists(), alog.read_text)
+                assert not left.packs() and os.fstat(pinned.fileno()).st_nlink == 0
+                assert quota(21) == 4 * BLOCK
+            except AssertionError as error:
+                failure = error
+        if failure is None:
+            until(lambda: quota(21) == BLOCK, alog.read_text)
+            for _ in range(12):
+                exact(a, 0x45)
+                assert not left.packs()
+                time.sleep(0.04)
+        write(a, 0x78)
+        exact(a, 0x78)
+        if failure is None:
+            assert installed(left, a, 0x78) != old_a
+        assert_pack_reads(old_b, b, 0x32)
+        assert (left.diskseq, right.diskseq) == seq
+    report, sibling = alog.read_text(), blog.read_text()
+    print(report, sibling, sep='', end='', flush=True)
+    assert not left.packs() and not right.packs() and (quota(21), quota(22)) == (BLOCK, BLOCK)
+    for v, value in ((left, 0x78), (right, 0x32)):
+        with v.attached('link-space-reopen', readonly=True) as (disk, _):
+            exact(disk, value)
+    calls = [line for line in trace.read_text().splitlines() if 'linkat(' in line]
+    assert all('.tpack' in line for line in calls), calls
+    assert len(calls) >= 2 and ' = 0' in calls[0] and 'ENOSPC' in calls[1] and '(INJECTED)' in calls[1], calls
+    if failure:
+        assert len(calls) == 2 and ' space_bypasses=0 quota_bypasses=0 error=Some(' in report, (calls, report)
+        raise failure
+    assert len(calls) == 3 and ' = 0' in calls[2], calls
+    assert ' retired=2 ' in report and ' space_bypasses=1 quota_bypasses=0 error=None' in report, report
+    assert ' space_bypasses=0 quota_bypasses=0 error=None' in sibling, sibling
+    print('PASS: link refusal bypassed one root; successor, sibling and reopens exact', flush=True)
+
+
 left, right = Volume('a', '07', 21), Volume('b', '09', 22)
 for v, value in ((left, 0x21), (right, 0x32)):
     with v.attached('seed') as (disk, _):
@@ -355,6 +407,10 @@ for v, value in ((left, 0x21), (right, 0x32)):
 
 if FULL:
     full_tier(left, right)
+    sys.exit(0)
+
+if LINK_SPACE:
+    link_space(left, right)
     sys.exit(0)
 
 if REUSE:
