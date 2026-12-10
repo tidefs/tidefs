@@ -96,3 +96,49 @@ does not address the separate time before the application calls `fsync`.
 | Instrumented CLI (same source as above, plus private timing probes) | `09fa4cdbd51c44432a8abff6f79d6a93c9184f0c81b7406d49ed9ad488725d9c` |
 | Fixture | `4e17b73f7adc411cc00a8a627389aa8c82c7a4ede3e4a4764bd16dcfe917502d` |
 | Three-run log | `c7a835074480db04123db6d48178c8ba2c292b241d4557780d25f7ab56f61ec8` |
+
+## Framing versus copying into the append buffer
+
+Four more instrumented runs split the same append phase at the Store.
+Each framed 259 records, coalesced 258 into the contiguous append
+buffer, and wrote that buffer in one positioned write. Each exported
+and reopened the file and guard byte-exact.
+
+| Work inside append | Owner CPU range (ms) | Median owner CPU (ms) |
+| --- | ---: | ---: |
+| Build header, footer, and integrity trailer | 38.6–52.0 | 45.3 |
+| Reserve and fill the contiguous buffer, including the zero tail | 40.0–129.0 | 54.6 |
+| Write the coalesced buffer at its assigned offset | 7.0–7.0 | 7.0 |
+| Entire append phase | 145.9–240.8 | 161.3 |
+
+The probe accumulates per-record timings from the same thread's Linux
+`schedstat` using an open descriptor. Sampling adds work to this phase;
+its whole-phase cost cannot be compared directly with the earlier
+coarser probe. The unassigned time includes other Pool and Store work
+and instrumentation. The coalescing measurement includes allocation and
+page faults as well as copying; it does not isolate a `memcpy` cost.
+The positioned-write CPU measurement excludes the later durability
+barrier and cold verification. These are diagnostic runs, not a
+performance comparison or power-cut qualification.
+
+Do not move framing to another worker as the only change: that would
+leave the owner building the full contiguous buffer. First compare a
+bounded gather of the same frames and tail with the existing contiguous
+append. Keep the payload pinned through submission and terminal
+collection, and count descriptors, backing calls, and all retained
+bytes. Four slices per frame plus the tail would need 1,033 descriptors
+for this batch; the test guest reported an `IOV_MAX` of 1,024. The first
+comparison should pack adjacent framing bytes into small buffers and
+borrow the payload slices. If that still cannot cover the full batch,
+keep the current contiguous append rather than introduce split-window
+failure semantics just to avoid a copy. Test that a short or failed
+write cannot yield placement evidence. Keep one final tail check, the
+existing barrier, exact post-barrier readback, and the same selector.
+If the gather costs more than the copy it removes, keep the current
+append and look for smaller, measured savings within it.
+
+| Probe artifact | SHA-256 |
+| --- | --- |
+| Instrumented CLI (same source as above, plus Store phase probes) | `7f9140c8644f75c9a208acb518e57dfa29fd4a181b3b87854a54323e6fc7f325` |
+| Fixture | `082486f7755d4af806cc49139726bde7184eeb971a15b4cf80933d9dad5d7f7d` |
+| Four-run log | `0563e855e74c9c78ce73326696268b2b89448ddc11b07a0b4cb351be5f8eb864` |

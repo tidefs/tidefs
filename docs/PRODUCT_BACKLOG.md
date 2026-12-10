@@ -5669,9 +5669,14 @@ receipt; dirty close and provider-loss fencing stayed on their existing
 paths. The matched sample reduced close latency but remained well
 behind OpenZFS. See the [clean close controls and timing](../validation/performance/hosted-singleton/CLEAN-FLUSH.md).
 
-**Taken — snajpagent, streaming frame cost.** Attribute direct FUSE
-content-batch append time to frame construction, coalescing, and the
-positioned write. Leave checkpoint preparation and selection alone.
+**Streaming append cost is not all framing.** Four instrumented 16 MiB
+FUSE runs spent 39–52 ms of owner CPU building frames, 40–129 ms
+allocating and filling the append buffer, and about 7 ms issuing the
+positioned write. All four reopened exactly. Compare a bounded gather
+with the current contiguous append before moving framing alone. Keep
+the final tail, barrier, readback, and selector checks. See the
+[Store phase measurements](../validation/performance/hosted-singleton/DIRECT-INGEST.md#framing-versus-copying-into-the-append-buffer).
+No runtime change or performance acceptance.
 
 **Streaming ingest spends owner CPU in the append path.** In three
 instrumented 16 MiB FUSE runs, the file encoder used workers, while
