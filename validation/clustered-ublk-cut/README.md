@@ -322,13 +322,18 @@ tidefsctl cluster volume-learner --deployment "$deployment" replace \
 ```
 
 Exit `0` confirms a committed replacement, not current reachability. If the
-request exits `2` or the reply is lost, restore both voting majorities and
-retry the same saved operands. Do not select another slot or resume the
-volume to work around an unconfirmed outcome. Exit `3` means an expired
-readiness observation or a conflicting replacement; do not overwrite a
-pending intent. Once the journal records the intent, only that replacement
-can advance it. The joint configuration needs a majority of each voting
-set. The hold stays closed through both configurations.
+request exits `2` or the reply is lost, check `volume-maintenance status`:
+
+| Confirmed status | Action |
+| --- | --- |
+| `replacement=none` | No intent was applied at the reported position. Retry the saved request. If it returns exit `3` for an expired observation, confirm a new frontier under the same hold before retrying. |
+| `replacement=prepared` | Keep the hold in place and retry the exact saved operands. The original voting set still applies. |
+| `replacement=joint` | Restore a majority of **each** set and retry the exact saved operands. Neither set alone can complete the operation. |
+| `replacement=committed` | The successor voting set applies. Verify the exact intent and hold before resuming. |
+| Unconfirmed (exit `2`) | Restore connectivity and check again. Do not select another slot or resume around the unknown result. |
+
+Once the journal records the intent, only that replacement can advance it.
+The hold stays closed through both configurations.
 
 After confirmation, stop the retired daemon. Use `volume-maintenance
 status` to verify the hold through the successor quorum, then `resume
