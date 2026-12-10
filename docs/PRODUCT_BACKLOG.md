@@ -3286,6 +3286,30 @@ Whole-guest log SHA-256:
 Same-host loop log SHA-256:
 `bec0232e0c7d43c3244ea042e0348ec1486fbb88767d5b68d5d8534cc810e27d`.
 
+**Shipped — share unchanged directory rows across rollback views.**
+`9d6fcbc8e` retains immutable rows when copying an edited leaf. Replacing
+or removing a row cannot change a retained view. The page bytes, capacity
+limits, predecessor seal checks and sync policy are unchanged.
+
+Four fresh 8 GiB Linux loop carriers with Strict FUSE compared isolated
+release builds on `383796200`. Creating and syncing 158,192 names took
+30.466 / 28.973 / 27.816 / 29.960 s (control / new / new / control), a
+6.0% reduction in mean elapsed time. The wide directory's create and
+close phase fell from 24.00–24.40 s to 21.96–22.94 s; directory sync still
+took about 4.33 s. The first create and sync after writable reopen issued
+15 writes, 928 sectors and nine flushes in every arm. Two owner kills per
+arm recovered all 158,193 names and 128 MiB exactly. Each binary also
+recovered the other's 24,577 names and 128 MiB on loop after owner loss.
+The shipped source tree repeated the recovery with 58,193 names and
+128 MiB; CLI SHA-256:
+`d319378da9d2d0684b2c095aa6bdf2904623dd6901e0fabd3b8110ee669e337a`.
+
+The retained-row regression failed on the old directory implementation
+and passed on the new one. The indexed snapshot send/receive and directory
+fsync tests passed. Rocq rechecked the existing directory representation
+model, not the Rust row lifetimes or device I/O. This is a TideFS-only
+comparison, not the matched OpenZFS gate.
+
 **Not shipped — wide-directory predecessor retirement pass.** The private
 candidate uses the old row positions already found during authenticated
 successor validation to avoid a second lookup per predecessor key. It
