@@ -13412,6 +13412,12 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
+**Taken — session six, failed raw inventory publication.** Verify that a
+Store requiring reopen after a failed raw inventory transition closes ordinary
+Pool mutation admission and reports that state on live Linux ublk. Recover
+acknowledged bytes under a fresh owner. Do not change inventory placement,
+transaction ordering, or refused-target startup.
+
 **Reuse one post-publication receipt read on a direct raw member.**
 `992e5dc87` checks the same strict read for both decoded identity and exact
 wire bytes when the member has no configured or attached Store replicas.
