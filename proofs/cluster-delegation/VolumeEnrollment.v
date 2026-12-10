@@ -268,37 +268,38 @@ Record reservation_view := ReservationView {
   active_grants : list nat
 }.
 
-Definition volume_status (exact_writer : bool) (expected sealed : nat)
+Definition volume_status (exact_writer exact_operator : bool) (expected sealed : nat)
     (barrier : option nat) (view : reservation_view) : option reservation_view :=
   match barrier with
   | None => None
   | Some minimum =>
-      if exact_writer && (expected =? sealed) && (minimum <=? applied_position view)
+      if (exact_writer || exact_operator) && (expected =? sealed) && (minimum <=? applied_position view)
       then Some view else None
   end.
 
-Theorem volume_status_requires_current_quorum exact expected sealed barrier view answer :
-  volume_status exact expected sealed barrier view = Some answer ->
-  exact = true /\ expected = sealed /\
+Theorem volume_status_requires_current_quorum writer operator expected sealed barrier view answer :
+  volume_status writer operator expected sealed barrier view = Some answer ->
+  (writer = true \/ operator = true) /\ expected = sealed /\
   exists minimum, barrier = Some minimum /\ minimum <= applied_position answer /\ answer = view.
 Proof.
   unfold volume_status. destruct barrier as [minimum|]; [|discriminate].
   destruct (_ && _ && _) eqn:C; [|discriminate]. intros H; inversion H; subst view.
-  apply andb_true_iff in C as [C Hpos]. apply andb_true_iff in C as [Hwriter Hseal].
+  apply andb_true_iff in C as [C Hpos]. apply andb_true_iff in C as [Hrole Hseal].
+  apply orb_true_iff in Hrole.
   apply Nat.eqb_eq in Hseal. apply Nat.leb_le in Hpos.
-  split; [exact Hwriter|]. split; [exact Hseal|].
+  split; [exact Hrole|]. split; [exact Hseal|].
   exists minimum. split; [reflexivity|]. split; [exact Hpos|reflexivity].
 Qed.
 
-Theorem volume_status_unknown_is_not_empty exact expected sealed position :
-  volume_status exact expected sealed None (ReservationView position nil) = None.
+Theorem volume_status_unknown_is_not_empty writer operator expected sealed position :
+  volume_status writer operator expected sealed None (ReservationView position nil) = None.
 Proof. reflexivity. Qed.
 
-Definition inspect_only exact expected sealed barrier view :=
-  (volume_status exact expected sealed barrier view, view).
+Definition inspect_only writer operator expected sealed barrier view :=
+  (volume_status writer operator expected sealed barrier view, view).
 
-Theorem volume_status_never_releases_grants exact expected sealed barrier view :
-  snd (inspect_only exact expected sealed barrier view) = view.
+Theorem volume_status_never_releases_grants writer operator expected sealed barrier view :
+  snd (inspect_only writer operator expected sealed barrier view) = view.
 Proof. reflexivity. Qed.
 
 (* Installing an offline seed never writes an existing pool. The two label

@@ -186,12 +186,14 @@ Ordinary unbound Pool roots keep their existing format.
 
 ## Check committed reservations
 
-Run the check with any enrolled writer's credential. It does not start a
-holder, allocate a device, or require access to a voter journal.
+Run the check with the enrolled operator credential. It does not start a
+holder, allocate a device, or require access to a voter journal. You can
+also use an enrolled writer: replace `--operator` with `--holder "$WRITER_ID"`
+and use that writer's key on its own host.
 
 ```sh
 tidefsctl cluster volume-status --deployment /etc/tidefs/deployment.toml \
-  --holder "$WRITER_ID" --private-key /private/writer/private.key --json
+  --operator --private-key /private/operator/private.key --json
 ```
 
 Exit `0` reports `confirmed`, with the answering voter slot, applied

@@ -73,6 +73,17 @@ fn decode(b: &[u8], ticket: Nz) -> io::Result<Option<WriterWait>> {
     }))
 }
 impl Client {
+    /// Inspect canonical block reservations with the exact sealed operator
+    /// credential. Uses the same barrier and view as the writer query.
+    pub async fn operator_volume_reservations(
+        &self,
+        id: u64,
+        roster: [u8; 32],
+    ) -> io::Result<WriterWait> {
+        self.volume_reservations(id, super::acquire::operator_scope(&self.domain), roster)
+            .await
+    }
+
     /// Return one live canonical block reservation view for an enrolled
     /// writer, after confirming the expected voter roster and a fresh majority.
     /// Uses the credential directly without starting a holder or consuming an attempt.

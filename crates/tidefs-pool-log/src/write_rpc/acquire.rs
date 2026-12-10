@@ -63,7 +63,7 @@ pub enum MaintenanceReply {
     Busy,
     Stale,
 }
-fn operator_scope(d: &Domain) -> Scope {
+pub(super) fn operator_scope(d: &Domain) -> Scope {
     // Not a holder identity. Authentication uses only the sealed operator leaf.
     Scope { pool: d.pool, dataset: d.dataset, holder: [0; 16], incarnation: Nz::MIN }
 }
@@ -302,8 +302,6 @@ impl Server {
             reply[33..41].copy_from_slice(&index.to_le_bytes());
             return send(s, &header(scope.pool, server_id(self.id), self.inc, round, REPLY, RESULT), &reply).await;
         }
-        let e = e.ok_or_else(denied)?;
-        let c = &e.holder;
         let seq = nz(&b, 32)?;
         let filesystem_status = b[40] == wait_status::FILESYSTEM_BUSY_QUERY;
         let volume_status = b[40] == wait_status::VOLUME_QUERY;
@@ -316,6 +314,7 @@ impl Server {
             return Err(bad());
         }
         if retire {
+            let c = &e.ok_or_else(denied)?.holder;
             let decision = v.retire_block_holder(c, b[REQUEST..].try_into().unwrap()).await?;
             let mut reply = [0; RESULT];
             reply[..32].copy_from_slice(&hash);
@@ -330,21 +329,25 @@ impl Server {
             return send(s, &header(scope.pool, server_id(self.id), self.inc, round, REPLY, RESULT), &reply).await;
         }
         if wait_status::query(b[40]) {
-            if e.maximum != Access::Write || (filesystem_status && !self.domain.filesystem) {
-                return Err(denied());
-            }
             let snapshot = if volume_status {
+                if !is_operator && !e.is_some_and(|e| e.maximum == Access::Write) {
+                    return Err(denied());
+                }
                 Some(
                     v.volume_reservation_status(b[REQUEST..].try_into().unwrap())
                         .await?,
                 )
             } else {
+                let e = e.ok_or_else(denied)?;
+                if e.maximum != Access::Write || (filesystem_status && !self.domain.filesystem) {
+                    return Err(denied());
+                }
                 v.barrier().await?;
                 v.inspect(|t| {
                     if filesystem_status {
-                        t.busy_writer_reservations(c, seq)
+                        t.busy_writer_reservations(&e.holder, seq)
                     } else {
-                        t.writer_wait(c, seq)
+                        t.writer_wait(&e.holder, seq)
                     }
                 })
             };
@@ -363,6 +366,8 @@ impl Server {
             )
             .await;
         }
+        let e = e.ok_or_else(denied)?;
+        let c = &e.holder;
         let op = match b[40] {
             1 => Op::Try(Access::Read),
             2 if e.maximum == Access::Write => Op::Try(Access::Write),

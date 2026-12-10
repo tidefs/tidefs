@@ -245,8 +245,18 @@ struct CandidateArgs {
 
 #[derive(clap::Args, Debug)]
 pub struct StatusArgs {
-    #[command(flatten)]
-    identity: HolderIdentityArgs,
+    /// Shared public TOML deployment used by the voters
+    #[arg(long)]
+    deployment: PathBuf,
+    /// Enrolled writer holder ID (32 hexadecimal digits)
+    #[arg(long, required_unless_present = "operator", conflicts_with = "operator")]
+    holder: Option<String>,
+    /// Use the enrolled operator credential instead of a writer
+    #[arg(long)]
+    operator: bool,
+    /// Owner-only PKCS#8 private key (DER) for the selected credential
+    #[arg(long)]
+    private_key: PathBuf,
     /// Output as JSON, including when quorum confirmation fails
     #[arg(long)]
     json: bool,
@@ -721,35 +731,43 @@ impl HolderArgs {
 }
 
 pub(in crate::commands::cluster) fn status(args: StatusArgs) -> io::Result<bool> {
-    let deploy = validate(&args.identity.deployment)?;
-    let HolderIdentity { scope, chain, key } = deploy.holder(
-        &args.identity.holder,
-        &args.identity.private_key,
-        Access::Write,
-    )?;
+    let deploy = validate(&args.deployment)?;
+    let pool = canonical_hex(deploy.domain.pool);
+    let dataset = canonical_hex(deploy.domain.dataset);
     let roster = deploy.block_roster()?.seal();
-    let client = Arc::new(Client::new(
-        deploy.domain,
-        deploy.services,
-        deploy.roots,
-        chain,
-        key,
-    )?);
+    let (client, writer) = if args.operator {
+        (deploy.operator_client(&args.private_key)?, None)
+    } else {
+        let holder = args.holder.as_deref()
+            .ok_or_else(|| bad("select an enrolled writer or --operator"))?;
+        let HolderIdentity { scope, chain, key } =
+            deploy.holder(holder, &args.private_key, Access::Write)?;
+        (
+            Client::new(deploy.domain, deploy.services, deploy.roots, chain, key)?,
+            Some(scope),
+        )
+    };
+    let client = Arc::new(client);
     let observed = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
         .block_on(async {
             // Probe independently so an unreachable route does not delay a healthy
             // response. Never treat a negative transport result as an empty grant set.
-            client.discover_block_service(scope, roster).await;
+            if let Some(scope) = writer {
+                client.discover_block_service(scope, roster).await;
+            } else {
+                client.discover_block_operator(roster).await;
+            }
             let mut probes = tokio::task::JoinSet::new();
             for slot in client.route_slots(1).expect("valid first slot") {
                 let client = Arc::clone(&client);
                 probes.spawn(async move {
-                    client
-                        .volume_reservations(slot, scope, roster)
-                        .await
-                        .map(|view| (slot, view))
+                    match writer {
+                        Some(scope) => client.volume_reservations(slot, scope, roster).await,
+                        None => client.operator_volume_reservations(slot, roster).await,
+                    }
+                    .map(|view| (slot, view))
                 });
             }
             while let Some(result) = probes.join_next().await {
@@ -759,8 +777,6 @@ pub(in crate::commands::cluster) fn status(args: StatusArgs) -> io::Result<bool>
             }
             None
         });
-    let pool = canonical_hex(scope.pool);
-    let dataset = canonical_hex(scope.dataset);
     let Some((slot, view)) = observed else {
         if args.json {
             println!(
