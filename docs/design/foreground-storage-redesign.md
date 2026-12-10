@@ -1663,11 +1663,19 @@ not what they accept.
    dispatch. Bind that quote to the staged receipt and its exact frames.
    At handoff, defer if the observation changed or the quote no longer fits.
 2. **Manifest.** Read the superblock and manifest record. For a paged
-   manifest, bound the page list, assembled length, and decoded entry count
-   before allocating the assembled buffer or dispatching a page. Charge
-   the marker, pages, and superblock to metadata. Authenticate the assembled
-   manifest before admitting reads named by its rows. The marker may name
-   only the format's pages for this transaction, never arbitrary keys.
+   manifest, derive the logical length from the authenticated root: the
+   current format uses `36 + 44 × entry_count` bytes. Check arithmetic,
+   the decoded-entry cap, and assembly scratch before reading the marker.
+   Charge the marker, pages, and superblock to metadata. Check the
+   marker's reference count before materializing its directory, then
+   check that the directory matches the signed length and format. The
+   marker derives page names from the dataset, transaction and page
+   index. It can name exact pages reused from older transactions; don't
+   reject them solely because their transaction differs from the root.
+   Read them through the same grant and authenticate the complete logical
+   bytes in directory order before issuing any dependency named by a row.
+   A valid page receipt, even for the right length and name, is not that
+   authentication.
 3. **Metadata.** Use the authenticated rows to check the minimum remaining
    read count by class before issuing bodies. Do not count the superblock
    again for its manifest row. Read the inode, directory, page, snapshot
@@ -1718,6 +1726,15 @@ The fitting control must reopen the exact successor and retain prior bytes.
 checks that cumulative waves and the final-read reserve stay within the
 original grant. It assumes exact per-issue costs; it does not derive
 coverage, frame sizes, or device latency.
+
+[RebakePagedAdmission.v](../../proofs/local-root/RebakePagedAdmission.v)
+checks the logical length, admission arithmetic and final-read reserve.
+The private detached trial's 32-row limit leaves at most 1,444 logical
+bytes, well below the 512 KiB inline limit. Keep that trial inline.
+A separate paged lane would need its own assembly, decoded-state and
+member I/O limits. Its read count scales with the whole graph, not the
+change. For large graphs, solve that cost with authenticated reuse
+instead of a larger owner turn or skipping inherited pages.
 
 **Is this good enough?** For a cheap device, reuse exact read results for
 semantic decode rather than issue a second body read solely to recompute

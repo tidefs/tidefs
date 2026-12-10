@@ -7081,10 +7081,18 @@ reserve. The first detached trial refuses dedup redirects. Rocq checks the
 cumulative budget and reserve; the carrier still needs an end-to-end
 implementation and request trace. The cold-import path is unchanged.
 
-**Taken — snajpagent, signed rebake paged manifest admission.** Check
-what the authenticated root can price before reading any page, and test
-which page references may be inherited. No mounted enablement or recovery
-change.
+**Signed rebake paged manifest admission:** the current 32-row detached
+trial cannot reach the paging threshold. Keep it inline. In a separate
+64 MiB Linux raw-member fixture, a signed 13,000-row manifest assembled
+exactly from five pages, including inherited pages. A short decoded-row
+or assembly-byte grant refused before reading the marker. A grant short
+by one page read stopped at the marker. Replacing an inherited page
+with different bytes of the same length and a valid current Pool receipt
+passed the strict object read but failed logical manifest authentication.
+The probe issued no writes. This checks the manifest wave only, not a
+paged detached worker, namespace/content validation, or selection. No
+runtime change. Run log SHA-256:
+`c95e5b88688275119628ccde608cfd2cab70d6bf41c4f0f3c698c9449bf10fc6`.
 
 **Mounted rebake slot handoff, private Linux FUSE trial:** after signed
 validation, the fixture reissued the staged destination's identical receipt
