@@ -5742,6 +5742,11 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, busy singleton Store transaction attribution:**
+identify the operations opening the Store transaction before the current
+combined prepare, and verify what its exact commit tail persists. Keep
+Store anchor, filesystem accounting, reclaim and replay policy unchanged.
+
 **Current singleton FUSE prepublication:** combined preparation used
 fewer owner member sync calls than forcing the split. Most combined
 commits took the protected route: the single-prefix prepare fit but
