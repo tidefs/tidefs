@@ -98,3 +98,21 @@ Proof.
   apply Nat.eqb_eq in Heq. subst old. contradiction.
 Qed.
 Print Assumptions unpinned_slot_cannot_authorize_body.
+
+(* The provider is serialized on a fixed runtime directory. A crash
+   retires the provider, not the clients' generation descriptions. *)
+Definition can_start_provider (provider_live : bool) (old_clients : nat) :=
+  negb provider_live && (old_clients =? 0).
+
+Theorem crash_does_not_release_old_client_generation old_clients :
+  0 < old_clients -> can_start_provider false old_clients = false.
+Proof. destruct old_clients; cbn; lia. Qed.
+
+Theorem replacement_requires_empty_generation provider_live old_clients :
+  can_start_provider provider_live old_clients = true ->
+  provider_live = false /\ old_clients = 0.
+Proof.
+  unfold can_start_provider. rewrite andb_true_iff, negb_true_iff, Nat.eqb_eq.
+  auto.
+Qed.
+Print Assumptions replacement_requires_empty_generation.

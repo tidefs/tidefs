@@ -1995,6 +1995,14 @@ return the old provider's live credit. Start a new policy only after the
 previous generation drains; the tested prototype does not implement a
 live policy handoff.
 
+Treat the host runtime directory as a stable restart anchor. The
+provider takes exclusive startup admission; imported Pools and pending
+operations retain shared generation descriptions. Removing stale socket
+names is not a handoff. If the provider dies, refuse replacement on that
+anchor until the last old client has drained. Reopen through Pool recovery
+before submitting through the new provider. The prototype does not support
+replacing the runtime directory or moving live clients to another generation.
+
 From FUSE, keep incoming bytes borrowed until the Pool can charge
 an owned detached payload. Share that budget across attached datasets.
 Keep the same copy through reply reconciliation or fallback; cancellation

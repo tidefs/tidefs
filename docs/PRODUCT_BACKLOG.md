@@ -3351,10 +3351,21 @@ copies, not the kernel input buffer, clean cache, ordinary buffered
 writeback, or total node memory. No performance claim; the runtime
 remains private.
 
-**Taken — snajpagent, host provider restart custody:** refuse a new
-provider at the same runtime directory while an imported Pool still
-holds the prior provider generation. Verify both crash and reopen on
-mounted disposable media; no live policy reload.
+**Host provider restart custody, private candidate:** `19a07817a`
+holds the original runtime directory's generation in the provider and
+its clients. Socket cleanup does not return the generation. Restart is
+refused until the last old client or pending operation drops its hold.
+
+Two Linux FUSE runs killed the provider during a real member write and
+removed the old sockets. The old write returned `EIO`. The candidate
+refused replacement with both Pools mounted and again after the writing
+owner exited. Once the other owner exited, a new provider started and
+fresh imports verified the acknowledged bytes, refused retry, and a
+new durable write. The prior build `3cb59277e` restarted before either
+owner exited. The one-slot owner-loss, slot replacement and ordinary
+buffered cross-Pool cases also passed (`62c9a0e07`). This fences an
+unchanged runtime directory; it does not qualify replacing the directory,
+live migration, or a zero-downtime restart. The runtime remains private.
 
 **Detached node slot identity, private candidate:** `3cb59277e` pins
 the configured slot files at provider startup. Mounted admission
