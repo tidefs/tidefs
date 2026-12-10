@@ -11284,9 +11284,13 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, writable open during hosted EC appends:**
-register an existing-file handle during a reserved append without
-admitting truncation or weakening the recovery fence. Rerun four clients.
+**Writable open during hosted EC appends, private candidate:**
+`fdf87855c` lets an existing-file writable open register a handle while
+an append is reserved. The temporary gate still refuses `O_TRUNC`, and
+an append failure still refuses new writable handles until reopen.
+The held-append tests and all three unchanged four-client runs verified
+exact data after reopen. This fixes request admission, not performance;
+see the [rerun](../validation/performance/hosted-ec/RESULT.md#writable-open-follow-up).
 
 **Hosted EC foreground comparison:** the private candidate returned
 `EAGAIN` from ordinary writable `open` in all three four-client runs.

@@ -90,3 +90,29 @@ an actual mutation. Keep the temporary append gate for `O_TRUNC`, data
 admission and publication, and keep permanent recovery refusal. Re-run
 this unchanged workload without hiding any subsequent close, sync, or
 read-admission failures. Use a less contended guest for qualification.
+
+
+## Writable open follow-up
+
+Candidate `fdf87855c03cf137b9d081a52cb3a778464ac99d` distinguishes
+registering a writable handle from changing the file. With the member
+write held, `O_RDWR` on an existing file succeeded and the clean close
+returned, while `O_TRUNC` returned `EAGAIN` without changing the file.
+After an injected partial append, the same writable open returned
+`EIO`; cold reopen recovered the exact previous state. The earlier
+candidate refused the non-truncating open in the same fixture. The
+EC read/append overlap and queued write checks also passed (`357de65cc`).
+
+All three attempts at the unchanged four-client hosted workload finished
+without retries and verified both 2 MiB read passes. Values are throughput
+(MiB/s) / run p95 (ms).
+
+| Run | Durable write | First read | Warm read |
+| ---: | ---: | ---: | ---: |
+| 1 | 0.170 / 4,139 | 7.417 / 158.18 | 18.656 / 91.00 |
+| 2 | 0.230 / 3,081 | 20.068 / 37.25 | 16.014 / 57.91 |
+| 3 | 0.164 / 3,977 | 33.487 / 18.43 | 50.699 / 24.21 |
+
+Write-phase CPU steal was 36.0–36.3%. These were hosted-only reruns against
+the same workload, not a fresh alternating OpenZFS comparison. They show
+that the request completes, not that the performance target is met.

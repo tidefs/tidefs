@@ -214,3 +214,13 @@ Theorem committed_record_disjoint_from_reserved_append (read_start read_end appe
   read_start <= write_byte < read_end -> read_end <= append_start -> append_start <= write_byte -> False.
 Proof. lia. Qed.
 Print Assumptions committed_record_disjoint_from_reserved_append.
+
+Definition hosted_open_allowed (fenced reserved truncating : bool) :=
+  negb fenced && negb (reserved && truncating).
+
+Theorem hosted_open_distinguishes_handle_and_mutation :
+  hosted_open_allowed false true false = true /\
+  hosted_open_allowed false true true = false /\
+  (forall reserved truncating, hosted_open_allowed true reserved truncating = false).
+Proof. repeat split; reflexivity. Qed.
+Print Assumptions hosted_open_distinguishes_handle_and_mutation.
