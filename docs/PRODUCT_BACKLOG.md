@@ -13954,6 +13954,11 @@ fallbacks during the timing. Wide reads improved in each pair (median
 and guest CPU steal ranged from 31% to 38%. This does not qualify small
 reads, OpenZFS parity, or a cache tier.
 
+**Taken — Pool cache delivery:** measure sustained canonical ublk reads
+with the current auxiliary pack, the same member without packs, and a
+matched zvol. Report pack readiness and teardown outside the warm timing.
+No new cache policy or receipt changes.
+
 The [warm auxiliary-pack comparison](../validation/auxiliary-pack-zvol/README.md)
 did not qualify the existing cache path. Canonical ublk with and without
 packs and a single-device OpenZFS zvol used the same six-vCPU Linux guest,
