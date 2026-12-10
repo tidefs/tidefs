@@ -22,8 +22,8 @@ not to a newer build or another carrier. No row qualifies a release yet.
 | --- | --- | --- |
 | Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), exact sparse reopen and offline snapshot rollback across owner cuts, one-member corruption repair on a mirror, and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. | Close the matched FUSE performance gaps: [`generic/001` on `a001c5fa`](#mirrored-copy-chain) was 4.94× ext4 RAID1 (limit 1.25×), and the fixed source-tree slice on `f6cee443` was 19.70× OpenZFS by elapsed medians. The six-pass near-full FUSE test still fails on pass two in strict and writeback mode. Repeat reuse and recovery on the accepted build. |
 | Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the [combined `2927043d` build](#local-block-volume-and-shared-transaction-owner). | The [matched named ublk run](#local-block-volume-and-shared-transaction-owner) reopened exactly but reached 38.3% of OpenZFS throughput and 2.28× its p95 latency. Retest after reducing durable write cost. |
-| Clustered mounted filesystem | A real FUSE holder read exact committed data after leader loss; the small reclaimable voter caught up on its original media. Separate VM cuts checked rename, overwrite, and reopen. | Bound capacity refusal, replay, and fencing across the supported roster; repeat on the combined build. The mounted rename improvement is not matched OpenZFS acceptance. |
-| Clustered block volume | A real Linux ublk holder verified lost-reply recovery and minority refusal. An independent installed run on `0ddaf677` read back all 1,024 blocks before an all-voter VM cut and after recovery over software RoCE. | Repeat sustained I/O and leader/route-loss tests on the combined build. The passing run does not explain every earlier healthy `EIO`. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
+| Clustered mounted filesystem | [Installed `fa69cacc`](#m5-installed-deployment-generator-and-clustered-recovery) rejected minority read, write and sync; after both lost-reply cuts, all three original members reopened with the exact selected edits. | Bound capacity refusal, replay, and fencing across the supported roster; repeat on the accepted build. The mounted rename improvement is not matched OpenZFS acceptance. |
+| Clustered block volume | [Installed `fa69cacc`](#m5-installed-deployment-generator-and-clustered-recovery) used the deployment-based ublk reader to recover every block in the 8- and 1,024-block runs after all voters restarted. A lone voter refused a fresh reader. | Repeat sustained I/O and leader/route-loss tests on the accepted build. These runs do not explain every earlier healthy `EIO`. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
 
 Across all rows, record installation, administration, data and error behavior,
 recovery cuts, and the applicable [performance results](TEST_SIGNAL_POLICY.md#performance-acceptance)
@@ -7611,6 +7611,24 @@ not physical power cuts or matched throughput results.
 | Installed `tidefsctl` | `e2b1511beaa92390236381a24660cad5299b1c6ce139a7a98560cad41c87f273` |
 | Validation inputs | `4c4ac04070fa005977f7c4520fc90adcd047088a05ee0e8edb7b70a0314af01d` |
 | All recovery rows and media and switch hashes | `bb8fc5029314cc893e6e6c1e9cfcb1b951c61e01594ccbe1f7fc7b7f8316ce73` |
+
+On `tidefs/tidefs@fa69cacc`, the exact default Nix install also passed
+both ublk runs using `block attach-reader --deployment`. It wrote and read
+back 8 and 1,024 exact blocks, respectively, and returned the writer's
+grant before cutting all three voter VMs. The lone voter refused a fresh
+reader without attaching a device. After quorum returned, a separate
+Linux reader booted, attached using the generated deployment over software
+RoCEv2, read every block, and returned its grant. The frame source also
+returned its grant. The same package passed the mounted FUSE minority
+and first- and second-edit lost-reply cases with the same exact outcomes
+as above, including both edits at index 4 after the warm cut. No result in
+this run measures matched throughput or qualifies physical power loss.
+
+| Remote artifact (`cluster-reader-landed.hVuuZyzs/recovery.51fOEl5O`) | SHA-256 |
+| --- | --- |
+| Installed `tidefsctl` | `f4e14ff53917fc307ae97c89ee9b9c793eceebf48d5a960d74389bb35d67140b` |
+| Validation inputs | `794b47907d30c797692a1a49f3cf3309682413b6086b256f26985adc752f6727` |
+| All recovery rows and media and switch hashes | `fea79a62b92965fab48c25f1de9c8e7750d1bf4ce641f2882fa41482fe2c7aa0` |
 
 ### M5: clustered FUSE and ublk recovery after the mount command split
 
