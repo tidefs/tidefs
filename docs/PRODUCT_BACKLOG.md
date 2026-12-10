@@ -13179,6 +13179,24 @@ neither profile met the full reuse gate or ran a cold-recovery check.
 Use the syscall and manifest comparisons, not the script exit, to decide
 whether the mounted pair fixes this row.
 
+The private alternating-bank planner found the recorded 48-copy and
+15-copy placements at sequence 20399, using separate existing inventory
+banks and the full byte and row charges. It refused the later cut and an
+earlier cut with the inactive bank unavailable. The flat reserve was not
+changed. The layout check is not a mounted recovery result.
+
+Selecting any fitting pair made reuse worse. On the pinned two-copy run,
+the private mounted build selected 53 pairs per profile but retained only
+5 of 191 exact first-pass files. Selecting only after an exact fit
+refusal retained 101 in strict mode and 98 in writeback, with the original
+inode, ACL, mode and owner for those files. That run selected one pair in
+strict mode and none in writeback. The strict mount sealed a single
+128 KiB write at the first selection, then took the ordinary allocator
+path rather than revalidating and selecting the quoted second window.
+No variant passed both copies, so none reached crash recovery. Keep the
+prototype private and verify the continuation at its actual frontier
+before spending it; making the first selection more frequent is not a fix.
+
 The subsequent bounded relocation candidate (`c0dc17ef`, VM branch
 `session3/refill-dec9-adjacent`) completed all six copies and recovered exact
 bytes and metadata after owner kill once in each FUSE profile. The same
