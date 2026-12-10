@@ -361,6 +361,27 @@ def name_budget(cli, scratch):
             'name replies did not charge their retained inode weight', before, positive, both)
 
 
+def retained_datasets(pool, category, limit):
+    # Retry only a typed refusal from a concurrent owner turn.
+    for _ in range(40):
+        reply = sp.run([pool.cli, 'pool', 'status', pool.name, '--json'],
+                       env=pool.env, text=True, capture_output=True, timeout=5)
+        status = json.loads(reply.stdout)
+        if reply.returncode == 0:
+            break
+        assert status.get('kind') == 'owner_busy' and status.get('retryable') is True, status
+        time.sleep(.025)
+    else:
+        raise AssertionError(('status remained busy', status))
+    assert status['mounted_cache_host_admission'] == 'reserved', status
+    data = status[category]
+    assert data['limit_bytes'] == limit and data['dataset_limit_bytes'] == limit // 2, data
+    rows = {row['dataset_id']: row['retained_bytes'] for row in data['datasets']}
+    assert len(rows) == len(data['datasets']) and data['retained_bytes'] == sum(rows.values()), data
+    assert all(0 < used <= limit // 2 for used in rows.values()), data
+    return rows
+
+
 def sibling_budget(cli, scratch):
     pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-siblings-', dir=scratch)) / 'pool', b's')
     print('fixture:', pool.row, flush=True)
@@ -382,23 +403,8 @@ def sibling_budget(cli, scratch):
         return bytes((i + 1,)) * (final_size if i == count else size)
 
     def retained(expected):
-        # A concurrent mount or background turn can decline a status probe.
-        # Retry only that typed refusal, not failed I/O or wrong accounting.
-        for _ in range(40):
-            reply = sp.run([pool.cli, 'pool', 'status', pool.name, '--json'],
-                           env=pool.env, text=True, capture_output=True, timeout=5)
-            status = json.loads(reply.stdout)
-            if reply.returncode == 0:
-                break
-            assert status.get('kind') == 'owner_busy' and status.get('retryable') is True, status
-            time.sleep(.025)
-        else:
-            raise AssertionError(('status remained busy', status))
-        assert status['mounted_cache_host_admission'] == 'reserved', status
-        data = status['mounted_read_cache']
-        assert data['limit_bytes'] == PAYLOAD_LIMIT and data['dataset_limit_bytes'] == limit, data
-        rows = {row['dataset_id']: row['retained_bytes'] for row in data['datasets']}
-        assert rows == expected and data['retained_bytes'] == sum(expected.values()), (expected, data)
+        rows = retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT)
+        assert rows == expected, (expected, rows)
 
     with ExitStack() as cleanup:
         cleanup.callback(pool.close)
@@ -456,8 +462,79 @@ def sibling_budget(cli, scratch):
           f'sibling kept {len(quiet_data)} bytes and released them on unmount', flush=True)
 
 
-def main(cli, scratch, replacement_expected, attributes=False, names=False, siblings=False):
+def sibling_inode_budget(cli, scratch):
+    pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-sibling-inodes-', dir=scratch)) / 'pool', b'i')
+    print('fixture:', pool.row, flush=True)
+    target, quiet = pool.name + '/quiet', pool.mnt / 'quiet'
+    key = b'user.retained'
+    size = 48 << 10
+    cap = INODE_LIMIT // 2
+    count = cap // size + 8
+    paths = [pool.mnt / f'inode-{i}' for i in range(count)]
+    sentinel = quiet / 'keep'
+
+    def value(i):
+        return bytes((i + 1,)) * size
+
+    def inode_weights():
+        return retained_datasets(pool, 'mounted_inode_cache', INODE_LIMIT)
+
+    with ExitStack() as cleanup:
+        cleanup.callback(pool.close)
+        policy = configure('one')
+        with pool.member.open('xb') as f:
+            f.truncate(256 << 20)
+        pool.ctl('pool', 'create', pool.name, '--file-devices', '--no-mount', '--devices', pool.member)
+        pool.mount('seed', '--options', 'noatime')
+        child = json.loads(pool.ctl('dataset', 'create', 'filesystem', target, '--json'))
+        dataset = UUID(child['id']).hex
+        assert dataset != ROOT and child['mountpoint'] == str(quiet) and mounted(quiet), child
+        for i, path in enumerate([*paths, sentinel]):
+            path.touch(exist_ok=False)
+            os.setxattr(path, key, value(i), flags=os.XATTR_CREATE)
+        sp.run(['sync', '-f', pool.mnt], check=True, timeout=120)
+        pool.export()
+
+        pool.mount('pressure', '--options', 'noatime')
+        assert mounted(quiet)
+        assert_locked(policy / 'slot-0', True)
+        assert os.getxattr(sentinel, key) == value(count)
+        before = inode_weights()
+        quiet_charge = before[dataset]
+        assert quiet_charge >= size, before
+        for i, path in enumerate(paths):
+            assert os.getxattr(path, key) == value(i), i
+            rows = inode_weights()
+            assert rows[dataset] == quiet_charge and set(rows) == {ROOT, dataset}, rows
+        # A hundred light names can fit. Requiring a near-full inode charge
+        # makes this a byte-pressure test, not just a pair of mounts.
+        assert cap - 2 * size < rows[ROOT] <= cap, rows
+        assert os.getxattr(sentinel, key) == value(count)
+        before_unmount = inode_weights()
+        pool.ctl('fs', 'umount', target)
+        assert not mounted(quiet) and mounted(pool.mnt)
+        assert_locked(policy / 'slot-0', True)
+        assert inode_weights() == {ROOT: before_unmount[ROOT]}
+        pool.ctl('fs', 'mount', target, quiet, '--read-only')
+        assert mounted(quiet)
+        after_mount = inode_weights()
+        assert os.getxattr(sentinel, key) == value(count)
+        reopened = inode_weights()
+        # Mounting can itself consult the mountpoint on the root filesystem.
+        # The child's refill must not change the root's retained charge.
+        assert after_mount[ROOT] > cap - 2 * size, (before_unmount, after_mount)
+        assert reopened[ROOT] == after_mount[ROOT] and reopened[dataset] >= size, (after_mount, reopened)
+        pool.export()
+        assert_locked(policy / 'slot-0', False)
+    print(json.dumps(dict(reads=count, inode_limit=cap, before=before, pressure=rows,
+                          before_unmount=before_unmount, after_mount=after_mount, reopened=reopened)), flush=True)
+
+
+def main(cli, scratch, replacement_expected, attributes=False, names=False, siblings=False, sibling_inodes=False):
     require_private_runtime()
+    if sibling_inodes:
+        sibling_inode_budget(cli, scratch)
+        return
     if siblings:
         sibling_budget(cli, scratch)
         return
@@ -634,6 +711,8 @@ if __name__ == '__main__':
                       help='verify positive and negative name accounting, bypass, and rename')
     mode.add_argument('--siblings', action='store_true',
                       help='verify payload isolation across two datasets in one live Pool')
+    mode.add_argument('--sibling-inodes', action='store_true',
+                      help='verify inode weight isolation and release across two mounted datasets')
     args = parser.parse_args()
     main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
-         args.replacement, args.attributes, args.names, args.siblings)
+         args.replacement, args.attributes, args.names, args.siblings, args.sibling_inodes)

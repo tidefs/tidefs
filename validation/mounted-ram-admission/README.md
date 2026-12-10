@@ -109,6 +109,17 @@ bytes and charges them to the same dataset. The Pool keeps its one host
 slot until export. This checks retained daemon payload, not latency or
 the kernel page cache.
 
+Add `--sibling-inodes` to test the 4 MiB inode allowance on the same
+pair of mounts. The runner reads 93 distinct 48 KiB extended attributes
+from the root dataset, checking the per-dataset charges after every
+read. On Linux `7.0.0-44-generic` with `tidefs/tidefs@7057cf20a`, the
+root reached 4,163,658 bytes of charged inode state. The sibling stayed
+at 49,909 bytes throughout. Unmounting the sibling removed only its
+charge. After a read-only remount, rereading the exact attribute restored
+the sibling's charge without changing the root's post-mount charge.
+The host slot stayed reserved until Pool export. These are retained
+cache weights, not process RSS or a latency measurement.
+
 ## Compare retention under a synced writer
 
 Run `compare.py` in the same private mount namespace and tmpfs as `run.py`:

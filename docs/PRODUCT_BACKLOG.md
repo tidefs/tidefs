@@ -13772,10 +13772,13 @@ back to the member and was rebuilt at a fixed 52 KiB limit. The live sibling
 and both read-only reopens returned exact bytes. Mirrored and authoritative
 packs are unchanged. This is not a native quota or a latency result.
 
-**Taken — Pool cache delivery:** exercise the existing 4 MiB mounted
-inode allowance under Linux FUSE pressure from large extended attributes.
-Check that a sibling under the same Pool owner keeps its charge, releases
-it on unmount, and restores exact metadata on remount. No policy change.
+The [Linux FUSE inode allowance test](../validation/mounted-ram-admission/README.md#verify-on-linux-fuse)
+read 93 distinct large extended attributes in the root dataset. Its
+charged inode state reached 4,163,658 bytes against the 4 MiB allowance.
+The sibling's 49,909-byte charge stayed unchanged throughout the scan.
+Unmounting the sibling removed only its charge; a read-only remount
+returned the exact attribute and charged that dataset again. The owner
+kept its host slot until export. This does not measure RSS or latency.
 
 Canonical flat volume reads compare every row against the authenticated
 manifest without serializing an expected leaf. The [Linux ublk trace](../validation/auxiliary-pack-zvol/README.md#count-flat-map-allocations)
