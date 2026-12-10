@@ -521,10 +521,11 @@ requesting shrink. With that change (`tidefs/tidefs@fb68b3606`), the 4,096
 ublk and 512 FUSE synced overwrites finished without exhausting space, and
 the shrink succeeded. A further diagnostic retained new file pages until
 write-time `ENOSPC` and verified all 1,438 exact pages. The shrink still
-succeeded, so the refusal test did not reach cold reopen. The data-write limit did not establish whether the metadata required for
-shrink would fit. The revised singleton gate above fills the live catalog
-before the request. The growth diagnostic is
-retained in the evidence ref, not part of the ordinary fixture.
+succeeded, so the refusal test did not reach cold reopen. The data-write
+limit did not establish whether the metadata required for shrink would fit.
+The revised singleton gate above fills the live catalog before the request.
+The growth diagnostic is retained in the evidence ref, not the ordinary
+fixture.
 
 CLI SHA-256 `19b92d69698083899346c12114377346be5d026dbc42838f4572a1f3fc82f789`;
 package NAR hash `sha256-L1khme+7EJJh3Ye+2wZe/KUtBDfvI1vbV9dWtOJd2kM=`;
@@ -4223,13 +4224,38 @@ workers. This is not a timing comparison, a repair interruption, or a
 physical power cut. Result SHA-256:
 `8e19231fe21add50e4f19b5a469b0c609dcdb8329ad88ccc1a629a5a10177881`.
 
-**Taken — release integration (b851), mounted device removal and restart.**
-Use foreground supervised `pool import` with the installed package to test
-ordinary removal and interrupted evacuation on a two-member single-copy
-Pool. Check exact data and retained snapshot on the survivor. This claim
-excludes repair, native ownership, and performance.
+**Installed supervised device removal and restart.** The offline default
+package at `tidefs/tidefs@42282dfb3` refused ordinary removal with only its
+writable FUSE root mounted. The owner counted the registered root as a
+second filesystem. The fix shares the replacement admission gate: only the
+live writable root may hold mount custody, and mounted block attachments
+must close cleanly before removal proceeds.
 
-A normal writable `pool mount` can resume a pending device removal. The
+The offline package archived at `tidefs/tidefs@4cf35574c` passed seven cases
+on Linux `7.0.0-44-generic` using `pool import --foreground`. Live removal
+refused without changing either member with the root detached or a sibling
+filesystem mounted. The same owner then completed removal in each direction.
+Process cuts after the intent sync and the survivor's receipt append sync
+passed in both directions. The primary-removal cut after the usage record
+sync and before its manifest write also passed. After every cut, explicit
+read-only import and import with a wrong authentication key refused and
+preserved the removal markers. Writable import resumed evacuation. All
+seven survivor-only read-only imports returned the exact 5 MiB file and
+passed Pool and retained snapshot scrub.
+
+Coq 8.18 checked all three statements of the revised admission model with
+no assumptions. This is a process-cut result on private file-backed media,
+not physical power loss or independent native import. The removal fixture
+checks filesystem custody; the block check shares the already exercised
+replacement gate, but these seven runs did not use ublk.
+CLI SHA-256 `cc8a9a652826c6c7b00cb727aebeeca99f54b809687cb0022a1b222c49e3a30b`;
+package NAR hash `sha256-5uiWwFuRtVExxHjIXKo+4FmiZxo6NK+t6UlcpSuIjK0=`;
+evidence manifest SHA-256
+`1a5616e35326e2a01eedb0387c5246dadc7a7c6e3112c3278707b10279863466`.
+Guest staging directory `mounted-remove-candidate.hokFCB` retains logs,
+not the temporary member files.
+
+In the earlier `pool mount` fixture, writable mount resumed pending device removal. The
 startup probe uses read-only handles to authenticate the selected filesystem
 root and resolve its access policy on the complete predecessor topology.
 The writable owner alone resumes evacuation and commits topology. In the
