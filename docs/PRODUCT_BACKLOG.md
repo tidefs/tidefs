@@ -4843,6 +4843,11 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
+**Taken — snajpagent, rebake source identity:** observe a signed rebake's
+exact predecessor allocation across snapshot release on a mounted raw
+singleton. Validation only; raw checkpoint geometry, ordinary pressure,
+and mounted `generic/077` stay with their existing owners.
+
 **Rebake exact FUSE join, private Linux libfuse3 trial:** after the
 controller aborted the original connection, the QA supervisor refused to
 join while the session's member read was held. After that read returned,
