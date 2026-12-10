@@ -4736,6 +4736,10 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
+**Taken — snajpagent, rebake kernel-cache recovery boundary:** test an
+already-open buffered descriptor across the private post-seal fence and
+carrier loss; specify what the supervisor can actually fence.
+
 **Supervised rebake read and install fence, private follow-up:** a QA
 build (`tidefs/tidefs@a512663b2`) enabled the existing detached read path
 on the supervised root mount. A 256 KiB direct FUSE read held its old
