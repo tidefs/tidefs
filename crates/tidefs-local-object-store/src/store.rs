@@ -495,18 +495,37 @@ pub(crate) struct ReceiptBoundPhysicalLifetime {
     pub reclaim_object_id: ReclaimObjectKey,
 }
 
+impl ReceiptBoundPhysicalLifetime {
+    fn from_location(logical_object_key: ObjectKey, location: ObjectLocation) -> Self {
+        const DOMAIN: &[u8] = b"tidefs-receipt-bound-physical-lifetime-v2";
+        let mut evidence = [0; DOMAIN.len() + 2 * 32 + 3 * 8];
+        let mut tail = evidence.as_mut_slice();
+        for part in [
+            DOMAIN,
+            logical_object_key.as_bytes(),
+            location.key.as_bytes(),
+            &location.payload_len.to_le_bytes(),
+            &location.sequence.to_le_bytes(),
+            &location.payload_checksum.get().to_le_bytes(),
+        ] {
+            let (field, rest) = tail.split_at_mut(part.len());
+            field.copy_from_slice(part);
+            tail = rest;
+        }
+        debug_assert!(tail.is_empty());
+        Self {
+            logical_object_key,
+            location,
+            reclaim_object_id: ReclaimObjectKey(*blake3::hash(&evidence).as_bytes()),
+        }
+    }
+}
+
 fn receipt_bound_physical_lifetime_id(
     logical_object_key: ObjectKey,
     location: ObjectLocation,
 ) -> ReclaimObjectKey {
-    let mut evidence = Vec::with_capacity(2 * 32 + 4 * 8 + 40);
-    evidence.extend_from_slice(b"tidefs-receipt-bound-physical-lifetime-v2");
-    evidence.extend_from_slice(logical_object_key.as_bytes());
-    evidence.extend_from_slice(location.key.as_bytes());
-    evidence.extend_from_slice(&location.payload_len.to_le_bytes());
-    evidence.extend_from_slice(&location.sequence.to_le_bytes());
-    evidence.extend_from_slice(&location.payload_checksum.get().to_le_bytes());
-    ReclaimObjectKey(*blake3::hash(&evidence).as_bytes())
+    ReceiptBoundPhysicalLifetime::from_location(logical_object_key, location).reclaim_object_id
 }
 
 fn build_receipt_bound_physical_lifetime_index(
@@ -515,13 +534,8 @@ fn build_receipt_bound_physical_lifetime_index(
     let mut lifetimes = BTreeMap::new();
     for (logical_object_key, locations) in history {
         for location in locations {
-            let reclaim_object_id =
-                receipt_bound_physical_lifetime_id(*logical_object_key, *location);
-            let candidate = ReceiptBoundPhysicalLifetime {
-                logical_object_key: *logical_object_key,
-                location: *location,
-                reclaim_object_id,
-            };
+            let candidate = ReceiptBoundPhysicalLifetime::from_location(*logical_object_key, *location);
+            let reclaim_object_id = candidate.reclaim_object_id;
             if let Some(known) = lifetimes.get(&reclaim_object_id) {
                 if *known != candidate {
                     return Err(StoreError::InvalidDeadObjectReceipt {
@@ -2639,7 +2653,9 @@ impl LocalObjectStore {
                 }
             };
             if inserted {
-                self.index_receipt_bound_physical_lifetime(entry.key, entry.target_location)?;
+                self.index_receipt_bound_physical_lifetime(ReceiptBoundPhysicalLifetime::from_location(
+                    entry.key, entry.target_location,
+                ))?;
             }
             self.checksums
                 .insert(entry.key, compaction_read_verify_digest(&payload));
@@ -5146,11 +5162,7 @@ impl LocalObjectStore {
                 reason: "receipt-bound reclaim cannot capture a missing current physical lifetime",
             },
         )?;
-        let lifetime = ReceiptBoundPhysicalLifetime {
-            logical_object_key,
-            location,
-            reclaim_object_id: receipt_bound_physical_lifetime_id(logical_object_key, location),
-        };
+        let lifetime = ReceiptBoundPhysicalLifetime::from_location(logical_object_key, location);
         if self
             .receipt_bound_physical_lifetimes
             .get(&lifetime.reclaim_object_id)
@@ -5221,15 +5233,9 @@ impl LocalObjectStore {
 
     fn index_receipt_bound_physical_lifetime(
         &mut self,
-        logical_object_key: ObjectKey,
-        location: ObjectLocation,
+        candidate: ReceiptBoundPhysicalLifetime,
     ) -> Result<()> {
-        let reclaim_object_id = receipt_bound_physical_lifetime_id(logical_object_key, location);
-        let candidate = ReceiptBoundPhysicalLifetime {
-            logical_object_key,
-            location,
-            reclaim_object_id,
-        };
+        let reclaim_object_id = candidate.reclaim_object_id;
         if let Some(known) = self
             .receipt_bound_physical_lifetimes
             .get(&reclaim_object_id)
@@ -6863,7 +6869,7 @@ impl LocalObjectStore {
         let next_sequence = sequence.checked_add(1).ok_or(StoreError::InvalidOptions {
             reason: "object-store physical lifetime sequence exhausted",
         })?;
-        let candidate_lifetime_id = receipt_bound_physical_lifetime_id(
+        let candidate_lifetime = ReceiptBoundPhysicalLifetime::from_location(
             key,
             ObjectLocation {
                 key,
@@ -6877,7 +6883,7 @@ impl LocalObjectStore {
         );
         if self
             .receipt_bound_physical_lifetimes
-            .contains_key(&candidate_lifetime_id)
+            .contains_key(&candidate_lifetime.reclaim_object_id)
         {
             return Err(StoreError::InvalidDeadObjectReceipt {
                 reason: "receipt-bound physical lifetime identity collision",
@@ -6970,7 +6976,14 @@ impl LocalObjectStore {
             self.record_test_current_dataset_write(payload_len);
         }
         self.history.entry(key).or_default().push(location);
-        self.index_receipt_bound_physical_lifetime(key, location)?;
+        // Append assigns the physical address; the fingerprint binds only
+        // the key, encoded payload length, sequence and checksum.
+        debug_assert!(location.key == key && location.payload_len == payload_len
+            && location.sequence == sequence && location.payload_checksum == checksum);
+        self.index_receipt_bound_physical_lifetime(ReceiptBoundPhysicalLifetime {
+            location,
+            ..candidate_lifetime
+        })?;
         if !staging_receipt {
             self.set_index_location(key, location);
         }
@@ -19593,6 +19606,29 @@ mod reclaim_queue_production_tests {
             .dead_object_reclaim_queue
             .entry(&entry.object_id)
             .is_some_and(|durable| durable.replacement_receipt == Some(receipt)));
+    }
+
+    #[test]
+    fn receipt_bound_physical_lifetime_keeps_exact_append_evidence() {
+        let key = ObjectKey::from_bytes([31; 32]);
+        let location = ObjectLocation {
+            key: ObjectKey::from_bytes([47; 32]), segment_id: 3,
+            record_offset: 1 << 20, payload_offset: (1 << 20) + RECORD_HEADER_LEN_U64,
+            payload_len: 0x1213_1415_1617_1819, sequence: 0x2223_2425_2627_2829,
+            payload_checksum: IntegrityDigest64(0x3233_3435_3637_3839),
+        };
+        let mut expected = b"tidefs-receipt-bound-physical-lifetime-v2".to_vec();
+        expected.extend([31; 32]);
+        expected.extend([47; 32]);
+        expected.extend([0x19, 0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12]);
+        expected.extend([0x29, 0x28, 0x27, 0x26, 0x25, 0x24, 0x23, 0x22]);
+        expected.extend([0x39, 0x38, 0x37, 0x36, 0x35, 0x34, 0x33, 0x32]);
+        let digest = ReclaimObjectKey(*blake3::hash(&expected).as_bytes());
+        assert_eq!(receipt_bound_physical_lifetime_id(key, location), digest);
+        let relocated = ObjectLocation { segment_id: 5, record_offset: 0, payload_offset: RECORD_HEADER_LEN_U64, ..location };
+        assert_eq!(receipt_bound_physical_lifetime_id(key, relocated), digest);
+        let reused = ObjectLocation { sequence: location.sequence + 1, ..location };
+        assert_ne!(receipt_bound_physical_lifetime_id(key, reused), digest);
     }
 
     #[test]
