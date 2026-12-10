@@ -3,7 +3,8 @@
 //!
 //! Wires CLI arguments to `tidefs_local_filesystem::LocalFileSystem` to
 //! create, list, and destroy point-in-time snapshot state. The explicit
-//! `replication-io` feature also exposes stream send and receive.
+//! `replication-io` feature also exposes stream send and an explicit refusal
+//! for unavailable stream receive.
 
 #[cfg(feature = "replication-io")]
 use std::fs;
@@ -13,8 +14,6 @@ use std::path::PathBuf;
 use std::process;
 
 use clap::{Args, Subcommand};
-#[cfg(feature = "replication-io")]
-use tidefs_local_filesystem::RootAuthenticationKey;
 use tidefs_local_filesystem::{
     LocalFileSystem, LocalFileSystemOpenConfig, LocalStorageAllocatorPolicy,
     MountedAccessReadonlyProbe, MountedAccessReadonlyProbeConfig, RecoveryPolicy,
@@ -1195,11 +1194,6 @@ fn volume_snapshot_exit(operation: &str, error: String, json: bool) -> ! {
         eprintln!("tidefsctl snapshot {operation}: {error}");
     }
     process::exit(1)
-}
-
-#[cfg(feature = "replication-io")]
-fn root_authentication_key() -> RootAuthenticationKey {
-    super::root_authentication_key_or_exit("snapshot send")
 }
 
 fn parse_named_snapshot_operands(
@@ -2691,7 +2685,7 @@ fn handle_send(args: SnapshotSendArgs) {
     if let Some(addr) = args.target_addr {
         let node_id = args.node_id.unwrap_or(1);
         let server_node_id = args.server_node_id.unwrap_or(2);
-        let auth_key = root_authentication_key();
+        let auth_key = super::root_authentication_key_or_exit("snapshot send");
         let req = build_push_message(&encoded, &auth_key.as_bytes32());
 
         let response = match transport_request(node_id, server_node_id, addr, req) {
