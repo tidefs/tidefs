@@ -19563,7 +19563,26 @@ sectors unchanged); the matched OpenZFS zvol used 324 flushes. Preview,
 control (`2e8efd834`) and OpenZFS medians were 98.931, 97.685 and 322.952
 writes/s, with p95s of 12.377, 13.314 and 4.375 ms. This is a repeatable
 reduction in backing work, not a demonstrated throughput win or parity.
-Exact integrated install and carrier rerun remain pending.
+The exact integrated default Nix install from `5a8734179` passed all
+four cut/fault arms, the mixed cuts in both write orders, and the
+held-credit test. The unfunded catalog create wrote no member sectors;
+the held FUSE write synced and both carriers reopened with exact bytes.
+All nine timing runs exported and reopened exact. The three integrated
+arms again used 1,600 backing flushes and 2,880 writes. Medians were
+65.023 writes/s and 20.949 ms p95, versus 66.501 and 21.740 ms for the
+same TideFS control and 187.550 and 8.817 ms for OpenZFS. Throughput and
+p95 favored the integrated build in two of three pairs. This does not
+establish a consistent speedup, parity, or physical power-loss behavior.
+
+| Integrated artifact | Exact identity |
+| --- | --- |
+| Source archive SHA-256 | `b6d5189554dc1e5e0d5794a719966504e155a0a9846e7f641bdd4a84d0c665ac` |
+| Package NAR | `sha256-dIDA/pyOpPnLvI6GjyHH1Vgvg/mPB+16IbCibRz2Pj8=` |
+| CLI SHA-256 | `5e2318a568c7be59fb5edbaf26e1395dea5288ecdd39c41fcdc471010bc5530d` |
+| Cut and fault log SHA-256 | `71c6340670849f8314bff2c89a0591e6059bbfa965279f3f12b57896aa770322` |
+| Paired run log SHA-256 | `558832a94979ec3723656be2a5f2f46d305ed617960d30c06d54cc26745f1bb1` |
+| Mixed cut log SHA-256 | `9841eefed26357d6c2ea1633538636b983d527436685c6322372b068c19a8084` |
+| Held-credit log SHA-256 | `a065823bcdd0c2ab6a9af84450fd08a75fa4f668c10fbc10fb324f0fbabf7d5b` |
 
 | Preview artifact | Exact identity |
 | --- | --- |
