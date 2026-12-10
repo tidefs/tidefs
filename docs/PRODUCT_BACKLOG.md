@@ -5278,6 +5278,12 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, one provider job for both selector copies:**
+exercise the ordered pair through the private singleton's shared write
+lane, with the original import description held through execution.
+Keep receipt selection and the uncertain-outcome fence in the Pool.
+This does not change mounted scheduling or checkpoint preparation.
+
 **Canonical selector execution and acceptance are separate.** The
 existing publisher executes the two ordered copy writes, barriers and
 readbacks, then rechecks the first copy. Only a completion for the exact
