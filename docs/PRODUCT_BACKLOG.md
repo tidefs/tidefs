@@ -73,12 +73,33 @@ verifiers; test the cost of constructing the same byte streams.
 | Installed CLI SHA-256 | `4294999d79c9a5477ee43b552c63c12feb012a812a19bd8c3282859a85571586` |
 | Evidence manifest SHA-256 | `eac09b6bfba57231bb1d639c0bd064c48c10658814e69c3e4f730134c62ef391` |
 
-**Taken — release integration (b851), production integrity digest input cost.**
-Test cheaper construction of the exact existing payload and record digest
-streams in the local object Store. Keep the two domains, digest bytes,
-validation, selector order and format intact. Measure an unprofiled
-matched ordinary guest workload and retain the cut checks. No change to
-mounted preparation, replay windows or selector policy.
+**Grouping digest input fields did not close the guest block gap.** The
+unshipped `tidefs/tidefs@ef1ef2b639ea3cc06c0d45550d99409f2388326c` candidate combined hash update
+calls without changing either digest, the on-disk format, or sync order.
+`RecordDigestStreams.v` checked the modeled byte concatenations; the Rust
+comparison checked the digest bytes from the old and new update sequences.
+The installed candidate passed the guest reset, early member barrier cut,
+and late receipt-selector cut with exact ublk recovery.
+
+| Median across three unprofiled runs | Parent | Candidate | OpenZFS |
+| --- | ---: | ---: | ---: |
+| Data ops/s including flush time | 2,238 | 2,195 | 6,006 |
+| Guest data p95 | 1.204 ms | 1.230 ms | 0.397 ms |
+| Guest write p95 | 2.146 ms | 2.204 ms | 0.419 ms |
+
+All nine runs issued 256 guest flushes and passed exact cold readback.
+One candidate run had a long read and flush tail; the small differences
+from its parent do not isolate the cost of the new encoder. The result
+shows no end-to-end gain and remains well short of OpenZFS. Keep the
+candidate off `master`. Changing hash update boundaries does not avoid
+hashing the payload in both production streams or shorten the member waits.
+
+| Artifact | Exact identity |
+| --- | --- |
+| Parent revision | `4de27c82c0c9de7c464c3d65cbf3de0fd409b0de` |
+| Candidate Nix NAR hash | `sha256-HqOibn4rIlTgTvxOKIg2cR2m87kBHy3jHfL0gW4Noes=` |
+| Candidate CLI SHA-256 | `95e9715d8a68b2b2cb4f3b4c9ee114b0c2c58c4fa3ce85a457960e4fa3397dac` |
+| Evidence manifest SHA-256 | `3b2e78f24b0832746a51b428db1e9aea4853b7cbc83a9bcaecd1191930bd38fd` |
 
 **M4: a failed guest write can leave a selected successor.** The installed
 `tidefs/tidefs@22f93c2cef97852e07f6ed9f46a54c37111df81d` passed `named.py --failed-selector`
