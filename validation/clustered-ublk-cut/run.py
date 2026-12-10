@@ -926,10 +926,9 @@ def run(opts, tmp):
                      lambda: lab.has(SECOND_SOURCE, 'cluster frame source: grant '), 60)
             lab.take_down(source, cut=True)
             lab.spawn(source, 'source')
-        elif (opts.leader_cut or opts.rxe_source_kill or opts.source_return or opts.minority_read or
-                opts.reader_host_ram.startswith('fuse-')):
-            # Elect with the two voters that do not host the source. Keep
-            # a non-source majority for either kernel cut.
+        elif opts.rxe_root and not opts.idle_reader_return:
+            # Start the source only after a non-source majority exists. A
+            # failed startup attempt does not authorize a new grant attempt.
             other = next(s for s in votes if s not in (first, source))
             lab.spawn(other, 'reopen')
             lab.wait('majority before source startup', lambda: leader() is not None, 90)
@@ -938,7 +937,7 @@ def run(opts, tmp):
         else:
             for s in votes:
                 if s != first:
-                    lab.spawn(s, 'source' if opts.rxe_root and not opts.idle_reader_return and s == source else 'reopen')
+                    lab.spawn(s, 'reopen')
         lab.wait('recovered quorum', lambda: leader() and all(lab.has(s, 'holder service on') for s in votes), 120)
         if opts.idle_reader_return:
             lab.spawn(6, 'read-idle-return', source)
