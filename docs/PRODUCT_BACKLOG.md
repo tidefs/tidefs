@@ -5681,10 +5681,14 @@ afterward. A distinct writer verified the two old blocks, flushed one new
 block, and verified all three. No runtime change; this does not reproduce
 the TLS EOF or qualify the experimental cluster-wide cap.
 
-**Taken — Pool cache delivery, canonical peer RAM bypass:** avoid constructing
-cache copies for a bypassed reader while keeping fresh witnesses, verified
-receives and guarded publication. Exercise the direct ublk peer reader with
-and without host admission. No ordered cap or transport change.
+Canonical peer readers no longer construct cache copies for misses observed
+with retention disabled. Both fragments still need verification and the live
+grant still gates publication. On Linux ublk with software RXE, the bypassed
+reader kept fetching exact blocks while its same-dataset sibling held the
+host slot and served warm reads without RXE payload. A successor reused the
+slot after grant return and a voter change. A separate full-host run refused
+the read in minority without payload. This does not qualify performance or
+add the ordered cluster cap.
 
 The ordered peer RAM candidate (`experiment/ordered-peer-ram-cap`,
 `f0a13fd3c`) assigns fixed 128 KiB allowances when the canonical reader
