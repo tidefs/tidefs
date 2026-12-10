@@ -558,6 +558,20 @@ Five activation and 33 raw checkpoint tests passed on this revision.
 This verifies idle recovery on one local member, not physical power loss
 or OpenZFS timing.
 
+**Check the live serial descriptor before the first raw inventory.**
+`f08b02570` checks the exact live span selectors and the authenticated
+serial chain before staging the first inventory. A completed mismatch
+fences the shared writer; an incomplete predecessor read restores the
+same-frontier attempt. Cold import and publication barriers are unchanged.
+On a 64 MiB Linux loop device, `1f0f10d71` corrupted the selected serial
+descriptor without touching either selector. The control refused the
+checkpoint but left the writer unfenced. The fix refused further appends
+and kept both selectors unchanged. After the test restored the descriptor,
+writable reopen and cold read-only import recovered the acknowledged bytes.
+All 38 focused checkpoint tests and release all-targets checking passed.
+The full Store suite passed 1,348 tests versus 1,347 on the untouched base,
+with the same four failures. This case was not injected through FUSE or ublk.
+
 **Live writes fence on divergent sealed-stream framing.** `5ab4c6e1a`
 fences the raw Store and shared Pool gate if a completed predecessor scan
 finds corrupt framing, including a serial seal before the first inventory.
