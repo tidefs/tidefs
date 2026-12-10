@@ -3,7 +3,7 @@ use crate::{GateError, Holder, Use, VOLUME_BLOCK_BYTES};
 use std::{
     collections::VecDeque,
     num::NonZeroU64,
-    sync::{Arc, Mutex},
+    sync::Mutex,
 };
 use tidefs_canonical_frame::{FrameRef, MAX_PAYLOAD};
 use tidefs_local_member::{AttachedVolume, Error, VolumeProjection};
@@ -33,7 +33,7 @@ impl From<Error> for CacheReadError {
 struct Entry {
     pool: [u8; 16],
     frame: FrameRef,
-    data: Arc<[u8]>,
+    data: Box<[u8]>,
 }
 
 /// Bounded FIFO of verified immutable payloads, with no lookup by mutable
@@ -48,20 +48,25 @@ struct CacheState {
 impl CacheState {
     // A canonical frame reference does not include its pool. Every retained
     // payload lookup, including duplicate detection, must check both.
-    fn payload(&self, pool: [u8; 16], frame: &FrameRef) -> Option<&Arc<[u8]>> {
+    fn payload(&self, pool: [u8; 16], frame: &FrameRef) -> Option<&[u8]> {
         self.frames
             .iter()
             .find(|e| e.pool == pool && e.frame == *frame)
-            .map(|e| &e.data)
+            .map(|e| e.data.as_ref())
     }
-    fn insert(&mut self, e: Entry) {
-        if self.limit == 0 || self.payload(e.pool, &e.frame).is_some() {
+    fn insert(&mut self, pool: [u8; 16], frame: FrameRef, data: impl FnOnce() -> Box<[u8]>) {
+        if self.limit == 0 || self.payload(pool, &frame).is_some() {
             return;
         }
+        // Drop the sole owner before allocating payload for a replacement.
         if self.frames.len() == self.limit {
             self.frames.pop_front();
         }
-        self.frames.push_back(e);
+        self.frames.push_back(Entry {
+            pool,
+            frame,
+            data: data(),
+        });
     }
 }
 impl Default for VolumeCache {
@@ -109,7 +114,7 @@ impl VolumeCache {
             cache: self,
             pin: Some(pin),
             bytes: Vec::new(),
-            fills: Vec::new(),
+            fills: None,
         };
         let s = holder.scope();
         if s.pool != map.pool() || s.dataset != map.dataset().0 || view.root_digest != map.digest()
@@ -124,6 +129,7 @@ impl VolumeCache {
             return Err(CacheReadError::Range);
         }
         staged.bytes.resize(len, 0);
+        let mut fills = Vec::new();
         let mut at = 0;
         while at < len {
             let pos = offset + at as u64;
@@ -131,28 +137,27 @@ impl VolumeCache {
             let n = (MAX_PAYLOAD - within).min(len - at);
             if let Some(chunk) = map.chunk(pos / MAX_PAYLOAD as u64)? {
                 let frame = chunk.reference();
+                let dst = &mut staged.bytes[at..at + n];
                 let hit = self
                     .state
                     .lock()
                     .map_err(|_| CacheReadError::Poisoned)?
                     .payload(s.pool, &frame)
-                    .cloned();
-                let data = match hit {
-                    Some(d) => d,
-                    None => {
-                        let data: Arc<[u8]> = chunk.read_verified()?.into();
-                        staged.fills.push(Entry {
-                            pool: s.pool,
-                            frame,
-                            data: data.clone(),
-                        });
-                        data
-                    }
-                };
-                staged.bytes[at..at + n].copy_from_slice(&data[within..within + n]);
+                    .map(|data| dst.copy_from_slice(&data[within..within + n]))
+                    .is_some();
+                if !hit {
+                    let data = chunk.read_verified()?.into_boxed_slice();
+                    dst.copy_from_slice(&data[within..within + n]);
+                    fills.push(Entry {
+                        pool: s.pool,
+                        frame,
+                        data,
+                    });
+                }
             }
             at += n;
         }
+        staged.fills = Some(Fills::Mapped(fills));
         Ok(staged)
     }
 }
@@ -185,39 +190,40 @@ impl VolumeCache {
         let mut staged = PreparedRead {
             cache: self,
             pin: Some(pin),
-            bytes: vec![0; VOLUME_BLOCK_BYTES],
-            fills: Vec::new(),
+            bytes: Vec::new(),
+            fills: None,
         };
         if offer.view != view {
             return Err(CacheReadError::WrongView.into());
         }
+        staged.bytes.resize(VOLUME_BLOCK_BYTES, 0);
         let pool = offer.scope.pool;
+        let mut missing = [None; 2];
         let mut frame = [0; tidefs_canonical_frame::FRAME_BYTES];
-        for (frame_ref, dst) in refs.into_iter().zip(staged.bytes.chunks_mut(MAX_PAYLOAD)) {
-            let (hit, retain) = {
+        for ((frame_ref, dst), fill) in refs
+            .into_iter()
+            .zip(staged.bytes.chunks_mut(MAX_PAYLOAD))
+            .zip(&mut missing)
+        {
+            let retain = {
                 let state = self.state.lock().map_err(|_| CacheReadError::Poisoned)?;
-                (state.payload(pool, &frame_ref).cloned(), state.limit != 0)
+                if let Some(bytes) = state.payload(pool, &frame_ref) {
+                    dst.copy_from_slice(bytes);
+                    continue;
+                }
+                state.limit != 0
             };
-            if let Some(bytes) = hit {
-                dst.copy_from_slice(&bytes);
-            } else {
-                fetch(frame_ref, dst)?;
-                if tidefs_canonical_frame::encode_into(frame_ref.key, dst, &mut frame)
-                    != Ok(frame_ref)
-                {
-                    return Err(CacheReadError::InvalidFrame.into());
-                }
-                // Verification serves the private result even when retention
-                // is off. Don't allocate a cache copy that cannot be kept.
-                if retain {
-                    staged.fills.push(Entry {
-                        pool,
-                        frame: frame_ref,
-                        data: Arc::from(&*dst),
-                    });
-                }
+            fetch(frame_ref, dst)?;
+            if tidefs_canonical_frame::encode_into(frame_ref.key, dst, &mut frame) != Ok(frame_ref) {
+                return Err(CacheReadError::InvalidFrame.into());
+            }
+            // Until publication, the private result is the only copy of a
+            // fetched fragment owned by this read. A bypass records no fill.
+            if retain {
+                *fill = Some(frame_ref);
             }
         }
+        staged.fills = Some(Fills::Witnessed { pool, missing });
         Ok(staged)
     }
 }
@@ -229,7 +235,14 @@ pub struct PreparedRead<'a> {
     cache: &'a VolumeCache,
     pin: Option<Use<'a>>,
     bytes: Vec<u8>,
-    fills: Vec<Entry>,
+    fills: Option<Fills>,
+}
+enum Fills {
+    Mapped(Vec<Entry>),
+    Witnessed {
+        pool: [u8; 16],
+        missing: [Option<FrameRef>; 2],
+    },
 }
 impl PreparedRead<'_> {
     pub fn publish(self, dst: &mut [u8]) -> Result<(), CacheReadError> {
@@ -256,8 +269,20 @@ impl PreparedRead<'_> {
             .as_ref()
             .expect("pin until drop")
             .publish_read(|| {
-                for e in self.fills.drain(..) {
-                    state.insert(e);
+                match &mut self.fills {
+                    Some(Fills::Mapped(fills)) => {
+                        for e in fills.drain(..) {
+                            state.insert(e.pool, e.frame, || e.data);
+                        }
+                    }
+                    Some(Fills::Witnessed { pool, missing }) => {
+                        for (frame, bytes) in missing.iter().zip(self.bytes.chunks(MAX_PAYLOAD)) {
+                            if let Some(frame) = frame {
+                                state.insert(*pool, *frame, || bytes.into());
+                            }
+                        }
+                    }
+                    None => (),
                 }
                 deliver(&mut self.bytes)
             })?)
