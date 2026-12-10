@@ -203,6 +203,12 @@ Append `retire-header-refusal` to damage the header while retry is
 pending. A complete mismatched read must not authorize unlink or count
 as reclaimed space. Both cases keep the sibling attachment open.
 
+Append `retire-header-s3` and pass `TIDEFS_TEST_VERSITYGW` through `sudo`
+as an absolute path to the VersityGW executable. This runs the retry with
+an actual signed S3 mirror. It checks that both objects remain exact and
+that the same attachment reuses its local quota only after the last open
+inode descriptor closes. The separate member recovery stops the gateway.
+
 ## Retry the sync after unlink
 
 Append `retire-sync` to exercise a directory-sync failure after the follow
