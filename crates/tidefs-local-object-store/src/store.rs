@@ -166,6 +166,17 @@ impl RawPositionedIo {
     }
 }
 
+fn retryable_raw_prefix_read(error: &io::Error) -> bool {
+    if error.kind() == io::ErrorKind::Interrupted {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    if error.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error()) {
+        return true;
+    }
+    false
+}
+
 const RAW_TAIL_TERMINATOR_CHANGED: &str = "block-device compaction tail terminator verification failed";
 
 const CHECKPOINT_RECEIPT_LOCATION_CHANGED: &str =
@@ -1783,11 +1794,11 @@ impl LocalObjectStore {
             let mut read = |dest: &mut [u8], offset, dense| {
                 let exact = |dest: &mut [u8], at| {
                     match framing_read.read_at(file, dest, at) {
-                        // This is a read of the same predecessor bytes, before
-                        // any staging. Retry just one signal interruption; the
-                        // later selector checks and writes remain single-attempt.
+                        // Retry the same read once before staging. A complete
+                        // observation still goes through the exact comparison;
+                        // selector and publication I/O are not retried here.
                         Err(error) if matches!(framing_read, RawPositionedIo::SingleAttempt)
-                            && error.kind() == io::ErrorKind::Interrupted =>
+                            && retryable_raw_prefix_read(&error) =>
                         {
                             framing_read.read_at(file, dest, at)
                         }
