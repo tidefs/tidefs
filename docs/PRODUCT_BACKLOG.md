@@ -6451,6 +6451,11 @@ member reads and their byte counts matched the separate member trace. Guest
 steal reached 32–33% in the profiled runs, so the timings do not establish
 which phase dominates. No carrier or cache policy changed.
 
+**Taken — Pool cache delivery, sparse standalone read control:** compare
+populated blocks, holes in a mapped leaf, and holes with no leaf on the same
+ordinary Linux ublk volume. Verify exact replies and distinguish the remaining
+member work from latency. No change to write preparation or read authority.
+
 The warm zvol alone still fails the timing noise gate on shared Linux QA.
 Four batches of 4,096 exact direct reads each used a 512 KiB working set,
 4 KiB volume blocks, checksums on, compression off, and `sync=standard`.
