@@ -37,3 +37,32 @@ Proof.
   intros H. inversion H. auto.
 Qed.
 Print Assumptions retirement_rechecks_exact_frontier.
+
+(* The small parent and its receipt extend the same ticket. Recovery may
+   find those records, but they are not the authenticated file selection. *)
+Definition appended_records (with_parent : bool) := if with_parent then 4 else 2.
+
+Definition retire_bundle current verified result with_parent :=
+  match retire current verified result with
+  | Some _ => Some (first current + appended_records with_parent)
+  | None => None
+  end.
+
+Theorem complete_parent_bundle_needs_the_same_stable_frontier current verified result next :
+  retire_bundle current verified result true = Some next ->
+  result = Stable /\ owner current = owner verified /\ epoch current = epoch verified /\
+  first current = first verified /\ next = first current + 4.
+Proof.
+  unfold retire_bundle. destruct (retire current verified result) eqn:E; try discriminate.
+  intros H. inversion H.
+  pose proof (no_inflight_or_lost_retirement current verified result n E).
+  apply retirement_rechecks_exact_frontier in E. tauto.
+Qed.
+
+Definition recover_file (old new : nat) (selected parent_checked : bool) :=
+  if selected then (if parent_checked then Some new else None) else Some old.
+
+Theorem unselected_parent_never_changes_file old new checked :
+  recover_file old new false checked = Some old.
+Proof. reflexivity. Qed.
+Print Assumptions complete_parent_bundle_needs_the_same_stable_frontier.
