@@ -157,3 +157,9 @@ all blocks, unloads the driver, and opens the exact grown root again.
 It then cuts the VM after a second acknowledged write and verifies all
 blocks through ublk. `--profile native-height-mixed-cut` also zeroes a
 block in the old subtree in the same window that grows the index.
+
+To cut before the native checkpoint, use `--profile
+native-height-pending-cut` or `--profile native-height-mixed-pending-cut`.
+The cold boot requires a pending intent, replays it through ublk, and
+reopens the recovered digest through read-only native block. Both carriers
+must return the full expected volume.

@@ -13395,10 +13395,23 @@ ordinary native Pool import.
 | Native module SHA-256 | `9a3f5bc77b16750c65ad90100d0464b3f2b55b214f6b3a64b098bc962714843d` |
 | Installed zero-write, cut, fault and comparison evidence SHA-256 | `f70ed7b6d898f671f61254feb2c3895a58e61c18cab8d204cc42633b0fbc5d35` |
 
-**Taken — release integration (b851), cold replay before native index growth is sealed.**
-Cut after the first acknowledged height-growing intent, before any native
-checkpoint. Verify that ublk replays the pending write and can reopen the
-sealed successor. Include a prefix that also removes an old index row.
+### M3: replay a height-growing write before the native checkpoint
+
+Six installed KVM runs cut the VM after the first height-growing native
+write and flush completed, without calling the checkpoint ioctl. Three
+also removed an old row in the same intent window. Cold status required
+intent replay in every run. ublk recovered all 2,048 blocks, then detached;
+clean status selected a new digest, not the pre-growth digest. Native
+block reopened the exact new digest read-only and independently verified
+all 2,048 blocks. These are VM cuts, not physical power-loss tests.
+
+| Exact artifact | Identity |
+| --- | --- |
+| Tested source | `tidefs/tidefs@c744b9e91bccb7b00829c9d27b636c29b2373989` |
+| Workspace NAR | `sha256-DFPhSN7RRyr/oFkCNilgZfYZsOaTUo58MoLUu0bg3+g=` |
+| CLI SHA-256 | `a45e34ad80fd2e959c0eeafbdca613cb006c5c5efe6f91013c4d1979467212a8` |
+| `7.0.0-44-generic` module SHA-256 | `57f56c7305b27a1dadaf7977dadd2f903d24143c09ae819387b327573f141431` |
+| Fixture, comparison and build manifest SHA-256 | `682485e25fc71bb93a1d4cf86ca36de41e8d34841e13a7e161881a4beded866c` |
 
 ### M3: grow the native replayable index on an in-capacity write
 
