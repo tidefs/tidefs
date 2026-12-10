@@ -28,6 +28,8 @@ use tidefs_intent_log::{
 
 mod committed_root;
 mod import_process;
+#[cfg(target_os = "linux")]
+pub mod seed_copy;
 use import_process::{ImportProcess, Scope};
 pub mod create;
 use committed_root::{recover_committed_root_from_file, CommittedRoot, CommittedRootError};

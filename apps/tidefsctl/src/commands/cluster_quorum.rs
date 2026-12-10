@@ -30,6 +30,9 @@ pub(in crate::commands) mod block_deployment;
 #[cfg(target_os = "linux")]
 #[path = "cluster_volume_credentials.rs"]
 pub(super) mod volume_credentials;
+#[cfg(target_os = "linux")]
+#[path = "cluster_volume_seed.rs"]
+pub(super) mod volume_seed;
 
 const IMPORT_DIR: &str = "/run/tidefs/import";
 
@@ -44,45 +47,47 @@ pub struct SeedArgs {
 }
 
 pub(super) fn report_seed(args: SeedArgs) -> io::Result<()> {
-    use crate::commands::pool::canonical_hex;
-    use tidefs_types_pool_label_core::PoolState;
-
     let owner = import(&args.devices, true)?;
-    let inspected = (|| {
-        let config = &owner.imported().config;
-        if config.pool_name != args.target.pool || config.state != PoolState::Exported {
-            return Err(bad("seed requires the named exported Pool"));
-        }
-        let pool = open_pool(
-            Path::new(IMPORT_DIR),
-            &args.devices,
-            config.pool_uuid,
-            &owner,
-            true,
-        )?;
-        let (root, geometry) = pool
-            .verified_cluster_seed(&args.target.dataset)
-            .map_err(io::Error::other)?;
-        let domain = Domain {
-            pool: config.pool_uuid,
-            dataset: *root.dataset_id.as_bytes(),
-            root: root.digest,
-            filesystem: false,
-            volume_bytes: geometry.capacity_bytes,
-        };
-        check_genesis(&domain)?;
-        Ok(serde_json::json!({
-            "pool_id": canonical_hex(domain.pool),
-            "dataset_id": canonical_hex(domain.dataset),
-            "root": blake3::Hash::from_bytes(domain.root).to_hex().as_str(),
-            "volume_bytes": domain.volume_bytes,
-        }))
-    })();
+    let inspected = inspect_seed(&args.target, &args.devices, &owner);
     let released = export(owner);
     let report = inspected?;
     released?;
-    println!("{report}");
+    println!("{}", serde_json::to_string(&report).map_err(io::Error::other)?);
     Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeedReport {
+    pool_id: String,
+    dataset_id: String,
+    root: String,
+    volume_bytes: u64,
+}
+
+fn inspect_seed(
+    target: &crate::parser::DatasetTarget,
+    devices: &[PathBuf],
+    owner: &tidefs_pool_import::PoolImportOwner,
+) -> io::Result<SeedReport> {
+    use crate::commands::pool::canonical_hex;
+    use tidefs_types_pool_label_core::PoolState;
+
+    let config = &owner.imported().config;
+    if config.pool_name != target.pool || config.state != PoolState::Exported {
+        return Err(bad("seed requires the named exported Pool"));
+    }
+    let pool = open_pool(Path::new(IMPORT_DIR), devices, config.pool_uuid, owner, true)?;
+    let (root, geometry) = pool.verified_cluster_seed(&target.dataset).map_err(io::Error::other)?;
+    if root.digest == [0; 32] {
+        return Err(bad("seed requires a provisioned root"));
+    }
+    Ok(SeedReport {
+        pool_id: canonical_hex(config.pool_uuid),
+        dataset_id: canonical_hex(*root.dataset_id.as_bytes()),
+        root: blake3::Hash::from_bytes(root.digest).to_hex().to_string(),
+        volume_bytes: geometry.capacity_bytes,
+    })
 }
 
 #[derive(clap::Args, Debug)]

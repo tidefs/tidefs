@@ -944,6 +944,13 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
     },
     #[cfg(all(feature = "cluster", target_os = "linux"))]
     CommandSurface {
+        path: "cluster volume-install-seed",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::OfflineDiscoveryOrImportInput,
+        summary: "install one exact exported block seed onto a blank Linux member without enrollment",
+    },
+    #[cfg(all(feature = "cluster", target_os = "linux"))]
+    CommandSurface {
         path: "cluster volume-credentials init-ca",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::NoLivePoolState,

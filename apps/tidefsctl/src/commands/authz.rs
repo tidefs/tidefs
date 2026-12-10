@@ -164,6 +164,8 @@ const LOCAL_ONLY_COMMANDS: &[&str] = &[
     "cluster identity create",
     #[cfg(feature = "cluster")]
     "cluster fuse-client",
+    #[cfg(all(feature = "cluster", target_os = "linux"))]
+    "cluster volume-install-seed",
     "defrag",
 ];
 

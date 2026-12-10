@@ -105,7 +105,34 @@ fi
 case "$mode" in
 create|reopen|reopen-minority|source)
     [ -b /dev/vdb ] || fail pool-disk
-    if [ "$mode" = create ]; then set -- --create; else set --; fi
+    if [ "$mode" = create ]; then
+        [ -b /dev/vdc ] || fail offline-seed-disk
+        install_seed() { tidefsctl cluster volume-install-seed tidecutseed/test --source /dev/vdc \
+            --seed-report "$1" --target-device /dev/vdb; }
+        if [ "$slot" = 1 ]; then
+            busybox sed 's/67108864/67112960/' /seed-report.json > /wrong-seed.json || fail wrong-report
+            if install_seed /wrong-seed.json >/refusal 2>&1 ||
+                ! grep -Fq 'source does not exactly match the trusted seed report' /refusal; then
+                cat /refusal
+                fail 'wrong seed report was not refused'
+            fi
+        fi
+        install_seed /seed-report.json > /installed-seed.json || fail seed-install
+        if [ "$slot" = 1 ]; then
+            if install_seed /seed-report.json >/refusal 2>&1 ||
+                ! grep -Fq 'target is not entirely blank' /refusal; then
+                cat /refusal
+                fail 'installer did not refuse an existing seed'
+            fi
+            echo 'CUT-SEED-REFUSALS'
+        fi
+        tidefsctl cluster volume-seed tidecutseed/test --devices /dev/vdb > /installed-report.json || fail seed-open
+        busybox cmp /installed-report.json /installed-seed.json || fail 'installed seed does not reopen exactly'
+        echo 'CUT-SEED-INSTALLED'
+        set -- --create
+    else
+        set --
+    fi
     if [ "$mode" = source ]; then set -- "$@" --frame-source-config /source.json; fi
     voter() { exec tidefsctl cluster volume-voter "$@" --slot "$slot" \
         --deployment /deployment.toml --state-dir /state/private/voter --devices /dev/vdb \

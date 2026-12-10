@@ -87,17 +87,31 @@ commands write to the selected device; do not use a device containing data
 you need. Run them with no other owner of the media:
 
 ```sh
-tidefsctl pool create tank --no-mount --devices /dev/disk/by-id/SEED
-tidefsctl volume create tank/test --size 67108864 --devices /dev/disk/by-id/SEED
-tidefsctl cluster volume-seed tank/test --devices /dev/disk/by-id/SEED
+tidefsctl pool create tank --no-mount --devices /dev/SEED
+tidefsctl volume create tank/test --size 67108864 --devices /dev/SEED
+tidefsctl cluster volume-seed tank/test --devices /dev/SEED > seed-report.json
 ```
 
 The last command takes the complete exported member roster and prints JSON
 containing `pool_id`, `dataset_id`, `root`, and `volume_bytes`. It checks the
 committed volume and its reachable data read-only. Keep the report with the
-cluster configuration. While the media is offline, copy the complete seed
-onto one private member set per voter, and keep the original offline. Use
-one trusted deployment file on all voters. It contains public certificates
+cluster configuration. For an initial single-member Pool, run the installer
+locally on each Linux voter with the offline seed and its trusted report:
+
+```sh
+tidefsctl cluster volume-install-seed tank/test --source /dev/SEED \
+  --seed-report seed-report.json --target-device /dev/VOTER_DISK
+```
+
+Use the actual device nodes, not symlinks. The installer only writes an
+entirely zero, dedicated whole disk of the same size, under an exclusive
+kernel claim. Keep the source offline and under your custody; you can also
+supply an operator-owned offline regular image. The installer copies and
+verifies the payload before writing either Pool label; it does not enroll
+the voter. If it is interrupted, do not enroll the destination. Verify the
+original seed and start again with blank media. The command never clears or
+overwrites a partial copy. Use one trusted deployment file on all voters.
+It contains public certificates
 and routes; private keys stay on their owning hosts. Copy the complete
 `volume-seed` report into `[seed]` and add the volume path:
 

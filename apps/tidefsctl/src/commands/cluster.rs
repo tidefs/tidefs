@@ -75,6 +75,10 @@ pub enum ClusterCommand {
     /// Report the verified genesis of an exported Pool volume without binding it
     VolumeSeed(quorum::SeedArgs),
 
+    /// Install an offline canonical block seed onto a blank Linux device
+    #[cfg(target_os = "linux")]
+    VolumeInstallSeed(quorum::volume_seed::InstallArgs),
+
     /// Report the verified logical identity of an offline canonical filesystem
     FilesystemSeed(quorum::FilesystemSeedArgs),
 
@@ -261,6 +265,13 @@ pub fn handle_cluster(cmd: ClusterCommand) {
         ClusterCommand::VolumeSeed(args) => {
             if let Err(e) = quorum::report_seed(args) {
                 eprintln!("cluster volume-seed: {e}");
+                process::exit(1);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        ClusterCommand::VolumeInstallSeed(args) => {
+            if let Err(e) = quorum::volume_seed::install(args) {
+                eprintln!("cluster volume-install-seed: {e}");
                 process::exit(1);
             }
         }

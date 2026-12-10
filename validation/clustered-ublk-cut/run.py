@@ -221,6 +221,7 @@ def stage(opts, report, tmp):
                     (role / f'reader-{src}.json').write_text(json.dumps(reader))
         (role / 'deployment.toml').write_text(deployment)
         if slot <= 3:
+            (role / 'seed-report.json').write_text(json.dumps(report))
             for k, dest in [(f'v{slot}', 'peer.key'), (f's{slot}', 'service.key')]:
                 stage_key(k, role / 'cert' / dest)
         else:
@@ -356,6 +357,9 @@ class Lab:
                 require(path.stat().st_ino == self.disks[path], 'test disk replaced')
                 args += ['-drive', f'if=none,id=d{i},file={path},format=raw,cache=none',
                          '-device', f'virtio-blk-pci,drive=d{i},serial=cut-{i}']
+            if mode == 'create':
+                args += ['-drive', f'if=none,id=seed,file={self.tmp / "seed.img"},format=raw,readonly=on',
+                         '-device', 'virtio-blk-pci,drive=seed,serial=cut-seed']
             serial_input = mode in ('source', 'read-cut', 'read-leader-cut', 'read-minority',
                                     'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority',
                                     'read-fragment-cut', 'write-leader-cut', 'read-source-kill', 'read-connect-cut',
@@ -829,6 +833,8 @@ def run(opts, tmp):
         for s in votes:
             lab.spawn(s, 'create')
         lab.wait('initial quorum', lambda: leader() and all(lab.has(s, 'holder service on') for s in votes), 90)
+        require(all(lab.has(s, 'CUT-SEED-INSTALLED') for s in votes),
+                'each voter must install and reopen its seed before enrollment')
         original_leader = leader()
         if opts.minority_write:
             minority_write(lab, votes, leader, original_leader)
@@ -1696,7 +1702,8 @@ def main():
             quiet('mkfs.ext4', '-q', '-F', state)
             if slot <= 3:
                 pool_disk = opts.out / f'pool-{slot}.raw'
-                quiet('cp', '--sparse=always', seed, pool_disk)
+                with pool_disk.open('xb') as f:
+                    f.truncate(opts.member_mib << 20)
         (opts.out / 'domain').write_text(f'{pool}/{dataset} {genesis}\n')
         stage(opts, report, tmp)
         with (opts.out / 'sha256.txt').open('x') as out:
