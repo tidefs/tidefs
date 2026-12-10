@@ -854,6 +854,10 @@ impl Transition {
         for offset in [first, second] {
             write_selector(file, path, self.next.selection, self.next.id, offset, positioned)?;
         }
+        // A successful second barrier can still have lost the first copy.
+        // Observe the exact pair after it, before allowing successor appends.
+        verify_written_selector(file, path, first, &self.next.selection.encode(self.next.id),
+                                RawPositionedIo::SingleAttempt)?;
         Ok(self.next)
     }
 }
@@ -870,10 +874,20 @@ fn write_selector(
     positioned.write_at(file, &bytes, offset)
         .and_then(|()| file.sync_data())
         .map_err(|source| io_error("publish raw span selector", path, source))?;
+    verify_written_selector(file, path, offset, &bytes, positioned)
+}
+
+fn verify_written_selector(
+    file: &File,
+    path: &Path,
+    offset: u64,
+    expected: &[u8; SELECTOR_LEN],
+    positioned: RawPositionedIo,
+) -> Result<()> {
     let mut observed = [0; SELECTOR_LEN];
     positioned.read_at(file, &mut observed, offset)
         .map_err(|source| io_error("verify raw span selector", path, source))?;
-    if observed != bytes {
+    if &observed != expected {
         return Err(invalid("raw span selector failed verification after sync"));
     }
     Ok(())

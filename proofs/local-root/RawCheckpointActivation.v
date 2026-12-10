@@ -23,6 +23,23 @@ Proof. destruct first_matches, untouched_matches; simpl; intuition congruence. Q
 Print Assumptions first_span_write_preserves_untouched_witness.
 Print Assumptions span_publication_refuses_either_lost_witness.
 
+(* The second sync may affect what the first copy reads back as. The
+   first observation alone is not evidence of the final pair. Check the
+   second, then recheck the first before handing off the write window. *)
+Definition completed_span_selection first_after_second second_after_second :=
+  if andb first_after_second second_after_second then BothCopies else FirstCopy.
+
+Theorem no_span_append_after_first_successor_is_lost second_after_second :
+  ~ overwrite_enabled (completed_span_selection false second_after_second).
+Proof. unfold completed_span_selection, overwrite_enabled; simpl; discriminate. Qed.
+
+Theorem successful_span_handoff_has_both_final_witnesses first second :
+  overwrite_enabled (completed_span_selection first second) -> first = true /\ second = true.
+Proof. destruct first, second; simpl; unfold overwrite_enabled; intuition discriminate. Qed.
+
+Print Assumptions no_span_append_after_first_successor_is_lost.
+Print Assumptions successful_span_handoff_has_both_final_witnesses.
+
 (* A cold observation authorizes repair of the mate only. Immediately
    before repair, None means no exact witness was read, including a short
    read or I/O error. Selectors stand for exact, identity-bound bytes. The
