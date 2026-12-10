@@ -6780,6 +6780,10 @@ placements. One funded turn does not fund the batch; reserve the freeze
 and remaining rows before admitting debt. Neither model nor design changes
 the existing writer, selector, or retirement implementation.
 
+**Taken — snajpagent, reclaim fold path pricing (design only).**
+Price exact changed paths and check the raw singleton append-window
+bound without changing placement, selectors, or mounted recovery.
+
 **Shipped reclaim recovery baseline.** On Linux FUSE, after 64
 acknowledged overwrites and owner loss, the unmodified shared-prepare
 build (`tidefs/tidefs@e4aeaa34d`) reopened with the exact updated file
