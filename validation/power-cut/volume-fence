@@ -373,6 +373,40 @@ snapshot-scrub-*)
     echo "M2:volume-snapshot-scrub-$arm-fuse"
     exit 0
     ;;
+startup-host-refused)
+    tidefsctl pool create "$pool" --no-mount --devices /dev/vda
+    tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
+    attach
+    m2-consumer volume-sibling-write /dev/ublkb0 A
+    close_disk
+    member=$($bb sha256sum /dev/vda)
+    set -- /run/tidefs/pools/*
+    [ "$#" = 1 ] && [ -d "$1" ]
+    claim=/run/tidefs/import/${1##*/}
+    [ ! -e "$claim" ]
+    $bb mv /dev/ublk-control /dev/ublk-control-hidden
+    for attempt in 1 2; do
+        if $bb timeout 12 tidefsctl block attach "$volume" --devices /dev/vda >/retry.log 2>&1; then
+            exit 1
+        fi
+        $bb grep -F 'ublk host preflight: MissingUblkControl' /retry.log
+        [ ! -e /dev/ublkb0 ] && [ ! -e /dev/ublkc0 ]
+        [ ! -e "$claim" ] && [ ! -e "$1/ublk-disk" ]
+        [ "$member" = "$($bb sha256sum /dev/vda)" ]
+    done
+    tidefsctl pool scan --devices /dev/vda | $bb grep -q 'pool_state=EXPORTED'
+    echo M2:ublk-host-refused-without-custody
+    $bb mv /dev/ublk-control-hidden /dev/ublk-control
+    attach
+    m2-consumer volume-sibling-check /dev/ublkb0 A
+    m2-consumer volume-sibling-write /dev/ublkb0 Z
+    close_disk
+    attach
+    m2-consumer volume-sibling-check /dev/ublkb0 Z
+    close_disk
+    echo M2:ublk-host-retry-exact
+    exit 0
+    ;;
 startup-*)
     cut=${phase#startup-}
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda

@@ -636,8 +636,8 @@ def main():
                        help='scrub a retained volume before and after damaging its old-only payload')
     modes.add_argument('--import-pid-reuse', choices=('fuse', 'ublk'),
                        help='recover a real local Pool owner after Linux reuses its PID')
-    modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked'),
-                       help='kill a standalone named ublk owner before disk publication')
+    modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked', 'host-refused'),
+                       help='check standalone ublk startup admission and interrupted publication')
     modes.add_argument('--ordinary-ublk-siblings', choices=('recover', 'close-error', 'space'),
                        help='check standalone sibling recovery, close error, or sparse write admission')
     modes.add_argument('--ordinary-ublk-status', choices=('busy', 'blocked'),
@@ -975,6 +975,10 @@ def main():
         disk = dst / 'singleton.raw'
         with disk.open('xb') as image:
             image.truncate(128 << 20)
+        if opts.ordinary_ublk_startup == 'host-refused':
+            boot(opts, 'volume-fence-startup-host-refused', disk,
+                 expect=('M2:ublk-host-refused-without-custody', 'M2:ublk-host-retry-exact'))
+            return
         markers = ['M2:ublk-startup-owner-killed-before-slot']
         if opts.ordinary_ublk_startup == 'blocked':
             markers.append('M2:ublk-startup-old-retry-blocked')

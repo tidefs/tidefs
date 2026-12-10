@@ -15738,11 +15738,13 @@ at byte 282624. `bc51c8acf` uses the exact Pool claim to check the volume
 through a read-only projection of the canonical Pool before writable
 recovery. Mounted admission, the format, and write barriers are unchanged.
 
-**Taken — session 926a, standalone ublk host preflight.** Refuse a host
-without the ordinary recovery-capable ublk control interface before taking
-Pool custody or performing writable recovery. Exercise an unavailable
-host and a valid retry on the same recorded member. Keep mounted routing
-and exact same-boot disk recovery unchanged.
+**Standalone ublk host admission.** Named attach checks the recovery-capable
+ublk profile before taking custody or opening a writable Pool. This fixes a
+Linux startup failure that activated the Pool and withheld export even though
+no disk had been created. The serving loop still checks its own control fd;
+the probe does not reserve a device. Mounted routing is unchanged. The
+[Linux gate](../validation/power-cut/README.md#interrupted-standalone-ublk-startup)
+checks the refusal, valid retry, and independent same-boot owner-loss controls.
 
 The Linux `7.0.0-44-generic` release build from `486e04601` refused the
 missing target twice without publishing a ublk slot or changing either

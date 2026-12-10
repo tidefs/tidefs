@@ -487,6 +487,12 @@ export cleanly. After the second kill the new disk must have a different
 Linux disk sequence. This test leaves the guest running; it does not cut
 power or qualify a partially acknowledged I/O request.
 
+Use `--ordinary-ublk-startup host-refused` to hide the real control node
+in the guest. Two attaches must refuse without creating an import claim,
+startup record, or disk, and the member hash must stay unchanged. Restore
+the node, verify the previously synced pages, then write, sync, detach,
+and reattach to verify the new pages.
+
 ## Standalone named ublk siblings
 
 ```sh
