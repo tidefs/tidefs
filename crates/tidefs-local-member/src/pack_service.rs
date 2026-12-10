@@ -38,6 +38,7 @@ pub struct PackProgress {
     pub quota_bypasses: u64,
     pub space_bypasses: u64,
     pub readonly_bypasses: u64,
+    pub link_sync_failures: u64,
     pub detach_retirement_error: Option<String>,
     pub stale_passes: u64,
     pub installed: bool,
@@ -142,14 +143,14 @@ fn respect_local_quota() -> rustix::io::Result<()> {
     Ok(())
 }
 
-// Only known anonymous-stage refusals back off. Retry the exact current
-// root through normal custody and seal admission.
-struct CapacityRetry {
+// Retry staging only after a known failure boundary. The retirement queue
+// drains first; the deadline applies to the failed root, not a newer head.
+struct StageRetry {
     root: RootStamp,
     not_before: Instant,
     delay: Duration,
 }
-impl CapacityRetry {
+impl StageRetry {
     const FIRST: Duration = Duration::from_secs(1);
     const MAX: Duration = Duration::from_secs(30);
 
@@ -188,7 +189,7 @@ struct CopyService {
     repairs: Repairs,
     follow: bool,
     plan: Option<VolumePackPlan>,
-    capacity_retry: Option<CapacityRetry>,
+    stage_retry: Option<StageRetry>,
     retirement_retry: Option<RetirementRetry>,
     target: PackTarget,
     stop: Arc<AtomicBool>,
@@ -258,7 +259,7 @@ impl CopyService {
                     return Err(Error::WriterFenced);
                 }
                 let current = o.pack_current_root()?;
-                if self.capacity_retry.as_ref().is_some_and(|retry| {
+                if self.stage_retry.as_ref().is_some_and(|retry| {
                     retry.waits(current, Instant::now())
                 }) {
                     return Ok(r);
@@ -313,8 +314,8 @@ impl CopyService {
                     if self.follow && self.mirror.is_none() && !plan.has_staged_prefix() =>
                 {
                     let refused = plan.stamp();
-                    self.capacity_retry = Some(CapacityRetry::after_refusal(
-                        self.capacity_retry.as_ref(), refused, Instant::now(),
+                    self.stage_retry = Some(StageRetry::after_refusal(
+                        self.stage_retry.as_ref(), refused, Instant::now(),
                     ));
                     self.plan = None;
                     // No new inode exists. Keep verified readable placements;
@@ -326,10 +327,31 @@ impl CopyService {
                     r.bytes_consumed = (3 * count + 2) * BLOCK;
                     return Ok(r);
                 }
+                Err(error @ Error::LinkedPackSync(_))
+                    if cfg!(target_os = "linux") && self.follow && self.mirror.is_none()
+                        && matches!(&error, Error::LinkedPackSync(e)
+                            if e.raw_os_error() == Some(libc::EIO)) =>
+                {
+                    let refused = plan.stamp();
+                    self.stage_retry = Some(StageRetry::after_refusal(
+                        self.stage_retry.as_ref(), refused, Instant::now(),
+                    ));
+                    // The linked inode was queued by its last pin, but never
+                    // yielded a receipt. Discard this plan; the next tick
+                    // must confirm retirement before staging any more packs.
+                    self.plan = None;
+                    let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
+                    p.link_sync_failures += 1;
+                    p.error = Some(error.to_string());
+                    r.items_consumed = count;
+                    r.bytes_consumed = (3 * count + 2) * BLOCK;
+                    r.has_more = true;
+                    return Ok(r);
+                }
                 Err(Error::AnonymousPackCapacity(cause)) if self.follow => {
                     let refused = plan.stamp();
-                    self.capacity_retry = Some(CapacityRetry::after_refusal(
-                        self.capacity_retry.as_ref(), refused, Instant::now(),
+                    self.stage_retry = Some(StageRetry::after_refusal(
+                        self.stage_retry.as_ref(), refused, Instant::now(),
                     ));
                     self.plan = None;
                     self.repairs.clear();
@@ -410,7 +432,7 @@ impl CopyService {
             let mut copy = self.plan.take().ok_or(Error::StalePackCopy)?.finish(&o)?;
             copy.set_read_mirror(self.mirror.as_ref().filter(|m| m.read_fallback).cloned());
             o.install_pack_copy(copy)?;
-            self.capacity_retry = None;
+            self.stage_retry = None;
             let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
             p.installed = true;
             p.error = None;
@@ -499,7 +521,7 @@ impl PackWorker {
         let svc = CopyService {
             owner: Arc::downgrade(owner),
             plan: Some(plan),
-            capacity_retry: None,
+            stage_retry: None,
             retirement_retry: None,
             store,
             mirror,

@@ -309,7 +309,7 @@ impl PackDirectory {
         // Keep the create-time inode for exact retirement before any more
         // fallible operations. This is custody, not a verified receipt.
         let pin = self.pin(id, f, (u64::from(count) + 1) * BLOCK, identity);
-        self.dir.sync_all()?;
+        self.dir.sync_all().map_err(Error::LinkedPackSync)?;
         // Reopen the object by its final identity. A successful write is not a
         // verified copy. No receipt is returned on partial or uncertain I/O.
         let (f, actual) = self.checked(id, &pin)?;
