@@ -4243,6 +4243,12 @@ The run does not isolate a handoff cost or qualify a default change. Keep
 existing lanes and repeat on less contended capacity before promoting a
 shared codec pool.
 
+**Taken — release integration (b851), interrupted supervised mirror repair.**
+Cut the installed FUSE owner during repair after durable publication begins
+and before its command reply. Require read-only refusal if reconciliation
+is still pending, writable recovery, and exact live and retained data on a
+fresh import. Excludes worker tuning and physical power control.
+
 **Installed supervised mirror repair.** The offline baseline at
 `tidefs/tidefs@d5888fbc8` rejected repair before it could inspect a healthy
 mirror imported with only the writable root mounted. Repair now shares
