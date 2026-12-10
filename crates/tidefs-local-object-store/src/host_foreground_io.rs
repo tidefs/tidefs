@@ -140,6 +140,12 @@ pub(crate) enum BodyCreditAdmission {
     Wait(File),
 }
 
+// A slot covers both the encoded input and its framed output while the
+// compute provider holds them, including the bounded witness suffix.
+fn body_credit_write_limit() -> u64 {
+    crate::LocalObjectStore::checked_record_total_len_u64(MAX_FRAME_INPUT as u64)
+}
+
 impl BodyCredits {
     fn discover(path: &Path) -> io::Result<Option<Self>> {
         let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
@@ -151,6 +157,9 @@ impl BodyCredits {
         check_directory(&directory.metadata()?)?;
         let policy = openat(&directory, "limit", flags, Mode::empty()).map(File::from)?;
         Self::check_file(&policy)?;
+        if policy.metadata()?.len() > 8 {
+            return Err(invalid("body credit limit exceeds 8 bytes"));
+        }
         let mut text = String::new();
         policy.take(8).read_to_string(&mut text)?;
         let slots = text.trim().parse::<u8>().ok().filter(|n| (1..=32).contains(n))
@@ -300,9 +309,10 @@ impl Client {
         self.write_uncertain.store(true, Ordering::Release);
     }
 
-    pub(crate) fn admit_body_credit(&self) -> io::Result<BodyCreditAdmission> {
+    pub(crate) fn admit_body_credit(&self, len: u64) -> io::Result<BodyCreditAdmission> {
         match &self.body_credits {
-            Some(credits) => credits.try_acquire(),
+            Some(credits) if (1..=MAX_FRAME_INPUT as u64).contains(&len) => credits.try_acquire(),
+            Some(_) => Err(invalid("detached input exceeds node body credit")),
             None => Ok(BodyCreditAdmission::Ready(None)),
         }
     }
@@ -775,6 +785,9 @@ fn execute(stream: &mut UnixStream, lane: Lane, bytes: &mut [u8]) -> io::Result<
             usize::try_from(len).map_err(|_| invalid("positioned I/O length overflow"))?);
     }
     let total = range_batch_len(ranges)?;
+    if credit && matches!(lane, Lane::Write) && total as u64 > body_credit_write_limit() {
+        return Err(invalid("positioned write exceeds node body credit"));
+    }
     if matches!(lane, Lane::Frame) {
         let [input, output] = files.as_slice() else { return Err(invalid("frame compute takes only input and output")); };
         if count != 1 || ranges[0].0 != 0 || total > MAX_FRAME_INPUT

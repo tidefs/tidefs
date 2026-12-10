@@ -9912,8 +9912,8 @@ impl LocalObjectStore {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn admit_host_body_credit(&self) -> Result<crate::host_foreground_io::BodyCreditAdmission> {
-        self.host_io().expect("qualified detached store has a provider").admit_body_credit()
+    pub(crate) fn admit_host_body_credit(&self, len: u64) -> Result<crate::host_foreground_io::BodyCreditAdmission> {
+        self.host_io().expect("qualified detached store has a provider").admit_body_credit(len)
             .map_err(|source| io_error("reserve detached node body credit", &self.root, source))
     }
 

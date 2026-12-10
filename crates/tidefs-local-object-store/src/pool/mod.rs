@@ -6144,7 +6144,7 @@ impl Pool {
             }
         }
         use crate::host_foreground_io::BodyCreditAdmission;
-        let credit = match self.devices[0].store().admit_host_body_credit()? {
+        let credit = match self.devices[0].store().admit_host_body_credit(len)? {
             BodyCreditAdmission::Wait(fd) => return Ok(RawBodyAdmission::Wait(crate::BodyAdmissionWait::Node(fd))),
             BodyCreditAdmission::Ready(credit) => credit,
         };
