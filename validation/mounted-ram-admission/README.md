@@ -2,19 +2,22 @@
 
 An ordinary Linux FUSE Pool owner can reserve one 40 MiB envelope from a
 host policy: 32 MiB for whole-file payload copies and 8 MiB for inode ARC
-records and daemon attribute replies. The respective per-dataset limits
-are 16 MiB and 4 MiB. A retained attribute reply counts as 256 bytes of
-inode weight. A zero attribute TTL or denied inode admission skips daemon
-retention without changing the attribute reply or its kernel TTL. A lookup
-discards its expired reply, and later fills prune expired entries.
+records and daemon attribute and name replies. The respective per-dataset
+limits are 16 MiB and 4 MiB. A retained attribute reply counts as 256 bytes
+of inode weight. Positive and negative name replies count their inline
+records and retained name bytes, including both copies of a positive name.
+Denied inode admission skips daemon retention without changing the reply
+or its kernel TTL. A zero attribute TTL also skips attribute retention.
+A lookup discards its expired attribute reply, and later fills prune
+expired attribute entries.
 Managed Linux `block attach-reader` attachments use the same policy. An
 attachment reserves one 128 KiB subdivision, not a whole slot. A slot can
 hold a FUSE Pool or up to 320 peer readers, never both. On one host, at most
 one attachment can reserve peer payload for a given Pool and dataset.
 The host limit is the number of slots times 40 MiB, even when a reservation
 is only partly used. It does not account for process RSS,
-the kernel page cache, dirty data, transient replies, path lookup caches,
-or the live namespace.
+the kernel page cache, dirty data, transient replies, kernel lookup
+references, or the live namespace.
 
 Before mounting any participating Pool, create `/run/tidefs/cache-ram` on a
 host-local filesystem, set `limit` to the number of owner slots (`0..=32`),
@@ -89,6 +92,12 @@ directories with a nonzero attribute TTL, then creates one more after
 expiry. The test reports inode weights before and after the fill, checks
 that the denied mount retains no charged inode state, and verifies exact
 attributes and payloads after export and reopen.
+
+Add `--names` to verify the inode charges for an existing name and an
+absent name on two live mounts with one host slot. The runner also checks
+that the denied mount retains no charged inode state, a rename over a
+negative lookup leaves an open file readable, and the renamed file
+remains readable after export and reopen.
 
 ## Compare retention under a synced writer
 

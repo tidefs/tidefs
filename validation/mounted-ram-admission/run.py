@@ -320,23 +320,31 @@ def name_budget(cli, scratch):
             assert data['retained_bytes'] <= data['dataset_limit_bytes'], data
             return data['retained_bytes']
 
+        with ExitStack() as warm:
+            ino = os.fstat(a.read(warm, 'reserved').fileno()).st_ino
+            b.read(warm, 'bypassed')
+        # A child process closing an inherited read descriptor emits FUSE
+        # FLUSH, which invalidates name replies for its inode. Measure with
+        # only an O_PATH reference; open data descriptors for the rename.
         with ExitStack() as reads:
-            first = a.read(reads, 'reserved')
-            neighbor = b.read(reads, 'bypassed')
             before = weight(a, 'reserved')
-            assert (a.mnt / alias).stat().st_ino == os.fstat(first.fileno()).st_ino
+            alias_fd = os.open(a.mnt / alias, os.O_PATH)
+            reads.callback(os.close, alias_fd)
+            assert os.fstat(alias_fd).st_ino == ino
             positive = weight(a, 'reserved')
             assert not (a.mnt / absent).exists()
             both = weight(a, 'reserved')
-            assert (b.mnt / alias).stat().st_ino == os.fstat(neighbor.fileno()).st_ino
+            assert (b.mnt / alias).stat().st_ino == b.file.stat().st_ino
             assert not (b.mnt / absent).exists()
             assert weight(b, 'bypassed') == 0
 
             # Rename over the negative name while keeping the original
             # payload descriptor. Neither optional reply owns that handle.
+            first = reads.enter_context(a.file.open('rb', buffering=0))
+            neighbor = reads.enter_context(b.file.open('rb', buffering=0))
             os.rename(a.mnt / alias, a.mnt / absent)
             assert not (a.mnt / alias).exists()
-            assert (a.mnt / absent).stat().st_ino == os.fstat(first.fileno()).st_ino
+            assert (a.mnt / absent).stat().st_ino == ino
             assert os.pread(first.fileno(), len(a.payload), 0) == a.payload
             assert os.pread(neighbor.fileno(), len(b.payload), 0) == b.payload
 
