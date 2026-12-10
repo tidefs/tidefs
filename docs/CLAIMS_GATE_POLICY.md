@@ -348,6 +348,7 @@ The claims gate checks the exact registry/admission table below against
 | `cluster volume-status` | `public-operator` | `no-live-pool-state` | `unguarded` | `visible` | query authenticated block quorum reservations without opening local Pool or holder state |
 | `cluster volume-recover-return` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | replay a checkpointed block holder return without reopening admission |
 | `cluster volume-recall` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | request an exact block grant recall without confirming drain or return |
+| `cluster volume-retire-holder` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | commit permanent retirement for this block holder without releasing any grants |
 | `cluster volume-create-deployment` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | publish a checked public block deployment bundle without changing membership |
 | `cluster volume-install-seed` | `public-operator` | `offline-discovery-or-import-input` | `local-only` | `visible` | install one exact exported block seed onto a blank Linux member without enrollment |
 | `cluster volume-credentials init-ca` | `public-operator` | `no-live-pool-state` | `unguarded` | `visible` | create a new private offline block deployment signer |

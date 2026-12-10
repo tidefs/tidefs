@@ -221,6 +221,23 @@ not confirm recall: check `volume-status`, connectivity, and the original
 holder. Exit `1` reports invalid local inputs. This command cannot recall
 another holder with a different key or force-release any grant.
 
+## Retire a drained holder
+
+After the holder has returned its grant and withdrawn any queued writer
+request, use its original private key to permanently end its admission:
+
+```sh
+tidefsctl cluster volume-retire-holder --deployment /etc/tidefs/deployment.toml \
+  --holder "$HOLDER_ID" --private-key /private/holder/private.key
+```
+
+Exit `0` reports the first committed retirement index. Retrying with the
+same identity returns that index. Exit `3` means a grant or queue ticket
+still blocks retirement; it was not released. Exit `2` means unconfirmed;
+restore quorum and retry the same identity. Exit `1` reports invalid local
+inputs. This cannot replace the holder, free a grant, or fence a device.
+The qualification scenario is `--holder-retirement --blocks 2`.
+
 ## Recover a drained block grant return
 
 If the holder drained locally but the return could not be confirmed, run
