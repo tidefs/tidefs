@@ -7,7 +7,9 @@
 //! `fuser::Filesystem`, mapping every supported FUSE operation to the
 //! corresponding 29-op VfsEngine contract.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+#[cfg(test)]
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,7 +34,7 @@ use crate::lock_dispatch::{DaemonLockDispatch, LockDispatchError};
 #[cfg(feature = "workload-telemetry")]
 use crate::materialized_cache::MaterializedSignatureCache;
 use crate::mmap_coherency::MmapCoherency;
-use crate::read_cache::ReadCache;
+use crate::{getattr_cache::GetattrCache, read_cache::ReadCache};
 use crate::reply::{LookupEntryAttr, LookupEntryReply};
 use crate::workers_meta::{
     handle_lookup, posix_attrs_to_fuse_attr, AttrStore, FuseAttr, FuseAttrOut, InodeTable,
@@ -838,7 +840,7 @@ pub struct DatasetReplacementHandle {
     writeback_range_tracker:
         Option<Arc<Mutex<tidefs_local_filesystem::dirty_page_tracker::DirtyPageTracker>>>,
     worker_dirty_tracker: Arc<Mutex<crate::workers_writeback::DirtyPageTracker>>,
-    getattr_cache: Arc<Mutex<HashMap<u64, (FuseAttrOut, std::time::Instant)>>>,
+    getattr_cache: Arc<Mutex<GetattrCache>>,
     path_lookup_cache: Arc<Mutex<PathLookupCache<InodeAttr>>>,
     negative_cache: Arc<Mutex<NegativeLookupCache>>,
     dentry_invalidations: Arc<Mutex<DentryInvalidationState>>,
@@ -3197,7 +3199,7 @@ pub struct FuseVfsAdapter {
     write_dispatch: Mutex<DaemonWriteDispatch<256>>,
     /// Short-lived getattr result cache: (FuseAttrOut, expiry). Invalidation
     /// on setattr or write to the same inode.
-    getattr_cache: Arc<Mutex<HashMap<u64, (FuseAttrOut, std::time::Instant)>>>,
+    getattr_cache: Arc<Mutex<GetattrCache>>,
     path_lookup_cache: Arc<Mutex<PathLookupCache<InodeAttr>>>,
     base_dentry_policy: DentryPolicy,
     pub(crate) rename_dispatch: FuseRenameDispatch,
@@ -3315,7 +3317,7 @@ impl FuseVfsAdapter {
             write_page_cache: Arc::new(PageCache::new(1024, 4096)),
             write_cache_reconciliation: Arc::new(WriteCacheReconciliationGates::default()),
             write_dispatch: Mutex::new(DaemonWriteDispatch::new()),
-            getattr_cache: Arc::new(Mutex::new(HashMap::new())),
+            getattr_cache: Arc::new(Mutex::new(GetattrCache::default())),
             path_lookup_cache: Arc::new(Mutex::new(PathLookupCache::new(
                 512,
                 std::time::Duration::from_millis(250),
@@ -3586,7 +3588,7 @@ impl FuseVfsAdapter {
         self.getattr_cache
             .lock()
             .unwrap()
-            .insert(ino, (attr_out, std::time::Instant::now() + cache_ttl));
+            .insert(ino, attr_out, cache_ttl, std::time::Instant::now());
     }
 
     /// Force every write through the full synchronous durability path.
@@ -3740,6 +3742,7 @@ impl FuseVfsAdapter {
         owner: &tidefs_local_filesystem::SharedPoolDatasetOwner,
     ) -> Self {
         let (governor, dataset) = owner.read_cache_budget();
+        self.getattr_cache.lock().unwrap().set_budget(governor.clone(), dataset);
         self.retain_payload = self.page_cache.lock().unwrap().set_budget(governor, dataset);
         self
     }
@@ -4973,13 +4976,8 @@ impl FuseVfsAdapter {
         }
 
         // Check the short-lived getattr cache before acquiring engine lock.
-        {
-            let cache = self.getattr_cache.lock().unwrap();
-            if let Some((attr_out, expiry)) = cache.get(&ino) {
-                if *expiry > std::time::Instant::now() {
-                    return Ok(*attr_out);
-                }
-            }
+        if let Some(attr_out) = self.getattr_cache.lock().unwrap().get(ino, std::time::Instant::now()) {
+            return Ok(attr_out);
         }
 
         let engine_fh = fh
@@ -5007,10 +5005,7 @@ impl FuseVfsAdapter {
             crate::workers_meta::fuse_attr_out(ino, &inode_attr.posix, inode_attr.kind),
             cache_ttl,
         );
-        {
-            let mut cache = self.getattr_cache.lock().unwrap();
-            cache.insert(ino, (attr_out, std::time::Instant::now() + cache_ttl));
-        }
+        self.getattr_cache.lock().unwrap().insert(ino, attr_out, cache_ttl, std::time::Instant::now());
         Ok(attr_out)
     }
 

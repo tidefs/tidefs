@@ -14,6 +14,7 @@ mod fuse_posix_lock;
 mod fuse_rename;
 mod fuse_vfs_adapter;
 mod fusewire;
+mod getattr_cache;
 mod handler_prelude;
 mod ingress;
 mod lock_dispatch;

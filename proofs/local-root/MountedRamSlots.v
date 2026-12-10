@@ -125,3 +125,22 @@ Proof.
   subst policy. auto.
 Qed.
 Print Assumptions accepted_host_policy_uses_anchor.
+
+(* Attribute replies and inode ARC entries share the same dataset quota.
+   A live hit or refresh replaces no charge. Removing entries returns only
+   their own weight, after they have left the cache. *)
+Definition admit_attribute cap inode attr weight :=
+  if inode + attr + weight <=? cap then attr + weight else attr.
+
+Theorem attribute_admission_preserves_dataset_cap cap inode attr weight :
+  inode + attr <= cap -> inode + admit_attribute cap inode attr weight <= cap.
+Proof.
+  intros Bound. unfold admit_attribute.
+  destruct (inode + attr + weight <=? cap) eqn:E; [apply Nat.leb_le in E; lia|exact Bound].
+Qed.
+
+Theorem attribute_expiry_keeps_inode_charge inode kept expired :
+  inode + (kept + expired) - expired = inode + kept.
+Proof. lia. Qed.
+Print Assumptions attribute_admission_preserves_dataset_cap.
+Print Assumptions attribute_expiry_keeps_inode_charge.

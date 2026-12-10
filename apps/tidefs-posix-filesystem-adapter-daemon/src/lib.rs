@@ -110,6 +110,7 @@ mod quorum_wait_signal;
 pub use quorum_wait_signal::HandoffSignals;
 pub mod mount_options;
 pub use canonical_mount::CanonicalMount;
+mod getattr_cache;
 pub mod read_cache;
 pub mod readdir_dispatch;
 #[cfg(feature = "workload-telemetry")]
