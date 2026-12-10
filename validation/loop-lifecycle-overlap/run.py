@@ -212,8 +212,45 @@ def test(kind, alias):
                 count = min(remaining, 2**20)
                 assert f.read(count) == bytes(count), 'candidate Store scan is not blank'
                 remaining -= count
-        before = (digest(separate), digest(shared))
         target = old if kind == 'replace' else initial[old]
+        if adjacent and kind == 'replace':
+            child = f'{pool}/child'
+            child_mnt = row / 'child-mnt'
+            child_mnt.mkdir(mode=0o700)
+            ctl('filesystem', 'create', child, '--no-mount')
+            ctl('filesystem', 'mount', child, child_mnt)
+            assert os.path.ismount(mnt) and os.path.ismount(child_mnt)
+            guard = child_mnt / 'guard'
+            guard_bytes = hashlib.shake_256(b'topology sibling').digest(4099)
+            with guard.open('xb') as f:
+                f.write(guard_bytes)
+                f.flush()
+                os.fsync(f.fileno())
+            with_dir = os.open(child_mnt, os.O_DIRECTORY | os.O_RDONLY)
+            try:
+                os.fsync(with_dir)
+            finally:
+                os.close(with_dir)
+            pid = owner.pid
+            before = (digest(separate), digest(shared))
+            try:
+                refused = ctl('device', kind, pool, target, candidate, '--json', success=False)
+                report = json.loads(refused.stdout)
+                assert report.get('owner_required') is True, report
+                assert 'require a single filesystem mount' in report.get('error', ''), report
+                after = (digest(separate), digest(shared))
+                assert before == after, (before, after)
+                assert roster() == (present_before, evidence)
+                assert path.read_bytes() == payload and guard.read_bytes() == guard_bytes
+                assert os.path.ismount(mnt) and os.path.ismount(child_mnt)
+            finally:
+                ctl('filesystem', 'umount', child)
+            assert not os.path.ismount(child_mnt) and os.path.ismount(mnt)
+            status = json.loads(ctl('pool', 'status', pool, '--json').stdout)
+            assert owner.poll() is None and status['pid'] == pid, status
+            assert roster() == (present_before, evidence)
+            print('LOOP-LIFECYCLE-SIBLING-REFUSED-UNCHANGED', flush=True)
+        before = (digest(separate), digest(shared))
         p = ctl('device', kind, pool, target, candidate, '--json', success=None)
         after = (digest(separate), digest(shared))
         print(f'{case} exit={p.returncode} sha256_before={before} sha256_after={after}', flush=True)
