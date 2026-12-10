@@ -6936,12 +6936,36 @@ backing, physical power loss, FPGA, or matched performance.
 
 ### Exact-package M2–M4 VM run
 
-**Taken — release integration (b851), VM durability and guest reset on the
-native mount cutover package.** Reuse `tidefs/tidefs@a64cd422d` for the
-acknowledgment and interrupted-recovery cut, the mirrored Pool cut,
-and the in-flight resets of both guest interfaces. Require exact host
-readback from the same member. Keep physical cuts and final integrated
-acceptance separate.
+**VM durability and guest reset on the native mount cutover package.**
+The offline Nix package from `tidefs/tidefs@a64cd422d76f8b029b4ff289131d8986f53aea17`
+installed in fresh profiles and matched the CLI digest in the packaged
+native VFS and clustered filesystem checks on that revision.
+
+- Acknowledged FUSE replacement and ublk flush survived a VM cut and a
+  second cut during torn-descriptor recovery. A corrupted file frame
+  returned `EIO` and was refused on reopen. A two-member Pool recovered
+  and advanced in both file-first and volume-first sync order.
+- While operations were pending, killing their owners caused FUSE sync
+  to return `ECONNABORTED` and ublk write to return `EIO`. Fresh owners
+  recovered the earlier acknowledgments.
+- The vhost-user-blk reset drained the held write before rebind. A new
+  guest flushed successfully, and host ublk verified the exact volume
+  and refused the stale root. After the ARM64 virtiofs reset, a new
+  writable guest synced a new file using the scrubbed guest RAM; a fresh
+  guest and host FUSE verified both files on the original member.
+
+| Tested artifact or output | SHA-256 |
+| --- | --- |
+| Installed CLI | `379dfe7edbe3236331ae04f16955823bef0048cb270674bc30bdee9133f0a9ed` |
+| Installed virtiofs worker | `ad3fe2ba5a933a3e1422114cb0883f437e9ebea989a3667bece2ba7c423ea4eb` |
+| ARM64 guest kernel | `d29e317d66517190f6437b9b9bd2cedd26a424fe6da7b1a28451247a13fe1336` |
+| ARM64 guest virtiofs module | `c453f2ed9c89d9a99d17474a166e89ef739ec51cb0b75b1ed954b2a636d769bc` |
+| VM recovery run | `d48840fd71b8664aa7fc18a716044e93813108c7e73fbb855571266056686238` |
+| Guest reset evidence manifest | `1344a877041fa83cbea9e5f994cd508f0e3433faeed1ef618d6364f3f44e1de2` |
+
+The guest reset runs used loop-backed ext4 for member files; direct tmpfs
+was correctly refused. The results cover VM cuts and the tested local
+interfaces, not physical power loss or the full release gate.
 
 The locked Nix package at `9d1f0bd0088e359e57dd49804c6fd8ef36484318`
 installed into a fresh profile. Its CLI, virtiofs worker and both modules
