@@ -782,8 +782,16 @@ struct PendingPrepublicationReadbackRecord {
     trailer_bytes: Option<([u8; INTEGRITY_TRAILER_V2_LEN], u64)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AppendMode {
+    Ordinary,
+    PreparedReceipt,
+    // The same scoped Store sync still owns the append's barrier and readback.
+    ReclaimAttachmentInFullSync,
+}
+
 enum PutReplication<'a> {
-    None,
+    LocalReclaim { with_full_sync: bool },
     Ordinary,
     RawAuthority(&'a [u8]),
     /// A complete Pool roster will select these bytes only after all members
@@ -5354,7 +5362,11 @@ impl LocalObjectStore {
         Ok(queue)
     }
 
-    fn put_dead_object_reclaim_entry_state_local(&mut self, entry: DeadObjectEntry) -> Result<()> {
+    fn put_dead_object_reclaim_entry_state_local(
+        &mut self,
+        entry: DeadObjectEntry,
+        pending: Option<DeadObjectEntry>,
+    ) -> Result<()> {
         let key = dead_object_reclaim_entry_state_key(entry.object_id);
         if let Some(location) = self.index_location(&key) {
             let known =
@@ -5364,6 +5376,15 @@ impl LocalObjectStore {
                     reason: "dead-object reclaim entry key collision",
                 });
             }
+            if pending.is_some_and(|expected| known != expected) {
+                return Err(StoreError::InvalidDeadObjectReceipt {
+                    reason: "final reclaim attachment predecessor differs from durable row",
+                });
+            }
+        } else if pending.is_some() {
+            return Err(StoreError::InvalidDeadObjectReceipt {
+                reason: "final reclaim attachment predecessor is missing",
+            });
         }
         let payload = Self::encode_dead_object_reclaim_entry_state(entry);
         let effective_payload = self.prepare_payload_with_fault_injection(&payload)?;
@@ -5372,7 +5393,7 @@ impl LocalObjectStore {
             &effective_payload,
             0,
             false,
-            PutReplication::None,
+            PutReplication::LocalReclaim { with_full_sync: pending.is_some() },
             None,
         )?;
         let domain_key = DomainTag::ReadVerify.derive_key();
@@ -5686,6 +5707,7 @@ impl LocalObjectStore {
 
     fn prepare_dead_object_reclaim_queue_authority(
         &mut self,
+        final_handoff: Option<(ReclaimObjectKey, u64)>,
     ) -> Result<Option<(Vec<DeadObjectEntry>, Vec<ReclaimObjectKey>)>> {
         if !self.dead_object_reclaim_queue_dirty {
             return Ok(None);
@@ -5721,8 +5743,28 @@ impl LocalObjectStore {
                 pending_removal_count,
             )?;
         }
+        // The narrow final handoff makes one already-validated pending row
+        // receipt-bound. No removal or other upsert may use the final barrier.
+        let pending = match (upserts.as_slice(), removals.as_slice(), final_handoff) {
+            ([entry], [], Some((object_id, generation))) if entry.object_id == object_id
+                && entry.replacement_receipt.is_some_and(|receipt| receipt.receipt_generation == generation)
+                && self.has_synchronous_record_appends()
+                && self.supports_raw_retirement()
+                && !self.reclaim_receipts_dirty
+                && !self.snapshot_extent_pin_set_dirty
+                && self.raw_selectors_need_no_barrier_work()
+                && self.fits_raw_checkpoint_prefix(self.dead_object_reclaim_pending_upsert_record_bytes) =>
+            {
+                self.durable_dead_object_reclaim_queue.entry(&object_id).filter(|pending| {
+                    pending.replacement_receipt.is_none()
+                        && pending.death_commit_group == generation
+                        && pending.enqueued_at_txg == generation
+                })
+            }
+            _ => None,
+        };
         for entry in &upserts {
-            self.put_dead_object_reclaim_entry_state_local(*entry)?;
+            self.put_dead_object_reclaim_entry_state_local(*entry, pending)?;
         }
         for object_id in &removals {
             let key = dead_object_reclaim_entry_state_key(*object_id);
@@ -5824,7 +5866,7 @@ impl LocalObjectStore {
     }
 
     fn sync_dead_object_reclaim_queue_authority(&mut self) -> Result<()> {
-        let Some((upserts, removals)) = self.prepare_dead_object_reclaim_queue_authority()? else {
+        let Some((upserts, removals)) = self.prepare_dead_object_reclaim_queue_authority(None)? else {
             return Ok(());
         };
         self.sync_dead_object_reclaim_root_barrier()?;
@@ -6202,7 +6244,7 @@ impl LocalObjectStore {
             for (key, payload) in reserved_copies {
                 if is_dead_object_reclaim_entry_state_key(key) {
                     let entry = Self::decode_dead_object_reclaim_entry_state(key, &payload)?;
-                    self.put_dead_object_reclaim_entry_state_local(entry)?;
+                    self.put_dead_object_reclaim_entry_state_local(entry, None)?;
                     relocated_reclaim_entries.push(entry);
                 } else {
                     self.put_direct(key, &payload)?;
@@ -6924,14 +6966,19 @@ impl LocalObjectStore {
                 reason: "canonical receipt cannot be selected in a buffered append",
             });
         }
-        let append = self.append_record_with_prepare(
+        let append_mode = match replication {
+            PutReplication::StageCanonicalReceipt => AppendMode::PreparedReceipt,
+            PutReplication::LocalReclaim { with_full_sync: true } => AppendMode::ReclaimAttachmentInFullSync,
+            _ => AppendMode::Ordinary,
+        };
+        let append = self.append_record_with_mode(
             RecordKind::Put,
             key,
             payload,
             checksum,
             sequence,
             compression_algorithm,
-            staging_receipt,
+            append_mode,
         );
         let location = match append {
             Ok(location) => location,
@@ -7014,7 +7061,7 @@ impl LocalObjectStore {
         }
         self.next_sequence = next_sequence;
 
-        if !matches!(replication, PutReplication::None | PutReplication::StageCanonicalReceipt) {
+        if !matches!(replication, PutReplication::LocalReclaim { .. } | PutReplication::StageCanonicalReceipt) {
             // Fan out ordinary logical objects and replica-consensus Pool
             // authority to every configured store replica.
             let total_replicas = self.replicas.len();
@@ -8902,7 +8949,7 @@ impl LocalObjectStore {
         for (key, internal_key, bytes) in retained_copies {
             if is_dead_object_reclaim_entry_state_key(key) {
                 let entry = Self::decode_dead_object_reclaim_entry_state(key, &bytes)?;
-                self.put_dead_object_reclaim_entry_state_local(entry)?;
+                self.put_dead_object_reclaim_entry_state_local(entry, None)?;
                 relocated_reclaim_entries.push(entry);
             } else if internal_key {
                 self.put_direct(key, &bytes)?;
@@ -9276,26 +9323,35 @@ impl LocalObjectStore {
     }
 
     pub fn sync_all(&mut self) -> Result<()> {
-        self.sync_all_with_replica_policy(false, None)
+        self.sync_all_with_replica_policy(false, None, None)
     }
 
     /// Unlike routine raw-store sync, require every configured copy to cross
     /// the barrier. A replica fallback must not resurrect retired authority.
     fn sync_all_replicated(&mut self) -> Result<()> {
-        self.sync_all_with_replica_policy(true, None)
+        self.sync_all_with_replica_policy(true, None, None)
     }
 
     /// Drain the Store after a dependency batch synced this member under
     /// the same owner. Reuse that seal only for the initial member sync;
     /// the open commit group and accounting still take their normal path.
     pub(crate) fn sync_all_after_dependency_barrier(&mut self, frontier: u64) -> Result<()> {
-        self.sync_all_with_replica_policy(false, Some(frontier))
+        self.sync_all_with_replica_policy(false, Some(frontier), None)
+    }
+
+    pub(crate) fn sync_all_for_mirror_handoff(
+        &mut self,
+        object_id: ReclaimObjectKey,
+        generation: u64,
+    ) -> Result<()> {
+        self.sync_all_with_replica_policy(false, None, Some((object_id, generation)))
     }
 
     fn sync_all_with_replica_policy(
         &mut self,
         require_all_replicas: bool,
         sealed_dependency_frontier: Option<u64>,
+        final_handoff: Option<(ReclaimObjectKey, u64)>,
     ) -> Result<()> {
         self.ensure_pool_raw_mutation_allowed()?;
         self.ensure_writable("sync_all")?;
@@ -9307,7 +9363,7 @@ impl LocalObjectStore {
         self.verify_deferred_prepublication_tail_before_barrier()?;
         // Pool-internal reclaim changes join this existing store commit
         // boundary instead of crossing a separate fsync per queue transition.
-        let prepared_dead_object_reclaim = self.prepare_dead_object_reclaim_queue_authority()?;
+        let prepared_dead_object_reclaim = self.prepare_dead_object_reclaim_queue_authority(final_handoff)?;
         if self.block_device_mode
             && (self.reclaim_receipts_dirty || self.snapshot_extent_pin_set_dirty)
         {
@@ -9372,7 +9428,7 @@ impl LocalObjectStore {
         // the error after giving every available replica its barrier.
         let mut first_replica_error = None;
         for (i, replica) in self.replicas.iter_mut().enumerate() {
-            if let Err(error) = replica.sync_all_with_replica_policy(require_all_replicas, None) {
+            if let Err(error) = replica.sync_all_with_replica_policy(require_all_replicas, None, None) {
                 if i < self.replica_healthy.len() {
                     self.replica_healthy[i] = false;
                 }
@@ -9658,7 +9714,7 @@ impl LocalObjectStore {
         // receipt-generation reservation barrier deliberately skips it while
         // public raw mutation is fenced.
         let prepared_dead_object_reclaim = if publish_pending_reclaim {
-            self.prepare_dead_object_reclaim_queue_authority()?
+            self.prepare_dead_object_reclaim_queue_authority(None)?
         } else {
             None
         };
@@ -10718,11 +10774,11 @@ impl LocalObjectStore {
         sequence: u64,
         compression_algorithm: u8,
     ) -> Result<ObjectLocation> {
-        self.append_record_with_prepare(kind, key, payload, payload_checksum, sequence, compression_algorithm, false)
+        self.append_record_with_mode(kind, key, payload, payload_checksum, sequence, compression_algorithm, AppendMode::Ordinary)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn append_record_with_prepare(
+    fn append_record_with_mode(
         &mut self,
         kind: RecordKind,
         key: ObjectKey,
@@ -10730,7 +10786,7 @@ impl LocalObjectStore {
         payload_checksum: IntegrityDigest64,
         sequence: u64,
         compression_algorithm: u8,
-        raw_receipt_prepared: bool,
+        mode: AppendMode,
     ) -> Result<ObjectLocation> {
         match self.append_record_once(
             kind,
@@ -10739,7 +10795,7 @@ impl LocalObjectStore {
             payload_checksum,
             sequence,
             compression_algorithm,
-            raw_receipt_prepared,
+            mode,
         ) {
             Err(StoreError::NoSpace)
                 if self.block_device_mode
@@ -10769,7 +10825,7 @@ impl LocalObjectStore {
                     payload_checksum,
                     sequence,
                     compression_algorithm,
-                    raw_receipt_prepared,
+                    mode,
                 )
             }
             result => result,
@@ -10785,7 +10841,7 @@ impl LocalObjectStore {
         payload_checksum: IntegrityDigest64,
         sequence: u64,
         compression_algorithm: u8,
-        raw_receipt_prepared: bool,
+        mode: AppendMode,
     ) -> Result<ObjectLocation> {
         self.ensure_writable("append object record")?;
         self.repair_raw_selectors()?;
@@ -10793,7 +10849,7 @@ impl LocalObjectStore {
         let record = RecordHeader {
             format_version: RECORD_FORMAT_VERSION,
             raw_window_epoch: self.raw_span.map_or(0, raw_span::Active::epoch),
-            raw_receipt_prepared,
+            raw_receipt_prepared: mode == AppendMode::PreparedReceipt,
             raw_receipt_parent: self.raw_receipt_selection
                 .filter(|_| kind == RecordKind::Put && key == crate::pool::canonical_root_receipt_key())
                 .map(|selection| selection.receipt().map_or(0, |birth| birth.sequence)),
@@ -10903,8 +10959,12 @@ impl LocalObjectStore {
         // Durable stores normally sync every record. A Pool-owned
         // prepublication batch instead keeps payload and receipt records
         // unreachable, closes their final tail at batch finish, and crosses
-        // one Pool-wide barrier before strict readback.
-        if self.options.sync_on_write && !prepublication_batch_active {
+        // one Pool-wide barrier before strict readback. A scoped final
+        // reclaim attachment similarly awaits its Store barrier, but writes
+        // and verifies the tail here just like an ordinary single append.
+        if self.options.sync_on_write && !prepublication_batch_active
+            && mode != AppendMode::ReclaimAttachmentInFullSync
+        {
             self.current_file
                 .sync_data()
                 .map_err(|source| io_error("sync_data", &path, source))?;
@@ -11110,7 +11170,7 @@ impl LocalObjectStore {
                     old_location.payload_checksum,
                     old_location.sequence,
                     *compression_algorithm,
-                    false,
+                    AppendMode::Ordinary,
                 )?;
                 compacted_history
                     .entry(*key)
@@ -11126,7 +11186,7 @@ impl LocalObjectStore {
                 checksum64(&sequence_high_water_payload),
                 0,
                 0,
-                false,
+                AppendMode::Ordinary,
             )?;
             compacted_history
                 .entry(high_water_key)
@@ -11135,7 +11195,7 @@ impl LocalObjectStore {
             compacted_index.insert(high_water_key, high_water_location);
             for key in &tombstone_keys {
                 let tombstone_location =
-                    self.append_record_once(RecordKind::Delete, *key, &[], checksum64(&[]), 0, 0, false)?;
+                    self.append_record_once(RecordKind::Delete, *key, &[], checksum64(&[]), 0, 0, AppendMode::Ordinary)?;
                 tombstone_locations.insert(*key, tombstone_location);
             }
             for (key, old_location) in &desired_live_locations {
@@ -16157,17 +16217,17 @@ mod block_device_open_tests {
             DeadObjectEntry::new(ReclaimObjectKey([0x61; 32]), id.pool_guid, 1, true, 1);
         let key = dead_object_reclaim_entry_state_key(entry.object_id);
         owner
-            .put_dead_object_reclaim_entry_state_local(entry)
+            .put_dead_object_reclaim_entry_state_local(entry, None)
             .unwrap();
         let pinned = owner.location_of(key).unwrap();
         entry.death_commit_group = 2;
         owner
-            .put_dead_object_reclaim_entry_state_local(entry)
+            .put_dead_object_reclaim_entry_state_local(entry, None)
             .unwrap();
         let superseded = owner.location_of(key).unwrap();
         entry.death_commit_group = 3;
         owner
-            .put_dead_object_reclaim_entry_state_local(entry)
+            .put_dead_object_reclaim_entry_state_local(entry, None)
             .unwrap();
         let live = owner.location_of(key).unwrap();
         owner.sync_data().unwrap();
@@ -17116,7 +17176,7 @@ mod block_device_open_tests {
             DeadObjectEntry::new(ReclaimObjectKey([0x61; 32]), id.pool_guid, 1, true, 1);
         let key = dead_object_reclaim_entry_state_key(entry.object_id);
         owner
-            .put_dead_object_reclaim_entry_state_local(entry)
+            .put_dead_object_reclaim_entry_state_local(entry, None)
             .unwrap();
         let held = owner.location_of(key).unwrap();
         let held_bytes = owner.get_at_location(held).unwrap();
@@ -17132,7 +17192,7 @@ mod block_device_open_tests {
             loop {
                 entry.death_commit_group += 1;
                 owner
-                    .put_dead_object_reclaim_entry_state_local(entry)
+                    .put_dead_object_reclaim_entry_state_local(entry, None)
                     .unwrap();
                 if owner.current_offset - start >= 224 * 1024 {
                     break;
@@ -18438,7 +18498,7 @@ mod block_device_open_tests {
             )
             .expect("open block image");
             store
-                .put_dead_object_reclaim_entry_state_local(entry)
+                .put_dead_object_reclaim_entry_state_local(entry, None)
                 .expect("persist current per-entry reclaim authority");
             store.sync_all().expect("sync valid dead-object queue");
             store.location_of(queue_key).expect("queue location")

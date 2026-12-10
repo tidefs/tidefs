@@ -9516,7 +9516,15 @@ impl Pool {
         self.health = compute_health(&self.devices);
         self.record_health_transitions();
         before_unscoped();
-        self.sync_all()
+        let final_handoff = match obsolete.as_slice() {
+            [left, right] if left.device_index == 0 && right.device_index == 1
+                && self.has_complete_raw_protection_mirror() =>
+            {
+                Some(([left.reclaim_object_id, right.reclaim_object_id], receipt.generation))
+            }
+            _ => None,
+        };
+        self.sync_all_members(final_handoff)
     }
 
     fn direct_raw_dependency_frontier(&self) -> Option<u64> {
@@ -11963,10 +11971,23 @@ impl Pool {
 
     /// Flush all devices.
     pub fn sync_all(&mut self) -> Result<()> {
+        self.sync_all_members(None)
+    }
+
+    fn sync_all_members(
+        &mut self,
+        final_handoff: Option<([ReclaimObjectKey; 2], u64)>,
+    ) -> Result<()> {
         self.ensure_writable("pool sync_all")?;
         self.validate_receipt_generation_high_water()?;
-        for device in &mut self.devices {
-            device.sync_all()?;
+        if let (Some((ids, generation)), [left, right]) = (final_handoff, self.devices.as_mut_slice()) {
+            for (device, object_id) in [left, right].into_iter().zip(ids) {
+                device.store_mut().sync_all_for_mirror_handoff(object_id, generation)?;
+            }
+        } else {
+            for device in &mut self.devices {
+                device.sync_all()?;
+            }
         }
         Ok(())
     }
