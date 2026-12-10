@@ -3,7 +3,7 @@
 set -eu
 umask 077
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-case ${1-}:${2-}:${3-} in /*:/*:|/*:/*:race|/*:/*:reuse|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity) ;; *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|reuse|reuse-damaged|full|link-space|mirror-capacity]' >&2; exit 2;; esac
+case ${1-}:${2-}:${3-} in /*:/*:|/*:/*:race|/*:/*:reuse|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync) ;; *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|reuse|reuse-damaged|full|link-space|mirror-capacity|retire-sync]' >&2; exit 2;; esac
 test "${TIDEFS_TEST_ISOLATED_UBLK-}" = 1
 test "$(id -u)" = 0
 test "$(readlink /proc/self/ns/mnt)" != "$(readlink /proc/1/ns/mnt)"
@@ -33,6 +33,9 @@ case ${3-} in reuse|full|link-space) left_kib=40;; reuse-damaged) left_kib=52;; 
 if [ "${3-}" = race ]; then
     cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-edquot.so" "$here/hold-edquot.c"
     python3 -I "$here/run.py" "$1" "$root" "$dev" race
+elif [ "${3-}" = retire-sync ]; then
+    cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-retire-sync.so" "$here/hold-retire-sync.c" -ldl
+    python3 -I "$here/run.py" "$1" "$root" "$dev" retire-sync
 elif [ "$#" -eq 3 ]; then
     python3 -I "$here/run.py" "$1" "$root" "$dev" "$3"
 else

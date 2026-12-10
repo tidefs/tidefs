@@ -23,7 +23,8 @@ REUSE = sys.argv[4:] == ['reuse'] or DAMAGE
 FULL = sys.argv[4:] == ['full']
 LINK_SPACE = sys.argv[4:] == ['link-space']
 MIRROR = sys.argv[4:] == ['mirror-capacity']
-assert not sys.argv[4:] or RACE or REUSE or FULL or LINK_SPACE or MIRROR
+RETIRE_SYNC = sys.argv[4:] == ['retire-sync']
+assert not sys.argv[4:] or RACE or REUSE or FULL or LINK_SPACE or MIRROR or RETIRE_SYNC
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -65,7 +66,7 @@ class Volume:
         return int((self.sysfs / 'diskseq').read_text())
 
     @contextlib.contextmanager
-    def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None, mirror=()):
+    def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None, mirror=(), retire_gate=None):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -82,6 +83,11 @@ class Volume:
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-edquot.so'),
                        TIDEFS_TEST_EDQUOT_DIRECTORY=str(self.directory),
                        TIDEFS_TEST_EDQUOT_GATE=str(gate))
+        if retire_gate is not None:
+            assert gate is None
+            env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-retire-sync.so'),
+                       TIDEFS_TEST_RETIRE_DIR=str(self.directory),
+                       TIDEFS_TEST_RETIRE_GATE=str(retire_gate))
         with log.open('xb') as fd:
             child = sp.Popen(args, stdout=fd, stderr=sp.STDOUT, stdin=sp.DEVNULL, env=env)
         try:
@@ -390,6 +396,50 @@ def link_space(left, right):
     print('PASS: anonymous link refusal retried the same root; sibling and reopens exact', flush=True)
 
 
+def retry_retirement_sync(left, right):
+    snapshot = left.target + '@' + '1a' * 16
+    sp.run([CLI, 'snapshot', 'create', snapshot, *left.common], check=True, timeout=30)
+    gate = ROOT / 'retire'
+    gate.mkdir()
+    attempts = gate / 'attempts'
+    with right.attached('retire-sync', follow=True) as (b, _):
+        old_b = installed(right, b, 0x32)
+        seq_b = right.diskseq
+        with left.attached('retire-sync', follow=True, crash=True, retire_gate=gate) as (a, alog):
+            old = installed(left, a, 0x21)
+            seq_a = left.diskseq
+            assert quota(21) == 4 * BLOCK
+            (gate / 'old').symlink_to(old)
+            write(a, 0x45)
+            until(attempts.exists, alog.read_text)
+            assert not old.exists() and not left.packs()
+            assert quota(21) == 4 * BLOCK, 'unconfirmed unlink released its inode prematurely'
+            try:
+                until(lambda: attempts.read_bytes().count(b'EIO\n') >= 3,
+                      lambda: f'no live directory-sync retry: {attempts.read_bytes()!r}')
+                assert not left.packs() and quota(21) == 4 * BLOCK
+                exact(a, 0x45)
+                assert_pack_reads(old_b, b, 0x32)
+                assert attempts.read_bytes().count(b'EIO\n') <= 4, 'retry loop did not back off'
+            finally:
+                (gate / 'release').touch()
+            successor = installed(left, a, 0x45, old)
+            assert left.packs() == {successor} and quota(21) == 4 * BLOCK
+            assert (left.diskseq, right.diskseq) == (seq_a, seq_b)
+            exact(a, 0x45)
+            exact(b, 0x32)
+            print('PASS: confirmed retirement enabled a replacement allocation on the original device', flush=True)
+        assert left.packs() == {successor}, 'the owner must be killed, not drained'
+        assert right.diskseq == seq_b
+        assert_pack_reads(old_b, b, 0x32)
+        with left.attached('retire-cold', readonly=True) as (a, _):
+            exact(a, 0x45)
+        sp.run([CLI, 'snapshot', 'rollback', snapshot, *left.common], check=True, timeout=30)
+        with left.attached('retire-snapshot', readonly=True) as (a, _):
+            exact(a, 0x21)
+    print('PASS: cold live data and snapshot exact; sibling served continuously', flush=True)
+
+
 def mirror_capacity(left, right):
     objects = {}
     puts = []
@@ -520,6 +570,10 @@ for v, value in ((left, 0x21), (right, 0x32)):
         if REUSE and v is left:
             write(disk, 0x42, 2 * BLOCK)
             exact(disk, 0x42, 2 * BLOCK)
+
+if RETIRE_SYNC:
+    retry_retirement_sync(left, right)
+    sys.exit(0)
 
 if MIRROR:
     mirror_capacity(left, right)

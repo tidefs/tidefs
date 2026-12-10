@@ -96,6 +96,17 @@ The sibling stays cached and both authoritative volumes reopen with exact
 bytes. This tests link
 failure handling, not whether a real full filesystem fails at that step.
 
+## Retry the sync after unlink
+
+Append `retire-sync` to exercise a directory-sync failure after the follow
+worker has unlinked a pack. At the unchanged 16 KiB quota, the unconfirmed
+inode remains charged. The same worker retries with backoff; when sync
+succeeds it releases the inode and installs a replacement at that quota
+without another write or attachment. The other ublk disk stays open and
+reads its unchanged pack. The test kills the first owner after observing
+live reuse, then separately checks exact member data and the saved snapshot.
+It injects the directory-sync error, not the kernel's allocation accounting.
+
 ## Mirror a complete view after capacity returns
 
 Append `mirror-capacity` to the same command. A signed loopback receiver
