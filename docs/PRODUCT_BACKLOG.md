@@ -13422,6 +13422,11 @@ performance and physical recovery remain open.
 | `7.0.0-44-generic` module SHA-256 | `07905fdce198bce9e9e352564dc1d9d58783f2f97efe0b168f6cc38f6776d11d` |
 | Comparison and build manifest SHA-256 | `49b67969f749321415146a4fa78d995cd8d3d6bf98c635985c51274da9273b53` |
 
+**Taken — release integration (b851), native checkpoint worker runtime attribution.**
+Split the native replayable checkpoint command into launch/exit, ioctl
+wait, and worker CPU/wall time on the same cold-verified workload. Keep
+instrumentation off the production path and retain both durability steps.
+
 ### M3/M7: reduce scalar kernel digest work during verification
 
 Do not land the fixed-round scalar BLAKE3 prototype. The proof checked
