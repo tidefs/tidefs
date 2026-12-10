@@ -12706,23 +12706,36 @@ mounted owner must replan on the selected layout and recheck the complete
 closure against the next checkpoint's reserved staging. The existing
 allocator and mounted ownership split is unchanged.
 
-The private mounted caller now rejects a stale hold before extending it,
+The private mounted caller rejects a stale hold before extending it,
 even when the same bytes fit a fresh capture. A raw-member regression
-advanced the append frontier without changing the filesystem root. The
-caller retained the accepted prefix in memory, refused new writes until
-reopen, and left the selected bytes and inode unchanged on read-only
-reopen. This tests a deliberately injected ownership violation, not a
-failure reached through the FUSE path. The custody model checks the
-refusal and handoff rules; neither check establishes sustained reuse.
+selected a second inventory without changing the filesystem root or record
+birth. The caller retained the accepted prefix in memory, refused new writes
+until reopen, and issued no member writes. Read-only reopen recovered the
+prior file bytes and inode metadata. The test deliberately bypasses the
+mounted mutation gate; it does not reproduce this interleaving through FUSE.
+The Rocq custody model checks the refusal and handoff rules separately.
+
+At sequence 20399, the mounted writer did request the full 275,488-byte
+publication. The current widest-window search found no placement: every
+candidate wide enough to pay for that publication, control reserve, and
+stop consumed all staging that could hold a 131,340-byte record. A narrower
+window at `[126148608,128000000)` fits by moving 48 records and leaves three
+independent slots. After that append, a second window at
+`[126427136,128159744)` fits the later 157,048-byte demand using 15 moves
+(136,647 bytes) staged outside the entire first append window. This replay
+pins the first publication and assumes no further retirement. A different
+first placement left six slots but could not fund either tested second
+request without borrowing its new tail. A count of free slots is not a
+placement for the next checkpoint. The two-selector test verified these
+ranges and the append markers after reopening a disposable raw member; it
+used dummy payloads, not filesystem publications.
 
 For the joint test, session three should provide the allocator source ref
-or bundle that can select an early candidate while retaining whole-record
-staging outside its append window. Expose the confirmed successor's raw
-placement and which staging ranges it still protects. Session five will
-reprice the complete mounted closure against that successor before accepting
-bytes; do not carry the predecessor's quote across selection. Use the
-recorded sequence 20399 geometry as a positive placement check, sequence
-20498 as a no-fit control, and independent repeated copies for progress.
+or bundle exposing the selected successor and its independent staging.
+Session five will reprice the complete mounted closure against that
+selection before accepting bytes. Use sequence 20399 and its second
+placement as positive geometry checks, sequence 20498 on the original
+layout as the no-fit control, and independent repeated copies for progress.
 
 The subsequent bounded relocation candidate (`c0dc17ef`, VM branch
 `session3/refill-dec9-adjacent`) completed all six copies and recovered exact
