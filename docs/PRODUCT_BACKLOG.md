@@ -1508,6 +1508,13 @@ Trace summary SHA-256, before and integrated:
 `d3c94a16ead575a1e871ab3a437b74b4867506b601ab1e971aef74c1aa8316e9` /
 `c468ab87acd44271bc9379141d148d6f86ad8fd1c0457b09ea7ced6ee8ac1da0`.
 
+**Taken — release integration (b851), retained-root recovery and verification.**
+Use the installed default package and `validation/power-cut` to recover
+acknowledged FUSE snapshots after VM loss and to distinguish retained-only
+volume damage from live data, through both standalone ublk and FUSE owners.
+This covers two acceptance cases only, not operator-lifecycle implementation,
+snapshot stream receive, or online Pool receipt work.
+
 **Installed singleton FUSE recovery after selector-barrier reuse.** The
 offline `.#default` package from
 `tidefs/tidefs@86d05887c320b9a3b341834ca6460c4338b489b8`, installed in a fresh
