@@ -476,6 +476,13 @@ member hashes, and the final volume-map image, not the two pressure images.
 This does not qualify singleton resize refusal, physical power loss, or
 clustered resize.
 
+**Taken — release integration (b851), singleton resize refusal at catalog pressure.**
+Run the singleton held-resize path and compare it with the overwrite-only
+`--mixed-resize-pressure` case. Require actual nonwriting shrink refusal,
+not only `ENOSPC` on the data path. Verify the original geometry and all
+acknowledged bytes on cold reopen. This claims the resize gate, not
+allocator, refill or ublk data-path implementation.
+
 **Installed volume resize after VM loss and at the data-write limit.**
 The offline default package archived at `tidefs/tidefs@2cad75482` passed
 `--ordinary-ublk-map` on Linux 7.0.0. It recovered a grown named volume
