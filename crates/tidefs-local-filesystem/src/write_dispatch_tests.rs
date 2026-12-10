@@ -1295,6 +1295,9 @@ fn writeback_batch_keeps_dirty_pieces_minimal() {
     assert_eq!(patches[1].bytes, second);
     assert_eq!(patches[2].offset, chunk + 256);
     assert_eq!(patches[2].bytes, third);
+    for (patch, (_, bytes)) in patches.iter().zip(&segments) {
+        assert_eq!(patch.bytes.as_ptr(), bytes.as_ptr());
+    }
 
     assert_eq!(
         dirty_patch_batch_allocation_bytes(content_chunk_size(), chunk * 2, &patches)
