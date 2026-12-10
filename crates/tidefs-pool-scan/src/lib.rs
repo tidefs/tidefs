@@ -882,6 +882,29 @@ impl ScannedLabelCopy {
     }
 }
 
+// A terminal copy for the same selected member and authority fences even
+// without a complete successor family. In particular a freshly created,
+// never-mounted Pool does not have the topology-roster extension yet.
+fn prefer_matching_tombstone<'a>(
+    selected: &'a ScannedLabelCopy,
+    copies: &'a [ScannedLabelCopy],
+) -> &'a ScannedLabelCopy {
+    copies
+        .iter()
+        .find(|copy| {
+            copy.label.pool_state == PoolState::Destroyed
+                && copy.same_topology_authority(selected)
+                && copy.label.device_guid == selected.label.device_guid
+                && copy.label.device_index == selected.label.device_index
+                && copy.label.device_class == selected.label.device_class
+                && copy.label.device_capacity_bytes == selected.label.device_capacity_bytes
+                && copy.label.features_incompat == selected.label.features_incompat
+                && copy.label.features_compat == selected.label.features_compat
+                && copy.label.features_ro_compat == selected.label.features_ro_compat
+        })
+        .unwrap_or(selected)
+}
+
 fn pool_state_transition_rank(state: PoolState) -> u8 {
     match state {
         PoolState::Destroyed => 2,
@@ -916,19 +939,42 @@ impl PoolLabelReader {
             msg: format!("open: {e}"),
         })?;
 
+        Self::read_open_label_copies(&mut file, device_path)
+    }
+
+    /// Check for a terminal copy matching the selected label on an already
+    /// opened member. Import rechecks this after acquiring Pool custody.
+    pub fn matching_open_tombstone(
+        file: &mut std::fs::File,
+        device_path: &Path,
+        selected_offset: u64,
+    ) -> Result<bool, ScanError> {
+        let copies = Self::read_open_label_copies(file, device_path)?;
+        Ok(copies
+            .iter()
+            .find(|copy| copy.label_offset == selected_offset)
+            .is_some_and(|selected| {
+                prefer_matching_tombstone(selected, &copies).label.pool_state == PoolState::Destroyed
+            }))
+    }
+
+    fn read_open_label_copies(
+        file: &mut std::fs::File,
+        device_path: &Path,
+    ) -> Result<Vec<ScannedLabelCopy>, ScanError> {
         let size = file.seek(SeekFrom::End(0)).map_err(|e| ScanError::Io {
             path: device_path.to_path_buf(),
             msg: format!("seek: {e}"),
         })?;
 
         let mut copies = Vec::with_capacity(2);
-        if let Some(label) = Self::try_read_at(&mut file, 0)? {
+        if let Some(label) = Self::try_read_at(file, 0)? {
             copies.push(label);
         }
 
         let label_area = tidefs_types_pool_label_core::POOL_LABEL_SIZE as u64;
         if size >= label_area && size - label_area != 0 {
-            if let Some(label) = Self::try_read_at(&mut file, size - label_area)? {
+            if let Some(label) = Self::try_read_at(file, size - label_area)? {
                 copies.push(label);
             }
         }
@@ -1259,9 +1305,10 @@ pub fn scan_labels_with_offsets(device_paths: &[PathBuf]) -> Result<SelectedLabe
         .into_iter()
         .map(|(info, copies)| {
             let copy = match &selected {
-                Some(selection) => selection.get(&info.device_path).cloned(),
-                None => copies.into_iter().next(),
-            };
+                Some(selection) => selection.get(&info.device_path),
+                None => copies.first(),
+            }
+            .map(|selected| prefer_matching_tombstone(selected, &copies).clone());
             if let Some(copy) = &copy {
                 offsets.insert(info.device_path.clone(), copy.label_offset);
             }
@@ -1352,9 +1399,9 @@ fn select_highest_complete_topology(
             ),
         });
     }
-    // ACTIVE is the completed successor of EXPORTED during import, while
-    // DESTROYED is terminal. A partial state transition has no complete
-    // successor family and therefore continues selecting its predecessor.
+    // ACTIVE is the completed successor of EXPORTED during import. The
+    // member projection separately preserves matching terminal evidence,
+    // even if this selection has not found a complete tombstone family.
     let state_rank = highest
         .iter()
         .map(|(candidate, _)| pool_state_transition_rank(candidate.label.pool_state))
@@ -2368,6 +2415,21 @@ impl PoolAssembler {
         entries: &[DeviceScanEntry],
         pool_uuid: Option<[u8; 16]>,
     ) -> Result<PoolConfig, AssemblyError> {
+        Self::assemble_with_terminal_labels(entries, pool_uuid, false)
+    }
+
+    /// Assemble the selected members for offline destroy inspection and retry.
+    /// Terminal labels remain visible, and the caller must still check custody,
+    /// exact confirmation and the complete exported/terminal local roster.
+    pub fn assemble_for_destroy(entries: &[DeviceScanEntry]) -> Result<PoolConfig, AssemblyError> {
+        Self::assemble_with_terminal_labels(entries, None, true)
+    }
+
+    fn assemble_with_terminal_labels(
+        entries: &[DeviceScanEntry],
+        pool_uuid: Option<[u8; 16]>,
+        allow_destroyed: bool,
+    ) -> Result<PoolConfig, AssemblyError> {
         let labeled: Vec<&DeviceScanEntry> = entries
             .iter()
             .filter(|e| e.has_tidefs_label && e.label_valid)
@@ -2411,10 +2473,21 @@ impl PoolAssembler {
         let ref_policy = first.redundancy_policy.unwrap_or_default();
         let mut completed_evacuations = Vec::new();
 
-        // Check pool state.
-        if first.pool_state == Some(PoolState::Destroyed) {
+        let destroyed = candidates
+            .iter()
+            .any(|entry| entry.pool_state == Some(PoolState::Destroyed));
+        if destroyed && !allow_destroyed {
             return Err(AssemblyError::PoolDestroyed);
         }
+        let state = if allow_destroyed
+            && candidates.iter().any(|entry| entry.pool_state == Some(PoolState::Active))
+        {
+            PoolState::Active
+        } else if destroyed {
+            PoolState::Destroyed
+        } else {
+            first.pool_state.unwrap_or(PoolState::Active)
+        };
 
         // Build leaves sorted by device_index and verify consistency.
         let mut leaves: Vec<DeviceType> = Vec::with_capacity(candidates.len());
@@ -2516,7 +2589,7 @@ impl PoolAssembler {
             device_tree,
             redundancy_policy: ref_policy,
             health,
-            state: first.pool_state.unwrap_or(PoolState::Active),
+            state,
             total_capacity_bytes: total_capacity,
             allocated_bytes: 0,
             feature_flags: 0,

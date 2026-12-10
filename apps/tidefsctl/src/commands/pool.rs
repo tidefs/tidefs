@@ -1309,7 +1309,12 @@ fn assemble_device_pool_config(
             process::exit(1);
         }
     };
-    match tidefs_pool_scan::PoolAssembler::assemble(&entries, None) {
+    let assembled = if operation == "destroy" {
+        tidefs_pool_scan::PoolAssembler::assemble_for_destroy(&entries)
+    } else {
+        tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
+    };
+    match assembled {
         Ok(config) => config,
         Err(err) => {
             eprintln!("tidefsctl pool {operation}: pool assembly failed: {err}");

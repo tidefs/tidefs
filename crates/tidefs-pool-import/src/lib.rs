@@ -895,12 +895,20 @@ fn with_offline_pool_authority(
     let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let pool_uuid = config.pool_uuid;
-    acquire_import_lock(
+    with_offline_pool_claim(lock_dir, pool_uuid, || operation(pool_uuid))
+}
+
+fn with_offline_pool_claim(
+    lock_dir: &Path,
+    pool_uuid: [u8; 16],
+    operation: impl FnOnce() -> Result<(), ImportError>,
+) -> Result<(), ImportError> {
+    let _record = acquire_import_lock(
         &lock_dir.join(hex_uuid(&pool_uuid)),
         pool_uuid,
         ImportClaim::Ordinary,
     )?;
-    let result = operation(pool_uuid);
+    let result = operation();
     let release = release_import_lock(lock_dir, &pool_uuid);
     result.and(release)
 }
@@ -925,6 +933,7 @@ struct AdmittedAdminLabel {
 fn open_label_admin_devices(
     device_paths: &[PathBuf],
     pool_uuid: [u8; 16],
+    destroy: bool,
 ) -> Result<Vec<AdmittedAdminLabel>, ImportError> {
     // Refresh label selection while holding authority for this exact Pool.
     let tidefs_pool_scan::SelectedLabels {
@@ -932,8 +941,12 @@ fn open_label_admin_devices(
         offsets: label_offsets,
     } = tidefs_pool_scan::scan_labels_with_offsets(device_paths)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
-    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
-        .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
+    let config = if destroy {
+        tidefs_pool_scan::PoolAssembler::assemble_for_destroy(&entries)
+    } else {
+        tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
+    }
+    .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
 
     require_pool_identity(&config, pool_uuid)?;
     let devices = open_admitted_members(&config.device_tree, &label_offsets, false)?;
@@ -1024,7 +1037,7 @@ fn export_pool_labels(
     pool_uuid: [u8; 16],
     force: bool,
 ) -> Result<(), ImportError> {
-    let admitted = open_label_admin_devices(device_paths, pool_uuid)?;
+    let admitted = open_label_admin_devices(device_paths, pool_uuid, false)?;
 
     // Derive one Exported successor from each selected label. Include every
     // redundant copy whose encoded authority is byte-identical to the selected
@@ -1147,13 +1160,8 @@ pub fn pool_destroy(
     confirmed_pool_uuid: [u8; 16],
     zero_superblock: bool,
 ) -> Result<(), ImportError> {
-    with_offline_pool_authority(device_paths, lock_dir, |pool_uuid| {
-        if pool_uuid != confirmed_pool_uuid {
-            return Err(ImportError::Assembly {
-                msg: "destroy devices do not match the confirmed Pool UUID".into(),
-            });
-        }
-        destroy_pool_labels(device_paths, pool_uuid, zero_superblock)
+    with_offline_pool_claim(lock_dir, confirmed_pool_uuid, || {
+        destroy_pool_labels(device_paths, confirmed_pool_uuid, zero_superblock)
     })
 }
 
@@ -1162,7 +1170,9 @@ fn destroy_pool_labels(
     pool_uuid: [u8; 16],
     zero_superblock: bool,
 ) -> Result<(), ImportError> {
-    let admitted = open_label_admin_devices(device_paths, pool_uuid)?;
+    use tidefs_types_pool_label_core::PoolState;
+
+    let admitted = open_label_admin_devices(device_paths, pool_uuid, true)?;
     let first = admitted.first().ok_or_else(|| ImportError::Assembly {
         msg: "destroy requires every current Pool member".into(),
     })?;
@@ -1183,7 +1193,7 @@ fn destroy_pool_labels(
         label: old_label,
     } in admitted
     {
-        if old_label.pool_state != tidefs_types_pool_label_core::PoolState::Exported {
+        if !matches!(old_label.pool_state, PoolState::Exported | PoolState::Destroyed) {
             return Err(ImportError::Assembly {
                 msg: "destroy requires an exported Pool on every member".into(),
             });
@@ -1211,8 +1221,8 @@ fn destroy_pool_labels(
     }
 
     // Publish a complete terminal backup family before replacing the primary
-    // family. An interruption before backup completion leaves the predecessor
-    // primary family complete; after backup completion, DESTROYED is terminal.
+    // family. Even a single matching tombstone fences import; retry selects
+    // it and completes the same copies without opening the data regions.
     write_and_verify_destroyed_label_family(&mut devices, DestroyLabelCopy::Backup)?;
     write_and_verify_destroyed_label_family(&mut devices, DestroyLabelCopy::Primary)?;
 
@@ -2586,6 +2596,21 @@ impl PoolImport {
             return Err(ImportError::BadPoolState {
                 state: format!("{}", self.pool_config.state),
             });
+        }
+
+        // A pre-lock scan may have picked an exported primary just before
+        // destroy persisted a backup tombstone. Recheck the opened copies
+        // under custody before recovery or activation can write anything.
+        for member in &mut self.devices {
+            if tidefs_pool_scan::PoolLabelReader::matching_open_tombstone(
+                &mut member.file,
+                &member.device_path,
+                member.label_offset,
+            )
+            .map_err(|error| ImportError::Assembly { msg: error.to_string() })?
+            {
+                return Err(ImportError::BadPoolState { state: "DESTROYED".into() });
+            }
         }
 
         let report = build_label_agreement_report_for_devices(&mut self.devices)?;

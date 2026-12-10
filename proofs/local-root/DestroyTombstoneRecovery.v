@@ -1,0 +1,46 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Coq Require Import Bool List.
+Import ListNotations.
+
+(* One row represents the selected Pool/member authority, plus whether an
+   exact redundant copy carries a validated tombstone. Unrelated or invalid
+   labels are not terminal evidence. Copy persistence and media enumeration
+   are premises, not consequences of this model. *)
+Inductive state := Exported | Active | Destroyed.
+Definition select (predecessor : state) (exact_tombstone : bool) :=
+  if exact_tombstone then Destroyed else predecessor.
+Definition terminal (s : state) := match s with Destroyed => true | _ => false end.
+Definition offline (s : state) := match s with Active => false | _ => true end.
+Definition import_permitted states := negb (existsb terminal states).
+Definition destroy_permitted states confirmed owns complete local :=
+  confirmed && owns && complete && local && forallb offline states.
+
+Theorem one_matching_tombstone_fences_import before after s :
+  import_permitted (before ++ select s true :: after) = false.
+Proof.
+  unfold import_permitted. rewrite existsb_app. simpl. now rewrite orb_true_r.
+Qed.
+
+Theorem terminal_label_is_never_an_import_fallback :
+  select Exported true = Destroyed /\ select Active true = Destroyed.
+Proof. auto. Qed.
+
+Theorem full_confirmed_offline_roster_can_resume before after :
+  forallb offline (before ++ after) = true ->
+  destroy_permitted (before ++ Destroyed :: after) true true true true = true.
+Proof.
+  unfold destroy_permitted. simpl. repeat rewrite forallb_app. simpl. auto.
+Qed.
+
+Theorem resume_does_not_weaken_offline_admission states confirmed owns complete local :
+  destroy_permitted states confirmed owns complete local = true ->
+  confirmed = true /\ owns = true /\ complete = true /\ local = true /\
+  forallb offline states = true.
+Proof.
+  unfold destroy_permitted. repeat rewrite andb_true_iff. intuition.
+Qed.
+
+Print Assumptions one_matching_tombstone_fences_import.
+Print Assumptions terminal_label_is_never_an_import_fallback.
+Print Assumptions full_confirmed_offline_roster_can_resume.
+Print Assumptions resume_does_not_weaken_offline_admission.

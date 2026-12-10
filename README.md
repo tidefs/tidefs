@@ -474,8 +474,10 @@ with the exact UUID reported by `tidefsctl pool scan --devices <member>...`.
 `--force` does not bypass confirmation or ownership. Destroy writes and rereads a complete `Destroyed` trailing-label family before promoting and
 rereading the primary family. With `--zero-superblock`, it then zeroes and
 verifies each full trailing label area before each primary label area, so
-success leaves no redundant label copy discoverable or importable. The command
-reports this as label-area hygiene and explicitly makes no media-privacy,
+success leaves no redundant label copy discoverable or importable. If the
+command stops during tombstone publication, retry it with the same UUID and
+complete member roster. Import refuses matching tombstones even before both
+label families are complete. The command reports zeroing as label-area hygiene and explicitly makes no media-privacy,
 secure-erase, sanitization, or decommissioning claim. It does not erase Pool
 data regions, destroy an imported/live owner, or establish general
 production-ready Pool destruction.
