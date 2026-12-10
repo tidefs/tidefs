@@ -16173,6 +16173,11 @@ from a killed worker was not adopted or retired. Five signed loopback
 mirror tests passed. This does not change ordinary Pool writes, establish
 OpenZFS or xfstests parity, or qualify native or cluster placement.
 
+**Taken — Pool cache delivery:** on an auxiliary capacity refusal,
+retire a pack with a changed row in the failed local follow batch before
+withdrawing the rest of the cache. Check unchanged inode and exact reads
+under a fixed ext4 project quota on the same ublk device.
+
 Local ublk `--pack-follow` now stops a staging batch before a later
 pack that matches the current view. That pack still needs whole-object
 verification before reuse. After an append and an overwrite of the first
