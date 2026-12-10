@@ -411,6 +411,12 @@ siblings-loss|siblings-final|siblings-fault|siblings-fault-reopen)
         tidefsctl volume create "$sibling" --size 8388608 --devices /dev/vda
     fi
     attach_sibling() {
+        # The disk node proves kernel readiness, not a responsive Pool owner.
+        tries=0
+        until tidefsctl pool status "$pool" >/status-siblings.out 2>/status-siblings.err &&
+              $bb grep -Fxq '  block attachment: live /dev/ublkb0' /status-siblings.out; do
+            kill -0 "$owner"; tries=$((tries+1)); [ "$tries" -lt 200 ]; $bb sleep 0.05
+        done
         tidefsctl block attach "$sibling" "$@" --queue-depth 8 >/sibling.log 2>&1 & child=$!
         tries=0
         while :; do

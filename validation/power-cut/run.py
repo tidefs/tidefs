@@ -137,7 +137,7 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_
         poll.register(vm.stdout, selectors.EVENT_READ)
         pressure = (opts.ordinary_fuse_pressure or opts.mixed_pressure or
                     opts.mixed_resize_pressure or opts.mixed_hold_pressure)
-        seconds = 420 if opts.mixed_pressure_mirror or opts.ordinary_ublk_reuse or opts.raw_inventory_fence else 220 if pressure else 55
+        seconds = 420 if opts.mixed_pressure_mirror or opts.ordinary_ublk_reuse or opts.raw_inventory_fence else 220 if pressure or opts.ordinary_ublk_siblings else 55
         deadline = time.monotonic() + seconds
         pending = b''
         try:
