@@ -5721,6 +5721,11 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
+**Taken — snajpagent, FUSE close retirement admission:** keep enough
+singleton append credit for both exact retirement and the selected queue
+rewrite. Do not change foreground append admission, ordinary pressure
+behavior, idle reclaim, or redirect deletion.
+
 **Bounded retirement cuts clean-export time on the roomy FUSE singleton.**
 Three alternating pairs on Linux compared the existing serial close with a
 private prototype that used the existing Pool batch without changing the
