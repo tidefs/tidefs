@@ -13067,6 +13067,29 @@ with the mounted caller and its actual control layout, and complete all
 six copies and cold recovery in independently repeated strict and
 writeback runs. Keep the candidate off `master` until that passes.
 
+The mounted consumer must cap any held group at the smaller of the first
+window's end and the second append's start, after charging the complete
+publication and its stop. The second append can overlap the first window's
+unused tail even when all second-stage copy destinations are outside that
+window. The recorded pair leaves only 2,944 bytes for growth before the
+second append. If a freshly priced extension exceeds this bound, seal the
+already admitted prefix or retain it on a clean refusal. Also check the
+first publication's row allowance against the following inventory. The
+observed dependency frames omit receipts, root and controls; their count
+is not an inventory bound. Reprice the actual next request on its selected
+epoch. The lookahead does not grant credit for a future write.
+
+The supervised `pool import --foreground` control on a private build ran
+the unchanged pinned script in both profiles on 256 MiB regular members.
+The script exited zero with matching output, but each `cp` exited one.
+Both profiles accepted 257,451,066 bytes and produced 191 exact files on
+copy one. Copy two accepted 151,694,677 bytes and preserved 109 exact
+files in strict mode, and 122,184,385 bytes and 88 exact files in
+writeback. The retained exact files matched inode, ACL, mode and owner;
+neither profile met the full reuse gate or ran a cold-recovery check.
+Use the syscall and manifest comparisons, not the script exit, to decide
+whether the mounted pair fixes this row.
+
 The subsequent bounded relocation candidate (`c0dc17ef`, VM branch
 `session3/refill-dec9-adjacent`) completed all six copies and recovered exact
 bytes and metadata after owner kill once in each FUSE profile. The same
