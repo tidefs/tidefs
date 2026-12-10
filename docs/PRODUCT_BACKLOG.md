@@ -5583,10 +5583,13 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, hosted singleton dependency-seal reuse:**
-check whether the existing direct raw Store reuse rule covers the
-observed pre-selector sync on the private hosted carrier. Do not remove
-reclaim, anchor, selector or final-reply work.
+**Hosted singleton dependency-seal reuse did not apply:** the upstream
+rule was exercised on the private hosted carrier. The Store appended a
+reclaim row before the held sync, so the earlier seal no longer covered
+the live frontier. The same-mount stall remained with cross-Pool progress.
+See the [matched trace and recovery controls](../validation/performance/hosted-singleton/DEPENDENCY-HOLD.md#existing-seal-reuse-does-not-cover-this-drain).
+Keep the rule as-is; split the required Store drain into a bounded
+continuation rather than weakening the frontier check.
 
 **Hosted singleton dependency hold:** the same mount stopped consuming
 FUSE requests before the selector was posted. A disjoint WRITE and a
