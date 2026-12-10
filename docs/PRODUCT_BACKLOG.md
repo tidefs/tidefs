@@ -18421,15 +18421,27 @@ Preview and exact timing log SHA-256:
 `dd5d9e83b429a5ab8fbf452e8f11e659f8be22b4589141e21292b1f1ce44e317`,
 `091a393a04b9d94c8aa0a3f9f33c2e5dafb4df69936c9679d1916ec9b524b736`.
 
-**Taken — session six, mirror prepare and pending reclaim.** On the quiet
-raw mirror path in `9c7a236f`, append the staged receiptless predecessor
-reclaim row immediately after each member's selecting receipt in the same
-verified prefix. Keep predecessor protection, exact per-member credit,
-ordered selectors, post-selection attachment and final Pool sync. The
-separate reclaim append and barrier are on the current durable-write path;
-measure the result on ordinary Linux ublk with the same durability and
-check mixed FUSE/ublk recovery and held credit. Leave near-full, repair and
-unrelated pending work on their existing paths.
+**Not shipped — append the pending predecessor row with the mirror root.**
+The `b7de814c3` preview saved a write and flush per member per request:
+3,200 to 2,880 backing writes and 1,920 to 1,600 flushes per 160 syncs;
+sectors stayed at 17,664. The installed preview reopened the exact 64 MiB
+image after clean export, a cut at the second member's combined prepare,
+and an error at that barrier that fenced the next flush. The paired
+performance gate failed: medians were 35.640 ops/s and 37.042 ms p95
+versus 53.424 and 24.612 ms on `9c7a236f5`; the OpenZFS 2.4.1 arm reached
+235.063 and 6.992 ms. All nine arms reopened exactly. Keep the existing
+prepare; fewer sync calls in this preview did not make users faster.
+CLI SHA-256 `e55fac2f66a9238041725cfb3ef6dab6d0cf004518b4ee15887c7d77526d7d7c`;
+exact and timing logs `b28eaaef463af93d9824307984de3b6254766c06cd0ddfc606bb255271135e9a`
+and `281bbd9d5e2bd660f12ea15532bed069ddbd11fc3ff07701f0c4c1295b56b185`.
+
+**Taken — session six, overlap direct mirror member preparation.**
+On the bounded shared path in `9c7a236f5`, give the two independently
+funded direct Stores concurrent prepare and readback under one Pool owner.
+Use the existing worker budget and join before consuming either result.
+With no permit, run inline. Keep selector order, the final Pool barrier,
+error fencing and other modes unchanged. Verify exact installed Linux
+ublk/mixed recovery and compare at matched durability before landing.
 
 **Taken — session six:** reproduce and reduce the cost of a flush-acknowledged
 4 KiB overwrite on ordinary named ublk. Compare both throughput and p95 on
