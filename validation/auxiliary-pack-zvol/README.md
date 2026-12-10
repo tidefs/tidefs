@@ -100,6 +100,13 @@ The untraced candidate still missed the zvol gate. Each pack round had
 143 vs. 200 IOPS and 35.33 vs. 5.63 ms p95. Guest CPU steal varied;
 this comparison does not establish a latency benefit from coalescing.
 
+To exercise the exact-sector retry, build `short-root.c` as described below
+and run `--trace-reads --fail-first-pack-pair /absolute/path/to/short-root.so`.
+The test injects `EIO` only on the combined header and first-frame read.
+The two sectors still read separately on the same pack. A damaged header
+or body must fall back to verified member bytes. A separate member-only
+reopen checks the same data. The test does not measure latency.
+
 ## Adjacent member root reads
 
 Add `--expect-root-pairs` to the append-only `--trace-reads` run to

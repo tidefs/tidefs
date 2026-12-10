@@ -13616,9 +13616,13 @@ back to the member and was rebuilt at a fixed 52 KiB limit. The live sibling
 and both read-only reopens returned exact bytes. Mirrored and authoritative
 packs are unchanged. This is not a native quota or a latency result.
 
-**Taken — Pool cache delivery:** retry the individual header and first
-frame on a short combined auxiliary-pack read. Verify the same pinned
-inode and keep member fallback for failed verification on canonical ublk.
+When a combined auxiliary-pack header and first-frame read fails, the
+canonical ublk reader retries the two sectors on the same receipt-pinned
+inode. In a Linux fault test this recovered two intact frames from the
+pack. The other three member fallbacks still occurred on damaged header
+or body bytes. All four requests and the member-only reopen returned
+exact bytes. The intact path still used the combined read. This is not a
+latency or quota result.
 
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
