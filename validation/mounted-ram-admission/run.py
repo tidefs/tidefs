@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import secrets
 import signal
+import stat
 import subprocess as sp
 import tempfile
 import time
@@ -47,12 +48,12 @@ class Pool:
         assert p.returncode == 0, (args, p.stdout, p.stderr)
         return p.stdout
 
-    def mount(self, phase):
+    def mount(self, phase, *args):
         assert self.owner is None and not mounted(self.mnt)
         log = self.row / f'{phase}.log'
         with log.open('xb') as out:
             self.owner = sp.Popen([self.cli, 'pool', 'import', self.name, '--foreground',
-                                   '--mountpoint', self.mnt, '--devices', self.member], stdin=sp.DEVNULL,
+                                   '--mountpoint', self.mnt, '--devices', self.member, *args], stdin=sp.DEVNULL,
                                   stdout=out, stderr=sp.STDOUT, env=self.env)
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline and self.owner.poll() is None:
@@ -235,8 +236,68 @@ def require_private_runtime():
         raise ValueError('run as root with a fresh private tmpfs at /run')
 
 
-def main(cli, scratch, replacement_expected):
+def attribute_budget(cli, scratch):
+    work = Path(tempfile.mkdtemp(prefix='mounted-attr-', dir=scratch))
+    print('fixture:', work, flush=True)
+    with ExitStack() as stack:
+        a, b = Pool(cli, work / 'admitted', b'a'), Pool(cli, work / 'bypassed', b'b')
+        stack.callback(b.close)
+        stack.callback(a.close)
+        a.seed()
+        b.seed()
+        policy = configure('one')
+        options = ('--coherency', 'nearline', '--options', 'noatime')
+        a.mount('reserved', *options)
+        b.mount('bypassed', *options)
+
+        def weight(pool, admission):
+            status = json.loads(pool.ctl('pool', 'status', pool.name, '--json'))
+            assert status['mounted_cache_host_admission'] == admission, status
+            data = status['mounted_inode_cache']
+            assert data['retained_bytes'] <= data['dataset_limit_bytes'], data
+            assert data['limit_bytes'] == (INODE_LIMIT if admission == 'reserved' else 0), data
+            return data['retained_bytes']
+
+        def create(pool, prefix, count):
+            with ExitStack() as dirs:
+                for i in range(count):
+                    path = pool.mnt / f'{prefix}-{i}'
+                    path.mkdir(mode=0o700)
+                    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+                    dirs.callback(os.close, fd)
+                    assert stat.S_IMODE(os.fstat(fd).st_mode) == 0o700
+
+        assert_locked(policy / 'slot-0', True)
+        with ExitStack() as reads:
+            b.read(reads, 'bypassed')
+        create(b, 'neighbor', 24)
+        assert weight(b, 'bypassed') == 0
+        create(a, 'burst', 24)
+        filled = weight(a, 'reserved')
+        # A fill after the profile's five-second TTL prunes the burst.
+        time.sleep(5.1)
+        create(a, 'after-expiry', 1)
+        pruned = weight(a, 'reserved')
+        assert weight(b, 'bypassed') == 0
+        print(json.dumps(dict(attr_filled=filled, attr_pruned=pruned)), flush=True)
+
+        a.export()
+        assert_locked(policy / 'slot-0', False)
+        b.export()
+        for pool, name in [(a, 'burst-0'), (b, 'neighbor-0')]:
+            pool.mount('reopen', '--read-only')
+            assert stat.S_IMODE((pool.mnt / name).stat().st_mode) == 0o700
+            with ExitStack() as reads:
+                pool.read(reads, 'reserved')
+            pool.export()
+        assert pruned < filled, ('expired attributes did not release their inode weight', filled, pruned)
+
+
+def main(cli, scratch, replacement_expected, attributes=False):
     require_private_runtime()
+    if attributes:
+        attribute_budget(cli, scratch)
+        return
     if replacement_expected is not None:
         replacement(cli, scratch, replacement_expected)
         return
@@ -395,7 +456,10 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
-    parser.add_argument('--replacement', choices=['protect', 'insertion-order'],
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--replacement', choices=['protect', 'insertion-order'],
                         help='test for the selected eviction victim on a live mount')
+    mode.add_argument('--attributes', action='store_true',
+                      help='verify that expiring attribute replies releases their inode weight')
     args = parser.parse_args()
-    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.replacement)
+    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.replacement, args.attributes)

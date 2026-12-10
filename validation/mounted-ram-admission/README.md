@@ -2,14 +2,19 @@
 
 An ordinary Linux FUSE Pool owner can reserve one 40 MiB envelope from a
 host policy: 32 MiB for whole-file payload copies and 8 MiB for inode ARC
-record weights. The respective per-dataset limits are 16 MiB and 4 MiB.
+records and daemon attribute replies. The respective per-dataset limits
+are 16 MiB and 4 MiB. A retained attribute reply counts as 256 bytes of
+inode weight. A zero attribute TTL or denied inode admission skips daemon
+retention without changing the attribute reply or its kernel TTL. A lookup
+discards its expired reply, and later fills prune expired entries.
 Managed Linux `block attach-reader` attachments use the same policy. An
 attachment reserves one 128 KiB subdivision, not a whole slot. A slot can
 hold a FUSE Pool or up to 320 peer readers, never both. On one host, at most
 one attachment can reserve peer payload for a given Pool and dataset.
 The host limit is the number of slots times 40 MiB, even when a reservation
 is only partly used. It does not account for process RSS,
-the kernel page cache, dirty data, transient replies, or the live namespace.
+the kernel page cache, dirty data, transient replies, path lookup caches,
+or the live namespace.
 
 Before mounting any participating Pool, create `/run/tidefs/cache-ram` on a
 host-local filesystem, set `limit` to the number of owner slots (`0..=32`),
@@ -77,6 +82,13 @@ file. The retained byte total distinguishes eviction of an untouched file
 from eviction of the shorter reused file. It also checks the overwrite on
 the original descriptor and after reopen. `--replacement insertion-order`
 checks the old victim on a control binary.
+
+Add `--attributes` to the Python command to test inode accounting with
+two live mounts and one host slot. The admitted mount creates a burst of
+directories with a nonzero attribute TTL, then creates one more after
+expiry. The test reports inode weights before and after the fill, checks
+that the denied mount retains no charged inode state, and verifies exact
+attributes and payloads after export and reopen.
 
 ## Compare retention under a synced writer
 
