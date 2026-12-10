@@ -6829,6 +6829,18 @@ quotas, quota hierarchy enforcement, or physical power loss.
 | Candidate evidence SHA-256 | `4c5f8af518c31f2e097752679c11034ee562067f8810b4b4439f2d6d89e4068a` |
 | Negative-control evidence SHA-256 | `830ecb3dcb7a4e101499ebb03c4f2b9cf34b25ee9783691cfcbe5499815d1b7f` |
 
+The same fixture also covers a child inheriting a 1 MiB quota from its
+parent on a 256 MiB Linux loop member. It observed `EDQUOT` for
+preallocation and growth while the root still had free space. After the
+foreground owner was killed, fresh import recovered all 1,048,576
+accepted bytes and again refused growth with `EDQUOT`. The unlimited root
+returned `ENOSPC` for an oversized reservation. The direct file-member
+control passed as well. The inherited-quota Rust test now expects the
+logical refusal and checks unchanged content, inode and accounting; all 26
+focused quota tests passed. No runtime change or physical power cut.
+Combined log SHA-256:
+`5d95b8e1c75ef7ce732c8a92745ffab502033b5df709e9908edc823be98f4507`.
+
 **Local named dataset identity survives rename, not destruction.** The
 installed `tidefs/tidefs@cdf9a3b42713c2bb6d4b3d308b048e3dba85d47b` control
 returned the same filesystem and volume IDs after destroy and recreation,
