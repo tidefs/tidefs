@@ -1651,6 +1651,53 @@ before selection must keep the corresponding fresh reads in its final
 validation grant, or leave this lane disabled. Do not claim a fresh
 whole-graph media scrub at selection.
 
+#### Reuse payload work, not a stale publication attempt
+
+Verify immutable source and destination bytes before assigning the
+successor's transaction keys. Keep only the bounded evidence for that
+work: the import and dataset, exact selected typed source root and file
+mapping, policy and topology, and exact receipt and payload identities
+for each checked record. The destination also needs custody that keeps
+it reachable to the worker while it is not selected. A key, checksum,
+or logical receipt alone cannot establish that custody or prove fresh
+media. Use one admitted job and keep the evidence in memory; do not
+persist a second recovery authority or hold a whole Pool frontier to
+keep the evidence valid.
+
+A publication for another dataset can leave all that evidence current
+but still change the selected Pool root. The old capture cannot select.
+Check the source and the bounded placement evidence under the same
+import before taking a fresh capture. If they still match, a new attempt
+can reuse the payload work. Derive and sign new transaction metadata
+under the fresh capture and keep the existing semantic checks, staged
+root reread, and canonical predecessor check. Do not copy the signature,
+transaction keys, or whole-graph completion from the old attempt. If the
+source mapping or a physical slot changed, do not reuse its evidence.
+Repricing the append does not repair either mismatch. The current Pool
+API checks the capture and typed object but does not check filesystem
+transaction semantics. The filesystem caller must bind the new signed
+result to the new attempt before calling it.
+
+The current flat signed manifest still authenticates the complete
+ordered bytes. This approach can save content reads or a copy after a
+miss, but does not make signing or authenticating that manifest
+proportional to the change. Keep the small trial within its existing
+caps. Do not scan the whole graph in the owner, enlarge the grant on a
+retry, or disable foreground commits to make progress. When the evidence
+or its custody no longer fits, defer and release it after terminal
+collection. Persistent large-graph savings need a separately checked
+authenticated index or another representation with an explicit migration.
+[RebakePayloadReuse.v](../../proofs/local-root/RebakePayloadReuse.v)
+checks that the evidence and publication capture differ, and that fresh
+capture still requires signed transaction evidence and a final read.
+
+**Is this good enough?** This can avoid repeating an admitted copy on a
+cheap host after an unrelated commit. It also avoids making independent
+datasets wait for that copy. Neither the existing flat manifest nor a
+global retry loop is suitable for wide checkpoint workloads. Abandon a
+repeatedly stale job rather than accumulate staged roots, and measure
+abandoned staging and foreground latency against the matched gates.
+
 **Discover complete validation in bounded waves.** The signed manifest
 enumerates metadata, content layouts, and materialized chunks. It does not
 encode each body's length, and a dedup redirect can name another body. Reuse
