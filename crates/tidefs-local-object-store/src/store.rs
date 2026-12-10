@@ -16796,6 +16796,103 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_checkpoint_fences_a_divergent_sealed_stream() {
+        let dir = tempdir().unwrap();
+        let mut image = dir.path().join("member.img");
+        File::create(&image).unwrap().set_len(64 << 20).unwrap();
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_CHECKPOINT_PREFIX_MEMBER") {
+            use std::os::unix::fs::FileTypeExt;
+            image = PathBuf::from(path);
+            assert!(image.metadata().unwrap().file_type().is_block_device());
+        }
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let options = block_options(48 << 20);
+        let mut store =
+            LocalObjectStore::open_block_device_writable_existing(&image, options.clone(), id)
+                .unwrap();
+        let guard = ObjectKey::from_name(b"guard in selected sealed stream");
+        let obsolete = ObjectKey::from_name(b"retired after serial selection");
+        store.put_direct(guard, b"retained sealed bytes").unwrap();
+        store.put_direct(obsolete, &vec![0x6d; 32 << 20]).unwrap();
+        store.sync_strict_pool_authority().unwrap();
+        let selected = store.raw_span.unwrap();
+        assert_eq!(selected.epoch(), 0);
+        assert!(u64::from_le_bytes(selected.selector_bytes()[8..16].try_into().unwrap()) > 1);
+        assert!(store.delete_and_retire_raw_current(obsolete).unwrap());
+        store.sync_strict_pool_authority().unwrap();
+        assert!(store.raw_online_checkpoint_due());
+
+        let gate = Arc::new(RawMutationGate::new(true));
+        store.install_pool_raw_mutation_guard(Arc::clone(&gate));
+        let frontier = (store.current_offset, store.next_sequence);
+        let media = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&image)
+            .unwrap();
+        let corrupt_at = raw_span::DATA_START;
+        let mut header = [0; RECORD_HEADER_LEN];
+        media.read_exact_at(&mut header, corrupt_at).unwrap();
+        assert!(decode_header(&header, 0, corrupt_at).is_ok());
+        media
+            .write_all_at(&[0; RECORD_HEADER_LEN], corrupt_at)
+            .unwrap();
+        media.sync_data().unwrap();
+
+        assert!(matches!(
+            store.checkpoint_raw_online(),
+            Err(StoreError::CorruptHeader {
+                reason: "truncated record stream in selected raw span",
+                ..
+            })
+        ));
+        assert!(
+            gate.transition_requires_reopen(),
+            "a completed sealed-stream mismatch must fence the Store"
+        );
+        let successor = ObjectKey::from_name(b"append after divergent sealed stream");
+        assert!(store.put_direct(successor, b"must not append").is_err());
+        assert_eq!((store.current_offset, store.next_sequence), frontier);
+        for offset in [raw_span::SELECTOR, raw_span::SELECTOR + raw_span::ALIGN] {
+            let mut observed = selected.selector_bytes();
+            media.read_exact_at(&mut observed, offset).unwrap();
+            assert_eq!(observed, selected.selector_bytes());
+        }
+
+        media.write_all_at(&header, corrupt_at).unwrap();
+        media.sync_data().unwrap();
+        drop(store);
+        let mut store =
+            LocalObjectStore::open_block_device_writable_existing(&image, options.clone(), id)
+                .unwrap();
+        assert_eq!(
+            store.get(guard).unwrap().as_deref(),
+            Some(&b"retained sealed bytes"[..])
+        );
+        assert!(store.get(obsolete).unwrap().is_none());
+        store.put_direct(successor, b"newly acknowledged").unwrap();
+        store.sync_strict_pool_authority().unwrap();
+        drop(store);
+        let cold = LocalObjectStore::open_block_device_read_only_existing(
+            &image,
+            options,
+            id.pool_guid,
+            id.device_guid,
+        )
+        .unwrap();
+        assert_eq!(
+            cold.get(guard).unwrap().as_deref(),
+            Some(&b"retained sealed bytes"[..])
+        );
+        assert_eq!(
+            cold.get(successor).unwrap().as_deref(),
+            Some(&b"newly acknowledged"[..])
+        );
+    }
+
+    #[test]
     fn raw_checkpoint_fences_a_divergent_replayed_prefix() {
         raw_checkpoint_divergence_case(false);
     }
