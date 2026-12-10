@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 use std::time::Duration;
 
-use rustix::fs::{fcntl_add_seals, fcntl_get_seals, memfd_create, MemfdFlags, SealFlags};
+use rustix::fs::{fcntl_add_seals, fcntl_get_seals, flock, memfd_create, open, openat, FlockOperation, MemfdFlags, Mode, OFlags, SealFlags};
 use rustix::net::{
     connect, recvmsg, sendmsg, socket_with, AddressFamily, SocketAddrUnix, SocketFlags, SocketType, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
     SendAncillaryBuffer, SendAncillaryMessage, SendFlags,
@@ -20,6 +20,7 @@ use rustix::net::{
 const VERSION: [u8; 4] = *b"TFI4";
 const HEADER: usize = 8;
 const STABLE_WRITE: u32 = 1 << 31;
+const BODY_CREDIT: u32 = 1 << 30;
 const RANGE: usize = 16;
 const MAX_RANGES: usize = 16;
 pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -108,8 +109,13 @@ impl RequestFrame {
         Self { bytes, len: HEADER + RANGE * ranges.len() }
     }
 
+    fn set_body_credit(&mut self) {
+        let control = u32::from_le_bytes(self.bytes[4..8].try_into().unwrap()) | BODY_CREDIT;
+        self.bytes[4..8].copy_from_slice(&control.to_le_bytes());
+    }
+
     fn send(&self, stream: &UnixStream, fds: &[std::os::fd::BorrowedFd<'_>]) -> io::Result<usize> {
-        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
         let mut ancillary = SendAncillaryBuffer::new(&mut space);
         if !ancillary.push(SendAncillaryMessage::ScmRights(fds)) {
             return Err(invalid("could not carry the positioned I/O descriptors"));
@@ -123,6 +129,61 @@ impl RequestFrame {
     }
 }
 
+#[derive(Debug)]
+struct BodyCredits {
+    directory: File,
+    slots: u8,
+}
+
+pub(crate) enum BodyCreditAdmission {
+    Ready(Option<Arc<File>>),
+    Wait(File),
+}
+
+impl BodyCredits {
+    fn discover(path: &Path) -> io::Result<Option<Self>> {
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+        let directory = match open(path, flags | OFlags::DIRECTORY, Mode::empty()) {
+            Ok(fd) => File::from(fd),
+            Err(rustix::io::Errno::NOENT) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        check_directory(&directory.metadata()?)?;
+        let policy = openat(&directory, "limit", flags, Mode::empty()).map(File::from)?;
+        Self::check_file(&policy)?;
+        let mut text = String::new();
+        policy.take(8).read_to_string(&mut text)?;
+        let slots = text.trim().parse::<u8>().ok().filter(|n| (1..=32).contains(n))
+            .ok_or_else(|| invalid("body slot count must be between 1 and 32"))?;
+        Ok(Some(Self { directory, slots }))
+    }
+
+    fn check_file(file: &File) -> io::Result<()> {
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o077 != 0 || meta.nlink() != 1 {
+            return Err(invalid("body credit entries must be private root files"));
+        }
+        Ok(())
+    }
+
+    fn try_acquire(&self) -> io::Result<BodyCreditAdmission> {
+        for index in 0..self.slots {
+            // A new open description per attempt: cloning a file already
+            // locked by this issuer would alias that same lock.
+            let fd = openat(&self.directory, format!("slot-{index}"),
+                OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK, Mode::empty())?;
+            let file = File::from(fd);
+            Self::check_file(&file)?;
+            match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => return Ok(BodyCreditAdmission::Ready(Some(Arc::new(file)))),
+                Err(rustix::io::Errno::WOULDBLOCK) => {},
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(BodyCreditAdmission::Wait(RetryClock::new()?.0))
+    }
+}
+
 /// The mount owns sockets, not workers. All clients for one node use the
 /// same service. Once admitted, a request does not retry I/O on disconnect.
 #[derive(Clone, Debug)]
@@ -131,6 +192,7 @@ pub struct Client {
     fence: Arc<Mutex<Option<File>>>,
     write_uncertain: Arc<AtomicBool>,
     frame_compute: bool,
+    body_credits: Option<Arc<BodyCredits>>,
 }
 
 impl Client {
@@ -160,6 +222,7 @@ impl Client {
         Ok(Some(Self {
             directory: directory.to_path_buf(), fence: Arc::new(Mutex::new(Some(fence()?))),
             write_uncertain: Arc::new(AtomicBool::new(false)), frame_compute,
+            body_credits: BodyCredits::discover(&directory.join("body-slots"))?.map(Arc::new),
         }))
     }
 
@@ -237,12 +300,20 @@ impl Client {
         self.write_uncertain.store(true, Ordering::Release);
     }
 
-    fn try_submit_write(&self, file: &File, input: &File, frame: &RequestFrame)
+    pub(crate) fn admit_body_credit(&self) -> io::Result<BodyCreditAdmission> {
+        match &self.body_credits {
+            Some(credits) => credits.try_acquire(),
+            None => Ok(BodyCreditAdmission::Ready(None)),
+        }
+    }
+
+    fn try_submit_write(&self, file: &File, input: &File, frame: &RequestFrame, credit: Option<&File>)
         -> io::Result<Option<UnixStream>>
     {
         self.write_allowed()?;
         let fence = self.import_fence()?;
-        try_submit(&self.directory, Lane::Write, &[file.as_fd(), fence.as_fd(), input.as_fd()],
+        let borrowed = [file.as_fd(), fence.as_fd(), input.as_fd(), credit.unwrap_or(input).as_fd()];
+        try_submit(&self.directory, Lane::Write, &borrowed[..3 + usize::from(credit.is_some())],
             frame, || self.fence_uncertain())
     }
 
@@ -256,7 +327,7 @@ impl Client {
 
     pub(crate) fn has_frame_compute(&self) -> bool { self.frame_compute }
 
-    pub(crate) fn begin_frame_compute(&self, key: crate::ObjectKey, birth: u64, payload: &[u8]) -> io::Result<PendingFrame> {
+    pub(crate) fn begin_frame_compute(&self, key: crate::ObjectKey, birth: u64, payload: &[u8], credit: Option<Arc<File>>) -> io::Result<PendingFrame> {
         if payload.is_empty() || payload.len() > MAX_FRAME_INPUT || birth == 0 {
             return Err(invalid("raw body frame input is outside the bound"));
         }
@@ -269,48 +340,50 @@ impl Client {
         frame.bytes[frame.len..frame.len + 8].copy_from_slice(&birth.to_le_bytes());
         frame.bytes[frame.len + 8..frame.len + FRAME_META].copy_from_slice(key.as_bytes());
         frame.len += FRAME_META;
-        let stream = try_submit(&self.directory, Lane::Frame, &[input.as_fd(), output.as_fd()], &frame, || {})?;
+        if credit.is_some() { frame.set_body_credit(); }
+        let stream = try_submit_frame(&self.directory, &input, &output, &frame, credit.as_deref())?;
         let handoff = match stream {
             Some(stream) => FrameHandoff::Posted(stream),
             None => FrameHandoff::Parked { input, request: frame, retry: RetryClock::new()? },
         };
         let frame_len = crate::LocalObjectStore::checked_record_total_len_u64(payload.len() as u64);
         Ok(PendingFrame { directory: self.directory.clone(), handoff, output: Some(output), frame_len,
-            completion: StatusRead::default() })
+            completion: StatusRead::default(), credit })
     }
 
-    pub(crate) fn stage_computed_write(&self, file: &File, offset: u64, frame: ComputedFrame) -> io::Result<PendingWrite> {
-        self.stage_positioned_input(file, offset, frame.output, frame.len as usize, true)
+    pub(crate) fn stage_computed_write(&self, file: &File, offset: u64, frame: ComputedFrame, credit: Option<Arc<File>>) -> io::Result<PendingWrite> {
+        self.stage_positioned_input(file, offset, frame.output, frame.len as usize, true, credit)
     }
 
-    pub(crate) fn stage_stable_write(&self, file: &File, offset: u64, bytes: &[u8]) -> io::Result<PendingWrite> {
-        self.stage_positioned_write(file, offset, bytes, true)
+    pub(crate) fn stage_stable_write(&self, file: &File, offset: u64, bytes: &[u8], credit: Option<Arc<File>>) -> io::Result<PendingWrite> {
+        self.stage_positioned_write(file, offset, bytes, true, credit)
     }
 
     fn begin_positioned_write(&self, file: &File, offset: u64, bytes: &[u8], stable: bool) -> io::Result<PendingWrite> {
-        let mut pending = self.stage_positioned_write(file, offset, bytes, stable)?;
+        let mut pending = self.stage_positioned_write(file, offset, bytes, stable, None)?;
         pending.try_post()?;
         Ok(pending)
     }
 
-    fn stage_positioned_write(&self, file: &File, offset: u64, bytes: &[u8], stable: bool) -> io::Result<PendingWrite> {
+    fn stage_positioned_write(&self, file: &File, offset: u64, bytes: &[u8], stable: bool, credit: Option<Arc<File>>) -> io::Result<PendingWrite> {
         self.write_allowed()?;
         range_batch_len(&[(offset, bytes.len())])?;
         let input = File::from(memfd_create("tidefs-write-input", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?);
         input.write_all_at(bytes, 0)?;
         seal_frame(&input)?;
-        self.stage_positioned_input(file, offset, input, bytes.len(), stable)
+        self.stage_positioned_input(file, offset, input, bytes.len(), stable, credit)
     }
 
-    fn stage_positioned_input(&self, file: &File, offset: u64, input: File, len: usize, stable: bool) -> io::Result<PendingWrite> {
+    fn stage_positioned_input(&self, file: &File, offset: u64, input: File, len: usize, stable: bool, credit: Option<Arc<File>>) -> io::Result<PendingWrite> {
         let ranges = [(offset, len)];
         range_batch_len(&ranges)?;
         let mut frame = RequestFrame::new(&ranges);
         if stable {
             frame.bytes[4..8].copy_from_slice(&(1 | STABLE_WRITE).to_le_bytes());
         }
+        if credit.is_some() { frame.set_body_credit(); }
         let handoff = WriteHandoff::Unposted { file: file.try_clone()?, input, frame, retry: None };
-        Ok(PendingWrite { client: self.clone(), handoff, completion: StatusRead::default() })
+        Ok(PendingWrite { client: self.clone(), handoff, completion: StatusRead::default(), credit })
     }
 
     /// The synchronous carrier also holds the exact import description until
@@ -355,6 +428,7 @@ pub(crate) struct PendingFrame {
     output: Option<File>,
     frame_len: u64,
     completion: StatusRead,
+    credit: Option<Arc<File>>,
 }
 
 impl PendingFrame {
@@ -371,7 +445,7 @@ impl PendingFrame {
         let stream = match &mut self.handoff {
             FrameHandoff::Parked { input, request, retry } => {
                 if !retry.expired()? { return Ok(None); }
-                match try_submit(&self.directory, Lane::Frame, &[input.as_fd(), output.as_fd()], request, || {})? {
+                match try_submit_frame(&self.directory, input, output, request, self.credit.as_deref())? {
                     Some(stream) => self.handoff = FrameHandoff::Posted(stream),
                     None => { retry.arm()?; return Ok(None); }
                 }
@@ -401,6 +475,7 @@ pub(crate) struct PendingWrite {
     client: Client,
     handoff: WriteHandoff,
     completion: StatusRead,
+    credit: Option<Arc<File>>,
 }
 
 impl PendingWrite {
@@ -423,7 +498,7 @@ impl PendingWrite {
 
     pub(crate) fn try_post(&mut self) -> io::Result<()> {
         let WriteHandoff::Unposted { file, input, frame, retry } = &mut self.handoff else { return Ok(()); };
-        match self.client.try_submit_write(file, input, frame)? {
+        match self.client.try_submit_write(file, input, frame, self.credit.as_deref())? {
             Some(stream) => self.handoff = WriteHandoff::Posted(stream),
             None => match retry {
                 Some(retry) => retry.arm()?,
@@ -504,6 +579,12 @@ fn try_submit_read(directory: &Path, file: &File, output: &File, frame: &Request
     -> io::Result<Option<UnixStream>>
 {
     try_submit(directory, Lane::Read, &[file.as_fd(), output.as_fd()], frame, || {})
+}
+
+fn try_submit_frame(directory: &Path, input: &File, output: &File, frame: &RequestFrame,
+    credit: Option<&File>) -> io::Result<Option<UnixStream>> {
+    let borrowed = [input.as_fd(), output.as_fd(), credit.unwrap_or(input).as_fd()];
+    try_submit(directory, Lane::Frame, &borrowed[..2 + usize::from(credit.is_some())], frame, || {})
 }
 
 fn try_submit(directory: &Path, lane: Lane, fds: &[std::os::fd::BorrowedFd<'_>],
@@ -646,7 +727,7 @@ fn decode_status(raw: [u8; 4]) -> io::Result<()> {
 
 fn execute(stream: &mut UnixStream, lane: Lane, bytes: &mut [u8]) -> io::Result<usize> {
     let mut header = [0; HEADER];
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
     let mut ancillary = RecvAncillaryBuffer::new(&mut space);
     let rx = recvmsg(
         &*stream, &mut [IoSliceMut::new(&mut header)], &mut ancillary, RecvFlags::CMSG_CLOEXEC,
@@ -660,7 +741,7 @@ fn execute(stream: &mut UnixStream, lane: Lane, bytes: &mut [u8]) -> io::Result<
     if rx.bytes == 0 || rx.flags.intersects(ReturnFlags::CTRUNC | ReturnFlags::TRUNC) {
         return Err(invalid("missing or truncated positioned I/O request"));
     }
-    if !(1..=3).contains(&files.len()) {
+    if !(1..=4).contains(&files.len()) {
         return Err(invalid("incorrect positioned I/O descriptor count"));
     }
     let member = files[0].metadata()?.file_type();
@@ -670,7 +751,15 @@ fn execute(stream: &mut UnixStream, lane: Lane, bytes: &mut [u8]) -> io::Result<
     stream.read_exact(&mut header[rx.bytes..])?;
     let control = u32::from_le_bytes(header[4..8].try_into().unwrap());
     let stable = control & STABLE_WRITE != 0;
-    let count = (control & !STABLE_WRITE) as usize;
+    let credit = control & BODY_CREDIT != 0;
+    let count = (control & !(STABLE_WRITE | BODY_CREDIT)) as usize;
+    let _credit = if credit {
+        let expected = match lane { Lane::Frame => 3, Lane::Write if stable => 4, _ => 0 };
+        if files.len() != expected { return Err(invalid("body credit does not match the lane")); }
+        let held = files.pop().expect("body credit descriptor");
+        BodyCredits::check_file(&held)?;
+        Some(held)
+    } else { None };
     if header[..4] != VERSION || !(1..=MAX_RANGES).contains(&count)
         || (stable && !matches!(lane, Lane::Write))
     {

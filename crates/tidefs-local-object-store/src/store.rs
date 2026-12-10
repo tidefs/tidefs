@@ -9912,6 +9912,12 @@ impl LocalObjectStore {
     }
 
     #[cfg(target_os = "linux")]
+    pub(crate) fn admit_host_body_credit(&self) -> Result<crate::host_foreground_io::BodyCreditAdmission> {
+        self.host_io().expect("qualified detached store has a provider").admit_body_credit()
+            .map_err(|source| io_error("reserve detached node body credit", &self.root, source))
+    }
+
+    #[cfg(target_os = "linux")]
     pub(crate) fn saturated_body_slots(&self) -> Option<BodyAdmissionWait> {
         let mut live = self.raw_body_holds.iter().filter_map(Weak::upgrade);
         let (first, second) = (live.next()?, live.next()?);
@@ -12848,6 +12854,7 @@ impl std::ops::Deref for RawBodyRange {
 pub enum BodyAdmissionWait {
     Slots([Arc<std::os::unix::net::UnixStream>; 2]),
     Receipt(std::os::unix::net::UnixStream),
+    Node(File),
 }
 
 #[cfg(target_os = "linux")]
@@ -12858,6 +12865,7 @@ impl BodyAdmissionWait {
         match self {
             Self::Slots(slots) => slots.iter().for_each(|fd| add(fd.as_raw_fd())),
             Self::Receipt(fd) => add(fd.as_raw_fd()),
+            Self::Node(fd) => add(fd.as_raw_fd()),
         }
     }
 
@@ -12871,6 +12879,7 @@ impl BodyAdmissionWait {
         match self {
             Self::Slots(slots) => poll_now(&mut [PollFd::new(&*slots[0], PollFlags::IN), PollFd::new(&*slots[1], PollFlags::IN)]),
             Self::Receipt(fd) => poll_now(&mut [PollFd::new(fd, PollFlags::IN)]),
+            Self::Node(fd) => poll_now(&mut [PollFd::new(fd, PollFlags::IN)]),
         }
     }
 }
@@ -12892,7 +12901,7 @@ pub(crate) struct RawBodyReservation {
 
 impl RawBodyReservation {
     pub(crate) fn bind(self, key: ObjectKey, birth: u64) -> RawBodyWrite {
-        RawBodyWrite { reservation: self, key, birth }
+        RawBodyWrite { reservation: self, key, birth, #[cfg(target_os = "linux")] node_credit: None }
     }
 }
 
@@ -12902,6 +12911,8 @@ pub struct RawBodyWrite {
     reservation: RawBodyReservation,
     key: ObjectKey,
     birth: u64,
+    #[cfg(target_os = "linux")]
+    pub(crate) node_credit: Option<Arc<File>>,
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -12948,10 +12959,10 @@ impl RawBodyWrite {
         })?;
         let error = |source| io_error("prepare reserved raw body", &self.reservation.path, source);
         let phase = if host.has_frame_compute() {
-            RawBodyPhase::Preparing(host.begin_frame_compute(self.key, self.birth, payload).map_err(error)?)
+            RawBodyPhase::Preparing(host.begin_frame_compute(self.key, self.birth, payload, self.node_credit.clone()).map_err(error)?)
         } else {
             let (bytes, witness) = compute_raw_body_frame(self.key, self.birth, payload)?;
-            let pending = host.stage_stable_write(&self.reservation.file, self.reservation.range.start, &bytes)
+            let pending = host.stage_stable_write(&self.reservation.file, self.reservation.range.start, &bytes, self.node_credit.clone())
                 .map_err(error)?;
             RawBodyPhase::Writing(pending, witness)
         };
@@ -13045,7 +13056,7 @@ impl PendingRawBody {
                 check_computed_body(&self.job, &frame)?;
                 let witness = frame.witness;
                 let write = raw.host.as_ref().expect("admitted frame provider")
-                    .stage_computed_write(&raw.file, raw.range.start, frame).map_err(error)?;
+                    .stage_computed_write(&raw.file, raw.range.start, frame, self.job.node_credit.clone()).map_err(error)?;
                 self.phase = RawBodyPhase::Writing(write, witness);
                 return Ok(RawBodyProgress::Postable);
             }

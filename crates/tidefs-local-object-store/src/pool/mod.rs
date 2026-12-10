@@ -6143,7 +6143,13 @@ impl Pool {
                 return Ok(RawBodyAdmission::Wait(crate::BodyAdmissionWait::Receipt(wait)));
             }
         }
-        if let Some(body) = self.reserve_plain_raw_body(key, len)? {
+        use crate::host_foreground_io::BodyCreditAdmission;
+        let credit = match self.devices[0].store().admit_host_body_credit()? {
+            BodyCreditAdmission::Wait(fd) => return Ok(RawBodyAdmission::Wait(crate::BodyAdmissionWait::Node(fd))),
+            BodyCreditAdmission::Ready(credit) => credit,
+        };
+        if let Some(mut body) = self.reserve_plain_raw_body(key, len)? {
+            body.node_credit = credit;
             return Ok(RawBodyAdmission::Ready(body));
         }
         if let Some(wait) = self.detached_receipt_completion()? {
