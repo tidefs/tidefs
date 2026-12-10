@@ -5922,6 +5922,14 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Native singleton file-body barrier:** an exact hold of the ordinary
+preselection body `fdatasync` stopped FUSE ingress on the same mount.
+A pre-opened writer waited in the kernel privilege check and a fresh open
+also waited; a different Pool completed its sync. At a preselection owner
+cut the held Pool recovered its predecessor, and the peer's acknowledged
+bytes reopened exactly. This is the native control, not host-wide sharing.
+See the [current call stacks and hold](../validation/performance/hosted-singleton/NATIVE-BODY-WAIT.md).
+
 **Current singleton FUSE prepublication:** combined preparation used
 fewer owner member sync calls than forcing the split. Most combined
 commits took the protected route: the single-prefix prepare fit but
