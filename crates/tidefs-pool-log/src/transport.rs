@@ -3,12 +3,12 @@
 //! Addresses route packets; only the pinned leaf and locally enrolled voter
 //! incarnation identify the peer. Neither EOF nor TLS success is a Raft reply.
 pub(crate) mod wire;
-use crate::{BlockRoster, Domain, Types, Voter};
+use crate::{block_learner::LEARNER, BlockLearner, BlockRoster, Domain, LearnerFrontier, LogNode, Types, Voter};
 use openraft::{
     error::{InstallSnapshotError, RPCError, RaftError, Timeout, Unreachable},
     network::{RPCOption, RaftNetwork, RaftNetworkFactory},
     raft::*,
-    BasicNode, RPCTypes,
+    RPCTypes,
 };
 use std::{
     io,
@@ -16,7 +16,7 @@ use std::{
     num::NonZeroU64,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
     time::Duration,
 };
@@ -110,7 +110,13 @@ pub struct Peer {
 /// A canonical block transport supplies the exact seal of its admission roster.
 pub trait CanonicalNetwork: RaftNetworkFactory<Types> {
     fn roster_for(&self, domain: &Domain, slot: u64) -> io::Result<[u8; 32]>;
+
+    /// Learner replication may not disclose payload from an effective but
+    /// uncommitted membership. No observer means no learner traffic.
+    fn observe_learners(&self, _gate: LearnerGate) -> io::Result<()> { Ok(()) }
 }
+
+pub type LearnerGate = Arc<dyn Fn(&BlockLearner) -> bool + Send + Sync>;
 
 struct Inner {
     domain: Domain,
@@ -121,10 +127,11 @@ struct Inner {
     accept: TlsAcceptor,
     connect: TlsConnector,
     round: AtomicU64,
+    learner_admitted: OnceLock<LearnerGate>,
     // An unreachable peer may keep OpenRaft's probe task alive even after
     // a different peer has answered the read. It must not consume the live
     // peer's slots. Reserve elections and catch-up independently, too.
-    egress: [[Semaphore; 3]; 3],
+    egress: [[Semaphore; 3]; 4],
     // Shared by transient Raft Links for this peer. In-flight RPCs never
     // queue behind a cache slot or reuse a stream before decoding the reply.
     idle: [IdleConnections; 3],
@@ -155,7 +162,7 @@ impl VoterNet {
         if domain.canonical_volume() {
             return Err(denied());
         }
-        Self::configure(domain, me, peers, roots, chain, key, None)
+        Self::configure(domain, me, peers, roots, chain, key, None, None)
     }
 
     pub fn for_block(
@@ -165,7 +172,21 @@ impl VoterNet {
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
     ) -> io::Result<Self> {
-        Self::configure(roster.domain().clone(), me, roster.voters().clone(), roots, chain, key, Some(roster.seal()))
+        Self::configure(roster.domain().clone(), me, roster.voters().clone(), roots, chain, key, Some(roster.seal()), None)
+    }
+
+    pub fn for_block_learner(
+        roster: &BlockRoster,
+        roots: RootCertStore,
+        chain: Vec<CertificateDer<'static>>,
+        key: PrivateKeyDer<'static>,
+    ) -> io::Result<Self> {
+        let leaf = chain.first().ok_or_else(denied)?;
+        let pin = *blake3::hash(leaf.as_ref()).as_bytes();
+        if roster.contains_pin(pin) {
+            return Err(denied());
+        }
+        Self::configure(roster.domain().clone(), LEARNER, roster.voters().clone(), roots, chain, key, Some(roster.seal()), Some(pin))
     }
 
     fn configure(
@@ -176,10 +197,18 @@ impl VoterNet {
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
         roster: Option<[u8; 32]>,
+        learner_pin: Option<[u8; 32]>,
     ) -> io::Result<Self> {
-        let local = &peers[peer_index(me)?];
-        if chain.first() != Some(&local.leaf)
-            || peers.iter().enumerate().any(|(i, p)| {
+        let incarnation = if learner_pin.is_some() && me == LEARNER && roster.is_some() {
+            1
+        } else {
+            let local = &peers[peer_index(me)?];
+            if chain.first() != Some(&local.leaf) {
+                return Err(denied());
+            }
+            local.incarnation.get()
+        };
+        if peers.iter().enumerate().any(|(i, p)| {
                 p.leaf.is_empty()
                     || peers[..i]
                         .iter()
@@ -190,11 +219,15 @@ impl VoterNet {
         }
         let me = Sender {
             id: me,
-            incarnation: local.incarnation.get(),
+            incarnation,
         };
         let accept = crate::tls::server(&[ALPN], roots.clone(), chain.clone(), key.clone_key())?;
         let connect = crate::tls::client(ALPN, roots, chain, key)?;
         let wire_root = wire::peer_root(&domain, roster);
+        let roster = roster.map(|seal| match learner_pin {
+            Some(pin) => crate::block_learner::member_seal(seal, pin),
+            None => seal,
+        });
         Ok(Self(Arc::new(Inner {
             domain,
             roster,
@@ -204,6 +237,7 @@ impl VoterNet {
             accept,
             connect,
             round: AtomicU64::new(1),
+            learner_admitted: OnceLock::new(),
             egress: std::array::from_fn(|_| {
                 [Semaphore::new(HEARTBEAT_FLIGHTS), Semaphore::new(1), Semaphore::new(1)]
             }),
@@ -267,6 +301,12 @@ impl VoterNet {
                 }
                 previous_round = stamp.round;
                 let result = match stamp.kind {
+                    wire::LEARNER_FRONTIER if self.0.me.id == LEARNER => {
+                        let hold = NonZeroU64::new(u64::from_le_bytes(body.as_slice().try_into().map_err(|_| wire::bad())?))
+                            .ok_or_else(wire::bad)?;
+                        let (_, frontier) = v.learner_frontier(hold).ok_or_else(denied)?;
+                        frontier.encode().to_vec()
+                    }
                     wire::VOTE => {
                         wire::vote_resp(&v.vote(from.id, wire::get_vote(&body, stamp.term)?).await?)
                     }
@@ -295,6 +335,20 @@ impl VoterNet {
         }
     }
 }
+impl VoterNet {
+    pub(crate) async fn probe_learner(
+        &self, candidate: BlockLearner, expected: LearnerFrontier,
+    ) -> io::Result<LearnerFrontier> {
+        Link { net: self.clone(), to: LEARNER, learner: Some(candidate) }.call(
+            (wire::LEARNER_FRONTIER, expected.term.get()),
+            Lane::Heartbeat,
+            expected.hold.get().to_le_bytes().to_vec(),
+            RPCOption::new(CALL_LIMIT),
+            LearnerFrontier::decode,
+        ).await
+    }
+}
+
 impl CanonicalNetwork for VoterNet {
     fn roster_for(&self, domain: &Domain, slot: u64) -> io::Result<[u8; 32]> {
         let n = &self.0;
@@ -303,18 +357,27 @@ impl CanonicalNetwork for VoterNet {
         }
         n.roster.ok_or_else(denied)
     }
+
+    fn observe_learners(&self, admits: LearnerGate) -> io::Result<()> {
+        self.0.learner_admitted.set(admits).map_err(|_| denied())
+    }
 }
 
 pub struct Link {
     net: VoterNet,
     to: u64,
+    learner: Option<BlockLearner>,
 }
 impl RaftNetworkFactory<Types> for VoterNet {
     type Network = Link;
-    async fn new_client(&mut self, target: u64, _: &BasicNode) -> Link {
+    async fn new_client(&mut self, target: u64, node: &LogNode) -> Link {
         Link {
             net: self.clone(),
             to: target,
+            learner: match node {
+                LogNode::Learner(candidate) if target == LEARNER => Some(candidate.clone()),
+                _ => None,
+            },
         }
     }
 }
@@ -329,15 +392,27 @@ impl Link {
     ) -> io::Result<T> {
         let (kind, term) = stamp;
         let n = &self.net.0;
-        let i = peer_index(self.to)?;
-        let p = &n.peers[i];
-        if self.to == n.me.id {
+        if self.to == n.me.id || n.me.id == LEARNER {
             return Err(denied());
         }
+        let i = if self.to == LEARNER && n.roster.is_some() && !matches!(lane, Lane::Election) {
+            3
+        } else {
+            peer_index(self.to)?
+        };
+        let (addr, name, incarnation, leaf, pin) = if let Some(p) = n.peers.get(i) {
+            (p.addr, p.name.clone(), p.incarnation.get(), Some(&p.leaf), None)
+        } else {
+            let candidate = self.learner.as_ref().ok_or_else(denied)?;
+            if !n.learner_admitted.get().is_some_and(|admits| admits(candidate)) {
+                return Err(denied());
+            }
+            (candidate.addr, ServerName::try_from(candidate.name.clone()).map_err(|_| denied())?, 1, None, Some(candidate.pin))
+        };
         let _credit = n.egress[i][lane as usize]
             .try_acquire()
             .map_err(|_| io::ErrorKind::WouldBlock)?;
-        let idle = n.idle[i].take(lane);
+        let idle = n.idle.get(i).and_then(|idle| idle.take(lane));
         let round = n
             .round
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |r| r.checked_add(1))
@@ -347,12 +422,16 @@ impl Link {
             let mut tls = if let Some(idle) = idle {
                 idle.tls
             } else {
-                let tcp = TcpStream::connect(p.addr).await?;
+                let tcp = TcpStream::connect(addr).await?;
                 tcp.set_nodelay(true)?;
-                let tls = n.connect.connect(p.name.clone(), tcp).await?;
+                let tls = n.connect.connect(name, tcp).await?;
                 let conn = tls.get_ref().1;
+                let actual = conn.peer_certificates().and_then(|c| c.first()).ok_or_else(denied)?;
                 if conn.alpn_protocol() != Some(ALPN)
-                    || conn.peer_certificates().and_then(|c| c.first()) != Some(&p.leaf)
+                    || match pin {
+                        Some(expected) => blake3::hash(actual.as_ref()).as_bytes() != &expected,
+                        None => Some(actual) != leaf,
+                    }
                 {
                     return Err(denied());
                 }
@@ -365,19 +444,15 @@ impl Link {
                 &n.wire_root,
                 Sender {
                     id: self.to,
-                    incarnation: p.incarnation.get(),
+                    incarnation,
                 },
                 Some(st),
             )
             .await?;
             let result = decode(&reply)?;
-            n.idle[i].put(
-                lane,
-                IdleConnection {
-                    tls,
-                    returned: Instant::now(),
-                },
-            );
+            if let Some(idle) = n.idle.get(i) {
+                idle.put(lane, IdleConnection { tls, returned: Instant::now() });
+            }
             // Errors, deadline or cancellation drop the checked-out stream.
             // Do not replay a possibly submitted append inside the transport.
             Ok(result)
@@ -391,7 +466,7 @@ impl Link {
         action: RPCTypes,
         budget: Duration,
         error: io::Error,
-    ) -> RPCError<u64, BasicNode, RaftError<u64>> {
+    ) -> RPCError<u64, LogNode, RaftError<u64>> {
         if error.kind() == io::ErrorKind::TimedOut {
             // Match OpenRaft's outer deadline whichever timer fires first.
             // Unreachable would instead back off subsequent replication.
@@ -414,7 +489,7 @@ impl RaftNetwork<Types> for Link {
         &mut self,
         msg: AppendEntriesRequest<Types>,
         opt: RPCOption,
-    ) -> Result<AppendEntriesResponse<u64>, RPCError<u64, BasicNode, RaftError<u64>>> {
+    ) -> Result<AppendEntriesResponse<u64>, RPCError<u64, LogNode, RaftError<u64>>> {
         let b = wire::append_req(&self.net.0.domain, &msg).map_err(failed)?;
         let lane = if msg.entries.is_empty() {
             Lane::Heartbeat
@@ -427,7 +502,13 @@ impl RaftNetwork<Types> for Link {
             lane,
             b,
             opt,
-            |reply| wire::get_app_resp(reply, &msg),
+            |reply| {
+                let result = wire::get_app_resp(reply, &msg)?;
+                if self.to == LEARNER && matches!(result, AppendEntriesResponse::HigherVote(_)) {
+                    return Err(denied());
+                }
+                Ok(result)
+            },
         )
         .await
         .map_err(|e| self.call_error(RPCTypes::AppendEntries, budget, e))
@@ -436,7 +517,7 @@ impl RaftNetwork<Types> for Link {
         &mut self,
         msg: VoteRequest<u64>,
         opt: RPCOption,
-    ) -> Result<VoteResponse<u64>, RPCError<u64, BasicNode, RaftError<u64>>> {
+    ) -> Result<VoteResponse<u64>, RPCError<u64, LogNode, RaftError<u64>>> {
         let budget = CALL_LIMIT.min(opt.hard_ttl());
         self.call(
             (wire::VOTE, msg.vote.leader_id.term),
@@ -454,7 +535,7 @@ impl RaftNetwork<Types> for Link {
         _: RPCOption,
     ) -> Result<
         InstallSnapshotResponse<u64>,
-        RPCError<u64, BasicNode, RaftError<u64, InstallSnapshotError>>,
+        RPCError<u64, LogNode, RaftError<u64, InstallSnapshotError>>,
     > {
         Err(failed(io::ErrorKind::Unsupported.into()).into())
     }

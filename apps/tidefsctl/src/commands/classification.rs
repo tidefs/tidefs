@@ -969,6 +969,13 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         routing: RoutingSemantics::NoLivePoolState,
         summary: "quorum-confirmed block acquisition hold or exact resume",
     },
+    #[cfg(all(feature = "cluster", target_os = "linux"))]
+    CommandSurface {
+        path: "cluster volume-learner",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::NoLivePoolState,
+        summary: "admit, serve or confirm a nonvoting block learner without changing quorum",
+    },
     #[cfg(all(feature = "cluster", feature = "block-volume", target_os = "linux"))]
     CommandSurface {
         path: "cluster volume-retire-holder",

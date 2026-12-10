@@ -73,6 +73,13 @@ impl BlockRoster {
     pub(crate) fn holders(&self) -> &[Enrollment] { &self.holders }
 
     pub(crate) fn operator(&self) -> Option<&CertificateDer<'static>> { self.operator.as_ref() }
+
+    pub fn contains_pin(&self, pin: [u8; 32]) -> bool {
+        self.voters.iter().chain(&self.services).map(|p| &p.leaf)
+            .chain(self.holders.iter().map(|h| &h.holder.leaf))
+            .chain(self.operator.iter())
+            .any(|leaf| blake3::hash(leaf.as_ref()).as_bytes() == &pin)
+    }
 }
 
 fn distinct_leaf(leaf: &[u8], seen: &mut BTreeSet<[u8; 32]>) -> io::Result<[u8; 32]> {

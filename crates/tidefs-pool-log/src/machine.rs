@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
 use openraft::{
-    storage::RaftStateMachine, BasicNode, EntryPayload, ErrorVerb, OptionalSend,
+    storage::RaftStateMachine, EntryPayload, ErrorVerb, OptionalSend,
     RaftSnapshotBuilder, Snapshot, SnapshotMeta, StoredMembership,
 };
 use std::{
-    collections::BTreeSet,
     num::NonZeroU64 as Nz,
     sync::{Arc, Mutex},
 };
 use tidefs_delegation_rpc::authority::{LogPosition, Reservations};
-type Members = StoredMembership<u64, BasicNode>;
+type Members = StoredMembership<u64, LogNode>;
 struct Applied {
     domain: Domain,
     last: Option<Id>,
     members: Members,
+    learner_admission: Option<Id>,
     table: Reservations,
     volume: Option<volume::Volume>,
     filesystem: Option<filesystem_apply::Projection>,
@@ -58,6 +58,7 @@ impl Machine {
             domain,
             last: None,
             members: Members::default(),
+            learner_admission: None,
             table,
         })))
     }
@@ -77,11 +78,13 @@ impl Machine {
             }
             let rec = match e.payload {
                 EntryPayload::Membership(m) => {
-                    if id.index != 0
-                        || m.get_joint_config() != &[BTreeSet::from([1, 2, 3])]
-                        || m.nodes().count() != 3
-                    {
-                        return Err(failure(ErrorVerb::Write, "not fixed genesis"));
+                    let slot = block_learner::LEARNER;
+                    if let Some(old) = s.members.membership().get_node(&slot) {
+                        if m.get_node(&slot) != Some(old) {
+                            return Err(failure(ErrorVerb::Write, "learner identity changed"));
+                        }
+                    } else if m.get_node(&slot).is_some() {
+                        s.learner_admission = Some(id);
                     }
                     s.members = Members::new(Some(id), m);
                     None
@@ -174,6 +177,39 @@ impl Machine {
         }
         Ok(out)
     }
+    pub(super) fn learner_admission(&self) -> Option<(Id, BlockLearner)> {
+        let s = self.0.lock().unwrap();
+        match s.members.membership().get_node(&block_learner::LEARNER)? {
+            LogNode::Learner(candidate) => Some((s.learner_admission?, candidate.clone())),
+            LogNode::Genesis => None,
+        }
+    }
+
+    pub(super) fn admits_learner(&self, expected: &BlockLearner) -> bool {
+        let Ok(s) = self.0.try_lock() else { return false };
+        matches!(s.members.membership().get_node(&block_learner::LEARNER),
+            Some(LogNode::Learner(candidate)) if candidate == expected)
+    }
+
+    pub(super) fn learner_frontier(&self, hold: Nz) -> Option<(BlockLearner, LearnerFrontier)> {
+        let s = self.0.try_lock().ok()?;
+        if s.table.maintenance().hold != Some(hold) {
+            return None;
+        }
+        let LogNode::Learner(candidate) = s.members.membership().get_node(&block_learner::LEARNER)? else {
+            return None;
+        };
+        let id = s.last?;
+        let index = Nz::new(id.index)?;
+        if s.table.applied_index() != Some(index) {
+            return None;
+        }
+        Some((candidate.clone(), LearnerFrontier {
+            admission: Nz::new(s.learner_admission?.index)?, hold,
+            term: Nz::new(id.leader_id.term)?, index, root: s.volume.as_ref()?.root(),
+        }))
+    }
+
     pub(super) fn bind_filesystem(&self, member: tidefs_local_member::FilesystemVoterMember) {
         self.0.lock().unwrap().filesystem_member = Some(member);
     }
@@ -398,7 +434,7 @@ impl RaftStateMachine<Types> for Machine {
     }
     async fn install_snapshot(
         &mut self,
-        _: &SnapshotMeta<u64, BasicNode>,
+        _: &SnapshotMeta<u64, LogNode>,
         _: Box<Cursor<Vec<u8>>>,
     ) -> Result<(), ErrStore> {
         Err(unsupported())

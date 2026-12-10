@@ -31,7 +31,7 @@ use tidefs_delegation_rpc::{authority::EnrolledHolder, Access, Scope, VOLUME_BLO
 use tidefs_pool_log::{
     transport::{Peer, VoterNet},
     write_rpc::{Client, Enrollment, Server},
-    Domain, Voter,
+    BlockLearner, Domain, Voter,
 };
 use tokio::net::TcpListener;
 
@@ -133,6 +133,65 @@ enum MaintenanceCommand {
         #[arg(long)]
         hold: NonZeroU64,
     },
+}
+
+#[derive(clap::Args, Debug)]
+pub struct LearnerArgs {
+    /// Original public deployment shared by all three voters
+    #[arg(long)]
+    deployment: PathBuf,
+    #[command(subcommand)]
+    operation: LearnerCommand,
+}
+
+#[derive(clap::Subcommand, Debug)]
+enum LearnerCommand {
+    /// Commit the one nonvoting slot's public consensus identity
+    Admit {
+        #[command(flatten)]
+        candidate: CandidateArgs,
+        /// Owner-only PKCS#8 key for the enrolled operator
+        #[arg(long)]
+        private_key: PathBuf,
+    },
+    /// Serve only Raft replication on a separately seeded member; never serve holders
+    Serve {
+        #[command(flatten)]
+        candidate: CandidateArgs,
+        /// Owner-only PKCS#8 key matching the learner certificate
+        #[arg(long)]
+        private_key: PathBuf,
+        /// Absolute journal directory under a private operator-owned directory
+        #[arg(long)]
+        state_dir: PathBuf,
+        /// Existing local Pool members containing the seed or this learner's bound volume
+        #[arg(long, num_args = 1.., required = true)]
+        devices: Vec<PathBuf>,
+        /// Create a new journal or finish its interrupted pristine enrollment
+        #[arg(long)]
+        create: bool,
+    },
+    /// Check that the learner has applied the quorum's exact held frontier
+    Confirm {
+        #[arg(long)]
+        hold: NonZeroU64,
+        /// Owner-only PKCS#8 key for the enrolled operator
+        #[arg(long)]
+        private_key: PathBuf,
+    },
+}
+
+#[derive(clap::Args, Debug)]
+struct CandidateArgs {
+    /// Learner's own consensus address (also the local bind address)
+    #[arg(long)]
+    address: SocketAddr,
+    /// Learner certificate SAN for this endpoint
+    #[arg(long)]
+    name: String,
+    /// Public DER certificate issued with the consensus role, not a holder or operator certificate
+    #[arg(long)]
+    certificate: PathBuf,
 }
 
 #[derive(clap::Args, Debug)]
@@ -488,7 +547,8 @@ impl Validated {
             vec![service.leaf.clone()],
             key(&args.holder_service_key)?,
         )
-        .map_err(|e| configuration_error("local holder service identity", e))?;
+        .map_err(|e| configuration_error("local holder service identity", e))?
+        .with_block_membership(net.clone(), roster)?;
         Ok(Prepared {
             domain,
             volume,
@@ -806,6 +866,130 @@ pub(in crate::commands::cluster) fn recover_return(args: RecoverReturnArgs) -> i
     }
 }
 
+impl Validated {
+    fn learner(&self, args: &CandidateArgs) -> io::Result<(BlockLearner, CertificateDer<'static>)> {
+        if self.operator.is_none() {
+            return Err(bad("no operator enrolled in this deployment"));
+        }
+        check_address(args.address)?;
+        let cert = leaf(&args.certificate)?;
+        let candidate_key = public_key_pin(&cert)?;
+        for assigned in self.peers.iter().chain(&self.services) {
+            if assigned.addr == args.address || public_key_pin(&assigned.leaf)? == candidate_key {
+                return Err(bad("learner address and key must be distinct from all deployed identities"));
+            }
+        }
+        for assigned in self.holders.iter().map(|e| &e.holder.leaf).chain(self.operator.iter()) {
+            if public_key_pin(assigned)? == candidate_key {
+                return Err(bad("learner key must be distinct from all deployed identities"));
+            }
+        }
+        let name = ServerName::try_from(args.name.clone()).map_err(io::Error::other)?;
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let roots = Arc::new(self.roots.clone());
+        let now = UnixTime::now();
+        WebPkiServerVerifier::builder_with_provider(roots.clone(), provider.clone())
+            .build().map_err(io::Error::other)?
+            .verify_server_cert(&cert, &[], &name, &[], now)
+            .map_err(|e| configuration_error("learner server identity", e))?;
+        WebPkiClientVerifier::builder_with_provider(roots, provider)
+            .build().map_err(io::Error::other)?
+            .verify_client_cert(&cert, &[], now)
+            .map_err(|e| configuration_error("learner consensus identity", e))?;
+        let descriptor = BlockLearner::new(args.address, args.name.clone(), *blake3::hash(cert.as_ref()).as_bytes())?;
+        Ok((descriptor, cert))
+    }
+
+    fn operator_client(self, private_key: &Path) -> io::Result<Client> {
+        let operator = self.operator.ok_or_else(|| bad("no operator enrolled in this deployment"))?;
+        Client::new(self.domain, self.services, self.roots, vec![operator], key(private_key)?)
+            .map_err(|e| configuration_error("invalid local operator certificate or private key does not match", e))
+    }
+}
+
+pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32> {
+    use crate::commands::{authz::require_local_only, quorum_holder::route};
+    use tidefs_pool_log::write_rpc::LearnerAdmission;
+
+    let _local = require_local_only("cluster volume-learner");
+    let deploy = validate(&args.deployment)?;
+    let roster = deploy.block_roster()?;
+    let seal = roster.seal();
+    match args.operation {
+        LearnerCommand::Admit { candidate, private_key } => {
+            let (candidate, _) = deploy.learner(&candidate)?;
+            let client = deploy.operator_client(&private_key)?;
+            let result = tokio::runtime::Builder::new_current_thread().enable_all().build()?
+                .block_on(route(1, async |slot| client.admit_block_learner(slot, seal, &candidate).await));
+            Ok(match result {
+                Ok((slot, LearnerAdmission::Admitted(index))) => {
+                    println!("learner admitted: slot=4 admission={index} voter={slot}; not a vote or readiness confirmation");
+                    0
+                }
+                Ok((_, LearnerAdmission::Occupied)) => {
+                    eprintln!("learner refused: slot 4 already has a different identity or route");
+                    3
+                }
+                Err(e) => {
+                    eprintln!("learner admission unconfirmed: {e}; restore the original quorum and retry the exact candidate");
+                    2
+                }
+            })
+        }
+        LearnerCommand::Confirm { hold, private_key } => {
+            let client = deploy.operator_client(&private_key)?;
+            let result = tokio::runtime::Builder::new_current_thread().enable_all().build()?
+                .block_on(route(1, async |slot| client.confirm_block_learner(slot, seal, hold).await));
+            Ok(match result {
+                Ok((slot, Some(view))) => {
+                    println!("learner ready: slot=4 hold={} admission={} term={} applied={} root={} voter={slot}; observation only",
+                        view.hold, view.admission, view.term, view.index, blake3::Hash::from_bytes(view.root));
+                    0
+                }
+                Ok((_, None)) => {
+                    eprintln!("learner readiness unconfirmed: no matching held frontier; check maintenance hold and learner catch-up");
+                    2
+                }
+                Err(e) => {
+                    eprintln!("learner readiness unconfirmed: {e}; check original quorum, learner and exact hold");
+                    2
+                }
+            })
+        }
+        LearnerCommand::Serve { candidate, private_key, state_dir, devices, create } => {
+            let (_, cert) = deploy.learner(&candidate)?;
+            let net = VoterNet::for_block_learner(&roster, deploy.roots, vec![cert], key(&private_key)?)
+                .map_err(|e| configuration_error("local learner identity", e))?;
+            check_directory(&state_dir, create)?;
+            let metadata_dir = state_dir.parent().expect("checked state parent");
+            if devices.iter().any(|p| !p.is_absolute()) {
+                return Err(bad("learner devices must be absolute local paths"));
+            }
+            tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?
+                .block_on(async {
+                    let listener = TcpListener::bind(candidate.address).await?;
+                    let pool_id = deploy.domain.pool;
+                    let mut owner = tidefs_pool_import::pool_import_owned_for_block_voter(&devices, Path::new(IMPORT_DIR), pool_id)
+                        .map_err(|e| configuration_error("claim learner Pool", e))?;
+                    let result = async {
+                        let v = Voter::open_canonical(&state_dir, deploy.domain, 4, net.clone(), |read_only| {
+                            if !read_only {
+                                owner.activate_admitted_labels().map_err(|e| io::Error::other(format!("activate learner Pool labels: {e}")))?;
+                            }
+                            open_pool(metadata_dir, &devices, pool_id, &owner, read_only)
+                        }, deploy.volume, create).await?;
+                        let journal = v.volume_journal_id().ok_or_else(|| bad("missing learner journal ID"))?;
+                        eprintln!("cluster learner 4: journal ID {} (not a voter or a holder service)", blake3::Hash::from_bytes(journal));
+                        serve_voter(4, net, listener, None, v, None).await
+                    }.await;
+                    let released = export(owner);
+                    result.and(released)
+                })?;
+            Ok(0)
+        }
+    }
+}
+
 pub(in crate::commands::cluster) fn maintenance(args: MaintenanceArgs) -> io::Result<i32> {
     use crate::commands::{authz::require_local_only, quorum_holder::route};
     use tidefs_pool_log::write_rpc::{MaintenanceOp, MaintenanceReply};
@@ -813,9 +997,7 @@ pub(in crate::commands::cluster) fn maintenance(args: MaintenanceArgs) -> io::Re
     let _local = require_local_only("cluster volume-maintenance");
     let deploy = validate(&args.deployment)?;
     let seal = deploy.block_roster()?.seal();
-    let operator = deploy.operator.ok_or_else(|| bad("no operator enrolled in this deployment"))?;
-    let client = Client::new(deploy.domain, deploy.services, deploy.roots, vec![operator], key(&args.private_key)?)
-        .map_err(|e| configuration_error("invalid local operator certificate or private key does not match", e))?;
+    let client = deploy.operator_client(&args.private_key)?;
     let op = match args.operation {
         MaintenanceCommand::Status => MaintenanceOp::Status,
         MaintenanceCommand::Enter { revision } => MaintenanceOp::Enter(revision),

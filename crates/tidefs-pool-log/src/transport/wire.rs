@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Fixed-trio control RPC v1. The caller checks the TLS identity BEFORE `read`.
-use crate::{Domain, Id, Types, E, MAX_BATCH, MAX_PAYLOAD};
+//! Quorum control framing. The caller checks the TLS identity before `read`.
+use crate::{block_learner::LEARNER, BlockLearner, Domain, Id, LogNode, Types, E, MAX_BATCH, MAX_PAYLOAD};
 use openraft::{
     raft::{AppendEntriesRequest, AppendEntriesResponse, VoteRequest, VoteResponse},
     CommittedLeaderId, EntryPayload, Membership, Vote,
@@ -10,6 +10,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub(super) const VOTE: u16 = 0x0201;
 pub(super) const APPEND: u16 = 0x0203;
+pub(super) const LEARNER_FRONTIER: u16 = 0x0205;
 const HEADER: usize = 84;
 const BODY_LIMIT: usize = 384 * 1024;
 pub(super) fn bad() -> io::Error {
@@ -27,7 +28,7 @@ pub(super) struct Sender {
     pub incarnation: u64,
 }
 fn header(d: &Domain, from: Sender, s: Stamp, len: usize) -> io::Result<[u8; HEADER]> {
-    if !(VOTE..=APPEND + 1).contains(&s.kind)
+    if !(VOTE..=LEARNER_FRONTIER + 1).contains(&s.kind)
         || s.round == 0
         || s.term == 0
         || !(48..=BODY_LIMIT).contains(&len)
@@ -95,7 +96,7 @@ pub(super) async fn read(
     if h != header(d, from, st, n)?
         || match reply {
             Some(r) => st.kind != r.kind + 1 || st.round != r.round || st.term != r.term,
-            None => st.kind != VOTE && st.kind != APPEND,
+            None => !matches!(st.kind, VOTE | APPEND | LEARNER_FRONTIER),
         }
     {
         return Err(bad());
@@ -230,7 +231,18 @@ pub(crate) fn put_entry(d: &Domain, e: &E, b: &mut Vec<u8>) -> io::Result<()> {
     }
     id(b, e.log_id);
     match &e.payload {
-        EntryPayload::Membership(_) => b.push(0),
+        EntryPayload::Membership(m) => match m.get_node(&LEARNER) {
+            None => b.push(0),
+            Some(LogNode::Learner(candidate)) => {
+                b.push(3);
+                let offset = b.len();
+                b.extend([0; 2]);
+                candidate.encode(b);
+                let size = (b.len() - offset - 2) as u16;
+                b[offset..offset + 2].copy_from_slice(&size.to_le_bytes());
+            }
+            _ => return Err(bad()),
+        },
         EntryPayload::Blank => b.push(1),
         EntryPayload::Normal(r) => {
             b.push(2);
@@ -255,6 +267,17 @@ fn entry(d: &Domain, b: &mut Body<'_>) -> io::Result<E> {
                 domain: d.clone(),
                 payload: b.take(len)?.to_vec(),
             })
+        }
+        3 => {
+            let len = u16::from_le_bytes(b.take(2)?.try_into().unwrap()) as usize;
+            let candidate = BlockLearner::decode(b.take(len)?)?;
+            EntryPayload::Membership(Membership::new(
+                vec![BTreeSet::from([1, 2, 3])],
+                std::collections::BTreeMap::from([
+                    (1, LogNode::Genesis), (2, LogNode::Genesis), (3, LogNode::Genesis),
+                    (LEARNER, LogNode::Learner(candidate)),
+                ]),
+            ))
         }
         _ => return Err(bad()),
     };

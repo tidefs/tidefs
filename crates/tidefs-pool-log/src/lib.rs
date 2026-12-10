@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 use tidefs_delegation_rpc::authority::{Decision, ReservationCommand};
 mod canonical;
+mod block_learner;
+pub use block_learner::{BlockLearner, LearnerFrontier, LogNode};
 mod block_roster;
 pub use block_roster::BlockRoster;
 mod filesystem_apply;
@@ -72,11 +74,17 @@ impl Domain {
         }
         match &e.payload {
             openraft::EntryPayload::Membership(m) => {
-                e.log_id.index == 0
-                    && e.log_id.leader_id.term == 0
-                    && m.get_joint_config() == &[std::collections::BTreeSet::from([1, 2, 3])]
-                    && m.nodes().count() == 3
-                    && m.nodes().all(|(_, n)| n == &openraft::BasicNode::default())
+                if m.get_joint_config() != &[std::collections::BTreeSet::from([1, 2, 3])]
+                    || !(1..=3).all(|slot| m.get_node(&slot) == Some(&LogNode::Genesis))
+                {
+                    return false;
+                }
+                if e.log_id.index == 0 {
+                    e.log_id.leader_id.term == 0 && m.nodes().count() == 3
+                } else {
+                    self.canonical_volume() && e.log_id.leader_id.term != 0 && m.nodes().count() == 4
+                        && matches!(m.get_node(&block_learner::LEARNER), Some(LogNode::Learner(_)))
+                }
             }
             openraft::EntryPayload::Blank => e.log_id.index != 0 && e.log_id.leader_id.term != 0,
             openraft::EntryPayload::Normal(r) => {
@@ -97,7 +105,7 @@ impl Domain {
         }
     }
 }
-openraft::declare_raft_types!(pub Types: D=Record, R=Decision);
+openraft::declare_raft_types!(pub Types: D=Record, R=Decision, Node=LogNode);
 type E = openraft::Entry<Types>;
 type Id = openraft::LogId<u64>;
 type ErrStore = openraft::StorageError<u64>;

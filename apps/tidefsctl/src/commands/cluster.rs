@@ -67,6 +67,9 @@ pub enum ClusterCommand {
     /// Hold or resume block acquisition with the enrolled operator key
     VolumeMaintenance(quorum::block_deployment::MaintenanceArgs),
 
+    /// Admit, serve or confirm the nonvoting block replacement candidate
+    VolumeLearner(quorum::block_deployment::LearnerArgs),
+
     /// Report quorum-confirmed block reservations without taking a grant
     VolumeStatus(quorum::block_deployment::StatusArgs),
 
@@ -271,6 +274,14 @@ pub fn handle_cluster(cmd: ClusterCommand) {
             Ok(code) => process::exit(code),
             Err(e) => {
                 eprintln!("cluster volume-maintenance: {e}");
+                process::exit(1);
+            }
+        },
+        ClusterCommand::VolumeLearner(args) => match quorum::block_deployment::learner(args) {
+            Ok(0) => (),
+            Ok(code) => process::exit(code),
+            Err(e) => {
+                eprintln!("cluster volume-learner: {e}");
                 process::exit(1);
             }
         },

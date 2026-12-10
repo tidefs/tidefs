@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Three independently persisted Raft nodes, with a controllable in-process
 //! message transport. This test never chooses a term, log index or commit cut.
+use tidefs_pool_log::LogNode;
 use openraft::{
     error::{InstallSnapshotError, RPCError, RaftError, Unreachable},
     network::{RPCOption, RaftNetwork, RaftNetworkFactory},
     raft::*,
-    BasicNode, ServerState,
+    ServerState,
 };
 use std::{
     collections::BTreeMap,
@@ -52,7 +53,7 @@ impl tidefs_pool_log::transport::CanonicalNetwork for Factory {
 
 impl RaftNetworkFactory<Types> for Factory {
     type Network = Link;
-    async fn new_client(&mut self, target: u64, _: &BasicNode) -> Link {
+    async fn new_client(&mut self, target: u64, _: &LogNode) -> Link {
         // The settled leader's existing replication links are unaffected.
         // OpenRaft 0.9.24 creates a new Link for each target of a read check.
         let mut b = self.bus.lock().unwrap();
@@ -82,7 +83,7 @@ impl RaftNetwork<Types> for Link {
         &mut self,
         msg: AppendEntriesRequest<Types>,
         _: RPCOption,
-    ) -> Result<AppendEntriesResponse<u64>, RPCError<u64, BasicNode, RaftError<u64>>> {
+    ) -> Result<AppendEntriesResponse<u64>, RPCError<u64, LogNode, RaftError<u64>>> {
         if self.refuse_probe && msg.entries.is_empty() {
             *self.f
                 .bus
@@ -102,7 +103,7 @@ impl RaftNetwork<Types> for Link {
         &mut self,
         msg: VoteRequest<u64>,
         _: RPCOption,
-    ) -> Result<VoteResponse<u64>, RPCError<u64, BasicNode, RaftError<u64>>> {
+    ) -> Result<VoteResponse<u64>, RPCError<u64, LogNode, RaftError<u64>>> {
         self.peer()?
             .vote(self.f.me, msg)
             .await
@@ -114,7 +115,7 @@ impl RaftNetwork<Types> for Link {
         _: RPCOption,
     ) -> Result<
         InstallSnapshotResponse<u64>,
-        RPCError<u64, BasicNode, RaftError<u64, InstallSnapshotError>>,
+        RPCError<u64, LogNode, RaftError<u64, InstallSnapshotError>>,
     > {
         Err(Unreachable::new(&io::Error::other("no snapshot profile")).into())
     }

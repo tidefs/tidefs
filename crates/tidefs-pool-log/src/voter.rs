@@ -4,7 +4,7 @@ use openraft::{
     network::RaftNetworkFactory,
     raft::{AppendEntriesRequest, AppendEntriesResponse, VoteRequest, VoteResponse},
     storage::{RaftLogStorage, RaftStateMachine},
-    BasicNode, Config, Raft, RaftLogReader, RaftMetrics, SnapshotPolicy,
+    Config, Raft, RaftLogReader, RaftMetrics, SnapshotPolicy,
 };
 use std::num::NonZeroU64 as Nz;
 use std::{collections::BTreeSet, io, path::Path, sync::Arc, time::Duration};
@@ -113,7 +113,7 @@ impl Voter {
         path: String,
         create: bool,
     ) -> io::Result<Self> {
-        if domain.filesystem || !(1..=3).contains(&node) {
+        if !domain.canonical_volume() || !(1..=block_learner::LEARNER).contains(&node) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let roster = network.roster_for(&domain, node)?;
@@ -126,6 +126,10 @@ impl Voter {
             canonical::Canonical::open(open_member, path, &domain, dir, node, roster, mode)?;
         let mut applied = Machine::new(domain.clone(), Some(volume::Volume::canonical(canonical)));
         replay_canonical(&mut store, &mut applied).await?;
+        if node != block_learner::LEARNER {
+            let membership = applied.clone();
+            network.observe_learners(Arc::new(move |candidate| membership.admits_learner(candidate)))?;
+        }
         Self::start(domain, node, network, store, applied, create).await
     }
     /// Rebuild the member from its verified seed or resume replay after a cut.
@@ -191,7 +195,8 @@ impl Voter {
         let config = Config {
             // OpenRaft 0.9 also uses this interval as the deadline for a
             // complete TLS AppendEntries, including the follower's durable sync.
-            heartbeat_interval: [100, 120, 140][node as usize - 1],
+            heartbeat_interval: [100, 120, 140, 140][node as usize - 1],
+            enable_elect: node != block_learner::LEARNER,
             election_timeout_min: 420,
             election_timeout_max: 720,
             max_payload_entries: crate::MAX_BATCH as u64,
@@ -233,11 +238,49 @@ impl Voter {
     pub fn inspect<T>(&self, f: impl FnOnce(&Reservations) -> T) -> T {
         self.applied.inspect(f)
     }
-    pub fn metrics(&self) -> RaftMetrics<u64, BasicNode> {
+    pub fn metrics(&self) -> RaftMetrics<u64, LogNode> {
         self.core.metrics().borrow().clone()
     }
     pub async fn barrier(&self) -> io::Result<()> {
         self.run_read_check(&self.read_checks.control).await
+    }
+
+    pub(crate) async fn admit_block_learner(
+        &self, seal: [u8; 32], candidate: BlockLearner,
+    ) -> io::Result<Option<Nz>> {
+        if !self.domain.canonical_volume() || self.roster != Some(seal) || self.node == block_learner::LEARNER {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.barrier().await?;
+        if self.applied.learner_admission().is_none() {
+            // AddNodes never overwrites an existing node. A returned response
+            // means only membership was applied, not that the learner caught up.
+            self.core.add_learner(block_learner::LEARNER, LogNode::Learner(candidate.clone()), false)
+                .await.map_err(io::Error::other)?;
+        }
+        let (id, admitted) = self.applied.learner_admission().ok_or(io::ErrorKind::WouldBlock)?;
+        Ok((admitted == candidate).then(|| Nz::new(id.index).expect("learner was not in genesis")))
+    }
+
+    pub(crate) async fn confirm_block_learner(
+        &self, seal: [u8; 32], hold: Nz, net: &transport::VoterNet,
+    ) -> io::Result<Option<LearnerFrontier>> {
+        if !self.domain.canonical_volume() || self.roster != Some(seal) || self.node == block_learner::LEARNER {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.barrier().await?;
+        let Some((candidate, expected)) = self.learner_frontier(hold) else { return Ok(None) };
+        if net.probe_learner(candidate.clone(), expected).await? != expected {
+            return Ok(None);
+        }
+        // The probe is neither a quorum vote nor a lock on the hold. Confirm
+        // that the applied frontier and the exact hold did not change during it.
+        self.barrier().await?;
+        Ok((self.learner_frontier(hold) == Some((candidate, expected))).then_some(expected))
+    }
+
+    pub(crate) fn learner_frontier(&self, hold: Nz) -> Option<(BlockLearner, LearnerFrontier)> {
+        self.applied.learner_frontier(hold)
     }
 
     pub(crate) async fn volume_reservation_status(
@@ -577,6 +620,9 @@ impl Voter {
     }
     /// `from` is authenticated by the transport, never copied from the body.
     pub async fn vote(&self, from: u64, msg: VoteRequest<u64>) -> io::Result<VoteResponse<u64>> {
+        if self.node == block_learner::LEARNER {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         self.peer(from, msg.vote)?;
         self.core.vote(msg).await.map_err(io::Error::other)
     }

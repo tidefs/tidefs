@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use tidefs_pool_log::LogNode;
 use openraft::{
     network::{RPCOption, RaftNetwork, RaftNetworkFactory},
     raft::{AppendEntriesRequest, VoteRequest},
-    BasicNode, ServerState, Vote,
+    ServerState, Vote,
 };
 use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair};
 use std::{collections::BTreeMap, num::NonZeroU64 as Nz, time::Duration};
@@ -144,7 +145,7 @@ async fn shared_pins_cannot_exchange_consensus_messages_across_block_rosters() {
     let mut conflicting = peers.clone();
     conflicting[2].leaf = creds[3].cert.clone();
     let mut sender = net(0, conflicting, services.clone(), vec![]);
-    let mut link = sender.new_client(2, &BasicNode::default()).await;
+    let mut link = sender.new_client(2, &LogNode::default()).await;
     assert!(link.vote(VoteRequest::new(Vote::new(11, 1), None), opt()).await.is_err());
     assert!(link.append_entries(AppendEntriesRequest {
         vote: Vote::new_committed(11, 1), prev_log_id: None, entries: vec![], leader_commit: None,
@@ -154,12 +155,12 @@ async fn shared_pins_cannot_exchange_consensus_messages_across_block_rosters() {
     let mut conflicting = services.clone();
     conflicting[2].leaf = creds[3].cert.clone();
     let mut sender = net(0, peers.clone(), conflicting, vec![]);
-    let mut link = sender.new_client(2, &BasicNode::default()).await;
+    let mut link = sender.new_client(2, &LogNode::default()).await;
     assert!(link.vote(VoteRequest::new(Vote::new(11, 1), None), opt()).await.is_err());
     assert_eq!(voter.metrics().current_term, 0);
 
     let mut sender = net(0, peers, services, vec![]);
-    let mut link = sender.new_client(2, &BasicNode::default()).await;
+    let mut link = sender.new_client(2, &LogNode::default()).await;
     assert!(link.vote(VoteRequest::new(Vote::new(11, 1), None), opt()).await.is_ok());
     serve.abort();
     voter.stop().await.unwrap();
@@ -228,7 +229,7 @@ async fn only_enrolled_socket_peers_can_elect_and_preserve_a_reservation() {
         net(&other, 0, peers.clone(), 0),
         net(&d, 0, misplaced, 2),
     ] {
-        let mut link = n.new_client(2, &BasicNode::default()).await;
+        let mut link = n.new_client(2, &LogNode::default()).await;
         let opt = || RPCOption::new(Duration::from_secs(1));
         assert!(link
             .vote(VoteRequest::new(Vote::new(11, 1), None), opt())
@@ -494,7 +495,7 @@ async fn follower_stream_reuses_only_complete_correlated_append_replies() {
         assert_eq!(&request[request.len() - 4..], b"TEND");
         tokio::time::sleep(delay * 2).await;
     };
-    let mut link = n.new_client(2, &BasicNode::default()).await;
+    let mut link = n.new_client(2, &LogNode::default()).await;
     let (_, timed) = timeout(
         Duration::from_secs(2),
         async {
@@ -568,7 +569,7 @@ async fn follower_stream_reuses_only_complete_correlated_append_replies() {
         for ok in [false, false, false, true, true] {
             // OpenRaft's linearizable barriers can create new Links. They
             // must reuse the voter-level channel, not a particular Link.
-            let mut link = n.new_client(2, &BasicNode::default()).await;
+            let mut link = n.new_client(2, &LogNode::default()).await;
             let ack = link
                 .append_entries(
                     AppendEntriesRequest {
@@ -588,8 +589,8 @@ async fn follower_stream_reuses_only_complete_correlated_append_replies() {
     })
     .await
     .unwrap();
-    let mut a = n.new_client(2, &BasicNode::default()).await;
-    let mut b = n.new_client(2, &BasicNode::default()).await;
+    let mut a = n.new_client(2, &LogNode::default()).await;
+    let mut b = n.new_client(2, &LogNode::default()).await;
     let request_msg = || AppendEntriesRequest {
         vote: Vote::new_committed(1, 1),
         prev_log_id: None,

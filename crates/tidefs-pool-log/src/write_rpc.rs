@@ -31,12 +31,12 @@ mod write_receipt;
 mod writer_read;
 pub const WRITE_RECEIPT_ALPN: &[u8] = b"tidefs-write-receipt/1";
 pub const WRITER_READ_ALPN: &[u8] = b"tidefs-writer-read/1";
-pub use acquire::{Enrollment, MaintenanceOp, MaintenanceReply, QueueResult, Retirement, TryGrant};
+pub use acquire::{Enrollment, LearnerAdmission, MaintenanceOp, MaintenanceReply, QueueResult, Retirement, TryGrant};
 pub use release::RecallPoll;
 pub const ACQUIRE_ALPN: &[u8] = b"tidefs-acquire/1";
 mod wire;
 pub const READ_ALPN: &[u8] = b"tidefs-read/1";
-use crate::{tls, transport::Peer, BlockRoster, Domain, Voter, WriteReply, WriteRequest};
+use crate::{tls, transport::{Peer, VoterNet}, BlockLearner, BlockRoster, Domain, LearnerFrontier, Voter, WriteReply, WriteRequest};
 use std::{
     io,
     num::NonZeroU64 as Nz,
@@ -355,6 +355,7 @@ pub struct Server {
     enrollment: Vec<Enrollment>,
     operator: Option<CertificateDer<'static>>,
     service_leaf: CertificateDer<'static>,
+    block_membership: Option<(VoterNet, BlockRoster)>,
     roster: Option<[u8; 32]>,
 }
 impl Server {
@@ -390,6 +391,15 @@ impl Server {
         Ok(server)
     }
 
+    pub fn with_block_membership(mut self, net: VoterNet, roster: BlockRoster) -> io::Result<Self> {
+        use crate::transport::CanonicalNetwork;
+        if self.roster != Some(roster.seal()) || net.roster_for(&self.domain, self.id)? != roster.seal() {
+            return Err(denied());
+        }
+        self.block_membership = Some((net, roster));
+        Ok(self)
+    }
+
     fn configure(
         domain: Domain,
         id: u64,
@@ -422,6 +432,7 @@ impl Server {
             inc,
             enrollment: vec![],
             operator: None,
+            block_membership: None,
             roster: None,
             service_leaf: chain.first().ok_or_else(denied)?.clone(),
             tls: tls::server(protocols, roots, chain, key)?,

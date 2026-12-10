@@ -22,6 +22,17 @@ const RETIRE: u8 = 9;
 const MAINT_STATUS: u8 = 10;
 const MAINT_ENTER: u8 = 11;
 const MAINT_RESUME: u8 = 12;
+const LEARNER_ADMIT: u8 = 13;
+const LEARNER_CONFIRM: u8 = 14;
+const LEARNER_REPLY: usize = 32 + LearnerFrontier::LEN;
+const MAX_DESCRIPTOR: usize = 2 + 53 + 253 + 32;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LearnerAdmission {
+    Admitted(Nz),
+    Occupied,
+}
+
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MaintenanceOp {
@@ -140,7 +151,9 @@ impl Server {
         s.read_exact(&mut h).await?;
         let round = nz(&h, 60)?;
         let len = u32::from_le_bytes(h[16..20].try_into().unwrap()) as usize;
-        if len != REQUEST && len != ROSTER_REQUEST {
+        if len != REQUEST && len != ROSTER_REQUEST
+            && !(is_operator && (ROSTER_REQUEST + 1..=ROSTER_REQUEST + MAX_DESCRIPTOR).contains(&len))
+        {
             return Err(bad());
         }
         if h != header(
@@ -162,6 +175,36 @@ impl Server {
             return Err(bad());
         }
         let hash = digest(&h, &b);
+        if matches!(b[40], LEARNER_ADMIT | LEARNER_CONFIRM) {
+            if !is_operator || len < ROSTER_REQUEST {
+                return Err(denied());
+            }
+            let (net, roster) = self.block_membership.as_ref().ok_or_else(denied)?;
+            let seal = b[REQUEST..ROSTER_REQUEST].try_into().unwrap();
+            let mut reply = [0; LEARNER_REPLY];
+            reply[..32].copy_from_slice(&hash);
+            let result = if b[40] == LEARNER_ADMIT && n(&b, 32) == 0 {
+                let candidate = BlockLearner::decode(&b[ROSTER_REQUEST..])?;
+                if roster.contains_pin(candidate.pin) || roster.voters().iter().chain(roster.services())
+                    .any(|peer| peer.addr == candidate.addr)
+                {
+                    return Err(denied());
+                }
+                if let Some(index) = v.admit_block_learner(seal, candidate).await? {
+                    reply[32..40].copy_from_slice(&index.get().to_le_bytes());
+                }
+                &reply[..40]
+            } else if b[40] == LEARNER_CONFIRM && len == ROSTER_REQUEST {
+                let hold = nz(&b, 32)?;
+                if let Some(frontier) = v.confirm_block_learner(seal, hold, net).await? {
+                    reply[32..].copy_from_slice(&frontier.encode());
+                }
+                &reply[..]
+            } else {
+                return Err(bad());
+            };
+            return send(s, &header(scope.pool, server_id(self.id), self.inc, round, REPLY, result.len()), result).await;
+        }
         if matches!(b[40], MAINT_STATUS | MAINT_ENTER | MAINT_RESUME) {
             if !is_operator || len != ROSTER_REQUEST || !self.domain.canonical_volume() {
                 return Err(denied());
@@ -446,6 +489,32 @@ impl Client {
             _ => Err(bad()),
         }
     }
+    pub async fn admit_block_learner(
+        &self, id: u64, seal: [u8; 32], candidate: &BlockLearner,
+    ) -> io::Result<LearnerAdmission> {
+        let mut descriptor = Vec::new();
+        candidate.encode(&mut descriptor);
+        let reply = self.acquisition(id, operator_scope(&self.domain), LEARNER_ADMIT, 0, Some(seal), &descriptor).await?;
+        Ok(match Nz::new(n(&reply, 32)) {
+            Some(index) => LearnerAdmission::Admitted(index),
+            None => LearnerAdmission::Occupied,
+        })
+    }
+
+    pub async fn confirm_block_learner(
+        &self, id: u64, seal: [u8; 32], hold: Nz,
+    ) -> io::Result<Option<LearnerFrontier>> {
+        let reply = self.acquire_exchange(id, operator_scope(&self.domain), LEARNER_CONFIRM, hold.get(), Some(seal)).await?;
+        if reply[32..].iter().all(|&b| b == 0) {
+            return Ok(None);
+        }
+        let frontier = LearnerFrontier::decode(&reply[32..])?;
+        if frontier.hold != hold {
+            return Err(bad());
+        }
+        Ok(Some(frontier))
+    }
+
     /// Both operations use the same enrolled caller and bounded, digest-bound exchange.
     async fn acquire_exchange(
         &self,
@@ -454,6 +523,12 @@ impl Client {
         opcode: u8,
         operand: u64,
         roster: Option<[u8; 32]>,
+    ) -> io::Result<Vec<u8>> {
+        self.acquisition(id, scope, opcode, operand, roster, &[]).await
+    }
+
+    async fn acquisition(
+        &self, id: u64, scope: Scope, opcode: u8, operand: u64, roster: Option<[u8; 32]>, extra: &[u8],
     ) -> io::Result<Vec<u8>> {
         let p = &self.peers[index(id)?];
         let (_credit, round) = self.admission()?;
@@ -466,6 +541,7 @@ impl Client {
             b.push(opcode);
             b.extend(self.domain.wire_root());
             b.extend(roster.into_iter().flatten());
+            b.extend(extra);
             let head = header(
                 scope.pool,
                 scope.holder,
@@ -482,7 +558,12 @@ impl Client {
             let status = wait_status::query(opcode);
             let kind = if status && wait_status::valid_len(len) {
                 wait_status::REPLY
-            } else if !status && len == RESULT {
+            } else if len == match opcode {
+                LEARNER_ADMIT => 40,
+                LEARNER_CONFIRM => LEARNER_REPLY,
+                _ if !status => RESULT,
+                _ => 0,
+            } && len != 0 {
                 REPLY
             } else {
                 return Err(bad());

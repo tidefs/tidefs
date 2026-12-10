@@ -157,7 +157,7 @@ impl LogStore {
         filesystem_journal: Option<[u8; 32]>,
         volume_journal: Option<VolumeJournal>,
     ) -> io::Result<Boundary> {
-        if !(1..=3).contains(&node) {
+        if !(1..=3).contains(&node) && !(domain.canonical_volume() && node == block_learner::LEARNER) {
             return Err(invalid());
         }
         Ok(Boundary { domain, node, filesystem_journal, volume_journal, vote: None, committed: None, end: 0 })
@@ -207,7 +207,7 @@ impl LogStore {
         let owner = OpenOptions::new().write(true).open(dir.join("owner"))?;
         flock(&owner, FlockOperation::NonBlockingLockExclusive)?;
         let boundary = Boundary::read(dir)?;
-        if !(1..=3).contains(&node)
+        if (!(1..=3).contains(&node) && !(domain.canonical_volume() && node == block_learner::LEARNER))
             || boundary.node != node
             || &boundary.domain != domain
             || boundary.filesystem_journal.is_some() != domain.filesystem
