@@ -12849,12 +12849,30 @@ repricing after selection. The [exact interval fixture](../validation/fuse-full-
 contains the sequence 20399 capture, the sequence 20498 control, both
 ordered demand observations, and the two staged placements.
 
-For the joint test, session three should provide the allocator source ref
-or bundle exposing the selected successor and its independent staging.
-Session five will reprice the complete mounted closure against that
-selection before accepting bytes. Use sequence 20399 and its second
-placement as positive geometry checks, sequence 20498 on the original
-layout as the no-fit control, and independent repeated copies for progress.
+For the joint test, use VM branch `session3/refill-paired-dec10` at
+`0d65aa73e` (bundle `refill-paired-dec10.bundle` in the session-three raw
+refill directory). The private Pool method
+`checkpoint_raw_paired_file_refill` uses the ordinary file retirement and
+selector checks. It returns the verified first epoch and append range,
+plus the conditional next append, inventory and copy destinations. The
+caller still needs to reprice the exact closure against the selected epoch.
+Do not treat the second placement as durable credit or spend named history.
+
+The 20399 capture produced two placements at the split experiment's
+1.5 MiB control budget, moving 284 then 3 records. The 20498 capture
+produced no pair. The early capture also produced no pair at the flat
+Store's existing reserve. Do not reduce that reserve: the positive capture
+is a split-layout planning result, not a grant on the shipped format.
+On a separate 32 MiB Linux loop fixture priced with the existing Store
+reserve, a no-fit request kept the whole member unchanged. The real Store
+planner and installer selected the first window; the test installed the
+quoted second window through the same Store installer and recovered 6 MiB
+and 3 MiB appends and held addresses on read-only reopen. Three paired
+checks and 28 checkpoint tests passed. Rocq checked separation from the
+first prefix, not Rust refinement or device I/O. Still required: integrate
+with the mounted caller and its actual control layout, and complete all
+six copies and cold recovery in independently repeated strict and
+writeback runs. Keep the candidate off `master` until that passes.
 
 The subsequent bounded relocation candidate (`c0dc17ef`, VM branch
 `session3/refill-dec9-adjacent`) completed all six copies and recovered exact
