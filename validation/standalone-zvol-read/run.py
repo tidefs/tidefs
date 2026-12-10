@@ -185,8 +185,11 @@ def sparse_trace(attach, device, work, data):
                 intervals.append((at, start, end))
     assert not bad, bad
     counts = {at: Counter() for at, _, _ in intervals}
-    for at, size, _ in member_reads(trace, device, intervals):
+    map_offsets = set()
+    for at, size, offset in member_reads(trace, device, intervals):
         counts[at][size] += 1
+        if size == 334:
+            map_offsets.add(offset)
     expected = {
         'absent-leaf': Counter({493: 1, 334: 1}),
         'mapped-hole': Counter({493: 2, 334: 1, 842: 1}),
@@ -199,6 +202,41 @@ def sparse_trace(attach, device, work, data):
         print(json.dumps(dict(arm=arm, traced=len(observed), member_calls=sum(counter.values()),
                               member_bytes=sum(n * count for n, count in counter.items()),
                               read_sizes=counter)), flush=True)
+    assert len(map_offsets) == 1, map_offsets
+    check_map_damage(attach, device, work, data, map_offsets.pop() + 96)
+
+
+def check_map_damage(attach, device, work, data, payload_at):
+    # The sole child starts at byte 13. Damage its key, not the record header.
+    at = payload_at + 14
+    failed = []
+    with block.attach(attach, work / 'sparse-map-damage.log') as disk, \
+            Path(device).open('r+b', buffering=0) as backing, \
+            block.direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, REQUEST) as page:
+        assert os.pread(backing.fileno(), 8, payload_at) == b'TFSVMAP1'
+        before = os.pread(backing.fileno(), 1, at)
+        assert len(before) == 1
+        try:
+            assert os.pwrite(backing.fileno(), bytes([before[0] ^ 1]), at) == 1
+            os.fsync(backing.fileno())
+            for arm, base in SPARSE_START.items():
+                sentinel = b'\xa7' * REQUEST
+                page[:] = sentinel
+                try:
+                    os.preadv(fd, [page], base)
+                except OSError as error:
+                    if error.errno not in (errno.EIO, errno.EINVAL) or page[:] != sentinel:
+                        failed.append((arm, error.errno))
+                else:
+                    failed.append((arm, 'returned a reply under a damaged map'))
+        finally:
+            assert os.pwrite(backing.fileno(), before, at) == 1
+            os.fsync(backing.fileno())
+        for arm, base in SPARSE_START.items():
+            if os.preadv(fd, [page], base) != REQUEST or page[:] != data[base:base + REQUEST]:
+                failed.append((arm, 'wrong reply after restoration'))
+    assert not failed, failed
+    print('PASS: all three regions refused the damaged map and read exactly after restoration', flush=True)
 
 
 def sparse_control(cli, work, samples, only_trace):
