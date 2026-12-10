@@ -2,6 +2,13 @@
 
 The [README product contract](../README.md#product-contract) defines the product. This file orders the remaining work, not the features TideFS supports today. The [review register](REVIEW_TODO_REGISTER.md) tracks longer-lived architectural debt. Neither is a substitute for testing the installed product.
 
+**Taken — release integration (b851), local named volume snapshot identity.**
+Check same-name recreation after destroy, retaining the source volume. Each
+successful cut must name its own snapshot identity; rename and cold reopen
+must preserve a retained snapshot's identity and lineage. Scope: the
+ordinary local Pool volume snapshot CLI and ublk readback, not filesystem
+snapshots or clustered checkpoints.
+
 **Local named ublk attachments honor `access.readonly`.** Both ordinary
 owners on installed `tidefs/tidefs@c2f21428a3076a425309c0e69c58b1b7e574525c` let
 Linux write and sync through a direct or inherited `on`. On installed
