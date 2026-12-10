@@ -171,3 +171,36 @@ Proof. intro Damaged. unfold finish_live_scrub. now rewrite Damaged. Qed.
 
 Print Assumptions live_scrub_requires_admitted_committed_root.
 Print Assumptions live_scrub_does_not_substitute_or_repair.
+
+(* The mirror is checked against the digest in the pinned graph, not merely
+   against its current receipt. A copy counts only if the receipt identifies
+   its member and an exact checked read of that member matches the digest. The
+   serving owner rechecks its captured placement epoch on every turn. *)
+Definition mirror_object_ok (same_epoch exact_receipt left right : bool) : bool :=
+  same_epoch && exact_receipt && left && right.
+
+Theorem mirror_verified_volume_requires_two_exact_targets reachable observe captured reported :
+  complete_volume_scrub reachable
+    (fun root object => let '(epoch, receipt, copy_a, copy_b) := observe root object in
+      mirror_object_ok epoch receipt copy_a copy_b) captured = Verified reported ->
+  reported = captured /\ forall object,
+    In object (reachable captured) -> observe captured object = (true, true, true, true).
+Proof.
+  intro VerifiedWalk.
+  apply verified_volume_snapshot_requires_all_captured_objects in VerifiedWalk.
+  destruct VerifiedWalk as [Same Every]. split; [exact Same|].
+  intros object Present. specialize (Every object Present).
+  destruct (observe captured object) as [[[epoch receipt] copy_a] copy_b].
+  unfold mirror_object_ok in Every.
+  repeat rewrite andb_true_iff in Every.
+  destruct Every as [[[Hepoch Hreceipt] Ha] Hb].
+  now subst.
+Qed.
+
+Theorem mirror_survivor_does_not_hide_copy_failure :
+  mirror_object_ok true true true false = false /\
+  mirror_object_ok true true false true = false.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions mirror_verified_volume_requires_two_exact_targets.
+Print Assumptions mirror_survivor_does_not_hide_copy_failure.

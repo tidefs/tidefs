@@ -32662,6 +32662,38 @@ impl Pool {
         )
     }
 
+    /// Return the bytes only when both distinct targets of a two-copy receipt
+    /// match the volume's independently authenticated object digest.
+    pub fn read_verified_mirror_payload(
+        &self,
+        key: ObjectKey,
+        expected_digest: [u8; 32],
+    ) -> Result<Vec<u8>> {
+        let evidence = self.replicated_receipt_evidence(IoClass::Data, key)?
+            .ok_or(StoreError::InvalidOptions { reason: "mirror scrub found no placement receipt" })?;
+        let [first, second]: [_; 2] = evidence.targets.try_into().map_err(|_| {
+            StoreError::InvalidOptions { reason: "mirror scrub requires exactly two receipt targets" }
+        })?;
+        if evidence.receipt.payload_digest != expected_digest
+            || first.target.device_guid == second.target.device_guid
+            || first.target.device_index == second.target.device_index
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "mirror scrub receipt does not identify two distinct copies of the expected digest",
+            });
+        }
+        if first.outcome != ReplicatedTargetReadOutcome::Clean
+            || second.outcome != ReplicatedTargetReadOutcome::Clean
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "mirror scrub found a missing, unreadable or corrupt target copy",
+            });
+        }
+        first.payload.ok_or(StoreError::InvalidOptions {
+            reason: "mirror scrub clean target returned no payload",
+        })
+    }
+
     /// Run the two exact raw payload reads on the mounted scrub/repair lane
     /// when both records can be leased. Receipt selection stays with the caller.
     pub fn replicated_receipt_evidence_with_workers<'a>(

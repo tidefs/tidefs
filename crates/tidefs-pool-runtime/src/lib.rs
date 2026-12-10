@@ -4988,7 +4988,10 @@ fn append_volume_dependencies(pool: &mut Pool, objects: &[(ObjectKey, Vec<u8>)])
 }
 
 fn load_volume_span(pool: &Pool, span: volume_ranges::Span) -> Result<Vec<u8>> {
-    let bytes = load_immutable_ref(pool, span.reference)?;
+    check_volume_span_length(span, load_immutable_ref(pool, span.reference)?)
+}
+
+fn check_volume_span_length(span: volume_ranges::Span, bytes: Vec<u8>) -> Result<Vec<u8>> {
     if bytes.len() != usize::from(span.object_blocks) * volume_ranges::BLOCK {
         return Err(PoolRuntimeError::InvalidVolume(
             "volume span payload has the wrong length",
@@ -5428,7 +5431,11 @@ fn load_volume_map_node(
     reference: ImmutableObjectRef,
     expected_level: u8,
 ) -> Result<VolumeMapNode> {
-    let node = decode_volume_map_node(&load_immutable_ref(pool, reference)?)?;
+    decode_volume_map_at_level(&load_immutable_ref(pool, reference)?, expected_level)
+}
+
+fn decode_volume_map_at_level(bytes: &[u8], expected_level: u8) -> Result<VolumeMapNode> {
+    let node = decode_volume_map_node(bytes)?;
     if node.level != expected_level {
         return Err(PoolRuntimeError::InvalidVolume(
             "volume map level differs from its parent",
