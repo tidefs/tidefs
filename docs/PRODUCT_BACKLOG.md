@@ -18840,6 +18840,13 @@ were omitted. Live and reopened volume bytes matched. This bounds retry
 memory, not remote occupancy or durability; the test used the canonical
 volume owner and signed HTTP requests, not a mounted ublk device.
 
+**Taken — session six, standalone named-volume reuse on a direct raw mirror.**
+Run the existing fixed-working-set ublk cut and cold-reopen gate with two
+raw members. Keep the original attachment and a retained snapshot while
+writes cross the append window. If reuse fails, isolate the standalone
+named-volume retirement and admission path before changing it. This does
+not claim mounted refill, raw geometry, selector redesign, or live packs.
+
 **Shipped — standalone named-volume space reuse on one raw member.**
 An ordinary `block attach --devices` export can retire obsolete named-volume
 records without FUSE or closing the disk. Its existing Pool owner runs the
