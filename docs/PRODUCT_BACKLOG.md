@@ -19147,6 +19147,12 @@ after restart. Covers the canonical block deployment, pool log, membership
 epoch projection, and installed ublk runner. No FUSE, forced holder release,
 or physical fencing.
 
+**Taken — session nine, retry one unconfirmed block reader acquisition:**
+keep one authenticated reader activation and attempt across a bounded
+transport retry in the ublk reader and frame source. Verify the installed
+reader attaches and returns after the first acquisition reply is lost on
+each original voter. No writer change, new attempt, or membership change.
+
 **Taken — session nine, rebuild a promoted block voter's member disk:**
 from a verified seed and the stopped slot's surviving journal, rebuild slot 4
 offline and rejoin the successor quorum with the same keys. Require the exact
