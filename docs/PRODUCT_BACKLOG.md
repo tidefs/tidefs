@@ -18165,6 +18165,29 @@ first placement before another checkpoint supplants it, without spending the
 recovery reserve. Session three retains placement; session five owns the
 exact mounted charges and post-selection recheck.
 
+**Two mounted replacements recovered; sustained reuse remains open.**
+At the second truncate, the peer scatter planner moved 80 whole records
+(64,340 bytes) into predecessor-free space. The resulting checkpoint held
+32 complete body slots and 54,048 ordinary append bytes above the unchanged
+reserve. The mounted caller repriced and published the second replacement
+without granting the planner's suggested following window. The focused
+Strict and Writeback loop tests each replaced two 4 MiB files on one mount,
+verified the read overlay before fsync, and recovered exact data, metadata,
+ACLs, xattrs and an unrelated guard after killing the owner. Cold read-only
+reopen also retained a guard update made on the recovered writable mount.
+
+The full repeated copy still fails. At the third truncate, a bounded queue
+scan that wrapped past the cursor exposed all 35 eligible file records
+instead of two. Rocq checked bounded, duplicate-free coverage of that scan,
+not reclamation authority or progress. The direct placement then made 32
+body slots reusable but left only 8,992 ordinary append bytes. The paired
+replay with the unchanged reserve found no first placement with all 32 body
+slots within its 64-candidate budget; this does not rule out other layouts.
+Keep both experiments private. The next comparison needs to account for
+publication credit and body placement together at the third frontier, then
+recheck both after each selection. The two-file recovery result is not a
+pass for the pinned row or the six-copy harness.
+
 **Taken — session three, paired placement for mounted refill:** build a
 bounded raw allocator search for two complete framed demands. The second
 checkpoint must stage its descriptor and whole copies outside the first
