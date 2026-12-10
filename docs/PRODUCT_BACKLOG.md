@@ -1486,6 +1486,13 @@ full-manifest work and serialized create path instead.
 QA log SHA-256:
 `48714e12a347cb94425c186ba7d12ad41f25025420654204e534914b59adb9f1`.
 
+**Taken — session three, cold filesystem inode materialization.** Decode an
+inode once from the immutable, receipt-verified candidate, use the same
+record to materialize the namespace, and preserve its exact canonical-byte
+and ordered-manifest checks. Measure writable and read-only reopen after
+owner loss. Own the filesystem recovery projection, not Pool receipts,
+content scrub, intent replay ordering, or mounted publication.
+
 **Not shipped — remember canonical inode checksums in the inode table.**
 The private build (`9a0c4ed2`) discards the saved checksum before a mutable
 borrow or replacement. Retention still requires the exact authenticated
