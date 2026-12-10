@@ -15897,11 +15897,17 @@ passed: the latter still fenced mutation. All 33 focused checkpoint tests
 passed. Rocq checked the retry decision, not Rust or I/O. This is not a
 power-cut result or a fix for near-full mounted refill.
 
-**Taken — session three, dense online raw replay reads.** Reuse the
-bounded cold framing reader only for dense runs inside the pinned live
-predecessor. Keep exact fallback, byte validation, and all barriers.
-Compare the ordinary mounted checkpoint workload and earlier recovery
-controls; no claim on the reclaim overlay or selector executor.
+**Not shipped — dense online raw replay reads.** A private candidate
+(`f4cefb86e`) used the existing 16 KiB framing reader inside the checked
+live replay range and kept exact fallback and all barriers. Five
+alternating pairs over a 64 MiB Linux loop member each completed 128
+synced 1 MiB overwrites on Strict FUSE and recovered the exact file,
+guard and snapshot after owner loss. Median throughput was 41.444 vs.
+41.579 MiB/s (control vs. candidate); median p95 was 62.891 vs. 63.433 ms.
+The candidate passed the `EIO`, `EINTR`, and divergent-read mounted
+controls and 35 focused Store checks. This is not a material gain; leave
+online read-ahead off. The cold path is unchanged. Matched log SHA-256:
+`c1d5afe7a0f776194636d7d8f79f28fdfc64068545a38e57f16f917365e082cd`.
 
 **Completed — funded partial raw deletion (`3f2de55ae`).** A plain raw
 singleton now completes the longest verified prefix that fits its existing
