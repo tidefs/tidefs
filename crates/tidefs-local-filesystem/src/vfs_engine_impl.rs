@@ -947,8 +947,13 @@ impl VfsLocalFileSystem {
             };
             let _frame = buf.append(record, 0);
         });
-        let create_intent_state =
-            match fs.namespace_create_group_commit_intent(parent_id, entry.clone(), &record) {
+        let parent_change_time = fs.state.parent_change_time(parent_id);
+        let create_intent_state = match fs.namespace_create_group_commit_intent(
+            parent_id,
+            entry.clone(),
+            &record,
+            parent_change_time,
+        ) {
                 Ok(state) => state,
                 Err(err) => {
                     fs.rollback_mutation_delta();
@@ -965,7 +970,8 @@ impl VfsLocalFileSystem {
             fs.rollback_mutation_delta();
             return Err(map_errno(&err));
         }
-        fs.update_parent_metadata_timestamps(parent_id, tick);
+        fs.state
+            .apply_parent_change_time(parent_id, tick, parent_change_time);
 
         let committed = if create_intent_state == IntentLogReplyState::Refused {
             fs.force_commit(record)
@@ -1211,8 +1217,13 @@ impl VfsLocalFileSystem {
             facets: NodeKind::File.to_facets(),
             mode: new_mode,
         };
-        let create_intent_state =
-            match fs.namespace_create_group_commit_intent(parent_id, entry.clone(), &record) {
+        let parent_change_time = fs.state.parent_change_time(parent_id);
+        let create_intent_state = match fs.namespace_create_group_commit_intent(
+            parent_id,
+            entry.clone(),
+            &record,
+            parent_change_time,
+        ) {
                 Ok(state) => state,
                 Err(err) => {
                     fs.rollback_mutation_delta();
@@ -1229,7 +1240,8 @@ impl VfsLocalFileSystem {
             fs.rollback_mutation_delta();
             return Err(map_errno(&err));
         }
-        fs.update_parent_metadata_timestamps(parent_id, tick);
+        fs.state
+            .apply_parent_change_time(parent_id, tick, parent_change_time);
 
         let committed = if create_intent_state == IntentLogReplyState::Refused {
             fs.force_commit(record)

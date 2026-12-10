@@ -1189,6 +1189,40 @@ pub(crate) struct FileSystemState {
 }
 
 impl FileSystemState {
+    fn parent_change_time(&self, id: InodeId) -> i64 {
+        let now = crate::types::current_posix_time_ns();
+        self.inodes.get(&id).map_or(now, |parent| {
+            now.max(parent.posix_time.mtime_ns.saturating_add(1))
+                .max(parent.posix_time.ctime_ns.saturating_add(1))
+        })
+    }
+
+    fn apply_parent_change_time(&mut self, id: InodeId, tick: u64, change_time: i64) {
+        if let Some(parent) = Arc::make_mut(&mut self.inodes).get_mut(&id) {
+            parent.posix_time.mtime_ns = change_time;
+            parent.posix_time.ctime_ns = change_time;
+            parent.metadata_version = tick;
+            parent.data_version = tick;
+        }
+    }
+
+    fn record_directory_add(&mut self, id: InodeId, size: u64, tick: u64, entry: &NamespaceEntry) {
+        if let Some(parent) = Arc::make_mut(&mut self.inodes).get_mut(&id) {
+            parent.size = size;
+            parent.metadata_version = tick;
+            parent.data_version = tick;
+            parent.dir_rev = parent.dir_rev.saturating_add(1);
+            self.change_streams.entry(id).or_default().insert(
+                parent.dir_rev,
+                DirChangeRecord::Add {
+                    name: entry.name.clone(),
+                    inode_id: entry.inode_id,
+                    facets: entry.facets,
+                },
+            );
+        }
+    }
+
     pub(crate) fn dataset_id(&self) -> DatasetId {
         DatasetId::from_bytes(self.inode_authority.dataset_id())
     }
@@ -16291,10 +16325,7 @@ impl PoolDatasetOwner {
         self.ensure_mutation_allowed("record namespace create intent")?;
         let committed_root = self.selected_committed_root_summary()?;
         let root_anchor = IntentLogRootAnchor::from_committed_root_summary(&committed_root);
-        let timestamp_ns = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos() as u64;
+        let timestamp_ns = self.filesystem.state.parent_change_time(parent_inode_id) as u64;
         let accepted = MountedMetadataIntentRawStateAuthority::raw_metadata_only(
             &mut self.filesystem.intent_log,
             self.store.pool_mut(),
@@ -16321,14 +16352,13 @@ impl PoolDatasetOwner {
         parent_inode_id: InodeId,
         entry: NamespaceEntry,
         inode: &InodeRecord,
+        parent_change_time: i64,
     ) -> Result<IntentLogReplyState> {
         self.ensure_mutation_allowed("record grouped namespace create intent")?;
         let committed_root = self.selected_committed_root_summary()?;
         let root_anchor = IntentLogRootAnchor::from_committed_root_summary(&committed_root);
-        let timestamp_ns = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos() as u64;
+        // The create entry header carries the exact parent mtime and ctime.
+        let timestamp_ns = parent_change_time as u64;
         MountedMetadataIntentRawStateAuthority::raw_metadata_only(
             &mut self.filesystem.intent_log,
             self.store.pool_mut(),
@@ -17626,17 +17656,10 @@ impl PoolDatasetOwner {
     /// Bump parent directory mtime and ctime for a child file/dir
     /// creation, deletion, or rename without changing nlink.
     fn update_parent_metadata_timestamps(&mut self, parent_id: InodeId, tick: u64) {
-        if let Some(parent) =
-            std::sync::Arc::make_mut(&mut self.filesystem.state.inodes).get_mut(&parent_id)
-        {
-            let next_time = crate::types::current_posix_time_ns()
-                .max(parent.posix_time.mtime_ns.saturating_add(1))
-                .max(parent.posix_time.ctime_ns.saturating_add(1));
-            parent.posix_time.mtime_ns = next_time;
-            parent.posix_time.ctime_ns = next_time;
-            parent.metadata_version = tick;
-            parent.data_version = tick;
-        }
+        let change_time = self.filesystem.state.parent_change_time(parent_id);
+        self.filesystem
+            .state
+            .apply_parent_change_time(parent_id, tick, change_time);
     }
 
     fn mark_content_clean(&mut self, inode_id: InodeId) {
@@ -18746,31 +18769,15 @@ impl PoolDatasetOwner {
             .ok_or(FileSystemError::CorruptState {
                 reason: "parent directory object is missing",
             })?;
-        directory.insert(name.clone(), entry.clone());
+        directory.insert(name, entry.clone());
+        let size = directory.len() as u64;
         self.filesystem
             .inode_cache
             .borrow_mut()
             .invalidate(parent_id);
-        if let Some(parent) = Arc::make_mut(&mut self.filesystem.state.inodes).get_mut(&parent_id) {
-            parent.size = directory.len() as u64;
-            parent.metadata_version = tick;
-            parent.data_version = tick;
-            parent.dir_rev = parent.dir_rev.saturating_add(1);
-            let rev = parent.dir_rev;
-            self.filesystem
-                .state
-                .change_streams
-                .entry(parent_id)
-                .or_default()
-                .insert(
-                    rev,
-                    DirChangeRecord::Add {
-                        name: name.clone(),
-                        inode_id: entry.inode_id,
-                        facets: entry.facets,
-                    },
-                );
-        }
+        self.filesystem
+            .state
+            .record_directory_add(parent_id, size, tick, &entry);
         Ok(())
     }
 
@@ -23716,7 +23723,7 @@ mod recovery_integration_tests {
         });
 
         assert_eq!(
-            fs.namespace_create_group_commit_intent(ROOT_INODE_ID, entry.clone(), &inode)
+            fs.namespace_create_group_commit_intent(ROOT_INODE_ID, entry.clone(), &inode, 1)
                 .expect("append first grouped intent"),
             IntentLogReplyState::ReplyEligible,
         );
@@ -23729,7 +23736,7 @@ mod recovery_integration_tests {
         assert_eq!(fs.filesystem.intent_log.pending_flush_count(), 0);
 
         assert_eq!(
-            fs.namespace_create_group_commit_intent(ROOT_INODE_ID, entry, &inode)
+            fs.namespace_create_group_commit_intent(ROOT_INODE_ID, entry, &inode, 2)
                 .expect("append third grouped intent"),
             IntentLogReplyState::ReplyEligible,
         );

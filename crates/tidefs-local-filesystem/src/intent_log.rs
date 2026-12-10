@@ -1840,6 +1840,7 @@ fn namespace_create_entry_identity_matches(
 
 fn replay_namespace_create_intent(
     intent: &NamespaceCreateIntentRecord,
+    timestamp_ns: u64,
     state: &mut crate::FileSystemState,
 ) -> Result<()> {
     use std::sync::Arc;
@@ -1886,6 +1887,10 @@ fn replay_namespace_create_intent(
         None => false,
     };
 
+    let parent_change_time =
+        i64::try_from(timestamp_ns).map_err(|_| FileSystemError::CorruptState {
+            reason: "intent log replay: namespace create parent timestamp is out of range",
+        })?;
     if !inode_already_present {
         Arc::make_mut(&mut state.inodes).insert(intent.inode.inode_id, intent.inode.clone());
     }
@@ -1903,10 +1908,9 @@ fn replay_namespace_create_intent(
             parent.insert(intent.entry.name.clone(), intent.entry.clone());
             parent.len() as u64
         };
-        Arc::make_mut(&mut state.inodes)
-            .get_mut(&intent.parent_inode_id)
-            .expect("namespace create parent inode was validated before replay mutation")
-            .size = parent_size;
+        let tick = intent.entry.generation.get();
+        state.record_directory_add(intent.parent_inode_id, parent_size, tick, &intent.entry);
+        state.apply_parent_change_time(intent.parent_inode_id, tick, parent_change_time);
     }
 
     state.observe_explicit_inode_id(intent.inode.inode_id);
@@ -2322,7 +2326,7 @@ fn replay_entry_in_keyspace(
             }
         }
         IntentLogEntryKind::NamespaceCreateIntent(intent) => {
-            replay_namespace_create_intent(intent, state)?;
+            replay_namespace_create_intent(intent, entry.timestamp_ns, state)?;
         }
         IntentLogEntryKind::MetadataSetattrIntent(updated) => {
             replay_metadata_setattr_intent(updated, state)?;
@@ -3375,7 +3379,7 @@ fn replay_with_pool(
                 batcher.push(*inode_id, *offset, *length, payload);
             }
             IntentLogEntryKind::NamespaceCreateIntent(intent) => {
-                replay_namespace_create_intent(intent, state)?;
+                replay_namespace_create_intent(intent, entry.timestamp_ns, state)?;
             }
             IntentLogEntryKind::MetadataSetattrIntent(updated) => {
                 replay_metadata_setattr_intent_with_pool(
