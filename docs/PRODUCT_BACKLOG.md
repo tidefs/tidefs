@@ -558,6 +558,18 @@ Five activation and 33 raw checkpoint tests passed on this revision.
 This verifies idle recovery on one local member, not physical power loss
 or OpenZFS timing.
 
+An independent install from `tidefs/tidefs@e8255d96` reproduced the
+historical receipt error, idle retry, and 4,096 synced overwrites on the
+same device. The two-boot test recovered the exact live data and snapshot.
+On the same binary, direct and inherited Linux FUSE quota tests preserved
+`EDQUOT` after owner loss, returned `ENOSPC` on the uncapped full Pool,
+and recovered exactly 1 MiB. This does not isolate a receipt read to the
+relocation-source caller. Installed CLI SHA-256:
+`c9b91670ab3e47c9fc75a02bbff986dcdce762967c3d9c8634d9cb0936bc2288`.
+The quota log SHA-256 for both arms is
+`3b126c332c40481e42e5fea66b0119b10a5e021eb762b06d5d61c08cbaaf7151`;
+the exact idle test printed the same console markers as above.
+
 **Check the live serial descriptor before the first raw inventory.**
 `f08b02570` checks the exact live span selectors and the authenticated
 serial chain before staging the first inventory. A completed mismatch
@@ -1180,7 +1192,19 @@ same archive diagnostic as the `87f53f6c` run, not a timed xfstests row.
 No performance mode qualifies. Comparison log SHA-256:
 `5bee316ec4150e2aef06282289817b83e0ea46b9eb28def949627f4cd70e1210`.
 
-On the same installed build, a separate kernel trace recorded 30.51 s of
+The same three alternating pairs on the default `tidefs/tidefs@e8255d96`
+package, after eliminating unneeded quota-space probes, again reopened
+exactly. Extraction and explicit sync medians were 35.127 s for TideFS
+and 1.750 s for OpenZFS (20.07×). TideFS extraction alone took 31.472 s
+at the median; the explicit sync phase took 3.655 s. One TideFS run took
+99.888 s in total. These runs do not isolate the effect of the quota
+change and do not establish parity or a regression since `58c3fd46`.
+Each pair used equivalent loop backing, explicit file and directory `fsync`, and two exact
+checks after clean export/reopen per arm; this is not the whole source tree
+or a forwarded kernel `syncfs` workload. Comparison SHA-256:
+`9f08f40e6b5326f8e488fb279bdfa0a7ac0aae5e92c782c5a131c5803a17ef3d`.
+
+A separate kernel trace on `58c3fd46` recorded 30.51 s of
 extraction. The 4,864 `FLUSH` requests occupied 20.30 s of elapsed time
 and the 8,707 `WRITE` requests occupied 5.30 s. The longest write took
 2.01 s. The two loop members issued 10,348 flush requests during extraction
@@ -16649,6 +16673,18 @@ and none on the candidate. The original block device and a separate member
 reopen both returned exact bytes on the candidate. Six normal refreshes
 still retired twelve superseded packs. Complete files left after a link are
 not adopted on restart; this is not a retained-byte quota or a power-cut test.
+
+**Taken — session four, canonical ublk slot after owner loss.** On the
+installed `tidefs/tidefs@e8255d96` package, the S3 follow retirement test
+returned exact cold live and snapshot data with an uninterrupted sibling.
+After the writer's deliberate `SIGKILL`, `/dev/ublkc1` remained allocated
+without its block device or a serving process. Later attaches used other
+slots; the QA guest had to reload the idle driver to clear the residue.
+Check repeated owner loss and slot reuse through
+`block attach --canonical-member` without changing numeric detach, named Pool reissue,
+or delegated grant recovery. The recovery test output does not establish
+successful device cleanup. S3 test log SHA-256:
+`350f8ec9d98b0740d0c03f137d5f678a9c29bfc7a3f4acb0e1e795bd6ed77999`.
 
 Clean canonical ublk detach now joins the auxiliary follow worker and
 retires unpinned packs from that attachment. In the Linux test, the control
