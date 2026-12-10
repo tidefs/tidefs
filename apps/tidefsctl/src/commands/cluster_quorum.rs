@@ -25,6 +25,8 @@ use tokio::net::TcpListener;
 
 #[path = "cluster_frame_source.rs"]
 mod frame_source;
+#[path = "cluster_block_deployment.rs"]
+pub(super) mod block_deployment;
 
 const IMPORT_DIR: &str = "/run/tidefs/import";
 
@@ -191,16 +193,10 @@ pub struct Args {
     #[arg(long)]
     root: blake3::Hash,
     /// Run control consensus without checking Pool data (no holder service)
-    #[arg(long, required_unless_present_any = ["volume", "filesystem_member"], conflicts_with_all = ["volume", "filesystem_member"])]
+    #[arg(long, required_unless_present = "filesystem_member", conflicts_with = "filesystem_member")]
     control_only: bool,
-    /// Named Pool volume whose committed root and data must be present on this voter
-    #[arg(long, requires = "devices")]
-    volume: Option<String>,
-    /// Existing local Pool members containing that volume (never formatted)
-    #[arg(long, requires = "volume", num_args = 1..)]
-    devices: Vec<PathBuf>,
-    /// Open an enrolled canonical filesystem member instead of a volume.
-    #[arg(long, requires = "filesystem_member_id", conflicts_with_all = ["volume", "create"])]
+    /// Open an enrolled canonical filesystem member.
+    #[arg(long, requires = "filesystem_member_id", conflicts_with = "create")]
     filesystem_member: Option<PathBuf>,
     /// Member ID of the enrolled filesystem member (32 hexadecimal digits).
     #[arg(long, value_parser = identity, requires = "filesystem_member")]
@@ -214,7 +210,7 @@ pub struct Args {
     /// Absolute voter journal directory under a private operator-owned directory
     #[arg(long)]
     state_dir: PathBuf,
-    /// Create or finish pristine volume enrollment; slot 1 performs genesis. By default, only reopen.
+    /// Create a control-only voter; slot 1 performs genesis. By default, only reopen.
     #[arg(long)]
     create: bool,
     /// Root CA certificate (DER)
@@ -265,9 +261,6 @@ pub struct Args {
     /// Nonzero reader incarnations.
     #[arg(long, num_args = 1..=128, requires = "reader_id")]
     reader_incarnation: Vec<NonZeroU64>,
-    /// Private JSON for a colocated read-only RDMA frame-source holder.
-    #[arg(long, requires_all = ["volume", "holder_service_address", "reader_id"])]
-    frame_source_config: Option<PathBuf>,
 }
 
 pub(in crate::commands) fn identity(s: &str) -> Result<[u8; 16], &'static str> {
@@ -341,7 +334,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
         return Err(bad("each roster option must specify exactly three voters"));
     }
     check_directory(&args.state_dir, args.create)?;
-    let mut domain = Domain {
+    let domain = Domain {
         pool: args.pool_id,
         dataset: args.dataset_id,
         root: *args.root.as_bytes(),
@@ -349,7 +342,6 @@ pub(super) fn run(args: Args) -> io::Result<()> {
         volume_bytes: 0,
     };
     check_genesis(&domain)?;
-    let metadata_dir = args.state_dir.parent().expect("checked state parent");
     let mut roots = RootCertStore::empty();
     roots
         .add(read_der(&args.ca, false)?.into())
@@ -370,29 +362,6 @@ pub(super) fn run(args: Args) -> io::Result<()> {
     let leaf = peers[args.slot as usize - 1].leaf.clone();
     let addr = peers[args.slot as usize - 1].addr;
     let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(read_der(&args.private_key, true)?));
-    if let Some(volume) = args.volume.as_deref() {
-        let owner = import(&args.devices, true)?;
-        let verified = (|| {
-            let pool = open_pool(metadata_dir, &args.devices, domain.pool, &owner, true)?;
-            let binding = pool.replicated_volume_journal(volume, domain.dataset, domain.root)
-                .map_err(io::Error::other)?;
-            if args.create && binding.is_none() {
-                pool.verify_volume_commit(volume, domain.dataset, domain.root)
-                    .map_err(io::Error::other)?;
-            } else if binding.is_none() {
-                return Err(bad("canonical volume not enrolled; use --create with the verified seed"));
-            }
-            Ok::<_, io::Error>(
-                pool.open_volume(volume)
-                    .map_err(io::Error::other)?
-                    .geometry()
-                    .capacity_bytes,
-            )
-        })();
-        let exported = export(owner);
-        domain.volume_bytes = verified?;
-        exported?;
-    }
     let holders = holder_server(&args, &domain, &roots, &peers)?;
     let net = VoterNet::new(
         domain.clone(),
@@ -425,33 +394,20 @@ pub(super) fn run(args: Args) -> io::Result<()> {
             if args.bootstrap_filesystem {
                 v.bootstrap().await?;
             }
-            return serve_voter(&args, net, listener, holders, v, None).await;
+            return serve_voter(args.slot, net, listener, holders, v, None).await;
         }
         // Catch a conflicting listener before touching the durable journal.
         let listener = TcpListener::bind(addr).await?;
         let holders = bind_holders(holders).await?;
-        if let Some(volume) = args.volume.as_deref() {
-            let owner = import(&args.devices, false)?;
-            let result = async {
-                let pool = open_pool(metadata_dir, &args.devices, domain.pool, &owner, false)?;
-                eprintln!(
-                    "cluster voter {}: verified canonical volume {volume}",
-                    args.slot
-                );
-                serve(
-                    &args,
-                    domain,
-                    net,
-                    listener,
-                    holders,
-                    Some((pool, volume.to_owned())),
-                )
-                .await
-            }
-            .await;
-            return result.and(export(owner));
+        let v = if args.create {
+            Voter::create(&args.state_dir, domain, args.slot, net.clone()).await?
+        } else {
+            Voter::reopen(&args.state_dir, domain, args.slot, net.clone()).await?
+        };
+        if args.create && args.slot == 1 {
+            v.bootstrap().await?;
         }
-        serve(&args, domain, net, listener, holders, None).await
+        serve_voter(args.slot, net, listener, holders, v, None).await
     })
 }
 
@@ -599,43 +555,8 @@ fn open_pool(
     Ok(pool)
 }
 
-async fn serve(
-    args: &Args,
-    domain: Domain,
-    net: VoterNet,
-    listener: TcpListener,
-    holders: Option<(TcpListener, Server)>,
-    volume: Option<(tidefs_pool_runtime::PoolRuntime, String)>,
-) -> io::Result<()> {
-    let source = args
-        .frame_source_config
-        .as_deref()
-        .map(|p| frame_source::Prepared::bind(p, &domain))
-        .transpose()?;
-    let v = if let Some((pool, path)) = volume {
-        Voter::open_canonical(
-            &args.state_dir,
-            domain,
-            args.slot,
-            net.clone(),
-            pool,
-            path,
-            args.create,
-        )
-        .await?
-    } else if args.create {
-        Voter::create(&args.state_dir, domain, args.slot, net.clone()).await?
-    } else {
-        Voter::reopen(&args.state_dir, domain, args.slot, net.clone()).await?
-    };
-    if args.create && args.slot == 1 {
-        v.bootstrap().await?;
-    }
-    serve_voter(args, net, listener, holders, v, source).await
-}
-
 async fn serve_voter(
-    args: &Args,
+    slot: u64,
     net: VoterNet,
     listener: TcpListener,
     holders: Option<(TcpListener, Server)>,
@@ -652,15 +573,15 @@ async fn serve_voter(
     } else {
         None
     };
-    eprintln!("cluster voter {}: listening on {addr}", args.slot);
+    eprintln!("cluster voter {}: listening on {addr}", slot);
     let source = source.map(|prepared| prepared.spawn(v.clone()));
     let services = async {
         tokio::select! {
             result = net.serve(listener, v.clone()) => result,
-            result = monitor(&v, args.slot) => result,
+            result = monitor(&v, slot) => result,
             result = async {
                 if let Some((listener, server)) = holders {
-                    eprintln!("cluster voter {}: holder service on {}", args.slot, listener.local_addr()?);
+                    eprintln!("cluster voter {}: holder service on {}", slot, listener.local_addr()?);
                     server.serve(listener, v.clone()).await
                 } else {
                     std::future::pending().await

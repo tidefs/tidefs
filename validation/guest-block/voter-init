@@ -30,13 +30,7 @@ case " $(cat /proc/cmdline) " in
     *' tidefs_node=reopen '*) set --;;
     *) exit 2;;
 esac
-tidefsctl cluster voter "$@" --slot "$slot" --state-dir /state/private/voter \
-    --pool-id "$pool" --dataset-id "$dataset" --root "$genesis" --volume test --devices /dev/vdb \
-    --ca /cert/ca.der --private-key /cert/peer.key --peer-address \
-    192.0.2.1:19201 192.0.2.2:19201 192.0.2.3:19201 --peer-name v1 v2 v3 \
-    --peer-incarnation 1 1 1 --peer-certificate /cert/v1.der /cert/v2.der /cert/v3.der \
-    --holder-service-address "192.0.2.$slot:19202" --holder-service-certificate "/cert/s$slot.der" \
-    --holder-service-incarnation 1 --holder-service-key /cert/service.key \
-    --writer-id "$writer1" "$writer2" "$writer3" "$writer4" --writer-incarnation 1 1 1 1 \
-    --writer-certificate /cert/w1.der /cert/w2.der /cert/w3.der /cert/w4.der
+tidefsctl cluster volume-voter "$@" --slot "$slot" --deployment /deployment.toml \
+    --state-dir /state/private/voter --devices /dev/vdb \
+    --private-key /cert/peer.key --holder-service-key /cert/service.key
 exit 1

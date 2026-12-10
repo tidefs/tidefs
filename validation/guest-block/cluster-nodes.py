@@ -48,6 +48,8 @@ def network(host_ublk):
     run('ip', 'link', 'add', 'nodebr', 'type', 'bridge')
     run('ip', 'address', 'add', '192.0.2.254/24', 'dev', 'nodebr')
     run('ip', 'link', 'set', 'nodebr', 'up')
+    deployment = STAGING['volume_deployment'](report, Path('/cert'),
+        [f'192.0.2.{i}:19201' for i in VOTERS], [f'192.0.2.{i}:19202' for i in VOTERS], WRITERS)
     for i in (*VOTERS, 4) if host_ublk else VOTERS:
         run('ip', 'tuntap', 'add', 'dev', f'nodetap{i}', 'mode', 'tap')
         run('ip', 'link', 'set', f'nodetap{i}', 'master', 'nodebr')
@@ -90,6 +92,7 @@ def stage(opts, tmp):
         for name in public:
             shutil.copyfile(certs / name, keys / name)
         if i in VOTERS:
+            (role / 'deployment.toml').write_text(deployment)
             for name, dst in ((f'v{i}.key', 'peer.key'), (f's{i}.key', 'service.key')):
                 shutil.copyfile(certs / name, keys / dst)
         else:
@@ -99,9 +102,7 @@ def stage(opts, tmp):
             cfg = writer_config(report, 2, Path('/cert'), Path('/state/private'),
                                 Path('/state/private/block.sock'), Path('/cert/writer.key'))
             (role / 'writer.json').write_text(json.dumps(cfg))
-        (role / 'role.env').write_text(
-            f'slot={i}\npool={report["pool_id"]}\ndataset={report["dataset_id"]}\ngenesis={report["root"]}\n'
-            + ''.join(f'writer{n}={WRITERS[n-1]}\n' for n in range(1, len(WRITERS) + 1)))
+        (role / 'role.env').write_text(f'slot={i}\npool={report["pool_id"]}\ndataset={report["dataset_id"]}\n')
         overlay = tmp / f'role{i}.gz'
         STAGING['archive'](role, overlay)
         with (tmp / f'boot{i}.gz').open('xb') as out:

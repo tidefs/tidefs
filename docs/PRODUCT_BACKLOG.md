@@ -13937,16 +13937,27 @@ Separate Linux kernels recovered eight exact blocks after restart via RXE
 and refused a live minority write without discarding the old grant. This
 does not authorize membership changes or qualify physical RDMA.
 
-**Taken — session nine, clustered block deployment:** replace independent
-canonical block voter start arguments with one validated deployment file
-for the seed, peers, holder services and public holder enrollments. Require
-an explicitly selected slot and local device, journal and private-key
-paths; do not copy private keys into the deployment document or give it
-authority to replace a sealed member. Provide a non-mutating check and
-cut over real block voter startup and its active callers. Keep control-only
-and FUSE commands and holder/data-plane behavior unchanged. Device
-installation, generation of production credentials, live status and
-membership changes are subsequent slices.
+`cluster volume-voter` now takes one public deployment file for all three
+canonical block voters. Each host supplies its own slot, devices, journal
+and private keys. `--check` validates certificate chains, names, separate
+keys and enrollments before touching a device, journal or listener; it is
+not a quorum check. Start refuses geometry that differs from the seed and
+still requires the exact durable journal and authenticated voter roster.
+The installed CLI passed all three focused tests, including interrupted
+enrollment and an exact ublk writer handoff. Separate Linux kernels
+recovered eight exact blocks after a full voter restart over software
+RoCEv2; a live minority returned I/O errors, retired the device and did
+not release the committed grant. Physical RDMA remains unqualified.
+
+**Taken — session nine, block deployment credentials:** provide operator
+commands to generate host-local block voter and holder TLS keys and to
+issue the public leaves from an explicitly selected offline signer. Never
+export host private keys, overwrite an existing identity, or make issuing a
+certificate an authorization to replace a sealed voter. Exercise recovery
+of interrupted credential publication and accept the issued leaves through
+the installed deployment path. Keep transport `cluster identity create`,
+FUSE and holder grant semantics unchanged. Block seed installation, live
+status and committed membership changes remain separate work.
 
 **Taken — release integration agent:** qualify the first quorum-backed
 canonical FUSE mutation and readback. Use the same logical filesystem

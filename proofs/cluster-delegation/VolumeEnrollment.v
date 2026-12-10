@@ -59,3 +59,24 @@ Proof. simpl. rewrite Nat.eqb_refl. now rewrite !andb_true_r. Qed.
 Theorem bootstrap_does_not_repeat slot binding j :
   pristine j = false -> may_bootstrap true slot binding (Some j) = false.
 Proof. intros H. unfold may_bootstrap. rewrite H. apply andb_false_r. Qed.
+
+(* Configuration supplies expected identities, not enrollment evidence.
+   A check does not take a device or journal, and a checked deployment is not
+   permission to start with a different seed or with mismatched custody. *)
+Inductive request := Check | Create | Reopen.
+Definition may_open_member (op:request) (deployment_ok:bool) :=
+  match op with Check => false | _ => deployment_ok end.
+Definition deployment_allows_start op deployment_ok geometry_ok binding log prefix :=
+  may_open_member op deployment_ok && geometry_ok && may_serve binding log prefix.
+
+Theorem deployment_check_never_opens_member deployment_ok :
+  may_open_member Check deployment_ok = false.
+Proof. reflexivity. Qed.
+
+Theorem deployment_does_not_override_journal_or_geometry op valid geometry binding log prefix :
+  deployment_allows_start op valid geometry binding log prefix = true ->
+  geometry = true /\ exists j, binding = Some (key j) /\ log = Some j /\ prefix = true.
+Proof.
+  unfold deployment_allows_start. rewrite !andb_true_iff.
+  intros [[_ H] S]. split; auto using enrolled_volume_serve_needs_exact_journal_and_prefix.
+Qed.

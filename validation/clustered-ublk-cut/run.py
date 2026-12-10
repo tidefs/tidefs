@@ -68,7 +68,25 @@ def certificates(out, readers=0):
         run('pkcs8', '-topk8', '-nocrypt', '-in', 'leaf.pem', '-outform', 'DER', '-out', f'{name}.key')
 
 
-def stage(opts, pool, dataset, genesis, tmp):
+def volume_deployment(report, certs, consensus, services, writers, readers=()):
+    """Render the single public TOML deployment used by the fixture's voters."""
+    quote = json.dumps  # all fixture strings are TOML basic strings
+    lines = [f'ca = {quote(str(certs / "ca.der"))}', '[seed]', 'volume = "test"']
+    lines.extend(f'{k} = {quote(report[k])}' for k in ('pool_id', 'dataset_id', 'root', 'volume_bytes'))
+    for i, (peer, service) in enumerate(zip(consensus, services, strict=True), 1):
+        lines.extend(('[[voters]]', f'slot = {i}'))
+        for role, address, leaf in (('consensus', peer, f'v{i}'), ('service', service, f's{i}')):
+            lines.extend((f'[voters.{role}]', f'address = {quote(address)}', f'name = "{leaf}"',
+                          'incarnation = 1', f'certificate = {quote(str(certs / f"{leaf}.der"))}'))
+    for role, prefix, ids in (('writer', 'w', writers), ('reader', 'r', readers)):
+        for i, ident in enumerate(ids, 1):
+            lines.extend(('[[holders]]', f'id = "{ident}"', 'incarnation = 1', f'role = "{role}"',
+                          f'certificate = {quote(str(certs / f"{prefix}{i}.der"))}'))
+    return '\n'.join(lines) + '\n'
+
+
+def stage(opts, report, tmp):
+    pool, dataset, genesis = (report[k] for k in ('pool_id', 'dataset_id', 'root'))
     base, certs = tmp / 'base', tmp / 'certs'
     base.mkdir(); certs.mkdir()
     for name in ('bin', 'dev', 'etc', 'proc', 'sys', 'run', 'state'):
@@ -130,6 +148,9 @@ def stage(opts, pool, dataset, genesis, tmp):
     archive(base, base_gz)
     reader_count = 6 if opts.same_dataset_peer_ram else 2
     certificates(certs, reader_count)
+    deployment = volume_deployment(report, Path('/cert'),
+        [f'192.0.2.{i}:19201' for i in range(1, 4)], [f'192.0.2.{i}:19202' for i in range(1, 4)],
+        WRITERS, READERS[:reader_count] if opts.rxe_root else ())
     for slot in range(1, opts.guests + 1):
         role = tmp / f'role-{slot}'
         (role / 'cert').mkdir(parents=True)
@@ -167,6 +188,7 @@ def stage(opts, pool, dataset, genesis, tmp):
                         reader['cache_frames'] = opts.reader_cache_frames
                     (role / f'reader-{src}.json').write_text(json.dumps(reader))
         if slot <= 3:
+            (role / 'deployment.toml').write_text(deployment)
             for k, dest in [(f'v{slot}', 'peer.key'), (f's{slot}', 'service.key')]:
                 shutil.copyfile(certs / f'{k}.key', role / 'cert' / dest)
         else:
@@ -179,10 +201,8 @@ def stage(opts, pool, dataset, genesis, tmp):
                 'state_dir': '/state/private', 'socket': '/state/private/block.sock',
             }
             (role / 'writer.json').write_text(json.dumps(config))
-        (role / 'role.env').write_text(f'slot={slot}\npool={pool}\ndataset={dataset}\ngenesis={genesis}\n'
-                                      f'writer1={WRITERS[0]}\nwriter2={WRITERS[1]}\nwriter3={WRITERS[2]}\ncount={opts.blocks}\n'
-                                      f'writer4={WRITERS[3]}\nwriter5={WRITERS[4]}\n'
-                                      f'reader_ids="{" ".join(READERS[:reader_count])}"\nrxe={int(bool(opts.rxe_root))}\n'
+        (role / 'role.env').write_text(f'slot={slot}\npool={pool}\ndataset={dataset}\ncount={opts.blocks}\n'
+                                      f'rxe={int(bool(opts.rxe_root))}\n'
                                       f'second_source={SECOND_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'successor_source={SUCCESSOR_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'host_ram={opts.reader_host_ram if slot == 6 else "none"}\n'
@@ -1653,7 +1673,7 @@ def main():
                 pool_disk = opts.out / f'pool-{slot}.raw'
                 quiet('cp', '--sparse=always', seed, pool_disk)
         (opts.out / 'domain').write_text(f'{pool}/{dataset} {genesis}\n')
-        stage(opts, pool, dataset, genesis, tmp)
+        stage(opts, report, tmp)
         with (opts.out / 'sha256.txt').open('x') as out:
             for p in (opts.cli, opts.kernel, opts.ublk, seed):
                 with p.open('rb') as f:

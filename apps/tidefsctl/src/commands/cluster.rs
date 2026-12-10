@@ -55,8 +55,11 @@ const CLUSTER_EXERCISE_PRODUCT_RECOVERY_CLOSURE: bool = false;
 
 #[derive(Subcommand, Debug)]
 pub enum ClusterCommand {
-    /// Serve one fixed-roster quorum voter in the foreground; does not attach a device
+    /// Serve a control-only or enrolled filesystem voter in the foreground
     Voter(quorum::Args),
+
+    /// Check or serve a canonical block voter from the shared deployment file
+    VolumeVoter(quorum::block_deployment::Args),
 
     /// Report the verified genesis of an exported Pool volume without binding it
     VolumeSeed(quorum::SeedArgs),
@@ -219,6 +222,12 @@ pub fn handle_cluster(cmd: ClusterCommand) {
         ClusterCommand::Voter(args) => {
             if let Err(e) = quorum::run(args) {
                 eprintln!("cluster voter: {e}");
+                process::exit(1);
+            }
+        }
+        ClusterCommand::VolumeVoter(args) => {
+            if let Err(e) = quorum::block_deployment::run(args) {
+                eprintln!("cluster volume-voter: {e}");
                 process::exit(1);
             }
         }

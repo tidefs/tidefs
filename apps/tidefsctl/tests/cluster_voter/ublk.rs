@@ -82,9 +82,7 @@ fn installed_ublk_writer_handoff_and_committed_data() {
     let work = dir.path();
     fs::set_permissions(work, fs::Permissions::from_mode(0o700)).unwrap();
     let config = Config::setup(work);
-    let reserved: [_; 3] = std::array::from_fn(|_| TcpListener::bind("127.0.0.1:0").unwrap());
-    let ingress = reserved.each_ref().map(|p| p.local_addr().unwrap());
-    drop(reserved);
+    let ingress = config.service;
     let seed = work.join("seed.img");
     let (pool, root) = make_seed(&seed, 192 << 20);
     for id in 1..=3 {
@@ -92,31 +90,9 @@ fn installed_ublk_writer_handoff_and_committed_data() {
         fs::create_dir(work.join(format!("import-{id}"))).unwrap();
     }
     fs::remove_file(seed).unwrap();
+    let deployment = config.volume_deployment(&pool, &root, 64 << 20, [1; 3]);
     let start = |id: u64, create| {
-        let mut voter = config.command_with_root(id, create, &pool, &root);
-        voter
-            .args(["--volume", "test", "--devices"])
-            .arg(work.join(format!("member-{id}")))
-            .arg("--holder-service-address")
-            .arg(ingress[(id - 1) as usize].to_string())
-            .arg("--holder-service-certificate")
-            .arg(work.join(format!("leaf-{}.der", id + 3)))
-            .arg("--holder-service-key")
-            .arg(work.join(format!("key-{}.der", id + 3)))
-            .args([
-                "--holder-service-incarnation",
-                "1",
-                "--writer-id",
-                &"19".repeat(16),
-                &"29".repeat(16),
-                &"39".repeat(16),
-                "--writer-incarnation",
-                "1",
-                "1",
-                "1",
-            ])
-            .arg("--writer-certificate")
-            .args((7..=9).map(|id| work.join(format!("leaf-{id}.der"))));
+        let voter = config.volume_start(&deployment, id, &work.join(format!("member-{id}")), create);
         // Independent mount namespaces substitute only the host-local import
         // lock here; each voter owns a separate byte-identical initial member.
         let log = work.join(format!("run-{id}-{create}.log"));

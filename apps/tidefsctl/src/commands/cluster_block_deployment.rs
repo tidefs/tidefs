@@ -1,0 +1,416 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Static inputs for the canonical block voter. The member, journal and
+//! committed Raft prefix still decide what that voter may serve.
+use super::{
+    bad, check_directory, export, frame_source, identity, import, open_pool, read_der, serve_voter,
+};
+use crate::commands::{pool::canonical_hex, quorum_holder::check_address};
+use rustix::fs::{open, Mode, OFlags};
+use rustls::{
+    client::{danger::ServerCertVerifier, WebPkiServerVerifier},
+    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime},
+    server::{ParsedCertificate, WebPkiClientVerifier},
+    RootCertStore,
+};
+use serde::Deserialize;
+use std::{
+    fs::File,
+    io::{self, Read},
+    net::SocketAddr,
+    num::NonZeroU64,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use tidefs_delegation_rpc::{authority::EnrolledHolder, Access, Scope, VOLUME_BLOCK_BYTES};
+use tidefs_pool_log::{
+    transport::{Peer, VoterNet},
+    write_rpc::{Enrollment, Server},
+    Domain, Voter,
+};
+use tokio::net::TcpListener;
+
+#[derive(clap::Args, Debug)]
+pub struct Args {
+    /// Shared TOML deployment file, containing public identities only
+    #[arg(long)]
+    deployment: PathBuf,
+    /// Local member slot (1, 2 or 3)
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..=3))]
+    slot: u64,
+    /// Validate the deployment and local keys without opening devices, journals or sockets
+    #[arg(long, conflicts_with_all = ["create", "state_dir", "devices", "frame_source_config"])]
+    check: bool,
+    /// Create or finish pristine enrollment; only slot 1 performs genesis
+    #[arg(long)]
+    create: bool,
+    /// Absolute voter journal directory under a private operator-owned directory
+    #[arg(long, required_unless_present = "check")]
+    state_dir: Option<PathBuf>,
+    /// Existing local Pool members containing the seed or the enrolled volume; never formatted
+    #[arg(long, num_args = 1.., required_unless_present = "check")]
+    devices: Vec<PathBuf>,
+    /// Local voter PKCS#8 private key (DER, owner-only)
+    #[arg(long)]
+    private_key: PathBuf,
+    /// Local holder service PKCS#8 private key (DER, owner-only)
+    #[arg(long)]
+    holder_service_key: PathBuf,
+    /// Private configuration for a colocated read-only RDMA frame source
+    #[arg(long)]
+    frame_source_config: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Deployment {
+    seed: Seed,
+    ca: PathBuf,
+    voters: [VoterConfig; 3],
+    holders: Vec<HolderConfig>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Seed {
+    volume: String,
+    pool_id: String,
+    dataset_id: String,
+    root: String,
+    volume_bytes: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VoterConfig {
+    slot: u64,
+    consensus: Endpoint,
+    service: Endpoint,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Endpoint {
+    address: SocketAddr,
+    name: String,
+    incarnation: NonZeroU64,
+    certificate: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HolderConfig {
+    id: String,
+    incarnation: NonZeroU64,
+    certificate: PathBuf,
+    role: Role,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Role {
+    Reader,
+    Writer,
+}
+
+fn configuration_error(what: &str, e: impl std::fmt::Display) -> io::Error {
+    io::Error::other(format!("{what}: {e}"))
+}
+
+fn load(path: &Path) -> io::Result<Deployment> {
+    const LIMIT: u64 = 128 * 1024;
+    let fd = open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )?;
+    let f = File::from(fd);
+    let md = f.metadata()?;
+    if !md.is_file() || md.uid() != rustix::process::geteuid().as_raw() || md.mode() & 0o022 != 0 {
+        return Err(bad(
+            "deployment must be a regular operator-owned file not writable by group or others",
+        ));
+    }
+    let mut bytes = Vec::new();
+    f.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(bad("deployment must be at most 128 KiB"));
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|_| bad("deployment must be UTF-8 TOML"))?;
+    toml::from_str(text).map_err(|e: toml::de::Error| {
+        let at = e.span().map_or_else(String::new, |s| format!(" at byte {}", s.start));
+        io::Error::new(io::ErrorKind::InvalidInput, format!("invalid deployment schema{at}; check required fields, types and unknown or duplicate keys"))
+    })
+}
+
+fn leaf(path: &Path) -> io::Result<CertificateDer<'static>> {
+    read_der(path, false)
+        .map(Into::into)
+        .map_err(|e| configuration_error(&format!("certificate {}", path.display()), e))
+}
+
+fn key(path: &Path) -> io::Result<PrivateKeyDer<'static>> {
+    Ok(PrivatePkcs8KeyDer::from(read_der(path, true)?).into())
+}
+
+fn public_key_pin(leaf: &CertificateDer<'_>) -> io::Result<[u8; 32]> {
+    let cert = ParsedCertificate::try_from(leaf).map_err(io::Error::other)?;
+    Ok(*blake3::hash(cert.subject_public_key_info().as_ref()).as_bytes())
+}
+
+impl Endpoint {
+    fn open(self, base: &Path) -> io::Result<Peer> {
+        check_address(self.address)?;
+        Ok(Peer {
+            addr: self.address,
+            name: ServerName::try_from(self.name).map_err(io::Error::other)?,
+            incarnation: self.incarnation,
+            leaf: leaf(&base.join(self.certificate))?,
+        })
+    }
+}
+
+struct Prepared {
+    domain: Domain,
+    volume: String,
+    net: VoterNet,
+    server: Server,
+    peer_addr: SocketAddr,
+    service_addr: SocketAddr,
+}
+
+impl Deployment {
+    fn prepare(self, args: &Args) -> io::Result<Prepared> {
+        let base = args
+            .deployment
+            .parent()
+            .ok_or_else(|| bad("missing deployment directory"))?;
+        let domain = Domain {
+            pool: identity(&self.seed.pool_id).map_err(bad)?,
+            dataset: identity(&self.seed.dataset_id).map_err(bad)?,
+            root: *self
+                .seed
+                .root
+                .parse::<blake3::Hash>()
+                .map_err(io::Error::other)?
+                .as_bytes(),
+            filesystem: false,
+            volume_bytes: self.seed.volume_bytes,
+        };
+        let volume =
+            crate::parser::parse_dataset_path(&self.seed.volume).map_err(io::Error::other)?;
+        if domain.root == [0; 32]
+            || domain.volume_bytes == 0
+            || !domain
+                .volume_bytes
+                .is_multiple_of(VOLUME_BLOCK_BYTES as u64)
+        {
+            return Err(bad(
+                "seed requires a nonzero root and nonzero 4 KiB aligned volume_bytes",
+            ));
+        }
+        if self.holders.len() > 128 || !self.holders.iter().any(|h| matches!(h.role, Role::Writer))
+        {
+            return Err(bad(
+                "deployment requires 1–128 holders including at least one writer",
+            ));
+        }
+        let mut roots = RootCertStore::empty();
+        roots
+            .add(leaf(&base.join(self.ca))?)
+            .map_err(io::Error::other)?;
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let verifier =
+            WebPkiServerVerifier::builder_with_provider(Arc::new(roots.clone()), provider.clone())
+                .build()
+                .map_err(io::Error::other)?;
+        let clients =
+            WebPkiClientVerifier::builder_with_provider(Arc::new(roots.clone()), provider)
+                .build()
+                .map_err(io::Error::other)?;
+        let now = UnixTime::now();
+        let mut peers = Vec::with_capacity(3);
+        let mut services = Vec::with_capacity(3);
+        let mut addresses = std::collections::BTreeSet::new();
+        let mut pins = std::collections::BTreeSet::new();
+        for (i, row) in self.voters.into_iter().enumerate() {
+            if row.slot != i as u64 + 1 {
+                return Err(bad("deployment must list voter slots 1, 2 and 3 in order"));
+            }
+            for (endpoint, role, peers, client_auth) in [
+                (row.consensus, "consensus", &mut peers, true),
+                (row.service, "holder service", &mut services, false),
+            ] {
+                let peer = endpoint.open(base)?;
+                if !addresses.insert(peer.addr) || !pins.insert(public_key_pin(&peer.leaf)?) {
+                    return Err(bad(
+                        "deployment endpoints and all TLS public keys must be distinct",
+                    ));
+                }
+                let check = || format!("slot {} {role} certificate", row.slot);
+                verifier
+                    .verify_server_cert(&peer.leaf, &[], &peer.name, &[], now)
+                    .map_err(|e| configuration_error(&check(), e))?;
+                if client_auth {
+                    clients
+                        .verify_client_cert(&peer.leaf, &[], now)
+                        .map_err(|e| configuration_error(&check(), e))?;
+                }
+                peers.push(peer);
+            }
+        }
+        let mut entries = Vec::with_capacity(self.holders.len());
+        let mut ids = std::collections::BTreeSet::new();
+        for row in self.holders {
+            let id = identity(&row.id).map_err(bad)?;
+            let leaf = leaf(&base.join(row.certificate))?;
+            if !ids.insert(id) || !pins.insert(public_key_pin(&leaf)?) {
+                return Err(bad(
+                    "deployment holder IDs and all TLS public keys must be distinct",
+                ));
+            }
+            clients.verify_client_cert(&leaf, &[], now).map_err(|e| {
+                configuration_error(&format!("holder {} certificate", canonical_hex(id)), e)
+            })?;
+            entries.push(Enrollment {
+                holder: EnrolledHolder {
+                    scope: Scope {
+                        pool: domain.pool,
+                        dataset: domain.dataset,
+                        holder: id,
+                        incarnation: row.incarnation,
+                    },
+                    leaf,
+                },
+                maximum: match row.role {
+                    Role::Writer => Access::Write,
+                    Role::Reader => Access::Read,
+                },
+            });
+        }
+        let local = (args.slot - 1) as usize;
+        let peer_addr = peers[local].addr;
+        let peer_leaf = peers[local].leaf.clone();
+        let service = &services[local];
+        let net = VoterNet::new(
+            domain.clone(),
+            args.slot,
+            peers.try_into().map_err(|_| bad("expected three voters"))?,
+            roots.clone(),
+            vec![peer_leaf],
+            key(&args.private_key)?,
+        )
+        .map_err(|e| configuration_error("local consensus identity", e))?;
+        let server = Server::new(
+            domain.clone(),
+            args.slot,
+            service.incarnation,
+            roots,
+            vec![service.leaf.clone()],
+            key(&args.holder_service_key)?,
+        )
+        .map_err(|e| configuration_error("local holder service identity", e))?
+        .with_enrollment(entries)
+        .map_err(|e| configuration_error("holder enrollment", e))?;
+        Ok(Prepared {
+            domain,
+            volume,
+            net,
+            server,
+            peer_addr,
+            service_addr: service.addr,
+        })
+    }
+}
+
+pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
+    let Prepared {
+        domain,
+        volume,
+        net,
+        server,
+        peer_addr,
+        service_addr,
+    } = load(&args.deployment)?.prepare(&args)?;
+    if args.check {
+        println!("Deployment valid for slot {}: {} / {} ({volume}, {} bytes)\nSource: static configuration and local credentials; no device, journal or quorum checked.",
+            args.slot, canonical_hex(domain.pool), canonical_hex(domain.dataset), domain.volume_bytes);
+        return Ok(());
+    }
+    let state_dir = args
+        .state_dir
+        .as_deref()
+        .ok_or_else(|| bad("missing voter state directory"))?;
+    check_directory(state_dir, args.create)?;
+    let metadata_dir = state_dir.parent().expect("checked state parent");
+    if args.devices.iter().any(|p| !p.is_absolute()) {
+        return Err(bad("voter devices must be absolute local paths"));
+    }
+    // Validate before the writable import, then let Canonical::open check
+    // exact geometry, journal custody and replay under the real owner lock.
+    let owner = import(&args.devices, true)?;
+    let admission = (|| {
+        let pool = open_pool(metadata_dir, &args.devices, domain.pool, &owner, true)?;
+        let v = pool.open_volume(&volume).map_err(io::Error::other)?;
+        if v.dataset_id().as_bytes() != &domain.dataset
+            || v.geometry().capacity_bytes != domain.volume_bytes
+            || v.geometry().block_size_bytes as usize != VOLUME_BLOCK_BYTES
+        {
+            return Err(bad(
+                "local volume identity or geometry differs from the deployment seed",
+            ));
+        }
+        let binding = pool
+            .replicated_volume_journal(&volume, domain.dataset, domain.root)
+            .map_err(io::Error::other)?;
+        if binding.is_none() {
+            if !args.create {
+                return Err(bad(
+                    "canonical volume not enrolled; use --create with the verified seed",
+                ));
+            }
+            pool.verify_volume_commit(&volume, domain.dataset, domain.root)
+                .map_err(io::Error::other)?;
+        }
+        Ok(())
+    })();
+    admission.and(export(owner))?;
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let listener = TcpListener::bind(peer_addr).await?;
+            let service = TcpListener::bind(service_addr).await?;
+            let source = args
+                .frame_source_config
+                .as_deref()
+                .map(|p| frame_source::Prepared::bind(p, &domain))
+                .transpose()?;
+            let owner = import(&args.devices, false)?;
+            let result = async {
+                let pool = open_pool(metadata_dir, &args.devices, domain.pool, &owner, false)?;
+                let volume_name = volume.clone();
+                let v = Voter::open_canonical(
+                    state_dir,
+                    domain,
+                    args.slot,
+                    net.clone(),
+                    pool,
+                    volume,
+                    args.create,
+                )
+                .await?;
+                eprintln!(
+                    "cluster voter {}: verified canonical volume {}",
+                    args.slot, volume_name
+                );
+                if args.create && args.slot == 1 {
+                    v.bootstrap().await?;
+                }
+                serve_voter(args.slot, net, listener, Some((service, server)), v, source).await
+            }
+            .await;
+            result.and(export(owner))
+        })
+}

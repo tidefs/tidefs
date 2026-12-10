@@ -98,7 +98,6 @@ measure_tide() {
     local run=$1 target n writer disk found genesis guid dataset i
     local dir=$out/$run media=$out/media/$run creds=$out/certs
     local holder=11111111111111111111111111111111
-    local -a addrs=() certs=()
     mkdir "$dir" "$media" "$media/seed" "$media/h"
     truncate -s 768M "$media/seed/seed.img"
     "$bin" pool create tidecutseed --no-mount --file-devices --devices "$media/seed/seed.img" > "$dir/seed.log"
@@ -114,18 +113,23 @@ JSON
     )
     [[ $guid =~ ^[a-f0-9]{32}$ && $dataset =~ ^[a-f0-9]{32}$ && $genesis =~ ^[a-f0-9]{64}$ ]]
     target=$guid/$dataset
-    for n in 1 2 3; do addrs+=("127.0.0.$n:38211"); certs+=("$creds/v$n.der"); done
+    python3 - "$here" "$dir/seed.json" "$creds" "$holder" > "$dir/deployment.toml" <<'PYTHON'
+import json, runpy, sys
+from pathlib import Path
+here, seed, certs, holder = sys.argv[1:]
+with open(seed) as f:
+    report = json.load(f)
+render = runpy.run_path(str(Path(here) / 'run.py'))['volume_deployment']
+print(render(report, Path(certs), [f'127.0.0.{i}:38211' for i in range(1, 4)],
+             [f'127.0.0.{i}:38212' for i in range(1, 4)], [holder]), end='')
+PYTHON
     for n in 2 3 1; do
         mkdir "$media/v$n" "$media/v$n/import"
         cp --sparse=always "$media/seed/seed.img" "$media/v$n/member"
         unshare -m --propagation private /bin/sh -c 'mount --bind "$1" /run/tidefs/import || exit; shift; exec "$@"' sh "$media/v$n/import" \
-            taskset -c "$((n-1))" "$bin" cluster voter --create --slot "$n" --state-dir "$media/v$n/state" \
-            --pool-id "$guid" --dataset-id "$dataset" --root "$genesis" --volume test --devices "$media/v$n/member" \
-            --ca "$creds/ca.der" --private-key "$creds/v$n.key" --peer-address "${addrs[@]}" \
-            --peer-name v1 v2 v3 --peer-incarnation 1 1 1 --peer-certificate "${certs[@]}" \
-            --holder-service-address "127.0.0.$n:38212" --holder-service-certificate "$creds/s$n.der" \
-            --holder-service-incarnation 1 --holder-service-key "$creds/s$n.key" \
-            --writer-id "$holder" --writer-incarnation 1 --writer-certificate "$creds/w1.der" \
+            taskset -c "$((n-1))" "$bin" cluster volume-voter --create --slot "$n" --state-dir "$media/v$n/state" \
+            --deployment "$dir/deployment.toml" --devices "$media/v$n/member" \
+            --private-key "$creds/v$n.key" --holder-service-key "$creds/s$n.key" \
             >"$dir/voter$n.log" 2>&1 &
         pids+=("$!")
         ready "$dir/voter$n.log" 'holder service on' "$!"

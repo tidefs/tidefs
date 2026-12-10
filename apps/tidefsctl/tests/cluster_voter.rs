@@ -26,6 +26,7 @@ impl Drop for VoterProcess {
 struct Config {
     dir: PathBuf,
     address: [SocketAddr; 3],
+    service: [SocketAddr; 3],
 }
 impl Config {
     fn setup(dir: &Path) -> Self {
@@ -42,6 +43,13 @@ impl Config {
                 ExtendedKeyUsagePurpose::ClientAuth,
             ];
             let key = KeyPair::generate().unwrap();
+            if slot == 1 {
+                // A different leaf signed for the same key is not a new identity.
+                let mut alias = p.clone();
+                alias.serial_number = Some(42u64.into());
+                let alias = alias.signed_by(&key, &ca, &cak).unwrap();
+                fs::write(dir.join("same-key.der"), alias.der()).unwrap();
+            }
             let cert = p.signed_by(&key, &ca, &cak).unwrap();
             fs::write(dir.join(format!("leaf-{slot}.der")), cert.der()).unwrap();
             use std::io::Write;
@@ -54,10 +62,11 @@ impl Config {
                 .write_all(&key.serialize_der())
                 .unwrap();
         }
-        let ports: [_; 3] = std::array::from_fn(|_| TcpListener::bind("127.0.0.1:0").unwrap());
+        let ports: [_; 6] = std::array::from_fn(|_| TcpListener::bind("127.0.0.1:0").unwrap());
         Self {
             dir: dir.into(),
-            address: ports.each_ref().map(|p| p.local_addr().unwrap()),
+            address: std::array::from_fn(|i| ports[i].local_addr().unwrap()),
+            service: std::array::from_fn(|i| ports[3 + i].local_addr().unwrap()),
         }
     }
     fn command(&self, slot: u64, create: bool) -> Command {
@@ -66,16 +75,6 @@ impl Config {
         command
     }
     fn command_with_root(&self, slot: u64, create: bool, pool: &str, root: &str) -> Command {
-        self.command_with_roster(slot, create, pool, root, [1, 1, 1])
-    }
-    fn command_with_roster(
-        &self,
-        slot: u64,
-        create: bool,
-        pool: &str,
-        root: &str,
-        incarnations: [u64; 3],
-    ) -> Command {
         let mut cmd = cli_command();
         cmd.args(["cluster", "voter", "--pool-id", pool])
             .args(["--dataset-id", &"34".repeat(16), "--root", root])
@@ -89,13 +88,41 @@ impl Config {
             .arg("--peer-address")
             .args(self.address.map(|a| a.to_string()))
             .args(["--peer-name", "localhost", "localhost", "localhost"])
-            .arg("--peer-incarnation")
-            .args(incarnations.map(|n| n.to_string()))
+            .args(["--peer-incarnation", "1", "1", "1"])
             .arg("--peer-certificate")
             .args((1..=3).map(|id| self.dir.join(format!("leaf-{id}.der"))));
         if create {
             cmd.arg("--create");
         }
+        cmd
+    }
+    fn volume_deployment(&self, pool: &str, root: &str, bytes: u64, incarnations: [u64; 3]) -> PathBuf {
+        use std::fmt::Write as _;
+        let mut text = format!("ca = 'root.der'\n[seed]\nvolume = 'test'\npool_id = '{pool}'\ndataset_id = '{}'\nroot = '{root}'\nvolume_bytes = {bytes}\n", "34".repeat(16));
+        for (i, inc) in incarnations.into_iter().enumerate() {
+            let slot = i + 1;
+            writeln!(text, "[[voters]]\nslot = {slot}\n[voters.consensus]\naddress = '{}'\nname = 'localhost'\nincarnation = {inc}\ncertificate = 'leaf-{slot}.der'\n[voters.service]\naddress = '{}'\nname = 'localhost'\nincarnation = 1\ncertificate = 'leaf-{}.der'", self.address[i], self.service[i], slot + 3).unwrap();
+        }
+        for (i, prefix) in ["19", "29", "39"].into_iter().enumerate() {
+            writeln!(text, "[[holders]]\nid = '{}'\nincarnation = 1\ncertificate = 'leaf-{}.der'\nrole = 'writer'", prefix.repeat(16), 7 + i).unwrap();
+        }
+        let path = self.dir.join(format!("deployment-{root}-{bytes}-{}.toml", incarnations[2]));
+        fs::write(&path, text).unwrap();
+        path
+    }
+    fn volume_command(&self, deployment: &Path, slot: u64, service_key: u64) -> Command {
+        let mut cmd = cli_command();
+        cmd.args(["cluster", "volume-voter", "--deployment"]).arg(deployment)
+            .args(["--slot", &slot.to_string()])
+            .arg("--private-key").arg(self.dir.join(format!("key-{slot}.der")))
+            .arg("--holder-service-key").arg(self.dir.join(format!("key-{service_key}.der")));
+        cmd
+    }
+    fn volume_start(&self, deployment: &Path, slot: u64, device: &Path, create: bool) -> Command {
+        let mut cmd = self.volume_command(deployment, slot, slot + 3);
+        cmd.arg("--state-dir").arg(self.dir.join(format!("state-{slot}")))
+            .arg("--devices").arg(device);
+        if create { cmd.arg("--create"); }
         cmd
     }
     fn start(&self, slot: u64, create: bool) -> VoterProcess {
@@ -225,10 +252,10 @@ fn voter_checks_existing_pool_volume_before_opening_journal() {
     let digest = root_hex(&runtime);
     assert_ne!(digest, stale_root);
     drop(runtime);
+    let deployment = config.volume_deployment(&pool, &digest, 64 << 20, [1; 3]);
     let launch = |root: &str, create| {
-        let mut cmd = config.command_with_root(1, create, &pool, root);
-        cmd.args(["--volume", "test", "--devices"]).arg(&member);
-        cmd
+        let report = config.volume_deployment(&pool, root, 64 << 20, [1; 3]);
+        config.volume_start(&report, 1, &member, create)
     };
     let no_storage = config
         .command_with_root(1, true, &pool, &digest)
@@ -247,31 +274,33 @@ fn voter_checks_existing_pool_volume_before_opening_journal() {
     assert!(refusal.contains("recovered volume does not match"), "{refusal}");
     assert!(!dir.path().join("state-1").exists());
 
-    let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
-    let ingress = reserved.local_addr().unwrap();
-    drop(reserved);
-    let with_holder_service = |create, key: u8| {
-        let mut cmd = launch(&digest, create);
-        cmd.arg("--holder-service-address")
-            .arg(ingress.to_string())
-            .arg("--holder-service-certificate")
-            .arg(dir.path().join("leaf-4.der"))
-            .arg("--holder-service-key")
-            .arg(dir.path().join(format!("key-{key}.der")))
-            .args([
-                "--holder-service-incarnation",
-                "1",
-                "--writer-id",
-                &"19".repeat(16),
-                "--writer-incarnation",
-                "1",
-            ])
-            .arg("--writer-certificate")
-            .arg(dir.path().join("leaf-5.der"));
-        cmd
-    };
-    let bad_key = with_holder_service(true, 5).output().unwrap();
+    let ingress = config.service[0];
+    let static_check = |key| config.volume_command(&deployment, 1, key).arg("--check").output().unwrap();
+    let bad_key = static_check(7);
     assert!(!bad_key.status.success());
+    assert!(String::from_utf8_lossy(&bad_key.stderr).contains("local holder service identity"));
+    let check = static_check(4);
+    assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
+    assert!(String::from_utf8_lossy(&check.stdout).contains("no device, journal or quorum checked"));
+    assert!(!dir.path().join("state-1").exists());
+    let valid = fs::read_to_string(&deployment).unwrap();
+    let invalid = dir.path().join("invalid.toml");
+    for (text, why) in [
+        (format!("unexpected = true\n{valid}"), "invalid deployment schema"),
+        (valid.replacen("slot = 2", "slot = 1", 1), "slots 1, 2 and 3 in order"),
+        (valid.replacen("leaf-4.der", "same-key.der", 1), "TLS public keys must be distinct"),
+        (valid.replacen("localhost", "wrong.invalid", 1), "slot 1 consensus certificate"),
+    ] {
+        assert_ne!(text, valid);
+        fs::write(&invalid, text).unwrap();
+        let output = config.volume_command(&invalid, 1, 4).arg("--check").output().unwrap();
+        let refusal = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success() && refusal.contains(why), "{refusal}");
+    }
+    let wrong_capacity = config.volume_deployment(&pool, &digest, 32 << 20, [1; 3]);
+    let refused = config.volume_start(&wrong_capacity, 1, &member, true).output().unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("geometry differs"));
     assert!(!dir.path().join("state-1").exists());
 
     // Isolate slot 2 so there is no bootstrap and no Raft state can arrive.
@@ -281,11 +310,7 @@ fn voter_checks_existing_pool_volume_before_opening_journal() {
     let replica = dir.path().join("replica.img");
     fs::copy(&member, &seed).unwrap();
     fs::copy(&member, &replica).unwrap();
-    let slot2 = |device: &Path, create| {
-        let mut cmd = config.command_with_root(2, create, &pool, &digest);
-        cmd.args(["--volume", "test", "--devices"]).arg(device);
-        cmd
-    };
+    let slot2 = |device: &Path, create| config.volume_start(&deployment, 2, device, create);
     let start_replica = |device: &Path| {
         let log = dir.path().join("replica.log");
         let mut process = VoterProcess {
@@ -314,9 +339,8 @@ fn voter_checks_existing_pool_volume_before_opening_journal() {
     assert_eq!(fs::read(state2.join("image")).unwrap(), image2);
 
     for create in [false, true] {
-        let changed = config.command_with_roster(2, create, &pool, &digest, [1, 1, 2])
-            .args(["--volume", "test", "--devices"]).arg(&replica)
-            .output().unwrap();
+        let changed_roster = config.volume_deployment(&pool, &digest, 64 << 20, [1, 1, 2]);
+        let changed = config.volume_start(&changed_roster, 2, &replica, create).output().unwrap();
         let refusal = String::from_utf8_lossy(&changed.stderr);
         assert!(!changed.status.success() && !refusal.contains("listening on"), "{refusal}");
         assert!(refusal.contains("original authenticated roster"), "{refusal}");
@@ -343,7 +367,7 @@ fn voter_checks_existing_pool_volume_before_opening_journal() {
     eprintln!("exact journal resumes both enrollment cuts; missing or swapped journal refused");
 
     let log = dir.path().join("seed.log");
-    let child = with_holder_service(true, 4)
+    let child = config.volume_start(&deployment, 1, &member, true)
         .stderr(File::create(&log).unwrap())
         .spawn()
         .unwrap();

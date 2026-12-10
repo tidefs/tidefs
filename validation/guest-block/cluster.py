@@ -15,7 +15,7 @@ import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
-certificates = runpy.run_path(str(HERE.parent / 'clustered-ublk-cut/run.py'))['certificates']
+STAGING = runpy.run_path(str(HERE.parent / 'clustered-ublk-cut/run.py'))
 BYTES = 64 << 20
 WRITERS = [f'{n:02x}' * 16 for n in (71, 72)]
 
@@ -29,7 +29,7 @@ def run(opts, base):
     require(shutil.disk_usage(base).free > (600 << 20), 'insufficient disposable media space')
     certs = base / 'certs'
     certs.mkdir()
-    certificates(certs)
+    STAGING['certificates'](certs)
     seed = base / 'seed'
     with seed.open('xb') as f:
         f.truncate(128 << 20)
@@ -48,6 +48,8 @@ def run(opts, base):
         addrs = [f'127.0.0.1:{s.getsockname()[1]}' for s in six]
     peers = range(1, 4)
     ca = certs / 'ca.der'
+    deployment = base / 'deployment.toml'
+    deployment.write_text(STAGING['volume_deployment'](report, certs, addrs[:3], addrs[3:], WRITERS))
     processes = []
 
     def start(name, argv):
@@ -82,16 +84,9 @@ def run(opts, base):
         sp.run(['cp', '--sparse=always', seed, disk], check=True)
         return start(f'voter{i}', ['unshare', '--mount', '--propagation', 'private',
             'sh', '-ec', 'mount -t tmpfs -o mode=0700 tmpfs /run/tidefs/import; exec "$@"',
-            'voter', cli, 'cluster', 'voter', '--create', '--slot', str(i),
-            '--state-dir', home / 'state', '--pool-id', pool, '--dataset-id', dataset,
-            '--root', genesis, '--volume', 'test', '--devices', disk, '--ca', ca,
-            '--private-key', certs / f'v{i}.key', '--peer-address', *addrs[:3],
-            '--peer-name', *[f'v{j}' for j in peers], '--peer-incarnation', '1', '1', '1',
-            '--peer-certificate', *[certs / f'v{j}.der' for j in peers],
-            '--holder-service-address', addrs[i + 2], '--holder-service-incarnation', '1',
-            '--holder-service-certificate', certs / f's{i}.der', '--holder-service-key', certs / f's{i}.key',
-            '--writer-id', *WRITERS, '--writer-incarnation', '1', '1',
-            '--writer-certificate', certs / 'w1.der', certs / 'w2.der'])
+            'voter', cli, 'cluster', 'volume-voter', '--create', '--slot', str(i),
+            '--deployment', deployment, '--state-dir', home / 'state', '--devices', disk,
+            '--private-key', certs / f'v{i}.key', '--holder-service-key', certs / f's{i}.key'])
 
     def holder(n):
         home = base / f'h{n}'

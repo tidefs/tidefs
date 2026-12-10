@@ -889,6 +889,13 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
     },
     #[cfg(feature = "cluster")]
     CommandSurface {
+        path: "cluster volume-voter",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::OfflineDiscoveryOrImportInput,
+        summary: "start or check a fixed-roster block voter from one shared deployment; check is not quorum status",
+    },
+    #[cfg(feature = "cluster")]
+    CommandSurface {
         path: "cluster pool create",
         class: CommandClass::Prototype,
         routing: RoutingSemantics::PrototypeOnly,

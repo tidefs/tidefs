@@ -4459,6 +4459,7 @@ dependencies = [
  "tidefs-validation",
  "tidefs-vfs-engine",
  "tokio",
+ "toml",
  "zstd",
 ]
 

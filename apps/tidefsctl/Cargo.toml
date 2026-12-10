@@ -29,6 +29,7 @@ cluster = [
     "dep:serde",
     "dep:bincode",
     "dep:rustls",
+    "dep:toml",
     "dep:tidefs-pool-log",
     "dep:tidefs-delegation-rpc",
     "dep:tidefs-cache-core",
@@ -71,7 +72,7 @@ full = [
 
 [dependencies]
 tidefs-canonical-frame = { path = "../../crates/tidefs-canonical-frame" }
-rustls = { version = "0.23", default-features = false, features = ["std"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"], optional = true }
 tidefs-delegation-rpc = { path = "../../crates/tidefs-delegation-rpc", optional = true }
 tidefs-cache-core = { workspace = true, optional = true }
 
@@ -102,6 +103,7 @@ tidefs-block-volume-adapter-ublk-control-runtime = { workspace = true, optional 
 clap = { version = "4", features = ["derive"] }
 bincode = { workspace = true, optional = true }
 serde_json = { workspace = true }
+toml = { version = "0.8", default-features = false, features = ["parse"], optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 tidefs-storage-intent-core = { workspace = true, features = ["serde"], optional = true }
 tidefs-storage-intent-policy = { workspace = true, optional = true }

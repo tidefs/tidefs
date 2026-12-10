@@ -57,15 +57,54 @@ The last command takes the complete exported member roster and prints JSON
 containing `pool_id`, `dataset_id`, `root`, and `volume_bytes`. It checks the
 committed volume and its reachable data read-only. Keep the report with the
 cluster configuration. While the media is offline, copy the complete seed
-onto one private member set per voter, and keep the original offline. Pass
-`--pool-id`, `--dataset-id`, and `--root` from the report plus `--volume test`
-and the local member paths to each `cluster voter --create`. Use the same
-pinned three-voter roster on all three nodes; the VM runner's `init` shows
-how to supply the roster and distinct voter credentials. Writers and readers
-use `POOL_ID/DATASET_ID` and the same original `root` (named `genesis` in
-holder JSON) and `volume_bytes`.
+onto one private member set per voter, and keep the original offline. Use
+one trusted deployment file on all voters. It contains public certificates
+and routes; private keys stay on their owning hosts. Copy the complete
+`volume-seed` report into `[seed]` and add the volume path:
 
-`cluster volume-seed` only inspects the exported seed. `cluster voter
+```toml
+ca = "ca.der"
+
+[seed]
+volume = "test"
+pool_id = "<pool_id from volume-seed>"
+dataset_id = "<dataset_id from volume-seed>"
+root = "<root from volume-seed>"
+volume_bytes = 67108864 # replace with the capacity reported by volume-seed
+
+[[voters]]
+slot = 1
+consensus = { address = "192.0.2.1:19201", name = "v1.example.net", incarnation = 1, certificate = "v1.der" }
+service = { address = "192.0.2.1:19202", name = "s1.example.net", incarnation = 1, certificate = "s1.der" }
+
+# Add distinct [[voters]] entries for slots 2 and 3, in that order.
+
+[[holders]]
+id = "<nonzero 32-digit hexadecimal holder ID>"
+incarnation = 1
+certificate = "writer.der"
+role = "writer" # use "reader" for a read-only holder
+```
+
+Relative certificate paths resolve next to the deployment file. Keep that
+file and its certificate directory under operator custody. On each host,
+check its slot and keys before working with devices:
+
+```sh
+tidefsctl cluster volume-voter --deployment deployment.toml --slot 1 \
+  --private-key /etc/tidefs/private/v1.key \
+  --holder-service-key /etc/tidefs/private/s1.key --check
+```
+
+This checks the static configuration and local credentials, not the device,
+journal, or quorum. To start that slot, replace `--check` with `--create`,
+`--state-dir /var/lib/tidefs/private/voter`, and `--devices` followed by the
+explicit local member paths. The journal's parent must already exist and be
+accessible only to its owner. Writers and readers use `POOL_ID/DATASET_ID`
+and the same original `root` (named `genesis` in holder JSON) and
+`volume_bytes`.
+
+`cluster volume-seed` only inspects the exported seed. `cluster volume-voter
 --create` durably publishes a journal for its slot, then binds that exact
 journal to its local copy. Slot 1 initializes Raft; the other two join that
 fixed genesis. If setup is interrupted before the journal has any Raft
@@ -132,7 +171,7 @@ The fixture enables IPv6 link-local and installs the known neighbor entry at
 both ends of its private link; the source and sink pin those trusted GIDs.
 
 The fixture enrolls two separate read-only leaves on all three voters. Voter
-2 starts `cluster voter --frame-source-config /source.json` when it reopens
+2 starts `cluster volume-voter --frame-source-config /source.json` when it reopens
 its original disk. The source stages from that voter's applied Pool. The
 reader VM starts `block attach-reader POOL_ID/DATASET_ID --quorum-config …`;
 its managed socket owns the only consumer descriptor. The runner requires
