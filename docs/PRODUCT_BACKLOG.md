@@ -92,6 +92,12 @@ owner recovers the acknowledged live and snapshot bytes. The transition adds
 exact pair reads before selector overwrite; it adds no layout bit or durable
 wait. `RawCheckpointActivation.v` checks the paired-witness rule.
 
+**Taken — session 926a, cold raw span selector repair.** On the ordinary named
+ublk Pool, verify the previously observed survivor before repairing a missing
+span selector. Test loss between cold observation and the first repair, refusal
+without selector changes, and unchanged one-copy recovery. This is separate
+from receipt selection, live checkpoint timing, and scrub.
+
 ## Operator acceptance
 
 The table tracks evidence and remaining work for the four README modes. A
