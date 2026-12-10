@@ -6814,10 +6814,12 @@ read the relevant map metadata and receipts. All nine timed batches
 returned exact bytes, but none of the three workloads met the 5% timing
 noise allowance. No read authority changed.
 
-**Taken — Pool cache delivery, volume-map point lookup:** validate each
-immutable radix node and select one child without building an owned map.
-Keep full format, checksum, duplicate, level, and receipt checks. Validate
-populated and sparse standalone ublk reads; leave map writes unchanged.
+Volume-map point lookup keeps only the selected child instead of building
+an owned map. It still checks the full immutable node, including duplicate
+digits in unselected rows. On standalone Linux ublk, both the previous and
+new readers returned exact data or zeros for all three sparse-control
+regions and refused reads under a damaged shared map. Member read counts
+stayed unchanged. This removes a per-node allocation, not a member read.
 
 The warm zvol alone still fails the timing noise gate on shared Linux QA.
 Four batches of 4,096 exact direct reads each used a 512 KiB working set,

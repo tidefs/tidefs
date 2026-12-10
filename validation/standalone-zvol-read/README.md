@@ -130,3 +130,10 @@ map and its receipt. The absent-leaf arm saw no backing loop reads, including
 warm-up. Timings exceeded the 5% noise allowance in every region, so the
 medians do not establish the size of either latency difference or the cost
 of ublk alone.
+
+The sparse trace also checks map corruption. It locates the shared map
+record in the disposable member, damages its child reference, and requires
+all three reads to fail without writing a reply. After restoration, the
+same export must return the expected data and zeros. The point lookup build
+`tidefs/tidefs@1892f56d3` passed this check and kept the same member read
+counts as the control. No latency gain was measured for this change.
