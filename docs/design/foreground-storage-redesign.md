@@ -1532,6 +1532,31 @@ shared failed queue. This trial uses one loop member, one synchronous
 syscall, and a private alias; it does not qualify a production backend,
 physical-device isolation, or performance against OpenZFS or Ceph.
 
+A two-inode FUSE test exercised the owner handoff after a real foreground
+commit. With transaction 8 selected and transaction 9 staged for rebake,
+a write and `fsync` on the other inode returned before the worker left its
+read gate. The foreground allocator skipped the occupied transaction keys
+and selected transaction 13. The worker still matched the candidate's
+bytes and receipt slots. On both runs, the owner rejected the stale capture
+before using the final-root reserve. The traced selection window had no
+member I/O; independent member writes could occur before that window.
+Cold import after `SIGKILL` selected transaction 13 with the acknowledged
+foreground bytes, unchanged rebake file, and retained snapshot. The
+no-write control completed the same walk and selected transaction 9.
+
+Keep the owner comparison even when every candidate read succeeds: a write
+to another inode can supersede the captured root without changing any of
+the worker's verified slots. Do not retry on the fast path or reserve a
+transaction number that makes foreground `fsync` wait for the worker.
+The fixture bounded wasted validation, but it does not qualify whole-root
+speculation on busy Pools. For the production path, validate immutable
+payload and placement evidence off-owner before staging transaction-keyed
+metadata. Bind publication to the authenticated predecessor still current
+at the owner, and decline rather than replay the old manifest on a new root.
+That keeps speculative work bounded on inexpensive hosts and avoids
+repeated whole-root walks on wide hosts; latency under frequent commits and
+the cost against equivalent OpenZFS or Ceph guarantees remain unmeasured.
+
 Two traces of the existing raw-singleton publisher separated its typed-root
 reread from the canonical Pool commit. After the reread, the commit made
 19 member reads (6,732 bytes), four writes (1,788 bytes), and five sync

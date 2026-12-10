@@ -5521,10 +5521,17 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
-**Taken — snajpagent, rebake handoff after foreground commit:** exercise
-an acknowledged write to another inode during detached signed validation,
-then pass the stale capture to the existing owner and check cold recovery.
-Private FUSE fixture only; no release transaction allocation change.
+**Rebake handoff after foreground commit, private Linux FUSE trial:**
+in two runs a write and `fsync` on another inode selected signed
+transaction 13 while the worker validated a staged transaction 9 over
+predecessor 8. The worker completed all 48 positioned reads, but the owner
+rejected the stale capture before the final typed-root read. The traced
+selection window had no member I/O. Both cold imports after `SIGKILL`
+selected transaction 13 with the acknowledged bytes, rebake file, and
+retained snapshot intact. Without the intervening write, the same
+two-inode control selected transaction 9. This did not change release
+transaction allocation or measure contention cost. Trace summary SHA-256:
+`008c76ce684b7099f5129d8e84ea3994cdb2dd1a0abcd0919758209eec5ccb51`.
 
 **In-kernel rebake read drain, private Linux FUSE trial:** three runs held
 one positioned validation read on a suspended read-only alias of the same
