@@ -487,12 +487,31 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
     return n;
 }
 
+static _Thread_local int mirror_inventory_fd = -1;
+static _Thread_local unsigned char mirror_inventory_selector[88];
+static _Thread_local off64_t mirror_inventory_offset;
+
 ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
 {
     ssize_t (*real)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
     if (!real) _exit(33);
     int span = count == 88 && (offset == 274432 || offset == 278528) &&
                !memcmp(buf, "TFRAWSEL", 8);
+    if (span && !access("/mirror-inventory-cut-armed", F_OK)) {
+        uint64_t generation = le64_at((const unsigned char *)buf + 8);
+        uint64_t tip = le64_at((const unsigned char *)buf + 16);
+        if (offset != 274432 + (off64_t)(generation & 1) * 4096) {
+            unsigned char descriptor[80];
+            if (pread(fd, descriptor, sizeof descriptor, tip) != sizeof descriptor ||
+                memcmp(descriptor, "TFRAWDES", 8) || le64_at(descriptor + 8) != generation)
+                _exit(92);
+            if (le64_at(descriptor + 72) != 0) {
+                mirror_inventory_fd = fd;
+                mirror_inventory_offset = offset;
+                memcpy(mirror_inventory_selector, buf, count);
+            }
+        }
+    }
     int receipt = count == 80 && (offset == 282624 || offset == 286720);
     off64_t base = span ? 274432 : 282624;
     const char *repair_fault = span ? "/lose-span-repair-survivor" : "/lose-receipt-repair-survivor";
@@ -635,6 +654,20 @@ int fdatasync(int fd)
 {
     int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
     if (!real) _exit(23);
+    if (fd >= 0 && fd == mirror_inventory_fd) {
+        unsigned char a[88], b[88];
+        int rc = real(fd);
+        if (rc) return rc;
+        off64_t peer = 274432 + ((mirror_inventory_offset - 274432) ^ 4096);
+        if (pread(fd, a, sizeof a, mirror_inventory_offset) != sizeof a ||
+            pread(fd, b, sizeof b, peer) != sizeof b ||
+            memcmp(a, mirror_inventory_selector, sizeof a) || memcmp(a, b, sizeof a)) _exit(93);
+        unsigned completed;
+        FILE *input = fopen("/mirror-inventory-cut-request", "r");
+        if (!input || fscanf(input, "%u", &completed) != 1 || fclose(input)) _exit(94);
+        mark("mirror-inventory-cut", completed, le64_at(a + 8));
+        for (;;) pause();
+    }
     if (fd >= 0 && fd == lose_first_fd) {
         ssize_t (*get)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
         ssize_t (*put)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");

@@ -76,7 +76,7 @@ def stage(opts, dst):
             injector = 'checkpoint-cut'
         elif opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness:
             files.append((here / 'volume-fence', 'volume-fence'))
-            injector = 'checkpoint-cut' if (opts.ordinary_ublk_receipt_witness or
+            injector = 'checkpoint-cut' if (opts.reuse_mirror_cut or opts.ordinary_ublk_receipt_witness or
                                               opts.raw_retirement_read_retry or
                                               opts.raw_predecessor_read_retry) else None
         elif opts.ordinary_ublk_fence or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse:
@@ -873,6 +873,8 @@ def main():
                        help='churn one raw member on a standalone disk and check its cold snapshot')
     p.add_argument('--reuse-mirror', action='store_true',
                    help='run --ordinary-ublk-reuse with two direct raw members')
+    p.add_argument('--reuse-mirror-cut', action='store_true',
+                   help='cut after the first mirror inventory and verify acknowledged writes')
     retry = p.add_mutually_exclusive_group()
     retry.add_argument('--raw-retirement-read-retry', action='store_true',
                        help='with --ordinary-ublk-reuse, fail one historical receipt read')
@@ -969,6 +971,7 @@ def main():
     opts.volume_snapshot_scrub |= opts.volume_scrub
     if (opts.raw_retirement_read_retry or opts.raw_predecessor_read_retry) and not opts.ordinary_ublk_reuse:
         p.error('raw read retry requires --ordinary-ublk-reuse')
+    opts.reuse_mirror |= opts.reuse_mirror_cut
     if opts.reuse_mirror and (not opts.ordinary_ublk_reuse or opts.raw_retirement_read_retry
                               or opts.raw_predecessor_read_retry):
         p.error('--reuse-mirror requires --ordinary-ublk-reuse without raw read faults')
@@ -1036,6 +1039,33 @@ def main():
         for disk in disks:
             with disk.open('xb') as image:
                 image.truncate(16 << 20)
+        if opts.reuse_mirror_cut:
+            marker = 'M2:mirror-inventory-cut '
+            seen = boot(opts, 'volume-fence-reuse-mirror-cut', disks[0], members=disks[1:],
+                        cut_when=(marker,), forbid=('M2:mirror-reuse-result ',))
+            fields = dict(field.split('=') for field in next(s for s in seen if s.startswith(marker)).split()[1:])
+            epochs = []
+            for disk in disks:
+                with disk.open('rb') as image:
+                    selectors = []
+                    for off in (274432, 278528):
+                        image.seek(off)
+                        selectors.append(struct.unpack('<8sQQ', image.read(24)))
+                    if selectors[0] != selectors[1] or selectors[0][0] != b'TFRAWSEL':
+                        raise RuntimeError(f'{disk.name}: expected a complete inventory selector pair')
+                    _, epoch, tip = selectors[0]
+                    image.seek(tip + 72)
+                    size = struct.unpack('<Q', image.read(8))[0]
+                    epochs.append((epoch, size))
+            chosen, old = sorted(epochs, reverse=True)
+            if chosen[0] != int(fields['generation']) or chosen[1] == 0 or chosen[0] <= old[0] or old[1] != 0:
+                raise RuntimeError(f'not a mixed inventory cut: {epochs}')
+            print(f'M2-host: independent inventory epochs at cut {epochs}', flush=True)
+            boot(opts, 'volume-fence-reuse-mirror-cold', disks[0], members=disks[1:],
+                 extra_cmdline=f'tidefs_reuse_count={int(fields["offset"])}',
+                 expect=('M2:standalone-reuse-live-cold-exact',
+                         'M2:standalone-reuse-snapshot-cold-exact'))
+            return
         seen = boot(opts, 'volume-fence-reuse-mirror-churn', disks[0], members=disks[1:],
                     cut_when=('M2:mirror-reuse-result ',))
         completed, outcome = next(s for s in seen if s.startswith('M2:mirror-reuse-result ')).split()[1:]
