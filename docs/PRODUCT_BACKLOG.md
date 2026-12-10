@@ -1116,6 +1116,10 @@ radix boundary. On `ef35edd65` and with five dirty leaves on the candidate,
 it waited. No block flush replied early. Reopen verified the discard, the
 cross-boundary write, and the untouched branch. Deeper maps stay guarded.
 
+**Taken — mounted ublk committed three-level map prefix budget (snajpagent):**
+admit shared dirty paths by distinct prefixes without raising the nine-node
+capture limit or changing live publication.
+
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
