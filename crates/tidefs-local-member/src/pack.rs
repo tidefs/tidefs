@@ -370,6 +370,20 @@ impl PackDirectory {
         let (f, count) = self.checked(p.id, &p.pin)?;
         Self::raw(&f, count, p)
     }
+    pub(super) fn verify_complete(&self, places: &[PackedFrame]) -> Result<(), Error> {
+        let first = places.first().ok_or(Error::InvalidPack)?;
+        let (file, count) = self.checked(first.id, &first.pin)?;
+        if first.slot != 0 || count as usize != places.len() {
+            return Err(Error::InvalidPack);
+        }
+        for (i, p) in places.iter().enumerate() {
+            if !first.adjacent_at(p, i as u32) {
+                return Err(Error::InvalidPack);
+            }
+            Self::raw(&file, count, p)?;
+        }
+        Ok(())
+    }
     pub(super) fn reader(&self) -> PackRead<'_> {
         PackRead {
             dir: self,

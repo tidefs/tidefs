@@ -29,6 +29,7 @@ pub struct VolumePackPlan {
     rows: Vec<(u64, FramePlacement)>,
     done: Vec<PackedFrame>,
     destination: Arc<PackDirectory>,
+    reuse_attempted: Option<usize>,
 }
 /// A batch owns verified bytes, not a pool descriptor. It can be sealed away
 /// from the foreground owner; its receipt still cannot install itself.
@@ -44,6 +45,16 @@ pub struct PackReceipt {
     cut: Arc<Cut>,
     start: usize,
     places: Vec<PackedFrame>,
+}
+pub(crate) struct PackReuse(PackReceipt);
+impl PackReuse {
+    pub(crate) fn frames(&self) -> usize {
+        self.0.frames()
+    }
+    pub(crate) fn verify(self, store: &PackDirectory) -> Result<PackReceipt, Error> {
+        store.verify_complete(&self.0.places)?;
+        Ok(self.0)
+    }
 }
 impl PackReceipt {
     pub(crate) fn frames(&self) -> usize {
@@ -210,12 +221,60 @@ impl AttachedVolume {
             rows,
             done: vec![],
             destination,
+            reuse_attempted: None,
         })
     }
 }
 impl VolumePackPlan {
     pub(crate) fn stamp(&self) -> RootStamp {
         self.cut.root
+    }
+
+    // Capture only pinned receipts from the same owner and store. The worker
+    // checks the complete on-disk object outside the owner lock before accept.
+    pub(crate) fn offer_reuse(
+        &mut self,
+        v: &AttachedVolume,
+        target: PackTarget,
+        limit: usize,
+    ) -> Result<Option<PackReuse>, Error> {
+        self.cut.check(v)?;
+        let Some(old) = &v.packed else {
+            return Ok(None);
+        };
+        let start = self.done.len();
+        if self.reuse_attempted == Some(start)
+            || !Arc::ptr_eq(&old.store, &self.destination)
+            || old.cut.owner != self.cut.owner
+            || old.cut.pool != self.cut.pool
+            || old.cut.id != self.cut.id
+        {
+            return Ok(None);
+        }
+        let count = (self.rows.len() - start).min(target.frames()).min(limit);
+        let rows = &self.rows[start..start + count];
+        let Some(first) = rows.first().and_then(|(q, p)| {
+            old.rows.get(q).filter(|r| r.slot() == 0 && r.frame == p.frame)
+        }) else {
+            return Ok(None);
+        };
+        let mut places = Vec::with_capacity(count);
+        for (i, (q, p)) in rows.iter().enumerate() {
+            let Some(r) = old
+                .rows
+                .get(q)
+                .filter(|r| r.frame == p.frame && first.adjacent_at(r, i as u32))
+            else {
+                return Ok(None);
+            };
+            places.push(r.clone());
+        }
+        self.reuse_attempted = Some(start);
+        Ok(Some(PackReuse(PackReceipt {
+            cut: self.cut.clone(),
+            start,
+            places,
+        })))
     }
 
     /// At most one target pack, or fewer frames when the caller's budget is
