@@ -759,6 +759,23 @@ impl PoolRuntime {
         self.root.generation
     }
 
+    /// Identity of a new named dataset in the next Pool publication.
+    /// Call under the exclusive Pool owner immediately before creating the
+    /// dataset. An unpublished attempt never owns an externally visible ID.
+    pub fn next_named_dataset_id(&self) -> Result<DatasetId> {
+        let birth = next_generation(self.root.generation)?;
+        let mut hash = blake3::Hasher::new_derive_key("tidefs:local-pool:named-dataset");
+        hash.update(&self.pool.pool_guid());
+        let mut bytes = [0; 16];
+        bytes[..8].copy_from_slice(&hash.finalize().as_bytes()[..8]);
+        bytes[8..].copy_from_slice(&birth.to_be_bytes());
+        let id = DatasetId::from_bytes(bytes);
+        if self.root.catalog.get_by_id(&id).is_some() {
+            return Err(PoolRuntimeError::CorruptRoot("named dataset identity already allocated"));
+        }
+        Ok(id)
+    }
+
     #[must_use]
     pub fn is_unpublished(&self) -> bool {
         self.root.generation == 0

@@ -857,8 +857,9 @@ fn open_offline_pool_runtime(
     .map_err(|err| format!("failed to open canonical Pool runtime: {err}"))
 }
 
-/// Resolve the reserved canonical root ID or derive a stable named-object ID.
-fn dataset_id_from_name(name: &str) -> DatasetId {
+/// Deterministic identity for isolated catalog test fixtures.
+#[cfg(test)]
+fn fixture_dataset_id(name: &str) -> DatasetId {
     if name == "root" {
         return tidefs_pool_runtime::ROOT_DATASET_ID;
     }
@@ -1436,9 +1437,8 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
         ("size", super::live_owner::live_admin_optional_u64(capacity)),
         ("sync", LivePoolAdminArg::String(args.sync.clone())),
     ]);
-    let dataset_id = dataset_id_from_name(&full_path);
     let property_set = property_set_from_assignments(&properties);
-    let geometry = if let Some(devs) = devices_ref.filter(|devs| !devs.is_empty()) {
+    let (dataset_id, geometry) = if let Some(devs) = devices_ref.filter(|devs| !devs.is_empty()) {
         let config = scan_device_pool_config(&target.pool, devs, command);
         let lock_dir = PathBuf::from("/run/tidefs/import");
         let import_owner = match tidefs_pool_import::pool_import_owned(devs, &lock_dir, false, None)
@@ -1470,7 +1470,8 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
             )
             .map_err(|err| format!("failed to open canonical Pool runtime: {err}"))?;
             require_create_admission(runtime.dataset_catalog(), &full_path, &parent)?;
-            match object_type {
+            let dataset_id = runtime.next_named_dataset_id().map_err(|error| error.to_string())?;
+            let geometry = match object_type {
                 DatasetTypeArg::Filesystem => {
                     let root_authentication_key = super::root_authentication_key_or_exit(command);
                     tidefs_local_filesystem::create_filesystem_dataset_in_pool_runtime(
@@ -1496,7 +1497,8 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
                     )
                     .map(Some)
                     .map_err(|err| format!("failed to create canonical Pool volume: {err}")),
-            }
+            }?;
+            Ok((dataset_id, geometry))
         })();
         let export_result = import_owner
             .export()
@@ -2822,7 +2824,7 @@ mod dataset_lifecycle_command_tests {
         catalog
             .create(
                 path,
-                dataset_id_from_name(path),
+                fixture_dataset_id(path),
                 dataset_type,
                 1,
                 PropertySet::new().to_key_value_blob(),
@@ -2888,7 +2890,7 @@ mod dataset_lifecycle_command_tests {
         runtime
             .create_volume(
                 "vol",
-                dataset_id_from_name("vol"),
+                fixture_dataset_id("vol"),
                 8 * 1024 * 1024,
                 PropertySet::new().to_key_value_blob(),
                 DatasetFlags::default_create(),
@@ -3037,7 +3039,7 @@ mod dataset_lifecycle_command_tests {
             ("data", DatasetType::Filesystem),
             ("data/child", DatasetType::Filesystem),
         ]);
-        let mounted_dataset_id = *dataset_id_from_name("data").as_bytes();
+        let mounted_dataset_id = *fixture_dataset_id("data").as_bytes();
         create_entry(&mut catalog, "data@snap", DatasetType::Snapshot);
         catalog
             .set_lineage_parent("data@snap", DatasetId::from_bytes(mounted_dataset_id))

@@ -1753,8 +1753,6 @@ impl VfsLocalFileSystem {
         } else {
             format!("{parent}/{name}")
         };
-        let dataset_id = dataset_id_from_name(&full_path);
-
         let mut fs = self.fs.borrow_mut();
         if fs.dataset_catalog().dataset_type(parent).ok() != Some(DatasetType::Filesystem) {
             return live_admin_error(
@@ -1773,6 +1771,10 @@ impl VfsLocalFileSystem {
             );
         }
 
+        let dataset_id = match fs.pool_runtime().next_named_dataset_id() {
+            Ok(id) => id,
+            Err(error) => return live_admin_error(1, format!("{object_label} create: {error}")),
+        };
         let mut flags = DatasetFlags::default_create();
         if dataset_type == DatasetType::Filesystem
             && args.get("mount").and_then(Value::as_bool) == Some(true)
@@ -2043,6 +2045,7 @@ impl VfsLocalFileSystem {
                             "pool": pool,
                             "name": name,
                             "type": "volume",
+                            "id": result.dataset_id.to_string(),
                             "force": force,
                             "destroyed_entries": 1,
                             "child_count": child_count,
@@ -2070,9 +2073,10 @@ impl VfsLocalFileSystem {
                 "filesystem destroy: recursive or live destruction is not implemented; destroy snapshots and children and unmount the target first",
             );
         }
-        if let Err(err) = fs.destroy_filesystem_dataset(name) {
-            return live_admin_error(1, format!("filesystem destroy: {err}"));
-        }
+        let id = match fs.destroy_filesystem_dataset(name) {
+            Ok(id) => id,
+            Err(err) => return live_admin_error(1, format!("filesystem destroy: {err}")),
+        };
         if wants_json {
             return live_admin_ok_json(json!({
                 "ok": true,
@@ -2080,6 +2084,7 @@ impl VfsLocalFileSystem {
                 "pool": pool,
                 "name": name,
                 "type": "filesystem",
+                "id": id.to_string(),
                 "force": force,
                 "destroyed_entries": 1,
                 "child_count": child_count,
@@ -6443,13 +6448,6 @@ fn resolve_feature_class(class: &str, enable: &[String]) -> Result<FeatureClass,
             "filesystem set-strategy: cannot auto-resolve class for '{first}' (unknown feature); specify --class explicitly"
         )
     })
-}
-
-fn dataset_id_from_name(name: &str) -> DatasetId {
-    let mut id_bytes = [0u8; 16];
-    let hash = blake3::hash(name.as_bytes());
-    id_bytes.copy_from_slice(&hash.as_bytes()[..16]);
-    DatasetId::from_bytes(id_bytes)
 }
 
 fn format_dataset_id(id: &DatasetId) -> String {
