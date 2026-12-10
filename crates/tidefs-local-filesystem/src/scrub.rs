@@ -11,7 +11,6 @@
 
 use std::collections::BTreeMap;
 
-use tidefs_local_object_store::worker_budget::{WorkerBudget, WorkerPermit};
 use tidefs_local_object_store::pool::{
     ReplicatedReceiptEvidence, ReplicatedTargetEvidence, ReplicatedTargetReadOutcome,
 };
@@ -21,8 +20,8 @@ use tidefs_local_object_store::{
 use tidefs_types_vfs_core::InodeId;
 
 use crate::content::{
-    read_mounted_content_scrub_block_in_keyspace, validate_content_manifest,
-    verify_scrub_chunk, MountedContentScrubReadTarget,
+    read_mounted_content_scrub_block_in_keyspace, validate_content_manifest, verify_scrub_chunk,
+    ContentVerificationWorkers, MountedContentScrubReadTarget,
 };
 use crate::encoding::{decode_content_manifest, split_inline_checksum};
 use crate::object_keys::FilesystemObjectKeyspace;
@@ -350,7 +349,7 @@ pub(crate) fn compare_mounted_replicated_repair(
     inodes: &BTreeMap<InodeId, InodeRecord>,
     keyspace: FilesystemObjectKeyspace,
     block_id: &ScrubBlockId,
-    workers: Option<&ScrubRepairWorkers>,
+    workers: Option<&ContentVerificationWorkers>,
 ) -> std::result::Result<MountedReplicatedRepairComparison, MountedRepairPlanningError> {
     let inode_id = InodeId::new(block_id.inode_id);
     let record = inodes.get(&inode_id).ok_or_else(|| {
@@ -968,7 +967,7 @@ pub(crate) fn scrub_inodes_on_worker_lane(
     pool: &Pool,
     inodes: &BTreeMap<InodeId, InodeRecord>,
     keyspace: FilesystemObjectKeyspace,
-    workers: Option<&ScrubRepairWorkers>,
+    workers: Option<&ContentVerificationWorkers>,
 ) -> Result<ScrubReport> {
     scrub_inodes_inner(pool.raw_primary_store(), inodes, Some(pool), keyspace, workers)
 }
@@ -978,7 +977,7 @@ fn scrub_inodes_inner(
     inodes: &BTreeMap<InodeId, InodeRecord>,
     pool: Option<&Pool>,
     keyspace: FilesystemObjectKeyspace,
-    workers: Option<&ScrubRepairWorkers>,
+    workers: Option<&ContentVerificationWorkers>,
 ) -> Result<ScrubReport> {
     let mut report = ScrubReport::empty();
 
@@ -1036,39 +1035,13 @@ fn scrub_inodes_inner(
     Ok(report)
 }
 
-#[derive(Debug)]
-pub(crate) struct ScrubRepairWorkers {
-    budget: WorkerBudget,
-    pool: std::sync::OnceLock<Option<rayon::ThreadPool>>,
-}
-
-impl ScrubRepairWorkers {
-    pub(crate) fn new(budget: WorkerBudget) -> Self {
-        Self { budget, pool: std::sync::OnceLock::new() }
-    }
-
-    fn admit(&self) -> Option<(&rayon::ThreadPool, WorkerPermit)> {
-        let permit = self.budget.try_reserve(2)?;
-        let pool = self.pool.get_or_init(|| {
-            if std::thread::available_parallelism().ok()?.get() < 2 {
-                return None;
-            }
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(2)
-                .thread_name(|id| format!("tidefs-scrub-{id}"))
-                .build().ok()
-        }).as_ref()?;
-        Some((pool, permit))
-    }
-}
-
 fn scrub_plain_wave(
     pool: &Pool,
     inode: InodeId,
     record: &InodeRecord,
     wave: &[ContentChunkRef],
     keyspace: FilesystemObjectKeyspace,
-    workers: &ScrubRepairWorkers,
+    workers: &ContentVerificationWorkers,
 ) -> Option<Vec<Option<ScrubbedBlock>>> {
     let keys: Vec<_> = wave.iter().filter(|chunk| !chunk.is_hole()).map(|chunk| {
         let key = keyspace.content_chunk(inode, chunk.data_version, chunk.chunk_index);

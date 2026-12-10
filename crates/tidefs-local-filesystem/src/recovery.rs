@@ -4952,6 +4952,7 @@ fn validate_transaction_manifest_matches_loaded_state_pool(
     candidate_objects: Option<&BTreeMap<ObjectKey, Vec<u8>>>,
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<()> {
+    let workers = crate::content::ContentVerificationWorkers::new(pool.worker_budget().clone());
     validate_transaction_manifest_matches_loaded_state_with_content(
         pool.raw_primary_store(),
         root,
@@ -4959,7 +4960,11 @@ fn validate_transaction_manifest_matches_loaded_state_pool(
         manifest,
         superblock_bytes,
         candidate_objects,
-        |inode| transaction_manifest_entries_for_pool_content_in_keyspace(pool, inode, keyspace),
+        |inode| {
+            transaction_manifest_entries_for_pool_content_in_keyspace(
+                pool, inode, keyspace, &workers,
+            )
+        },
         keyspace,
     )
 }

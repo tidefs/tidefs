@@ -12,7 +12,7 @@ use tidefs_dedup::{decide_inline_dedup, InlineDedupDecision};
 use tidefs_local_object_store::pool::{
     PlacementReceipt, PoolStoreMut, PrepublicationParent, RawReceiptIdentity,
 };
-use tidefs_local_object_store::worker_budget::WorkerBudget;
+use tidefs_local_object_store::worker_budget::{WorkerBudget, WorkerPermit};
 use tidefs_local_object_store::DeviceIoClass;
 use tidefs_local_object_store::Pool;
 use tidefs_local_object_store::{
@@ -814,6 +814,39 @@ impl PublicationChunkEvidence {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct ContentVerificationWorkers {
+    budget: WorkerBudget,
+    pool: std::sync::OnceLock<Option<rayon::ThreadPool>>,
+}
+
+impl ContentVerificationWorkers {
+    pub(crate) fn new(budget: WorkerBudget) -> Self {
+        Self {
+            budget,
+            pool: std::sync::OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn admit(&self) -> Option<(&rayon::ThreadPool, WorkerPermit)> {
+        let permit = self.budget.try_reserve(2)?;
+        let pool = self
+            .pool
+            .get_or_init(|| {
+                if std::thread::available_parallelism().ok()?.get() < 2 {
+                    return None;
+                }
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(2)
+                    .thread_name(|id| format!("tidefs-content-verify-{id}"))
+                    .build()
+                    .ok()
+            })
+            .as_ref()?;
+        Some((pool, permit))
+    }
+}
+
 pub(crate) struct MountedContentReadAuthority<'a> {
     pool: &'a Pool,
     keyspace: FilesystemObjectKeyspace,
@@ -897,6 +930,67 @@ impl<'a> MountedContentReadAuthority<'a> {
     ) -> Result<ContentChunkObject> {
         self.read_chunk_with_redirect(inode_id, chunk_ref)
             .map(|(chunk, _)| chunk)
+    }
+
+    pub(crate) fn verify_recovered_chunks(
+        &self,
+        manifest: &ContentManifestObject,
+        workers: &ContentVerificationWorkers,
+    ) -> Result<()> {
+        let check = |chunk: &ContentChunkRef| {
+            if !chunk.is_hole() {
+                self.read_chunk(manifest.inode_id, chunk)?;
+            }
+            Ok(())
+        };
+        if manifest.file_size < 8 * 1024 * 1024 {
+            return manifest.chunks.iter().try_for_each(check);
+        }
+        let Some((workers, _permit)) = workers.admit() else {
+            return manifest.chunks.iter().try_for_each(check);
+        };
+        // At most eight selected records and 2 MiB of pinned raw bytes.
+        // Take unsupported or failed windows through the exact original path
+        // to retain its history/repair rules and first error in manifest order.
+        let wave_len = (1024 * 1024 / manifest.chunk_size as usize).clamp(1, 8);
+        for wave in manifest.chunks.chunks(wave_len) {
+            if !self.try_verify_recovered_window(manifest.inode_id, wave, workers) {
+                wave.iter().try_for_each(check)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn try_verify_recovered_window(
+        &self,
+        inode: InodeId,
+        wave: &[ContentChunkRef],
+        workers: &rayon::ThreadPool,
+    ) -> bool {
+        let chunks: Vec<_> = wave.iter().filter(|chunk| !chunk.is_hole()).collect();
+        if chunks.len() < 2 {
+            return false;
+        }
+        let keys: Vec<_> = chunks
+            .iter()
+            .map(|chunk| {
+                let key = self
+                    .keyspace
+                    .content_chunk(inode, chunk.data_version, chunk.chunk_index);
+                let plain_len = CONTENT_CHUNK_MAGIC.len() as u64 + 36 + u64::from(chunk.len);
+                (key, chunk.placement_receipt_generation, plain_len)
+            })
+            .collect();
+        let Ok(Some(plan)) = self.pool.prepare_member_reads(&keys) else {
+            return false;
+        };
+        plan.read_map(Some(workers), |i, bytes, _receipt| {
+            // Some policy layouts need a second current Pool read. Worker
+            // threads never enter Pool ownership: redirects fall back.
+            try_validate_chunk_bytes_with_get(inode, chunks[i], &bytes, |_| Ok(None))
+                .is_ok_and(|chunk| chunk.is_some())
+        })
+        .is_some_and(|rows| rows.into_iter().all(|row| matches!(row, Ok(true))))
     }
 
     fn read_chunk_with_redirect(

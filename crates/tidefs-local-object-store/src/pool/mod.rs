@@ -2144,6 +2144,7 @@ impl PreparedMemberReads {
 #[derive(Debug)]
 pub struct Pool {
     config: PoolConfig,
+    worker_budget: crate::worker_budget::WorkerBudget,
     #[cfg(any(feature = "distributed-repair", test))]
     parity_workers: parity_workers::ParityWorkers,
     properties: PoolProperties,
@@ -4000,6 +4001,7 @@ impl Pool {
             canonical_root_selection_uncertain: false,
             #[cfg(any(feature = "distributed-repair", test))]
             parity_workers: parity_workers::ParityWorkers::with_budget(options.worker_budget.clone()),
+            worker_budget: options.worker_budget.clone(),
             raw_store_mutation_allowed,
             pending_device_removal: None,
             pending_removal_space_projection: None,
@@ -4759,6 +4761,7 @@ impl Pool {
             canonical_root_selection_uncertain: false,
             #[cfg(any(feature = "distributed-repair", test))]
             parity_workers: parity_workers::ParityWorkers::with_budget(options.worker_budget.clone()),
+            worker_budget: options.worker_budget.clone(),
             raw_store_mutation_allowed,
             pending_device_removal: None,
             pending_removal_space_projection: None,
@@ -4863,6 +4866,11 @@ impl Pool {
     #[must_use]
     pub fn is_locked(&self) -> bool {
         self.locked
+    }
+
+    /// Admission shared by bounded extra workers on this Pool and host.
+    pub fn worker_budget(&self) -> &crate::worker_budget::WorkerBudget {
+        &self.worker_budget
     }
 
     /// The exact topology configuration used to open this Pool.

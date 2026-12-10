@@ -12,7 +12,9 @@ use tidefs_reclaim_queue_core::BPlusTreeReclaimQueue;
 use tidefs_types_vfs_core::InodeId;
 
 use crate::constants::*;
-use crate::content::{MountedContentReadAuthority, PublicationChunkEvidence};
+use crate::content::{
+    ContentVerificationWorkers, MountedContentReadAuthority, PublicationChunkEvidence,
+};
 use crate::decode_content_layout;
 #[cfg(test)]
 use crate::dedup::DedupIndex;
@@ -970,7 +972,8 @@ pub(crate) fn persist_state_with_pool_at_transaction_until_boundary(
         .values()
         .filter(|inode| inode.is_file_like())
         .map(|inode| {
-            let entries = checked_pool_content_manifest_entries(pool, inode, keyspace, None, None)?;
+            let entries =
+                checked_pool_content_manifest_entries(pool, inode, keyspace, None, None, None)?;
             Ok((inode.inode_id, entries))
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
@@ -1233,8 +1236,9 @@ pub(crate) fn transaction_manifest_entries_for_pool_content_in_keyspace(
     pool: &Pool,
     inode: &InodeRecord,
     keyspace: FilesystemObjectKeyspace,
+    workers: &ContentVerificationWorkers,
 ) -> Result<Vec<TransactionManifestEntry>> {
-    checked_pool_content_manifest_entries(pool, inode, keyspace, None, None)
+    checked_pool_content_manifest_entries(pool, inode, keyspace, None, None, Some(workers))
 }
 
 fn checked_pool_content_manifest_entries(
@@ -1243,6 +1247,7 @@ fn checked_pool_content_manifest_entries(
     keyspace: FilesystemObjectKeyspace,
     prior_manifest: Option<&TransactionManifestIndex<'_>>,
     mut chunk_evidence: Option<&mut PublicationChunkEvidence>,
+    recovery_workers: Option<&ContentVerificationWorkers>,
 ) -> Result<Vec<TransactionManifestEntry>> {
     if inode.size == 0 {
         return Ok(Vec::new());
@@ -1266,6 +1271,9 @@ fn checked_pool_content_manifest_entries(
         checksum: checksum64(&content_bytes),
     }];
     if let ContentLayout::Chunked(manifest) = layout {
+        if let Some(workers) = recovery_workers {
+            authority.verify_recovered_chunks(&manifest, workers)?;
+        }
         for chunk_ref in &manifest.chunks {
             if chunk_ref.is_hole() {
                 continue;
@@ -1283,7 +1291,7 @@ fn checked_pool_content_manifest_entries(
                 let retained = prior_manifest
                     .and_then(|prior| prior.entry(entry.object_key)) == Some(&entry);
                 evidence.verify(&authority, manifest.inode_id, chunk_ref, retained)?;
-            } else {
+            } else if recovery_workers.is_none() {
                 authority.read_chunk(manifest.inode_id, chunk_ref)?;
             }
             entries.push(entry);
@@ -1464,6 +1472,7 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
                             keyspace,
                             prior_manifest,
                             chunk_evidence.as_deref_mut(),
+                            None,
                         )?),
                     }
                 }

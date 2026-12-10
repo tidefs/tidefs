@@ -2173,7 +2173,7 @@ pub struct PoolDatasetOwner {
     secondary_mountpoints: BTreeMap<[u8; 16], String>,
     idle_reclaim: bool,
     write_chunk_workers: content::WriteChunkWorkers,
-    scrub_workers: scrub::ScrubRepairWorkers,
+    scrub_workers: content::ContentVerificationWorkers,
     worker_budget: WorkerBudget,
 }
 
@@ -5890,7 +5890,7 @@ impl PoolDatasetOwner {
             filesystem: Box::new(filesystem),
             parked_filesystems: BTreeMap::new(),
             write_chunk_workers: content::WriteChunkWorkers::with_budget(options.worker_budget.clone()),
-            scrub_workers: scrub::ScrubRepairWorkers::new(options.worker_budget.clone()),
+            scrub_workers: content::ContentVerificationWorkers::new(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
             secondary_mountpoints: BTreeMap::new(),
             idle_reclaim: false,
