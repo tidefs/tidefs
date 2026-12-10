@@ -1049,6 +1049,100 @@ fn mounted_capacity_combines_dataset_accounting_with_live_pool_capacity() {
 }
 
 #[test]
+fn catalog_only_property_publication_preserves_the_selected_filesystem_root() {
+    if let Some(root) = requested_intent_replay_crash_root("catalog-only-publish") {
+        let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open");
+        fs.stop_background_scheduler();
+        fs.set_auto_commit(false).expect("manual filesystem commits");
+        fs.create_dir("/committed", 0o755).expect("create baseline directory");
+        fs.commit().expect("select baseline directory");
+        let before = fs.selected_committed_root_summary().expect("selected baseline");
+        fs.create_dir("/unselected", 0o755).expect("stage another directory");
+        assert_eq!(fs.selected_committed_root_summary().unwrap(), before);
+        let mut props = fs.dataset_catalog().get_properties("root").unwrap_or_default();
+        props.set_local(
+            PropertyKey::new(tidefs_dataset_properties::SPACE_QUOTA_PROPERTY_NAME),
+            PropertyValue::Size(u64::from(content_chunk_size()) * 4),
+        );
+        fs.dataset_catalog_mut().unwrap().set_properties("root", &props).expect("stage quota");
+        fs.persist_dataset_catalog().expect("persist catalog property");
+        assert_eq!(
+            fs.selected_committed_root_summary().unwrap(),
+            before,
+            "catalog-only publication must not select dirty filesystem metadata",
+        );
+        std::process::exit(0);
+    }
+    let root = tempfile::tempdir().expect("fixture directory");
+    spawn_intent_replay_crash_stage(
+        "tests::catalog_only_property_publication_preserves_the_selected_filesystem_root",
+        "catalog-only-publish",
+        root.path(),
+    );
+    // Inspect the selected root without replaying namespace intents that
+    // were not part of the property publication.
+    let reopened = LocalFileSystem::open_with_allocator_policy_and_root_authentication_key(
+        root.path(),
+        LocalFileSystemOpenConfig {
+            options: options(),
+            allocator_policy: LocalStorageAllocatorPolicy::default(),
+            root_authentication_key: RootAuthenticationKey::demo_key(),
+            encryption: None,
+            compression: None,
+            log_device_device_path: None,
+            recovery_policy: RecoveryPolicy::ReadOnly,
+            block_devices: None,
+        },
+    ).expect("open the selected filesystem without replay");
+    assert_eq!(reopened.space_counters().quota_bytes, u64::from(content_chunk_size()) * 4);
+    assert!(reopened.stat("/committed").is_ok());
+    assert!(matches!(reopened.stat("/unselected"), Err(FileSystemError::NotFound { .. })));
+}
+
+#[test]
+fn uncertain_catalog_property_save_fences_owner_without_selecting_dirty_filesystem() {
+    let root = tempfile::tempdir().unwrap();
+    let open = || LocalFileSystem::open_with_root_authentication_key(
+        root.path(), options(), RootAuthenticationKey::demo_key(),
+    );
+    let mut fs = open().unwrap();
+    fs.stop_background_scheduler();
+    fs.create_file("/stable", 0o644).unwrap();
+    fs.write_file("/stable", 0, b"stable bytes").unwrap();
+    fs.fsync_file("/stable").unwrap();
+    fs.set_auto_commit(false).unwrap();
+    fs.create_dir("/dirty", 0o755).unwrap();
+    let old = fs.selected_committed_root_summary().unwrap();
+    let mut props = fs.dataset_catalog().get_properties("root").unwrap();
+    let key = PropertyKey::new(tidefs_dataset_properties::SPACE_QUOTA_PROPERTY_NAME);
+    props.set_local(key, PropertyValue::Size(u64::from(content_chunk_size()) * 4));
+    fs.dataset_catalog_mut().unwrap().set_properties("root", &props).unwrap();
+    fs.store.fail_next_root_sync_for_test(std::io::Error::from_raw_os_error(5));
+    assert!(matches!(fs.persist_dataset_catalog(), Err(FileSystemError::PublishOutcomeUncertain { .. })));
+    assert_eq!(fs.selected_committed_root_summary().unwrap(), old);
+    assert!(matches!(fs.persist_dataset_catalog(), Err(FileSystemError::MutationRequiresReopen { .. })));
+    fs.recovery_policy = RecoveryPolicy::ReadOnly;
+    drop(fs);
+
+    let mut selected = LocalFileSystem::open_with_allocator_policy_and_root_authentication_key(
+        root.path(),
+        LocalFileSystemOpenConfig {
+            options: options(),
+            allocator_policy: LocalStorageAllocatorPolicy::default(),
+            root_authentication_key: RootAuthenticationKey::demo_key(),
+            encryption: None,
+            compression: None,
+            log_device_device_path: None,
+            recovery_policy: RecoveryPolicy::ReadOnly,
+            block_devices: None,
+        },
+    ).expect("inspect whichever catalog copy was selected without replaying intents");
+    assert_eq!(selected.selected_committed_root_summary().unwrap(), old);
+    assert_eq!(selected.read_file("/stable").unwrap(), b"stable bytes");
+    assert!(matches!(selected.stat("/dirty"), Err(FileSystemError::NotFound { .. })));
+}
+
+#[test]
 fn mounted_space_quota_inherits_and_refuses_growth_before_mutation() {
     let root = temp_root("mounted-space-quota-inherited");
     let chunk_bytes = content_chunk_size() as u64;
@@ -12920,7 +13014,7 @@ fn root_dataset_catalog_id_matches_mounted_dataset_id() {
 }
 
 #[test]
-fn root_dataset_catalog_id_mismatch_fails_closed() {
+fn catalog_publication_refuses_replacing_mounted_id_without_its_root() {
     let root = temp_root("root-dataset-id-mismatch");
 
     {
@@ -12930,6 +13024,7 @@ fn root_dataset_catalog_id_mismatch_fails_closed() {
             RootAuthenticationKey::demo_key(),
         )
         .expect("open fs");
+        let selected = fs.selected_committed_root_summary().expect("selected root before edit");
         fs.dataset_catalog_mut()
             .expect("access dataset catalog")
             .destroy("root")
@@ -12946,26 +13041,29 @@ fn root_dataset_catalog_id_mismatch_fails_closed() {
                 SyncGuarantee::default(),
             )
             .expect("create mismatched root catalog entry");
-        fs.persist_dataset_catalog()
-            .expect("persist mismatched root catalog");
+        assert!(matches!(
+            fs.persist_dataset_catalog(),
+            Err(FileSystemError::PoolRuntime(tidefs_pool_runtime::PoolRuntimeError::CorruptRoot(
+                "catalog entry has no typed semantic root",
+            ))),
+        ));
+        assert!(!fs.mutation_requires_reopen());
+        assert_eq!(fs.selected_committed_root_summary().unwrap(), selected);
+        fs.store.discard_metadata_candidate();
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
     }
 
-    let result = LocalFileSystem::open_with_root_authentication_key(
+    let mut reopened = LocalFileSystem::open_with_root_authentication_key(
         &root,
         options(),
         RootAuthenticationKey::demo_key(),
+    ).expect("reopen the unaffected selected composition");
+    assert_eq!(
+        reopened.dataset_catalog().lookup("root").expect("selected root dataset"),
+        tidefs_pool_runtime::ROOT_DATASET_ID,
     );
-    match result {
-        Err(FileSystemError::CorruptState { reason }) => {
-            assert!(
-                reason.contains("root dataset catalog id differs"),
-                "{reason}"
-            );
-        }
-        Ok(_) => panic!("root dataset catalog mismatch must fail closed"),
-        Err(other) => panic!("unexpected error: {other:?}"),
-    }
-
+    reopened.recovery_policy = RecoveryPolicy::ReadOnly;
+    drop(reopened);
     cleanup(&root);
 }
 

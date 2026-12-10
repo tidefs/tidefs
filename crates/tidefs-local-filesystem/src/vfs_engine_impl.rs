@@ -4765,7 +4765,7 @@ impl PoolDatasetOwner {
         // Always turn the complete ring: a resumed removal may have crashed
         // after publishing only a prefix.
         for _ in 0..crate::constants::FILESYSTEM_ROOT_SLOT_COUNT {
-            self.persist_dataset_catalog()?;
+            self.republish_filesystem_root_for_device_reconciliation()?;
         }
         self.store.pool_mut().sync_all()?;
 
@@ -4875,7 +4875,7 @@ impl PoolDatasetOwner {
         self.reconcile_relocated_content_receipts()?;
         self.store.pool_mut().sync_all()?;
         for _ in 0..crate::constants::FILESYSTEM_ROOT_SLOT_COUNT {
-            self.persist_dataset_catalog()?;
+            self.republish_filesystem_root_for_device_reconciliation()?;
         }
         self.store.pool_mut().sync_all()?;
 
@@ -4972,7 +4972,7 @@ impl PoolDatasetOwner {
             self.reconcile_relocated_content_receipts()?;
             self.store.pool_mut().sync_all()?;
             for _ in 0..crate::constants::FILESYSTEM_ROOT_SLOT_COUNT {
-                self.persist_dataset_catalog()?;
+                self.republish_filesystem_root_for_device_reconciliation()?;
             }
             self.store.pool_mut().sync_all()?;
 
@@ -22825,7 +22825,7 @@ mod tests {
                         .expect("commit historical repair fixture independently");
                 }
                 for _ in 0..3 {
-                    fs.persist_dataset_catalog()
+                    fs.republish_filesystem_root_for_device_reconciliation()
                         .expect("advance transaction identity without a logical mutation");
                 }
                 let committed = fs
