@@ -19,7 +19,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use crate::{budget_category_for_cache_level, BudgetCategory, CacheBudgetLevel, Governor};
+use crate::{budget_category_for_cache_level, BudgetCategory, BudgetPartitionKey, CacheBudgetLevel, Governor};
 
 // ── PathLookupKey ───────────────────────────────────────────────────────
 
@@ -158,7 +158,8 @@ pub struct PathLookupCache<V: Clone> {
     /// Aggregated statistics.
     stats: PathLookupCacheStats,
     /// Optional resource governor for L4 path/dentry metadata accounting.
-    governor: Option<Governor>,
+    governor: Option<(Governor, Option<BudgetPartitionKey>)>,
+    bypass: bool,
 }
 
 impl<V: Clone> PathLookupCache<V> {
@@ -180,6 +181,7 @@ impl<V: Clone> PathLookupCache<V> {
             negative_ttl: Duration::from_secs(5),
             stats: PathLookupCacheStats::default(),
             governor: None,
+            bypass: false,
         }
     }
 
@@ -188,7 +190,16 @@ impl<V: Clone> PathLookupCache<V> {
     /// Positive and negative path lookup entries are L4 namespace metadata and
     /// are charged through the centralized mapping as [`BudgetCategory::MetaCache`].
     pub fn set_governor(&mut self, governor: Governor) {
-        self.governor = Some(governor);
+        self.clear();
+        self.bypass = false;
+        self.governor = Some((governor, None));
+    }
+
+    /// Share a mounted dataset's inode budget. Set this before serving lookups.
+    pub fn set_inode_budget(&mut self, governor: Governor, dataset: BudgetPartitionKey) {
+        self.clear();
+        self.bypass = governor.partition_limit(dataset, BudgetCategory::InodeState) == 0;
+        self.governor = Some((governor, Some(dataset)));
     }
 
     /// Set the TTL for negative (ENOENT) cache entries.
@@ -267,6 +278,9 @@ impl<V: Clone> PathLookupCache<V> {
     /// on miss or expiry. Expired entries are removed eagerly.
     /// On hit, the entry is moved to the MRU position.
     pub fn get(&mut self, parent_ino: u64, name: &[u8]) -> Option<&PathLookupEntry<V>> {
+        if self.bypass {
+            return None;
+        }
         let key = PathLookupKey::new(parent_ino, name);
         let pos_hit = !self.positive_expired_or_absent(&key);
 
@@ -339,6 +353,9 @@ impl<V: Clone> PathLookupCache<V> {
     ///
     /// Also removes any matching negative entry (the file now exists).
     pub fn insert(&mut self, parent_ino: u64, name: &[u8], ino: u64, generation: u64, value: V) {
+        if self.bypass {
+            return;
+        }
         let key = PathLookupKey::new(parent_ino, name);
 
         // Clear any negative entry for this key — the file now exists.
@@ -374,6 +391,9 @@ impl<V: Clone> PathLookupCache<V> {
     /// Uses the configured negative TTL.  Removes any matching positive
     /// entry if one exists.
     pub fn insert_negative(&mut self, parent_ino: u64, name: &[u8]) {
+        if self.bypass {
+            return;
+        }
         let key = PathLookupKey::new(parent_ino, name);
 
         // Remove any stale positive entry for this key.
@@ -400,7 +420,7 @@ impl<V: Clone> PathLookupCache<V> {
     /// Invalidate a specific `(parent_ino, name)` entry in both caches.
     pub fn invalidate_child(&mut self, parent_ino: u64, name: &[u8]) {
         let key = PathLookupKey::new(parent_ino, name);
-        let had_positive = self.remove_positive_entry(&key).is_some();
+        let had_positive = self.remove_positive_entry(&key);
         let had_negative = self.remove_negative_entry(&key);
         if had_positive || had_negative {
             self.stats.invalidations += 1;
@@ -465,10 +485,10 @@ impl<V: Clone> PathLookupCache<V> {
                     .map(Self::negative_budget_bytes),
             )
             .sum();
+        self.entries = HashMap::new();
+        self.lru_order = VecDeque::new();
+        self.negative_entries = HashMap::new();
         self.release_budget(released);
-        self.entries.clear();
-        self.lru_order.clear();
-        self.negative_entries.clear();
     }
 
     // ── Statistics ──────────────────────────────────────────────────────
@@ -513,9 +533,9 @@ impl<V: Clone> PathLookupCache<V> {
     /// Move `key` to the MRU end of the LRU order.
     fn touch_lru(&mut self, key: &PathLookupKey) {
         if let Some(pos) = self.lru_order.iter().position(|k| k == key) {
-            self.lru_order.remove(pos);
+            let key = self.lru_order.remove(pos).expect("located LRU entry");
+            self.lru_order.push_back(key);
         }
-        self.lru_order.push_back(key.clone());
     }
 
     /// Remove `key` from the LRU order if present.
@@ -526,9 +546,15 @@ impl<V: Clone> PathLookupCache<V> {
     }
 
     /// Evict the LRU positive entry (front of the deque).
-    fn evict_one(&mut self) -> Option<PathLookupEntry<V>> {
-        let key = self.lru_order.pop_front()?;
-        self.remove_positive_entry(&key)
+    fn evict_one(&mut self) {
+        if let Some(key) = self.lru_order.pop_front() {
+            let weight = Self::positive_budget_bytes(&key);
+            let removed = self.entries.remove(&key).is_some();
+            drop(key);
+            if removed {
+                self.release_budget(weight);
+            }
+        }
     }
 
     fn budget_category() -> BudgetCategory {
@@ -536,32 +562,44 @@ impl<V: Clone> PathLookupCache<V> {
     }
 
     fn positive_budget_bytes(key: &PathLookupKey) -> u64 {
-        (std::mem::size_of::<PathLookupEntry<V>>() + key.name.len()) as u64
+        // The map and LRU each hold their own key and name buffer.
+        (std::mem::size_of::<PathLookupEntry<V>>()
+            + 2 * (std::mem::size_of::<PathLookupKey>() + key.name.len())) as u64
     }
 
     fn negative_budget_bytes(key: &PathLookupKey) -> u64 {
-        (std::mem::size_of::<Instant>() + key.name.len()) as u64
+        (std::mem::size_of::<Instant>() + std::mem::size_of::<PathLookupKey>() + key.name.len()) as u64
     }
 
     fn admit_budget(&mut self, bytes: u64) -> bool {
-        if let Some(ref governor) = self.governor {
-            return governor.admit(Self::budget_category(), bytes).is_ok();
+        match &self.governor {
+            Some((governor, Some(dataset))) => governor
+                .admit_for_partition(*dataset, BudgetCategory::InodeState, bytes)
+                .is_ok(),
+            Some((governor, None)) => governor.admit(Self::budget_category(), bytes).is_ok(),
+            None => true,
         }
-        true
     }
 
     fn release_budget(&self, bytes: u64) {
-        if let Some(ref governor) = self.governor {
-            governor.release(Self::budget_category(), bytes);
+        if bytes == 0 {
+            return;
+        }
+        match &self.governor {
+            Some((governor, Some(dataset))) => {
+                governor.release_for_partition(*dataset, BudgetCategory::InodeState, bytes);
+            }
+            Some((governor, None)) => governor.release(Self::budget_category(), bytes),
+            None => (),
         }
     }
 
-    fn remove_positive_entry(&mut self, key: &PathLookupKey) -> Option<PathLookupEntry<V>> {
-        let removed = self.entries.remove(key);
-        if removed.is_some() {
+    fn remove_positive_entry(&mut self, key: &PathLookupKey) -> bool {
+        let removed = self.entries.remove(key).is_some();
+        self.unlink_lru(key);
+        if removed {
             self.release_budget(Self::positive_budget_bytes(key));
         }
-        self.unlink_lru(key);
         removed
     }
 
@@ -571,6 +609,14 @@ impl<V: Clone> PathLookupCache<V> {
             self.release_budget(Self::negative_budget_bytes(key));
         }
         removed
+    }
+}
+
+impl<V: Clone> Drop for PathLookupCache<V> {
+    fn drop(&mut self) {
+        if self.governor.is_some() {
+            self.clear();
+        }
     }
 }
 

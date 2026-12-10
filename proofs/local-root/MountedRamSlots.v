@@ -144,3 +144,16 @@ Theorem attribute_expiry_keeps_inode_charge inode kept expired :
 Proof. lia. Qed.
 Print Assumptions attribute_admission_preserves_dataset_cap.
 Print Assumptions attribute_expiry_keeps_inode_charge.
+
+(* Name replies spend the same dataset credit as inode and attribute
+   records. An invalidation returns only the removed name's weight. *)
+Theorem name_invalidation_preserves_other_charges inode attr names weight :
+  inode + attr + (names + weight) - weight = inode + attr + names.
+Proof. lia. Qed.
+
+Theorem name_admission_preserves_dataset_cap cap inode attr names weight :
+  inode + attr + names <= cap ->
+  inode + attr + admit_attribute cap (inode + attr) names weight <= cap.
+Proof. apply attribute_admission_preserves_dataset_cap. Qed.
+Print Assumptions name_invalidation_preserves_other_charges.
+Print Assumptions name_admission_preserves_dataset_cap.

@@ -53,6 +53,7 @@ use fuser::{
 use tidefs_background_scheduler::{BackgroundScheduler, BackgroundService};
 use tidefs_cache_core::page_cache::PageCache;
 use tidefs_cache_core::path_lookup_cache::PathLookupCache;
+use tidefs_cache_core::{BudgetCategory::InodeState, BudgetPartitionKey};
 use tidefs_cache_core::{BackpressureSignal, BudgetCategory, Governor, GovernorConfig};
 use tidefs_permission::{
     check_access, InodeAttr as PermissionInodeAttr, MountIdentity, PosixAclEntry, ACCESS_EXECUTE,
@@ -1104,6 +1105,8 @@ struct NegativeLookupCache {
     max_entries: usize,
     /// Default TTL in nanoseconds for new entries.
     default_ttl_ns: u64,
+    budget: Option<(tidefs_cache_core::Governor, BudgetPartitionKey)>,
+    bypass: bool,
 }
 
 impl NegativeLookupCache {
@@ -1113,12 +1116,48 @@ impl NegativeLookupCache {
             entries: Vec::with_capacity(max_entries.min(64)),
             max_entries,
             default_ttl_ns: default_ttl.as_nanos() as u64,
+            budget: None,
+            bypass: false,
+        }
+    }
+
+    fn set_inode_budget(&mut self, governor: tidefs_cache_core::Governor, dataset: BudgetPartitionKey) {
+        self.clear();
+        self.bypass = governor.partition_limit(dataset, InodeState) == 0;
+        self.budget = Some((governor, dataset));
+    }
+
+    fn weight(name: &[u8]) -> u64 {
+        (std::mem::size_of::<(u64, Vec<u8>, u64)>() + name.len()) as u64
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(&(u64, Vec<u8>, u64)) -> bool) {
+        let mut released = 0;
+        self.entries.retain(|entry| {
+            if keep(entry) {
+                true
+            } else {
+                released += Self::weight(&entry.1);
+                false
+            }
+        });
+        self.release(released);
+    }
+
+    fn release(&self, bytes: u64) {
+        if bytes != 0 {
+            if let Some((governor, dataset)) = &self.budget {
+                governor.release_for_partition(*dataset, InodeState, bytes);
+            }
         }
     }
 
     /// Return `true` if `(parent_ino, name)` has a non-expired negative
     /// cache entry, `false` otherwise.  Expired entries are pruned eagerly.
     fn check(&mut self, parent_ino: u64, name: &[u8], now_ns: u64) -> bool {
+        if self.bypass {
+            return false;
+        }
         self.prune_expired(now_ns);
         self.entries
             .iter()
@@ -1128,41 +1167,65 @@ impl NegativeLookupCache {
     /// Insert a negative entry with the default TTL.
     /// If the cache is full the oldest entry is evicted.
     fn insert(&mut self, parent_ino: u64, name: &[u8], now_ns: u64) {
-        // De-duplicate: remove any existing entry for the same key.
-        self.entries
-            .retain(|(p, n, _)| !(*p == parent_ino && n == name));
-        if self.entries.len() >= self.max_entries {
-            // Evict oldest (front of FIFO vec).
-            self.entries.remove(0);
+        if self.bypass || self.max_entries == 0 {
+            return;
         }
-        self.entries
-            .push((parent_ino, name.to_vec(), now_ns + self.default_ttl_ns));
+        let entry = if let Some(at) = self.entries.iter().position(|(p, n, _)| *p == parent_ino && n == name) {
+            // Move the existing name to the FIFO tail without adding a charge.
+            let mut entry = self.entries.remove(at);
+            entry.2 = now_ns + self.default_ttl_ns;
+            entry
+        } else {
+            if self.entries.len() >= self.max_entries {
+                let (_, name, _) = self.entries.remove(0);
+                let weight = Self::weight(&name);
+                drop(name);
+                self.release(weight);
+            }
+            if let Some((governor, dataset)) = &self.budget {
+                if governor.admit_for_partition(*dataset, InodeState, Self::weight(name)).is_err() {
+                    return;
+                }
+            }
+            (parent_ino, name.to_vec(), now_ns + self.default_ttl_ns)
+        };
+        self.entries.push(entry);
     }
 
     /// Invalidate a specific `(parent_ino, name)` entry.
     fn invalidate_child(&mut self, parent_ino: u64, name: &[u8]) {
-        self.entries
-            .retain(|(p, n, _)| !(*p == parent_ino && n == name));
+        self.retain(|(p, n, _)| !(*p == parent_ino && n == name));
     }
 
     /// Invalidate all entries for a given parent directory.
     fn invalidate_parent_dir(&mut self, parent_ino: u64) {
-        self.entries.retain(|(p, _, _)| *p != parent_ino);
+        self.retain(|(p, _, _)| *p != parent_ino);
     }
 
     fn clear(&mut self) {
-        self.entries.clear();
+        let entries = std::mem::take(&mut self.entries);
+        let bytes = entries.iter().map(|(_, name, _)| Self::weight(name)).sum();
+        drop(entries);
+        self.release(bytes);
     }
 
     /// Remove all expired entries.
     fn prune_expired(&mut self, now_ns: u64) {
-        self.entries.retain(|(_, _, expiry)| *expiry > now_ns);
+        self.retain(|(_, _, expiry)| *expiry > now_ns);
     }
 
     /// Return the current number of cached entries.
     #[cfg(test)]
     fn len(&self) -> usize {
         self.entries.len()
+    }
+}
+
+impl Drop for NegativeLookupCache {
+    fn drop(&mut self) {
+        if self.budget.is_some() {
+            self.clear();
+        }
     }
 }
 
@@ -3743,6 +3806,14 @@ impl FuseVfsAdapter {
     ) -> Self {
         let (governor, dataset) = owner.read_cache_budget();
         self.getattr_cache.lock().unwrap().set_budget(governor.clone(), dataset);
+        self.path_lookup_cache
+            .lock()
+            .unwrap()
+            .set_inode_budget(governor.clone(), dataset);
+        self.negative_cache
+            .lock()
+            .unwrap()
+            .set_inode_budget(governor.clone(), dataset);
         self.retain_payload = self.page_cache.lock().unwrap().set_budget(governor, dataset);
         self
     }
