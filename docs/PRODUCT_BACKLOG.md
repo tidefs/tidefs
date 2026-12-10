@@ -14600,11 +14600,31 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
-**Taken — session six, held sibling during standalone ublk signal shutdown.**
-Check the standalone original and its named siblings against open Linux clients
-on safe-stop kernels. Do not force-stop a sibling or release the Pool while it
-has an opener. Use the existing sibling recovery check. This does not claim
-mounted owner lifecycle, explicit volume detach, or startup admission.
+**Standalone sibling disks stay live while Linux refuses their stop.**
+The installed `de4914ab8` control removed a sibling with an open descriptor
+when the original owner received `SIGTERM`. `9930419d9` makes each sibling
+on a safe-stop kernel wait for its own `TRY_STOP_DEV` before draining. An
+original disk's successful stop does not authorize removal of a sibling.
+The Pool still needs clean close results from all its attachments.
+
+The exact default Nix install from `0b1dc56176e34252e242311191d57fab4f734935`
+(CLI SHA-256 `4b66e796d59949a07154c8bd7a0ceb3354ee51cd425e9691e3f680786aa33e48`)
+passed the [sibling recovery and close-error checks](../validation/power-cut/README.md#standalone-named-ublk-siblings)
+on Linux `7.0.0-44-generic`. The corrected host runner waits for live Pool
+status, not just for the kernel node, and allows more time for the existing
+two-carrier guest. The sibling kept the same disk sequence, synced a direct
+write through the descriptor held before `SIGTERM`, and closed cleanly once
+it was released. A fresh guest recovered both volumes exactly. A separate
+injected final member sync failure reached both foreground commands, left the
+Pool `ACTIVE`, and recovered both volumes in a new guest. The single-disk
+raw inventory fence and signal-shutdown check also passed.
+
+[`PoolUblkRecovery.v`](../proofs/host-device/PoolUblkRecovery.v) checks the
+sibling stop and clean-close order assuming Linux safe-stop exclusion. This
+does not change mounted owner shutdown or the durable-write protocol.
+Recovery and close-error log SHA-256 respectively:
+`70cf1a9a6a5adf8d613d4008ba88445f833209da3be052746e7cf7729975b2fb`,
+`539620e7b63652e06691474033e3c392667978dc24ecccbf58fd7b9e14f7902b`.
 
 **Foreground standalone ublk keeps serving while signal shutdown is busy.**
 The installed `d96360d00` control removed the disk after `SIGTERM` even with
