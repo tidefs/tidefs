@@ -4868,9 +4868,18 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
-**Taken — snajpagent, rebake fresh-range witness:** test whether an
-ordinary mounted write reaches the retired signed source with a fresh
-record sequence. No raw geometry or `generic/077` changes.
+**Rebake source-range reuse, private Linux FUSE trial:** on separate
+64 MiB raw singleton fixtures, the workload repeatedly overwrote and
+synced the same 1 MiB file. After snapshot release, two fresh records in
+one mounted write covered 130,847 of the old source frame's 131,340 bytes.
+Both fresh sequences, locations, and file bytes survived owner kill and
+read-only reopen; the old source remained absent. The retained arm covered
+the same addresses after relocating the old source at its original
+sequence. Both recovered the rebake destination. This proves partial
+overlap, not exact-frame replacement, an active-reader fence, power-cut
+recovery, or performance. Private runner: `tidefs/tidefs@76680fb4e`.
+Report SHA-256:
+`5b987e90706240506a94ed42155b8bf8cf60e98b201cc1227a445eb28038842d`.
 
 **Rebake source retirement, private Linux FUSE trial:** on separate
 64 MiB loop members, the retained snapshot kept the exact source chunk

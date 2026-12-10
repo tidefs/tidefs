@@ -1726,11 +1726,14 @@ with OpenZFS or Ceph.
 
 Treat a selected rebake replacement, a retired predecessor, and a reusable
 range as separate outcomes. An obsolete-root row or a queued delete names
-work; it is not free space. Retire only the exact old member, range, and birth.
-Resolve uncertain selection first. Check the current and retained roots,
-snapshots, and replay edges. Close new admission to the old birth under the
-owner, then wait for admitted reads, outstanding provider I/O, and trim to
-be terminal. Cancellation or an owner restart does not establish that release.
+work; it is not free space. Release only the exact old member, range, and
+birth. If a surviving root still needs the old record, the checkpoint can
+free its address only by durably selecting a verified copy that preserves
+the record identity. That is relocation, not retirement. Resolve uncertain
+selection first. Check the current and retained roots, snapshots, and
+replay edges. Close new admission to the old location under the owner,
+then wait for admitted reads, outstanding provider I/O, and trim to be
+terminal. Cancellation or an owner restart does not establish that release.
 
 Even after durable retirement, wait for the allocator to select geometry
 that exposes the range and to reserve it. If checkpoint or publication
@@ -1751,22 +1754,33 @@ both arms. Both refused the next 1 MiB write after 58 synchronized batches.
 This verifies selected inventory retirement, not a trim, a power cut, or
 an allocation over the old range.
 
-Do not budget a new move against the byte count of retired records. Use
+A follow-up kept the live set small by repeatedly overwriting the same
+1 MiB file and synchronizing each batch. With the snapshot removed, two
+fresh records from one normal mounted write covered 130,847 bytes of the
+131,340-byte old frame. Their exact locations, fresh sequences, and file
+bytes survived owner kill and read-only reopen. The old source remained
+absent. In the retained-snapshot arm, the same address overlap was safe
+because the old source was still selected elsewhere with its original
+sequence and checked receipt. Both arms recovered the rebake destination.
+The tests did not show one allocation of the exact old frame, cover the
+remaining 493 bytes with the two observed data records, or hold a reader
+across the checkpoint.
+
+Do not budget new moves against the byte count of retired records. Use
 only append credit from installed allocator geometry, after preserving the
-foreground and repair reserves. A useful reuse test must create enough
-released space to change the usable window and then witness a normal write
-at the old range with a fresh birth. Do not select or reserve it through a
+foreground and repair reserves. For evidence, intersect recovered record
+ranges with the old frame on the same member; distinguish partial coverage
+from an exact replacement. A write elsewhere, or a rise in reported free
+bytes, is not a reuse witness. Do not select or reserve space through a
 test-only allocator path.
 
-[RebakeReuse.v](../../proofs/local-root/RebakeReuse.v) checks the first reuse
-witness: a committed retirement for the exact prior allocation, no remaining
+[RebakeReuse.v](../../proofs/local-root/RebakeReuse.v) checks the stricter
+retirement-and-exact-reuse witness: committed retirement, no remaining
 reference or live I/O, selected allocator geometry, and a reservation for
-that same range with a fresh birth. It assumes the owner can establish those
-facts. The recovery test must show that an ordinary new write actually uses
-that range, then recover its exact bytes and birth as well as the unchanged
-rebake destination and retained data. An allocation elsewhere or a rise in
-reported free bytes is not this witness. Hold a retained reference and an
-admitted read in separate controls, and check refusal until each releases.
+the same range with a fresh birth. It assumes the owner can establish those
+facts. Separately test that a read admitted against the old location blocks
+overlapping allocation until the read releases, even when relocation can
+preserve the snapshot's logical record.
 
 On inexpensive hosts, keep one bounded move and do not spend foreground or
 repair reserves on retirement. At checkpoint scale, queue only funded work
