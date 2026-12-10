@@ -270,3 +270,24 @@ Qed.
 Theorem reader_projection_needs_a_committed_grant rows domain services reader source key :
   writer_may_serve (reader_projection rows domain services reader source key) false = false.
 Proof. unfold writer_may_serve. now destruct (reader_projection rows domain services reader source key). Qed.
+
+(* The colocated source and voter share a single validated deployment.
+   A valid private route selects rows, but never supplies another root or
+   service roster and never authorizes a transfer by itself. *)
+Definition source_preflight rows domain services source sink key (route_valid : bool) :=
+  if route_valid then reader_projection rows domain services source sink key
+  else None.
+
+Theorem source_preflight_uses_voter_inputs rows domain services source sink key valid d r epoch :
+  source_preflight rows domain services source sink key valid = Some (d, r, epoch) ->
+  valid = true /\ d = domain /\ r = services /\ source <> sink /\
+  exists source_epoch sink_pin,
+    rows source = Some (key, source_epoch) /\ rows sink = Some (sink_pin, epoch).
+Proof.
+  destruct valid; [|discriminate]. simpl. intro H. split; [reflexivity|].
+  now apply reader_projection_uses_exact_read_rows in H.
+Qed.
+
+Theorem source_preflight_needs_a_committed_grant rows domain services source sink key valid :
+  writer_may_serve (source_preflight rows domain services source sink key valid) false = false.
+Proof. destruct valid; [apply reader_projection_needs_a_committed_grant|reflexivity]. Qed.
