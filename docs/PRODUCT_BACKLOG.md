@@ -6874,6 +6874,13 @@ backing, physical power loss, FPGA, or matched performance.
 
 ### Exact-package M2–M4 VM run
 
+**Taken — release integration (b851), VM durability and guest reset on the
+native mount cutover package.** Reuse `tidefs/tidefs@a64cd422d` for the
+acknowledgment and interrupted-recovery cut, the mirrored Pool cut,
+and the in-flight resets of both guest interfaces. Require exact host
+readback from the same member. Keep physical cuts and final integrated
+acceptance separate.
+
 The locked Nix package at `9d1f0bd0088e359e57dd49804c6fd8ef36484318`
 installed into a fresh profile. Its CLI, virtiofs worker and both modules
 passed these histories on the flake Linux 7.0.0 host kernel with built-in
