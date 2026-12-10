@@ -83,8 +83,14 @@ fn gateway_outage_and_repair_on_one_open_device() {
     let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 128 * 4096).unwrap();
     pool.create_volume(VOL, 16384).unwrap();
     let mut data = Pages([0x4a; 12288]);
-    let floor = pool.write_volume(VOL, 0, &data.0).unwrap().generation.get();
+    let source = pool.write_volume(VOL, 0, &data.0).unwrap();
+    let captured = data.0;
     drop(pool);
+    let snapshot = [0x73; 16];
+    let floor = LocalPool::snapshot_volume_offline(&member, ID, source.generation.get(), VOL, snapshot)
+        .unwrap()
+        .generation
+        .get();
     let command = |url: &str| {
         let mut c = export_command(&member, VOL, floor, None);
         c.arg("--pack-copy-dir")
@@ -92,6 +98,8 @@ fn gateway_outage_and_repair_on_one_open_device() {
             .args([
                 "--pack-bytes",
                 "12288",
+                "--units",
+                "raw",
                 "--pack-follow",
                 "--s3-read-fallback",
                 "--s3-region",
@@ -117,7 +125,7 @@ fn gateway_outage_and_repair_on_one_open_device() {
     fs::set_permissions(&netrc, fs::Permissions::from_mode(0o600)).unwrap();
     let gw = start();
     let log = d.path().join("attach.log");
-    let (server, dev, _) = ublk::wait_for_export(Server(
+    let (server, dev, sys) = ublk::wait_for_export(Server(
         command(&url)
             .stderr(Stdio::from(File::create(&log).unwrap()))
             .spawn()
@@ -129,6 +137,8 @@ fn gateway_outage_and_repair_on_one_open_device() {
         .custom_flags(libc::O_DIRECT)
         .open(format!("/proc/self/fd/{}", dev.as_raw_fd()))
         .unwrap();
+    let diskseq = || fs::read_to_string(sys.join("diskseq")).unwrap();
+    let original = diskseq();
     let packs = || {
         fs::read_dir(&local)
             .unwrap()
@@ -174,7 +184,7 @@ fn gateway_outage_and_repair_on_one_open_device() {
     assert!(missing.iter().all(|n| !remote.join(n).exists()));
     disk.read_exact_at(&mut got.0, 0).unwrap();
     assert_eq!(got.0, data.0);
-    let _gw = start();
+    let gw = start();
     wait(&mut || same(&missing));
     assert_eq!(missing, packs()); // no new write or pack
     for n in &missing {
@@ -183,9 +193,19 @@ fn gateway_outage_and_repair_on_one_open_device() {
     got.0.fill(0xff);
     disk.read_exact_at(&mut got.0, 0).unwrap();
     assert_eq!(got.0, data.0);
+    assert_eq!(diskseq(), original);
     drop(disk);
     drop(dev);
     stop_export(server);
+    drop(gw);
+    let reader = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
+    let recovered = reader.recover_pool(floor).unwrap();
+    assert_eq!(recovered.read_volume(VOL, 0, 12288).unwrap(), data.0);
+    assert_eq!(
+        recovered.read_volume_snapshot(VOL, snapshot, 0, 12288).unwrap(),
+        captured
+    );
+    eprintln!("same diskseq {original:?}; separate member reopen with the gateway stopped verified live and snapshot bytes");
     let text = fs::read_to_string(&log).unwrap();
     let st = text
         .lines()
