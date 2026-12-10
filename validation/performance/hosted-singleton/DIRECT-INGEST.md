@@ -188,3 +188,57 @@ the gather has issued.
 | --- | --- |
 | Fixture | `93344cfc04b951351694fbdb9c249cc1841f48f91b84468caec14b326f68c359` |
 | Two-cut and replay log | `8861a0fddd6f09e168affc1282b98c692445a1366999e2317b06e30fb07b65a6` |
+
+## Lend the empty append allocation
+
+A private Store probe reduced the two buffers' combined retained
+capacity from **50,528,225 to 33,647,616 bytes** on the first 16 MiB
+streaming batch after import. The existing append had already allocated
+33,647,616 bytes for 16,880,609 encoded bytes and tail. The control
+allocated a separate destination for the read. The candidate instead
+lent the cleared append allocation, filled it with a fresh positioned
+read, and returned it after clearing the readback index. This measures
+buffer capacity, not process RSS or other live inputs.
+
+| Eight alternating clean runs, four per arm | Separate buffers | Borrowed allocation |
+| --- | ---: | ---: |
+| Load, index and check readback, median owner CPU (ms) | 27.5 | 11.8 |
+| Load, index and check readback, median wall time (ms) | 79.6 | 51.8 |
+| Application `fsync`, median wall time (ms) | 600.1 | 629.5 |
+| Complete through `fsync`, median wall time (s) | 2.018 | 1.804 |
+
+Both arms used the same instrumented executable and fresh file-backed
+members. All eight clean runs reopened with the exact file and guard.
+One additional run per arm killed the owner after `fsync`, before
+descriptor close. Both cold read-only mounts recovered the exact file
+and guard. Each trace showed one positioned append and a fresh
+positioned read of the same 16,880,609-byte range after member
+`fdatasync`. The first cut pass stopped in the trace parser when the
+owner died in a read; the separate cut pass excluded that unfinished
+call from completed I/O counts and verified the result. These were
+owner cuts, not guest or power cuts. Variation exceeded the 5% timing
+gate; neither the local readback difference nor the end-to-end medians
+establish a performance acceptance result.
+
+The [allocation handoff model](../../../proofs/local-root/AppendReadbackScratch.v)
+keeps the allocation separate from evidence: only a complete append,
+matching barrier, and fresh verified read can supply the observation.
+Never lend storage that an unfinished append may still use. An error
+in the read or validation must discard the observation, not validate
+the old bytes. The private probe did not inject those errors or exercise
+successive large batches in one import.
+
+Test a busy mount with repeated mixed-size batches and real read faults
+before adopting the handoff. It should lower peak and retained memory on
+small hosts without letting each busy Pool hold on to its own oversized
+buffer at checkpoint scale. The observed append allocation is still
+nearly twice the encoded length. Any right-sizing must fit the
+already-admitted batch and leave the tail, barrier, checks, and selector
+unchanged. No release runtime change or new authority.
+
+| Scratch probe artifact | SHA-256 |
+| --- | --- |
+| Instrumented CLI | `b026b5aa6083732cccea47a160b796ab7c1d933181dafa0e0d704191df0404a3` |
+| Clean comparison log (also retains the first cut parser stop) | `f627cfbca4378909880a82dd6998f6381f92c790ce4d4b0f49d57713ce89a9c0` |
+| Corrected cut fixture | `41a46ae586acdd379ba22c98771f8b5585bf55a94f091f37e68c8b40fe6c029f` |
+| Two-cut log | `ff7df283a7f99e079fb28f85fa06e585e40f7e092763be48b8d211764aee1438` |

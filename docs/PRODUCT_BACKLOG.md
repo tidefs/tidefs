@@ -5684,10 +5684,13 @@ receipt; dirty close and provider-loss fencing stayed on their existing
 paths. The matched sample reduced close latency but remained well
 behind OpenZFS. See the [clean close controls and timing](../validation/performance/hosted-singleton/CLEAN-FLUSH.md).
 
-**Taken — snajpagent, direct-ingest append scratch reuse.** Check whether
-the completed raw append can lend its allocation to fresh post-barrier
-readback. Measure retained capacity and live ingest; leave authority,
-barriers, and the checkpoint continuation unchanged.
+**Completed append scratch can hold fresh readback.** In a private
+16 MiB FUSE comparison, lending the empty append allocation cut the
+two buffers' retained capacity from 48.19 to 32.09 MiB. Both owner cuts
+reopened exactly, and both traces retained the post-barrier read of the
+same byte range. Timing did not establish an end-to-end gain. Keep the
+existing path until repeated batches and failed reads qualify the
+allocation handoff. See the [scratch reuse result](../validation/performance/hosted-singleton/DIRECT-INGEST.md#lend-the-empty-append-allocation).
 
 **One bounded gather fits the captured direct-ingest batch.** On two
 disposable copies of the 16 MiB streaming member, one vectored write
