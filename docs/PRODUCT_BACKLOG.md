@@ -393,6 +393,13 @@ log SHA-256 respectively:
 `3221b1c7ed1781c05372c7046b9d6d2863d745d169f58d034741725ea5a20cad`,
 `539620e7b63652e06691474033e3c392667978dc24ecccbf58fd7b9e14f7902b`.
 
+**Taken — session six, safe-stop admission for ordinary named ublk.**
+The named local attachment must not be published on a kernel that cannot
+exclude openers during graceful stop. Refuse missing `TRY_STOP_DEV` before
+standalone Pool activation or creation of a mounted/sibling disk, and cover
+this refusal on the installed public commands. Keep emergency fencing, the
+clustered carrier, and the standalone crash-recovery format unchanged.
+
 **Mounted ublk stays usable after the attach client exits.** The installed
 `05542b580` control began draining when the foreground attach client was
 killed, even though another process still held the block device open.
