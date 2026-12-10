@@ -15992,12 +15992,18 @@ exposed no device and drained cleanly. The same-dataset owner, bypass
 reader, and successor returned exact data, reused the host cache after
 retirement, and released their grants before a writer proceeded.
 
-**Taken — session nine, block frame-source deployment:** make the
-voter-hosted RDMA frame source use its voter's already validated public
-deployment. Remove the duplicate roster and genesis and validate the
-local source credential and distinct enrolled sink before media or sockets
-open. Migrate the active Linux block replay without changing the pool-log
-wire protocol, lease or drain semantics, or the separate FUSE carrier.
+`b87eaacbe` makes the voter-hosted frame source use its voter's validated
+public deployment. There is no second roster or credential list. The
+installed package from the source cutover (`62cd22a78`, CLI SHA-256
+`8faca3ad2a94e25548a25f37bc3e83f425bbc6e1215f79e99e56d23d60d6e85d`)
+passed five focused CLI tests, including wrong source/sink roles, key and
+route refusal before journal or media open. Independent Linux kernels read
+eight exact blocks after restarting all three voters; the three-reader
+cache test returned exact data, reused the cache and released the grants
+for a writer. With the sink's receive posted but READY withheld, the source
+never sent, the sink returned `EIO` and flushed its receive, and the next
+writer read the exact two blocks and added a third. The RDMA runs used
+software RXE; physical RNICs were not qualified.
 
 **Taken — session nine, block grant return recovery:** let an operator
 replay an exact, locally checkpointed return for an enrolled block holder
