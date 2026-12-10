@@ -1510,6 +1510,28 @@ process cut. This gate was in userspace: it does not establish cancellation
 or buffer custody for a request already issued to a kernel provider, or
 qualify a new release executor.
 
+The follow-up moved the hold into Linux: only the destination body used a
+suspended read-only device-mapper alias of the same loop member. In three
+runs the controller observed the same `pread64` task, descriptor, buffer,
+offset, and length before and after logical cancellation. A mounted
+attribute request completed on the primary path while the syscall was
+blocked. The job remained in flight and the exclusive pin stayed
+unavailable. On resume, the original read returned in full, the worker
+reread its receipt, then discarded the result. The pin was available
+after collection. No further candidate read, selector write, or install
+occurred. A fresh read-only import after a process cut selected the signed
+predecessor and preserved the snapshot in all three runs.
+
+Treat cancellation as a request to discard, not evidence that the kernel
+released the buffer. A blocking worker is acceptable for this one-slot
+fixture; it is not the shared completion loop. On inexpensive hosts, keep
+one stalled request charged rather than allocating another worker to the
+same Pool. On wide hosts, isolate reservations by backing queue and keep
+the completion loop runnable. Neither choice guarantees progress on a
+shared failed queue. This trial uses one loop member, one synchronous
+syscall, and a private alias; it does not qualify a production backend,
+physical-device isolation, or performance against OpenZFS or Ceph.
+
 Two traces of the existing raw-singleton publisher separated its typed-root
 reread from the canonical Pool commit. After the reread, the commit made
 19 member reads (6,732 bytes), four writes (1,788 bytes), and five sync

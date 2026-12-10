@@ -5504,10 +5504,18 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
-**Taken — snajpagent, in-kernel rebake read drain:** hold one debited
-validation read in the Linux block path; observe cancellation, exclusive pin
-conflict, and cold recovery in the private mounted fixture. No release
-reader or new executor.
+**In-kernel rebake read drain, private Linux FUSE trial:** three runs held
+one positioned validation read on a suspended read-only alias of the same
+member. The same task, buffer, descriptor, offset, and length remained in
+`pread64` after the supervisor accepted logical cancellation. A mounted
+attribute request completed while the read was stalled. The job still
+refused a duplicate ticket and blocked the exclusive pin. After resume,
+the worker drained the original 131,244-byte read and one 493-byte receipt
+reread. It issued no next-object or final-root read. Each canceled handoff
+wrote zero sectors and reopened transaction 7 after `SIGKILL`, preserving
+the file and snapshot. This is syscall drain, not kernel abort, independent
+physical queue progress, or release executor qualification. Trace summary
+SHA-256: `1caad5339ecfa9a854ef00a80b36a3d0f5b79db5dd96908fcb18bdd04f7255fb`.
 
 **Detached bounded rebake validation, private Linux FUSE trial:** while a
 single admitted worker held a raw read pin, a mounted attribute request
