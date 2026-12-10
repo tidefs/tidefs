@@ -838,6 +838,14 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                     .map_err(map_pool_runtime_error)?
             }
             PoolVolumeOwner::Mounted(owner) => {
+                if let Some(payload) = self.volume.read_pending_export_blocks(start_block, block_count)
+                    .map_err(map_pool_runtime_error)?
+                {
+                    return Ok(BackendReadResult {
+                        completion_class: BlockVolumeCompletionClass::Completed,
+                        payload: Some(payload),
+                    });
+                }
                 let guard = owner.borrow();
                 let plan = self.volume.prepare_local_export_read(
                     guard.pool_runtime(), start_block, block_count,

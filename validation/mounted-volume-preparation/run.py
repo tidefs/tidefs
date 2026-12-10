@@ -57,8 +57,10 @@ READ_EDITS = {
     'read-trailing-zero-volume': ((6, bytes(BLOCK)),),
     'read-two-edits-volume': ((4, DIRTY_BLOCK), (6, bytes(BLOCK))),
     'read-three-edits-volume': ((4, DIRTY_BLOCK), (5, b'Y' * BLOCK), (6, bytes(BLOCK))),
+    'read-pending-volume': ((3, DIRTY_BLOCK), (4, bytes(BLOCK))),
 }
 READ_EDITS['read-four-edits-volume'] = READ_EDITS['read-three-edits-volume'] + ((7, b'X' * BLOCK),)
+READ_EDITS['read-pending-partial-volume'] = READ_EDITS['read-pending-volume']
 
 
 def leaf_writes(count):
@@ -130,6 +132,8 @@ def actor(kind, path):
             print('ready', flush=True)
             assert sys.stdin.buffer.read(1) == b'g'
             end = 8 if kind == 'read-four-edits-volume' else 7
+            if kind.startswith('read-pending-'):
+                end = 6 if kind == 'read-pending-partial-volume' else 5
             expected = bytearray(SPAN[BLOCK:(end - 2) * BLOCK])
             for edit_offset, data in edits:
                 if 3 <= edit_offset < end:
@@ -238,6 +242,7 @@ def scenario(cli, work, mode):
     clean_error = mode == 'cold-clean-error-overlap'
     fallback = mode == 'cold-fallback'
     block_read = mode.startswith('block-read-') or mixed_read
+    pending_read = mode.startswith('block-read-pending-')
     dirty_read = mode.startswith('block-read-dirty')
     zero_read = mode.startswith('block-read-zero')
     interior_read = mode.startswith('block-read-interior')
@@ -269,7 +274,9 @@ def scenario(cli, work, mode):
     zero_crossing = ZERO_CROSSING.get(zero_kind.rsplit('-', 1)[-1]) if plan_zero else None
     scan_kind = ('scan-oversized' if mode == 'scan-oversized' else
                  'scan-wide' if mode.startswith('scan-wide-') else 'scan')
-    read_kind = ('read-dirty-volume' if dirty_read else 'read-zero-volume' if zero_read
+    read_kind = ('read-pending-partial-volume' if mode == 'block-read-pending-partial'
+                 else 'read-pending-volume' if pending_read
+                 else 'read-dirty-volume' if dirty_read else 'read-zero-volume' if zero_read
                  else 'read-disjoint-volume' if disjoint_read else 'read-interior-volume' if interior_read
                  else 'read-trailing-zero-volume' if trailing_zero
                  else 'read-two-edits-volume' if mode.startswith('block-read-two-edits')
@@ -328,7 +335,7 @@ def scenario(cli, work, mode):
                                    TIDEFS_TEST_STALL_ARM=str(row / 'arm'),
                                    TIDEFS_TEST_STALL_READY=str(row / 'held'),
                                    TIDEFS_TEST_STALL_RELEASE=str(row / 'release'))
-                if block_read:
+                if block_read and not pending_read:
                     mounted_env.update(TIDEFS_TEST_STALL_READ='1', TIDEFS_TEST_STALL_READ_MIN=str(len(SPAN)))
                 if clean_error:
                     mounted_env['TIDEFS_TEST_STALL_FAIL_SYNC'] = '1'
@@ -510,7 +517,18 @@ def scenario(cli, work, mode):
             fuse = start('cold' if cold else 'file', file)
             if mixed_read:
                 writer = start('file', writer_path)
-            if gated:
+            if gated and pending_read:
+                (row / 'arm').touch(exist_ok=False)
+                go(fuse)
+                wait_until((row / 'held').exists, [fuse, owner])
+                go(block)
+                overlap = bool(select([block.stdout], [], [], 1.5)[0])
+                if overlap:
+                    assert block.stdout.readline() == b'done\n'
+                assert not select([fuse.stdout], [], [], 0)[0], 'FUSE replied before barrier release'
+                print('pending block read ' + ('overlapped the FUSE hold' if overlap else 'waited'), flush=True)
+                assert os.write(gates[''], b'g') == 1
+            elif gated:
                 (row / 'arm').touch(exist_ok=False)
                 go(block)
                 wait_until((row / 'held').exists, [block, owner])
@@ -574,7 +592,10 @@ def scenario(cli, work, mode):
             if copy or scan or plan:
                 assert select([block.stdout], [], [], 10)[0]
                 assert block.stdout.readline() == b'written\n'
-            done(block)
+            if pending_read and gated and overlap:
+                assert block.wait(timeout=15) == 0
+            else:
+                done(block)
             if not dual:
                 done(fuse)
             export()
@@ -680,6 +701,8 @@ if __name__ == '__main__':
                                              'block-read-two-edits-plain', 'block-read-three-edits',
                                              'block-read-three-edits-overlap', 'block-read-three-edits-plain',
                                              'block-read-four-edits',
+                                             'block-read-pending-serial', 'block-read-pending-overlap',
+                                             'block-read-pending-partial', 'block-read-pending-plain',
                                              'block-read-disjoint-overlap',
                                              'block-read-pair-serial', 'block-read-pair-overlap',
                                              'block-read-pair-gap', 'block-read-pair-gap-overlap',

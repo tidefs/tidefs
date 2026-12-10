@@ -3539,6 +3539,38 @@ impl PoolVolume {
         Ok(LocalExportBlockRead::Complete(bytes))
     }
 
+    /// Read a bounded same-leaf range using only this live export's admitted
+    /// edits. Missing edits (unlike tombstones) require the authenticated path.
+    pub fn read_pending_export_blocks(
+        &self,
+        start_block: u64,
+        block_count: u64,
+    ) -> Result<Option<Vec<u8>>> {
+        use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
+        let (offset, len) = self.read_bounds(start_block, block_count)?;
+        let within = offset % VOLUME_CHUNK_SIZE;
+        if self.export_pin.is_none() || len == 0 || len > PAYLOAD_BLOCKS * BLOCK
+            || within + len > VOLUME_CHUNK_SIZE
+        {
+            return Ok(None);
+        }
+        let chunk = (offset / VOLUME_CHUNK_SIZE) as u64;
+        let Some(dirty) = self.dirty_ranges.get(&chunk) else { return Ok(None); };
+        let start = (within / BLOCK) as u16;
+        let end = ((within + len) / BLOCK) as u16;
+        let edits = dirty.edits.range(start..end);
+        if edits.clone().count() != len / BLOCK {
+            return Ok(None);
+        }
+        let mut bytes = vec![0; len];
+        for ((_, edit), output) in edits.zip(bytes.chunks_exact_mut(BLOCK)) {
+            if let Some(data) = edit {
+                output.copy_from_slice(data);
+            }
+        }
+        Ok(Some(bytes))
+    }
+
     /// Select up to two committed payloads. A read may cross one leaf boundary
     /// with one allocation on each side, at most two hole blocks between them,
     /// and at most one edit per leaf without masking either complete slice.
@@ -3568,7 +3600,7 @@ impl PoolVolume {
                     let second = edits.next();
                     let third = edits.next();
                     let edit_count = 1 + usize::from(second.is_some()) + usize::from(third.is_some());
-                    // A read supplied entirely by pending edits needs no payload I/O.
+                    // This path is only for reads needing committed payload I/O.
                     if edits.next().is_some() || len == edit_count * BLOCK {
                         return Ok(None);
                     }
@@ -8311,6 +8343,27 @@ mod tests {
         let read = volume.prepare_local_export_read(&pool, 4, 3).unwrap().unwrap();
         assert_eq!(read.read().unwrap().unwrap(), [[5; BLOCK], [0; BLOCK], [6; BLOCK]].concat());
         assert!(volume.prepare_local_export_read(&pool, 6, 4).unwrap().is_none());
+    }
+
+    #[test]
+    fn prepared_volume_read_entirely_from_admitted_edits() {
+        use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        volume.write_blocks(&pool, 3, &[1; BLOCK * 3]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        volume.write_blocks(&pool, 3, &[2; BLOCK]).unwrap();
+        volume.zero_blocks(&pool, 4, 1).unwrap();
+        assert_eq!(volume.read_pending_export_blocks(3, 2).unwrap().unwrap(),
+                   volume.read_blocks(&pool, 3, 2).unwrap());
+        assert_eq!(volume.read_pending_export_blocks(4, 1).unwrap().unwrap(), vec![0; BLOCK]);
+        assert!(volume.read_pending_export_blocks(3, 3).unwrap().is_none());
+        assert!(volume.read_pending_export_blocks(3, (PAYLOAD_BLOCKS + 1) as u64).unwrap().is_none());
+        assert!(volume.read_pending_export_blocks(u64::MAX, 1).is_err());
+        volume.flush(&mut pool).unwrap();
+        assert!(volume.read_pending_export_blocks(3, 2).unwrap().is_none());
     }
 
     #[test]

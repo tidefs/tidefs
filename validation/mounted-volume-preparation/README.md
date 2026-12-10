@@ -180,6 +180,13 @@ member sync. A cold read on the child must return the exact 1 MiB range at
 offset 1 MiB with both gates held. Neither held operation may reply early.
 Check both files and the volume after reopen.
 
+Run `block-read-pending-serial` on the baseline and
+`block-read-pending-overlap` on the candidate. Hold the FUSE writer at its
+member barrier after staging a block overwrite and a tombstone in the volume.
+Only the candidate may return the two pending blocks before barrier release.
+`block-read-pending-partial` adds one committed block and must still wait.
+`block-read-pending-plain` checks the same two-block read without the gate.
+
 Run the hash-gated fixture with `cross-serial` on the baseline and
 `cross-overlap` on the candidate. A 64 KiB write straddles the 1 MiB leaf
 boundary; FUSE must sync while block preparation is held on the candidate.

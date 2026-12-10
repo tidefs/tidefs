@@ -291,3 +291,27 @@ Proof.
     now rewrite Nat.sub_diag. }
   rewrite Prefix, Suffix in Bytes. exists a, b. auto.
 Qed.
+
+(* None is an uncovered block; a tombstone is present and supplies zeros.
+   The live export is borrowed throughout selection and materialization. *)
+Fixpoint read_pending_blocks block (edits : list (option staged_read_block))
+    : option (list nat) :=
+  match edits with
+  | nil => Some nil
+  | Some edit :: rest =>
+      option_map (app (staged_read_bytes block edit)) (read_pending_blocks block rest)
+  | None :: _ => None
+  end.
+
+Theorem pending_block_read_requires_exact_coverage block edits bytes :
+  read_pending_blocks block edits = Some bytes ->
+  exists staged, edits = map Some staged /\
+    bytes = concat (map (staged_read_bytes block) staged).
+Proof.
+  revert bytes. induction edits as [|[edit|] rest IH]; simpl; try discriminate.
+  - intros bytes H. injection H as <-. now exists nil.
+  - destruct (read_pending_blocks block rest) as [suffix|]; try discriminate.
+    intros bytes H. injection H as <-.
+    destruct (IH suffix eq_refl) as [staged [Rest Content]].
+    exists (edit :: staged). simpl. now rewrite Rest, Content.
+Qed.
