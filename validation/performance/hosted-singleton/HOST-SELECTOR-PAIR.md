@@ -137,3 +137,53 @@ would not test this. No performance rerun or release claim.
 | Apply | `05b5e77127f846c1ad7411b67b7c0e83c2f368ef89d67ceb34d0cf0ecfc9ab52` |
 | Drop | `4ed4424249254439e08286bc1c5f68492191015133c24c4fbfe5f2a61df131a3` |
 | Lost copy | `9f2361d1b352babd51a22bf69f227525b3016ccc672ae4fb8f89a3fdc889baa2` |
+
+## Mounted fsync continuation
+
+The private Linux singleton now parks the exact FUSE `fsync` reply after
+posting the selector. The existing dispatch loop polls the provider's
+completion; no per-mount executor or engine lock waits for that I/O. The
+owner completes the typed filesystem transaction and its original final
+barrier before the adapter retires dirty state or replies. An independent
+reserved body may reach stable media; it cannot advance the append frontier
+or publish a second root. The [Rocq model](../../../proofs/local-root/MountedSelectorContinuation.v)
+covers these control states, not FUSE or system-call semantics.
+
+The first mounted build did not reach the pending boundary and the second
+write returned `EIO` without reaching media. Reusing the exact selector
+handoff after the ordinary dependency barrier, not just the shared-prefix
+prepare, gave the mounted path a pending result. The test stopped the
+shared provider before a selector copy and checked `/dev/fuse` ingress,
+the second file's exact raw body bytes, and completion of its media barrier
+and readback. The second file had no WRITE reply or new receipt during the
+hold. Another Pool wrote and synced through the same provider.
+
+| Arm | Observed outcome |
+| --- | --- |
+| Release | Both files synced and reopened exactly after releasing the held copy. |
+| Cut before copy 1 | The second body was stable but unpublished. Import refused during provider custody; fresh open recovered the predecessor. |
+| Cut before copy 2 | Import refused during provider custody. Fresh open recovered the exact successor; the second file was still empty. |
+| Lose copy 1 while writing copy 2 | The first sync and its retry returned `EIO`. The surviving copy recovered the exact successor. The second writer was idle for this arm. |
+| Same build, continuation disabled | The second WRITE stayed in the kernel; there was no member write or reply. The peer still synced. |
+| Body-hold control | On the same build, a disjoint file still synced while the first file's body write was held. |
+
+Scope: private opt-in, local full `fsync`, ordinary write-through FUSE,
+one healthy file-backed raw member, and a disjoint eligible first chunk.
+This does not qualify `fdatasync`, kernel writeback, arbitrary concurrent
+namespace or metadata operations, general writable reopen/refill, or
+power-cut behavior. A temporary refusal for an incompatible mutation is
+not a general scheduling policy. No performance rerun: the matched
+OpenZFS gate remains open. Keep the runtime private until those gates and
+release integration are addressed.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Runtime and fixture source | `b39cb8c552c391ca4d33d3a60ceb9674e4344b01` |
+| CLI | `c3bddbfabea43fed62d1e87c06547f4092f08170c1112a2b363d3b843eb3fe57` |
+| Provider | `66d4d8b7bc0367819385a80e8d4b02d3ecd54c5f84d4419746ff4c71e24d2e77` |
+| Release | `fb8a1ec353df5dc107f0a825b936f19f080c6df23f5463d5cc5d0b6a4dde771c` |
+| Copy 1 cut | `d890076d5b5d71f7729cc89ed08371fb1c9e9d9f6f35780a5b00e5feb3d2ec73` |
+| Copy 2 cut | `9219cf5f122d6d18c49f65269b9df5a9052631e4bbbba6bd8c46ec6ba4e456c5` |
+| Lost copy | `1cae83e5bd8e617426925d279f3de9ca1fe4ae2df067feef7887d852c61ede9f` |
+| Disabled continuation | `a14ba4aa99fd8efd21d160ef3251c471c241d763307b98271f6237fc8c760206` |
+| Body-hold control | `bb406c7ac3bcc91353b921a9c562d173a48f2758523b7d3e1dab6157bfdd868e` |

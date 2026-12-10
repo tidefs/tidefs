@@ -5456,10 +5456,13 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, mounted selector continuation:** carry the exact
-pending checkpoint through ordinary singleton `fsync`. Park the FUSE
-reply without keeping owner custody of the lock. Test same-mount body
-progress, ordered publication, and recovery on disposable media.
+**Mounted selector continuation, private candidate:** with the exact
+`fsync` reply parked, a second ordinary 64 KiB WRITE on the same raw
+singleton reached stable media without publishing a receipt or replying.
+Both selector cuts recovered exactly and blocked takeover during provider
+custody. The same build with the continuation disabled still blocked
+WRITE ingress. See the [mounted evidence](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#mounted-fsync-continuation).
+General mutation scheduling and the matched performance gate are open.
 
 **Shared checkpoint continuation, private candidate:** the Pool owner
 can retain the exact typed root until the hosted singleton selector
