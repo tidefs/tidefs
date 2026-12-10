@@ -47,6 +47,9 @@ def loop_device(path):
         yield device
     finally:
         command('losetup', '--detach', device)
+        # Detach may defer release while a closing consumer still has a pin.
+        block.wait_for(lambda: not command('losetup', '-j', path),
+                       lambda: f'loop still attached to {path}')
 
 
 def zvol_wait(name):
