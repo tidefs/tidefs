@@ -12260,12 +12260,7 @@ impl PoolDatasetOwner {
             self.filesystem
                 .write_buffers
                 .get(&inode_id)
-                .is_some_and(|write_buffer| {
-                    write_buffer
-                        .dirty_ranges()
-                        .into_iter()
-                        .any(|(range_start, range_end)| range_start <= end && range_end >= offset)
-                });
+                .is_some_and(|write_buffer| write_buffer.joins_dirty_range(offset, end));
         u32::from(!joins_existing_range)
     }
 
