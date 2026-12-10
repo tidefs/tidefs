@@ -4332,6 +4332,12 @@ The run does not isolate a handoff cost or qualify a default change. Keep
 existing lanes and repeat on less contended capacity before promoting a
 shared codec pool.
 
+**Taken — release integration (b851), second cut during mirror repair.**
+After the first owner leaves one advanced receipt, kill writable recovery
+as it syncs the missing copy, before it publishes a mount. Verify that a
+fresh import finishes with the same receipt and payload, and that read-only
+refusal preserves both members. Excludes physical power loss.
+
 **Installed mirror repair interrupted with one advanced receipt.** The
 [process-cut fixture](../validation/mounted-repair-workers) passed on the
 offline `.#default` package from `tidefs/tidefs@c8f9226a8`, Linux
