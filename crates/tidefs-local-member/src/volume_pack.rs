@@ -257,13 +257,18 @@ impl VolumePackPlan {
         {
             return Ok(None);
         }
-        let count = (self.rows.len() - start).min(target.frames()).min(limit);
-        let rows = &self.rows[start..start + count];
-        let Some(first) = rows.first().and_then(|(q, p)| {
+        let Some(first) = self.rows.get(start).and_then(|(q, p)| {
             old.rows.get(q).filter(|r| r.slot() == 0 && r.frame == p.frame)
         }) else {
             return Ok(None);
         };
+        let count = first.pack_frames();
+        if count == 0 || count > (self.rows.len() - start).min(target.frames()).min(limit) {
+            return Ok(None);
+        }
+        // Stop at the held pack's end, even if a fresh batch would include
+        // more rows. Readback still checks the on-disk count and every frame.
+        let rows = &self.rows[start..start + count];
         let mut places = Vec::with_capacity(count);
         for (i, (q, p)) in rows.iter().enumerate() {
             let Some(r) = old

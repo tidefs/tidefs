@@ -4,8 +4,8 @@ set -eu
 umask 077
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 case ${1-}:${2-}:${3-} in
-    /*:/*:|/*:/*:race|/*:/*:reuse|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync|/*:/*:retire-header|/*:/*:retire-header-refusal|/*:/*:link-sync|/*:/*:shared-project|/*:/*:busy-directory|/*:/*:anonymous-stage|/*:/*:readonly-tier) ;;
-    *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|reuse|reuse-damaged|full|link-space|mirror-capacity|retire-sync|retire-header|retire-header-refusal|link-sync|shared-project|busy-directory|anonymous-stage|readonly-tier]' >&2; exit 2;;
+    /*:/*:|/*:/*:race|/*:/*:reuse|/*:/*:reuse-short|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync|/*:/*:retire-header|/*:/*:retire-header-refusal|/*:/*:link-sync|/*:/*:shared-project|/*:/*:busy-directory|/*:/*:anonymous-stage|/*:/*:readonly-tier) ;;
+    *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|reuse|reuse-short|reuse-damaged|full|link-space|mirror-capacity|retire-sync|retire-header|retire-header-refusal|link-sync|shared-project|busy-directory|anonymous-stage|readonly-tier]' >&2; exit 2;;
 esac
 test "${TIDEFS_TEST_ISOLATED_UBLK-}" = 1
 test "$(id -u)" = 0
@@ -33,7 +33,7 @@ if [ "${3-}" = shared-project ] || [ "${3-}" = anonymous-stage ]; then
     "$root/quota" "$dev" 21 20
 else
     chattr -p 22 +P "$tier/b"
-    case ${3-} in reuse|full|link-space) left_kib=40;; reuse-damaged) left_kib=52;; *) left_kib=16;; esac
+    case ${3-} in reuse|full|link-space) left_kib=40;; reuse-damaged) left_kib=52;; reuse-short) left_kib=28;; *) left_kib=16;; esac
     "$root/quota" "$dev" 21 "$left_kib"
     "$root/quota" "$dev" 22 40
 fi

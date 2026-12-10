@@ -45,6 +45,10 @@ pub struct PackedFrame {
     pub(crate) frame: FrameRef,
 }
 impl PackedFrame {
+    pub(super) fn pack_frames(&self) -> usize {
+        self.pin.body_frames()
+    }
+
     pub(super) fn adjacent_at(&self, next: &Self, distance: u32) -> bool {
         self.id == next.id
             && Arc::ptr_eq(&self.pin, &next.pin)

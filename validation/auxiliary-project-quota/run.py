@@ -20,6 +20,7 @@ CLI, ROOT, DEVICE = sys.argv[1:4]
 RACE = sys.argv[4:] == ['race']
 DAMAGE = sys.argv[4:] == ['reuse-damaged']
 REUSE = sys.argv[4:] == ['reuse'] or DAMAGE
+SHORT_REUSE = sys.argv[4:] == ['reuse-short']
 FULL = sys.argv[4:] == ['full']
 LINK_SPACE = sys.argv[4:] == ['link-space']
 MIRROR = sys.argv[4:] == ['mirror-capacity']
@@ -31,7 +32,7 @@ SHARED = sys.argv[4:] == ['shared-project']
 BUSY = sys.argv[4:] == ['busy-directory']
 ANONYMOUS = sys.argv[4:] == ['anonymous-stage']
 READONLY_TIER = sys.argv[4:] == ['readonly-tier']
-assert not sys.argv[4:] or any((RACE, REUSE, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, SHARED, BUSY,
+assert not sys.argv[4:] or any((RACE, REUSE, SHORT_REUSE, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, SHARED, BUSY,
                                ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -76,12 +77,12 @@ class Volume:
     @contextlib.contextmanager
     def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None,
                  mirror=(), retire_gate=None, pack_dir=None, stage_gate=None, create_trace=None,
-                 link_sync_gate=None, retire_header_gate=None):
+                 link_sync_gate=None, retire_header_gate=None, pack_bytes=12288):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
         if follow or pack_dir is not None:
-            args += ['--pack-copy-dir', pack_dir or self.directory, '--pack-bytes', '12288']
+            args += ['--pack-copy-dir', pack_dir or self.directory, '--pack-bytes', str(pack_bytes)]
         if follow:
             args += ['--pack-follow']
         args += mirror
@@ -525,6 +526,50 @@ def follow_reuse(left, right):
     print(f'PASS: {outcome} at the fixed quota; sibling and reopens exact', flush=True)
 
 
+def follow_reuse_short(left, right):
+    tail = 2 * BLOCK
+    failure = None
+    with left.attached('reuse-short', follow=True, pack_bytes=4 * BLOCK) as (a, alog), \
+            right.attached('reuse-short', follow=True) as (b, blog):
+        before = installed(left, a, 0x21)
+        sibling = installed(right, b, 0x32)
+        inode = before.stat().st_ino
+        seq = left.diskseq, right.diskseq
+        assert before.stat().st_size == 3 * BLOCK and quota(21) == 4 * BLOCK
+        write(a, 0x78, tail)
+        exact(a, 0x21)
+        exact(a, 0x78, tail)
+        try:
+            def refreshed():
+                packs = left.packs()
+                assert before in packs, 'refresh withdrew the unchanged short pack'
+                return packs - {before} if len(packs) == 2 and quota(21) == 7 * BLOCK else None
+
+            (new,) = until(refreshed, lambda: f'no reused short pack and exact successor: {left.packs()}')
+            assert before.stat().st_ino == inode and new.stat().st_size == 3 * BLOCK
+            assert_pack_reads(before, a, 0x21)
+            assert_pack_reads(new, a, 0x78, tail)
+        except AssertionError as error:
+            failure = error
+        assert_pack_reads(sibling, b, 0x32)
+        assert (left.diskseq, right.diskseq) == seq
+
+    report = alog.read_text()
+    print(report, end='', flush=True)
+    assert not left.packs() and not right.packs() and (quota(21), quota(22)) == (BLOCK, BLOCK)
+    with left.attached('reuse-short-reopen', readonly=True) as (a, _):
+        exact(a, 0x21)
+        exact(a, 0, BLOCK)
+        exact(a, 0x78, tail)
+    with right.attached('reuse-short-reopen', readonly=True) as (b, _):
+        exact(b, 0x32)
+    if failure:
+        raise failure
+    assert ' retired=2 ' in report and ' quota_bypasses=0 error=None' in report, report
+    assert ' quota_bypasses=0 error=None' in blog.read_text(), blog.read_text()
+    print('PASS: complete short pack kept across append under 28 KiB quota; sibling and reopens exact', flush=True)
+
+
 def fill_tier(path):
     # Allocate real blocks in the tier's parent project, not either cache's
     # quota. Try progressively shorter allocations as free space runs out.
@@ -951,6 +996,10 @@ if FULL:
 
 if LINK_SPACE:
     link_space(left, right)
+    sys.exit(0)
+
+if SHORT_REUSE:
+    follow_reuse_short(left, right)
     sys.exit(0)
 
 if REUSE:
