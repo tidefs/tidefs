@@ -20,7 +20,7 @@ not to a newer build or another carrier. No row qualifies a release yet.
 
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
-| Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), exact sparse reopen and offline snapshot rollback across owner cuts, one-member corruption repair on a mirror, and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. | Close the matched FUSE performance gaps: [`generic/001` on `a001c5fa`](#mirrored-copy-chain) was 4.94× ext4 RAID1 (limit 1.25×), and the fixed source-tree slice on `18577b24` was 20.46× OpenZFS by elapsed medians. The six-pass near-full FUSE test still fails on pass two in strict and writeback mode. Repeat reuse and recovery on the accepted build. |
+| Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), exact sparse reopen and offline snapshot rollback across owner cuts, one-member corruption repair on a mirror, and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. | Close the matched FUSE performance gaps: [`generic/001` on `a001c5fa`](#mirrored-copy-chain) was 4.94× ext4 RAID1 (limit 1.25×), and the [fixed source-tree slice on `04696f7d`](#installed-source-tree-slice) took 21.64× as long as OpenZFS by elapsed medians. The six-pass near-full FUSE test still fails on pass two in strict and writeback mode. Repeat reuse and recovery on the accepted build. |
 | Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the [combined `2927043d` build](#local-block-volume-and-shared-transaction-owner). | The [matched named ublk run](#local-block-volume-and-shared-transaction-owner) reopened exactly but reached 38.3% of OpenZFS throughput and 2.28× its p95 latency. Retest after reducing durable write cost. |
 | Clustered mounted filesystem | [Installed `fa69cacc`](#m5-installed-deployment-generator-and-clustered-recovery) rejected minority read, write and sync; after both lost-reply cuts, all three original members reopened with the exact selected edits. | Bound capacity refusal, replay, and fencing across the supported roster; repeat on the accepted build. The mounted rename improvement is not matched OpenZFS acceptance. |
 | Clustered block volume | [Installed `fa69cacc`](#m5-installed-deployment-generator-and-clustered-recovery) used the deployment-based ublk reader to recover every block in the 8- and 1,024-block runs after all voters restarted. A lone voter refused a fresh reader. [Direct Linux writer and voter-hosted RXE reader failover](#installed-direct-linux-ublk-failover) also passed on `18577b24`. | Repeat sustained I/O and leader/route-loss tests on the accepted build. These runs do not explain every earlier healthy `EIO`. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
@@ -33,12 +33,20 @@ the refused operation. The detailed runs below identify the tested revisions.
 
 ### Installed support bundle
 
-**Taken — session four, command admission metadata:** repair `tidefsctl diag`
-and check the authority table against the full build. The default Nix install
-from `tidefs/tidefs@18577b24` exited 101 with no JSON because the command
-registry is missing admission decisions for the block voter and three volume
-credential commands. Report actual admission without broadening authority.
-Verify both JSON and file output on the installed build.
+The default sandboxed Nix install from `tidefs/tidefs@04696f7d` produced
+redacted bundles with both `tidefsctl diag --json` and
+`tidefsctl diag --output <DIR>` on Linux `7.0.0-44-generic`. Both outputs
+reported the same 121 registry entries. The default install from
+`tidefs/tidefs@18577b24` exited 101 without a bundle because it lacked
+metadata for the block voter and three volume credential commands.
+The fix records the absence of a CLI-specific guard on those commands.
+It does not change the handlers’ roster, local-device or credential checks,
+or make the commands remotely routable.
+
+Installed CLI SHA-256:
+`bc9e7f0d7c39d518d0347e4a4d8a584208ae627f72d77fd46d0edd8f481f520c`.
+Verification log SHA-256:
+`4a2960a952eb71d676d66c267da91f65696019fc8913284a31a93054386ba4a5`.
 
 ### Installed direct Linux ublk failover
 
@@ -6270,6 +6278,20 @@ them. Equal explicit syncs do not establish equal close-time guarantees.
 This was a fixed slice, not the full archive or a physical durability test.
 
 Comparison log SHA-256: `bbb3766e34e38308161f87371d38faa1acdd2d6df1493147226a0748377b2801`.
+
+<a id="installed-source-tree-slice"></a>
+On `tidefs/tidefs@04696f7d`, the same three alternating pairs again
+verified all 5,198 paths and 25,128,021 bytes twice after clean reopen.
+TideFS took 35.559, 33.938, and 130.859 s to extract and explicitly sync;
+OpenZFS took 1.643, 1.606, and 2.870 s. The medians were 35.559 and 1.643 s
+(**21.64×**). TideFS spent 31.924 s extracting and 3.927 s in explicit sync
+by the separate medians. Both arms of the last pair slowed while guest
+I/O pressure rose. This run still misses the target but does not isolate a
+regression or the effect of any particular change. This fixed slice does
+not qualify the full archive, per-close equivalence, or physical durability.
+
+Comparison log SHA-256:
+`dae99edb981fef06cedbacbeb814e914e35ef9f4847363ab66389d0a4addd96c`.
 
 **The ext4 copy-chain test on `tidefs/tidefs@6ad64bc1` also missed its limit.**
 On Linux `7.4.0-070400rc6-generic`, `tidefs/tidefs@6ad64bc1` and
