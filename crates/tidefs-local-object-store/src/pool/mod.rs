@@ -7421,7 +7421,13 @@ impl Pool {
         encoded: &[u8],
         birth: u64,
     ) -> Result<()> {
-        if self.devices[0].get(receipt.object_key)?.as_deref() != Some(payload) {
+        // A shared prepare already read and authenticated the entire prefix
+        // after its barrier. get reuses it only for the exact indexed location
+        // and still runs configured read verification. Drop the observation
+        // before any receipt or selector work, which needs independent reads.
+        let prepared = self.devices[0].get(receipt.object_key);
+        self.devices[0].clear_prepublication_batch_readback();
+        if prepared?.as_deref() != Some(payload) {
             return Err(StoreError::InvalidOptions {
                 reason: "canonical checkpoint did not persist the exact prepared root",
             });
@@ -9321,7 +9327,7 @@ impl Pool {
                 })
                 .collect()
         })();
-        if !newly_staged.is_empty() {
+        if !newly_staged.is_empty() && (shared_root.is_none() || readback_result.is_err()) {
             for &idx in &authority_indices {
                 self.devices[idx].clear_prepublication_batch_readback();
             }
