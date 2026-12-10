@@ -15854,6 +15854,12 @@ closure. Handoff: `~/tidefs-session-handoffs/raw-control-pool-7a5ac252e.bundle`
 (base `4df4cbe7d`, SHA-256
 `6f6da5bda250e8e00606c53992720618321e0be3cb3132526feaee3d063d41f9`).
 
+Session three is testing the protected Pool append using a single quote:
+reserve the inline selecting publication, the link and already-held Data
+credit, and place the full dependency batch in a disjoint released range.
+The first gate is exact fit versus one-byte-short with no media advance.
+This does not change mounted dirty-group accounting or selector execution.
+
 **Not shipped — raw replay split at ordinary file flush.** The private
 commit hook `d31739e32` reached the Store only at setup and again with
 7,821,791 (Strict) or 7,821,775 (Writeback) append bytes left, already below
