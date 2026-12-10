@@ -1579,6 +1579,13 @@ and periodic sync (control / candidate, repeated). All four recovered
 the patch off `master`. Log SHA-256:
 `61854e5440da79d3820e3e175c39199fd86cf98254b5b9e76d7474eaf41105d2`.
 
+**Taken — session three, mounted clean close.** Remove redundant FUSE
+inode attribute invalidation after an ordinary close whose flush did not
+change filesystem metadata. Keep dirty and errored flush behavior, lock
+release, directory fsync and writeback ownership intact. Measure the
+installed Linux wide-create path on both arms and cold-recover the exact
+namespace. This is separate from optional reply-cache admission.
+
 **Mounted commits pack adjacent empty file inodes.** An immutable inode
 object carries up to 64 consecutive inode records and at most 16 KiB.
 Files that need body or directory rows still use individual objects. A
