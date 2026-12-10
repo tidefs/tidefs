@@ -11148,9 +11148,22 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, writable singleton hosted reads:** use FUSE
-readiness on read-write singleton mounts, with revalidation against a
-concurrent rewrite and existing timestamp and cache semantics.
+**Writable singleton hosted reads, private candidate:** `a5c489449`
+returns to FUSE ingress while the provider reads immutable records. Before
+returning bytes, the owner checks the live inode generation, data version,
+size and absence of a dirty overlay. If those no longer match, the read
+uses the ordinary live path instead of returning or caching the old bytes.
+
+On disposable Linux FUSE, a buffered sibling read and a conflicting write
+or truncate completed before the held physical read was released. The
+released direct read returned exact replacement bytes or EOF, and sync
+and cold reopen returned the exact full file state. The earlier candidate
+stalled the sibling. Cancellation, corruption and queued write controls
+also passed (`02e2ac28a`).
+
+The runtime remains private. Coverage is the primary singleton mount
+without kernel writeback-cache; no EC file reads or matched performance
+are claimed.
 
 **Multi-chunk hosted file reads, private candidate:** `f1b58a2f4`
 posts up to eight exact record ranges, at most 2 MiB of member bytes,

@@ -194,3 +194,11 @@ Theorem failed_head_never_dispatches_waiting_write done interrupted :
   may_dispatch_waiting_write done true interrupted = false.
 Proof. now destruct done. Qed.
 Print Assumptions failed_head_never_dispatches_waiting_write.
+
+Definition may_reply_hosted_file (exact same_generation same_version clean : bool) :=
+  exact && same_generation && same_version && clean.
+
+Theorem replaced_hosted_file_never_replies_old exact generation clean :
+  may_reply_hosted_file exact generation false clean = false.
+Proof. now destruct exact, generation. Qed.
+Print Assumptions replaced_hosted_file_never_replies_old.
