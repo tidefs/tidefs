@@ -257,12 +257,25 @@ impl BPlusTreeReclaimQueue {
     /// Complete a batch of exact queue keys with a single authenticated rebuild.
     /// Replace the live tree only after the remaining entries build successfully.
     pub fn delete_batch(&mut self, keys: &BTreeSet<ObjectKey>) -> Result<usize, BTreeError> {
+        let Some((next, removed)) = self.prepare_delete_batch(keys)? else {
+            return Ok(0);
+        };
+        *self = next;
+        Ok(removed)
+    }
+
+    /// Build the exact successor without editing the current queue. Callers
+    /// with a durable selector can keep the predecessor until selection.
+    pub fn prepare_delete_batch(
+        &self,
+        keys: &BTreeSet<ObjectKey>,
+    ) -> Result<Option<(Self, usize)>, BTreeError> {
         let removed = keys
             .iter()
             .filter(|key| self.tree.contains_key(key))
             .count();
         if removed == 0 {
-            return Ok(0);
+            return Ok(None);
         }
         let retained = self
             .tree
@@ -271,8 +284,7 @@ impl BPlusTreeReclaimQueue {
             .map(|(key, entry)| (*key, *entry));
         let mut next = BPlusTree::new();
         next.rebuild_compact_from_sorted_iter(self.len() - removed, retained)?;
-        self.tree = next;
-        Ok(removed)
+        Ok(Some((Self { tree: next }, removed)))
     }
 
     pub fn clear(&mut self) {
