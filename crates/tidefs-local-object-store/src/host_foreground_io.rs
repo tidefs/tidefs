@@ -22,6 +22,7 @@ const HEADER: usize = 8;
 const STABLE_WRITE: u32 = 1 << 31;
 const BODY_CREDIT: u32 = 1 << 30;
 const SELECTOR_PAIR: u32 = 1 << 29;
+const MEMBER_SYNC: u32 = 1 << 28;
 const RANGE: usize = 16;
 const MAX_RANGES: usize = 16;
 pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -318,14 +319,31 @@ impl Client {
         }
     }
 
-    fn try_submit_write(&self, file: &File, input: &File, frame: &RequestFrame, credit: Option<&File>)
+    fn try_submit_write(&self, file: &File, input: Option<&File>, frame: &RequestFrame, credit: Option<&File>)
         -> io::Result<Option<UnixStream>>
     {
         self.write_allowed()?;
         let fence = self.import_fence()?;
-        let borrowed = [file.as_fd(), fence.as_fd(), input.as_fd(), credit.unwrap_or(input).as_fd()];
-        try_submit(&self.directory, Lane::Write, &borrowed[..3 + usize::from(credit.is_some())],
-            frame, || self.fence_uncertain())
+        let mut borrowed = [file.as_fd(), fence.as_fd(), file.as_fd(), file.as_fd()];
+        let len = match (input, credit) {
+            (None, None) => 2,
+            (Some(input), credit) => {
+                borrowed[2] = input.as_fd();
+                if let Some(credit) = credit { borrowed[3] = credit.as_fd(); }
+                3 + usize::from(credit.is_some())
+            }
+            (None, Some(_)) => return Err(invalid("member sync takes no payload credit")),
+        };
+        try_submit(&self.directory, Lane::Write, &borrowed[..len], frame, || self.fence_uncertain())
+    }
+
+    pub(crate) fn begin_member_sync(&self, file: &File) -> io::Result<PendingWrite> {
+        let mut frame = RequestFrame::new(&[]);
+        frame.bytes[4..8].copy_from_slice(&MEMBER_SYNC.to_le_bytes());
+        let mut pending = PendingWrite { client: self.clone(), completion: StatusRead::default(), credit: None,
+            handoff: WriteHandoff::Unposted { file: file.try_clone()?, input: None, frame, retry: None } };
+        pending.try_post()?;
+        Ok(pending)
     }
 
     pub(crate) fn begin_selector_pair(&self, file: &File, bytes: &[u8; 2 * crate::store::raw_receipt_selection::LEN]) -> io::Result<PendingWrite> {
@@ -401,7 +419,7 @@ impl Client {
             frame.bytes[4..8].copy_from_slice(&(1 | STABLE_WRITE).to_le_bytes());
         }
         if credit.is_some() { frame.set_body_credit(); }
-        let handoff = WriteHandoff::Unposted { file: file.try_clone()?, input, frame, retry: None };
+        let handoff = WriteHandoff::Unposted { file: file.try_clone()?, input: Some(input), frame, retry: None };
         Ok(PendingWrite { client: self.clone(), handoff, completion: StatusRead::default(), credit })
     }
 
@@ -483,7 +501,7 @@ impl PendingFrame {
 }
 
 enum WriteHandoff {
-    Unposted { file: File, input: File, frame: RequestFrame, retry: Option<RetryClock> },
+    Unposted { file: File, input: Option<File>, frame: RequestFrame, retry: Option<RetryClock> },
     Posted(UnixStream),
     Complete,
     Uncertain,
@@ -521,7 +539,7 @@ impl PendingWrite {
 
     pub(crate) fn try_post(&mut self) -> io::Result<()> {
         let WriteHandoff::Unposted { file, input, frame, retry } = &mut self.handoff else { return Ok(()); };
-        match self.client.try_submit_write(file, input, frame, self.credit.as_deref())? {
+        match self.client.try_submit_write(file, input.as_ref(), frame, self.credit.as_deref())? {
             Some(stream) => self.handoff = WriteHandoff::Posted(stream),
             None => match retry {
                 Some(retry) => retry.arm()?,
@@ -773,6 +791,14 @@ fn execute(stream: &mut UnixStream, lane: Lane, bytes: &mut [u8]) -> io::Result<
     }
     stream.read_exact(&mut header[rx.bytes..])?;
     let control = u32::from_le_bytes(header[4..8].try_into().unwrap());
+    if control & MEMBER_SYNC != 0 {
+        let [file, _fence] = files.as_slice() else { return Err(invalid("member sync requires import custody")); };
+        if header[..4] != VERSION || control != MEMBER_SYNC || !matches!(lane, Lane::Write) {
+            return Err(invalid("invalid member sync request"));
+        }
+        file.sync_all()?;
+        return Ok(0);
+    }
     let stable = control & STABLE_WRITE != 0;
     let credit = control & BODY_CREDIT != 0;
     let selector = control & SELECTOR_PAIR != 0;

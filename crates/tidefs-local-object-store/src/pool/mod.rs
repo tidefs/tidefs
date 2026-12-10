@@ -1984,11 +1984,17 @@ pub enum CanonicalCheckpointOutcome {
 /// no authority to alter the live Pool; completion must return to its owner.
 #[cfg(target_os = "linux")]
 #[must_use]
-pub struct PendingSharedCheckpoint {
-    phase: SharedCheckpointPhase,
-    receipt: PlacementReceipt,
-    birth: u64,
-    object: StoredObject,
+pub struct PendingSharedCheckpoint(PendingCanonicalPhase);
+
+#[cfg(target_os = "linux")]
+enum PendingCanonicalPhase {
+    Dependencies { drain: crate::store::PendingDependencyDrain, plan: RootAppendPlan },
+    Checkpoint {
+        phase: SharedCheckpointPhase,
+        receipt: PlacementReceipt,
+        birth: u64,
+        object: StoredObject,
+    },
 }
 
 #[cfg(target_os = "linux")]
@@ -2004,16 +2010,22 @@ enum SharedCheckpointPhase {
 #[cfg(target_os = "linux")]
 impl PendingSharedCheckpoint {
     pub fn readiness(&self, out: &mut Vec<i32>) {
-        match &self.phase {
-            SharedCheckpointPhase::Prepare { batch, .. } => batch.readiness(out),
-            SharedCheckpointPhase::Select(selection) => selection.readiness(out),
+        match &self.0 {
+            PendingCanonicalPhase::Dependencies { drain, .. } => drain.readiness(out),
+            PendingCanonicalPhase::Checkpoint { phase, .. } => match phase {
+                SharedCheckpointPhase::Prepare { batch, .. } => batch.readiness(out),
+                SharedCheckpointPhase::Select(selection) => selection.readiness(out),
+            },
         }
     }
 
     pub fn poll(&mut self) -> Result<bool> {
-        match &mut self.phase {
-            SharedCheckpointPhase::Prepare { batch, .. } => batch.poll(),
-            SharedCheckpointPhase::Select(selection) => selection.poll(),
+        match &mut self.0 {
+            PendingCanonicalPhase::Dependencies { drain, .. } => drain.poll(),
+            PendingCanonicalPhase::Checkpoint { phase, .. } => match phase {
+                SharedCheckpointPhase::Prepare { batch, .. } => batch.poll(),
+                SharedCheckpointPhase::Select(selection) => selection.poll(),
+            },
         }
     }
 }
@@ -7730,8 +7742,38 @@ impl Pool {
     /// Apply the provider's verified result under the same mutable owner.
     /// A lost barrier witness is not grounds for retry or a second choice.
     #[cfg(target_os = "linux")]
-    pub fn complete_shared_checkpoint(&mut self, pending: PendingSharedCheckpoint) -> Result<Option<PendingSharedCheckpoint>> {
-        let PendingSharedCheckpoint { phase, receipt, birth, object } = pending;
+    pub fn complete_shared_checkpoint(
+        &mut self,
+        pending: PendingSharedCheckpoint,
+        encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+    ) -> Result<Option<PendingSharedCheckpoint>> {
+        let (phase, receipt, birth, object) = match pending.0 {
+            PendingCanonicalPhase::Checkpoint { phase, receipt, birth, object } => (phase, receipt, birth, object),
+            PendingCanonicalPhase::Dependencies { drain, plan } => {
+                let result = (|| {
+                    self.ensure_writable_authority("accept dependency drain")?;
+                    if !self.has_single_raw_checkpoint_inventory()
+                        || !self.has_complete_raw_canonical_roster(IoClass::Data, plan.key, &[0])
+                    {
+                        return Err(StoreError::InvalidOptions { reason: "dependency drain lost its raw singleton roster" });
+                    }
+                    self.devices[0].store_mut().finish_dependency_drain(drain)?;
+                    let mut started = true;
+                    match self.continue_canonical_root(plan, &[0], &mut started, true, encode)? {
+                        CanonicalCheckpointOutcome::Pending(next) => Ok(Some(next)),
+                        CanonicalCheckpointOutcome::Selected { final_barrier_complete } => {
+                            if !final_barrier_complete { self.sync_all()?; }
+                            Ok(None)
+                        }
+                    }
+                })();
+                if result.is_err() {
+                    self.canonical_root_selection_uncertain = true;
+                    self.raw_store_mutation_allowed.store(false, Ordering::Release);
+                }
+                return result;
+            }
+        };
         let result = (|| {
             self.ensure_writable_authority("accept shared checkpoint")?;
             if !self.has_complete_raw_canonical_roster(IoClass::Data, Self::canonical_root_key(), &[0]) {
@@ -7759,9 +7801,9 @@ impl Pool {
             Ok(None)
         })();
         match result {
-            Ok(Some(selection)) => Ok(Some(PendingSharedCheckpoint {
+            Ok(Some(selection)) => Ok(Some(PendingSharedCheckpoint(PendingCanonicalPhase::Checkpoint {
                 phase: SharedCheckpointPhase::Select(selection), receipt, birth, object,
-            })),
+            }))),
             result => {
                 let result = result.map(|_| object);
                 self.finish_single_raw_checkpoint_attempt(receipt.payload_len as usize, &result);
@@ -9648,7 +9690,7 @@ impl Pool {
                 if let Some(selection) = self.devices[0].store_mut().begin_raw_canonical_selection(birth, &encoded)? {
                     return Ok(PreparedDependencyBatch {
                         placements, direct_member_frontier: None,
-                        pending_checkpoint: Some(PendingSharedCheckpoint { phase: SharedCheckpointPhase::Select(selection), receipt, birth, object }),
+                        pending_checkpoint: Some(PendingSharedCheckpoint(PendingCanonicalPhase::Checkpoint { phase: SharedCheckpointPhase::Select(selection), receipt, birth, object })),
                     });
                 }
             }
@@ -10046,14 +10088,49 @@ impl Pool {
             entries,
             Some(BatchParent::Checkpoint(&mut plan)),
         )?;
+        #[cfg(target_os = "linux")]
+        if defer_selector && protected_data.is_none() && authority == [0]
+            && std::env::var_os("TIDEFS_TEST_DEFER_DEPENDENCY_DRAIN").is_some()
+            && self.has_single_raw_checkpoint_inventory()
+            && self.has_complete_raw_canonical_roster(IoClass::Data, root, &[0])
+            && self.devices[0].status().state == DeviceState::Online
+            && !batch.direct_member_frontier.is_some_and(|frontier| {
+                self.direct_raw_dependency_frontier() == Some(frontier)
+                    && self.devices[0].store().can_reuse_dependency_barrier(frontier)
+            })
+        {
+            use crate::store::DependencyDrainStart;
+            self.ensure_writable("seal canonical root dependencies")?;
+            self.validate_receipt_generation_high_water()?;
+            *root_write_started = true;
+            match self.devices[0].store_mut().begin_dependency_drain()? {
+                DependencyDrainStart::Pending(drain) => return Ok(CanonicalCheckpointOutcome::Pending(
+                    PendingSharedCheckpoint(PendingCanonicalPhase::Dependencies { drain, plan }),
+                )),
+                DependencyDrainStart::Complete => return self.continue_canonical_root(plan, &authority, root_write_started, true, encode),
+                DependencyDrainStart::Unsupported => *root_write_started = false,
+            }
+        }
         self.finish_canonical_root_dependencies(batch)?;
+        self.continue_canonical_root(plan, &authority, root_write_started, defer_selector, encode)
+    }
+
+    fn continue_canonical_root(
+        &mut self,
+        plan: RootAppendPlan,
+        authority: &[usize],
+        root_write_started: &mut bool,
+        defer_selector: bool,
+        encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+    ) -> Result<CanonicalCheckpointOutcome> {
+        let RootAppendPlan { key: root, len, predecessor, placement, protected_data } = plan;
         let bytes = encode(self.raw_member_next_records());
         if bytes.len() != len {
             return Err(StoreError::InvalidOptions {
                 reason: "encoded canonical root size differs from its append plan",
             });
         }
-        let placement = plan.placement.ok_or(StoreError::InvalidOptions {
+        let placement = placement.ok_or(StoreError::InvalidOptions {
             reason: "canonical root append plan lost its placement",
         })?;
         *root_write_started = true;
@@ -10071,23 +10148,23 @@ impl Pool {
             let mut receipt = placement;
             receipt.generation = self.allocate_placement_receipt_generation()?;
             receipt.payload_digest = digest32(&bytes);
-            let encoded = self.prepare_single_raw_checkpoint(&mut receipt, plan.predecessor.as_ref())?;
+            let encoded = self.prepare_single_raw_checkpoint(&mut receipt, predecessor.as_ref())?;
             self.devices[0].begin_prepublication_append_batch();
             let result = (|| {
                 let (object, birth) = self.append_single_raw_checkpoint(&bytes, &receipt, &encoded)?;
                 if std::env::var_os("TIDEFS_TEST_DEFER_CHECKPOINT_PREPARE").is_some() {
                     if let Some(batch) = self.devices[0].store_mut().begin_raw_checkpoint_prepare()? {
-                        return Ok(CanonicalCheckpointOutcome::Pending(PendingSharedCheckpoint {
+                        return Ok(CanonicalCheckpointOutcome::Pending(PendingSharedCheckpoint(PendingCanonicalPhase::Checkpoint {
                             phase: SharedCheckpointPhase::Prepare { batch, payload: bytes, encoded },
                             receipt, birth, object,
-                        }));
+                        })));
                     }
                 }
                 self.devices[0].store_mut().sync_raw_checkpoint_prepare()?;
                 self.verify_single_raw_checkpoint_payload(&bytes, &receipt)?;
                 if self.full_sync_only_barriers_raw_member() {
                     if let Some(selection) = self.devices[0].store_mut().begin_raw_canonical_selection(birth, &encoded)? {
-                        return Ok(CanonicalCheckpointOutcome::Pending(PendingSharedCheckpoint { phase: SharedCheckpointPhase::Select(selection), receipt: receipt.clone(), birth, object }));
+                        return Ok(CanonicalCheckpointOutcome::Pending(PendingSharedCheckpoint(PendingCanonicalPhase::Checkpoint { phase: SharedCheckpointPhase::Select(selection), receipt: receipt.clone(), birth, object })));
                     }
                 }
                 self.select_single_raw_checkpoint(&bytes, &receipt, &encoded, birth)?;
@@ -10111,8 +10188,8 @@ impl Pool {
             IoClass::Data,
             root,
             &bytes,
-            &authority,
-            plan.predecessor.as_ref(),
+            authority,
+            predecessor.as_ref(),
             placement,
             ReceiptPublicationDurability::Immediate { reuse_evacuation_flush: false },
         )?;

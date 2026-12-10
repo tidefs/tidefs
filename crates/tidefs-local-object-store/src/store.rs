@@ -9187,6 +9187,13 @@ impl LocalObjectStore {
                 reason: "replicated store sync is missing a configured replica",
             });
         }
+        let prepared = self.prepare_store_sync()?;
+        let path = segment_path(&self.segments_dir, self.current_segment_id);
+        self.sync_member_or_segment(&path, false, "sync_all")?;
+        self.finish_store_sync(require_all_replicas, prepared)
+    }
+
+    fn prepare_store_sync(&mut self) -> Result<PreparedStoreSync> {
         self.verify_deferred_prepublication_tail_before_barrier()?;
         // Pool-internal reclaim changes join this existing store commit
         // boundary instead of crossing a separate fsync per queue transition.
@@ -9209,8 +9216,11 @@ impl LocalObjectStore {
             store_snapshot_extent_pin_set(&pin_set, self)?;
         }
 
-        let path = segment_path(&self.segments_dir, self.current_segment_id);
-        self.sync_member_or_segment(&path, false, "sync_all")?;
+        Ok(PreparedStoreSync { prepared_dead_object_reclaim, reclaim_receipts_dirty, snapshot_extent_pin_set_dirty })
+    }
+
+    fn finish_store_sync(&mut self, require_all_replicas: bool, prepared: PreparedStoreSync) -> Result<()> {
+        let PreparedStoreSync { prepared_dead_object_reclaim, reclaim_receipts_dirty, snapshot_extent_pin_set_dirty } = prepared;
         #[cfg(test)]
         {
             self.full_sync_calls += 1;
@@ -9364,6 +9374,60 @@ impl LocalObjectStore {
         }
 
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn begin_dependency_drain(&mut self) -> Result<DependencyDrainStart> {
+        let Some(host) = self.host_io() else { return Ok(DependencyDrainStart::Unsupported); };
+        if !self.supports_raw_retirement() || !self.raw_selectors_need_no_barrier_work()
+            || self.fault_injection_config.is_some() || self.prepublication_tail_verification_deferred
+            || !self.prepublication_append_bytes.is_empty()
+            || self.dead_object_reclaim_pending_upserts.len() + self.dead_object_reclaim_pending_removals.len() > 32
+            || (self.dead_object_reclaim_queue_dirty && self.dead_object_reclaim_pending_upserts.is_empty()
+                && self.dead_object_reclaim_pending_removals.is_empty())
+            || self.reclaim_receipts_dirty || self.snapshot_extent_pin_set_dirty
+        {
+            return Ok(DependencyDrainStart::Unsupported);
+        }
+        self.ensure_writable("begin dependency drain")?;
+        self.ensure_pool_raw_mutation_allowed()?;
+        let ticket = DetachedAppendTicket::new(&self.root)?;
+        let prepared = self.prepare_store_sync()?;
+        if !self.raw_selectors_need_no_barrier_work() {
+            // Reclaim advanced across geometry: do not replay preparation.
+            let path = segment_path(&self.segments_dir, self.current_segment_id);
+            self.sync_member_or_segment(&path, false, "sync_all")?;
+            self.finish_store_sync(false, prepared)?;
+            return Ok(DependencyDrainStart::Complete);
+        }
+        let span = self.raw_span.expect("qualified raw drain");
+        let predecessor = self.raw_receipt_selection.expect("qualified raw predecessor");
+        self.detached_append = Some(Arc::downgrade(&ticket));
+        let write = host.begin_member_sync(&self.current_file)
+            .map_err(|source| io_error("post dependency drain barrier", &self.root, source))?;
+        if std::env::var_os("TIDEFS_FUSE_OP_DIAGNOSTICS").is_some() {
+            eprintln!("tidefs-diagnostic: dependency drain member barrier queued");
+        }
+        Ok(DependencyDrainStart::Pending(PendingDependencyDrain {
+            ticket, write, prepared, member: span.identity(), predecessor, path: self.root.clone(),
+            frontier: (span.epoch(), self.current_offset, self.next_sequence),
+        }))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn finish_dependency_drain(&mut self, pending: PendingDependencyDrain) -> Result<()> {
+        self.ensure_pool_raw_mutation_allowed()?;
+        if !pending.write.is_complete() || self.raw_span_transition_uncertain
+            || !self.detached_append.as_ref().is_some_and(|held| held.ptr_eq(&Arc::downgrade(&pending.ticket)))
+            || self.raw_span.map(|span| (span.identity(), (span.epoch(), self.current_offset, self.next_sequence)))
+                != Some((pending.member, pending.frontier))
+            || self.raw_receipt_selection != Some(pending.predecessor)
+            || !self.raw_selectors_need_no_barrier_work()
+        {
+            return Err(StoreError::InvalidOptions { reason: "dependency drain lost its exact append frontier" });
+        }
+        self.detached_append = None;
+        self.finish_store_sync(false, pending.prepared)
     }
 
     /// Cross the durability boundary owned by one Pool prepublication batch.
@@ -13280,6 +13344,38 @@ pub enum MountedFileBarrierAdmission {
     Legacy,
     Run(MountedFileBarrier),
     Wait(Arc<std::os::unix::net::UnixStream>),
+}
+
+struct PreparedStoreSync {
+    prepared_dead_object_reclaim: Option<(Vec<DeadObjectEntry>, Vec<ReclaimObjectKey>)>,
+    reclaim_receipts_dirty: bool,
+    snapshot_extent_pin_set_dirty: bool,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) enum DependencyDrainStart {
+    Unsupported,
+    Complete,
+    Pending(PendingDependencyDrain),
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) struct PendingDependencyDrain {
+    ticket: Arc<DetachedAppendTicket>,
+    write: crate::host_foreground_io::PendingWrite,
+    prepared: PreparedStoreSync,
+    member: BlockStoreIdentity,
+    path: PathBuf,
+    predecessor: raw_receipt_selection::Selection,
+    frontier: (u64, u64, u64),
+}
+
+#[cfg(target_os = "linux")]
+impl PendingDependencyDrain {
+    pub(crate) fn readiness(&self, out: &mut Vec<i32>) { self.write.readiness(out); }
+    pub(crate) fn poll(&mut self) -> Result<bool> {
+        self.write.poll().map_err(|source| io_error("poll dependency drain barrier", &self.path, source))
+    }
 }
 
 #[cfg(target_os = "linux")]

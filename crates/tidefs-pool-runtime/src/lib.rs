@@ -1536,14 +1536,17 @@ impl PoolRuntime {
 
     #[cfg(target_os = "linux")]
     pub fn complete_metadata_publication(&mut self, pending: PendingMetadataPublication) -> Result<Option<PendingMetadataPublication>> {
-        let PendingMetadataPublication { member, predecessor_generation, next, encoded_len } = pending;
+        let PendingMetadataPublication { member, predecessor_generation, mut next, encoded_len } = pending;
         let result = (|| {
             if !self.metadata_publication_in_flight || self.root.generation != predecessor_generation
                 || self.pending_metadata.is_some() || self.external_mutation_deadline.is_some()
             {
                 return Err(StoreError::InvalidOptions { reason: "shared checkpoint lost its exact Pool owner" });
             }
-            self.pool.complete_shared_checkpoint(member)
+            self.pool.complete_shared_checkpoint(member, |frontiers| {
+                next.member_next_records = frontiers;
+                encode_pool_root(&next)
+            })
         })();
         match result {
             Ok(Some(member)) => return Ok(Some(PendingMetadataPublication {
