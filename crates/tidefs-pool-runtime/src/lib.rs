@@ -6485,6 +6485,12 @@ mod tests {
             clone.read_blocks(&owner, 6, 4).unwrap(),
             vec![0x71; 4 * 4096]
         );
+        // A live allocation still straddles the proposed boundary. Unmap
+        // that tail explicitly; shrinking must not discard mapped data.
+        assert!(owner.resize_volume("vol", 8 * 4096).is_err());
+        let mut volume = owner.open_volume("vol").unwrap();
+        volume.zero_blocks(&owner, 8, (VOLUME_CHUNK_SIZE / 4096 - 8) as u64).unwrap();
+        volume.flush(&mut owner).unwrap();
         owner.resize_volume("vol", 8 * 4096).unwrap();
         owner.resize_volume("vol", 16 * 4096).unwrap();
         let owner = reopen(owner);
