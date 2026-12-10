@@ -9493,6 +9493,10 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, mounted sync publication phases:** split the existing
+owner-held checkpoint workload into content drain, signed transaction staging,
+strict validation and root publication. Private markers only; no runtime changes.
+
 The mounted checkpoint trace on `tidefs/tidefs@22b25c5de` put 96–99% of
 file-sync callback time under the Pool owner and 0.15–2.02% in acquisition.
 The callbacks did not overlap. In two serial runs, 32 file-sync callbacks
