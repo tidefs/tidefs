@@ -1940,9 +1940,11 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
-**Taken — detached mounted FUSE overwrite crossing a hole into data (snajpagent):**
-prepare one bounded extent over two committed chunks, one hole and one data
-chunk. Lease only the data predecessor and recheck both before sealing.
+**Detached mounted FUSE overwrite crossing a hole into data:** on a raw
+singleton, root fsync completed while the successor chunk's member read
+was held for a 128 KiB overwrite. On `87b758dcd` and for the control with
+two materialized chunks, it waited. The child did not reply early and
+reopen verified exact contents. Sealing rechecks both predecessors.
 
 **Detached mounted FUSE partial overwrite inside one committed hole:** on a
 raw singleton, root fsync completed during encoding of a 64 KiB interior
