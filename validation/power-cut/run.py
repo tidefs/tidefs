@@ -594,6 +594,37 @@ def ordinary_ublk_fence(opts):
         disk = opts.artifacts / 'singleton.raw'
         with disk.open('xb') as image:
             image.truncate(16 << 20)
+        if metadata := opts.raw_inventory_metadata_fence:
+            marker = 'M2:raw-inventory-selected-metadata-damaged '
+            seen = boot(opts, f'volume-fence-inventory-metadata-{metadata}', disk,
+                        cut_when=(marker, 'M2:raw-inventory-fence-refused'),
+                        forbid=('M2:ublk-owner-fence-unexpected-success',))
+            fields = next(line for line in seen if line.startswith(marker)).split()
+            offset, epoch = (int(field.split('=')[1]) for field in fields[1:])
+            with disk.open('rb') as image:
+                for slot in (274432, 278528):
+                    image.seek(slot)
+                    magic, selected, descriptor = struct.unpack('<8sQQ', image.read(24))
+                    if ((magic, selected) != (b'TFRAWSEL', epoch)
+                            or offset != descriptor + (4096 if metadata == 'inventory' else 0)):
+                        raise RuntimeError('fenced owner selected a new inventory')
+            with disk.open('rb') as image:
+                before = hashlib.file_digest(image, 'sha256').digest()
+            boot(opts, 'volume-fence-selected-metadata-refuse', disk,
+                 expect=('M2:raw-inventory-selected-metadata-cold-refused',))
+            with disk.open('r+b') as image:
+                if hashlib.file_digest(image, 'sha256').digest() != before:
+                    raise RuntimeError('cold refusal changed the member')
+                image.seek(offset)
+                original = image.read(1)[0] ^ 1
+                image.seek(offset)
+                image.write(bytes([original]))
+                image.flush()
+                os.fsync(image.fileno())
+            for step in ('recover', 'verify'):
+                boot(opts, f'volume-fence-selected-metadata-{step}', disk,
+                     expect=(f'M2:raw-inventory-selected-metadata-{step}-exact',))
+            return
         receipt = opts.raw_inventory_receipt_fence
         mode = 'inventory-receipt-inject' if receipt else 'inventory-inject'
         fault = 'receipt-copy-replaced' if receipt else 'selector-injected'
@@ -835,6 +866,8 @@ def main():
                    help='erase the untouched live predecessor before the first span selector write')
     p.add_argument('--raw-inventory-fence', action='store_true',
                    help='with --ordinary-ublk-fence, inject a raw inventory selection error instead')
+    p.add_argument('--raw-inventory-metadata-fence', choices=('descriptor', 'inventory'),
+                   help='damage selected span metadata before successor staging')
     p.add_argument('--raw-inventory-receipt-fence', action='store_true',
                    help='with --raw-inventory-fence, replace one canonical receipt selector instead')
     p.add_argument('--standalone-export', choices=('busy', 'retired'),
@@ -875,6 +908,8 @@ def main():
         p.error('--raw-span-cold-repair requires --ordinary-ublk-fence without another fence arm')
     if opts.raw_span_mate_fence and (not opts.ordinary_ublk_fence or opts.raw_inventory_fence or opts.standalone_export):
         p.error('--raw-span-mate-fence requires --ordinary-ublk-fence without another fence arm')
+    if opts.raw_inventory_metadata_fence and (not opts.raw_inventory_fence or opts.raw_inventory_receipt_fence):
+        p.error('--raw-inventory-metadata-fence requires --raw-inventory-fence without receipt damage')
     if opts.raw_inventory_receipt_fence and not opts.raw_inventory_fence:
         p.error('--raw-inventory-receipt-fence requires --raw-inventory-fence')
     if opts.raw_inventory_fence and (not opts.ordinary_ublk_fence or opts.standalone_export):

@@ -92,7 +92,7 @@ fuse-recover)
     echo M2:fuse-owner-status-reopened-exact
     exit 0
     ;;
-inventory-inject|inventory-receipt-inject)
+inventory-inject|inventory-receipt-inject|inventory-metadata-*)
     # Expected block errors stay in dmesg, not inside console markers.
     $bb dmesg -n 1
     [ "$($bb cat /sys/block/vda/size)" = 32768 ] && [ ! -e /dev/vdb ]
@@ -102,12 +102,15 @@ inventory-inject|inventory-receipt-inject)
     attach
     m2-consumer volume-fence-seed /dev/ublkb0
     check_pool_access ReadWrite
-    if [ "$phase" = inventory-receipt-inject ]; then
-        : > /replace-inventory-receipt-selector
-    else
-        : > /fail-raw-inventory-selector
-    fi
+    case "$phase" in
+        inventory-receipt-inject) : > /replace-inventory-receipt-selector;;
+        inventory-metadata-descriptor) : > /damage-selected-span-descriptor;;
+        inventory-metadata-inventory) : > /damage-selected-span-inventory;;
+        *) : > /fail-raw-inventory-selector;;
+    esac
     m2-consumer volume-fence-inventory-churn /dev/ublkb0
+    # Wait until any in-flight background observation has returned.
+    wait_for_inventory_status
     # Keep both observations even when the carrier fails the regression.
     status_rc=0; io_rc=0
     (set -e; check_pool_access ReopenRequired) & status_pid=$!
@@ -117,10 +120,18 @@ inventory-inject|inventory-receipt-inject)
     echo M2:raw-inventory-fence-refused
     while :; do $bb sleep 30; done
     ;;
-inventory-receipt-recover|inventory-receipt-verify)
+selected-metadata-refuse)
+    rc=0
+    $bb timeout 8 tidefsctl block attach "$volume" --devices /dev/vda >/retry.log 2>&1 || rc=$?
+    [ "$rc" != 0 ] && [ "$rc" -lt 124 ] && [ ! -e /dev/ublkb0 ]
+    $bb grep -Eq 'selected raw checkpoint digest differs|invalid selected raw span descriptor' /retry.log
+    echo M2:raw-inventory-selected-metadata-cold-refused
+    exit 0
+    ;;
+inventory-receipt-recover|inventory-receipt-verify|selected-metadata-recover|selected-metadata-verify)
     attach
     action=volume-fence-recover
-    [ "$phase" != inventory-receipt-verify ] || action=volume-fence-verify
+    case "$phase" in *-verify) action=volume-fence-verify;; esac
     m2-consumer "$action" /dev/ublkb0
     wait_for_inventory_status
     $bb grep -Eq '"access"[[:space:]]*:[[:space:]]*"ReadWrite"' /status-access.out
@@ -129,7 +140,10 @@ inventory-receipt-recover|inventory-receipt-verify)
     [ ! -e /dev/ublkc0 ]
     tidefsctl pool status "$pool" --devices /dev/vda --json > /status-exported.out
     $bb grep -Eq '"state"[[:space:]]*:[[:space:]]*"EXPORTED"' /status-exported.out
-    echo "M2:raw-$phase-exact"
+    case "$phase" in
+        selected-metadata-*) echo "M2:raw-inventory-$phase-exact";;
+        *) echo "M2:raw-$phase-exact";;
+    esac
     exit 0
     ;;
 inventory-recover)
