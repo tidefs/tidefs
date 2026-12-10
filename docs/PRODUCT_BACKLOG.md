@@ -12781,6 +12781,11 @@ The runtime remains private. This validates overlap for a committed file
 beside a new-file append on direct 2+1 members, not concurrent allocator
 ownership, degraded EC reads or matched OpenZFS performance.
 
+**Taken — snajpagent, hosted short reads:** route clean short file reads
+and EOF tails through the host read lane on the existing healthy raw EC
+and singleton candidates. Check exact FUSE bytes, corruption and sibling
+progress, without changing write placement or receipt authority.
+
 **Ordinary hosted EC reads, private candidate:** `7776cef2a` routes
 clean file chunks on healthy, direct 2+1 Pools through the host read lane.
 The Pool checks the exact placement receipt on all three members, pins
