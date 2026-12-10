@@ -5734,6 +5734,12 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, current FUSE prepublication attribution:** compare
+current combined checkpoint preparation against its split-route control
+on ordinary mounted writes. Identify remaining barriers and clean
+refusals before changing the private hosted carrier. Keep accounting,
+replay, and allocator policy unchanged.
+
 **Hosted singleton final inode member barrier, private candidate:**
 the shared write lane took the initial member `fsync` after selection.
 A disjoint write reached stable media without an early reply, and both
