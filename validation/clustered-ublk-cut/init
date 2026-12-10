@@ -107,7 +107,7 @@ if [ "$mode" = source ] || [ "$source" != 0 ]; then
     ibv_devinfo -d rxe0 | grep PORT_ACTIVE || fail 'RXE provider inactive'
 fi
 case "$mode" in
-create|seed-interrupt|reopen|reopen-minority|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-wrong|learner-create|learner-reopen|learner-final)
+create|seed-interrupt|reopen|reopen-joint|reopen-minority|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-wrong|learner-create|learner-reopen|learner-joint|learner-final)
     [ -b /dev/vdb ] || fail pool-disk
     if [ "$mode" = create ] || [ "$mode" = seed-interrupt ] || [ "$mode" = learner-create ] || [ "$mode" = learner-wrong ]; then
         [ -b /dev/vdc ] || fail offline-seed-disk
@@ -246,6 +246,9 @@ create|seed-interrupt|reopen|reopen-minority|source|reject-roster|reordered-rost
         wait "$pid" || fail 'source voter did not stop cleanly'
         echo 'CUT-SOURCE-DONE'
         poweroff -f
+    fi
+    if [ "$block_replace" = 1 ] && [ "$mode" = reopen ]; then
+        export LD_PRELOAD=/replacement-cut.so
     fi
     (voter "$@") || fail 'voter exited before scheduled cut'
     fail 'unexpected clean voter exit'
@@ -1101,6 +1104,26 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                 --service-address 192.0.2.6:19202 --service-name ls1 --service-certificate /cert/ls1.der \
                 --retire-slot "$1" --hold "$hold" --admission "$admission" --term "$term" --applied "$applied" --root "$root"; }
             intent_index() { sed -n 's/^voter replacement committed: retired=3 incoming=4 intent=\([0-9][0-9]*\) .*/\1/p' "$1"; }
+            rc=0
+            replace 3 >/cut-replace 2>&1 || rc=$?
+            cat /cut-replace
+            [ "$rc" = 2 ] || fail 'interrupted replacement unexpectedly confirmed or decided'
+            echo 'CUT-REPLACEMENT-UNCONFIRMED'
+            action REPLACEMENT-CHECK-JOINT
+            i=0
+            until maintain status >/joint-status 2>&1; do
+                i=$((i+1)); [ "$i" -lt 8 ] || { cat /joint-status; fail 'no fresh joint quorum'; }
+                sleep 1
+            done
+            cat /joint-status
+            joint_intent=$(sed -n 's/.* replacement=joint intent=\([0-9][0-9]*\) retire_slot=3 incoming=4$/\1/p' /joint-status)
+            [ -n "$joint_intent" ] && grep -Fq "hold=$hold " /joint-status || fail 'joint replay lost exact intent or hold'
+            rc=0
+            maintain resume --hold "$hold" >/joint-resume 2>&1 || rc=$?
+            cat /joint-resume
+            [ "$rc" = 3 ] && grep -Fq 'committed voter replacement still owns the hold' /joint-resume || fail 'joint quorum resumed acquisitions'
+            echo 'CUT-REPLACEMENT-JOINT-HELD'
+            action REPLACEMENT-RETRY
             i=0
             until replace 3 >/replaced 2>&1; do
                 i=$((i+1)); [ "$i" -lt 6 ] || { cat /replaced; fail 'exact replacement did not commit'; }
@@ -1108,7 +1131,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             done
             cat /replaced
             receipt=$(intent_index /replaced)
-            [ -n "$receipt" ] || fail 'missing final voter replacement receipt'
+            [ "$receipt" = "$joint_intent" ] || fail 'final replacement changed the committed intent'
             rc=0
             replace 2 >/conflict 2>&1 || rc=$?
             cat /conflict
@@ -1131,7 +1154,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                 sleep 1
             done
             cat /maintenance.log
-            grep -Fq "hold=$hold " /maintenance.log || fail 'replacement lost the original hold'
+            grep -Fq "hold=$hold " /maintenance.log && grep -Fq "replacement=committed intent=$receipt retired=3 incoming=4" /maintenance.log || fail 'replacement lost the committed intent or original hold'
             replace 3 >/retry 2>&1 && [ "$receipt" = "$(intent_index /retry)" ] || { cat /retry; fail 'replacement replay changed the receipt'; }
             maintain resume --hold "$hold" || fail 'no exact successor resume'
             echo 'CUT-REPLACEMENT-RESUMED'

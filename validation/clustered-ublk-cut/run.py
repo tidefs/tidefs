@@ -141,6 +141,9 @@ def stage(opts, report, tmp):
     cli_runtime = paths(opts.cli)
     for lib in cli_runtime:
         stage_runtime(lib)
+    if opts.block_replace:
+        quiet('cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
+              HERE / 'replacement-cut.c', '-ldl', '-o', base / 'replacement-cut.so')
     if opts.seed_install_interrupt or opts.member_rebuild:
         tool = shutil.which('strace')
         require(tool is not None, 'interrupted seed installation or member rebuild requires strace')
@@ -400,7 +403,7 @@ class Lab:
                                     'read-source-return', 'read-reply-cut', 'read-fragment-recall',
                                     'handoff-fragment', 'read-same-dataset-ram', 'write-recall', 'write-successor')
             serial_input |= successor_probe or mode in (
-                'write-return-crash', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner', 'replace-control')
+                'write-return-crash', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner')
             p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if serial_input else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
         if p.stdin:
@@ -914,7 +917,23 @@ def block_learner(lab, votes, elected):
              lambda: lab.has(6, 'listening on') and all(lab.has(s, 'holder service on') for s in votes) and
              any(lab.has(s, 'confirmed a fresh majority') for s in votes), 90)
     if lab.opts.block_replace:
-        command('LEARNER-REPLACE', 'CUT-REPLACEMENT-COMMITTED')
+        lab.vm[4].stdin.write(b'LEARNER-REPLACE\n')
+        lab.vm[4].stdin.flush()
+        lab.wait('a voter reached the final WAL append without writing it',
+                 lambda: any(lab.has(s, 'CUT-PARK-BEFORE-FINAL') for s in votes), 90, holders=(4,))
+        cut = [s for s in votes if lab.has(s, 'CUT-PARK-BEFORE-FINAL')]
+        print(f'HOST: SIGKILL all participant kernels before final append on {cut}', flush=True)
+        for slot in (*votes, 6):
+            lab.take_down(slot, cut=True)
+        lab.wait('first replacement reply did not confirm',
+                 lambda: lab.has(4, 'CUT-REPLACEMENT-UNCONFIRMED'), 40, holders=(4,))
+        for slot in votes:
+            lab.spawn(slot, 'reopen-joint')
+        lab.spawn(6, 'learner-joint')
+        lab.wait('reopened original and candidate journals after the joint cut',
+                 lambda: all(lab.has(s, 'holder service on') for s in (*votes, 6)), 90)
+        command('REPLACEMENT-CHECK-JOINT', 'CUT-REPLACEMENT-JOINT-HELD')
+        command('REPLACEMENT-RETRY', 'CUT-REPLACEMENT-COMMITTED')
         # Never let the original three form a successor majority without
         # both survivors. Slot 3 is the retired original voter.
         for slot in (*votes, 6):
@@ -935,7 +954,7 @@ def block_learner(lab, votes, elected):
         lab.spawn(5, 'write-after-recovery')
         lab.wait('only the successor majority can complete exact I/O', lambda: 5 not in lab.vm, 150, holders=(5,))
         check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
-        require(len(lab.boot_ids) == 15, 'missing independent replacement kernel restart')
+        require(len(lab.boot_ids) == 19, 'missing independent replacement kernel restart')
         print('PASS: stale old majority refused after full restart; one surviving original and promoted voter recovered exact blocks', flush=True)
         return
     command('LEARNER-RECOVER', 'CUT-LEARNER-RECOVERED')
