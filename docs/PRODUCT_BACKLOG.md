@@ -13165,10 +13165,11 @@ The runtime remains private. This validates overlap for a committed file
 beside a new-file append on direct 2+1 members, not concurrent allocator
 ownership, degraded EC reads or matched OpenZFS performance.
 
-**Taken — snajpagent, writable EC layout rewrite race:** hold the older
-manifest while a mounted rewrite or truncate changes its inode. Ensure
-superseded layout bytes and errors cannot choose chunks or determine the
-reply. This checks foreground read completion, not append preparation.
+**Writable EC layout rewrite race, private candidate:** check the live
+inode before interpreting the held layout. When a rewrite or truncate
+superseded the in-flight manifest, injected damage to that old completion
+no longer returned `EIO` or selected chunks. Damage to a current manifest
+still returned `EIO`. See the [race checks](../validation/performance/hosted-ec/READ-WRITABLE-RACE.md).
 
 **Writable hosted EC manifest, private candidate:** while an append was
 held, the shared host read lane fetched a separate file’s committed layout.

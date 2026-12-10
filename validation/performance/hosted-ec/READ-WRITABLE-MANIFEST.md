@@ -58,3 +58,6 @@ a degraded import, or attached datasets.
 | Layout parity damage | `4859b289a814437a783e5e14687d228ac81b3cf7aa5e7707c56fc8c809f9fc8d` |
 | Incomplete append | `dd311b74b1861e4a8362421f1d07d14101d43f495fb00d72781368bd333198e8` |
 | Mounted comparison | `75bbb672337526bdbc4dd69787ac624b79a9b129e39e364e2a4505c695b37f5f` |
+
+The [same-file race follow-up](READ-WRITABLE-RACE.md) covers a rewrite
+and truncate superseding the in-flight layout.
