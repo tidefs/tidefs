@@ -731,14 +731,24 @@ pub(crate) fn read_content_from_write_store<S: ContentWriteStore + ?Sized>(
     }
 }
 
-/// Strictly read and decoded predecessor for one exclusive mounted rewrite.
-/// No Pool mutation, owner release, or reuse in another request may intervene.
+/// Strictly verified predecessor for the current mounted rewrite.
 pub(crate) struct MountedPatchPredecessor {
     keyspace: FilesystemObjectKeyspace,
     inode_id: InodeId,
     data_version: u64,
     file_size: u64,
     layout: ContentLayout,
+}
+
+pub(crate) struct RetainedPatchManifest {
+    predecessor: MountedPatchPredecessor,
+    birth: RawReceiptIdentity,
+}
+
+pub(crate) struct PatchManifestRead {
+    birth: RawReceiptIdentity,
+    keyspace: FilesystemObjectKeyspace,
+    record: InodeRecord,
 }
 
 impl MountedPatchPredecessor {
@@ -896,6 +906,23 @@ impl<'a> MountedContentReadAuthority<'a> {
         })
     }
 
+    pub(crate) fn reuse_patch_predecessor(
+        &self,
+        inode: InodeId,
+        record: &InodeRecord,
+        retained: RetainedPatchManifest,
+    ) -> Option<MountedPatchPredecessor> {
+        let predecessor = retained.predecessor;
+        if predecessor.keyspace != self.keyspace || predecessor.inode_id != inode
+            || predecessor.data_version != record.data_version || predecessor.file_size != record.size
+        {
+            return None;
+        }
+        let key = self.keyspace.scope(content_object_key_for_version(inode, record.data_version));
+        (self.pool.raw_receipt_identity(DeviceIoClass::Data, key) == Some(retained.birth))
+            .then_some(predecessor)
+    }
+
     pub(crate) fn capture_chunk_predecessors(
         &self,
         inode: InodeId,
@@ -903,7 +930,18 @@ impl<'a> MountedContentReadAuthority<'a> {
         index: u64,
         crossing: bool,
     ) -> Result<Option<CapturedChunkPredecessors>> {
-        let ContentLayout::Chunked(layout) = self.read_layout(inode, base)? else {
+        let manifest_key = content_object_key_for_version(inode, base.data_version);
+        let (layout, manifest_receipt) = if crossing {
+            let Some((bytes, receipt)) = self.read_current_object(manifest_key)? else {
+                return Err(FileSystemError::CorruptState {
+                    reason: "file-like inode is missing its versioned content object",
+                });
+            };
+            (decode_and_validate_content_layout(inode, base, &bytes)?, Some(receipt))
+        } else {
+            (self.read_layout(inode, base)?, None)
+        };
+        let ContentLayout::Chunked(layout) = layout else {
             return Ok(None);
         };
         let grain = content_chunk_size();
@@ -930,9 +968,23 @@ impl<'a> MountedContentReadAuthority<'a> {
                     (left_key, left.placement_receipt_generation, plain_content_frame_len(left)),
                     (right_key, right.placement_receipt_generation, plain_content_frame_len(right)),
                 ];
+                // Reread the small manifest through the same lease. Birth
+                // alone cannot establish that its bytes were not damaged.
+                let manifest_key = self.keyspace.scope(manifest_key);
+                let manifest = self.pool.raw_receipt_identity(DeviceIoClass::Data, manifest_key)
+                    .zip(manifest_receipt.filter(|receipt| receipt.payload_len <= 4096));
+                if let Some((birth, receipt)) = manifest {
+                    let rows = [reads[0], reads[1], (manifest_key, receipt.generation, receipt.payload_len)];
+                    if let Some(read) = self.pool.prepare_member_reads(&rows)? {
+                        return Ok(Some(CapturedChunkPredecessors::LeasedPair {
+                            rows: [(left.clone(), left_birth), (right.clone(), right_birth)],
+                            read,
+                            manifest: Some(PatchManifestRead { birth, keyspace: self.keyspace, record: base.clone() }),
+                        }));
+                    }
+                }
                 return Ok(self.pool.prepare_member_reads(&reads)?.map(|read| CapturedChunkPredecessors::LeasedPair {
-                    rows: [(left.clone(), left_birth), (right.clone(), right_birth)],
-                    read,
+                    rows: [(left.clone(), left_birth), (right.clone(), right_birth)], read, manifest: None,
                 }));
             }
             let Some(right) = self.capture_chunk_from_layout(inode, &layout, index + 1, true)? else {
@@ -2663,6 +2715,7 @@ pub(crate) struct PreparedFileChunks {
     descriptors: Vec<ChunkDescriptor>,
     zero_chunks: Vec<u64>,
     predecessors: Option<(ChunkPredecessorProof, Option<ChunkPredecessorProof>)>,
+    pub(crate) retained_manifest: Option<RetainedPatchManifest>,
 }
 
 struct ChunkPredecessorProof {
@@ -2676,26 +2729,39 @@ pub(crate) enum CapturedChunkPredecessors {
     LeasedPair {
         rows: [(ContentChunkRef, RawReceiptIdentity); 2],
         read: PreparedMemberReads,
+        manifest: Option<PatchManifestRead>,
     },
 }
 
 impl CapturedChunkPredecessors {
-    pub(crate) fn resolve(self) -> Result<Option<(CapturedChunkPredecessor, Option<CapturedChunkPredecessor>)>> {
+    pub(crate) fn resolve(self) -> Result<Option<(CapturedChunkPredecessor, Option<CapturedChunkPredecessor>, Option<RetainedPatchManifest>)>> {
         match self {
-            Self::One(chunk) => Ok(Some((chunk, None))),
-            Self::HoleToData(left, right) => Ok(Some((left, Some(right)))),
-            Self::LeasedPair { rows: [left, right], read } => {
+            Self::One(chunk) => Ok(Some((chunk, None, None))),
+            Self::HoleToData(left, right) => Ok(Some((left, Some(right), None))),
+            Self::LeasedPair { rows: [left, right], read, manifest } => {
                 // Consume both exact reads and release their common lease
                 // before either encoder runs. A refusal on either side
                 // leaves no prepared image eligible for publication.
-                let Some(payloads) = read.read(None) else { return Ok(None); };
+                let Some(mut payloads) = read.read(None) else { return Ok(None); };
+                let retained = if let Some(manifest) = manifest {
+                    let Some(bytes) = payloads.pop() else { return Ok(None); };
+                    let inode_id = manifest.record.inode_id;
+                    let layout = decode_and_validate_content_layout(inode_id, &manifest.record, &bytes?)?;
+                    Some(RetainedPatchManifest {
+                        predecessor: MountedPatchPredecessor {
+                            keyspace: manifest.keyspace, inode_id, data_version: manifest.record.data_version,
+                            file_size: manifest.record.size, layout,
+                        },
+                        birth: manifest.birth,
+                    })
+                } else { None };
                 let Ok([left_bytes, right_bytes]) = <[_; 2]>::try_from(payloads) else {
                     return Ok(None);
                 };
                 let materialized = |(reference, birth), bytes| CapturedChunkPredecessor::Materialized {
                     reference, birth, payload: PredecessorChunkPayload::Owned(bytes),
                 };
-                Ok(Some((materialized(left, left_bytes?), Some(materialized(right, right_bytes?)))))
+                Ok(Some((materialized(left, left_bytes?), Some(materialized(right, right_bytes?)), retained)))
             }
         }
     }
@@ -2792,7 +2858,7 @@ impl PreparedFileChunks {
             }
             index += 1;
         }
-        Ok(Some(Self { batch, descriptors, zero_chunks, predecessors: None }))
+        Ok(Some(Self { batch, descriptors, zero_chunks, predecessors: None, retained_manifest: None }))
     }
 
     pub(crate) fn encode_tail_append(
@@ -2823,6 +2889,7 @@ impl PreparedFileChunks {
             descriptors: Vec::new(),
             zero_chunks: Vec::new(),
             predecessors: Some((proof, None)),
+            retained_manifest: None,
         };
         for (index, chunk, sparse) in [(index, bytes.as_slice(), sparse), (index + 1, next, true)] {
             if chunk.is_empty() {
@@ -2859,6 +2926,7 @@ impl PreparedFileChunks {
         let mut prepared = Self {
             batch: Vec::new(), descriptors: Vec::new(), zero_chunks: Vec::new(),
             predecessors: None,
+            retained_manifest: None,
         };
         // Release the right chunk's lease before the left encoder runs.
         let right_proof = if let Some(right) = right {

@@ -6,6 +6,7 @@
 #include <limits.h>
 #include <poll.h>
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -103,6 +104,26 @@ ssize_t write(int fd, const void *buf, size_t count) {
 ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
     ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
     if (!real) _exit(195);
+    if (getenv("TIDEFS_TEST_STALL_MANIFEST")) {
+        ssize_t result = real(fd, buf, count, offset);
+        const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
+        const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
+        /* Small raw reads may include the current 96-byte record header;
+         * compare physical payload offsets in either read form. */
+        const char *bytes = buf;
+        size_t start = result >= 104 && !memcmp(bytes + 96, "VFSCMAN", 7) ? 96 : 0;
+        if (result >= (ssize_t)(start + 8) && !memcmp(bytes + start, "VFSCMAN", 7)
+            && (bytes[start + 7] == '1' || bytes[start + 7] == '2')
+            && member && arm && !access(arm, F_OK) && exact_member(fd, member)) {
+            // Hold the second physical read of the same manifest after arm.
+            static _Atomic int64_t first = -1;
+            int64_t seen = -1;
+            int64_t payload = offset + start;
+            if (!atomic_compare_exchange_strong(&first, &seen, payload) && seen == payload
+                && stall_member(fd, 0)) _exit(196);
+        }
+        return result;
+    }
     const char *minimum = getenv("TIDEFS_TEST_STALL_READ_MIN");
     size_t min_read = minimum ? strtoul(minimum, NULL, 10) : 128 * 1024;
     if (getenv("TIDEFS_TEST_STALL_READ") && count >= min_read && stall_member(fd, 0)) _exit(196);
@@ -112,7 +133,8 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
 int fsync(int fd) {
     int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
     if (!real) _exit(193);
-    if (!getenv("TIDEFS_TEST_PLACED_B") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL)) {
+    if (!getenv("TIDEFS_TEST_PLACED_B") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
+                                                    || getenv("TIDEFS_TEST_STALL_MANIFEST") != NULL)) {
         errno = EIO;
         return -1;
     }
@@ -122,7 +144,8 @@ int fsync(int fd) {
 int fdatasync(int fd) {
     int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
     if (!real) _exit(194);
-    if (!getenv("TIDEFS_TEST_PLACED_B") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL)) {
+    if (!getenv("TIDEFS_TEST_PLACED_B") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
+                                                    || getenv("TIDEFS_TEST_STALL_MANIFEST") != NULL)) {
         errno = EIO;
         return -1;
     }

@@ -243,13 +243,17 @@ fn detached_two_materialized_chunks_use_one_lease_and_reject_a_stale_image() {
     let mut stale = fs.pin_detached_file(inode).unwrap().unwrap();
     assert!(matches!(stale.predecessors, Some(CapturedChunkPredecessors::LeasedPair { .. })));
     assert!(fs.pin_detached_file(inode).unwrap().is_none());
-    assert!(stale.encode().unwrap().is_some());
+    let mut stale_prepared = stale.encode().unwrap().unwrap();
+    let base = fs.committed_inode_record(inode).unwrap();
+    let retained = stale_prepared.retained_manifest.take().expect("verified small manifest");
+    assert!(fs.mounted_content_reader().reuse_patch_predecessor(inode, &base, retained).is_some());
     patch[..4096].fill(0x63);
     fs.write_file_by_inode(inode, offset as u64, &patch[..4096]).unwrap();
     assert!(!fs.detached_file_image_is_current(inode, &stale));
     let mut image = fs.pin_detached_file(inode).unwrap().unwrap();
     let prepared = image.encode().unwrap().unwrap();
     assert!(fs.detached_file_image_is_current(inode, &image));
+    assert!(prepared.retained_manifest.is_some());
     fs.flush_write_buffer_with_prepared(inode, Some(prepared)).unwrap();
     fs.sync_inode(inode).unwrap();
     expected[offset..offset + grain].copy_from_slice(&patch);
