@@ -437,43 +437,49 @@ impl Active {
         inventory_end(0, payload_len)
     }
 
-    pub(super) fn prepare_direct_checkpoint(
-        self,
+    pub(super) fn plan_direct_checkpoint(
         limit: u64,
-        payload: Vec<u8>,
+        payload_len: u64,
         staging: &[Range<u64>],
         retained: Vec<Range<u64>>,
-    ) -> Result<Option<Transition>> {
-        let Some(metadata) = Self::checkpoint_metadata_bytes(payload.len() as u64) else {
-            return Ok(None);
-        };
-        let Some((descriptor, window)) = direct_checkpoint_placement(
-            staging, &free_gaps(limit, retained), metadata,
-        ) else {
-            return Ok(None);
-        };
-        self.transition(descriptor, window.clone(), window, payload).map(Some)
+    ) -> Option<(u64, Range<u64>)> {
+        let metadata = Self::checkpoint_metadata_bytes(payload_len)?;
+        direct_checkpoint_placement(staging, &free_gaps(limit, retained), metadata)
     }
 
+    pub(super) fn checkpoint_window(
+        limit: u64,
+        payload_len: u64,
+        descriptor: u64,
+        mut retained: Vec<Range<u64>>,
+    ) -> Option<Range<u64>> {
+        // Metadata and copied records are staged in predecessor-free
+        // space. The new append window is merely named, never written
+        // until both copies verify. Old bytes in it cannot match its epoch.
+        retained.push(descriptor..inventory_end(descriptor, payload_len)?);
+        largest_gap(&free_gaps(limit, retained))
+    }
+
+    pub(super) fn checkpoint_transition(
+        self,
+        descriptor: u64,
+        window: Range<u64>,
+        payload: Vec<u8>,
+    ) -> Result<Transition> {
+        self.transition(descriptor, window.clone(), window, payload)
+    }
+
+    #[cfg(test)]
     pub(super) fn prepare_checkpoint(
         self,
         limit: u64,
         payload: Vec<u8>,
         descriptor: u64,
-        mut retained: Vec<Range<u64>>,
+        retained: Vec<Range<u64>>,
     ) -> Result<Option<Transition>> {
-        // Metadata and copied records are staged in predecessor-free
-        // space. The new append window is merely named, never written
-        // until both copies verify. Old bytes in it cannot match its epoch.
-        let Some(end) = inventory_end(descriptor, payload.len() as u64) else {
-            return Ok(None);
-        };
-        retained.push(descriptor..end);
-        let Some(window) = largest_gap(&free_gaps(limit, retained)) else {
-            return Ok(None);
-        };
-        self.transition(descriptor, window.clone(), window, payload)
-            .map(Some)
+        Self::checkpoint_window(limit, payload.len() as u64, descriptor, retained)
+            .map(|window| self.checkpoint_transition(descriptor, window, payload))
+            .transpose()
     }
 
     fn transition(

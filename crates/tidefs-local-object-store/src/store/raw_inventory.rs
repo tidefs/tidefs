@@ -12,16 +12,19 @@ use std::collections::{BTreeMap, BTreeSet};
 const HEADER: usize = 8;
 const ENTRY: usize = 65;
 
+pub(super) fn encoded_len(history: &StoreHistory) -> Option<usize> {
+    history.values().try_fold(HEADER, |bytes, records| {
+        bytes.checked_add(records.len().checked_mul(ENTRY)?)
+    }).filter(|&size| size <= raw_span::MAX_CHECKPOINT_BYTES)
+}
+
 pub(super) fn encode(
     index: &StoreIndex,
     history: &StoreHistory,
     retired: &BTreeSet<u64>,
     next_sequence: u64,
 ) -> Result<Option<Vec<u8>>> {
-    let capacity = history.values().try_fold(HEADER, |bytes, records| {
-        bytes.checked_add(records.len().checked_mul(ENTRY)?)
-    });
-    let Some(capacity) = capacity.filter(|size| *size <= raw_span::MAX_CHECKPOINT_BYTES) else {
+    let Some(capacity) = encoded_len(history) else {
         return Ok(None);
     };
     let canonical_receipt = crate::pool::canonical_root_receipt_key();

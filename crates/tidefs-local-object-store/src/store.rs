@@ -9967,30 +9967,24 @@ impl LocalObjectStore {
             });
             !versions.is_empty()
         });
-        let Some(payload) = raw_inventory::encode(
-            &projected_index,
-            &projected,
-            &retained_retirements,
-            self.next_sequence,
-        )?
-        else {
+        let Some(payload_len) = raw_inventory::encoded_len(&projected) else {
             return Ok(None);
         };
+        let payload_len = payload_len as u64;
         let limit = self.capacity_bytes();
         let staging = active.checkpoint_staging_gaps(
             self.current_offset,
             limit,
             self.raw_checkpoint_locations(&self.history)?,
         )?;
-        let payload_len = payload.len() as u64;
         let minimum = active.end.saturating_sub(self.current_offset);
-        let mut transition = active.prepare_direct_checkpoint(
+        let mut placement = raw_span::Active::plan_direct_checkpoint(
             limit,
-            payload,
+            payload_len,
             &staging,
             self.raw_checkpoint_locations(&projected)?,
-        )?;
-        let direct = transition.as_ref().map_or(0, |t| t.next.end - t.next.start);
+        );
+        let direct = placement.as_ref().map_or(0, |(_, window)| window.end - window.start);
         let mut copies = Vec::new();
         if online {
             let retained = projected.iter().flat_map(|(key, records)| {
@@ -10032,29 +10026,33 @@ impl LocalObjectStore {
                         reason: "relocated checkpoint records exceed their staging reservation",
                     });
                 }
-                let Some(payload) = raw_inventory::encode(
-                    &projected_index,
-                    &projected,
-                    &retained_retirements,
-                    self.next_sequence,
-                )? else {
-                    return Ok(None);
-                };
-                transition = active.prepare_checkpoint(
+                placement = raw_span::Active::checkpoint_window(
                     limit,
-                    payload,
+                    payload_len,
                     descriptor,
                     self.raw_checkpoint_locations(&projected)?,
-                )?;
+                ).map(|window| (descriptor, window));
             }
         }
-        let Some(transition) = transition else {
+        let Some((descriptor, window)) = placement else {
             return Ok(None);
         };
-        let successor = transition.next.end - transition.next.start;
+        let successor = window.end - window.start;
         if online && (successor < minimum || (empty && successor == minimum)) {
             return Ok(None);
         }
+        // Relocation changes addresses, not the set of fixed-width rows.
+        // Only the inventory that will be installed needs encoding or a digest.
+        let payload = raw_inventory::encode(
+            &projected_index,
+            &projected,
+            &retained_retirements,
+            self.next_sequence,
+        )?.filter(|bytes| bytes.len() as u64 == payload_len)
+            .ok_or(StoreError::InvalidOptions {
+                reason: "final raw checkpoint differs from its planned inventory length",
+            })?;
+        let transition = active.checkpoint_transition(descriptor, window, payload)?;
         Ok(Some(RawCheckpointPlan {
             transition, projected, index: projected_index, retained_retirements,
             completed, omitted_keys, omitted, copies, online, epoch: active.epoch(),
