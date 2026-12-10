@@ -235,8 +235,7 @@ impl CopyService {
                     return Ok(r);
                 }
                 Err(Error::PackRetirementHeader(error))
-                    if cfg!(target_os = "linux") && self.mirror.is_none()
-                        && error.raw_os_error() == Some(libc::EIO) =>
+                    if cfg!(target_os = "linux") && error.raw_os_error() == Some(libc::EIO) =>
                 {
                     self.retirement_retry = Some(RetirementRetry::after_failure(
                         self.retirement_retry.as_ref(), Instant::now(),
