@@ -767,7 +767,8 @@ pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
                     net.clone(),
                     |read_only| {
                         if !read_only {
-                            owner.activate_admitted_labels().map_err(io::Error::other)?;
+                            owner.activate_admitted_labels()
+                                .map_err(|e| io::Error::other(format!("activate voter Pool labels: {e}")))?;
                         }
                         open_pool(metadata_dir, &args.devices, pool_id, &owner, read_only)
                     },

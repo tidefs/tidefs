@@ -177,7 +177,10 @@ create|seed-interrupt|reopen|reopen-minority|source|reject-roster|reordered-rost
             cat /refusal
             [ "$rc" = 1 ] && grep -Fq 'voter journal requires its original authenticated roster' /refusal || fail 'mismatched roster was not refused'
         done
-        fingerprint >/after && busybox cmp /before /after || fail 'mismatched roster changed voter authority or media'
+        fingerprint >/after && busybox cmp /before /after || {
+            cat /before /after
+            fail 'mismatched roster changed voter authority or media'
+        }
         echo 'CUT-ROSTER-DRIFT-REFUSED'
         poweroff -f
     fi
