@@ -48,11 +48,43 @@ is still below its OpenZFS target; no performance waiver or M4 exit is claimed.
 | Named FUSE and pinned reset manifest SHA-256 | `ccb5a1c0ac9b4e06047e5d36a123ce664a02f101c6309ea954355058555a94b1` |
 | Ordinary GUID refusal manifest SHA-256 | `1561757ca9e7afdf42feb3c93beaac1be3f3b09211295e723eeb1310478ec79e` |
 
-**Taken — release integration (b851), ordinary guest block in-flight fault gate.**
-Use an ordinary named volume through installed vhost-user-blk. Reset while
-its second write is held and separately fail a member durability barrier.
-Check the Linux write result, old queue stop and cold ublk recovery. No
-pinned, native, clustered, or general Pool publication changes in this gate.
+**M4: recover an ordinary named guest block volume after a failed barrier.**
+On installed `tidefs/tidefs@d68ad499c8e177bf50e50e86d9273dd0cba76110`, Linux received `EIO` after the
+member's `fdatasync` failed, and the worker exited. A new named ublk owner
+could not attach: the stale guest import record was reported as `already
+imported`, even though the guest worker had left no host carrier behind.
+
+`tidefs/tidefs@bad704f6a95bb19acaa3d7a2b0185c3b7d5a5e5e` releases only the exact guest owner's
+local claim after the transport and Pool runtime are gone. It leaves member
+labels `ACTIVE` and reports the failed barrier, never a clean export. The
+ordinary ublk importer recovers from the member; it does not retry the failed
+write. In the exact default Nix install from `tidefs/tidefs@4d5bd0e37bbc665dda24610a075a7077cde4b43c`,
+Linux returned `EIO` on the direct write, and a fresh ublk attach verified all
+8 MiB: both earlier pages survived; the failed page and holes read as zeros.
+
+On Linux `7.0.0-44-generic` and QEMU 8.2.2, the installed ordinary path also
+passed direct and inherited read-only checks and both reset cases. With the
+second write held at the member, the old queue could not acknowledge stop
+and no replacement ring could start. The old guest did not report a return.
+The successor and cold ublk read the drained write, and cold ublk verified
+all bytes. The separate pinned in-flight reset passed on the same package.
+
+The three focused import tests passed, including refusal to release a
+persistent carrier claim or a claim held by delegated member I/O. Coq 8.20.1
+compiled and kernel-rechecked the `NamedGuestBlock` model. The injected sync
+error is not a physical power cut, late-selection fault, or proof of
+external fencing. The ordinary guest block performance comparison remains
+open; the change adds no write or flush to its steady-state path.
+
+| Item | Exact identity |
+| --- | --- |
+| Candidate archive SHA-256 | `dcd4a1e10be1739581d670a12717fa4c92204c13157cca9bcc5519b8df6988f2` |
+| Nix NAR hash | `sha256-5SzU+8fZOWEQHLZNq9avGlUKR8L8q8xXp+T+s8dorDw=` |
+| Installed CLI SHA-256 | `d4b76fe68864a301c85f5afec12afa34d753bb3291e15e4dfe86374df19a8544` |
+| Named gate manifest SHA-256 | `62a1a364908ea54282325a514c1926f066b106a129352bcb4df86edc0d482b20` |
+| Pinned control and proof manifest SHA-256 | `92ff7e2527b57ef5beefbbdef993da94f3ddca88b6a12633bf06639b2b786071` |
+| Focused import tests SHA-256 | `e0619ce9aedf45d4f86fd4687785f40cd70da50a428be622d1ea0b2e7e38b1a2` |
+| Baseline refusal log SHA-256 | `a011cd44d7afcb5254927ca4eac304f8e7b82510186069274f4d293ec0cde466` |
 
 **M4: hand an ordinary local volume from ublk to guest block and back.**
 Installed `tidefs/tidefs@58b2265bb196d52fbb5bc56d12ee4f6b0ee91ff7` had no guest command
