@@ -12856,13 +12856,7 @@ Still restricted to an already indexed map at fixed height. Flat map
 admission, promotions or demotions, erasing a mapped chunk by writing
 zeroes, and ordinary native Pool admission remain outside this result.
 
-**Taken — release integration (b851), flat replayable native block admission.**
-Create journaled ext4 through ublk on the original sparse replayable
-volume, without writing unrelated blocks to force a radix index, then
-close ublk and try the native handoff. Fix flat admission and the writes
-needed by that handoff within the existing redo window and the same
-canonical encoding. Test the real mounted cut and cold ublk recovery.
-This does not cover ordinary Pool import or the raw selector path.
+### M3: flat replayable native block admission and promotion
 
 The exact install from `tidefs/tidefs@b4f03e220` and its same-source
 Ubuntu `7.0.0-44-generic` module reproduced a second refusal: ublk seeded
@@ -12877,6 +12871,38 @@ control required the native refusal; it is not acceptance.
 | Installed CLI SHA-256 | `b333bdbb1d1aeee7715bea6e3aac0dc23bf53802f640f9f79895dafcc9c0020b` |
 | Native module SHA-256 | `500c0d2ac5878684ddd5be93121e6cc7d9b59c8b56dceb0c21ed69b54c0f3a97` |
 | Reproducer evidence manifest SHA-256 | `dcb50d55525780b1935b9320daf923d574f11af2b205d3ab5cfec5d0e7357f7d` |
+
+The fix reserves dirty data and all possible radix pages before
+acknowledging a flat-map intent. A checkpoint keeps the flat encoding
+when it fits, or promotes to the existing radix encoding while keeping
+old data placements. It does not change the selector or receipt format.
+[NativeFlatPromotion](../proofs/local-root/NativeFlatPromotion.v) checks
+reference preservation, occupied-page coverage, and the frame bound.
+Coq 8.20.1 checked the model; all 11 focused Rust tests passed.
+
+The exact default install from `tidefs/tidefs@57b08cd6c04bb2ff952251591e91cfed60f10c35`
+and its same-source `7.0.0-44-generic` module passed all three ext4 cuts
+without seeding an index. Cold ublk recovered both files and metadata;
+`e2fsck -fn` returned zero each time. In the separate promotion test,
+ublk seeded 20 writes, native crossed the flat limit and checkpointed
+80 writes, then reopened the verified root and acknowledged one more
+write. After a QEMU cut, cold ublk replay matched all 2,048 blocks,
+including holes. The injected checkpoint and flush faults also fenced
+the writer and preserved acknowledged data.
+
+All 12 exact readbacks passed in the matched overwrite comparison.
+Cut throughput was 6.793 vs. 9.533 MiB/s (TideFS vs. OpenZFS), with p95
+0.414 vs. 0.477 ms. Clean checkpoints took 20.334 vs. 6.724 ms.
+The performance and physical power-cut gates remain open. This result
+does not cover ordinary Pool import, indexed height changes, or
+writing zeroes to remove existing rows.
+
+| Exact artifact | Identity |
+| --- | --- |
+| Installed workspace NAR | `sha256-3jpdj1tGAynpM7Q9AgJUE1ZwsibKsDg/+vlnggkpsXw=` |
+| Installed CLI SHA-256 | `6039a918d4bb317c2221503530d0c4e0ecf200079a668ce907ed807a5837c752` |
+| Native module SHA-256 | `3a8bf7a831ab41cddbbf25ac60ef957aaa9b9c7eeffe7ccf13cdebbc154d92c0` |
+| Installed promotion, cut, fault and comparison evidence SHA-256 | `cc318fedbf64e32c5d3d3383dd0cc15e18cdb06befa2709856aa5c27818836c0` |
 
 ### M3/M7: reduce scalar kernel digest work during verification
 
