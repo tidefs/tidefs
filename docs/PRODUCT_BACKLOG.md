@@ -1480,14 +1480,6 @@ recovered the slice exactly twice. Leave admission policy unchanged.
 Trace summary SHA-256:
 `7c5a46b40436d0515fa3d8f0b60f942286b164630297556fd35a601e336ccee2`.
 
-**Taken — release integration (b851), installed singleton selector VM cuts.**
-After the verified selector barrier reuse, run the existing ordinary FUSE
-predecessor, first-publication and receipt-damage cases from
-`validation/power-cut` on the same offline default package. Check both
-interrupted prepare recovery and refusal after damage to acknowledged data.
-This does not take on the raw placement, online receipt reader or operator
-lifecycle changes, and does not qualify drive power loss.
-
 **Reuse the verified selector barrier for ordinary singleton roots.**
 After the root and its dependencies are written, the Pool reuses the second
 selector sync only if this publication selected the receipt at the current
@@ -1515,6 +1507,32 @@ reuse under the fresh-receipt and no-pending-work conditions, not member I/O.
 Trace summary SHA-256, before and integrated:
 `d3c94a16ead575a1e871ab3a437b74b4867506b601ab1e971aef74c1aa8316e9` /
 `c468ab87acd44271bc9379141d148d6f86ad8fd1c0457b09ea7ced6ee8ac1da0`.
+
+**Installed singleton FUSE recovery after selector-barrier reuse.** The
+offline `.#default` package from
+`tidefs/tidefs@86d05887c320b9a3b341834ca6460c4338b489b8`, installed in a fresh
+profile, passed three `validation/power-cut` cases in KVM on Linux 7.0.0.
+All used `pool import --foreground` and a dedicated raw virtio member.
+
+- A whole-VM cut after writing the new root but before selection recovered
+  both predecessor files. The recovered Pool accepted another durable
+  write and returned all three files exactly on a fresh read-only import.
+- A cut during the first publication recovered the initially unselected
+  catalog, accepted synced file and directory writes, and reopened exactly.
+- Both receipt-damage arms targeted the same receipt identity, generation,
+  and body field. A cut before acknowledgement recovered the predecessor
+  and guard exactly. Damage to the selected receipt after successful
+  `fsync` and exact readback refused import instead of rolling back.
+
+Coq 8.18 checked both selector reuse and refusal lemmas without additional
+assumptions. The tested CLI SHA-256 is
+`66f5bd55d33877616cd7d20ea4ae8644a2dd16d139426e53db8d44e10734437a`;
+package NAR hash is `sha256-0DKdoH7lgM7wDAEXCwP2Ze44hhBg0Fmfsehx24ia5Ac=`.
+Guest staging directory `selector-vm-cuts.JtVJdg` retains the consoles,
+checksums, and three compressed member images. Evidence manifest SHA-256:
+`d86e9c7e1fc37a2d3ed575865232bf99eff24b7808063928dbbb4fe8dbaa74df`.
+The cuts stop the VM, not the physical drives. Receipt damage is injected;
+these runs do not establish controller power-loss behavior or performance.
 
 **A raw block member still flushes on serial closes.** Using the same
 installed `0eed6c4b` on the same guest and the same 8,192-file archive
