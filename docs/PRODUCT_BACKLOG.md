@@ -4211,6 +4211,10 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
+**Taken — snajpagent, bounded raw checkpoint copy transfers:** bound staging
+and readback submissions for the existing relocator. Test failure before
+and after prepare, leaving allocation, selector writes, and recovery alone.
+
 Online raw checkpoints with a selected inventory now submit each
 predecessor metadata, tail-terminator, and exact receipt read once. On
 fresh 64 MiB Linux loop devices, an interrupted selector, inventory, or
