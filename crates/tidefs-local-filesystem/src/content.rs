@@ -977,7 +977,7 @@ impl<'a> MountedContentReadAuthority<'a> {
         initial: Option<(RetainedPatchManifest, PlacementReceipt)>,
     ) -> Result<Option<CapturedChunkPredecessors>> {
         let manifest_key = content_object_key_for_version(inode, base.data_version);
-        let initial = initial.filter(|_| crossing).and_then(|(manifest, receipt)| {
+        let initial = initial.and_then(|(manifest, receipt)| {
             self.reuse_patch_predecessor(inode, base, manifest).map(|p| (p.layout, receipt))
         });
         let (layout, manifest_receipt) = if let Some((layout, receipt)) = initial {

@@ -11420,7 +11420,9 @@ impl PoolDatasetOwner {
         let base = &self.filesystem.buffered_write_base_records[&inode];
         let current = &self.filesystem.state.inodes[&inode];
         let buffer = &self.filesystem.write_buffers[&inode];
-        if !matches!(Self::detached_predecessor_range(base.size, current.size, buffer), Some((_, true))) {
+        if base.size != current.size
+            || Self::detached_predecessor_range(base.size, current.size, buffer).is_none()
+        {
             return Ok(None);
         }
         self.ensure_mutation_allowed("flush inode write buffer")?;
@@ -11439,6 +11441,9 @@ impl PoolDatasetOwner {
         let record = self.filesystem.state.inodes[&inode].clone();
         let predecessors = if let Some((index, crossing)) = Self::detached_predecessor_range(base.size, record.size, &self.filesystem.write_buffers[&inode]) {
             self.ensure_mutation_allowed("flush inode write buffer")?;
+            // While the first manifest was being read, the write could have
+            // grown into an append. Keep that shape on its existing path.
+            let initial = initial.filter(|_| base.size == record.size);
             let Some(predecessors) = self.mounted_content_reader().capture_chunk_predecessors(inode, base, index, crossing, initial)? else {
                 return Ok(None);
             };
