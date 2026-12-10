@@ -164,21 +164,25 @@ state, re-run the same `--create` invocation with the same media and state
 path. If it reports that the journal already contains Raft state, restart
 without `--create` using the original journal, media, and seed report.
 
-Keep the original slot order, pinned voter leaves, and member incarnations.
-Those three identities are sealed in each block voter journal. A voter that
-reopens with different identities refuses before starting Raft. Fresh voters
-enrolled with conflicting rosters cannot count each other's messages, even
-if they pin some of the same peers. Addresses and certificate server names
-are routes to those pins, not membership changes. Changing a leaf or member
-incarnation is not a supported replacement procedure.
+Keep the original slot order, consensus and holder-service certificates and
+incarnations, and holder certificates, incarnations, and roles. The same
+roster is sealed in each block voter journal and used by peer transport and
+holder admission. Reopen refuses a changed roster before starting Raft.
+Fresh voters with conflicting rosters cannot count each other's messages,
+even if they pin some of the same peers. Holder row order does not matter.
+Addresses and certificate names are routes to the sealed pins, not identity
+changes. Changing a pin, incarnation, or role is not a supported replacement
+procedure. Run `--roster-drift --blocks 2` with the Linux runner to test
+these refusals and exact readback after restoring the roster.
 
 A bound copy with a missing or different journal cannot serve or create a
 replacement journal. Stop and recover the original pair; do not restore an
 earlier journal or copy the bound media from another slot. A stage directory
 named `.volume-journal-*` is not a voter journal and must never be renamed
-into service. The earlier development format for bound block voters is not
-accepted; this workflow starts from a verified **unbound** seed, not from an
-old bound copy. Ordinary unbound Pool roots keep their existing format.
+into service. The earlier development format that sealed only consensus
+identities is not accepted. This workflow starts from a verified **unbound**
+seed. Do not erase the journal or re-enroll used media to make it open.
+Ordinary unbound Pool roots keep their existing format.
 
 ## Check committed reservations
 

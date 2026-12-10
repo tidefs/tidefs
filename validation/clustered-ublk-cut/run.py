@@ -220,6 +220,18 @@ def stage(opts, report, tmp):
             (role / 'seed-report.json').write_text(json.dumps(report))
             for k, dest in [(f'v{slot}', 'peer.key'), (f's{slot}', 'service.key')]:
                 stage_key(k, role / 'cert' / dest)
+            if opts.roster_drift and slot == 2:
+                original = deployment.read_text()
+                prefix, *holders = original.split('[[holders]]')
+                require(len(holders) == len(WRITERS) and all('role = "writer"' in h for h in holders),
+                        'unexpected public deployment holder encoding')
+                (role / 'role-drift.toml').write_text(original.replace('role = "writer"', 'role = "reader"', 1))
+                head, label, service = prefix.rpartition('[voters.service]')
+                require(label and 'incarnation = 1' in service, 'unexpected service encoding')
+                # Change the third service's incarnation, leaving local slot keys intact.
+                changed = head + label + service.replace('incarnation = 1', 'incarnation = 2', 1)
+                (role / 'service-drift.toml').write_text('[[holders]]'.join([changed, *holders]))
+                (role / 'reordered.toml').write_text('[[holders]]'.join([prefix, *reversed(holders)]))
         else:
             stage_key(f'w{slot - 3}', role / 'cert/writer.key')
         (role / 'role.env').write_text(f'slot={slot}\npool={pool}\ndataset={dataset}\ncount={opts.blocks}\n'
@@ -452,7 +464,8 @@ class Lab:
 
     def observe_successor_write(self, slot, dest, tcp):
         src, dst, _, payload = tcp
-        successor = 5 if self.opts.writer_handoff or self.opts.return_recovery or self.opts.planned_recall else 8 if self.opts.issue_cut else 7
+        successor = 5 if (self.opts.writer_handoff or self.opts.return_recovery or
+                          self.opts.planned_recall or self.opts.roster_drift) else 8 if self.opts.issue_cut else 7
         if slot == successor and dest <= 3 and dst == 19202 and offers_alpn(payload, b'tidefs-write/1'):
             self.successor_write_calls.add((dest, src))
 
@@ -633,7 +646,8 @@ class Lab:
                                     self.lone_acquire_fin = True
                             if self.opts.minority_write or self.opts.writer_leader_cut:
                                 self.observe_write_call(slot, dest, tcp)
-                            if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.planned_recall or self.opts.issue_cut or self.opts.handoff or self.opts.source_return or self.opts.idle_reader_return or
+                            if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.planned_recall or
+                                self.opts.roster_drift or self.opts.issue_cut or self.opts.handoff or self.opts.source_return or self.opts.idle_reader_return or
                                     self.opts.minority_read or self.opts.source_reply_cut or self.opts.sink_ready_cut or
                                     self.opts.fragment_recall):
                                 self.observe_successor_write(slot, dest, tcp)
@@ -754,6 +768,26 @@ def writer_handoff(lab, elected):
     require(lab.has(4, 'CUT-OLD-WRITER-RETURNED'), 'old writer did not retire and commit return')
     check_successor(lab, 5, 'write-successor', lab.opts.blocks)
     print('PASS: successor waited for live writer retirement and committed return before exact I/O', flush=True)
+
+
+def roster_drift(lab, votes):
+    lab.spawn(4, 'write')
+    lab.wait('exact original write and return', lambda: 4 not in lab.vm, 120, holders=(4,))
+    require(lab.has(4, 'CUT-EXACT read 2 ') and lab.has(4, 'CUT-HOLDER-DONE write'), 'no original data')
+    for slot in votes:
+        lab.take_down(slot, cut=True)
+    lab.spawn(2, 'reject-roster')
+    lab.wait('role and service drift refused without writes', lambda: 2 not in lab.vm, 90, holders=(2,))
+    require(lab.has(2, 'CUT-ROSTER-DRIFT-REFUSED'), 'roster mismatch was not refused')
+    for slot in votes:
+        lab.spawn(slot, 'reordered-roster' if slot == 2 else 'reopen')
+    lab.wait('quorum with reordered holder rows', lambda: all(lab.has(s, 'holder service on') for s in votes) and
+             any(lab.has(s, 'confirmed a fresh majority') for s in votes), 90)
+    lab.spawn(5, 'write-after-recovery')
+    lab.wait('distinct writer reads the old bytes, writes and returns', lambda: 5 not in lab.vm, 120, holders=(5,))
+    check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
+    require(len(lab.boot_ids) == 9, 'missing independent kernel restart')
+    print('PASS: wrong role and service incarnation refused without writes; reordered roster recovered exact blocks', flush=True)
 
 
 def return_recovery(lab, original_leader):
@@ -887,6 +921,9 @@ def run(opts, tmp):
         require(all(lab.has(s, 'CUT-SEED-INSTALLED') for s in votes),
                 'each voter must install and reopen its seed before enrollment')
         original_leader = leader()
+        if opts.roster_drift:
+            roster_drift(lab, votes)
+            return
         if opts.minority_write:
             minority_write(lab, votes, leader, original_leader)
             return
@@ -1591,6 +1628,8 @@ def main():
                         help='lose the return ACK, cut the writer kernel and replay from its original state disk')
     parser.add_argument('--planned-recall', action='store_true',
                         help='request an exact writer recall with the CLI before a successor queues')
+    parser.add_argument('--roster-drift', action='store_true',
+                        help='refuse altered holder role and service incarnation on an enrolled voter')
     parser.add_argument('--issue-cut', action='store_true', help='drop the queued writer reply after both RXE grants return')
     parser.add_argument('--reader-control-cut', action='store_true', help='also restore reader-to-voter control on the same warm attachment')
     parser.add_argument('--read-probe-cut', action='store_true', help='interrupt voter confirmation during a warm ublk read')
@@ -1739,13 +1778,14 @@ def main():
                        if type(value) is bool and value and name != 'seed_install_interrupt'}
         require(not conflicting and not opts.rxe_root and opts.reader_host_ram == 'none',
                 '--seed-install-interrupt is a separate provisioning check')
-    if opts.return_recovery:
+    if opts.return_recovery or opts.roster_drift:
+        selected = 'roster_drift' if opts.roster_drift else 'return_recovery'
         conflicting = {name for name, value in vars(opts).items()
-                       if type(value) is bool and value and name != 'return_recovery'}
+                       if type(value) is bool and value and name != selected}
         require(opts.blocks == 2 and not conflicting and not opts.rxe_root and
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
-                '--return-recovery requires --blocks 2 without other scenarios or RXE')
-    opts.guests = (1 if opts.seed_install_interrupt else 5 if opts.minority_write or opts.writer_handoff or opts.return_recovery or opts.planned_recall else 8 if opts.issue_cut else
+                f'--{selected.replace("_", "-")} requires --blocks 2 without other scenarios or RXE')
+    opts.guests = (1 if opts.seed_install_interrupt else 5 if opts.minority_write or opts.writer_handoff or opts.return_recovery or opts.planned_recall or opts.roster_drift else 8 if opts.issue_cut else
                    7 if opts.same_dataset_peer_ram or opts.idle_reader_return or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')

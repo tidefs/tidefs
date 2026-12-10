@@ -107,7 +107,7 @@ if [ "$mode" = source ] || [ "$source" != 0 ]; then
     ibv_devinfo -d rxe0 | grep PORT_ACTIVE || fail 'RXE provider inactive'
 fi
 case "$mode" in
-create|seed-interrupt|reopen|reopen-minority|source)
+create|seed-interrupt|reopen|reopen-minority|source|reject-roster|reordered-roster)
     [ -b /dev/vdb ] || fail pool-disk
     if [ "$mode" = create ] || [ "$mode" = seed-interrupt ]; then
         [ -b /dev/vdc ] || fail offline-seed-disk
@@ -161,9 +161,27 @@ create|seed-interrupt|reopen|reopen-minority|source)
         set --
     fi
     if [ "$mode" = source ]; then set -- "$@" --frame-source-config /source.json; fi
+    deployment=/deployment.toml
     voter() { exec tidefsctl cluster volume-voter "$@" --slot "$slot" \
-        --deployment /deployment.toml --state-dir /state/private/voter --devices /dev/vdb \
+        --deployment "$deployment" --state-dir /state/private/voter --devices /dev/vdb \
         --private-key /cert/peer.key --holder-service-key /cert/service.key; }
+    if [ "$mode" = reject-roster ]; then
+        fingerprint() { busybox sha256sum /state/private/voter/image /state/private/voter/entries /dev/vdb; }
+        fingerprint >/before || fail 'fingerprint before mismatched roster'
+        for deployment in /role-drift.toml /service-drift.toml; do
+            rc=0
+            tidefsctl cluster volume-voter --check --slot "$slot" --deployment "$deployment" \
+                --private-key /cert/peer.key --holder-service-key /cert/service.key >/checked 2>&1 ||
+                { cat /checked; fail 'fixture not a valid deployment'; }
+            (voter) >/refusal 2>&1 || rc=$?
+            cat /refusal
+            [ "$rc" = 1 ] && grep -Fq 'voter journal requires its original authenticated roster' /refusal || fail 'mismatched roster was not refused'
+        done
+        fingerprint >/after && busybox cmp /before /after || fail 'mismatched roster changed voter authority or media'
+        echo 'CUT-ROSTER-DRIFT-REFUSED'
+        poweroff -f
+    fi
+    [ "$mode" != reordered-roster ] || deployment=/reordered.toml
     if [ "$mode" = source ]; then
         voter "$@" &
         pid=$!
