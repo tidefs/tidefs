@@ -165,9 +165,10 @@ create|seed-interrupt|reopen|reopen-minority|source|reject-roster|reordered-rost
     learner-*)
         leaf=l1
         [ "$mode" != learner-wrong ] || leaf=l2
-        exec tidefsctl cluster volume-learner --deployment /deployment.toml serve \
+        tidefsctl cluster volume-learner --deployment /deployment.toml serve \
             --address 192.0.2.6:19201 --name "$leaf" --certificate "/cert/$leaf.der" \
-            --private-key "/cert/$leaf.key" --state-dir /state/private/learner --devices /dev/vdb "$@"
+            --private-key "/cert/$leaf.key" --state-dir /state/private/learner --devices /dev/vdb "$@" || fail learner-serve
+        fail 'learner stopped unexpectedly'
         ;;
     esac
     deployment=/deployment.toml
