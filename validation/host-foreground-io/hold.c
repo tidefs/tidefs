@@ -112,7 +112,26 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
          * persisted locator followed by the old stop must replay alone. */
         size_t payload_at = (size_t)(match - (const char *)buf);
         if (payload_at < 96 || payload_at >= count) _exit(183);
-        size_t boundary = !strcmp(cut, "prefix") ? payload_at - 96 : count;
+        size_t boundary = count;
+        if (!strcmp(cut, "prefix")) {
+            boundary = payload_at - 96;
+        } else if (!strcmp(cut, "pair") || !strcmp(cut, "manifest")) {
+            const char *parent = memmem(buf, count, "VFSCMAN2", 8);
+            if (parent) {
+                size_t at = (size_t)(parent - (const char *)buf);
+                if (at < 96 || at <= payload_at) _exit(182);
+                boundary = at - 96;
+                if (!strcmp(cut, "manifest")) {
+                    const char *parent_copy = memmem(parent + 8, count - at - 8, "TFSPRC3", 7);
+                    if (!parent_copy) _exit(181);
+                    boundary = (size_t)(parent_copy - (const char *)buf) - 96;
+                }
+            } else if (!strcmp(cut, "manifest")) {
+                _exit(180);
+            }
+        } else if (strcmp(cut, "all") || !memmem(buf, count, "VFSCMAN2", 8)) {
+            _exit(179);
+        }
         if (boundary < 96 || real(fd, buf, boundary, offset) != (ssize_t)boundary || fdatasync(fd)) _exit(184);
         stall_member(fd, offset, boundary);
         /* The owner and provider are both stopped at this cut, never resume. */

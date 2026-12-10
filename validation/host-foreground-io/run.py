@@ -154,6 +154,8 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-open', 'detached-file-truncate', 'detached-file-chmod',
                     'detached-file-receipt', 'detached-file-receipt-cut',
                     'detached-file-receipt-prefix-cut', 'detached-file-receipt-pair-cut',
+                    'detached-file-receipt-manifest-cut', 'detached-file-receipt-manifest-all-cut',
+                    'detached-file-receipt-manifest-hold',
                     'detached-file-receipt-barriers', 'detached-file-receipt-barriers-control',
                     'detached-file-receipt-barriers-cut', 'detached-file-receipt-barriers-child',
                     'detached-file-receipt-barriers-provider-loss',
@@ -175,7 +177,10 @@ frame_provider_loss = scenario.endswith('-frame-provider-loss')
 frame_owner_loss = scenario.endswith('-frame-owner-loss')
 frame_predecessor = scenario.endswith('-frame-predecessor')
 receipt_media_cut = {'detached-file-receipt-prefix-cut': 'prefix',
-                     'detached-file-receipt-pair-cut': 'pair'}.get(scenario)
+                     'detached-file-receipt-pair-cut': 'pair',
+                     'detached-file-receipt-manifest-cut': 'manifest',
+                     'detached-file-receipt-manifest-all-cut': 'all'}.get(scenario)
+manifest_hold = scenario == 'detached-file-receipt-manifest-hold'
 receipt_hold = scenario.startswith('detached-file-receipt')
 body_saturation = scenario.startswith('detached-file-receipt-saturation')
 saturation_control = scenario == 'detached-file-receipt-saturation-control'
@@ -406,6 +411,8 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                                TIDEFS_TEST_STALL_FRAME='1',
                                TIDEFS_TEST_STALL_MEMBER='/memfd:tidefs-frame-input (deleted)',
                                TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / ('b' if frame_cross_pool else 'a') / 'member'))
+        if manifest_hold:
+            service_env['TIDEFS_TEST_STALL_WRITE_TAG'] = 'VFSCMAN2'
         if receipt_media_cut:
             service_env['TIDEFS_TEST_RECEIPT_CUT'] = receipt_media_cut
         if mirror:
@@ -738,8 +745,15 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                             assert prefix.startswith(b'VLOSREC1')
                             if receipt_media_cut == 'prefix':
                                 assert b'TFSPRC3\0' not in prefix and following == bytes(8)
+                            elif receipt_media_cut == 'pair':
+                                assert prefix.count(b'TFSPRC3\0') == 1 and b'VFSCMAN2' not in prefix
+                                assert prefix.endswith(bytes(96)) or following == bytes(8)
+                            elif receipt_media_cut == 'manifest':
+                                assert prefix.count(b'TFSPRC3\0') == 1 and b'VFSCMAN2' in prefix
+                                assert following == bytes(8)
                             else:
-                                assert b'TFSPRC3\0' in prefix and prefix.endswith(bytes(96))
+                                assert prefix.count(b'TFSPRC3\0') == 2 and b'VFSCMAN2' in prefix
+                                assert prefix.endswith(bytes(96))
                             worker.kill()
                             assert worker.wait(timeout=10) == -signal.SIGKILL
                             for endpoint in ('read', 'write'):
@@ -777,6 +791,11 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                             writer.stdin.flush()
                             out, err = writer.communicate(timeout=10)
                             assert writer.returncode == 0 and out == b'sync\n', (out, err)
+                        if manifest_hold:
+                            with a.member.open('rb') as member:
+                                member.seek(start)
+                                combined = member.read(length)
+                            assert combined.count(b'TFSPRC3\0') == 2 and b'VFSCMAN2' in combined
                         reader.stdin.write(b'c')
                         reader.stdin.flush()
                         out, err = reader.communicate(timeout=5)
