@@ -171,6 +171,20 @@ that pin allows a replacement allocation through the same ublk device.
 The test kills the first owner and separately verifies the live page and
 saved snapshot; a sibling stays attached and exact throughout.
 
+## Retry the header read before unlink
+
+Append `retire-header` to fail the retirement worker's reads from its
+held inode before unlink. The original ublk device accepts a synced
+overwrite, and the old pack remains named and charged during retries.
+Once the full header matches, the worker can retire the pack. An
+independent descriptor keeps the quota full until close, when a new
+allocation fits on the same device without another write. The test kills
+the owner and separately verifies live and snapshot bytes.
+
+Append `retire-header-refusal` to damage the header while retry is
+pending. A complete mismatched read must not authorize unlink or count
+as reclaimed space. Both cases keep the sibling attachment open.
+
 ## Retry the sync after unlink
 
 Append `retire-sync` to exercise a directory-sync failure after the follow
