@@ -4202,6 +4202,12 @@ workers. This is not a timing comparison, a repair interruption, or a
 physical power cut. Result SHA-256:
 `8e19231fe21add50e4f19b5a469b0c609dcdb8329ad88ccc1a629a5a10177881`.
 
+**Taken — release integration (b851), mounted device removal and restart.**
+Use foreground supervised `pool import` with the installed package to test
+ordinary removal and interrupted evacuation on a two-member single-copy
+Pool. Check exact data and retained snapshot on the survivor. This claim
+excludes repair, native ownership, and performance.
+
 A normal writable `pool mount` can resume a pending device removal. The
 startup probe uses read-only handles to authenticate the selected filesystem
 root and resolve its access policy on the complete predecessor topology.
