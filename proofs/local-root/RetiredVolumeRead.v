@@ -45,7 +45,7 @@ Fixpoint match_rows (rows : list (list Byte)) (payload : list Byte) :=
       then match_rows rest (skipn width payload) else false
   end.
 
-Theorem rowwise_catalog_exact rows payload :
+Theorem rowwise_leaf_exact rows payload :
   Forall (fun row => List.length row = width) rows ->
   match_rows rows payload = true <-> payload = List.concat rows.
 Proof.
@@ -58,6 +58,24 @@ Proof.
     + split; [discriminate|]. intro Full. exfalso. apply N.
       rewrite Full, <- R at 1. now rewrite firstn_app, firstn_all, Nat.sub_diag, app_nil_r.
 Qed.
+
+(* Flat volume maps, like catalogs, compare the canonical header, length,
+   and every fixed-width row before any lookup can return bytes or a hole. *)
+Theorem flat_map_exact expected_header seen_header rows payload :
+  Forall (fun row => List.length row = width) rows ->
+  (if list_eq_dec eq_byte expected_header seen_header
+   then match_rows rows payload else false) = true <->
+    seen_header = expected_header /\ payload = List.concat rows.
+Proof.
+  intro Fixed. destruct (list_eq_dec eq_byte expected_header seen_header) as [E | N].
+  - rewrite (rowwise_leaf_exact rows payload Fixed). intuition congruence.
+  - intuition congruence.
+Qed.
+
+Corollary rowwise_catalog_exact rows payload :
+  Forall (fun row => List.length row = width) rows ->
+  match_rows rows payload = true <-> payload = List.concat rows.
+Proof. apply rowwise_leaf_exact. Qed.
 End CatalogRows.
 Local Open Scope string_scope.
 Definition code:=gate_with (fun a b=>a++" && "++b) "catalog_matches" "v.verify_map(reader, offset, end, manifest)?".

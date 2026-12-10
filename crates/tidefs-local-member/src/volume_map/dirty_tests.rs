@@ -14,6 +14,25 @@ fn reference(k: FrameKey, body: &[u8], slot: u64) -> FramePlacement {
     }
 }
 
+#[test]
+fn leaf_comparison_requires_the_header_and_every_ordered_row() {
+    let g = NonZeroU64::MIN;
+    let chunks = [(0, reference(key(ID, Kind::Data, 0, g), &[1], 0)),
+        (42, reference(key(ID, Kind::Data, 42, g), &[2], 1))].into_iter().collect();
+    let bytes = encode_leaf(&chunks).unwrap();
+    assert!(leaf_matches(&chunks, &bytes).unwrap());
+    assert!(leaf_matches(&BTreeMap::new(), &encode_leaf(&BTreeMap::new()).unwrap()).unwrap());
+    assert!(!leaf_matches(&chunks, &bytes[..bytes.len() - 1]).unwrap());
+    let mut extended = bytes.clone();
+    extended.push(0);
+    assert!(!leaf_matches(&chunks, &extended).unwrap());
+    for i in 0..bytes.len() {
+        let mut changed = bytes.clone();
+        changed[i] ^= 1;
+        assert!(!leaf_matches(&chunks, &changed).unwrap(), "accepted byte {i}");
+    }
+}
+
 // Derive the canonical nodes from every final ordinal. Unlike the planner, this
 // oracle uses neither the dirty paths nor the previous tree height to find them.
 fn rebuild(

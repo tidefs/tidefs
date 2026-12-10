@@ -8,15 +8,31 @@ use tidefs_canonical_frame::volume_wire::{Node, MAX_LEVEL, RADIX};
 
 pub(super) type Pages = BTreeMap<Node, FramePlacement>;
 
+fn leaf_row(ordinal: u64, p: &FramePlacement) -> [u8; Tree::Volume.stride()] {
+    let mut row = [0; Tree::Volume.stride()];
+    row[..8].copy_from_slice(&ordinal.to_le_bytes());
+    row[8..].copy_from_slice(&encode_ref(p));
+    row
+}
+
 pub(super) fn encode_leaf<'a>(
     chunks: impl IntoIterator<Item = (&'a u64, &'a FramePlacement)>,
 ) -> Result<Vec<u8>, Error> {
     let mut rows = Vec::new();
-    for (ordinal, p) in chunks {
-        rows.extend_from_slice(&ordinal.to_le_bytes());
-        push_ref(&mut rows, p);
+    for (&ordinal, p) in chunks {
+        rows.extend_from_slice(&leaf_row(ordinal, p));
     }
     Tree::Volume.encode(&rows)
+}
+
+fn leaf_matches(chunks: &BTreeMap<u64, FramePlacement>, bytes: &[u8]) -> Result<bool, Error> {
+    let header = Tree::Volume.header(chunks.len())?;
+    let Some(rows) = bytes.strip_prefix(header.as_slice()) else {
+        return Ok(false);
+    };
+    Ok(rows.len() == chunks.len() * Tree::Volume.stride()
+        && rows.chunks_exact(Tree::Volume.stride()).zip(chunks)
+            .all(|(row, (&ordinal, p))| row == leaf_row(ordinal, p)))
 }
 
 fn encode_index(node: Node, pages: &Pages) -> Result<Vec<u8>, Error> {
@@ -166,10 +182,12 @@ impl Volume {
         checked_manifest: Option<&[u8]>,
     ) -> Result<bool, Error> {
         if self.pages.is_empty() {
-            return Ok(match checked_manifest {
-                Some(bytes) => bytes == encode_leaf(&self.chunks)?,
-                None => reader.read_frame(&self.manifest)? == encode_leaf(&self.chunks)?,
-            });
+            // Compare the entire verified leaf, including rows outside this
+            // request. An absent row can become a hole only after this check.
+            return match checked_manifest {
+                Some(bytes) => leaf_matches(&self.chunks, bytes),
+                None => reader.with_frame(&self.manifest, |bytes| leaf_matches(&self.chunks, bytes))?,
+            };
         }
         // The exact decoded graph is held under the owner or reader lock.
         // A missing child is a hole only after checking its parent. The root
