@@ -1250,12 +1250,22 @@ Paired run log SHA-256:
 Integrated log SHA-256:
 `cabe98eaf1310222b6847dfbbaeaa9fb4a8f4f909a0fbf7279a8ca848d880e29`.
 
-**Taken — session three, mounted successor manifest validation:** compare
-staged inline bytes or exact ordered pages against the encoding that signed
-the successor, then index the emitted rows without decoding them again.
-Keep predecessor authentication, staged record checks, Pool readback,
-reclamation and recovery unchanged. Verify refusals and time ordinary Linux
-FUSE sync at wide directory scale. Leave Pool publication barriers alone.
+**Not shipped — direct successor manifest comparison.** A private build
+compared the staged marker's selected pages directly against the signed
+encoding and indexed the emitted rows, instead of reassembling and decoding
+the manifest. It retained digest, changed-object and duplicate checks and
+refused missing, changed and reordered pages. The Linux foreground FUSE pair
+with 158,192 names measured 52.762 s on `a001c5fa` and 53.390 s on
+`c5300af9` for create plus periodic `fsyncdir`. The directory sync portion
+was 25.580 vs 25.258 s and the first create and directory sync after reopen
+was 241 vs 225 ms with identical member I/O counts. Both builds recovered
+158,193 names and 1 GiB exactly after two owner kills. This did not justify
+replacing the current validator. The broader manifest test filter reported
+the same two legacy-root audit failures on both builds; the focused staged
+validation and mounted checks passed. No source or barrier change landed.
+Paired log SHA-256:
+`893d103e712b3ed8e7530392ed9f3869428f3ce9d87f82833479f265240bb102`,
+`94c00501e41497f0868d55a14195cdfe572121d6d32c4d2220276d63e43d1dc5`.
 
 **Mounted intent append encodes and charges the same bytes.** Namespace
 create and metadata setattr write the inode directly into the intent frame,
