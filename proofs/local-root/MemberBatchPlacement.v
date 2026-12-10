@@ -139,3 +139,11 @@ Theorem replaced_buffer_is_never_retired readback_ok :
   may_retire_buffer false readback_ok = false.
 Proof. reflexivity. Qed.
 Print Assumptions replaced_buffer_is_never_retired.
+
+Definition may_run_queued_sync (posted_terminal cancelled : bool) :=
+  posted_terminal && negb cancelled.
+
+Theorem queued_sync_cannot_overtake_posted cancelled :
+  may_run_queued_sync false cancelled = false.
+Proof. reflexivity. Qed.
+Print Assumptions queued_sync_cannot_overtake_posted.

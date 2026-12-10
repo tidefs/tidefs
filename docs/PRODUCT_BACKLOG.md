@@ -10710,9 +10710,25 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, overlapping FUSE file sync:** retain file sync
-requests arriving during posted EC preflush without taking the inline
-path. Exercise a later write to the same inode, independent I/O and reopen.
+**Overlapping mounted file sync, private candidate:** `ad8a3f42b`
+queues file syncs arriving behind posted EC preflush instead of taking
+the inline path. The queue retains at most 32 replies per adapter;
+excess requests get `EAGAIN`. Cancellation of a queued request does not
+release posted member reads or change the root selector.
+
+Disposable Linux FUSE `2+1` runs observed a second `fdatasync` enter
+FUSE while the first `fsync` was held at provider readback. A cold read
+and unrelated buffered overwrite completed with both syncs pending.
+The prior candidate acknowledged the second sync during the hold.
+Two interruption runs returned `EINTR` for the queued `fdatasync` while
+the first stayed pending; the retry and exact cold reopen succeeded.
+Sibling EOF and owner-loss recovery controls also passed (`3bef0da1e`).
+
+The buffered same-inode write waited in the kernel (`fuse_cache_write_iter`)
+and did not reach FUSE during the hold. It survived reopen after a later
+sync. This does not exercise stale-image completion inside the owner.
+Queue saturation, namespace conflicts and host-wide admission remain
+unqualified. Runtime stays off master.
 
 **Mounted EC preflush overlap, private candidate:** `f28d74bf0`
 returns the Linux FUSE dispatcher to ingress while the host provider
