@@ -1541,11 +1541,30 @@ and after clean export and read-only reopen. Failed seeks at EOF returned
 checks passed, including on the debug build at `f8732bcbd` with immutable
 extent-map retention. This does not qualify FIEMAP or hardware power loss.
 
-**Taken — live-packs delivery agent, selective local reuse with an S3 mirror.**
-Check the live ublk follow worker under ext4 project quota. Preserve the
-unchanged verified pack across append and overwrite with a real gateway
-configured; replace only the changed pack. Keep whole-view upload and
-exact mirror verification. This does not claim remote retirement.
+**Mirrored follow preserves unchanged local packs under quota pressure.**
+On a 28 KiB ext4 project, the old Linux ublk worker withdrew an unchanged
+12 KiB pack when a synced append made it try a 16 KiB batch. With a real
+VersityGW `1.12.0` mirror, the fixed worker kept the original inode and
+staged only the new pack. An overwrite then needed a replacement while
+both local packs filled the quota. Only the changed pack was retired. A
+held descriptor kept it charged after unlink, so no replacement or upload
+was possible until close. Without another foreground write or attachment,
+the worker allocated the replacement at the same quota and the original
+ublk descriptor read both verified local packs. All three remote objects
+remained byte-exact. Separate member attaches after owner `SIGKILL`
+recovered exact live and snapshot bytes with the gateway stopped.
+
+The local-only selective retirement control also passed. A separate
+capacity control saw no upload of a partial local view. The existing
+whole-pack reuse, selective withdrawal and full mirror readback rules in
+`PackLayout`, `PackRetire` and `MirrorCheck` still apply. This is local
+reclamation with a mirror, not authoritative S3 placement or remote reuse.
+
+Linux `7.0.0-44-generic`; optimized source `f624bcfc0bdf`, CLI SHA-256
+`01547e6f909a8aca33e7ce4e6a29ad379759fb5a5b137cfca577fffc27cc2dbe`.
+Control and fixed log SHA-256:
+`de5cdec1505304912eb266523cf57e3e74aa851e25fc97e684dbd1c74b19b139` and
+`ebdf7fd42fdede1821f751d957dea5f7bbb7627666cafefac492ec0e9e9ec799`.
 
 **Local pack retirement retries a header read with S3 mirroring enabled.**
 The Linux follow worker keeps the exact local inode queued on an incomplete
