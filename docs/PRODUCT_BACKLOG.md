@@ -5802,6 +5802,10 @@ receipt; dirty close and provider-loss fencing stayed on their existing
 paths. The matched sample reduced close latency but remained well
 behind OpenZFS. See the [clean close controls and timing](../validation/performance/hosted-singleton/CLEAN-FLUSH.md).
 
+**Taken — snajpagent, size the plain direct-ingest append buffer.**
+Validate the existing Data placement ledger as a scratch size for the
+ordinary raw singleton path. No checkpoint, admission, or selector change.
+
 **Releasing empty ingest scratch trades retention for allocation.** A
 private build released about 96 MiB of oversized idle append capacity
 across three mounted Pools. The busiest Pool rebuilt its large
