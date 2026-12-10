@@ -588,12 +588,22 @@ Rocq checked the fence decision, not Rust or I/O. This is not a physical
 power-loss or media-repair result. Integrated carrier log SHA-256:
 `c93f141f41e479a1b9809eb7f89c7d4d8b84ed1664948dc2f3be9e9aa76ff10e`.
 
-**Taken — session 926a, cold raw receipt repair sync witness.** On
-ordinary named Linux ublk, check loss of the original receipt selector
-while its mate is repaired, before the next selection can overwrite
-that mate. Keep the current copy layout and barriers. Verify fencing,
-exact recovery from the repaired mate, and a healthy one-copy control.
-This does not change ordinary selector scheduling or reclaim admission.
+**Cold receipt repair preserves the last exact witness.** On ordinary
+named Linux ublk, the existing owner repairs a missing receipt selector
+and rechecks the full predecessor pair before selecting a successor.
+The cut fixture erases the original during the mate's sync. The original
+attachment returns `EIO` on flush and refuses later mutations; the
+repaired selector is not overwritten. A separate boot recovers the
+previous live and snapshot bytes exactly, without exposing the failed
+write. With one good copy and no fault, the same attachment acknowledges
+a new write and a separate boot finds it. No runtime or format change.
+
+The fixture added in `1aba0a3c9ba3` passed on Linux ublk, as did cold
+span repair, selected receipt body corruption and 4,096-write live reuse.
+Rocq checked the post-repair pair predicate. These are QEMU interruption
+results, not physical power-cut or performance qualification.
+Repair log SHA-256
+`a0e1d68a606113d54158706d8f8ff932cebf4ad30dc3d639b8d08fcdc642782a`.
 
 **Cold raw span repair verifies both copies after the repair sync.**
 The old ordinary named ublk owner acknowledged a write and flush after
