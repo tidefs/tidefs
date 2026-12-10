@@ -2616,7 +2616,7 @@ fn pool_status(
         return live_admin_typed_error(err);
     }
 
-    let (topology, carrier_statfs, capacity, read_cache_budget) = match admin {
+    let (topology, reopen_required, carrier_statfs, capacity, read_cache_budget) = match admin {
         LiveOwnerAdmin::Fuse { pool_owner, .. } => {
             // The engine's statfs would acquire this owner internally. Take
             // the owner just once, without waiting behind member I/O, and
@@ -2630,6 +2630,7 @@ fn pool_status(
             });
             (
                 owner.pool_topology_status(),
+                owner.mutation_requires_reopen(),
                 statfs,
                 owner.pool_runtime().physical_capacity(),
                 Some(pool_owner.read_cache_budget().0),
@@ -2639,6 +2640,7 @@ fn pool_status(
         LiveOwnerAdmin::StandaloneBlock { runtime } => match runtime.try_lock() {
             Ok(runtime) => (
                 runtime.pool().topology_status(),
+                runtime.publication_requires_reopen(),
                 None,
                 runtime.physical_capacity(),
                 None,
@@ -2679,8 +2681,10 @@ fn pool_status(
         Err(std::sync::TryLockError::WouldBlock) => return pool_status_owner_busy(),
         Err(std::sync::TryLockError::Poisoned(_)) => return LivePoolAdminResponse::error(1, "active block export lock poisoned"),
     };
+    let access = pool_status_access(topology.read_only, reopen_required);
     if request.output.wants_json() {
-        let mut status = pool_status_json(manifest, carrier_statfs, physical_capacity, &topology);
+        let mut status =
+            pool_status_json(manifest, carrier_statfs, physical_capacity, &topology, access);
         #[cfg(feature = "block-volume")]
         {
             status["block_attachments"] = json!(attachments.iter().map(|(name, device)| json!({
@@ -2708,6 +2712,7 @@ fn pool_status(
             carrier_statfs,
             physical_capacity,
             &topology,
+            access,
         );
         #[cfg(feature = "block-volume")]
         for (name, device) in attachments {
@@ -2741,11 +2746,20 @@ struct PoolStatusPhysicalCapacity {
 
 type PoolStatusStatFs<'a> = Option<Result<&'a tidefs_types_vfs_core::StatFs, &'a str>>;
 
+fn pool_status_access(read_only: bool, reopen_required: bool) -> &'static str {
+    match (reopen_required, read_only) {
+        (true, _) => "ReopenRequired",
+        (false, true) => "ReadOnly",
+        (false, false) => "ReadWrite",
+    }
+}
+
 fn pool_status_json(
     manifest: &LiveOwnerManifest,
     carrier_statfs: PoolStatusStatFs<'_>,
     physical_capacity: Result<&PoolStatusPhysicalCapacity, &str>,
     topology: &PoolTopologyStatus,
+    access: &str,
 ) -> serde_json::Value {
     let members: Vec<_> = topology
         .members
@@ -2776,7 +2790,7 @@ fn pool_status_json(
         "mountpoint": (!manifest.mountpoint.is_empty()).then_some(&manifest.mountpoint),
         "socket_path": manifest.socket_path,
         "health": pool_health_label(topology.health),
-        "access": if topology.read_only { "ReadOnly" } else { "ReadWrite" },
+        "access": access,
         "members_expected": topology.expected_members,
         "members_present": topology.present_members,
         "members_missing": topology.missing_members,
@@ -2809,17 +2823,14 @@ fn pool_status_text(
     carrier_statfs: PoolStatusStatFs<'_>,
     physical_capacity: Result<&PoolStatusPhysicalCapacity, &str>,
     topology: &PoolTopologyStatus,
+    access: &str,
 ) -> String {
     let mut text = format!(
         "pool: {}\n  pool uuid:   {}\n  state:       Active\n  health:      {}\n  access:      {}\n  owner:       {} (pid {})\n  owner metadata dir: {}\n  mountpoint:  {}\n  members:     expected={} present={} missing={}",
             manifest.pool_name,
             manifest.pool_uuid,
             pool_health_label(topology.health),
-            if topology.read_only {
-                "ReadOnly"
-            } else {
-                "ReadWrite"
-            },
+            access,
             manifest.owner_kind,
             manifest.pid,
             manifest.backing_dir,
@@ -3566,6 +3577,7 @@ mod tests {
             Some(Ok(&statfs)),
             Ok(&physical_capacity),
             &topology,
+            "ReadOnly",
         );
 
         assert!(text.contains("health:      Degraded"));
@@ -3596,6 +3608,7 @@ mod tests {
             Some(Ok(&statfs)),
             Ok(&physical_capacity),
             &topology,
+            "ReadOnly",
         );
         assert_eq!(value["physical_capacity"]["total_bytes"], 16 * 1024 * 1024);
         assert_eq!(value["physical_capacity"]["used_bytes"], 4 * 1024 * 1024);
@@ -3612,6 +3625,7 @@ mod tests {
             Some(Ok(&statfs)),
             Err("capacity geometry invalid"),
             &topology,
+            "ReadOnly",
         );
         assert_eq!(unavailable["physical_capacity"], serde_json::Value::Null);
         assert_eq!(
@@ -3626,11 +3640,13 @@ mod tests {
             Some(Ok(&statfs)),
             Err("capacity geometry invalid"),
             &topology,
+            "ReadOnly",
         );
         assert!(text.contains("physical bytes: unavailable (capacity geometry invalid)"));
         assert!(text.contains("carrier statfs blocks: total=1024 free=768 avail=768"));
 
-        let block_value = pool_status_json(&manifest(), None, Ok(&physical_capacity), &topology);
+        let block_value =
+            pool_status_json(&manifest(), None, Ok(&physical_capacity), &topology, "ReadOnly");
         assert_eq!(block_value["carrier_statfs"], serde_json::Value::Null);
         assert_eq!(block_value["carrier_statfs_error"], serde_json::Value::Null);
         let block_text = pool_status_text(
@@ -3639,8 +3655,17 @@ mod tests {
             None,
             Ok(&physical_capacity),
             &topology,
+            "ReadOnly",
         );
         assert!(!block_text.contains("carrier statfs"));
+    }
+
+    #[test]
+    fn pool_status_access_distinguishes_a_fence_from_read_only_import() {
+        assert_eq!(pool_status_access(false, false), "ReadWrite");
+        assert_eq!(pool_status_access(true, false), "ReadOnly");
+        assert_eq!(pool_status_access(false, true), "ReopenRequired");
+        assert_eq!(pool_status_access(true, true), "ReopenRequired");
     }
 
     #[test]

@@ -118,7 +118,7 @@ def stage(opts, dst):
 
 def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_cmdline=""):
     dst = opts.artifacts
-    kvm = opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or bool(members) or opts.ordinary_fuse_snapshots or opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
+    kvm = opts.ordinary_ublk_fence or opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or bool(members) or opts.ordinary_fuse_snapshots or opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
     machine, cpu = ('q35,accel=kvm', 'host') if kvm else ('q35,accel=tcg', 'max')
     argv = ['qemu-system-x86_64', '-machine', machine, '-cpu', cpu,
             '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
@@ -378,12 +378,20 @@ def ordinary_ublk_fence(opts):
         image.truncate(128 << 20)
     boot(opts, 'volume-fence-inject', disk,
          cut_when=('M2:ublk-final-pool-sync-injected ', 'M2:ublk-owner-fence-refused'),
-         forbid=('M2:ublk-owner-fence-unexpected-success',))
+         forbid=('M2:owner-fence-unexpected-success',))
     boot(opts, 'volume-fence-recover', disk, expect=('M2:ublk-owner-fence-recovered',))
     boot(opts, 'volume-fence-verify', disk, expect=('M2:ublk-owner-fence-reopened',))
     boot(opts, 'volume-fence-same-boot', disk,
          expect=('M2:ublk-orphan-mount-refused', 'M2:ublk-orphan-recovered-and-exported'),
          forbid=('M2:ublk-orphan-mount-admitted',))
+    fs_disk = opts.artifacts / 'fuse-singleton.raw'
+    with fs_disk.open('xb') as image:
+        image.truncate(128 << 20)
+    boot(opts, 'volume-fence-fuse-inject', fs_disk,
+         cut_when=('M2:ublk-final-pool-sync-injected ', 'M2:fuse-owner-status-fenced'),
+         forbid=('M2:owner-fence-unexpected-success',))
+    boot(opts, 'volume-fence-fuse-recover', fs_disk,
+         expect=('M2:fuse-owner-status-reopened-exact',))
     if opts.standalone_export:
         phase = f'{opts.standalone_export}-export'
         if opts.standalone_export == 'retired':

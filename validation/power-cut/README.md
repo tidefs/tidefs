@@ -270,7 +270,14 @@ an unexported sibling volume enters that same Pool owner. After both copies of
 the new receipt selector complete their member sync, the hook fails only the
 final full member sync. The resize reports an uncertain outcome. Readback of
 the acknowledged bytes still works, but the clean flush and another 4 KiB
-write must both return `EIO` before the host kills the VM.
+write must both return `EIO` before the host kills the VM. Text and JSON
+status must report `ReopenRequired` without changing the owner state or member
+health. After recovery, the fresh owner reports `ReadWrite`.
+
+A separate KVM guest mounts ordinary FUSE and injects the same final-sync
+failure on a sibling resize. It reads the acknowledged files and checks
+both status formats before the cut. A cold writable mount recovers exact
+bytes, writes a new file, exports, and reopens it byte-for-byte.
 
 A cold boot uses ordinary `block attach --devices` to recover the Pool and
 start a new disk, without mounting FUSE. The standalone attachment checks

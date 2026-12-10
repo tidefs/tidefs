@@ -17736,15 +17736,19 @@ impl PoolDatasetOwner {
         }
     }
 
+    /// Report the local persistence latches used by mounted mutation admission.
+    pub fn mutation_requires_reopen(&self) -> bool {
+        self.filesystem.mutation_requires_reopen
+            || self.filesystem.intent_log.requires_reopen()
+            || self.store.publication_requires_reopen()
+    }
+
     /// Refuse a mounted mutation after an indeterminate root publication.
     ///
     /// Mutation adapters in other crates must call this before validation or
     /// no-op handling so a fenced instance consistently requires reopen.
     pub fn ensure_mutation_allowed(&self, operation: &'static str) -> Result<()> {
-        if self.filesystem.mutation_requires_reopen
-            || self.filesystem.intent_log.requires_reopen()
-            || self.store.publication_requires_reopen()
-        {
+        if self.mutation_requires_reopen() {
             return Err(FileSystemError::MutationRequiresReopen { operation });
         }
         if self.filesystem.replicated_repair_retry_only

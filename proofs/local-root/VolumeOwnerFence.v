@@ -79,3 +79,55 @@ Print Assumptions healthy_gates_preserve_clean_barrier.
 Print Assumptions uncertain_publication_refuses_every_volume_request.
 Print Assumptions receipts_cannot_clear_a_live_owner_fence.
 Print Assumptions healthy_clean_flush_still_reaches_lower_sync.
+
+(* Live status observes both latches under the same owner. The access
+   projection describes Pool mutation admission, not member health,
+   per-dataset permissions, or the persistence result of a failed commit. *)
+Inductive reported_access := ReadOnly | ReadWrite | ReopenRequired.
+Definition status_access (read_only runtime_fence pool_fence : bool) :=
+  match effective_owner runtime_fence pool_fence with
+  | RequiresReopen => ReopenRequired
+  | Live => if read_only then ReadOnly else ReadWrite
+  end.
+
+Theorem reported_reopen_denies_volume_mutation ro runtime_fence pool_fence r :
+  status_access ro runtime_fence pool_fence = ReopenRequired ->
+  admit (effective_owner runtime_fence pool_fence) r = Refuse.
+Proof.
+  unfold status_access. destruct (effective_owner runtime_fence pool_fence);
+    [destruct ro; discriminate | reflexivity].
+Qed.
+
+Theorem either_latch_reports_reopen ro runtime_fence pool_fence :
+  runtime_fence = true \/ pool_fence = true ->
+  status_access ro runtime_fence pool_fence = ReopenRequired.
+Proof.
+  intros [-> | ->]; [reflexivity | destruct runtime_fence; reflexivity].
+Qed.
+
+Theorem unfenced_preserves_import_access (ro : bool) :
+  status_access ro false false = if ro then ReadOnly else ReadWrite.
+Proof. reflexivity. Qed.
+
+Print Assumptions reported_reopen_denies_volume_mutation.
+Print Assumptions either_latch_reports_reopen.
+Print Assumptions unfenced_preserves_import_access.
+
+(* FUSE also has filesystem-local and filesystem intent-log latches.
+   Standalone ublk has neither. An unrelated lease or repair restriction is
+   not a local publication latch. *)
+Definition mounted_status_access read_only fs_fence intent_fence runtime_fence pool_fence :=
+  status_access read_only (orb (orb fs_fence intent_fence) runtime_fence) pool_fence.
+
+Theorem mounted_latches_report_reopen ro fs_fence intent_fence runtime_fence pool_fence :
+  fs_fence = true \/ intent_fence = true ->
+  mounted_status_access ro fs_fence intent_fence runtime_fence pool_fence = ReopenRequired.
+Proof. intros [-> | ->]; [reflexivity | destruct fs_fence; reflexivity]. Qed.
+
+Theorem mounted_without_local_latches_uses_pool_rule ro runtime_fence pool_fence :
+  mounted_status_access ro false false runtime_fence pool_fence =
+  status_access ro runtime_fence pool_fence.
+Proof. reflexivity. Qed.
+
+Print Assumptions mounted_latches_report_reopen.
+Print Assumptions mounted_without_local_latches_uses_pool_rule.

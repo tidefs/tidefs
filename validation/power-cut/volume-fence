@@ -8,7 +8,7 @@ if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=0000000000000000000000000000000000000000000000000000000000000001
 pool=volfence
 volume="$pool/live"
-if [ "$phase" = inject ]; then
+if [ "$phase" = inject ] || [ "$phase" = fuse-inject ]; then
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda
     tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
     tidefsctl volume create "$pool/sibling" --size 8388608 --devices /dev/vda
@@ -24,11 +24,61 @@ attach() {
     done
 }
 mounted() { $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; }
+mount_pool() {
+    tidefsctl pool mount "$pool" /mnt --devices /dev/vda >/mount.log 2>&1 & owner=$!
+    unset LD_PRELOAD
+    tries=0
+    until mounted && tidefsctl pool status "$pool" >/dev/null 2>&1; do
+        if ! kill -0 "$owner"; then wait "$owner"; fi
+        tries=$((tries+1)); [ "$tries" -lt 400 ]; $bb sleep 0.05
+    done
+}
+check_pool_access() {
+    access=$1
+    tidefsctl pool status "$pool" --json > /status-access.out
+    tidefsctl pool status "$pool" > /status-access-text.out
+    $bb grep -Eq '"source_classification"[[:space:]]*:[[:space:]]*"source:live-owner"' /status-access.out
+    $bb grep -Eq '"state"[[:space:]]*:[[:space:]]*"Active"' /status-access.out
+    $bb grep -Eq '"health"[[:space:]]*:[[:space:]]*"Online"' /status-access.out
+    $bb grep -Eq '"access"[[:space:]]*:[[:space:]]*"'"$access"'"' /status-access.out
+    $bb grep -Eq "^  access:[[:space:]]*$access\$" /status-access-text.out
+}
+fail_sibling_resize() {
+    : > /fail-named-final-sync
+    if tidefsctl volume resize "$pool/sibling" --size 12582912 >/resize.log 2>&1; then
+        echo M2:owner-fence-unexpected-success; exit 1
+    fi
+    $bb grep -q 'canonical Pool publication outcome is uncertain; reopen' /resize.log
+}
 close_disk() {
     kill -TERM "$owner"; wait "$owner"
     [ ! -e /dev/ublkb0 ]
 }
 case "$phase" in
+fuse-inject)
+    mount_pool
+    m2-consumer fuse-seed /mnt
+    check_pool_access ReadWrite
+    fail_sibling_resize
+    m2-consumer fuse-first-readonly /mnt
+    check_pool_access ReopenRequired
+    echo M2:fuse-owner-status-fenced
+    while :; do $bb sleep 30; done
+    ;;
+fuse-recover)
+    mount_pool
+    check_pool_access ReadWrite
+    m2-consumer fuse-verify /mnt
+    tidefsctl pool export "$pool"
+    wait "$owner"
+    mount_pool
+    check_pool_access ReadWrite
+    m2-consumer fuse-reopen /mnt
+    tidefsctl pool export "$pool"
+    wait "$owner"
+    echo M2:fuse-owner-status-reopened-exact
+    exit 0
+    ;;
 witness-write)
     [ "$($bb cat /sys/block/vda/serial)" = tidefs-m2-test ]
     [ "$($bb cat /sys/block/vda/size)" = 32768 ] && [ ! -e /dev/vdb ]
@@ -464,19 +514,17 @@ attach
 case "$phase" in
 inject)
     m2-consumer volume-fence-seed /dev/ublkb0
-    : > /fail-named-final-sync
-    # The standalone owner serializes this unrelated volume publication
-    # on the very same Runtime as the already exported, now clean volume.
-    if tidefsctl volume resize "$pool/sibling" --size 12582912 >/resize.log 2>&1; then
-        echo M2:ublk-owner-fence-unexpected-success; exit 1
-    fi
-    $bb grep -q 'canonical Pool publication outcome is uncertain; reopen' /resize.log
+    check_pool_access ReadWrite
+    # Resize uses the same Pool owner as the clean, exported volume.
+    fail_sibling_resize
     m2-consumer volume-fence-refuse /dev/ublkb0
+    check_pool_access ReopenRequired
     echo M2:ublk-owner-fence-refused
     while :; do $bb sleep 30; done
     ;;
 recover|verify)
     if $bb grep -q ' /mnt .* - fuse ' /proc/self/mountinfo; then exit 1; fi
+    check_pool_access ReadWrite
     m2-consumer "volume-fence-$phase" /dev/ublkb0
     kill -TERM "$owner"; wait "$owner"
     [ ! -e /dev/ublkb0 ]
