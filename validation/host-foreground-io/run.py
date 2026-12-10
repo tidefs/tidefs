@@ -623,7 +623,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     a.export()
                     print(f'{scenario}: exact body rereads at WRITE={write_reads} and FSYNC={sync_reads}; verified reopen and strict read')
                     raise SystemExit(0)
-                second = direct_writer(other, row / 'other-data')
+                second = None if resumed_selector else direct_writer(other, row / 'other-data')
                 parked_writers = []
                 parked_payloads = []
                 for i, path in enumerate(parked_paths):
@@ -701,7 +701,9 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         send(held, b's')
                         out, err = held.communicate(timeout=6)
                         assert held.returncode == 0 and out == b'sync\n', (out, err)
-                    a.export()
+                    # Do not let export supply the successful fsync with a
+                    # second durability barrier before the cold evidence.
+                    a.kill()
                     a.start('--read-only')
                     a.exact()
                     assert first.read_bytes() == held_payload and other.read_bytes() == dirty
