@@ -1093,6 +1093,10 @@ waited. The block flush did not reply early. Direct reads and reopen verified
 the discard, the write across the radix boundary, and the untouched branch.
 Publication still checks the exact live predecessor and capacity.
 
+**Taken — mounted ublk detached rewrite of a committed three-level map (snajpagent):**
+capture only touched paths with at most four dirty leaves and nine nodes total.
+Keep existing write budgets, fallback, and ordered publication.
+
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
