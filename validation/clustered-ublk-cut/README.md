@@ -198,6 +198,26 @@ the deployment identities, and majority health. Exit `1` reports invalid
 local inputs or a local setup error. Status is not proof that a holder's
 device is live, stopped, or fenced. Never use it to release a grant.
 
+## Recover a drained block grant return
+
+If the holder drained locally but the return could not be confirmed, run
+this on the original holder with its original private state and key. Use the
+exact grant serial from the failed return. Do not copy or reset holder state.
+
+```sh
+tidefsctl cluster volume-recover-return --deployment /etc/tidefs/deployment.toml \
+  --holder "$HOLDER_ID" --private-key /private/holder/private.key \
+  --state-dir /private/holder/state --grant "$GRANT_SERIAL"
+```
+
+Exit `0` reports the committed index of that exact return. Exit `2` means
+the return is unconfirmed: keep the original checkpoint and retry when the
+voters are reachable. Exit `1` reports invalid local inputs or a missing or
+invalid checkpoint; a stopped process or a missing device is not a substitute.
+The command never reopens admission or requests a new recall. If an old round
+did not commit and quorum no longer accepts it, recovery refuses rather than
+creating new fencing evidence.
+
 ## Attach the initial writer
 
 On the writer host, use the same public deployment used by the voters and

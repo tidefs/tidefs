@@ -317,6 +317,7 @@ class Lab:
         self.return_flows = set()
         self.return_cut = set()
         self.dropped_returns = Counter()
+        self.cut_all_returns = opts.return_recovery
         self.write_flows = set()
         self.write_calls = set()
         self.interrupted_write_routes = {}
@@ -361,7 +362,7 @@ class Lab:
                                     'read-fragment-cut', 'write-leader-cut', 'read-source-kill', 'read-connect-cut',
                                     'read-source-return', 'read-reply-cut', 'read-fragment-recall',
                                     'handoff-fragment', 'read-same-dataset-ram', 'write-recall', 'write-successor')
-            serial_input |= successor_probe
+            serial_input |= successor_probe or mode in ('write-return-crash', 'recover-return')
             p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if serial_input else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
         if p.stdin:
@@ -409,7 +410,8 @@ class Lab:
             if offers_alpn(payload, b'tidefs-return/1'):
                 self.return_flows.add((dest, src))
             flow = dest, src
-            if flags & 1 and flow in self.return_flows and len(self.return_cut) < 3:
+            if flags & 1 and flow in self.return_flows and (self.cut_all_returns or
+                    (self.opts.return_cut and len(self.return_cut) < 3)):
                 # Drop the reply on the first three return submissions, not
                 # the earlier self-close or the subsequent receipt replay.
                 self.return_cut.add(flow)
@@ -450,7 +452,7 @@ class Lab:
 
     def observe_successor_write(self, slot, dest, tcp):
         src, dst, _, payload = tcp
-        successor = 5 if self.opts.writer_handoff else 8 if self.opts.issue_cut else 7
+        successor = 5 if self.opts.writer_handoff or self.opts.return_recovery else 8 if self.opts.issue_cut else 7
         if slot == successor and dest <= 3 and dst == 19202 and offers_alpn(payload, b'tidefs-write/1'):
             self.successor_write_calls.add((dest, src))
 
@@ -587,7 +589,8 @@ class Lab:
                                 segment and self.observe_fragment_cut(dest, segment)):
                             continue
                         if tcp and ((self.opts.issue_cut and self.cut_issue_reply(slot, dest, tcp)) or
-                                    (self.opts.return_cut and self.cut_return_reply(slot, dest, tcp))):
+                                    ((self.opts.return_cut or self.cut_all_returns) and
+                                     self.cut_return_reply(slot, dest, tcp))):
                             continue
                         if tcp and self.opts.write_route_cut and self.interrupt_write_pass(slot, dest, tcp):
                             continue
@@ -630,7 +633,7 @@ class Lab:
                                     self.lone_acquire_fin = True
                             if self.opts.minority_write or self.opts.writer_leader_cut:
                                 self.observe_write_call(slot, dest, tcp)
-                            if (self.opts.writer_handoff or self.opts.issue_cut or self.opts.handoff or self.opts.source_return or self.opts.idle_reader_return or
+                            if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.issue_cut or self.opts.handoff or self.opts.source_return or self.opts.idle_reader_return or
                                     self.opts.minority_read or self.opts.source_reply_cut or self.opts.sink_ready_cut or
                                     self.opts.fragment_recall):
                                 self.observe_successor_write(slot, dest, tcp)
@@ -735,6 +738,35 @@ def writer_handoff(lab):
     require(lab.has(4, 'CUT-OLD-WRITER-RETURNED'), 'old writer did not retire and commit return')
     check_successor(lab, 5, 'write-successor', lab.opts.blocks)
     print('PASS: successor waited for live writer retirement and committed return before exact I/O', flush=True)
+
+
+def return_recovery(lab, original_leader):
+    lab.spawn(4, 'write-return-crash')
+    lab.wait('exact write, device retired and return reply lost',
+             lambda: lab.has(4, 'CUT-RETURN-CRASH-ARM'), 120, holders=(4,))
+    require(lab.has(4, f'CUT-EXACT write {lab.opts.blocks} ') and
+            lab.has(4, f'CUT-EXACT read {lab.opts.blocks} ') and
+            lab.dropped_returns[original_leader], 'missing exact write or lost return reply')
+    lab.take_down(4, cut=True)
+    lab.spawn(4, 'recover-return')
+    lab.wait('no confirmation while replay replies are withheld',
+             lambda: lab.has(4, 'CUT-RETURN-REPLAY-UNKNOWN'), 60, holders=(4,))
+    lab.cut_all_returns = False
+    with lab.vm[4].stdin as commands:
+        commands.write(b'RETRY-EXACT-RETURN\n')
+    lab.wait('rebooted holder confirms exact receipt twice',
+             lambda: 4 not in lab.vm, 60, holders=(4,))
+    indices = [m.group(1) for line in lab.lines[4]
+               if (m := re.match(r'return confirmed: .* incarnation 1 grant 1 committed at index (\d+)', line))]
+    require(lab.has(4, 'CUT-INVALID-RETURN-REFUSED') and lab.has(4, 'CUT-RETURN-REPLAY-DONE') and
+            len(indices) == 2 and indices[0] == indices[1],
+            'no repeated receipt for the same committed index')
+    lab.spawn(5, 'write-after-recovery')
+    lab.wait('distinct writer reads exact blocks and safely returns',
+             lambda: 5 not in lab.vm, 120, holders=(5,))
+    check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
+    require(len(lab.boot_ids) == 6, 'writer recovery did not use a new Linux kernel boot')
+    print(f'PASS: exact return receipt {indices[0]} recovered after writer kernel cut; successor exact', flush=True)
 
 
 def same_dataset_peer_ram(lab, source):
@@ -844,6 +876,9 @@ def run(opts, tmp):
             return
         if opts.writer_handoff:
             writer_handoff(lab)
+            return
+        if opts.return_recovery:
+            return_recovery(lab, original_leader)
             return
         writer_mode = 'write-leader-cut' if opts.writer_leader_cut else 'write'
         lab.spawn(4, writer_mode)
@@ -1536,6 +1571,8 @@ def main():
                         help='interrupt each voter once before the second write can submit')
     parser.add_argument('--write-leader-cut', action='store_true', help='also kill the voter when it first tries to send the withheld reply')
     parser.add_argument('--return-cut', action='store_true', help='drop all three initial replies to the drained writer’s return')
+    parser.add_argument('--return-recovery', action='store_true',
+                        help='lose the return ACK, cut the writer kernel and replay from its original state disk')
     parser.add_argument('--issue-cut', action='store_true', help='drop the queued writer reply after both RXE grants return')
     parser.add_argument('--reader-control-cut', action='store_true', help='also restore reader-to-voter control on the same warm attachment')
     parser.add_argument('--read-probe-cut', action='store_true', help='interrupt voter confirmation during a warm ublk read')
@@ -1682,7 +1719,13 @@ def main():
                        if type(value) is bool and value and name != 'seed_install_interrupt'}
         require(not conflicting and not opts.rxe_root and opts.reader_host_ram == 'none',
                 '--seed-install-interrupt is a separate provisioning check')
-    opts.guests = (1 if opts.seed_install_interrupt else 5 if opts.minority_write or opts.writer_handoff else 8 if opts.issue_cut else
+    if opts.return_recovery:
+        conflicting = {name for name, value in vars(opts).items()
+                       if type(value) is bool and value and name != 'return_recovery'}
+        require(opts.blocks == 2 and not conflicting and not opts.rxe_root and
+                opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
+                '--return-recovery requires --blocks 2 without other scenarios or RXE')
+    opts.guests = (1 if opts.seed_install_interrupt else 5 if opts.minority_write or opts.writer_handoff or opts.return_recovery else 8 if opts.issue_cut else
                    7 if opts.same_dataset_peer_ram or opts.idle_reader_return or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')

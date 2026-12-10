@@ -177,7 +177,38 @@ create|seed-interrupt|reopen|reopen-minority|source)
     (voter "$@") || fail 'voter exited before scheduled cut'
     fail 'unexpected clean voter exit'
     ;;
-write|write-leader-cut|write-minority|write-recall|write-successor|probe|probe-busy|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+recover-return)
+    replay() { tidefsctl cluster volume-recover-return --deployment /deployment.toml \
+        --holder "$writer_holder" --private-key /cert/writer.key --state-dir "$1" --grant "$2"; }
+    mkdir -m 0700 /damaged || fail 'make scratch holder state'
+    busybox cp /state/private/*.once /damaged/ || fail 'copy marker for refusal probes'
+    rc=0
+    replay /damaged 1 >/wrong.log 2>&1 || rc=$?
+    [ "$rc" = 1 ] && grep -Fq 'no valid checkpoint for grant 1' /wrong.log || { cat /wrong.log; fail 'missing checkpoint replay'; }
+    busybox cp /state/private/*.returned /damaged/ || fail 'copy checkpoint for refusal probe'
+    set -- /damaged/*.returned
+    busybox dd if=/dev/zero of="$1" bs=1 count=1 conv=notrunc 2>/dev/null || fail 'damage the scratch checkpoint'
+    rc=0
+    replay /damaged 1 >/wrong.log 2>&1 || rc=$?
+    [ "$rc" = 1 ] && grep -Fq 'no valid checkpoint for grant 1' /wrong.log || { cat /wrong.log; fail 'damaged checkpoint replay'; }
+    rc=0
+    replay /state/private 2 >/wrong.log 2>&1 || rc=$?
+    [ "$rc" = 1 ] && grep -Fq 'no valid checkpoint for grant 2' /wrong.log || { cat /wrong.log; fail 'wrong grant replay'; }
+    echo 'CUT-INVALID-RETURN-REFUSED'
+    rc=0
+    replay /state/private 1 >/unconfirmed.log 2>&1 || rc=$?
+    cat /unconfirmed.log
+    [ "$rc" = 2 ] && grep -Fq 'return unconfirmed:' /unconfirmed.log || fail 'partitioned replay was not unknown'
+    echo 'CUT-RETURN-REPLAY-UNKNOWN'
+    IFS= read -r action </dev/ttyS0 && [ "$action" = RETRY-EXACT-RETURN ] || fail 'missing replay retry command'
+    replay /state/private 1 >/receipt.log 2>&1 || { cat /receipt.log; fail 'saved return did not reach quorum'; }
+    replay /state/private 1 >/repeat.log 2>&1 || { cat /repeat.log; fail 'exact retry did not confirm'; }
+    cat /receipt.log /repeat.log
+    [ ! -S /state/private/block.sock ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'replay reopened a device or socket'
+    echo 'CUT-RETURN-REPLAY-DONE'
+    poweroff -f
+    ;;
+write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-successor|probe|probe-busy|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     writer() { exec tidefsctl block attach-writer --deployment /deployment.toml \
@@ -727,7 +758,7 @@ write|write-leader-cut|write-minority|write-recall|write-successor|probe|probe-b
         echo 'CUT-SINK-DONE'
         poweroff -f
     fi
-    if [ "$mode" = handoff ] || [ "$mode" = handoff-fragment ] || [ "$mode" = after-issue-cut ] || [ "$mode" = after-idle-reader ] || [ "$mode" = write-successor ]; then
+    if [ "$mode" = handoff ] || [ "$mode" = handoff-fragment ] || [ "$mode" = after-issue-cut ] || [ "$mode" = after-idle-reader ] || [ "$mode" = write-successor ] || [ "$mode" = write-after-recovery ]; then
         if [ "$successor_probe" = 1 ]; then
             consumer successor-read-probe /dev/ublkb0 "$count" </dev/ttyS0 ||
                 { cat /holder.log; fail 'exact direct successor read after voter probe cut'; }
@@ -738,11 +769,21 @@ write|write-leader-cut|write-minority|write-recall|write-successor|probe|probe-b
         consumer write-one "$socket" "$count" || { cat /holder.log; fail 'successor write or flush'; }
     elif [ "$mode" = write-leader-cut ]; then
         consumer writer-leader-cut /dev/ublkb0 </dev/ttyS0 || { cat /holder.log; fail 'direct I/O across writer leader cut'; }
-    elif [ "$mode" = write ]; then
+    elif [ "$mode" = write ] || [ "$mode" = write-return-crash ]; then
         consumer write "$socket" "$count" || { cat /holder.log; fail 'managed ublk write or flush'; }
     fi
     consumer read "$socket" "$count" || { cat /holder.log; fail 'managed ublk readback'; }
     kill -TERM "$pid" || fail 'send clean stop'
+    if [ "$mode" = write-return-crash ]; then
+        if wait "$pid"; then cat /holder.log; fail 'return unexpectedly confirmed'; fi
+        cat /holder.log
+        grep -Fq 'grant 1: confirm exact return unconfirmed' /holder.log || fail 'no unconfirmed exact return'
+        [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'stale old writer endpoint or disk'
+        echo 'CUT-RETURN-CRASH-ARM'
+        # The host now cuts this kernel, retaining only the original state image.
+        IFS= read -r _ </dev/ttyS0 || :
+        fail 'writer kernel was not cut'
+    fi
     wait "$pid" || { cat /holder.log; fail 'unclean holder return'; }
     cat /holder.log
     grep -q ' grant returned at committed index' /holder.log || fail 'unacknowledged return'
