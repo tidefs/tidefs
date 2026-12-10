@@ -885,6 +885,10 @@ committed spans, with nine leaves, and over the edit budget it waited.
 The block flush did not reply early. Reopen verified the file, volume
 edits, surrounding holes, and untouched fragmented data.
 
+**Taken — mounted ublk discard-only flush preparation (snajpagent):**
+allow a separately bounded batch of tombstones to prepare before Pool entry
+without raising the existing mixed or payload edit limit. Verify on Linux.
+
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
