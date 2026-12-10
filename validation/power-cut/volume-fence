@@ -358,11 +358,11 @@ snapshot-scrub-*)
         tidefsctl pool create "$pool" --no-mount --devices /dev/vda
         tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
         attach
-        m2-consumer volume-sibling-write /dev/ublkb0 G
+        m2-consumer volume-scrub-write /dev/ublkb0 G
         close_disk
         tidefsctl snapshot create "$target" --devices /dev/vda
         attach
-        m2-consumer volume-sibling-write /dev/ublkb0 M
+        m2-consumer volume-scrub-write /dev/ublkb0 M
         close_disk
         mount_fs
         echo guard >/mnt/guard
@@ -410,10 +410,11 @@ snapshot-scrub-*)
     [ "$before" = "$($bb sha256sum /dev/vda)" ]
     [ "$seq" = "$($bb cat /sys/class/block/ublkb0/diskseq)" ]
     if [ "$arm" = live-damaged ]; then
-        m2-consumer volume-scrub-live-damage /dev/ublkb0
-        ! $bb dmesg | $bb grep -Fq 'invalid error, dev ublkb0'
+        m2-consumer volume-scrub-live-damage /dev/ublkb0 M
+        $bb dmesg >/kernel.log
+        if $bb grep -Fq 'invalid error, dev ublkb0' /kernel.log; then exit 1; fi
     else
-        m2-consumer volume-sibling-check /dev/ublkb0 M
+        m2-consumer volume-scrub-check /dev/ublkb0 M
     fi
     close_disk
     echo "M2:volume-snapshot-scrub-$arm-standalone"

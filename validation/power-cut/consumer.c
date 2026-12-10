@@ -358,14 +358,24 @@ static void volume_receipt_mate_lost(const char *volume, const char *member)
     puts("M2:ublk-receipt-live-mate-refused");
 }
 
-static void volume_scrub_live_damage(const char *path)
+static void volume_scrub_test(const char *op, const char *path, const char *value)
 {
-    int fd = open(path, O_RDONLY | O_DIRECT | O_NOFOLLOW);
+    const int write = !strcmp(op, "volume-scrub-write");
+    const int damaged = !strcmp(op, "volume-scrub-live-damage");
+    CHECK(write || damaged || !strcmp(op, "volume-scrub-check"));
+    CHECK(strlen(value) == 1);
+    int fd = open(path, (write ? O_RDWR : O_RDONLY) | O_DIRECT | O_NOFOLLOW);
     CHECK(fd >= 0);
-    _Alignas(FRAME) unsigned char buf[FRAME];
-    errno = 0;
-    CHECK(pread(fd, buf, sizeof(buf), 0) == -1 && errno == EIO);
-    map_page(fd, 8 * FRAME, 'N', 0);
+    if (damaged) {
+        _Alignas(FRAME) unsigned char page[FRAME];
+        errno = 0;
+        CHECK(pread(fd, page, sizeof(page), 0) == -1 && errno == EIO);
+    } else {
+        map_page(fd, 0, (unsigned char)value[0], write);
+    }
+    // Use a different sparse leaf so this guard cannot share a payload object.
+    map_page(fd, 2 * 1024 * 1024, (unsigned char)value[0] + 1, write);
+    if (write) CHECK(fsync(fd) == 0);
     CHECK(close(fd) == 0);
 }
 
@@ -573,8 +583,8 @@ int main(int argc, char **argv)
         volume_sparse_batch(argv[2], argv[3], 0);
     else if (strcmp(argv[1], "volume-receipt-mate-lost") == 0 && argc == 4)
         volume_receipt_mate_lost(argv[2], argv[3]);
-    else if (strcmp(argv[1], "volume-scrub-live-damage") == 0 && argc == 3)
-        volume_scrub_live_damage(argv[2]);
+    else if (strncmp(argv[1], "volume-scrub-", 13) == 0 && argc == 4)
+        volume_scrub_test(argv[1], argv[2], argv[3]);
     else if (strncmp(argv[1], "volume-sibling-", 15) == 0 && argc == 4)
         volume_sibling(argv[1], argv[2], argv[3]);
     else if (strcmp(argv[1], "volume-fence-signal-held") == 0 && argc == 3) {
