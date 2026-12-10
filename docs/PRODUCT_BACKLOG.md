@@ -14760,6 +14760,22 @@ independently usable control space *before* accepting the data that fills the
 member. Installed candidate SHA-256:
 `f36b4d5eb9e96af8c4e8e95c32d3da98f7b7539690aaa96417c9ee96b63e5783`.
 
+**Not shipped — fixed control banks before the first fill.** The private
+`239c277c9` build kept a separate 8 MiB recovery bank, but each 256 MiB
+loop-backed profile filled only 250,478,592 bytes (59 complete files),
+then refused the unchanged first 128 KiB replacement. The Strict trace
+showed a 132,642-byte admission against a largest body range of 110,684
+bytes, with 4,489,397 bytes of control credit and no competing claim.
+In a separate pressure-aware build, adding `fsync` after truncate grew the
+available body range to 4,202,880 bytes without a selector change. Both modes
+wrote the 128 KiB and recovered the unchanged metadata and guard after owner
+kill. This uses a sync absent from the ordinary copy. The unchanged repeated
+copy on that build stopped on pass two: 88,080,384 bytes and 19 complete
+files in both modes, then a metadata mismatch. No six-pass cold recovery.
+Do not resize the two fixed banks again. Preserve exact durable release,
+keep body and publication funding separate, and bound the authority change
+per selected publication rather than paying for another full inventory.
+
 **Taken — session five, mounted `generic/077` space reuse:** finish both
 copy passes on the full 256 MiB carrier, including the first replacement
 write after truncate releases space. Preserve the inode, ACL and unrelated
