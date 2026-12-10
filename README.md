@@ -375,8 +375,10 @@ sanitization, or decommissioning claim.
 
 The same carrier implements one bounded present-member replacement row:
 `tidefsctl device replace` routes only to the reachable mounted local owner of
-an exact writable two-member `Replicated { copies: 2 }` Pool. Redundant labels
-persist checksummed old/new GUID identity, member index, successor topology
+an exact writable two-member `Replicated { copies: 2 }` Pool. With supervised
+import, keep its writable root mounted and close other filesystem mounts
+and block attachments before replacing a member. Redundant labels persist
+checksummed old/new GUID identity, member index, successor topology
 generation, rebuild progress, and terminal state before mutation; no host-side
 evidence file is recovery authority. The owner keeps the readable old member
 attached and allocation-fenced, rewrites current receipt-backed objects onto

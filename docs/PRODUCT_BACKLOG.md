@@ -584,12 +584,6 @@ existing exact index totals; the regression checks replayed values on the
 primary and replica with both indexes held. A truly held owner still refuses
 with `owner_busy`; no cached topology or client retry was added.
 
-**Taken — release integration (b851), device replacement with only the root mounted.**
-Fix live-owner admission for `device replace` under supervised `pool import`.
-Keep refusal for other attached filesystems or a stale, detached, or failed
-root carrier. Check the operator path with the installed real-loop overlap
-gate. This does not claim other lifecycle operations or native ownership.
-
 **Local operator pool lifecycle.** `pool import` starts the userspace owner
 and mounts the root by default; `--no-mount` starts the same owner without a
 filesystem carrier. `filesystem mount/umount` uses that owner and does not
@@ -7183,13 +7177,6 @@ geometry check nor the adjacent replacement ran. Recovery-only import
 registers its root differently, so the passing missing-member rebuild is
 not evidence that regular replacement works.
 
-Follow up under the operator pool lifecycle cutover: preserve exclusion while
-a distinct filesystem is attached. Admit topology operations through the
-exact primary engine when it is the only live carrier, without admitting a
-detached, replaced or unsuccessfully closed mount. After the fix, rerun
-all six real-loop lifecycle cases together and check that a distinct
-attached filesystem still prevents topology changes.
-
 Installed CLI SHA-256
 `11169bd4a36c581305dabaf2f4521ce3da8dcce141254391048ff80d17de35fa`;
 evidence manifest SHA-256
@@ -7231,6 +7218,31 @@ evidence manifest SHA-256
 `d9a400b729c2bb47e53af2d8be0eb1f14a0521f49d8dc9846154d4f162c007b8`.
 Guest staging directory `loop-sibling.neVJLh` retains the log and member
 hashes. The guest ref `integration/evidence-loop-sibling` pins the archive.
+
+**Supervised device replacement with the sole writable root.** The offline
+package archived at `tidefs/tidefs@845eebbd3` passed all six real-loop
+lifecycle cases and the separate import-overlap gate on Linux
+`7.0.0-44-generic`. With the same candidate and owner, a detached, read-only,
+or overmounted root, a mounted child, and an attached ublk disk all refused
+without changes to either backing image or the member roster. After the
+child unmount and acknowledged volume detach, replacement completed with a
+new member GUID. A fresh owner read exact FUSE and ublk bytes on the new
+topology. Overlapping predecessor and survivor candidates reached geometry
+admission and refused without writes. The interrupted rebuild kept its
+recorded identity when the disjoint mapping was restored.
+
+Coq 8.18 checked `OperatorLifecycle.v` and reported the exact managed-root
+admission theorem closed under the global context. This slice does not
+change repair, removal, or rebuild admission, and does not qualify
+concurrent privileged mount changes or physical drive loss.
+
+CLI SHA-256 `d2a6ca45f370556fef37a99efd941d42c0209361b9ae905204962e8554ae23d2`;
+package NAR hash `sha256-mbvjcw4MUJyKJx4Ak0y6ek4+n6Ta62FG9NMFXwHHph0=`;
+evidence manifest SHA-256
+`861f3569297e4bde873f7eed3e12da4c035c1c0ac486a181644c8bca8f460859`.
+Guest staging directory `loop-writable-block.lAb6V3` retains the gate logs
+and member hashes, not the scratch images. The guest ref
+`integration/evidence-loop-writable-block` pins the archive.
 
 **Mirror rebuild through supervised import.** Both whole-VM cuts passed
 with the offline default package from
