@@ -47,3 +47,28 @@ eight calls, including a 65,664-byte read for the full allocation record.
 The untraced TideFS runs each counted just nine loop reads including warm-up.
 The results show member-read amplification on this warm path, not physical
 I/O amplification. They do not measure write durability or clustered reads.
+
+## Verify positioned buffer reuse
+
+On Linux with glibc, build the test-only allocation probe:
+
+```sh
+cc -Wall -Wextra -Werror -fPIC -shared \
+  -DTIDEFS_PROBE_BYTES=65536 -DTIDEFS_COUNT_CALLOC \
+  -o /tmp/named-alloc.so validation/auxiliary-pack-zvol/frame-alloc.c
+```
+
+Run the comparison command with `--trace-named --allocation-probe
+/tmp/named-alloc.so`, once per pinned CLI with a fresh scratch directory.
+This checks matching `malloc` and `calloc` calls, not every allocation.
+It also damages a byte in the selected allocation outside the requested
+4 KiB. The same live device must refuse the read and return exact bytes
+after restoration. A fresh attachment then verifies the whole working set.
+
+The control (`tidefs/tidefs@542da9f63`) allocated a second 64 KiB payload
+in each of five reads. The candidate (`tidefs/tidefs@e66519786`) did not.
+Both requested the same eight member reads and 68,908 bytes per sample.
+Three alternating warm pairs on the same member gave median IOPS of
+1,714 and 1,937, and median p95 of 0.707 and 0.655 ms. The candidate was
+slower in the last pair, and control p95 ranged from 0.618 to 2.285 ms.
+The trace demonstrates less copying, not a qualified performance gain.
