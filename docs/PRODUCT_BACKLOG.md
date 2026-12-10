@@ -11297,6 +11297,10 @@ The held-append tests and all three unchanged four-client runs verified
 exact data after reopen. This fixes request admission, not performance;
 see the [rerun](../validation/performance/hosted-ec/RESULT.md#writable-open-follow-up).
 
+**Taken — snajpagent, hosted EC sync attribution:** measure where
+the unchanged four-client FUSE workload spends time between dispatch,
+member barriers, and ordered publication. Keep the result diagnostic.
+
 **Hosted EC foreground comparison:** the private candidate returned
 `EAGAIN` from ordinary writable `open` in all three four-client runs.
 The same binary without the host provider completed all three. The
