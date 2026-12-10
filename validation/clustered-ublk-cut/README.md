@@ -786,6 +786,7 @@ checksum fixed. Pass the same CLI, kernel, BusyBox, ublk module and
 | Case | Additional flags |
 | --- | --- |
 | Full restart | None (1,024 blocks and 1,536 MiB members) |
+| First reader acquisition reply lost on every original voter | `--blocks 2 --member-mib 192 --reader-acquire-cut` |
 | Elected voter loss with a live reader | `--blocks 8 --member-mib 192 --leader-cut` |
 | Elected voter loss between direct writes | `--blocks 2 --member-mib 192 --writer-leader-cut` |
 | Direct read refusal and recovery across minority | `--blocks 2 --member-mib 192 --minority-read` |

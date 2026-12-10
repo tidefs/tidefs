@@ -337,6 +337,9 @@ class Lab:
         self.dropped_probe_replies = Counter()
         self.dropped_rxe = Counter()
         self.dropped_reader_control = Counter()
+        self.reader_acquire_flows = {slot: [] for slot in (1, 2, 3)}
+        self.reader_acquire_requests = set()
+        self.dropped_reader_acquire = Counter()
         self.issue_cut = None
         self.issue_flows = set()
         self.dropped_issues = Counter()
@@ -416,6 +419,26 @@ class Lab:
         self.poll.unregister(switch)
         switch.close()
         self.logs.pop(slot).close()
+
+    def cut_reader_acquire_reply(self, slot, dest, tcp):
+        src, dst, flags, payload = tcp
+        if slot == 6 and dest <= 3 and dst == 19202 and offers_alpn(payload, b'tidefs-acquire/1'):
+            flows = self.reader_acquire_flows[dest]
+            if src not in flows:
+                flows.append(src)
+        if slot == 6 and dest <= 3 and dst == 19202 and flags & 1:
+            self.reader_acquire_requests.add((dest, src))
+        if dest != 6 or slot > 3 or src != 19202:
+            return False
+        flows = self.reader_acquire_flows[slot]
+        # Pass the handshake and request. Once the first acquisition on
+        # this route has sent its FIN, withhold only that connection's reply.
+        if not flows or dst != flows[0] or (slot, dst) not in self.reader_acquire_requests:
+            return False
+        if payload or flags & 5:
+            self.dropped_reader_acquire[slot] += 1
+            return True
+        return False
 
     def cut_issue_reply(self, slot, dest, tcp):
         src_port, dst_port, flags, payload = tcp
@@ -620,6 +643,8 @@ class Lab:
                         if ((self.opts.fragment_control_cut or self.opts.fragment_recall or
                              self.opts.fragment_leader_cut) and slot == 6 and
                                 segment and self.observe_fragment_cut(dest, segment)):
+                            continue
+                        if tcp and self.opts.reader_acquire_cut and self.cut_reader_acquire_reply(slot, dest, tcp):
                             continue
                         if tcp and ((self.opts.issue_cut and self.cut_issue_reply(slot, dest, tcp)) or
                                     ((self.opts.return_cut or self.cut_all_returns) and
@@ -1783,7 +1808,13 @@ def run(opts, tmp):
                         lab.has(source, 'CUT-SOURCE-DONE'), 'no committed source return')
         require(len(lab.boot_ids) == opts.guests + 3 + 2 * opts.minority_read,
                 f'missing independent Linux boots: {lab.boot_ids}')
-        if opts.attach_leader_cut:
+        if opts.reader_acquire_cut:
+            require(set(lab.dropped_reader_acquire) == set(votes) and
+                    any(len(lab.reader_acquire_flows[s]) > 1 for s in votes),
+                    'the switch did not cut one complete acquisition pass before a retry')
+            print('PASS: one reader attachment retried its acquisition after every first reply was lost:',
+                  dict(lab.dropped_reader_acquire), flush=True)
+        elif opts.attach_leader_cut:
             print('PASS: installed reader attached and returned through a survivor after losing its granting voter',
                   flush=True)
         elif opts.fragment_leader_cut:
@@ -1849,6 +1880,8 @@ def main():
     parser.add_argument('--rxe-cut', action='store_true', help='drop only RoCEv2 during the recovery guest’s cold read')
     parser.add_argument('--withdraw', action='store_true', help='also time out a queued writer after the RXE cut')
     parser.add_argument('--leader-cut', action='store_true', help='kill the elected voter between two reads on one RXE device')
+    parser.add_argument('--reader-acquire-cut', action='store_true',
+                        help='lose the original reader acquisition reply on each voter once')
     parser.add_argument('--attach-leader-cut', action='store_true',
                         help='with --leader-cut, stop the granting voter before the reader device is created')
     parser.add_argument('--fragment-leader-cut', action='store_true',
@@ -1921,6 +1954,12 @@ def main():
     opts = parser.parse_args()
     require(not opts.peer_ram_timing or opts.same_dataset_peer_ram,
             '--peer-ram-timing requires --same-dataset-peer-ram')
+    if opts.reader_acquire_cut:
+        other = [name for name, value in vars(opts).items()
+                 if type(value) is bool and value and name != 'reader_acquire_cut']
+        require(opts.blocks == 2 and opts.rxe_root and not other and
+                opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
+                '--reader-acquire-cut requires RXE and --blocks 2 without another scenario')
     if opts.idle_reader_return:
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name != 'idle_reader_return'}
