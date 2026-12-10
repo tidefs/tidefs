@@ -6661,6 +6661,11 @@ trial reduced requests, but still verified the whole selected queue on
 every commit. Matched run log SHA-256:
 `78f92b749ed9ac9962b5930927c4690891e984b2c7710e939f04241cb64bc6bc`.
 
+**Taken — snajpagent, reclaim freeze and fold contract.** Check the
+ordered debt overlay, bounded batch admission, and recovery refusal in
+the design model. This does not claim the mounted overwrite receipt,
+raw allocator, selector, or any change to the shipped recovery path.
+
 On a fresh matched Linux rerun after shared prepare (`tidefs/tidefs@e4aeaa34d`),
 TideFS still missed the foreground gate: 25.84 operations/s versus 91.21
 on OpenZFS, and 197.93 versus 81.14 ms p95 for write plus `fsync`. All six
