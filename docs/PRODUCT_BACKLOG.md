@@ -13220,11 +13220,37 @@ This does not qualify native performance or physical power recovery.
 | Diagnostic module SHA-256 | `3bd21f27e076c03c48abe95e2da0c1824daac27f88f1e1493fa068f638fb7892` |
 | Phase, comparison, and instrumentation evidence manifest SHA-256 | `5f4d5641813c4b22f0e36405650360051e809c07d4797e412f51a346a6e5ad34` |
 
-**Taken — release integration (b851), native checkpoint digest and read accounting.**
-Attribute the two native replayable graph inspections to digest computation,
-lower reads, and remaining validation on the matched 48-write workload.
-Keep both authenticated inspections and all barriers. Do not change raw
-Pool selection or any FUSE/ublk authority.
+### M3/M7: BLAKE3 dominates the native checkpoint inspections
+
+On `tidefs/tidefs@077cce14f092990b3bc7b62774c900bce1d4e053`, a separate
+Linux `7.0.0-44-generic` diagnostic module counted and timed digest
+calls and reads inside the two explicit checkpoint inspections. The
+matched 48-write run used three alternating TideFS/OpenZFS pairs.
+Fresh boots verified all 2,048 blocks for both carriers and the exact
+reported root on TideFS. Diagnostic checkpoint medians were 20.653 ms
+for TideFS and 6.699 ms for OpenZFS. This is not a performance pass.
+
+| Inspection phase | Total ms | Digest ms | Read ms | Read calls | Digest calls | Hashed bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| prospective/selection | 1.222 | 0.977 | 0.129 | 218 | 143 | 564,968 |
+| prospective/traversal | 4.959 | 3.884 | 0.333 | 553 | 553 | 2,265,088 |
+| post-seal/selection | 1.209 | 0.973 | 0.146 | 218 | 143 | 564,968 |
+| post-seal/traversal | 4.852 | 3.884 | 0.271 | 553 | 553 | 2,265,088 |
+
+Values are per-column medians. Read time is time in the inspection
+callback; it does not imply a physical read per call. Selection covers
+member labels, redo, and the empty-intent check. Traversal covers frame
+authentication plus graph validation. Across the two inspections BLAKE3
+took about 9.7 ms, versus about 0.8 ms in read callbacks. Optimize the
+same digest computation first. Keep authentication in both inspections,
+and use cold admission and deliberate damage to verify the boundary.
+
+| Artifact | Exact identity |
+| --- | --- |
+| Installed workspace NAR | `sha256-qQW4cYcg4a2Z87eOkrzhmw3uxZ58pa3WnffT/LUdDY8=` |
+| Installed CLI SHA-256 | `fd7ec861a633d5e58ec32b6e58af66c5042ba07771e9607dc3f3627ccfac43f5` |
+| Diagnostic module SHA-256 | `b5f8550a892ba0fcf28855f9868ab1889cd454c0c76b1d00194404fa3bc6f64f` |
+| Metering, comparison, and instrumentation manifest SHA-256 | `c2833926343756e87c651a0d0fdbfea6dea8561adc66cd5cf14155cf5f1be771` |
 
 ### M3/M7: reduce scalar kernel digest work during verification
 
