@@ -11160,6 +11160,10 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, ordinary hosted EC reads:** serve clean,
+receipt-bound 2+1 file data through the host read lane. Test same-mount
+progress, shard verification, and exact cold reopen.
+
 **Writable singleton hosted reads, private candidate:** `a5c489449`
 returns to FUSE ingress while the provider reads immutable records. Before
 returning bytes, the owner checks the live inode generation, data version,
