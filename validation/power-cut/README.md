@@ -413,9 +413,11 @@ Check the live disk sequence, the unaffected guard page, and the unchanged
 member hashes across both commands. The damaged live page must return `EIO`.
 The FUSE owner must still verify the filesystem snapshot and export. Two more
 arms damage only the placement receipt for a retained or live payload after
-each owner starts. The affected scrub must fail while direct ublk reads still
-return exact bytes. Both owners must leave the damaged media unchanged. The
-fixture restores the original receipt byte before closing each owner.
+each owner starts. Only the affected generation may fail scrub. A direct read
+of the live page still returns exact bytes in the retained fault arm, and
+returns `EIO` in the live fault arm. The guard page stays readable in both.
+Both owners must leave the damaged media unchanged. The fixture restores
+the original receipt byte before closing each owner.
 
 Use `--volume-scrub-mirror` for the intact and two payload-damage boots on a two-copy mirror.
 Damage the retained payload on the first member and, in a separate boot, the
