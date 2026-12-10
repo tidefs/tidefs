@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Join mounted singleton application timings, FUSE requests and member calls."""
+
+import argparse
+from collections import Counter, defaultdict
+import json
+from math import ceil
+from pathlib import Path
+import re
+import struct
+
+EVENT = struct.Struct('<6Qq2I')
+PHASES = {'open': 14, 'write': 16, 'fsync': 20, 'flush': 25}
+
+
+def bounds(spans, start, end):
+    return [(max(left, start), min(right, end)) for left, right in spans
+            if left < end and start < right]
+
+
+def occupied(spans):
+    end = total = 0
+    for left, right in sorted(spans):
+        total += max(0, right - max(left, end))
+        end = max(end, right)
+    return total
+
+
+def percentile(values, fraction):
+    return round(sorted(values)[ceil(len(values) * fraction) - 1] / 1e6, 3)
+
+
+def summary(values):
+    return {'p50_ms': percentile(values, .5), 'p95_ms': percentile(values, .95)}
+
+
+def load(path):
+    return list(EVENT.iter_unpack(path.read_bytes()))
+
+
+def read_row(path):
+    app = json.loads((path / 'app.json').read_text())
+    owner, provider = (load(path / f'{role}.bin') for role in ('owner', 'provider'))
+    assert len(app['files']) == len({file['inode'] for file in app['files']}) == 16
+    requests = defaultdict(list)
+    replies = {}
+    for start, end, unique, inode, caller, length, result, kind, opcode in owner:
+        if kind == 1:
+            requests[inode].append((end, unique, opcode))
+        if kind == 2 and unique:
+            assert unique not in replies
+            replies[unique] = (start, end, result)
+    media = {role: [(event[0], event[1]) for event in stream if event[7] >= 3]
+             for role, stream in [('owner', owner), ('provider', provider)]}
+    groups = defaultdict(list)
+    routing_path = path / 'routing.log'
+    parked = {int(unique) for unique in re.findall(rb'fuse file barrier parked unique=(\d+)',
+              routing_path.read_bytes())} if routing_path.exists() else None
+    start, end = app['window']
+    counts = {}
+    for role, stream in [('owner', owner), ('provider', provider)]:
+        counts[role] = Counter((event[7], event[5]) for event in stream
+                               if event[7] >= 3 and start <= event[0] <= end)
+    for file in app['files']:
+        for (phase, opcode), (begin, finish) in zip(PHASES.items(), file['stages']):
+            hits = [(rx, unique) for rx, unique, op in requests[file['inode']]
+                    if op == opcode and begin <= rx <= finish]
+            assert len(hits) == 1, (file['name'], phase, hits)
+            rx, unique = hits[0]
+            tx, tx_end, result = replies[unique]
+            assert rx <= tx <= finish and result == 0, (file['name'], phase, result)
+            groups[phase].append({
+                'unique': unique, 'app': finish - begin, 'pre_ingress': rx - begin, 'dispatch_to_reply': tx - rx,
+                'reply_to_syscall_return': finish - tx,
+                'member_overlap': occupied(bounds(media['owner'] + media['provider'], rx, tx)),
+            })
+        # RELEASE can arrive after close returns. Retain the timing relation,
+        # but do not assume completion must follow RELEASE acknowledgement.
+        close_end = file['stages'][-1][-1]
+        releases = [(rx, unique) for rx, unique, op in requests[file['inode']]
+                    if op == 18 and rx >= file['stages'][-1][0]]
+        assert len(releases) == 1, (file['name'], releases)
+        rx, unique = releases[0]
+        assert unique in replies, (file['name'], unique)
+        groups['release'].append({'ingress_no_earlier_than_close_return': rx >= close_end,
+                                  'reply_after_close_return': replies[unique][0] >= close_end})
+    out = {'row': path.name, 'phases': {phase: {key: summary([s[key] for s in samples])
+                                              for key in samples[0] if key != 'unique'}
+                                      for phase, samples in groups.items() if phase != 'release'},
+           'release': {key: sum(s[key] for s in groups['release']) for key in groups['release'][0]},
+           'member': {role: {'call_counts': {f'{kind}/{size}': n for (kind, size), n in sorted(count.items())},
+                             'wall_union_pct': round(100 * occupied(bounds(media[role], start, end)) /
+                                                     (end - start), 2)}
+                      for role, count in counts.items()}}
+    out['union_member_wall_pct'] = round(100 * occupied(bounds(media['owner'] + media['provider'], start, end)) /
+                                         (end - start), 2)
+    for phase in ('write', 'flush'):
+        slow = sorted(groups[phase], key=lambda sample: sample['app'])[-4:]
+        total = sum(s['app'] for s in slow)
+        if parked is not None and phase == 'flush':
+            out['flush_admission_wait'] = {
+                'total_parked': sum(s['unique'] in parked for s in groups[phase]),
+                'slowest_four_parked': sum(s['unique'] in parked for s in slow),
+            }
+        out[f'slowest_four_{phase}'] = {key: round(100 * sum(s[key] for s in slow) / total, 2)
+                                        for key in ('pre_ingress', 'dispatch_to_reply', 'member_overlap')}
+    return out
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('rows', type=Path, nargs='+')
+    args = parser.parse_args()
+    for path in args.rows:
+        print(json.dumps(read_row(path), sort_keys=True))
