@@ -115,7 +115,7 @@ def main():
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut'))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'ordinary-native-refusal'))
     p.add_argument('--ext4-tools', type=Path, help='directory containing mkfs.ext4 and e2fsck')
     p.add_argument('--without-index-seeding', action='store_true',
                    help='do not write outside the inner ext4 filesystem to force a radix index')
@@ -233,9 +233,12 @@ def exercise(opts, dst, profile):
     disk_mib = 128 if profile.startswith('compare-') or profile in ('native-flush-trace', 'native-replay-trace', 'native-checkpoint-error-cut') else 96 if profile.startswith('cost-') else 64
     if profile in ('native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut'):
         disk_mib = 128
+    if profile == 'ordinary-native-refusal':
+        disk_mib = 768
     with disk.open('xb') as image:
         image.truncate(disk_mib * 1024 * 1024)
-    sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
+    if profile != 'ordinary-native-refusal':
+        sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
     root = boot(opts, dst, disk, profile)
     if root is not None:
         boot(opts, dst, disk, 'compare-native-clean-reopen', root)
@@ -294,6 +297,12 @@ def boot(opts, dst, disk, profile, expected_root=None):
     lines = console.read_text(errors='replace').splitlines()
     markers = ['M3B:ublk-flushed-verified-detached', 'M3B:stale-digest-refused', 'M3B:active-writer-refused',
                'M3B:native-read-exact-bytes-and-holes', 'M3B:released-native-inode-pin', 'M3B:exit=0']
+    if profile == 'ordinary-native-refusal':
+        markers = ['M3B:ordinary-ublk-seed-exported', 'M3B:ordinary-ublk-reopen-exported',
+                   'M3B:ordinary-native-cli-unavailable',
+                   'M3B:ordinary-native-not-registered-member-still-exported', 'M3B:exit=0']
+        if lines.count('M3B:promotion-exact rows=20 blocks=2048') != 2:
+            raise SystemExit(f'ordinary ublk did not verify both generations; see {console}')
     if profile == 'native-rw':
         markers = ['M3B:native-writer-excludes-alternate-name', 'M3B:native-write-flush-acked',
                    'M3B:ublk-reopened-native-write', 'M3B:exit=0']
@@ -412,6 +421,8 @@ def boot(opts, dst, disk, profile, expected_root=None):
             inputs.append(opts.dmsetup)
             if opts.dm_flakey != 'builtin':
                 inputs.append(opts.dm_flakey)
+        if profile == 'ordinary-native-refusal':
+            inputs.extend((HERE / 'init', HERE / 'indexed-cost.c', opts.boot_image))
         if profile in ('native-ext4-cut', 'native-ext4-recovery'):
             inputs.extend((*opts.ext4_tools, HERE / 'ext4-files.c', opts.boot_image))
         for image in inputs:

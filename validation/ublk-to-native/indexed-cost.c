@@ -130,9 +130,10 @@ static int promotion(const char *mode, const char *path)
     const int seed = !strcmp(mode, "promotion-seed");
     const int grow = !strcmp(mode, "promotion-grow");
     const int final = !strcmp(mode, "promotion-final");
+    const int verify_seed = !strcmp(mode, "promotion-verify-seed");
     const int verify_grow = !strcmp(mode, "promotion-verify-grown");
     const int verify_final = !strcmp(mode, "promotion-verify-final");
-    if (!seed && !grow && !final && !verify_grow && !verify_final) return 2;
+    if (!seed && !grow && !final && !verify_seed && !verify_grow && !verify_final) return 2;
     int fd = open(path, (seed || grow || final ? O_RDWR | O_DSYNC : O_RDONLY) |
                          O_DIRECT | O_CLOEXEC);
     if (fd < 0) fail("promotion open");
@@ -144,7 +145,7 @@ static int promotion(const char *mode, const char *path)
         for (unsigned i = start; i < end; i++) put(fd, i * 4, i + 1);
         if (fdatasync(fd)) fail("promotion fdatasync");
     } else {
-        unsigned end = verify_grow ? 80 : 81;
+        unsigned end = verify_seed ? 20 : verify_grow ? 80 : 81;
         for (unsigned b = 0; b < CAPACITY / BLOCK; b++) {
             memset(expected, b % 4 == 0 && b / 4 < end ? b / 4 + 1 : 0, BLOCK);
             if (pread(fd, actual, BLOCK, (off_t)b * BLOCK) != BLOCK ||

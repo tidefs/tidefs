@@ -13049,12 +13049,32 @@ ordinary native Pool import.
 | Native module SHA-256 | `9a3f5bc77b16750c65ad90100d0464b3f2b55b214f6b3a64b098bc962714843d` |
 | Installed zero-write, cut, fault and comparison evidence SHA-256 | `f70ed7b6d898f671f61254feb2c3895a58e61c18cab8d204cc42633b0fbc5d35` |
 
-**Taken — release integration (b851), ordinary named Pool native block admission.**
-Use an exact install to create, seed, close, and reopen an ordinary named
-Pool volume through ublk. Then exercise the installed native block control
-surface with that same member, without canonical fixtures or a legacy
-export. This is a deployment-gap test, not changes to raw Pool authority,
-ublk receipt handling, or FUSE/selector performance.
+### M3: ordinary named Pool native block admission is missing
+
+On the exact default install from `tidefs/tidefs@ae206c384964f5628928132648ef457a3743f711`,
+two Linux `7.0.0-44-generic` guests created an ordinary Pool on a disposable
+raw virtio disk and created a named 8 MiB volume. Real ublk verified all
+2,048 blocks (20 written patterns and the surrounding holes), then closed.
+A new ublk device verified the same bytes and left the Pool exported again.
+
+The installed `block attach` rejected `--native`. The same-source module
+ignored the supplied `target=ordinary/volume`, returned `No such device`,
+and did not publish `/dev/tidefs`. The exported status was unchanged. The
+fixture did not alias the disk to the legacy unnamed raw export, use a
+canonical file member, or acknowledge native I/O. Passing this refusal
+check means the deployment gate still fails.
+
+Native admission must bind the ordinary Pool and named volume to the
+verified selected root and exclusive custody before publishing a device.
+A CLI flag alone cannot meet that requirement. The positive test must
+exercise native writes, flush, and cold ublk recovery of the same volume.
+
+| Exact artifact | Identity |
+| --- | --- |
+| Installed workspace NAR | `sha256-ql4ZB1iGDruxM4xBuO65jMvjZ5pxXIAsLaQFbZrmhRs=` |
+| Installed CLI SHA-256 | `5e2318a568c7be59fb5edbaf26e1395dea5288ecdd39c41fcdc471010bc5530d` |
+| Native module SHA-256 | `15b69535f8d65adc9148f432fd30224d7f969b174f43ee0583a943f22509dc37` |
+| Two-run refusal evidence manifest SHA-256 | `09d9174f7ab9cb9d28836fc7cb6ef4d1d7b7af3bea46c7dbe92513e3afb25ec0` |
 
 ### M3/M7: reduce scalar kernel digest work during verification
 
