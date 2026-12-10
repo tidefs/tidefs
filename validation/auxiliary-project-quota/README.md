@@ -84,3 +84,13 @@ Freeing space does not retry the refused view. A later commit installs a
 pack on the same live device; the sibling stays cached and both members
 reopen with exact bytes. The detach report counts the filesystem refusal
 as `space_bypasses`, not `quota_bypasses`.
+
+## Refuse the pack link
+
+Append `link-space` to the same command. This test needs `strace` to
+inject `ENOSPC` on the second pack `linkat`, after the anonymous file has
+been written and synced. The refused root stays uncached. A held
+descriptor keeps the retired old pack charged until close. A later
+commit installs a pack on the same device, the sibling stays cached,
+and both authoritative volumes reopen with exact bytes. This tests link
+failure handling, not whether a real full filesystem fails at that step.

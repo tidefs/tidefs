@@ -12354,11 +12354,6 @@ exact bytes. An uncertain unlink or directory sync stops cleanup without
 counting those bytes as retired. Owner loss still leaves unknown objects
 alone. This is not a cache quota or a performance result.
 
-**Taken — Pool cache delivery:** keep the canonical ublk follow worker
-recoverable when the auxiliary filesystem refuses to link a still-anonymous
-pack for lack of space or quota. Keep post-link failures and one-shot output
-unchanged. Check exact live reads and refresh on the next committed root.
-
 An auxiliary pack whose name was linked but whose directory sync failed
 now keeps its create-time inode for exact retirement on clean follow
 detach. It cannot supply a read receipt. With a one-shot directory sync
@@ -12424,7 +12419,14 @@ the successor on the same live ublk device once space returned and the head
 advanced. The refused view stayed uncached. A held descriptor kept the
 retired inode charged, the sibling stayed cached, and both volumes reopened
 exact. The report distinguishes filesystem space from project quota.
-Link, directory sync, and retirement failures remain terminal.
+The same bypass now handles space or quota refusal at link time, but only
+when the original descriptor confirms the pack is still anonymous. In the
+[Linux ublk link test](../validation/auxiliary-project-quota/README.md#refuse-the-pack-link),
+the control stopped refreshing after injected `ENOSPC`. The fix skipped
+the refused root and cached its successor on the same live device; the
+other volume stayed cached. Both members reopened exactly. Unknown link
+outcomes, directory sync, unconfirmed retirement, and one-shot copy
+failures remain terminal for copying.
 
 On anonymous `EDQUOT`, the follow worker withdraws its stale installed
 copy. The ordinary retirement checks
