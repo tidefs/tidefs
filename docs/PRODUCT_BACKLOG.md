@@ -8493,6 +8493,11 @@ test attempt timed out at source startup before any reader was attached.
 This is a live contention and election check, not a latency or availability
 estimate. The candidate runtime is not merged.
 
+**Taken — Pool cache delivery:** measure the existing same-host dataset
+reservation on two real clustered ublk readers. Count exact first and
+repeat reads, peer traffic, and committed reader return. Leave the
+ordered cluster cap and transport unchanged.
+
 The ordered peer RAM candidate did not pass sustained direct-read timing.
 On the same Linux ublk attachment, three completed 32-probe hot batches
 sent no RXE payload and had batch p50s of 15–28 ms and p95s of 39–114 ms.
