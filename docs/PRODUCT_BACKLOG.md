@@ -10286,11 +10286,24 @@ log SHA-256 is `9c69d462ee212722057edcdda0e1a1a1f6c7e3c7fe4a22556da9a8885d2c3bc3
 This verifies reuse after closing the old descriptor, not immediate reuse
 while another process holds it or serialization with raw kernel commands.
 
-**Taken — session six, ordinary ublk transfer limits during drain.**
-Use the live queue's transfer validation and user-copy result checks while
-finishing requests during shutdown. Keep one bounded scratch buffer for the
-serial dispatcher. Scope: the userspace ublk adapter's live and drain
-payload paths; no change to dispatch order, opener policy, or durability.
+**Use the live ublk transfer limits during shutdown.** `da76074dc` uses
+one dispatch path and one scratch buffer for live requests and drain.
+Requests that exceed the negotiated size or fail geometry checks are
+rejected before scratch growth or user copy. Short copies still fail;
+flush ordering and opener policy are unchanged.
+
+The default Nix install from `6c6e398f6` (CLI SHA-256
+`f53dc253d2843c124016987a637b0d875045f7c9a9f94f8d6cf12f564197a3d3`)
+passed `--mixed-drain active` and `--ordinary-ublk-siblings recover` on
+Linux `7.0.0-44-generic`. An injected final member sync failure left the
+Pool `ACTIVE`; the next VM recovered the exact file and volume data and
+exported cleanly. The sibling gate verified non-disruptive busy refusal
+and exact data after owner loss and cold reopen. All 312 enabled adapter
+library tests passed serially; the new test checks exact slices and reuse
+without growth on refusal. Rocq checked the [transfer model](../proofs/host-device/UblkPayloadDispatch.v),
+assuming synchronous buffer custody and truthful copy counts. The carrier
+runs use valid Linux requests; they do not inject malformed kernel
+descriptors or establish a throughput improvement.
 
 Ordinary standalone `pool export` now refuses a busy Linux disk without
 interrupting it (`adaef719b`). The old installed `f3d769d86` began shutdown
