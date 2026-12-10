@@ -379,7 +379,8 @@ def ordinary_ublk_fence(opts):
             image.truncate(16 << 20)
         boot(opts, 'volume-fence-inventory-inject', disk,
              cut_when=('M2:raw-inventory-selector-injected ', 'M2:raw-inventory-fence-refused'))
-        boot(opts, 'volume-fence-inventory-recover', disk, expect=('M2:raw-inventory-fence-reopened',))
+        boot(opts, 'volume-fence-inventory-recover', disk,
+             expect=('M2:standalone-signal-drained', 'M2:raw-inventory-fence-reopened'))
         return
     disk = opts.artifacts / 'singleton.raw'
     with disk.open('xb') as image:

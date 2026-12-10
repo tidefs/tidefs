@@ -118,9 +118,15 @@ inventory-recover)
     wait_for_inventory_status
     m2-consumer volume-fence-recover /dev/ublkb0
     check_pool_access ReadWrite
-    $bb timeout 12 tidefsctl pool export "$pool"
+    # Signal the process, not just its main thread. All recovery workers
+    # must leave TERM for the shutdown waiter.
+    kill -TERM "$owner"
     wait "$owner"
+    $bb grep -Fxq 'tidefsctl block attach: received signal 15, initiating graceful shutdown' /owner.log
     [ ! -e /dev/ublkb0 ] && [ ! -e /dev/ublkc0 ]
+    tidefsctl pool status "$pool" --devices /dev/vda --json > /status-exported.out
+    $bb grep -Eq '"state"[[:space:]]*:[[:space:]]*"EXPORTED"' /status-exported.out
+    echo M2:standalone-signal-drained
     attach
     wait_for_inventory_status
     m2-consumer volume-fence-verify /dev/ublkb0
