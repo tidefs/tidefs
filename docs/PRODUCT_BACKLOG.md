@@ -15581,6 +15581,16 @@ Use the batch's frontier and release checks, not its 1,466-byte fixture
 result as a mounted estimate. This does not price the filesystem selecting
 root or create ordinary control credit below the recovery reserve.
 
+**Taken — session three, replay a bounded control branch from an exact
+released gap.** Test an ordered branch that returns to the original
+append run, so using a released gap for control need not discard that
+runway or copy the full inventory. Bind both positions, the exact next
+birth and the occupied range to the same selected member. Stage and
+verify the side prefix before linking it; recovery must validate the
+physical release at that replay point and refuse a missing linked
+prefix. Keep this private until the actual mounted publication and the
+reserve are funded together. Session five retains mounted pricing.
+
 **Not shipped — raw replay split at ordinary file flush.** The private
 commit hook `d31739e32` reached the Store only at setup and again with
 7,821,791 (Strict) or 7,821,775 (Writeback) append bytes left, already below
