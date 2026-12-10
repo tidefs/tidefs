@@ -2044,6 +2044,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn manifest_positions_preserve_wire_order_and_reject_duplicate_keys() {
+        let entry = |name: &[u8], role, checksum| TransactionManifestEntry {
+            role,
+            object_key: ObjectKey::from_name(name),
+            checksum: IntegrityDigest64(checksum),
+        };
+        let mut rows = vec![
+            entry(
+                b"owner",
+                TransactionManifestObjectRole::TransactionInode,
+                17,
+            ),
+            entry(
+                b"content",
+                TransactionManifestObjectRole::VersionedContent,
+                23,
+            ),
+            entry(
+                b"chunk",
+                TransactionManifestObjectRole::VersionedContentChunk,
+                42,
+            ),
+        ];
+        rows.sort_by(|left, right| right.object_key.cmp(&left.object_key));
+        let mut manifest = TransactionManifestRecord {
+            transaction_id: 8,
+            generation: 3,
+            entries: rows,
+        };
+        let bytes = encode_transaction_manifest(&manifest);
+        let indexed = decode_indexed_transaction_manifest(&bytes).unwrap();
+        assert_eq!(indexed.manifest(), &manifest);
+        assert_eq!(decode_transaction_manifest(&bytes).unwrap(), manifest);
+        for (pos, row) in manifest.entries.iter().enumerate() {
+            assert_eq!(indexed.position(row.object_key), Some(pos));
+            assert_eq!(indexed.entry(row.object_key), Some(row));
+        }
+        assert!(indexed
+            .entry(ObjectKey::from_name(b"not in manifest"))
+            .is_none());
+
+        let mut duplicate = manifest.entries[0].clone();
+        duplicate.role = TransactionManifestObjectRole::TransactionDirectory;
+        duplicate.checksum = IntegrityDigest64(91);
+        manifest.entries.push(duplicate);
+        let bytes = encode_transaction_manifest(&manifest);
+        assert!(matches!(
+            decode_indexed_transaction_manifest(&bytes),
+            Err(FileSystemError::Decode {
+                reason: "duplicate manifest object key",
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn manifest_length_bounds_plain_chunk_output() {
         let inode = sample_file_inode(0, BTreeMap::new());
         let bytes = b"plain chunk";
