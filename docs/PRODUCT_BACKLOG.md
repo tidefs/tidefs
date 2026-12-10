@@ -19345,6 +19345,24 @@ for the next mounted run. The two genuine append-width shortages still
 need exact mounted prices and a placement that covers them. This fix is
 not a sustained-copy pass and does not change `master` runtime.
 
+**Mounted byte recheck: the last refusal is a new pair search.**
+After importing the byte-precise check, both Strict and Writeback selected
+all five reserved continuations on 256 MiB loop-backed FUSE mounts. Neither
+profile completed the first 4 MiB replacement: both accepted 26 of 32 writes.
+No staging-copy check refused. The last request needed 32,921 append bytes,
+68 extra inventory rows and one 131,340-byte body. The stock bounded search
+found no new pair at epoch 42, birth 4813.
+
+A read-only comparison on that captured state found a first-only placement
+with no copies. That placement grants no following window. The same paired
+search with wider limits found a candidate after 414 feasible first
+placements and 24,630 total attempts. The first selection would move
+260 records (7,915,382 bytes); the second would move none. The comparison
+installed neither candidate and did not verify recovery. Keep the existing
+reserve. Session three owns bounded placement search; session five owns
+mounted admission and the complete repeated-copy gate. Test reducing the
+number of selections before accepting higher search and relocation costs.
+
 At the third truncate (epoch 34, sequence 4715), a wider offline search
 checked 280 candidate placements across 140 distinct append starts in
 each profile. None left more than 31 complete detached body slots with the
