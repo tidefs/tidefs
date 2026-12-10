@@ -115,7 +115,7 @@ def main():
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut'))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut'))
     p.add_argument('--ext4-tools', type=Path, help='directory containing mkfs.ext4 and e2fsck')
     p.add_argument('--without-index-seeding', action='store_true',
                    help='do not write outside the inner ext4 filesystem to force a radix index')
@@ -227,7 +227,7 @@ def measure_indexed(opts, dst):
 def exercise(opts, dst, profile):
     disk = dst / f'{profile}.raw'
     disk_mib = 128 if profile.startswith('compare-') or profile in ('native-flush-trace', 'native-replay-trace', 'native-checkpoint-error-cut') else 96 if profile.startswith('cost-') else 64
-    if profile == 'native-ext4-cut':
+    if profile in ('native-ext4-cut', 'native-flat-promotion-cut'):
         disk_mib = 128
     with disk.open('xb') as image:
         image.truncate(disk_mib * 1024 * 1024)
@@ -241,6 +241,8 @@ def exercise(opts, dst, profile):
         boot(opts, dst, disk, 'ublk-recovery')
     if profile == 'native-ext4-cut' and not (opts.expect_native_shape_refusal or opts.expect_native_flat_refusal):
         boot(opts, dst, disk, 'native-ext4-recovery')
+    if profile == 'native-flat-promotion-cut':
+        boot(opts, dst, disk, 'native-flat-promotion-recovery')
     if profile == 'native-checkpoint-error-cut':
         boot(opts, dst, disk, 'native-checkpoint-error-recovery')
     if profile == 'native-indexed-cut':
@@ -271,6 +273,7 @@ def boot(opts, dst, disk, profile, expected_root=None):
         ack = {
             'compare-zvol-cut': b'M3B:zvol-write-flush-acked',
             'native-ext4-cut': b'M3B:native-ext4-rename-synced',
+            'native-flat-promotion-cut': b'M3B:native-promotion-final-flush-acked',
             'native-checkpoint-error-cut': b'M3B:native-checkpoint-failed-and-fenced',
         }.get(profile, b'M3B:native-write-flush-acked')
         event = b'M3B-host: SIGKILL QEMU after ext4 file and directory fsync' if profile == 'native-ext4-cut' else None
@@ -341,6 +344,12 @@ def boot(opts, dst, disk, profile, expected_root=None):
             else:
                 markers += ['M3B:ext4-replace-files-exact', 'M3B:native-ext4-rename-synced',
                             'M3B-host: SIGKILL QEMU after ext4 file and directory fsync']
+    if profile == 'native-flat-promotion-cut':
+        markers = ['M3B:native-replayable-volume', 'M3B:promotion-exact rows=80 blocks=2048',
+                   'M3B:promotion-exact rows=81 blocks=2048', 'M3B:native-promotion-final-flush-acked',
+                   'M3B-host: SIGKILL QEMU after block flush']
+    if profile == 'native-flat-promotion-recovery':
+        markers = ['M3B:promotion-exact rows=81 blocks=2048', 'M3B:exit=0']
     if profile == 'native-ext4-recovery':
         markers = ['M3B:ext4-journaled-volume-remounted', 'M3B:ext4-fsck-clean',
                    'M3B:ext4-verify-files-exact', 'M3B:exit=0']
