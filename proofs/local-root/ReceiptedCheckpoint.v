@@ -147,6 +147,46 @@ Theorem dependency_barrier_cannot_acknowledge_checkpoint direct pending current 
   may_acknowledge PayloadPending = false.
 Proof. reflexivity. Qed.
 
+(* The same mutable Pool operation observes a fresh corresponding seal
+   for each slot of the unchanged direct mirror. Neither slot may supply
+   evidence for its mate. Selector work is included in pending work. *)
+Definition may_reuse_mirror_dependency_barriers roster pending_left pending_right
+    current_left current_right left_seal right_seal :=
+  may_reuse_dependency_barrier roster pending_left current_left left_seal &&
+  may_reuse_dependency_barrier roster pending_right current_right right_seal.
+
+Theorem mirror_reuse_requires_both_exact_quiet_seals
+    roster pending_left pending_right current_left current_right left_seal right_seal :
+  may_reuse_mirror_dependency_barriers roster pending_left pending_right
+    current_left current_right left_seal right_seal = true ->
+  roster = true /\ pending_left = false /\ pending_right = false /\
+  left_seal = SyncedBatch current_left /\ right_seal = SyncedBatch current_right.
+Proof.
+  unfold may_reuse_mirror_dependency_barriers.
+  intros H%andb_true_iff.
+  destruct H as [L%reuse_requires_exact_batch_frontier R%reuse_requires_exact_batch_frontier].
+  tauto.
+Qed.
+
+Theorem exact_quiet_mirror_satisfies_dependency_cut current_left current_right :
+  may_reuse_mirror_dependency_barriers true false false current_left current_right
+    (SyncedBatch current_left) (SyncedBatch current_right) = true.
+Proof.
+  unfold may_reuse_mirror_dependency_barriers.
+  now rewrite !exact_quiet_batch_satisfies_dependency_cut.
+Qed.
+
+Theorem mirror_dependency_barriers_do_not_acknowledge_checkpoint
+    roster pending_left pending_right current_left current_right left_seal right_seal :
+  may_reuse_mirror_dependency_barriers roster pending_left pending_right
+    current_left current_right left_seal right_seal = true ->
+  may_acknowledge PayloadPending = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions mirror_reuse_requires_both_exact_quiet_seals.
+Print Assumptions exact_quiet_mirror_satisfies_dependency_cut.
+Print Assumptions mirror_dependency_barriers_do_not_acknowledge_checkpoint.
+
 (* The successful synchronous append establishes a durable record at the
    exact frontier. The ordinary strict barrier additionally handles pending
    reclaim state, the raw selector and sidecars. Reuse discharges just the
