@@ -5490,6 +5490,11 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, hosted singleton selector timing:** repeat the
+ordinary write/full `fsync` bracket with the private selector continuation
+on and off against matched OpenZFS. Attribute write, sync, directory drain
+and the actual mounted routing; no runtime change or named-device claim.
+
 **Queued mounted selector barriers, private candidate:** a dirty `fsync`
 woken after a detached receipt now parks its own selector while FUSE
 continues dispatching. The previous binary blocked ingress at this
