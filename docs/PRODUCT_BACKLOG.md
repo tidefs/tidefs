@@ -5338,6 +5338,10 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
+**Taken — snajpagent, detached bounded rebake validation:** exercise one
+private admitted worker, exact single-member read custody and serial owner
+handoff on Linux FUSE. No new release executor or cold-import behavior.
+
 **Bounded signed rebake carrier, private Linux FUSE trial:** the serial
 validator and final typed-root reread exhausted the exact grant: 9 metadata
 bodies (1,624 bytes), 3 content bodies (262,364 bytes), and 36 control
