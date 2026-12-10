@@ -283,3 +283,40 @@ change or timing claim.
 | Instrumented CLI | `94e21f268c21b02b995b59887796af8888ee77cc81a24e30d31358ede510e97d` |
 | Fixture | `9cd8802eda3958bd5e5b191753916b8cd8fa0e718f0b8d2eeaa88487ea88e40f` |
 | Six-run log | `75ec1b21d2cb506b0c3c65b687b16bd1fd32f5baeb95c585b3fd0fffdd1db168` |
+
+## Release oversized idle scratch
+
+Two arms of the same private build each kept three independent FUSE
+Pools mounted on one Linux guest. Each Pool wrote and synced 16 MiB.
+One then synced three more 16 MiB files while the other two remained
+mounted and idle. Both arms loaned the append allocation to the same
+fresh post-barrier read. The release arm dropped empty allocations
+over 1 MiB after the readback state was cleared, only with no append
+or deferred tail pending.
+
+| Sample on the same host | Retain | Release |
+| --- | ---: | ---: |
+| Oversized idle append capacity, three Pools | 100,942,848 bytes | 0 bytes |
+| Large append allocations rebuilt on the busiest Pool, four batches | 1 | 4 |
+| Busy Pool's live append capacity before the loan | 33,647,616 bytes | 19,130,368–33,647,616 bytes |
+
+The capacity total excludes the small buffers and measures neither RSS
+nor the peak of overlapping live batches. The release arm still kept
+small buffers; the last logged read buffer on its busiest Pool held
+65,734 bytes of capacity. The rebuild count follows from the logged
+release after each batch and the capacity observed on the next batch;
+it is not a count of the allocator's individual growth calls. The
+first harness run stopped because it counted later metadata clears as
+content batches. The completed run counted large reads separately.
+
+All six read-only reopens verified the exact synced files, unchanged
+guards, and empty unused targets. This test did not time the cost of
+rebuilding the allocation or run read faults with release enabled.
+It supports dropping oversized idle storage when no host budget is
+available; it does not qualify an idle cache or a throughput claim.
+
+| Retention test artifact | SHA-256 |
+| --- | --- |
+| Instrumented CLI | `5c4505fd6cd0faa708171a6bf1a4f0e9573aaf6f44609db58a33241d8f97c384` |
+| Fixture | `c56f11a2fe4b8c00e5e32116977e70e49cb5c392b247378a6d86f91310683b66` |
+| Two-arm log | `14ec25bad57074952ed38d4f2bf53d063d47937de8acce69da30630d98923e98` |
