@@ -11,7 +11,7 @@ let
   kernelSource = "${kernel.dev}/lib/modules/${kernel.modDirVersion}/source";
   kernelBuild = "${kernel.dev}/lib/modules/${kernel.modDirVersion}/build";
 in
-kernel.stdenv.mkDerivation {
+kernel.stdenv.mkDerivation rec {
   pname = "tidefs-block-kmod";
   version = "0.1.0-${kernel.modDirVersion}";
 
@@ -40,10 +40,13 @@ kernel.stdenv.mkDerivation {
   nativeBuildInputs = kernel.moduleBuildDependencies ++ [
     bindgen
     pkgs.kmod
+    pkgs.python3
     pkgs.llvmPackages_19.lld
     pkgs.llvmPackages_19.llvm
     rustToolchain
   ];
+
+  disallowedReferences = [ src kernel.dev ];
 
   dontConfigure = true;
   dontPatchELF = true;
@@ -75,6 +78,10 @@ kernel.stdenv.mkDerivation {
   installPhase = ''
     runHook preInstall
 
+    python3 ${./remap-diagnostic-paths.py} \
+      --path "$src" /usr/src/tidefs /crates/ \
+      --path '${kernel.dev}' /usr/src/linux /lib/modules/${kernel.modDirVersion}/source/ \
+      "$TMPDIR/module-out/block-kmod/tidefs_block_kmod.ko"
     install -Dm444 "$TMPDIR/module-out/block-kmod/tidefs_block_kmod.ko" \
       "$out/lib/modules/${kernel.modDirVersion}/extra/tidefs_block_kmod.ko"
     install -Dm444 "$TMPDIR/module-out/block-kmod/tidefs_block_kmod.ko" \

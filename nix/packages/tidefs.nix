@@ -5,6 +5,8 @@
   cargoToml ? builtins.fromTOML (builtins.readFile ../../Cargo.toml),
   rustPlatform,
   pkg-config,
+  python3 ? null,
+  rustDiagnosticRoot ? null,
   fuse3,
   rdma-core,
   src,
@@ -27,7 +29,13 @@ rustPlatform.buildRustPackage {
   inherit cargoBuildFlags;
   doCheck = false;
   cargoTestFlags = [ "--workspace" "--all-targets" ];
-  nativeBuildInputs = [ pkg-config ];
+  nativeBuildInputs = [ pkg-config ] ++ lib.optional (rustDiagnosticRoot != null) python3;
+  disallowedReferences = lib.optional (rustDiagnosticRoot != null) rustDiagnosticRoot;
+  postInstall = lib.optionalString (rustDiagnosticRoot != null) ''
+    python3 ${./remap-diagnostic-paths.py} \
+      --path '${rustDiagnosticRoot}' /usr/src/rust /lib/rustlib/src/rust/ \
+      "$out"/bin/*
+  '';
   buildInputs = [ fuse3 rdma-core ];
 
   installPhase = ''
