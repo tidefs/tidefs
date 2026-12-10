@@ -503,11 +503,28 @@ Five activation and 33 raw checkpoint tests passed on this revision.
 This verifies idle recovery on one local member, not physical power loss
 or OpenZFS timing.
 
-**Taken — session three, retry a raw checkpoint predecessor read at the same frontier.**
-The named ublk idle retry must reach installation again after an incomplete
-predecessor read, with no user append to advance the frontier. Release only
-this attempt, retaining prior no-fit records and the existing retry limit.
-Completed mismatches and selector/publication failures retain their fences.
+**An incomplete predecessor read no longer spends the raw checkpoint attempt.**
+The Store makes just that attempt eligible again. Earlier no-fit results,
+completed integrity mismatches, and failed publication retain their
+existing handling. The retry changes no disk format or durability barrier.
+
+On Linux `7.0.0-44-generic` an injected `EIO` at the selected inventory
+read left the control at span generation 2. The fixed ordinary named ublk
+owner advanced to generation 3 with no intervening user I/O and both Pool
+receipt selectors still naming birth 14,816. The original attachment then
+completed 4,096 synced overwrites and allocated a new block. A fresh boot
+after killing QEMU recovered the live bytes, guard, and exact snapshot.
+The descriptor-damage arm still fenced writes and refused cold attach on
+the unmodified damaged image. This is not a physical power-loss or
+performance claim.
+
+Runtime `5cad2706e` and [carrier regression](../validation/power-cut/run.py)
+`86df4b7eb` retain the tested runtime and test sources; intervening changes
+only touched this backlog and the separate native carrier fixture. All
+36 focused Store tests passed. `RawCheckpointRetry.v` checks attempt-history
+restoration and does not prove the Rust implementation or device I/O.
+CLI SHA-256: `3556357b8f9fa672bb5236162cf67311e5762a8c8cfd2f66b829bfb5feba27c0`.
+Run log SHA-256: `93f281fce204bad1411d6e2bf9665b63d9e4761fe6baa0144662e343f5f4a611`.
 
 **A raw span transition verifies both new selectors before allowing writes.**
 On ordinary named Linux ublk, the old release build completed a write and
