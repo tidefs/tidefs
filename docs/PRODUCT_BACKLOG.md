@@ -10435,11 +10435,27 @@ assuming synchronous buffer custody and truthful copy counts. The carrier
 runs use valid Linux requests; they do not inject malformed kernel
 descriptors or establish a throughput improvement.
 
-**Taken — session six, report the local publication fence in Pool status.**
-After an uncertain publication, report that the active owner requires a
-reopen before mutation. Keep configured read-only and member health distinct
-from the fence. Scope: text and JSON live `pool status` for local FUSE and
-standalone ublk; no changes to publication, recovery, or device policy.
+**Live Pool status after publication failure.** The installed control
+`a08557e71` reported `ReadWrite` even though ublk rejected a subsequent write
+and clean flush with `EIO` after an uncertain sibling resize. `78b42c760`
+reports `ReopenRequired` in text and JSON by reading the same local persistence
+latches as mutation admission. It leaves member health and the active owner
+visible, and preserves `ReadOnly` for an unfenced read-only import. It changes
+neither the fence nor recovery. The [Rocq model](../proofs/local-root/VolumeOwnerFence.v)
+checks the access projection; it does not prove the implementation or storage
+barriers. The candidate passed 43 live-owner tests.
+
+The exact default Nix install from `a19094640` (CLI SHA-256
+`775596f5989e2fd6719cd4a616de80d18912c6f40be989120ce7f3acb34816aa`)
+passed the [local fence gate](../validation/power-cut/README.md#named-ublk-refuse-io-on-a-fenced-pool-owner)
+on Linux `7.0.0-44-generic`. With the final member sync failed, both local
+owners reported `Active`, `Online`, and `ReopenRequired`; ublk write and
+flush and FUSE file creation refused with `EIO`. Separate cold boots recovered
+acknowledged bytes and reported `ReadWrite`. New acknowledged bytes survived
+clean export or detach and reopen. The existing same-boot orphan guard also
+passed. This test neither selects a required outcome for the failed resize
+nor measures performance. Gate log SHA-256:
+`bc2aafe950eec39fce7b1f2c3f7a143280e4b383a178d3fbffc89805bfc56943`.
 
 Ordinary standalone `pool export` now refuses a busy Linux disk without
 interrupting it (`adaef719b`). The old installed `f3d769d86` began shutdown
