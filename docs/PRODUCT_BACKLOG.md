@@ -14048,6 +14048,13 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
+**Taken — session six, foreground standalone ublk signal with Linux openers.**
+Check the ordinary named attach owner's signal-driven stop on a kernel with
+`TRY_STOP_DEV`: retain the live disk and Pool ownership while the kernel
+reports a busy opener, then drain and verify exact cold reopen once it closes.
+This does not change `pool export` refusal, mounted or delegated authority,
+standalone startup admission, or the durable-write protocol.
+
 **Foreground standalone ublk drains on `SIGTERM` after recovery.** The
 installed `a9e516c7e` control had two unmasked checksum workers after a VM
 cut. A process-directed `SIGTERM` exited with status 143 before drain.
