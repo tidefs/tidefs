@@ -91,8 +91,9 @@ impl PackDirectory {
         let result = self.retire(&mut c);
         if result.is_err() {
             let mut queue = self.pending.0.lock().map_err(|_| Error::WriterFenced)?;
-            if c.unlinked {
-                // Retry the same directory sync before any later retirement.
+            if c.unlinked || matches!(&result, Err(Error::PackRetirementHeader(_))) {
+                // Keep custody of the same inode before any later retirement.
+                // An interrupted header read cannot establish its identity.
                 queue.push_front(c);
             } else {
                 queue.push_back(c);
@@ -117,7 +118,7 @@ impl PackDirectory {
             let exact = own.len() == c.bytes;
             let header_ok = || -> Result<bool, Error> {
                 let mut h = [0; FRAME_BYTES];
-                c.file.read_exact_at(&mut h, 0)?;
+                c.file.read_exact_at(&mut h, 0).map_err(Error::PackRetirementHeader)?;
                 Ok(blake3::hash(&h).as_bytes() == &c.id.0)
             };
             if !include!("pack_unlink.in") {

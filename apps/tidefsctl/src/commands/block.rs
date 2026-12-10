@@ -595,6 +595,9 @@ fn attach_canonical(
             if let Some(error) = &report.retirement_sync_last_error {
                 eprintln!("auxiliary pack retirement sync failures={}: {error}", report.retirement_sync_failures);
             }
+            if report.retirement_header_failures != 0 {
+                eprintln!("auxiliary pack retirement header read failures: {}", report.retirement_header_failures);
+            }
             if report.refused_retirements != 0 {
                 eprintln!("auxiliary pack retirements refused: {}", report.refused_retirements);
             }
