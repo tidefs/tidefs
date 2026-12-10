@@ -245,7 +245,8 @@ static _Thread_local unsigned int final_synced;
 // This is an injected media error, not a cut between the ordered writes.
 static _Thread_local int lose_first_fd = -1;
 static _Thread_local off64_t lose_first_offset;
-static _Thread_local unsigned char lose_first_expected[80];
+static _Thread_local unsigned char lose_first_expected[88];
+static _Thread_local size_t lose_first_len;
 
 
 int fsync(int fd)
@@ -443,19 +444,23 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
             final_generation = generation;
         }
     }
-    if (n == 80 && count == 80 && (offset == 282624 || offset == 286720) &&
-        access("/lose-first-receipt-copy", F_OK) == 0) {
+    int span = count == 88 && (offset == 274432 || offset == 278528) &&
+               !memcmp(buf, "TFRAWSEL", 8);
+    int receipt = count == 80 && (offset == 282624 || offset == 286720);
+    const char *fault = span ? "/lose-first-span-copy" : "/lose-first-receipt-copy";
+    if ((span || receipt) && n == (ssize_t)count && !access(fault, F_OK)) {
         struct stat target, opened;
         if (stat("/dev/vda", &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode))
             _exit(88);
-        uint64_t generation = le64_at(buf);
-        off64_t first = 282624 + (off64_t)(generation & 1) * 4096;
+        uint64_t generation = le64_at((const unsigned char *)buf + (span ? 8 : 0));
+        off64_t first = (span ? 274432 : 282624) + (off64_t)(generation & 1) * 4096;
         if (opened.st_rdev == target.st_rdev && offset != first) {
-            if (!generation || !le64_at((const unsigned char *)buf + 8) ||
-                unlink("/lose-first-receipt-copy") != 0) _exit(89);
+            if (!generation || !le64_at((const unsigned char *)buf + (span ? 16 : 8)) ||
+                unlink(fault) != 0) _exit(89);
             lose_first_fd = fd;
             lose_first_offset = first;
-            memcpy(lose_first_expected, buf, sizeof lose_first_expected);
+            lose_first_len = count;
+            memcpy(lose_first_expected, buf, count);
         }
     }
     if (n >= 0 && (size_t)n == count && access("/arm", F_OK) == 0)
@@ -470,18 +475,22 @@ int fdatasync(int fd)
     if (fd >= 0 && fd == lose_first_fd) {
         ssize_t (*get)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
         ssize_t (*put)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
-        unsigned char observed[80], erased[80] = {0};
-        off64_t second = lose_first_offset == 282624 ? 286720 : 282624;
+        unsigned char observed[88], erased[88] = {0};
+        size_t len = lose_first_len;
+        int span = len == 88;
+        off64_t base = span ? 274432 : 282624;
+        off64_t second = base + ((lose_first_offset - base) ^ 4096);
         lose_first_fd = -1;
-        if (!get || !put || get(fd, observed, sizeof observed, lose_first_offset) != sizeof observed ||
-            memcmp(observed, lose_first_expected, sizeof observed) ||
-            put(fd, erased, sizeof erased, lose_first_offset) != sizeof erased || real(fd) ||
-            get(fd, observed, sizeof observed, lose_first_offset) != sizeof observed ||
-            memcmp(observed, erased, sizeof observed) ||
-            get(fd, observed, sizeof observed, second) != sizeof observed ||
-            memcmp(observed, lose_first_expected, sizeof observed)) _exit(90);
-        mark("ublk-receipt-first-copy-lost-at-final-sync", lose_first_offset,
-             le64_at(lose_first_expected));
+        if (!get || !put || get(fd, observed, len, lose_first_offset) != (ssize_t)len ||
+            memcmp(observed, lose_first_expected, len) ||
+            put(fd, erased, len, lose_first_offset) != (ssize_t)len || real(fd) ||
+            get(fd, observed, len, lose_first_offset) != (ssize_t)len ||
+            memcmp(observed, erased, len) ||
+            get(fd, observed, len, second) != (ssize_t)len ||
+            memcmp(observed, lose_first_expected, len)) _exit(90);
+        mark(span ? "ublk-span-first-copy-lost-at-final-sync" :
+             "ublk-receipt-first-copy-lost-at-final-sync", lose_first_offset,
+             le64_at(lose_first_expected + (span ? 8 : 0)));
         return 0;
     }
     if (fd >= 0 && fd == final_fd) {

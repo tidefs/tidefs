@@ -388,6 +388,42 @@ static void volume_receipt_first_lost(const char *volume)
     CHECK(close(fd) == 0);
 }
 
+static void volume_span_first_lost(const char *volume)
+{
+    const char *flag = "/lose-first-span-copy";
+    _Alignas(FRAME) unsigned char page[FRAME];
+    int fd = open(volume, O_RDWR | O_DIRECT | O_NOFOLLOW);
+    CHECK(fd >= 0);
+    map_page(fd, 0, 'M', 1);
+    map_page(fd, 8 * FRAME, 'N', 1);
+    CHECK(fdatasync(fd) == 0);
+    int arm = open(flag, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    CHECK(arm >= 0 && close(arm) == 0);
+    int written = 0, write_error = 0, flush = 0, sync_error = 0;
+    for (unsigned i = 0; i < 2048; ++i) {
+        memset(page, 1 + i % 251, sizeof page);
+        written = pwrite(fd, page, FRAME, (256 + i % 32) * FRAME);
+        write_error = errno;
+        flush = written == FRAME ? fdatasync(fd) : -1;
+        sync_error = errno;
+        if (flush || access(flag, F_OK)) break;
+    }
+    CHECK(access(flag, F_OK) == -1 && errno == ENOENT);
+    printf("M2:ublk-span-final-pair-outcome write=%d errno=%d flush=%d errno=%d\n",
+           written, write_error, flush, sync_error);
+    if (written == FRAME && !flush) {
+        puts("M2:ublk-span-final-pair-unexpected-ack");
+        exit(1);
+    }
+    CHECK((written == -1 && write_error == EIO) ||
+          (written == FRAME && flush == -1 && sync_error == EIO));
+    CHECK(pwrite(fd, page, FRAME, 3 * FRAME) == -1 && errno == EIO);
+    CHECK(fdatasync(fd) == -1 && errno == EIO);
+    map_page(fd, 0, 'M', 0);
+    map_page(fd, 8 * FRAME, 'N', 0);
+    CHECK(close(fd) == 0);
+}
+
 static void volume_span_mate_lost(const char *volume, const char *member)
 {
     const off_t base = 274432, stride = 4096;
@@ -723,7 +759,9 @@ int main(int argc, char **argv)
         int fd = open(argv[2], O_RDONLY | O_DIRECT | O_NOFOLLOW);
         map_page(fd, 2 * FRAME, 'Q', 0);
         CHECK(close(fd) == 0);
-    } else if (strcmp(argv[1], "volume-span-mate-lost") == 0 && argc == 4)
+    } else if (strcmp(argv[1], "volume-span-first-lost") == 0 && argc == 3)
+        volume_span_first_lost(argv[2]);
+    else if (strcmp(argv[1], "volume-span-mate-lost") == 0 && argc == 4)
         volume_span_mate_lost(argv[2], argv[3]);
     else if (strncmp(argv[1], "volume-span-repair-", 19) == 0 && argc == 4) {
         CHECK(!strcmp(argv[1] + 19, "one") || !strcmp(argv[1] + 19, "lost"));

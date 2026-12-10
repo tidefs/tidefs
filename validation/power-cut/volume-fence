@@ -250,6 +250,17 @@ witness-final-pair)
     echo M2:ublk-receipt-final-pair-fenced
     while :; do $bb sleep 60; done
     ;;
+span-final-pair)
+    export LD_PRELOAD=/checkpoint-cut.so
+    attach
+    sequence=$($bb cat /sys/class/block/ublkb0/diskseq)
+    $bb dmesg -n 3
+    m2-consumer volume-span-first-lost /dev/ublkb0
+    [ "$($bb cat /sys/class/block/ublkb0/diskseq)" = "$sequence" ]
+    check_pool_access ReopenRequired
+    echo M2:ublk-span-final-pair-fenced
+    while :; do $bb sleep 60; done
+    ;;
 span-repair-one|span-repair-lost)
     attach
     sequence=$($bb cat /sys/class/block/ublkb0/diskseq)

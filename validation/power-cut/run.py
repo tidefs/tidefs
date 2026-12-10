@@ -533,6 +533,32 @@ def ordinary_ublk_fence(opts):
         boot(opts, 'volume-fence-witness-cold-final-pair', disk,
              expect=('M2:ublk-receipt-witness-live-exact', 'M2:ublk-receipt-witness-snapshot-exact'))
         return
+    if opts.raw_span_final_witness:
+        disk = opts.artifacts / 'singleton.raw'
+        with disk.open('xb') as image:
+            image.truncate(128 << 20)
+        boot(opts, 'volume-fence-span-seed', disk,
+             expect=('M2:ublk-receipt-witness-seed',))
+        marker = 'M2:ublk-span-first-copy-lost-at-final-sync '
+        observed = boot(opts, 'volume-fence-span-final-pair', disk,
+                        cut_when=(marker, 'M2:ublk-span-final-pair-fenced'),
+                        forbid=('M2:ublk-span-final-pair-unexpected-ack',))
+        line, = [line for line in observed if line.startswith(marker)]
+        offset, generation = (int(field.split('=', 1)[1]) for field in line.split()[1:])
+        base, stride = 274432, 4096
+        if offset != base + (generation & 1) * stride:
+            raise RuntimeError(f'unexpected first span selector offset {offset}')
+        with disk.open('rb') as image:
+            image.seek(offset)
+            if image.read(88) != bytes(88):
+                raise RuntimeError('the erased span copy was rewritten')
+            image.seek(base + ((offset - base) ^ stride))
+            copy = image.read(88)
+            if copy[:8] != b'TFRAWSEL' or int.from_bytes(copy[8:16], 'little') != generation:
+                raise RuntimeError('the surviving span copy did not retain the cut generation')
+        boot(opts, 'volume-fence-witness-cold-span', disk,
+             expect=('M2:ublk-receipt-witness-live-exact', 'M2:ublk-receipt-witness-snapshot-exact'))
+        return
     if opts.raw_span_cold_repair:
         raw_span_cold_repair(opts)
         return
@@ -777,6 +803,8 @@ def main():
                        help='cut the first writable Pool mount before a catalog is selected')
     p.add_argument('--raw-receipt-final-witness', action='store_true',
                    help='erase the first receipt copy during the final selecting sync')
+    p.add_argument('--raw-span-final-witness', action='store_true',
+                   help='erase the first span copy during the final selecting sync')
     p.add_argument('--raw-span-cold-repair', action='store_true',
                    help='with --ordinary-ublk-fence, test a disappearing recovery witness')
     p.add_argument('--raw-span-mate-fence', choices=('serial-seal', 'inventory'),
@@ -808,6 +836,10 @@ def main():
                                            or opts.raw_span_mate_fence or opts.raw_inventory_fence
                                            or opts.standalone_export):
         p.error('--raw-receipt-final-witness requires --ordinary-ublk-fence without another fence arm')
+    if opts.raw_span_final_witness and (not opts.ordinary_ublk_fence or opts.raw_receipt_final_witness
+                                       or opts.raw_span_cold_repair or opts.raw_span_mate_fence
+                                       or opts.raw_inventory_fence or opts.standalone_export):
+        p.error('--raw-span-final-witness requires --ordinary-ublk-fence without another fence arm')
     if opts.raw_span_cold_repair and (not opts.ordinary_ublk_fence or opts.raw_span_mate_fence
                                       or opts.raw_inventory_fence or opts.standalone_export):
         p.error('--raw-span-cold-repair requires --ordinary-ublk-fence without another fence arm')
