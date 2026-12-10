@@ -288,9 +288,56 @@ tidefsctl cluster volume-learner --deployment "$deployment" confirm \
 Exit `0` reports the matching admission, hold, applied term/index and volume
 root. Exit `2` means unconfirmed: check the exact hold, candidate listener and
 original majority, then retry. The report is one observation, not a promotion
-permit or fence. No voter is removed or replaced by these commands. Resume
+permit or fence. `admit`, `serve`, and `confirm` do not themselves replace a voter. Resume
 with `volume-maintenance resume --hold "$hold"` if no other work needs the
 hold. The Linux qualification scenario is `--block-learner --blocks 2`.
+
+## Replace one original block voter
+
+Before starting the candidate for a planned replacement, create a second
+credential on that machine. Issue it with `volume-credentials issue --role
+service --name "$service_name"`. Keep its key separate from the consensus
+key. Add the following arguments to `volume-learner serve` (including on
+restart, without `--create`):
+
+```sh
+--service-address "$service_address" --service-name "$service_name" \
+--service-certificate "$service_certificate" --service-private-key "$service_key"
+```
+
+This listener proves the new service key to the original voters. It does
+not answer holder requests before the successor configuration commits. On
+the operator machine, enter an empty maintenance hold and confirm catch-up
+as above. Save the exact values from that confirmation. With all original
+voters and the candidate reachable, run:
+
+```sh
+tidefsctl cluster volume-learner --deployment "$deployment" replace \
+  --address "$learner_address" --name "$learner_name" \
+  --certificate "$learner_certificate" --retire-slot "$retire_slot" \
+  --service-address "$service_address" --service-name "$service_name" \
+  --service-certificate "$service_certificate" --private-key "$operator_key" \
+  --hold "$hold" --admission "$admission" --term "$term" \
+  --applied "$applied" --root "$root"
+```
+
+Exit `0` confirms a committed replacement, not current reachability. If the
+request exits `2` or the reply is lost, restore both voting majorities and
+retry the same saved operands. Do not select another slot or resume the
+volume to work around an unconfirmed outcome. Exit `3` means an expired
+readiness observation or a conflicting replacement; do not overwrite a
+pending intent. Once the journal records the intent, only that replacement
+can advance it. The joint configuration needs a majority of each voting
+set. The hold stays closed through both configurations.
+
+After confirmation, stop the retired daemon. Use `volume-maintenance
+status` to verify the hold through the successor quorum, then `resume
+--hold "$hold"`. New holders use the original deployment: the surviving
+services advertise the committed candidate route and leaf, and every grant
+still needs fresh quorum authority. Do not transplant the retired journal,
+member or keys to a replacement. This operation supports one replacement of
+an original slot, not arbitrary roster edits, quorum-loss recovery, or
+physical fencing. It does not change FUSE.
 
 ## Rebuild a stopped voter's member disk
 
