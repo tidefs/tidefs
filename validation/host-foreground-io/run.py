@@ -521,7 +521,8 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                 service_env['TIDEFS_TEST_LOSE_FIRST_SELECTOR'] = '1'
         if checkpoint_prepare:
             service_env.pop('TIDEFS_TEST_STALL_SELECTOR_COPY', None)
-            service_env['TIDEFS_TEST_STALL_WRITE_TAG'] = 'TFSPOOL1'
+            service_env.update(TIDEFS_TEST_STALL_WRITE_TAG='TFSPOOL1',
+                               TIDEFS_TEST_OBSERVE_SELECTOR_START=str(row / 'selector-start'))
         if manifest_hold:
             service_env['TIDEFS_TEST_STALL_WRITE_TAG'] = 'VFSCMAN2'
         if receipt_media_cut:
@@ -778,7 +779,6 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     prior = choices()
                     assert prior[0] == prior[1] and any(prior[0])
                     arm.touch()
-                    diagnostic_start = a.log.stat().st_size
                     held.stdin.write(b's')
                     held.stdin.flush()
                     until(lambda: ready.is_file() and ready.stat().st_size != 0, held)
@@ -788,8 +788,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     if checkpoint_prepare:
                         assert width > 80 and current == prior
                         until(lambda: f'raw checkpoint prepare queued offset={offset} len={width}' in a.log.read_text(), held)
-                        assert not any(f'exact selector parked ino={a_inode}' in line for line in
-                                       a.log.read_bytes()[diagnostic_start:].decode().splitlines())
+                        assert not (row / 'selector-start').exists()
                     else:
                         assert offset in (282624, 286720) and width == 80
                     slot = int(offset == 286720)
@@ -851,6 +850,8 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         assert not arrived(second, 16, b_inode), 'B reached the owner while A held the selector'
                         assert not sibling.exists(), 'B reached the member while A held the selector'
                     assert choices() == current
+                    if checkpoint_prepare:
+                        assert not (row / 'selector-start').exists()
                     if queued_loss:
                         worker.kill()
                         assert worker.wait(timeout=5) == -signal.SIGKILL
@@ -949,6 +950,8 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         release.write(b'g')
                         out, err = held.communicate(timeout=10)
                         assert held.returncode == 0 and out == b'sync\n', (out, err)
+                        if checkpoint_prepare:
+                            assert (row / 'selector-start').exists()
                         assert select([second.stdout], [], [], 6)[0] and second.stdout.readline() == b'write\n'
                         assert arrived(second, 16, b_inode) and sibling.exists()
                         second.stdin.write(b's')

@@ -167,6 +167,12 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
     const char *selector = getenv("TIDEFS_TEST_STALL_SELECTOR_COPY");
     const int selector_write = selector && count == 80 && (offset == 282624 || offset == 286720) &&
         arm_file && !access(arm_file, F_OK) && matches_member(fd, getenv("TIDEFS_TEST_STALL_MEMBER"));
+    const char *selected = getenv("TIDEFS_TEST_OBSERVE_SELECTOR_START");
+    if (selected && count == 80 && (offset == 282624 || offset == 286720) &&
+        arm_file && !access(arm_file, F_OK) && matches_member(fd, getenv("TIDEFS_TEST_STALL_MEMBER"))) {
+        int marker = open(selected, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+        if (marker >= 0 ? close(marker) : errno != EEXIST) _exit(197);
+    }
     static unsigned copies;
     if (selector_write) {
         unsigned copy = ++copies;
