@@ -212,8 +212,10 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                         TIDEFS_TEST_STALL_RELEASE=str(row / "release"),
                     )
                     if manifest_gate:
-                        mounted_env["TIDEFS_TEST_STALL_MANIFEST"] = manifest_gate
-                        if manifest_gate.startswith("receipt"):
+                        mounted_env["TIDEFS_TEST_STALL_MANIFEST"] = (
+                            "receipt" if manifest_gate == "chunk-receipt" else manifest_gate
+                        )
+                        if "receipt" in manifest_gate:
                             mounted_env["TIDEFS_TEST_STALL_RECEIPT_OFFSET"] = str(row / "receipt-offset")
                 gate_chunk = {"shared-chunk": "1", "four": "2", "five": "2",
                               "overwrite-chunk": "1", "overwrite-chunk-zero": "1",
@@ -279,7 +281,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
 
         def locate_predecessor_receipt(file_size):
             # Fixture only: find the last committed manifest of this size,
-            # then the sole receipt naming its exact raw object key.
+            # then the sole receipt naming it or its left crossing chunk.
             with member.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
                 def records(magic):
                     pos = image.rfind(magic)
@@ -289,7 +291,19 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                         pos = image.rfind(magic, 0, pos)
                 manifest = next(pos for pos in records(b"VFSCMAN")
                                 if int.from_bytes(image[pos + 28:pos + 36], "little") == file_size)
-                key = image[manifest - 40:manifest - 8]
+                record = manifest
+                if manifest_gate == "chunk-receipt":
+                    # Match the inode and data version of the row at the
+                    # start of this fixture's overwrite.
+                    inode = image[manifest + 12:manifest + 20]
+                    grain = int.from_bytes(image[manifest + 36:manifest + 40], "little")
+                    index = overwrite(shape)[0][0] // grain
+                    entry = manifest + 52 + index * 40
+                    assert int.from_bytes(image[entry:entry + 8], "little") == index
+                    version = image[entry + 8:entry + 16]
+                    chunk = inode + version + index.to_bytes(8, "little")
+                    record = next(pos for pos in records(b"VFSCHNK1") if image[pos + 12:pos + 36] == chunk)
+                key = image[record - 40:record - 8]
                 receipt = next(records(b"TFSPRC3\0" + key))
             (row / "receipt-offset").write_text(str(receipt))
 
@@ -443,7 +457,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                 detail = "owner available" if mode == "ready-overlap" else "serial baseline held owner"
                 print(f"ready primary synced before held child; {detail}")
             elif mode != "plain":
-                if manifest_gate and manifest_gate.startswith("receipt"):
+                if manifest_gate and "receipt" in manifest_gate:
                     locate_predecessor_receipt(len(previous))
                 hold(child, "")
                 go(root)
@@ -563,8 +577,8 @@ if __name__ == "__main__":
         parser.add_argument("--child-sync", choices=("close", "fsync", "fdatasync"), default="close")
         parser.add_argument("--member-read-gate", type=Path, help="use local-read-progress/stall.c's pread gate")
         parser.add_argument("--manifest-gate", nargs="?", const="second",
-                            choices=("first", "second", "receipt", "receipt-second"),
-                            help="hold a manifest body read or one of its exact receipt reads (default: second body)")
+                            choices=("first", "second", "receipt", "receipt-second", "chunk-receipt"),
+                            help="hold a manifest body/receipt read, or the crossing's first chunk receipt")
         geometry = parser.add_mutually_exclusive_group()
         geometry.add_argument("--sparse", action="store_true", help="write one child extent after a leading hole")
         geometry.add_argument("--extents", choices=(*EXTENTS_KIB, *OVERWRITES, *APPENDS, *EXTENSIONS),
@@ -573,6 +587,8 @@ if __name__ == "__main__":
         if (args.child_sync != "close" or args.sparse or args.extents) and args.mode not in ("plain", "serial", "overlap"):
             parser.error("--child-sync, --sparse and --extents apply to plain, serial, and overlap")
         if args.manifest_gate:
+            if args.manifest_gate == "chunk-receipt" and args.extents != "overwrite-interior-crossing":
+                parser.error("--manifest-gate chunk-receipt requires overwrite-interior-crossing")
             if not args.member_read_gate or args.mode not in ("serial", "overlap") or args.extents not in (
                 *INTERIOR_OVERWRITES, *INTERIOR_HOLES, "append-unaligned-crossing", "append-unaligned-wide", *SPARSE_APPENDS,
             ):

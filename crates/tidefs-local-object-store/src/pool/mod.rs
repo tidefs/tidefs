@@ -1986,8 +1986,13 @@ struct PreparedDependencyBatch {
 struct PreparedMemberRead {
     payload: crate::store::LeasedRawRecord,
     copy: crate::store::LeasedRawRecord,
-    receipt: PlacementReceipt,
-    speculative_receipt: bool,
+    receipt: PreparedReadReceipt,
+}
+
+enum PreparedReadReceipt {
+    Observed(PlacementReceipt),
+    Expected(PlacementReceipt),
+    FromManifest { key: ObjectKey, generation: u64, epoch: u64, member: [u8; 16] },
 }
 
 enum MemberReadBinding {
@@ -2050,19 +2055,20 @@ impl DetachedMemberRead {
         if payload.stored_len() != receipt.payload_len {
             return Ok(None);
         }
-        Ok(Some(PreparedMemberRead { payload, copy, receipt, speculative_receipt: false }))
+        Ok(Some(PreparedMemberRead { payload, copy, receipt: PreparedReadReceipt::Observed(receipt) }))
     }
 
     /// Read a bounded manifest by its exact current singleton receipt.
     pub fn read_metadata(&self, key: ObjectKey) -> Result<Option<Vec<u8>>> {
         let Some(plan) = self.select(key)? else { return Ok(None); };
-        if plan.receipt.payload_len > 1024 * 1024 {
+        if plan.payload.stored_len() > 1024 * 1024 {
             return Ok(None);
         }
         let Some(bytes) = self.source.accounting.observe(self.lease.read(&plan.payload))? else {
             return Ok(None);
         };
-        verify_detached_payload(&bytes, &plan.receipt)?;
+        let PreparedReadReceipt::Observed(receipt) = &plan.receipt else { unreachable!("strict selection") };
+        verify_detached_payload(&bytes, receipt)?;
         Ok(Some(bytes))
     }
 
@@ -2075,7 +2081,8 @@ impl DetachedMemberRead {
         let mut plans = Vec::with_capacity(keys.len());
         for &(key, generation, plain_len) in keys {
             let Some(plan) = self.select(key)? else { return Ok(None); };
-            if plan.receipt.generation != generation || plan.receipt.payload_len != plain_len {
+            let PreparedReadReceipt::Observed(receipt) = &plan.receipt else { unreachable!("strict selection") };
+            if receipt.generation != generation || receipt.payload_len != plain_len {
                 return Ok(None);
             }
             let Some(left) = budget.checked_sub(plain_len.saturating_add(plan.copy.stored_len())) else {
@@ -2161,35 +2168,54 @@ impl PreparedMemberReads {
         use rayon::prelude::*;
 
         let verify = |(index, plan): (usize, &PreparedMemberRead)| -> Result<Option<T>> {
-            if plan.speculative_receipt {
-                // This was an expectation from the first verified manifest,
-                // not an observation made while selecting this lease.
-                let Some(copy) = self.accounting.observe(self.lease.read(&plan.copy))? else {
-                    return Ok(None);
+            let observed = match &plan.receipt {
+                PreparedReadReceipt::Observed(receipt) => Some(receipt),
+                _ => None,
+            };
+            let decoded;
+            let receipt = if let Some(receipt) = observed {
+                receipt
+            } else {
+                let Some(copy) = self.accounting.observe(self.lease.read(&plan.copy))? else { return Ok(None); };
+                decoded = match &plan.receipt {
+                    PreparedReadReceipt::Expected(receipt) => {
+                        let current = decode_strict_receipt(&copy, receipt.object_key)?;
+                        if current != *receipt { return Ok(None); }
+                        current
+                    }
+                    PreparedReadReceipt::FromManifest { key, generation, epoch, member } => {
+                        let current = decode_strict_receipt(&copy, *key)?;
+                        let [target] = current.targets.as_slice() else { return Ok(None); };
+                        if current.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+                            || current.epoch != *epoch || current.generation != *generation
+                            || current.payload_len != plan.payload.stored_len()
+                            || target.device_guid != *member
+                            || target.stored_digest != current.payload_digest
+                        {
+                            return Ok(None);
+                        }
+                        current
+                    }
+                    PreparedReadReceipt::Observed(_) => unreachable!("handled above"),
                 };
-                if decode_strict_receipt(&copy, plan.receipt.object_key)? != plan.receipt {
-                    return Ok(None);
-                }
-            }
+                &decoded
+            };
             let Some(payload) = self.accounting.observe(self.lease.read(&plan.payload))? else {
                 return Ok(None);
             };
-            verify_detached_payload(&payload, &plan.receipt)?;
-            if plan.speculative_receipt {
-                return Ok(Some(consume(index, payload, &plan.receipt)));
+            verify_detached_payload(&payload, receipt)?;
+            if observed.is_some() {
+                let Some(copy) = self.accounting.observe(self.lease.read(&plan.copy))? else { return Ok(None); };
+                if PlacementReceipt::decode(&copy).as_ref() != Some(receipt) {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "detached read placement receipt copy changed",
+                    });
+                }
             }
-            let Some(copy) = self.accounting.observe(self.lease.read(&plan.copy))? else {
-                return Ok(None);
-            };
-            if PlacementReceipt::decode(&copy).as_ref() != Some(&plan.receipt) {
-                return Err(StoreError::InvalidOptions {
-                    reason: "detached read placement receipt copy changed",
-                });
-            }
-            Ok(Some(consume(index, payload, &plan.receipt)))
+            Ok(Some(consume(index, payload, receipt)))
         };
         let read = |input: (usize, &PreparedMemberRead)| {
-            let speculative = input.1.speculative_receipt;
+            let speculative = !matches!(input.1.receipt, PreparedReadReceipt::Observed(_));
             match verify(input) {
                 Err(_) if speculative => Ok(None), // The strict fallback decides the error.
                 result => result,
@@ -10668,8 +10694,8 @@ impl Pool {
         )
     }
 
-    /// Append a small, previously verified metadata receipt to the leased
-    /// chunk reads. Its indexed pair is read and verified only off-owner;
+    /// Pin the exact chunk positions named by a verified manifest, then append
+    /// that manifest as the final row. Verify all pairs only off-owner;
     /// callers must fall back on refusal and recheck all live births at seal.
     pub fn prepare_member_reads_with_metadata(
         &self,
@@ -10749,6 +10775,23 @@ impl Pool {
         let mut budget = 2_u64 * 1024 * 1024;
         let mut plans = Vec::with_capacity(keys.len() + usize::from(metadata.is_some()));
         for (key, binding, len) in keys {
+            if metadata.is_some() {
+                let MemberReadBinding::Generation(generation) = binding else { return Ok(None); };
+                if self.raw_receipt_identity(IoClass::Data, key).is_none() {
+                    return Ok(None);
+                }
+                let Some(payload) = member.leased_raw_record(key) else { return Ok(None); };
+                let Some(copy) = member.leased_raw_record(placement_receipt_object_key(key)) else { return Ok(None); };
+                if payload.stored_len() != len || copy.stored_len() > 4096 || !payload.precedes(&copy) {
+                    return Ok(None);
+                }
+                let Some(remaining) = budget.checked_sub(len.saturating_add(copy.stored_len())) else { return Ok(None); };
+                budget = remaining;
+                plans.push(PreparedMemberRead { payload, copy, receipt: PreparedReadReceipt::FromManifest {
+                    key, generation, epoch: self.placement_epoch, member: self.device_guids[0],
+                } });
+                continue;
+            }
             // This member has only one copy slot. The first strict
             // observation also reads that target's exact receipt copy.
             let (Some(receipt), exact_targets) =
@@ -10798,7 +10841,7 @@ impl Pool {
                 return Ok(None);
             };
             budget = remaining;
-            plans.push(PreparedMemberRead { payload, copy, receipt, speculative_receipt: false });
+            plans.push(PreparedMemberRead { payload, copy, receipt: PreparedReadReceipt::Observed(receipt) });
         }
         if let Some(receipt) = metadata {
             let key = receipt.object_key;
@@ -10823,7 +10866,7 @@ impl Pool {
                 return Ok(None);
             }
             plans.push(PreparedMemberRead {
-                payload, copy, receipt: receipt.clone(), speculative_receipt: true,
+                payload, copy, receipt: PreparedReadReceipt::Expected(receipt.clone()),
             });
         }
         Ok(Some(PreparedMemberReads {
@@ -29781,6 +29824,29 @@ mod tests {
         assert!(plan.read(None).is_none());
         let plan = pool.prepare_member_reads_with_metadata(&[], &receipt).unwrap().unwrap();
         assert_eq!(plan.read(None).unwrap().pop().unwrap().unwrap(), bytes);
+    }
+
+    #[test]
+    fn speculative_chunk_receipt_must_match_the_manifest_generation_and_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "chunk-receipt", 8 << 20);
+        let mut pool = Pool::create(config, PoolProperties::default(), &StoreOptions::default()).unwrap();
+        let chunk = ObjectKey::from_name(b"chunk");
+        let manifest = ObjectKey::from_name(b"manifest");
+        let bytes = b"chunk bytes";
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, chunk, bytes).unwrap();
+        let (_, metadata) = pool.put_with_receipt(IoClass::Data, manifest, b"manifest bytes").unwrap();
+        pool.sync_all().unwrap();
+        let len = bytes.len() as u64;
+        let plan = pool.prepare_member_reads_with_metadata(&[(chunk, receipt.generation + 1, len)], &metadata)
+            .unwrap().unwrap();
+        assert!(plan.read(None).is_none());
+        assert!(pool.prepare_member_reads_with_metadata(&[(chunk, receipt.generation, len + 1)], &metadata)
+            .unwrap().is_none());
+        let plan = pool.prepare_member_reads_with_metadata(&[(chunk, receipt.generation, len)], &metadata)
+            .unwrap().unwrap();
+        let rows: Vec<_> = plan.read(None).unwrap().into_iter().map(Result::unwrap).collect();
+        assert_eq!(rows, vec![bytes.to_vec(), b"manifest bytes".to_vec()]);
     }
 
     #[test]
