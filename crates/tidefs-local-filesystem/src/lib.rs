@@ -17065,9 +17065,8 @@ impl PoolDatasetOwner {
 
     /// Ensure directory entry mutations for `path` are durable (§6 of #1190).
     ///
-    /// For low-latency sync, the intent log fast path is used when available.
-    /// Falls back to a forced commit_group sync when the intent log is disabled or
-    /// the log device is not configured.
+    /// A dirty directory is made durable through the selected filesystem root.
+    /// A mixed or previously flushed intent prefix keeps its replay barrier.
     ///
     /// Per §6.6 of the design spec, this must also cover rename atomicity:
     /// after a crash, either the old name or the new name exists, never both.
@@ -17096,23 +17095,18 @@ impl PoolDatasetOwner {
         }
         // A dirty directory sync can commit all dirty state and run reclaim.
         withdraw();
-        // Flush pending NamespaceSyncIntent entries before the committed-root
-        // barrier. They remain replayable until do_commit() publishes the
-        // already-applied namespace state and clears the covered entries.
-        if self
-            .filesystem
-            .intent_log
-            .has_pending_namespace_for_dir(attr.inode_id)
+        let log = &self.filesystem.intent_log;
+        // A memory-only create batch already lives in this root candidate.
+        // Keep it queued until commit verifies the selected root, but do not
+        // write a second copy simply to retire it in the same barrier.
+        if log.has_pending_namespace_for_dir(attr.inode_id)
+            && !log.has_only_volatile_creates_for_dir(attr.inode_id)
         {
             self.flush_mounted_intents(true)?;
             self.filesystem
                 .fsync_stats
                 .fsync_intent_log_fast_path_count
                 .fetch_add(1, Ordering::Relaxed);
-            // Fall through to do_commit() — committed-root commit is the
-            // primary durability path; intent-log replay recovered during
-            // the next pool import (LocalObjectStore::open segment_replay,
-            // ReplayEngine::replay_intent_log) provides an additional safety net.
         }
         // Full commit to make directory state durable through committed-root.
         // The scoped-sync contract (§6.5): sync the directory inode record,

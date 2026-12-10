@@ -1518,12 +1518,34 @@ full-manifest work and serialized create path instead.
 QA log SHA-256:
 `48714e12a347cb94425c186ba7d12ad41f25025420654204e534914b59adb9f1`.
 
-**Taken — session three, wide-directory create sync.** Use the existing
-committed-root barrier directly for a directory's memory-only create batch
-when it owns no durable replay or payload state. Compare real foreground FUSE
-sync, owner loss before and after the barrier, exact namespace recovery and
-read-only reopen. No change to Pool publication, data intents, flush for mixed
-or already persisted prefixes, or read-only recovery policy.
+**Mounted directory sync commits unflushed creates directly.** When all
+entries are unflushed creates for the synced directory, with no log device
+and no removed entries, `fsyncdir` keeps the queue in memory until the
+canonical filesystem root is selected. It no longer writes a replay copy
+only to retire it in the same barrier. The commit and final sync still
+precede success; mixed, previously flushed and shortened queues keep the
+existing behavior. `DirectoryCreateBarrier.v` checks modeled eligibility
+and acknowledgement, not Rust or I/O. A raw-member VFS test injects a
+prepublication error: neither case advances the root, and only the mixed
+queue keeps its previous replay barrier.
+
+Fresh foreground Linux FUSE runs took 51.023 / 46.685 / 51.748 s for
+158,192 creates and directory syncs (control / candidate / control).
+The first create and directory sync after reopen used 25 / 16 / 25 writes
+and 14 / 9 / 14 flushes. With the shortened-queue guard and concurrent
+Pool runtime changes, the rerun took 47.742 s and repeated 16 writes and
+9 flushes. All four runs recovered 158,193 names and 1 GiB after two owner
+kills. A separate 128 MiB loop run recovered the exact predecessor after
+an unsynced create and the exact names, file modes, directory times and
+old file bytes on read-only reopen after a successful sync of 32 creates.
+That sync used 5 flushes instead of 10. Full-feature compilation and the
+focused directory and intent tests passed. This is not a physical power
+cut, and the full-manifest scan and OpenZFS gate remain open.
+
+Paired log SHA-256:
+`4def36add5b4426fa5eee73c88c04eb7de61c04603aefe76b2cdf7613bfbee21`.
+Integrated log SHA-256:
+`c7e0d1a9eba7ca6bb13a07b9ab9dac6224825a25f52d3d4e5cba3aead76b160f`.
 
 **Not shipped — materialize inodes from the captured candidate decode.**
 The private build (`dbbfdddb`) decoded each captured inode once and used

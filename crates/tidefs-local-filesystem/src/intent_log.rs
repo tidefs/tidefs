@@ -1497,6 +1497,22 @@ impl IntentLog {
             .any(|e| e.entry_kind.is_namespace_sync_for_dir(parent_inode_id))
     }
 
+    /// The whole prefix may go directly to the directory's full root commit.
+    /// Nothing in it has reached either log, and create replies do not
+    /// acknowledge durability until a barrier covers the live namespace.
+    pub(crate) fn has_only_volatile_creates_for_dir(&self, parent: InodeId) -> bool {
+        !self.requires_reopen
+            && !self.has_log_device()
+            && self.flushed_entry_count == 0
+            // Trimming or selective removal does not reset the entry cursor.
+            && self.next_entry_id == self.entries.len() as u64
+            && !self.entries.is_empty()
+            && self.entries.iter().all(|entry| {
+                matches!(&entry.entry_kind, IntentLogEntryKind::NamespaceCreateIntent(create)
+                    if create.parent_inode_id == parent)
+            })
+    }
+
     fn unflushed_entries(&self) -> &[IntentLogEntry] {
         self.entries.get(self.flushed_entry_count..).unwrap_or(&[])
     }
@@ -4996,6 +5012,32 @@ mod tests {
                 "mismatch for kind"
             );
         }
+    }
+
+    #[test]
+    fn removed_durable_entry_does_not_make_following_creates_volatile() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = LocalObjectStore::open_with_options(
+            dir.path(), tidefs_local_object_store::StoreOptions::test_fast(),
+        ).unwrap();
+        let mut log = IntentLog::with_config(IntentLogConfig::default());
+        sync_write_entry(&mut log, &mut store, 0);
+        log.flush(&mut store).unwrap();
+        log.remove_entries_for_inode_from_store(InodeId::new(100), &mut store);
+        assert!(log.is_empty());
+        let inode = special_inode(InodeId::new(105), NodeKind::File, S_IFREG | 0o640, 0);
+        assert!(log.append(
+            &mut store,
+            IntentLogEntryKind::NamespaceCreateIntent(NamespaceCreateIntentRecord {
+                parent_inode_id: ROOT_INODE_ID,
+                entry: namespace_entry("create-after-removal", &inode),
+                inode,
+            }),
+            test_root_anchor(),
+            test_timestamp(),
+        ).unwrap());
+        assert_eq!(log.len(), log.pending_flush_count());
+        assert!(!log.has_only_volatile_creates_for_dir(ROOT_INODE_ID));
     }
 
     #[test]

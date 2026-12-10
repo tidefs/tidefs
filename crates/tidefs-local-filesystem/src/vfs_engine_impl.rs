@@ -20491,6 +20491,52 @@ mod tests {
     }
 
     #[test]
+    fn fsyncdir_create_prefix_preserves_the_exact_publication_boundary() {
+        use crate::types::FilesystemCommitBoundary::TransactionObjectsWritten;
+
+        for mixed in [false, true] {
+            let (engine, _td, _devices) = temp_fs_with_block_devices(1);
+            let root = engine.get_root_inode(&ctx()).unwrap();
+            let other = engine.mkdir(root, b"other-dir", 0o750, &ctx()).unwrap();
+            let before = {
+                let mut fs = engine.fs.borrow_mut();
+                fs.stop_background_scheduler();
+                fs.set_auto_commit(false).unwrap();
+                fs.selected_committed_root_summary().unwrap()
+            };
+            let dh = engine.opendir(root, &ctx()).unwrap();
+            let (created, fh) = engine.create(root, b"new", 0o640, O_RDWR, &ctx()).unwrap();
+            engine.release(&fh).unwrap();
+            if mixed {
+                let (_, fh) = engine.create(other.inode_id, b"other-new", 0o644, O_RDWR, &ctx()).unwrap();
+                engine.release(&fh).unwrap();
+            }
+            let queued = 1 + usize::from(mixed);
+            assert_eq!(engine.fs.borrow().intent_log.pending_flush_count(), queued);
+            crate::persistence::inject_next_sync_failure_after_boundary(TransactionObjectsWritten);
+            assert_eq!(engine.fsyncdir(&dh, false, &ctx()), Err(Errno::EIO));
+            {
+                let mut fs = engine.fs.borrow_mut();
+                assert_eq!(fs.selected_committed_root_summary().unwrap(), before);
+                assert_eq!(fs.intent_log.len(), queued);
+                let durable = crate::intent_log::IntentLog::load(fs.store.pool().raw_primary_store()).unwrap();
+                assert_eq!(durable.len(), if mixed { queued } else { 0 });
+            }
+            engine.fsyncdir(&dh, false, &ctx()).unwrap();
+            let mut fs = engine.fs.borrow_mut();
+            assert!(fs.intent_log.is_empty());
+            assert_ne!(fs.selected_committed_root_summary().unwrap(), before);
+            let (cold, _) = crate::recovery::load_canonical_committed_state(
+                &fs.store, RootAuthenticationKey::demo_key(),
+            ).unwrap();
+            let record = cold.inodes.get(&created.inode_id).expect("sealed inode");
+            assert_eq!(record.mode, created.posix.mode);
+            assert_eq!(record.size, 0);
+            assert_eq!(cold.directories[&root].get(b"new").unwrap().inode_id, created.inode_id);
+        }
+    }
+
+    #[test]
     fn fsyncdir_after_releasedir_returns_ebadf() {
         let (engine, _td) = temp_fs();
         let root = engine.get_root_inode(&ctx()).unwrap();
