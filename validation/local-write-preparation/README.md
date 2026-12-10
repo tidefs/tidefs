@@ -72,6 +72,13 @@ singleton. The same modes with `--extents append-unaligned-crossing` test a
 96 KiB append across one boundary. `serial --extents append-unaligned-wide`
 still waits: the 224 KiB append touches three chunks. Reopen checks the exact
 prefix and appended bytes.
+
+With `instrument.py SOURCE --append-decode-cut`, the same cross-chunk
+case holds the predecessor checksum and decoder instead of the encoder.
+Run `serial --extents append-unaligned-crossing --child-sync fsync` on the
+baseline and `overlap` with the same options on the candidate. Keep
+`serial --extents append-unaligned-wide` as the guarded control.
+
 `--extents extend-sparse` writes 64 KiB at
 2 MiB after a chunk-aligned EOF. Use `serial` on the baseline and `overlap`
 on the candidate. `serial --extents extend-sparse-unaligned` still waits:

@@ -451,3 +451,22 @@ Proof.
   assert (B : (boundary + row_offset <? next) = true) by now apply Nat.ltb_lt.
   rewrite A, B. cbn. f_equal. lia.
 Qed.
+
+(* Moving a pure decoder over owner release cannot change its result for
+   the same receipt-bound bytes. Failure produces nothing to seal. *)
+Section CapturedTailDecode.
+Context {Bytes Prefix Payload : Type}.
+Variable decode : Bytes -> option Prefix.
+Variable encode_tail : Prefix -> Payload.
+
+Definition decode_and_prepare_tail bytes := option_map encode_tail (decode bytes).
+
+Theorem detached_tail_decode_matches_guarded captured guarded :
+  captured = guarded ->
+  decode_and_prepare_tail captured = option_map encode_tail (decode guarded).
+Proof. now intros ->. Qed.
+
+Theorem detached_tail_decode_refusal_is_unready bytes :
+  decode bytes = None -> decode_and_prepare_tail bytes = None.
+Proof. intro H. unfold decode_and_prepare_tail. now rewrite H. Qed.
+End CapturedTailDecode.

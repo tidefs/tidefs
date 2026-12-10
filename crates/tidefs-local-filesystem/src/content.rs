@@ -923,10 +923,12 @@ impl<'a> MountedContentReadAuthority<'a> {
         if receipt.generation != reference.placement_receipt_generation || is_dedup_redirect(&bytes) {
             return Ok(None);
         }
-        let Some((chunk, _)) = try_validate_chunk_bytes_with_get(inode, reference, &bytes, |_| Ok(None))? else {
-            return Err(FileSystemError::CorruptState { reason: "invalid predecessor append chunk" });
-        };
-        Ok(Some(CapturedAppendTail { reference: reference.clone(), birth, bytes: chunk.bytes }))
+        // Bound what can leave the owner, even for an invalid frame. The
+        // encoder never stores more than one grain plus its framing.
+        if bytes.len() > 2 * grain as usize {
+            return Ok(None);
+        }
+        Ok(Some(CapturedAppendTail { reference: reference.clone(), birth, encoded: bytes }))
     }
 
     pub(crate) fn read_all(&self, inode_id: InodeId, record: &InodeRecord) -> Result<Vec<u8>> {
@@ -2604,7 +2606,7 @@ pub(crate) struct PreparedFileChunks {
 pub(crate) struct CapturedAppendTail {
     reference: ContentChunkRef,
     birth: RawReceiptIdentity,
-    bytes: Vec<u8>,
+    encoded: Vec<u8>,
 }
 
 impl PreparedFileChunks {
@@ -2670,7 +2672,12 @@ impl PreparedFileChunks {
         suffix: &[u8],
         policy: &ContentCompressionPolicy,
     ) -> Result<Option<Self>> {
-        let CapturedAppendTail { reference, birth, mut bytes } = tail;
+        let CapturedAppendTail { reference, birth, encoded } = tail;
+        let Some((chunk, _)) = try_validate_chunk_bytes_with_get(record.inode_id, &reference, &encoded, |_| Ok(None))? else {
+            return Err(FileSystemError::CorruptState { reason: "invalid predecessor append chunk" });
+        };
+        drop(encoded);
+        let mut bytes = chunk.bytes;
         let room = content_chunk_size() as usize - bytes.len();
         let (fill, next) = suffix.split_at(suffix.len().min(room));
         bytes.extend_from_slice(fill);
@@ -4369,6 +4376,44 @@ mod tests {
         DeviceBacking, DeviceClass, DeviceConfig, DeviceKind, StoreOptions,
     };
     use tidefs_types_vfs_core::{Generation, NodeKind};
+
+    #[test]
+    #[cfg(not(feature = "policy-observation"))]
+    fn detached_append_tail_rejects_bad_checksum_and_frame() {
+        use crate::{LocalFileSystem, RootAuthenticationKey};
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let mut fs = LocalFileSystem::open_with_block_devices(
+            dir.path(), &[member], StoreOptions::default(), RootAuthenticationKey::demo_key(),
+        ).unwrap();
+        fs.create_file("/file", 0o600).unwrap();
+        let inode = fs.stat("/file").unwrap().inode_id;
+        let grain = content_chunk_size() as usize;
+        let eof = 2 * grain + grain / 2;
+        let prior = vec![0x31; eof];
+        fs.write_file_by_inode(inode, 0, &prior).unwrap();
+        fs.sync_inode(inode).unwrap();
+        let committed = fs.inode(inode).unwrap();
+        let suffix = [0x52; 4096];
+        fs.write_file_by_inode(inode, eof as u64, &suffix).unwrap();
+        let live = fs.inode(inode).unwrap();
+        for recalculate_checksum in [false, true] {
+            let mut tail = fs.mounted_content_reader().capture_append_tail(inode, &committed, 2).unwrap().unwrap();
+            tail.encoded[0] ^= 1;
+            if recalculate_checksum {
+                tail.reference.checksum = checksum64(&tail.encoded);
+            }
+            assert!(matches!(PreparedFileChunks::encode_tail_append(
+                &live, tail, &suffix, &ContentCompressionPolicy::default(),
+            ), Err(FileSystemError::CorruptState { reason: "invalid predecessor append chunk" })));
+        }
+        assert!(fs.has_buffered_file_state(inode));
+        assert_eq!(fs.inode(inode).unwrap().data_version, live.data_version);
+        fs.flush_write_buffer(inode).unwrap();
+        fs.sync_inode(inode).unwrap();
+        assert_eq!(fs.read_file("/file").unwrap(), [prior.as_slice(), &suffix].concat());
+    }
 
     fn temp_store(label: &str) -> LocalObjectStore {
         let nanos = SystemTime::now()

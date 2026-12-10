@@ -1,14 +1,22 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Insert a one-shot encoder wait in a disposable source copy, never the product build."""
+"""Insert a one-shot wait in a disposable source copy, never the product build."""
 from pathlib import Path
 import sys
 
 
 target = Path(sys.argv[1]) / "crates/tidefs-local-filesystem/src/encoding.rs"
+mode = sys.argv[2:]
+assert mode in ([], ["--queue-cut"], ["--append-decode-cut"])
+if mode == ["--append-decode-cut"]:
+    target = target.with_name("content.rs")
 text = target.read_text()
-start = text.index("pub(crate) fn encode_content_chunk(")
-cut = text.index("    policy\n", start)
+if mode == ["--append-decode-cut"]:
+    start = text.index("fn try_validate_chunk_bytes_with_get(")
+    cut = text.index("    if checksum64(raw_bytes)", start)
+else:
+    start = text.index("pub(crate) fn encode_content_chunk(")
+    cut = text.index("    policy\n", start)
 assert "TIDEFS_QA_PREP_CUT" not in text
 hook = '''    if let Some(dir) = std::env::var_os("TIDEFS_QA_PREP_CUT") {
         use std::io::Read as _;
@@ -26,10 +34,11 @@ hook = '''    if let Some(dir) = std::env::var_os("TIDEFS_QA_PREP_CUT") {
         }
     }
 '''
+if mode == ["--append-decode-cut"]:
+    hook = hook.replace("Some(chunk_index)", "Some(chunk_ref.chunk_index)")
 target.write_text(text[:cut] + hook + text[cut:])
 
-if len(sys.argv) == 3:
-    assert sys.argv[2] == "--queue-cut"
+if mode == ["--queue-cut"]:
     target = target.with_name("lib.rs")
     text = target.read_text()
     start = text.index("    fn flush_open_handle(")
