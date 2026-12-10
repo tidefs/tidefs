@@ -1541,10 +1541,26 @@ and after clean export and read-only reopen. Failed seeks at EOF returned
 checks passed, including on the debug build at `f8732bcbd` with immutable
 extent-map retention. This does not qualify FIEMAP or hardware power loss.
 
-**Taken — live-packs delivery agent, a failed local pack link sync with an S3 mirror.**
-Test custody after link but before a pack obtains a verified receipt on
-standalone ublk. Recover local quota without publishing that failed pack,
-changing attachments, or touching remote retirement.
+**Mirrored follow recovers local quota after a linked pack fails sync.**
+On Linux ublk with VersityGW `1.12.0` and a 16 KiB ext4 project, the old
+worker stopped with its failed inode still linked and charged. The new
+worker retires that exact inode without issuing a read receipt or S3
+upload. A held descriptor keeps the charge after unlink; after it closes,
+the same ublk device uses the replacement, and S3 holds exactly that new
+object. The sibling remains open and exact. A separate recovery after
+owner `SIGKILL` and gateway shutdown reads the live and snapshot bytes.
+
+The local-only link-sync, mirrored retirement-header, mirrored selective
+reuse and incomplete-view upload controls also passed. Rocq checked
+`PackRetire.failed_link_sync_only_queues_owned_unreadable_pack`;
+`MirrorCheck.no_upload_for_incomplete_plan` still gates uploads. This
+does not change S3 placement authority or remote retirement.
+
+Linux `7.0.0-44-generic`; optimized source `9a9f4263bc6b`, CLI SHA-256
+`c3719a43d5f9d76a057993e39baa07079901de6960c57cff095e9bbc2c84c182`.
+Control and fixed log SHA-256:
+`9b14e550bde6b69bae08ad61d31a4a75536603dc18e83f5f2beace7a323d6d73` and
+`d178f1fc0c6e531e3816b7447017aebc12f42502f5be418078e0135e925bd312`.
 
 **Mirrored follow preserves unchanged local packs under quota pressure.**
 On a 28 KiB ext4 project, the old Linux ublk worker withdrew an unchanged

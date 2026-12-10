@@ -197,6 +197,11 @@ that pin allows a replacement allocation through the same ublk device.
 The test kills the first owner and separately verifies the live page and
 saved snapshot; a sibling stays attached and exact throughout.
 
+Append `link-sync-s3` and pass `TIDEFS_TEST_VERSITYGW` through `sudo`
+as the absolute executable path to repeat with a signed S3 mirror. The
+failed inode must never appear in the bucket. Only its byte-exact
+replacement appears there, and cold recovery runs with the gateway stopped.
+
 ## Retry the header read before unlink
 
 Append `retire-header` to fail the retirement worker's reads from its
