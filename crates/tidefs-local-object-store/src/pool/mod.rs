@@ -3918,6 +3918,7 @@ fn select_highest_complete_pool_topology(
 pub struct RawNamedRetirement<'pool> {
     pool: &'pool mut Pool,
     canonical: crate::store::RawPoolCheckpointProjection,
+    older_replacements: [BTreeMap<u64, DeadObjectReplacementReceipt>; 2],
 }
 
 impl RawNamedRetirement<'_> {
@@ -3938,7 +3939,7 @@ impl RawNamedRetirement<'_> {
             if latest.is_some() || !files.is_empty() {
                 return Ok((0, Vec::new()));
             }
-            self.pool.select_raw_mirror_named_retirement(self.canonical, named)
+            self.pool.select_raw_mirror_named_retirement(self.canonical, self.older_replacements, named)
                 .map(|bytes| (bytes, Vec::new()))
         }
     }
@@ -15609,8 +15610,15 @@ impl Pool {
         let Some(projection) = projection else { return Ok(None); };
         let roster: &[usize] = if singleton { &[0] } else { &[0, 1] };
         let mut observed = BTreeMap::new();
+        let mut older_replacements = [BTreeMap::new(), BTreeMap::new()];
         for &idx in roster {
             if !self.visit_raw_named_history(idx, &projection, limit, |receipt, bytes| {
+                if receipt.epoch < projection.epoch {
+                    let evidence = dead_object_replacement_receipt_for_object(
+                        projection.root, ReclaimObjectKey::NONE, &receipt,
+                    )?;
+                    older_replacements[idx].insert(receipt.generation, evidence);
+                }
                 match observed.entry(receipt.generation) {
                     std::collections::btree_map::Entry::Vacant(entry) => {
                         entry.insert(receipt);
@@ -15625,7 +15633,7 @@ impl Pool {
                 return Ok(None);
             }
         }
-        Ok(Some(RawNamedRetirement { pool: self, canonical: projection }))
+        Ok(Some(RawNamedRetirement { pool: self, canonical: projection, older_replacements }))
     }
 
     fn visit_raw_named_history<E: From<StoreError>>(
@@ -15748,6 +15756,7 @@ impl Pool {
                 pool_guid: self.pool_guid,
                 epoch: left.epoch,
                 generation: left.generation,
+                older_replacements: BTreeMap::new(),
             }))
         })();
         if matches!(result, Err(StoreError::InvalidOptions { .. } | StoreError::ChecksumMismatch { .. })) {
@@ -15787,7 +15796,10 @@ impl Pool {
     }
 
     fn select_raw_mirror_named_retirement(
-        &mut self, canonical: crate::store::RawPoolCheckpointProjection, named: &BTreeSet<ObjectKey>,
+        &mut self,
+        mut canonical: crate::store::RawPoolCheckpointProjection,
+        older_replacements: [BTreeMap<u64, DeadObjectReplacementReceipt>; 2],
+        named: &BTreeSet<ObjectKey>,
     ) -> Result<u64> {
         let candidates: Vec<_> = named.iter().copied().filter(|&key| {
             key != canonical.root && !crate::is_pool_placement_scan_internal_key(key)
@@ -15827,8 +15839,9 @@ impl Pool {
         }
         let ceiling = receipt_generation_high_water_key();
         let mut plans = Vec::new();
-        for (idx, omissions) in omissions.into_iter().enumerate() {
+        for (idx, (omissions, replacements)) in omissions.into_iter().zip(older_replacements).enumerate() {
             let store = self.devices[idx].store_mut();
+            canonical.older_replacements = replacements;
             let Some(attempt) = store.begin_raw_online_checkpoint(None) else { continue; };
             let Some(plan) = store.plan_raw_checkpoint_with_omissions(&[], true, std::slice::from_ref(&canonical),
                 &candidates, store.location_of(ceiling), false, omissions)? else { continue; };
@@ -16040,6 +16053,7 @@ impl Pool {
             pool_guid: self.pool_guid,
             epoch: receipt.epoch,
             generation: receipt.generation,
+            older_replacements: BTreeMap::new(),
         }))
     }
 
