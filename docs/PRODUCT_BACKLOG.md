@@ -3147,14 +3147,34 @@ uncertain persistence. Timing and member-sync summary SHA-256:
 `29582f8fcb43af5f970777bf42cc7ca66dd8bb1c539db832c52c7891d9e17888` and
 `f2261680efc3892c8451bd7a69cfa599a9b5f3e77284f74cbcf0d4b8eadcb5a6`.
 
-**Taken — session eight, avoid whole-file cache scans evicting their entire working set.**
-On the default local FUSE mount, measure second-pass reads with enough
-cache entries for small files, inside the existing byte and RAM limits.
-A traced 4,096-file Linux archive window re-read 4,116 content ranges on
-pass two with a 256-entry cache. Keep cache admission generation checks,
-mutation invalidation, storage error handling, and all durability paths.
-This covers FUSE derived payload retention, not retirement, Pool cache
-policy, or kernel page-cache flags.
+**Not shipped: more whole-file cache entries did not materially speed up the second pass.**
+On the default local FUSE mount from `tidefs/tidefs@115f76f4`, an unshipped
+candidate raised the entry cap from 256 to 4,096 for local buffered reads
+without changing the 16 MiB dataset payload limit or the generation checks.
+Both builds opened independent copies of one sparse ext4 member, after its
+owner was killed immediately following the last directory `fsync`. Before
+mounting, the runner warmed the allocated backing ranges equally. All eight
+runs checked 1,064 paths, 1,024 files (6,195,882 bytes), and one symlink twice.
+
+The two lossless traces counted 1,028 strict content reads and 6,910
+same-thread member reads on each cold pass. On the second pass, the
+candidate reduced those counts from 1,028 to 7 and from 6,910 to 49. In
+three alternating untraced pairs, median warm content read time was
+0.865 seconds on the control and 0.852 seconds on the candidate. The
+ranges overlapped, and the candidate's median cold read time was higher.
+Keep the existing cap. The extra entries have a cost, and removing these
+warm member reads did not produce a repeatable, material time saving.
+Mounted overwrite, sparse extension, truncate, byte-limit eviction, and
+host admission checks passed separately on the candidate.
+
+The installed control took 382.067 seconds to extract a separate 3,072-file
+slice and 89.599 seconds to sync it. It recovered the exact first pass after
+owner loss; the second content pass did not finish within the six-minute
+verification limit. OpenZFS extracted the same slice in 2.049 seconds and
+verified both passes after clean export/import, not a matching crash. These
+individual runs do not establish a performance ratio or reopen the full
+archive gate. Read comparison log SHA-256:
+`50009696efa407558f65ae2c8565a6e2173518f80821ceb482d50cf1e35cb510`.
 
 **Reuse the verified whole-file cache through EOF.** On the default local
 buffered mount, a warm page-sized read can stop at the cached file's exact
