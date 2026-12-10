@@ -503,6 +503,12 @@ Five activation and 33 raw checkpoint tests passed on this revision.
 This verifies idle recovery on one local member, not physical power loss
 or OpenZFS timing.
 
+**Taken — session three, live selected sealed-stream framing.** Fence the
+raw Store and Pool writer when a complete record framing observation fails
+in cached predecessor replay, including the serial seals before the first
+inventory. Keep read errors retryable and cold recovery unchanged. Verify
+on the original ordinary ublk descriptor, then an independent cold boot.
+
 **An incomplete predecessor read no longer spends the raw checkpoint attempt.**
 The Store makes just that attempt eligible again. Earlier no-fit results,
 completed integrity mismatches, and failed publication retain their
