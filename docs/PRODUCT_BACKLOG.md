@@ -10538,6 +10538,10 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, resumable EC data batch:** move exact leaf and
+parent receipts and payload custody into the posted readback transaction.
+Resume under the same Pool authority or reject without selecting a root.
+
 **EC prepare readback continuation, private candidate:** `e0c1bccb8`
 owns the posted member reads, pins, and scratch outside the mutable
 Pool borrow. It polls every socket for terminal status, then checks the
