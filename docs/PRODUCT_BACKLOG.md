@@ -2117,6 +2117,10 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
+**Taken — initial FUSE manifest read for a partial single-chunk overwrite (snajpagent):**
+use the bounded singleton manifest lease for an unchanged-size partial
+overwrite of one committed chunk. Leave append and final publication unchanged.
+
 **Detached initial FUSE overwrite manifest read:** for bounded two-chunk
 overwrites on one raw member, read the small committed manifest outside the
 Pool owner, then select the current dirty extents and recheck the base and
