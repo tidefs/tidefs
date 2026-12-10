@@ -2133,6 +2133,10 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
+**Taken — second FUSE manifest read for mixed two-chunk overwrites (snajpagent):**
+verify the small manifest with the one materialized predecessor in either
+ordering. Keep exact live checks and sparse behavior at seal.
+
 **Detached second FUSE manifest read for a partial overwrite of a committed hole:**
 the small predecessor manifest is verified off-owner. Sealing still checks
 its exact live allocation and confirms the hole. On Linux an unrelated root
