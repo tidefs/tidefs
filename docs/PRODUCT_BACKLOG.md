@@ -1250,6 +1250,13 @@ Paired run log SHA-256:
 Integrated log SHA-256:
 `cabe98eaf1310222b6847dfbbaeaa9fb4a8f4f909a0fbf7279a8ca848d880e29`.
 
+**Taken — session three, mounted successor manifest validation:** compare
+staged inline bytes or exact ordered pages against the encoding that signed
+the successor, then index the emitted rows without decoding them again.
+Keep predecessor authentication, staged record checks, Pool readback,
+reclamation and recovery unchanged. Verify refusals and time ordinary Linux
+FUSE sync at wide directory scale. Leave Pool publication barriers alone.
+
 **Mounted intent append encodes and charges the same bytes.** Namespace
 create and metadata setattr write the inode directly into the intent frame,
 without an intermediate inode buffer or a second prequeue serialization for
