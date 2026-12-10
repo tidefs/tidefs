@@ -189,22 +189,39 @@ impl ReadCache {
         if self.bound == 0 || !self.can_admit_len(entry_len) {
             return;
         }
-        if self.remove(ino) {
+        // Inspect the exact local victims without moving them or clearing
+        // their second-chance bits. Another dataset may take any uncharged
+        // space, so reserve the growth before touching the working set.
+        let victims = self.refill_victim_bytes(ino, entry_len);
+        let growth = entry_len.saturating_sub(victims);
+        if growth != 0 {
+            if let Some(ReadCacheBudget(governor, dataset)) = &self.budget {
+                if governor
+                    .admit_for_partition(*dataset, BudgetCategory::DataCache, growth as u64)
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+
+        let mut removed = 0;
+        if let Some(bytes) = self.discard(ino) {
+            removed += bytes;
             self.order.retain(|&i| i != ino);
         }
         while self.data.len() >= self.bound || self.current_bytes > self.max_bytes - entry_len {
-            self.evict();
+            removed += self.evict();
         }
-        // A pool-full miss never evicts another dataset's bytes. Do not copy
-        // the reply into cache memory until the space has been charged.
-        if let Some(ReadCacheBudget(governor, dataset)) = &self.budget {
-            if governor
-                .admit_for_partition(*dataset, BudgetCategory::DataCache, entry_len as u64)
-                .is_err()
-            {
-                return;
-            }
+        if removed != victims {
+            // A disagreement must not let a copy spend unreserved credit.
+            self.release(removed + growth);
+            debug_assert_eq!(removed, victims);
+            return;
         }
+        // The victims are gone. Keep their credit for the new copy and
+        // return only the excess to the Pool.
+        self.release(removed.saturating_sub(entry_len));
 
         self.data.insert(
             ino,
@@ -218,7 +235,33 @@ impl ReadCache {
         self.order.push_back(ino);
     }
 
-    fn evict(&mut self) {
+    fn refill_victim_bytes(&self, ino: u64, incoming: usize) -> usize {
+        let replaced = self.data.get(&ino);
+        let mut removed = replaced.map_or(0, |entry| entry.bytes.len());
+        let mut count = self.data.len() - usize::from(replaced.is_some());
+        let need_victim = |count, removed| {
+            count >= self.bound || self.current_bytes - removed > self.max_bytes - incoming
+        };
+        if !need_victim(count, removed) {
+            return removed;
+        }
+        // Second chance first visits every unreferenced entry in queue
+        // order. Once they are exhausted, the older deferred entries are
+        // first in line. Ignore the entry being replaced in both passes.
+        let entries = || {
+            self.order.iter().filter(|&&id| id != ino).map(|id| &self.data[id])
+        };
+        for entry in entries().filter(|e| !e.referenced).chain(entries().filter(|e| e.referenced)) {
+            count -= 1;
+            removed += entry.bytes.len();
+            if !need_victim(count, removed) {
+                break;
+            }
+        }
+        removed
+    }
+
+    fn evict(&mut self) -> usize {
         // Hits only set a bit. The eviction path examines at most one full
         // revolution, without allocating or moving the retained payloads.
         for _ in 0..self.order.len() {
@@ -228,31 +271,28 @@ impl ReadCache {
                 .get_mut(&oldest)
                 .expect("queue tracks resident entries");
             if !std::mem::take(&mut entry.referenced) {
-                self.remove(oldest);
-                return;
+                return self.discard(oldest).expect("queue tracks resident entries");
             }
             self.order.push_back(oldest);
         }
         let oldest = self.order.pop_front().expect("occupied cache has a victim");
-        self.remove(oldest);
+        self.discard(oldest).expect("queue tracks resident entries")
     }
 
     /// Remove a cached entry. Safe to call even if `ino` is not cached.
     pub fn invalidate(&mut self, ino: u64) {
-        if self.remove(ino) {
+        if let Some(bytes) = self.discard(ino) {
             self.order.retain(|&i| i != ino);
+            self.release(bytes);
         }
     }
 
-    fn remove(&mut self, ino: u64) -> bool {
-        let Some(removed) = self.data.remove(&ino) else {
-            return false;
-        };
+    fn discard(&mut self, ino: u64) -> Option<usize> {
+        let removed = self.data.remove(&ino)?;
         let bytes = removed.bytes.len();
         drop(removed);
         self.current_bytes -= bytes;
-        self.release(bytes);
-        true
+        Some(bytes)
     }
 
     /// Remove every derived whole-file entry after a dataset generation
@@ -280,6 +320,41 @@ impl Drop for ReadCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn denied_growth_keeps_victims_and_reuses_their_charge_on_refill() {
+        let governor = Governor::mounted_read_cache();
+        let dataset = [1; 16].into();
+        let home = governor.partition_limit(dataset, BudgetCategory::DataCache);
+        let mut cache = ReadCache::new(3);
+        assert!(cache.set_budget(governor.clone(), dataset));
+        cache.insert(1, b"1", 1);
+        cache.insert(2, b"22", 1);
+        cache.insert(3, b"333", 1);
+        assert!(cache.get(1).is_some());
+        assert!(cache.get(3).is_some());
+        governor.admit_for_partition([2; 16].into(), BudgetCategory::DataCache, home).unwrap();
+        governor.admit_for_partition([3; 16].into(), BudgetCategory::DataCache, home - 6).unwrap();
+
+        cache.insert(4, b"4444", 2);
+        assert_eq!(cache.order, [1, 2, 3]);
+        assert!(cache.data[&1].referenced);
+        assert!(!cache.data[&2].referenced);
+        assert!(cache.data[&3].referenced);
+        assert!(!cache.data.contains_key(&4));
+        assert_eq!(cache.used_bytes(), 6);
+        assert_eq!(governor.total_used(), 2 * home);
+
+        // An equal-size replacement needs only its local victim's bytes.
+        cache.insert(5, b"55", 2);
+        assert_eq!(cache.order, [3, 1, 5]);
+        assert!(!cache.data.contains_key(&2));
+        assert_eq!(governor.total_used(), 2 * home);
+        governor.release_for_partition([3; 16].into(), BudgetCategory::DataCache, 3);
+        cache.insert(4, b"4444", 2);
+        assert!(!cache.data.contains_key(&1));
+        assert_eq!(governor.total_used(), 2 * home);
+    }
 
     #[test]
     fn shared_budget_releases_evictions_invalidation_and_last_mount_handle() {

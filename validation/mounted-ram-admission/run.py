@@ -462,21 +462,28 @@ def sibling_budget(cli, scratch):
           f'sibling kept {len(quiet_data)} bytes and released them on unmount', flush=True)
 
 
-def pool_payload_budget(cli, scratch):
+def pool_payload_budget(cli, scratch, refill=False):
     pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-payload-cap-', dir=scratch)) / 'pool', b'c')
     print('fixture:', pool.row, flush=True)
     full, waiting = pool.mnt / 'full', pool.mnt / 'waiting'
     full_target, waiting_target = pool.name + '/full', pool.name + '/waiting'
     size, request = 96 << 10, 64 << 10
+    small = 4 << 10
+    resident = 256 * small if refill else 0
     limit = PAYLOAD_LIMIT // 2
     count = limit // size
     assert count * size + request == limit
     waiting_data = b'w' * request
 
     def batch(directory, seed):
-        for i in range(count + 1):
-            length = request if i == count else size
+        weight = limit - (resident if directory == full else 0)
+        for i in range((weight + size - 1) // size):
+            length = min(size, weight - i * size)
             yield directory / f'entry-{i}', bytes(((seed + i) % 256,)) * length
+
+    def working_set():
+        for i in range(resident // small):
+            yield waiting / f'small-{i}', bytes(((17 + i) % 256,)) * small
 
     def retained(expected):
         rows = retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT)
@@ -500,6 +507,8 @@ def pool_payload_budget(cli, scratch):
         for directory, seed in ((pool.mnt, 1), (full, 75)):
             for path, data in batch(directory, seed):
                 assert path.write_bytes(data) == len(data)
+        for path, data in working_set():
+            assert path.write_bytes(data) == len(data)
         assert (waiting / 'keep').write_bytes(waiting_data) == len(waiting_data)
         sp.run(['sync', '-f', pool.mnt], check=True, timeout=120)
         pool.export()
@@ -516,7 +525,14 @@ def pool_payload_budget(cli, scratch):
                 for path, data in batch(directory, seed):
                     fd = reads.enter_context(path.open('rb', buffering=0))
                     assert fd.read(len(data)) == data, path
-                charges[dataset] = limit
+                charges[dataset] = limit - (resident if dataset == full_id else 0)
+                retained(charges)
+
+            if refill:
+                for path, data in working_set():
+                    fd = other_reads.enter_context(path.open('rb', buffering=0))
+                    assert fd.read(len(data)) == data, path
+                charges[waiting_id] = resident
                 retained(charges)
 
             pending = other_reads.enter_context((waiting / 'keep').open('rb', buffering=0))
@@ -524,15 +540,15 @@ def pool_payload_budget(cli, scratch):
             os.posix_fadvise(pending.fileno(), 0, request, os.POSIX_FADV_DONTNEED)
             assert os.pread(pending.fileno(), request, 0) == waiting_data
             retained(charges)
-            print('Pool full: two 16 MiB charges; two exact reads from third dataset without a charge', flush=True)
+            print('Pool full: two exact reads from third dataset without changing any charge', flush=True)
             full_reads.close()
             pool.ctl('fs', 'umount', full_target)
             assert not mounted(full) and mounted(pool.mnt) and mounted(waiting)
             assert_locked(policy / 'slot-0', True)
-            retained({ROOT: limit})
+            retained({ROOT: limit, **({waiting_id: resident} if refill else {})})
             os.posix_fadvise(pending.fileno(), 0, request, os.POSIX_FADV_DONTNEED)
             assert os.pread(pending.fileno(), request, 0) == waiting_data
-            retained({ROOT: limit, waiting_id: request})
+            retained({ROOT: limit, waiting_id: request + (resident - small if refill else 0)})
         pool.export()
         assert_locked(policy / 'slot-0', False)
 
@@ -547,8 +563,12 @@ def pool_payload_budget(cli, scratch):
             assert path.read_bytes() == data, path
         pool.export()
         assert_locked(policy / 'slot-0', False)
-    print('PASS: 32 MiB filled by two datasets; third read without retention, then charged 64 KiB '
-          'on the original descriptor after unmount; all three reopened exact', flush=True)
+    if refill:
+        print('PASS: denied refill kept the full working set; after unmount the same descriptor '
+              'replaced one 4 KiB entry with 64 KiB; all three reopened exact', flush=True)
+    else:
+        print('PASS: 32 MiB filled by two datasets; third read without retention, then charged 64 KiB '
+              'on the original descriptor after unmount; all three reopened exact', flush=True)
 
 
 def sibling_inode_budget(cli, scratch):
@@ -620,10 +640,10 @@ def sibling_inode_budget(cli, scratch):
 
 
 def main(cli, scratch, replacement_expected, attributes=False, names=False, siblings=False,
-         sibling_inodes=False, pool_payload=False):
+         sibling_inodes=False, pool_payload=False, refused_refill=False):
     require_private_runtime()
-    if pool_payload:
-        pool_payload_budget(cli, scratch)
+    if pool_payload or refused_refill:
+        pool_payload_budget(cli, scratch, refused_refill)
         return
     if sibling_inodes:
         sibling_inode_budget(cli, scratch)
@@ -808,7 +828,9 @@ if __name__ == '__main__':
                       help='verify inode weight isolation and release across two mounted datasets')
     mode.add_argument('--pool-payload', action='store_true',
                       help='verify the aggregate payload ceiling across three mounted datasets')
+    mode.add_argument('--refused-refill', action='store_true',
+                      help='keep an occupied working set when a refill would exceed the Pool ceiling')
     args = parser.parse_args()
     main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
          args.replacement, args.attributes, args.names, args.siblings, args.sibling_inodes,
-         args.pool_payload)
+         args.pool_payload, args.refused_refill)
