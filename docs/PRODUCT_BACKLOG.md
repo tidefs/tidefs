@@ -1160,6 +1160,13 @@ lost the owner immediately after that sync and reopened read-only with all
 remained about 16 s. This checks two owner cuts, not physical power loss
 or a new OpenZFS comparison.
 
+**Taken — session three, wide local filesystem cold recovery:** attribute
+mount readiness on a fresh owner and remove redundant namespace decoding
+or repeated reads of the same selected metadata that materially delay it.
+Retain exact root, Pool receipt, content, and namespace validation. Compare
+read-only and writable reopen on the same wide Linux FUSE fixture. This
+is not raw inventory reopen, archive extraction, or device repair.
+
 `READDIRPLUS` needs
 an ordering boundary before it can leave ingress. Unrelated directory
 edits still need separate admission, and cross-directory rename must
