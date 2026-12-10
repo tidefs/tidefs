@@ -29039,7 +29039,7 @@ mod tests {
     }
 
     #[test]
-    fn canonical_rollback_restores_selected_payload_not_a_readable_unselected_shadow() {
+    fn failed_raw_mirror_prepare_preserves_selected_payload_and_fences_writes() {
         let dir = tempfile::tempdir().unwrap();
         let config = two_regular_file_pool_config(dir.path());
         let properties = PoolProperties {
@@ -29062,9 +29062,14 @@ mod tests {
             pool.put_with_receipt(IoClass::Data, key, b"later failed prepare"),
             "test fault: placement receipt verification failed",
         );
-        for device in &pool.devices {
-            assert_eq!(device.get(key).unwrap().as_deref(), Some(&b"acknowledged"[..]));
-        }
+        // Raw prepare may leave unreachable append bytes. The selected
+        // receipt, not the member's latest key index, governs live reads.
+        assert_eq!(pool.get_with_current_receipt(IoClass::Data, key).unwrap(),
+            Some((b"acknowledged".to_vec(), receipt.clone())));
+        assert_invalid_options_reason_contains(
+            pool.put_with_receipt(IoClass::Data, key, b"retry must not write"),
+            "canonical root selection requires reopening the Pool",
+        );
         drop(pool);
         let pool = Pool::open_read_only_existing(config, properties, &options).unwrap();
         assert_eq!(pool.get_with_current_receipt(IoClass::Data, key).unwrap(),
