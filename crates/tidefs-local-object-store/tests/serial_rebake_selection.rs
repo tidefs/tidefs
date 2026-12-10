@@ -86,14 +86,23 @@ fn stage(
 #[test]
 fn serial_rebake_selection_refuses_stale_work_and_reopens_exact_receipts() {
     let dir = tempfile::tempdir().unwrap();
-    let image = dir.path().join("member.img");
-    File::create(&image).unwrap().set_len(64 << 20).unwrap();
+    let external = std::env::var_os("TIDEFS_TEST_SERIAL_REBAKE_MEMBER");
+    let (image, backing) = if let Some(path) = &external {
+        use std::os::unix::fs::FileTypeExt;
+        let path = std::path::PathBuf::from(path);
+        assert!(path.metadata().unwrap().file_type().is_block_device());
+        (path, DeviceBacking::BlockDevice)
+    } else {
+        let image = dir.path().join("member.img");
+        File::create(&image).unwrap().set_len(64 << 20).unwrap();
+        (image, DeviceBacking::RegularFileDev)
+    };
     let config = PoolConfig {
         name: "serial-rebake".into(),
         root_path: dir.path().join("metadata"),
         devices: vec![DeviceConfig {
             path: image.clone(),
-            backing: DeviceBacking::RegularFileDev,
+            backing,
             class: DeviceClass::Data,
             kind: DeviceKind::Block { path: image },
             encryption: None,
@@ -242,11 +251,17 @@ fn serial_rebake_selection_refuses_stale_work_and_reopens_exact_receipts() {
     assert!(!started);
     assert_eq!(pool.raw_member_next_records(), frontiers);
     assert_eq!(selected(&pool).1, after_intervention);
+    if external.is_some() {
+        eprintln!("rebake-carrier: selection begin");
+    }
     assert!(pool
         .replace_canonical_root_if_current(&after_intervention, next.len(), 0, &mut started, |_| {
             next
         },)
         .unwrap());
+    if external.is_some() {
+        eprintln!("rebake-carrier: selection end");
+    }
     assert!(started);
     pool.sync_all().unwrap();
     drop(pool);

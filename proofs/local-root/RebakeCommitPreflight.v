@@ -149,3 +149,23 @@ Theorem same_shape_reuses_root_size fixed before other previous_members live_mem
 Proof. now intros -> ->. Qed.
 
 Print Assumptions same_shape_reuses_root_size.
+
+(* The first strict receipt observation and read-only placement planning
+   share one owner. A later observation still gates physical preparation. *)
+Section PredecessorPlanning.
+  Context {Receipt : Type}.
+  Variable equal : Receipt -> Receipt -> bool.
+  Definition plan_predecessor expected observed :=
+    if equal observed expected then Some observed else None.
+  Definition may_prepare planned live :=
+    match planned with Some receipt => equal live receipt | None => false end.
+
+  Theorem planning_reuse_does_not_replace_prepare_check expected observed live :
+    equal live observed = false ->
+    may_prepare (plan_predecessor expected observed) live = false.
+  Proof. intros Different. unfold plan_predecessor, may_prepare.
+    now destruct (equal observed expected).
+  Qed.
+End PredecessorPlanning.
+
+Print Assumptions planning_reuse_does_not_replace_prepare_check.

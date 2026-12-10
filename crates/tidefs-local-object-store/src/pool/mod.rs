@@ -9378,7 +9378,7 @@ impl Pool {
                 reason: "invalid bounded replacement staging batch",
             });
         }
-        if !self.matches_serial_replacement_root(expected)? {
+        if self.verify_serial_replacement_root(expected)?.is_none() {
             return Ok(None);
         }
         let batch = self.put_prepublication_batch_and_dependent(
@@ -9546,7 +9546,12 @@ impl Pool {
                 reason: "canonical root cannot publish over a pending deletion",
             });
         }
-        plan.predecessor = self.load_current_placement_receipt_strict(authority, plan.key)?;
+        // Serial replacement can carry an exact observation into this
+        // read-only plan under the same Pool borrow. Preparation still
+        // rechecks the receipt and predecessor payload after the seal.
+        if plan.predecessor.is_none() {
+            plan.predecessor = self.load_current_placement_receipt_strict(authority, plan.key)?;
+        }
         if plan.predecessor.is_none()
             && !self.has_unselected_canonical_genesis(IoClass::Data, plan.key, authority)
             && self.logical_raw_payload_visible(authority, plan.key)?
@@ -9635,7 +9640,7 @@ impl Pool {
         encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<bool> {
         let first_birth = self.put_canonical_root_after_dependencies(
-            entries, len, protected_data, root_write_started, encode,
+            entries, len, protected_data, None, root_write_started, encode,
         )?;
         // A successful ordinary publish strictly verifies the selected
         // receipt. An older choice cannot cover this operation's barrier.
@@ -9655,6 +9660,7 @@ impl Pool {
         entries: &[(ObjectKey, &[u8])],
         len: usize,
         protected_data: Option<u64>,
+        verified_predecessor: Option<PlacementReceipt>,
         root_write_started: &mut bool,
         encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<Option<u64>> {
@@ -9684,7 +9690,7 @@ impl Pool {
         let mut plan = RootAppendPlan {
             key: root,
             len,
-            predecessor: None,
+            predecessor: verified_predecessor,
             placement: None,
             protected_data,
         };
@@ -9733,17 +9739,16 @@ impl Pool {
         root_write_started: &mut bool,
         encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<bool> {
-        if !self.matches_serial_replacement_root(expected)? {
+        let Some(predecessor) = self.verify_serial_replacement_root(expected)? else {
             return Ok(false);
-        }
-        // Keep the Pool borrow through the existing validation, credit, and selection.
+        };
         self.put_canonical_root_after_dependencies(
-            &[], len, Some(protected_data), root_write_started, encode,
+            &[], len, Some(protected_data), Some(predecessor), root_write_started, encode,
         )?;
         Ok(true)
     }
 
-    fn matches_serial_replacement_root(&self, expected: &PlacementReceipt) -> Result<bool> {
+    fn verify_serial_replacement_root(&self, expected: &PlacementReceipt) -> Result<Option<PlacementReceipt>> {
         let key = Self::canonical_root_key();
         self.ensure_writable("prepare serial canonical root replacement")?;
         if !self.has_single_raw_checkpoint_inventory()
@@ -9755,7 +9760,7 @@ impl Pool {
                 reason: "canonical root replacement requires exact authority on an online raw singleton",
             });
         }
-        Ok(self.load_current_placement_receipt_strict(&[0], key)?.as_ref() == Some(expected))
+        Ok(self.load_current_placement_receipt_strict(&[0], key)?.filter(|receipt| receipt == expected))
     }
 
     /// Try a single append and prepare barrier for ordinary immutable Data
