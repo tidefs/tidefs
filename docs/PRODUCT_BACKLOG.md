@@ -48,6 +48,12 @@ is still below its OpenZFS target; no performance waiver or M4 exit is claimed.
 | Named FUSE and pinned reset manifest SHA-256 | `ccb5a1c0ac9b4e06047e5d36a123ce664a02f101c6309ea954355058555a94b1` |
 | Ordinary GUID refusal manifest SHA-256 | `1561757ca9e7afdf42feb3c93beaac1be3f3b09211295e723eeb1310478ec79e` |
 
+**Taken — release integration (b851), ordinary guest block versus OpenZFS.**
+Compare the installed named local volume and an OpenZFS zvol using one
+vhost-user-blk queue in the same Linux guest and matching durable 4 KiB
+operations. Check completion and cold byte recovery, and alternate at least
+three timed runs per side. This does not claim the host ublk or native gate.
+
 **M4: recover an ordinary named guest block volume after a failed barrier.**
 On installed `tidefs/tidefs@d68ad499c8e177bf50e50e86d9273dd0cba76110`, Linux received `EIO` after the
 member's `fdatasync` failed, and the worker exited. A new named ublk owner
