@@ -274,6 +274,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn verified_activation_cannot_change_a_different_live_choice() {
+        let disk = tempfile::NamedTempFile::new().unwrap();
+        let file = disk.as_file();
+        let path = disk.path();
+        let id = BlockStoreIdentity { pool_guid: [1; 16], device_guid: [2; 16] };
+        let receipt = Some(ReceiptBirth { sequence: 24, digest: [3; 32] });
+        Selection::initialize(file, path, id).unwrap();
+        let mut current = Selection::recover(file, path, id).unwrap();
+        let predecessor = current;
+        let verified = Activation { predecessor, receipt }.execute(file, path).unwrap();
+        assert_eq!(current, predecessor);
+        assert_eq!(Selection::recover(file, path, id).unwrap().receipt(), receipt);
+
+        let mut different_member = Selection { id: BlockStoreIdentity { device_guid: [4; 16], ..id }, ..predecessor };
+        let mut different_choice = Selection { choice: Choice { generation: 1, receipt: None }, ..predecessor };
+        for other in [&mut different_member, &mut different_choice] {
+            let original = *other;
+            assert!(other.accept(VerifiedActivation { predecessor, next: verified.next }).is_err());
+            assert_eq!(*other, original);
+        }
+        current.accept(verified).unwrap();
+        assert_eq!(current, Selection::recover(file, path, id).unwrap());
+        let selected = [Selection::read_slot(file, 0), Selection::read_slot(file, 1)];
+        assert!(Activation { predecessor, receipt: None }.execute(file, path).is_err());
+        assert_eq!([Selection::read_slot(file, 0), Selection::read_slot(file, 1)], selected);
+    }
+
+    #[test]
     fn final_pair_verification_rejects_loss_of_the_first_new_copy() {
         let disk = tempfile::NamedTempFile::new().unwrap();
         let file = disk.as_file();
