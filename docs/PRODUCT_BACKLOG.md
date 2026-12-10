@@ -3277,6 +3277,11 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, detached FUSE input credit:** charge the owned
+request copy before allocation, share the bound across filesystems in a
+Pool, and prove release and retry through the mounted ingress. This does
+not change the clean read cache or general buffered writeback.
+
 **Detached body node credit, private candidate:** `ce73abaaf` uses a
 fixed shared set of file locks. The mounted detached write takes a slot
 before reserving its body range or creating transfer buffers. A saturated
