@@ -116,9 +116,9 @@ int main(int argc, char **argv)
             || pwrite(fd, "FIRST!", 6, AT) != 6 || fsync(fd))
             return 12;
         marker("FS-WARM-REPLY");
-    }
-    if (require_command("MUTATE\n"))
+    } else if (require_command("MUTATE\n")) {
         return 6;
+    }
     ssize_t result;
     switch (operation) {
     case OVERWRITE: result = pwrite(fd, patch, sizeof(patch) - 1, AT); break;

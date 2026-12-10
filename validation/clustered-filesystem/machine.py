@@ -248,7 +248,7 @@ class Machines:
         self.drop_edit = False
         self.edit_flows = set()
         self.requests = set()
-        self.replied_edits = set()
+        self.first_edit_reply = None
         self.warm_reply_at_cut = False
         self.leader_at_cut = None
         self.stack = stack
@@ -356,13 +356,27 @@ class Machines:
             reply = (len(payload) >= 199 and payload[:3] == b'\x17\x03\x03'
                      and int.from_bytes(payload[3:5], 'big') == 194)
             if not self.drop_edit:
-                if reply:
-                    self.replied_edits.add(flow)
-            else:
-                if self.leader_at_cut is None and reply:
-                    self.leader_at_cut = slot
-                    self.warm_reply_at_cut = flow in self.replied_edits
-                return bool(payload or flags & 5)
+                return False
+            if self.opts.warm_reply_cut:
+                if not reply:
+                    return False
+                # The guest waits for the first successful pwrite and fsync
+                # before its second edit. Do not count a TCP retransmission.
+                tcp_start = 14 + (frame[14] & 15) * 4
+                seq = frame[tcp_start + 4:tcp_start + 8]
+                if self.first_edit_reply is None:
+                    self.first_edit_reply = flow, seq, time.monotonic()
+                    return False
+                first_flow, first_seq, forwarded_at = self.first_edit_reply
+                if flow == first_flow and seq == first_seq:
+                    return False
+                self.warm_reply_at_cut = flow == first_flow
+                interval = 1000 * (time.monotonic() - forwarded_at)
+                print(f'edit reply cut: same TCP flow={self.warm_reply_at_cut}; '
+                      f'{interval:.2f} ms between observed replies', flush=True)
+            if self.leader_at_cut is None and reply:
+                self.leader_at_cut = slot
+            return bool(payload or flags & 5)
         return False
 
     def wait(self, reason, ready, seconds=30):
@@ -661,12 +675,10 @@ def workload(opts):
             before_image = member.read_bytes() if opts.reuse_cut else None
             m.send(follower, 'ARM-ROOT-CUT')
             m.wait('armed follower', lambda: m.heard(follower, 'FS-ROOT-CUT-ARMED'))
-        if opts.warm_reply_cut:
-            m.send(4, 'WARM')
-            m.wait('first exact fsynced edit on the authenticated stream', lambda: m.heard(4, 'FS-WARM-REPLY'))
-            require(len(m.replied_edits) == 1, 'did not observe the first reply on exactly one edit flow')
+        # Arm before either edit. A host round trip between the guest's two
+        # writes could consume the intentionally short idle reuse window.
         m.drop_edit = opts.reply_cut
-        m.send(4, 'MUTATE')
+        m.send(4, 'WARM' if opts.warm_reply_cut else 'MUTATE')
         if opts.replay_cut:
             replay_witness = interrupted_replay(opts, m, root, follower, member, before, before_image)
             if opts.repair_full_window or opts.reuse_cut:
@@ -680,6 +692,8 @@ def workload(opts):
                 require(m.warm_reply_at_cut, 'dropped edit reply did not use the already authenticated flow')
                 print('withheld the second durable reply on the warm edit stream', flush=True)
             m.wait('kernel reports EIO and keeps the write pending', lambda: m.heard(4, 'FS-EDIT-REPLY-LOST'))
+            if opts.warm_reply_cut:
+                require(m.heard(4, 'FS-WARM-REPLY'), 'first edit did not complete and fsync before the cut')
             m.drop_edit = False
         else:
             m.wait('mutation and fsync', lambda: m.heard(4, 'FS-ACKED-EDIT'))
