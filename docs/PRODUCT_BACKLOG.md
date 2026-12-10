@@ -4904,12 +4904,28 @@ and orderly export, not device loss, degraded writes or power loss.
 NAR `sha256-06Tblq3So0ltH9i6TefbcSf6i5qTHoYOQyVTL8sojRU=`,
 evidence SHA-256 `0cd709f84d5a9021a350003c62e008e65a42a4d877baa25bb1bd28d3d1cc035f`.
 
-**Taken — release integration (b851), local FUSE quota refusal.**
-Check ordinary named FUSE `space.quota` admission and distinguish its error
-from physical Pool exhaustion through installed Linux file operations.
-Verify that refusal leaves accepted data intact and that the limit persists
-on reopen. This does not claim quota enforcement on block or cluster paths,
-quota hierarchy changes, or the near-full reclaim work.
+**Local FUSE distinguishes logical quota from physical space.** The
+installed `tidefs/tidefs@1f097b2b0fd44500a32eb61545acdb24b628aff3` control
+returned `ENOSPC` on preallocation and write at a 1 MiB dataset quota,
+with more than 8 MiB available to its unlimited sibling. The installed
+`tidefs/tidefs@5ddee2110b4007c08bf41e89f6b44181ff71d268` returned `EDQUOT` for both requests and after
+export and reopen. An oversized reservation on the unlimited sibling
+still returned `ENOSPC`. The fixture accounted for each accepted write
+prefix and checked exact surviving bytes on reopen.
+
+[Installed fixture](../validation/local-fuse-quota/README.md).
+Coq 8.18 checked all three statements in
+[MountedQuotaRefusal](../proofs/local-root/MountedQuotaRefusal.v).
+This run covers ordinary local FUSE admission, not volume or clustered
+quotas, quota hierarchy enforcement, or physical power loss.
+
+| Exact default Nix install, Linux `7.0.0-44-generic` | Digest |
+| --- | --- |
+| Source archive SHA-256 | `5870418cfa206e02edf8ff59ebebe1400b6260a87157f6b5c2994e013d945cd4` |
+| CLI SHA-256 | `72069a4d92f87403cbc16b5c4f99083352822189845d5aefa03f29913fd4a85c` |
+| Workspace NAR | `sha256-qeZo2mxcucW3UdZcwxMR3k4qyOpzCW350nVWNqS9sLw=` |
+| Candidate evidence SHA-256 | `4c5f8af518c31f2e097752679c11034ee562067f8810b4b4439f2d6d89e4068a` |
+| Negative-control evidence SHA-256 | `830ecb3dcb7a4e101499ebb03c4f2b9cf34b25ee9783691cfcbe5499815d1b7f` |
 
 **Local named dataset identity survives rename, not destruction.** The
 installed `tidefs/tidefs@cdf9a3b42713c2bb6d4b3d308b048e3dba85d47b` control
