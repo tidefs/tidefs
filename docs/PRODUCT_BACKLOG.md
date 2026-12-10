@@ -5497,10 +5497,13 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, hosted singleton selector timing:** repeat the
-ordinary write/full `fsync` bracket with the private selector continuation
-on and off against matched OpenZFS. Attribute write, sync, directory drain
-and the actual mounted routing; no runtime change or named-device claim.
+**Hosted singleton selector timing, failed workload gate:** enabling the
+private continuation caused ordinary nontruncating writable `open()` to
+return `EAGAIN` in four of four four-client attempts; disabling it on the
+same build completed four of four. Keep the candidate private. Separate
+handle registration from publication admission without relaxing truncation
+or the uncertainty fence, then repeat the [matched workload](../validation/performance/hosted-singleton/SELECTOR-TIMING.md)
+with no caller retries or preopened-handle shortcut.
 
 **Queued mounted selector barriers, private candidate:** a dirty `fsync`
 woken after a detached receipt now parks its own selector while FUSE
