@@ -1565,10 +1565,29 @@ and after clean export and read-only reopen. Failed seeks at EOF returned
 checks passed, including on the debug build at `f8732bcbd` with immutable
 extent-map retention. This does not qualify FIEMAP or hardware power loss.
 
-**Taken — live-packs delivery agent, mirrored follow after a read-only auxiliary tier.**
-Test retry before the first local pack create, with the member and ublk
-attachment continuously available. Preserve strict one-shot failure and
-require a complete verified local view before any mirror upload.
+**Mirrored follow resumes after a read-only auxiliary tier.**
+The old ublk worker stopped after its first unnamed pack create failed
+with `EROFS`. The new worker backs off and retries only in follow mode
+with no staged rows. The live member keeps serving I/O, and the mirror
+still needs a complete verified local view. A one-shot copy still stops
+after the refusal, with or without a mirror.
+
+With a 16 KiB ext4 project and VersityGW `1.12.0`, the fixed release
+accepted a synced overwrite on the original direct ublk descriptor while
+the auxiliary tier was read-only. The tier and bucket stayed empty.
+Restoring write access on that auxiliary filesystem let the same ublk
+attachment read the newly allocated pack without another client write.
+The gateway held exactly that pack. The sibling stayed open and exact,
+and separate recovery after owner `SIGKILL` and gateway shutdown
+verified exact live and snapshot data. The local-only and incomplete-view
+upload controls also passed. Rocq checked the pre-create restriction in
+`PackLayout.readonly_retry_requires_follow_before_creation`.
+
+Linux `7.0.0-44-generic`; optimized source `77f438364228`, CLI SHA-256
+`66cf5d0c5994d494b1c2a3598b7167d547bda931485bbbab55b9915fa99a3dc8`.
+Control and fixed log SHA-256:
+`629275fb26d4c1de68083596b8352a61d7190c022d7d0a37ec7b18db9d9197f9` and
+`309dcd56c13d1f8e24b07b4388a3546b738cc5a10f3c02d491adc8356a1201ae`.
 
 **Mirrored follow recovers local quota after a linked pack fails sync.**
 On Linux ublk with VersityGW `1.12.0` and a 16 KiB ext4 project, the old
