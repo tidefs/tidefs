@@ -198,6 +198,25 @@ the deployment identities, and majority health. Exit `1` reports invalid
 local inputs or a local setup error. Status is not proof that a holder's
 device is live, stopped, or fenced. Never use it to release a grant.
 
+## Request recall of a live block grant
+
+Use the exact grant serial from `volume-status` and the selected holder's
+own private key. `volume-recall` does not start a second holder.
+
+```sh
+tidefsctl cluster volume-recall --deployment /etc/tidefs/deployment.toml \
+  --holder "$HOLDER_ID" --private-key /private/holder/private.key \
+  --grant "$GRANT_SERIAL"
+```
+
+Exit `0` reports the index of the committed recall, not a drain, return,
+or fence. Close users of the old device and let the existing holder drain,
+retire its device and return the grant. A pinned device or incomplete
+peer transfer can still block the next writer. Exit `2` means quorum did
+not confirm recall: check `volume-status`, connectivity, and the original
+holder. Exit `1` reports invalid local inputs. This command cannot recall
+another holder with a different key or force-release any grant.
+
 ## Recover a drained block grant return
 
 If the holder drained locally but the return could not be confirmed, run

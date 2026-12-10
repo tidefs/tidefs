@@ -208,7 +208,7 @@ recover-return)
     echo 'CUT-RETURN-REPLAY-DONE'
     poweroff -f
     ;;
-write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-successor|probe|probe-busy|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-successor|probe|probe-busy|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     writer() { exec tidefsctl block attach-writer --deployment /deployment.toml \
@@ -444,10 +444,37 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         done
         fail 'missing same-dataset RAM command'
     fi
-    if [ "$mode" = write-recall ]; then
+    if [ "$mode" = write-recall ] || [ "$mode" = write-planned-recall ]; then
         consumer write "$socket" "$count" && consumer read "$socket" "$count" || { cat /holder.log; fail 'exact guard before writer recall'; }
         exec 3</dev/ublkb0
         echo 'CUT-OLD-WRITER-PINNED'
+        if [ "$mode" = write-planned-recall ]; then
+            recall() { tidefsctl cluster volume-recall --deployment /deployment.toml \
+                --holder "$1" --private-key /cert/writer.key --grant "$2"; }
+            IFS= read -r action </dev/ttyS0 && [ "$action" = RECALL-MINORITY ] || fail 'missing minority recall command'
+            rc=0
+            recall "$writer_holder" 1 >/recall.log 2>&1 || rc=$?
+            cat /recall.log
+            [ "$rc" = 2 ] && grep -Fq 'recall unconfirmed:' /recall.log || fail 'minority confirmed recall'
+            echo 'CUT-RECALL-MINORITY-UNKNOWN'
+            IFS= read -r action </dev/ttyS0 && [ "$action" = RECALL-MAJORITY ] || fail 'missing majority recall command'
+            i=0
+            until tidefsctl cluster volume-status --deployment /deployment.toml --holder "$writer_holder" \
+                --private-key /cert/writer.key --json >/status.log 2>&1; do
+                i=$((i+1)); [ "$i" -lt 4 ] || { cat /status.log; fail 'no majority before recall'; }
+            done
+            grep -Fq '"recall_requested":false' /status.log || { cat /status.log; fail 'minority changed the live grant'; }
+            rc=0
+            recall 22222222222222222222222222222222 1 >/recall.log 2>&1 || rc=$?
+            [ "$rc" = 1 ] && grep -Fq 'private key does not match' /recall.log || { cat /recall.log; fail 'wrong key recalled foreign holder'; }
+            rc=0
+            recall "$writer_holder" 2 >/recall.log 2>&1 || rc=$?
+            [ "$rc" = 2 ] && grep -Fq 'recall unconfirmed:' /recall.log || { cat /recall.log; fail 'wrong serial recalled live writer'; }
+            recall "$writer_holder" 1 >/recall.log 2>&1 || { cat /recall.log; fail 'exact recall not confirmed'; }
+            cat /recall.log
+            grep -Fq 'return and fencing not confirmed' /recall.log || fail 'recall described as a completed fence'
+            echo 'CUT-PLANNED-RECALL-CONFIRMED'
+        fi
         i=0
         until grep -Fq 'delegated block device: quorum recall observed' /holder.log; do
             if ! kill -0 "$pid" || [ "$i" = 200 ]; then cat /holder.log; fail 'old writer did not observe recall'; fi

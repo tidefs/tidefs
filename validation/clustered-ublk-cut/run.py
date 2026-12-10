@@ -362,7 +362,7 @@ class Lab:
                                     'read-fragment-cut', 'write-leader-cut', 'read-source-kill', 'read-connect-cut',
                                     'read-source-return', 'read-reply-cut', 'read-fragment-recall',
                                     'handoff-fragment', 'read-same-dataset-ram', 'write-recall', 'write-successor')
-            serial_input |= successor_probe or mode in ('write-return-crash', 'recover-return')
+            serial_input |= successor_probe or mode in ('write-return-crash', 'recover-return', 'write-planned-recall')
             p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if serial_input else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
         if p.stdin:
@@ -452,7 +452,7 @@ class Lab:
 
     def observe_successor_write(self, slot, dest, tcp):
         src, dst, _, payload = tcp
-        successor = 5 if self.opts.writer_handoff or self.opts.return_recovery else 8 if self.opts.issue_cut else 7
+        successor = 5 if self.opts.writer_handoff or self.opts.return_recovery or self.opts.planned_recall else 8 if self.opts.issue_cut else 7
         if slot == successor and dest <= 3 and dst == 19202 and offers_alpn(payload, b'tidefs-write/1'):
             self.successor_write_calls.add((dest, src))
 
@@ -633,7 +633,7 @@ class Lab:
                                     self.lone_acquire_fin = True
                             if self.opts.minority_write or self.opts.writer_leader_cut:
                                 self.observe_write_call(slot, dest, tcp)
-                            if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.issue_cut or self.opts.handoff or self.opts.source_return or self.opts.idle_reader_return or
+                            if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.planned_recall or self.opts.issue_cut or self.opts.handoff or self.opts.source_return or self.opts.idle_reader_return or
                                     self.opts.minority_read or self.opts.source_reply_cut or self.opts.sink_ready_cut or
                                     self.opts.fragment_recall):
                                 self.observe_successor_write(slot, dest, tcp)
@@ -720,10 +720,26 @@ def check_successor(lab, slot, mode, blocks):
     raise RuntimeError(f'successor {slot} missing ordered milestone {next_marker!r}')
 
 
-def writer_handoff(lab):
-    lab.spawn(4, 'write-recall')
+def writer_handoff(lab, elected):
+    planned = lab.opts.planned_recall
+    lab.spawn(4, 'write-planned-recall' if planned else 'write-recall')
     lab.wait('exact old writer guard and retained Linux opener',
              lambda: lab.has(4, 'CUT-OLD-WRITER-PINNED'), 90)
+    if planned:
+        lab.isolated_voters.update({1, 2, 3} - {elected})
+        serial = lab.vm[4].stdin
+        serial.write(b'RECALL-MINORITY\n')
+        serial.flush()
+        lab.wait('planned recall refused in minority',
+                 lambda: lab.has(4, 'CUT-RECALL-MINORITY-UNKNOWN'), 30)
+        require(all(lab.dropped_isolated[elected, other] for other in lab.isolated_voters),
+                'no voter traffic withheld during minority recall')
+        lab.isolated_voters.clear()
+        serial.write(b'RECALL-MAJORITY\n')
+        serial.flush()
+        lab.wait('operator recall confirmed before a successor starts',
+                 lambda: lab.has(4, 'CUT-PLANNED-RECALL-CONFIRMED') and
+                 lab.has(4, 'CUT-OLD-WRITER-RECALLED'), 35)
     lab.spawn(5, 'write-successor')
     lab.wait('old writer observed quorum recall and successor is ready to check',
              lambda: lab.has(4, 'CUT-OLD-WRITER-RECALLED') and lab.has(5, 'CUT-SUCCESSOR-ARM'), 30)
@@ -874,8 +890,8 @@ def run(opts, tmp):
         if opts.minority_write:
             minority_write(lab, votes, leader, original_leader)
             return
-        if opts.writer_handoff:
-            writer_handoff(lab)
+        if opts.writer_handoff or opts.planned_recall:
+            writer_handoff(lab, original_leader)
             return
         if opts.return_recovery:
             return_recovery(lab, original_leader)
@@ -1573,6 +1589,8 @@ def main():
     parser.add_argument('--return-cut', action='store_true', help='drop all three initial replies to the drained writer’s return')
     parser.add_argument('--return-recovery', action='store_true',
                         help='lose the return ACK, cut the writer kernel and replay from its original state disk')
+    parser.add_argument('--planned-recall', action='store_true',
+                        help='request an exact writer recall with the CLI before a successor queues')
     parser.add_argument('--issue-cut', action='store_true', help='drop the queued writer reply after both RXE grants return')
     parser.add_argument('--reader-control-cut', action='store_true', help='also restore reader-to-voter control on the same warm attachment')
     parser.add_argument('--read-probe-cut', action='store_true', help='interrupt voter confirmation during a warm ublk read')
@@ -1709,11 +1727,13 @@ def main():
             opts.minority_write or opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or
             opts.write_cut or opts.return_cut or opts.issue_cut or opts.handoff or opts.failed_drain or
             opts.fragment_control_cut)), '--writer-leader-cut requires --blocks 2 and no simultaneous fault or handoff')
-    if opts.writer_handoff:
+    if opts.writer_handoff or opts.planned_recall:
+        selected = 'planned_recall' if opts.planned_recall else 'writer_handoff'
         conflicting = {name for name, value in vars(opts).items()
-                       if type(value) is bool and value and name != 'writer_handoff'}
+                       if type(value) is bool and value and name != selected}
         require(opts.blocks == 2 and not conflicting and opts.reader_host_ram == 'none' and
-                opts.reader_cache_frames is None, '--writer-handoff requires --blocks 2 without other scenarios')
+                opts.reader_cache_frames is None and (not opts.planned_recall or not opts.rxe_root),
+                f'--{selected.replace("_", "-")} requires --blocks 2 without other scenarios')
     if opts.seed_install_interrupt:
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name != 'seed_install_interrupt'}
@@ -1725,7 +1745,7 @@ def main():
         require(opts.blocks == 2 and not conflicting and not opts.rxe_root and
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 '--return-recovery requires --blocks 2 without other scenarios or RXE')
-    opts.guests = (1 if opts.seed_install_interrupt else 5 if opts.minority_write or opts.writer_handoff or opts.return_recovery else 8 if opts.issue_cut else
+    opts.guests = (1 if opts.seed_install_interrupt else 5 if opts.minority_write or opts.writer_handoff or opts.return_recovery or opts.planned_recall else 8 if opts.issue_cut else
                    7 if opts.same_dataset_peer_ram or opts.idle_reader_return or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
