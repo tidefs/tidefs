@@ -39,6 +39,8 @@ def main():
     p.add_argument('--virtiofs', action='store_true', help='attach a real ARM64 guest and hand back to host FUSE')
     for name in ('guest-kernel', 'guest-busybox', 'guest-module'):
         p.add_argument('--' + name, type=lambda path: Path(path).resolve(strict=True))
+    p.add_argument('--interrupt-waiter', action='store_true',
+                   help='stop a queued FUSE holder and require exact withdrawal')
     p.add_argument('--mount-refused', action='store_true',
                    help='require release of an unused grant after the kernel refuses FUSE setup')
     p.add_argument("--mounted", action="store_true", help="exercise real quorum FUSE I/O and clean handback")
@@ -147,6 +149,11 @@ def main():
                         '--holder-service-key', certificate(f's{slot}.key'),
                         '--writer-id', 'aa' * 16, 'bb' * 16, '--writer-incarnation', '1', '1',
                         '--writer-certificate', certificate('w1.der'), certificate('w2.der')])
+            if args.interrupt_waiter:
+                for flag, value in (('--writer-id', 'cc' * 16),
+                                    ('--writer-incarnation', '1'),
+                                    ('--writer-certificate', certificate('w3.der'))):
+                    cmd.insert(cmd.index(flag) + 3, value)
         return [*cmd, '--bootstrap-filesystem'] if bootstrap else cmd
 
     def refusal(slot, text, **kwargs):
@@ -225,7 +232,7 @@ def main():
         require(fingerprint(member) == checksum, 'control-plane start changed filesystem member')
     print('wrong/missing journal, wrong mode, and repeated bootstrap refused; members unchanged')
 
-    if not (args.mounted or args.virtiofs or args.mount_refused):
+    if not (args.mounted or args.virtiofs or args.mount_refused or args.interrupt_waiter):
         return
 
     cutting = Event()
@@ -244,7 +251,7 @@ def main():
         state = args.work / f'holder-{number}'
         state.mkdir(mode=0o700, exist_ok=True)
         return ['--pool-id', POOL,
-                        '--dataset-id', FS, '--root', root, '--holder-id', ('aa' if number == 1 else 'bb') * 16,
+                        '--dataset-id', FS, '--root', root, '--holder-id', ('aa', 'bb', 'cc')[number - 1] * 16,
                         '--holder-incarnation', '1', '--state-dir', state, '--ca', certificate('ca.der'),
                         '--holder-certificate', certificate(f'w{number}.der'), '--holder-key', certificate(f'w{number}.key'),
                         '--service-address', *[f'127.0.0.1:{port + slot}' for slot in SLOTS],
@@ -289,6 +296,33 @@ def main():
             for i in SLOTS:
                 start('mounted', i)
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no voter majority for mounted workload')
+        if args.interrupt_waiter:
+            first = start_mount(1)
+            mounted.append(first)
+            before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
+            target, argv = mount_cmd(2)
+            log = args.work / 'holder-2.log'
+            with log.open('wb') as out:
+                waiting = sp.Popen([args.cli, *argv, '--handoff-timeout', '60'], stdout=out, stderr=out)
+            mounted.append((target, waiting, log))
+            wait_for(lambda: 'queued writer ticket' in log.read_text(), 'second holder did not queue')
+            require(not target.is_mount(), 'waiting holder attached before grant return')
+            waiting.terminate()
+            status = waiting.wait(timeout=18)
+            print(f'interrupted writer status {status}: {log.read_text().strip()}', flush=True)
+            sp.run(['umount', first[0]], timeout=10, check=True)
+            require(first[1].wait(timeout=15) == 0, f'first holder handback failed: {first[2].read_text()}')
+            third = start_mount(3, '--handoff-timeout', '4')
+            mounted.append(third)
+            require(status == 1 and 'withdrawal committed; no filesystem mounted' in log.read_text(),
+                    'second holder did not confirm exact withdrawal')
+            require((third[0] / 'source').read_bytes() == DATA, 'replacement saw wrong bytes')
+            sp.run(['umount', third[0]], timeout=10, check=True)
+            require(third[1].wait(timeout=15) == 0, f'third holder handback failed: {third[2].read_text()}')
+            require(all(fingerprint(seeded[i][1][0]) == before[i] for i in SLOTS),
+                    'queue withdrawal changed the filesystem')
+            print('cluster FUSE: interrupted ticket withdrew; distinct successor read exact bytes', flush=True)
+            return
         if args.mount_refused:
             target, argv = mount_cmd(1)
             before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}

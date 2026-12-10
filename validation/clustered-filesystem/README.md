@@ -53,6 +53,12 @@ starts without that option. With dedicated holder listeners and an enrolled
 writer, `cluster filesystem-mount` serves the canonical FUSE profile for
 lookup, directory listing, reads and rename to a vacant name. It does not open a local member.
 
+Pass `--interrupt-waiter` to stop a queued FUSE successor with
+`SIGTERM`. It must confirm withdrawal before the existing mount is
+unmounted. A third, separately enrolled holder must then mount and
+read the unchanged file. To shut down an already mounted writer, use
+`umount`; the handoff signal handling only covers the queued wait.
+
 Pass `--mount-refused` to test grant return when Linux rejects FUSE
 setup. The fixture replaces `/dev/fuse` with `/dev/null` in the first
 holder's private mount namespace only. The command must report the

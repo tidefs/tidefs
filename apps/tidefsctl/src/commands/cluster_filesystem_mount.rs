@@ -4,7 +4,7 @@ use rustls::{
     RootCertStore,
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
 };
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     io,
     net::SocketAddr,
@@ -172,18 +172,47 @@ pub(super) fn with_writer<T>(
         chain,
         key,
     )?;
+    // Block the signals before starting the handoff reactor. No FUSE
+    // kernel session or blocking runtime task has been started at this point.
+    let signals = handoff_timeout
+        .map(|_| tidefs_posix_filesystem_adapter_daemon::HandoffSignals::new())
+        .transpose()?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let (slot, grant) = if let Some(seconds) = handoff_timeout {
-        rt.block_on(crate::commands::quorum_holder::wait_for_handoff(
-            &c,
-            &h,
-            &AtomicBool::new(false),
-            Duration::from_secs(seconds),
-            "cluster filesystem",
-            "no filesystem mounted",
-        ))?
+    let (slot, grant) = if let Some((seconds, signals)) = handoff_timeout.zip(signals) {
+        let stop = AtomicBool::new(false);
+        let granted = rt.block_on(async {
+            let fd = tokio::io::unix::AsyncFd::new(signals.fd().try_clone()?)?;
+            let waiting = crate::commands::quorum_holder::wait_for_handoff(
+                &c,
+                &h,
+                &stop,
+                Duration::from_secs(seconds),
+                "cluster filesystem",
+                "no filesystem mounted",
+            );
+            tokio::pin!(waiting);
+            let offer = tokio::select! {
+                biased;
+                _ = fd.readable() => {
+                    stop.store(true, Ordering::Release);
+                    waiting.await
+                }
+                offer = &mut waiting => offer,
+            }?;
+            // Catch a signal that arrived as the last queue reply was received.
+            // A granted offer at this point has never been attached.
+            if signals.take_pending()? {
+                crate::commands::quorum_holder::return_grant(&c, &h, offer.1, offer.0).await?;
+                return Err(io::Error::other(
+                    "writer handoff interrupted; unused grant returned; no filesystem mounted",
+                ));
+            }
+            Ok::<_, io::Error>(offer)
+        });
+        drop(signals);
+        granted?
     } else {
         rt.block_on(async {
             let deadline = Instant::now() + Duration::from_secs(8);

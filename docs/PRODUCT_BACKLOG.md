@@ -14298,11 +14298,22 @@ unmount still retained the unresolved grant across voter restart.
 | Lost reply and refusal log | `6e9d6c62d5eac5554a5e8444b602c25fb3d5b929a3996468c54b3a5e8f650c71` |
 | Fixed development CLI | `a0374e7af93e67ea6772aaa73f85523b4bf0775e035c3ae0511cab63c9299e7d` |
 
-**Taken — release integration (b851), interrupt a queued FUSE successor.**
-Stop a real waiting `filesystem-mount --handoff-timeout` before it has
-attached. Verify authenticated withdrawal, no change to member bytes,
-and admission of a distinct successor after the old grant returns.
-Do not change existing ublk handoff or the voter format.
+**Interrupt a queued FUSE successor.** On the previous install,
+`SIGTERM` killed the waiting command and left a ticket that blocked a
+third writer even after the first writer returned. The fixed command
+withdraws the exact queued attempt on `SIGINT` or `SIGTERM` while
+waiting. In the mounted test, the interrupted command confirmed its
+withdrawal, the first writer unmounted and returned, and a distinct
+third holder read the exact bytes. No member data changed. Live guest
+recall and kernel setup refusal still passed with the same development
+build. This does not withdraw a ticket after `SIGKILL` or host loss.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI failure log | `5cecf77c09e97248906949ac2c5914518d13f0fff6498cce9c322d24371ec04d` |
+| Fixed interruption log | `7b8461d3809f60b00d7313fde885724dbbf29c2a3d75d210e905940850c9ea6a` |
+| Live recall regression log | `299b39c5a45b888e518b177f4ae1bc324a9c3cce39e0b93e2687ab9b2cadec35` |
+| Setup refusal regression log | `edd2afbba84bb6d4e61f97ded056ebc9150e79cb1ebe3ae36aad5e2cd7b5d87f` |
 
 **Mounted guest exact edit retry.** The installed CLI from
 `6bf25d1cad3912bb2cce842c411a926fed735207` passed `--virtiofs-retry`.
