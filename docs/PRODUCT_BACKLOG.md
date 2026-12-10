@@ -15366,6 +15366,25 @@ layout; it must not count a queued delete, bytes inside a replay window,
 or a speculative checkpoint as write credit. Keep these prototypes off
 master. `generic/077` remains the active mounted gate.
 
+**Mounted admission after the replay split — still open.** On a later
+truncate in the private 256 MiB loop run, the selected raw layout could
+plan a 131,116-byte encoded data body with a 96-byte reference. Strict
+and Writeback had no other pending claims. Both rejected the mounted
+128 KiB request before preparing a Pool batch: admission charged the
+whole 132,642-byte inline append against about 63 KiB of ordinary credit.
+The two-object raw quote did not include filesystem publication.
+
+At the same replay frontier, a 32 KiB inline control write used another
+31,549 bytes in Strict and 31,617 in Writeback beyond the framed body.
+That includes the content parent and its receipt, the filesystem and
+Pool root publications, and the post-publication work through `fsync`.
+Exact bytes, metadata and the unrelated guard survived owner loss and
+cold read-write and read-only reopen. This measured cost is not an
+admission bound for a 128 KiB detached write. Session five owns the exact
+mounted quote and retry: charge every control record before staging the
+body, bind the fit to the selected frontier, and leave other claims
+untouched. Session three owns the pressure-time replay split.
+
 A guarded foreground retry on the existing allocator settled the truncate
 but still refused the first aligned 128 KiB write in both 256 MiB loop-backed
 FUSE profiles. The checkpoint considered all 15 obsolete pairs. Its largest
