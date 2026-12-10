@@ -7089,11 +7089,37 @@ live owner without retry. Canonical receipt verification, mandatory selector
 repair, and cold recovery are unchanged. Trace and test report SHA-256:
 `074effe8c5321207cc208749a88ac4dbaa3b8ddd4897406adf310ca7572d4b19`.
 
-**Taken — live-packs delivery agent, interrupted raw relocation source.**
-Use the exact retained source read, not omission verification or a staged
-readback. Check whether a transient source `EIO` stalls reuse on the same
-live owner. Keep attempts for any changed authority and preserve the
-post-barrier fence. This does not claim mirror retirement or new placement.
+**An interrupted relocation source read no longer stalls raw reuse.**
+The Store restores only the current attempt. Earlier copies, if any, are
+still in unselected staging space. A fresh attempt replans every copy and
+rechecks the predecessor. An incomplete staged write does not qualify for
+this retry; failed post-barrier readback still fences the owner.
+`RawCheckpointRetry.incomplete_relocation_source_preserves_exact_earlier_attempts`
+checks the attempt-history rule, not device persistence.
+
+On a 32 MiB Linux loop member, the control lost same-owner eligibility
+following a single `EINTR` on the retained 384 KiB frame. The fixed Store
+moved that record and wrote a new 8 MiB allocation over its former range
+without reopening. A separate reader recovered exact data. In the 16 MiB
+standalone ublk guest, the injected `EIO` came from the relocation source
+read in `install_raw_checkpoint`, not omission verification or staged
+readback. The control stalled at epoch 1. On `0797b8427520`, the worker
+advanced to epoch 2 with no intervening foreground write, kept receipt
+birth 7515 and moved frame birth 7276 from byte 8143259 to 16331472. The
+original descriptor completed 4,096 synced overwrites and allocated a new
+block. After a whole-guest cut, a separate boot recovered the live data,
+new block, guard and snapshot exactly. The diagnostic fixture resolves the
+read's caller against the tested ELF; the Store regression uses the exact
+retained frame. This does not qualify mirrors, physical power loss or
+OpenZFS timing.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Tested source archive | `a2c15b62abf55329d3ce05e75d8f7e441fc861fdb4ab6a944d922039907a0c27` |
+| Tested CLI | `cd282d44764d125accfc473a93763736c1b79cba006a3008498d0c1dfd22f038` |
+| Loop control / fixed | `0106f4d48fc99915a8d5fde04126d787f3246f1e6325c10f0e97e41242e308ed` / `f298efc55b6c953400c4d7e76d93d13dc39b43a977cf0d1eb2498ba2c1ab33f7` |
+| ublk control console | `bf138fff6e461802e512d6b380c322bef9048fed3eb1c904a4201e4a996b13f3` |
+| ublk retry and cold recovery | `3140a1ecb70738730c011e1273a12bf4628fa9e32adc724e76d3a643d97e042a` |
 
 The serial raw checkpoint relocator now submits each copy transfer once.
 Fresh 32 MiB Linux loop-device runs kept the healthy 384 KiB write and exact
