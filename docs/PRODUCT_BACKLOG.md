@@ -5413,6 +5413,17 @@ later sync. These were owner-loss tests, not physical power cuts.
 Evidence log SHA-256:
 `004a5d91eb70bccee0ca48f8a3205459e5162bfe9491d9db6e40071fd9ec0e17`.
 
+The same mounted rename fault and owner-loss checks passed through supervised
+`pool import` on the default package from `tidefs/tidefs@fe7f8213` (CLI
+SHA-256 `d0cb80f62fbf7ee2b26c9df31aaed31655a70751409739962eaf5f95e558dade`).
+The injected final member sync error fenced both a later directory sync and
+rename. A fresh read-only owner recovered the selected first name with exact
+inode and content, and kept the second name unchanged. The acknowledged arm
+also survived owner termination without a later sync. The fixture changed
+only its launch command; it still injects beneath the final Pool barrier.
+Carrier log SHA-256:
+`9b7e1bf4a2299a7488aefe8a437378eefd1ad65c16379e9101b3a43ffc1c510a`.
+
 **Mirror reclaim is faster, but the copy-chain gate still fails.** On
 `7.4.0-070400rc6-generic`, the installed combined QA build
 `tidefs/tidefs@7206a3c5` includes the mirror reclaim change and the local

@@ -68,7 +68,8 @@ class Mirror:
 
     def mount(self, stage, preload=None, readonly=False):
         assert self.owner is None and not self.mount_source()
-        cmd = [ctl, 'pool', 'mount', self.name, self.mountpoint, '--devices',
+        cmd = [ctl, 'pool', 'import', self.name, '--foreground', '--exit-on-unmount',
+               '--mountpoint', self.mountpoint, '--devices',
                *(loop for _, loop in self.members), '--fs-name', self.dev, '--coherency', 'writeback',
                '--writeback-cache', '--options', 'noatime,dev,allow_other']
         if readonly:
