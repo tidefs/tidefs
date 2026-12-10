@@ -48,6 +48,12 @@ is still below its OpenZFS target; no performance waiver or M4 exit is claimed.
 | Named FUSE and pinned reset manifest SHA-256 | `ccb5a1c0ac9b4e06047e5d36a123ce664a02f101c6309ea954355058555a94b1` |
 | Ordinary GUID refusal manifest SHA-256 | `1561757ca9e7afdf42feb3c93beaac1be3f3b09211295e723eeb1310478ec79e` |
 
+**Taken — release integration (b851), ordinary guest block durable write cost.**
+Attribute the installed singleton guest block write against the matched
+OpenZFS workload. Count and time member operations without altering them;
+separate storage time from completion overhead. No concurrent work on Pool
+checkpoint, native replay, mirror or mounted preparation is implied.
+
 **M4/M7: ordinary guest block misses the OpenZFS performance target.**
 The exact default Nix install from `tidefs/tidefs@53151381d74f70b582998d980da15046121edcc2` and an
 OpenZFS zvol alternated three runs each through one vhost-user-blk queue on
