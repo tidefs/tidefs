@@ -224,8 +224,32 @@ fn exercise(grouped: bool, fault: bool) {
 #[test]
 #[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
 fn owned_stage_can_be_replaced_after_the_live_cut_advances() {
+    retry_owned_stage(false)
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
+fn owned_stage_after_prepare_sync_error_is_not_inherited() {
+    retry_owned_stage(true)
+}
+
+fn retry_owned_stage(fault: bool) {
     let (f, vol) = Fixture::with_slots(192, Some(2));
-    let (mut srv, dev, fd) = f.attach(vol["generation"].as_u64().unwrap(), vol["root_digest"].as_str().unwrap());
+    let stage = f.tier.join(".tidefs-bank-stage-1");
+    let notice = f._dir.path().join("stage-sync-eio");
+    let (mut srv, dev, fd) = f.attach_with(
+        vol["generation"].as_u64().unwrap(),
+        vol["root_digest"].as_str().unwrap(),
+        |cmd| {
+            if fault {
+                cmd.env("LD_PRELOAD", pack_fault_library(f._dir.path()))
+                    .env("TIDEFS_TEST_AUX_PACK_DIR", f.tier.canonicalize().unwrap())
+                    .env("TIDEFS_TEST_AUX_PACK_SYNC_FAULT", "1")
+                    .env("TIDEFS_TEST_PACK_STAGE", &stage)
+                    .env("TIDEFS_TEST_AUX_PACK_FAULT", &notice);
+            }
+        },
+    );
     let rdev = fd.metadata().unwrap().rdev();
     let seq = format!("/sys/dev/block/{}:{}/diskseq", libc::major(rdev), libc::minor(rdev));
     let diskseq = fs::read_to_string(&seq).unwrap();
@@ -238,17 +262,21 @@ fn owned_stage_can_be_replaced_after_the_live_cut_advances() {
     let write = |v| fd.write_all_at(&Page([v; 4096]).0, 0).unwrap();
     let zero = f.tier.join("tidefs-bank-0.tpack");
     let one = f.tier.join("tidefs-bank-1.tpack");
-    let stage = f.tier.join(".tidefs-bank-stage-1");
     write(0x11);
     let captured = recycle("complete");
     f.snap(&"09".repeat(16), token, captured);
     let pinned = fs::read(&zero).unwrap();
     write(0x22);
-    fs::write(&one, b"foreign destination").unwrap();
-    let conflict = fs::metadata(&one).unwrap().ino();
+    if !fault {
+        fs::write(&one, b"foreign destination").unwrap();
+    }
     let cut = recycle("failed");
     assert_eq!(cut, captured + 2);
-    assert_eq!(fs::metadata(&one).unwrap().ino(), conflict);
+    if fault {
+        assert!(notice.exists() && !one.exists());
+        fs::write(&one, b"foreign destination").unwrap();
+    }
+    let conflict = fs::metadata(&one).unwrap().ino();
     assert_eq!(fs::read(&one).unwrap(), b"foreign destination");
     let stale = File::open(&stage).unwrap();
     assert!(tidefs_linux_fsverity::enforced(&stale).unwrap());
@@ -327,5 +355,5 @@ fn owned_stage_can_be_replaced_after_the_live_cut_advances() {
     expected[..4096].fill(0x11);
     expected[16384..].fill(0);
     assert_eq!(view.read_volume_snapshot(VOL, [9; 16], 0, expected.len()).unwrap(), expected);
-    eprintln!("stage retry: source {source} overwritten, original diskseq retained, cold live and snapshot exact at {tip}");
+    eprintln!("stage retry: sync_eio={fault} source {source} overwritten, original diskseq retained, cold live and snapshot exact at {tip}");
 }

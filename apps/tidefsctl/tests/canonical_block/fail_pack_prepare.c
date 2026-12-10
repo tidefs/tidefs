@@ -52,7 +52,9 @@ int fsync(int fd)
         char path[4096];
         ssize_t n = fd_path(fd, path, sizeof(path));
         if (n > 0 && (size_t)n == strlen(dir) && !memcmp(path, dir, (size_t)n)) {
-            if (!retiring && fail_once()) return -1;
+            const char *stage = getenv("TIDEFS_TEST_PACK_STAGE");
+            struct stat staged;
+            if (!retiring && (!stage || lstat(stage, &staged) == 0) && fail_once()) return -1;
             /* The fixture arms this symlink only after the pack serves reads.
                A dangling link distinguishes a retirement from a publish sync. */
             struct stat st;
