@@ -1905,9 +1905,11 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
-**Taken — detached mounted FUSE partial overwrite inside one committed hole (snajpagent):**
-prepare the zero-filled replacement outside the Pool lock and recheck the
-live hole at seal time; retain holes for zero-only writes.
+**Detached mounted FUSE partial overwrite inside one committed hole:** on a
+raw singleton, root fsync completed during encoding of a 64 KiB interior
+write. On `0afb5388b` and for the two-chunk control it waited. The child did
+not reply early. Reopen verified exact contents and that a zero-only write
+left the hole unmapped. Sealing still checks the live hole and dirty image.
 
 **Detached mounted FUSE partial overwrite within one committed chunk:** on
 a raw singleton, root fsync completed during the held member read for a
