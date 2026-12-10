@@ -11826,9 +11826,11 @@ The held-append tests and all three unchanged four-client runs verified
 exact data after reopen. This fixes request admission, not performance;
 see the [rerun](../validation/performance/hosted-ec/RESULT.md#writable-open-follow-up).
 
-**Taken — snajpagent, unchanged EC tables:** qualify reuse of the
-current quota and feature-flag directory tables only after exact
-current-epoch 2+1 placement verification. Keep changed-table writes.
+**Unchanged EC tables, private candidate:** a complete raw 2+1 Pool
+can retain the quota table and feature-flag directory receipts only after
+all current shards, including parity, verify. A changed quota still gets
+a new durable receipt. The [Linux evidence and comparison](../validation/performance/hosted-ec/UNCHANGED-TABLES.md)
+do not qualify performance; the runtime stays private.
 
 **Hosted EC data barrier, private candidate:** after a hosted append,
 independent member `fdatasync`s use the shared write provider. The
