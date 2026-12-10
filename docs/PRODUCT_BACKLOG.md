@@ -12659,13 +12659,24 @@ retirement still stopped at copy two on the 256 MiB Linux loop gate:
 257,687,552 first-copy bytes and zero replacement bytes in both profiles.
 Neither run reached cold copy recovery.
 
-**Taken — session three, compact raw inventory staging:** remove the
-fixed eight-byte charge for addresses, lengths and births that need fewer
-bytes. Keep the existing authenticated inventory, exact index and recovery
-checks, with no predecessor-page dependency and no change to the working
-reserve or mounted admission. Verify the staging difference and refusal of
-damaged inventory on Linux loop media, then run the ordinary full-copy gate.
-This does not overlap predecessor read submission or selector ownership.
+**Not shipped — compact raw inventory rows.** VM branch
+`session3/raw-compact-inventory` (`aa3264bb`) sized offsets and lengths from
+one authenticated member width, and record births from the next birth.
+The staging charge did not change when moving a record within the member.
+On a 64 MiB Linux loop device, the 4,096-row inventory used 208,905 payload
+bytes instead of 266,248, saving 14 aligned sectors (57,344 bytes) of
+staging. Read-only reopen verified every record and its selected epoch;
+damaging the selected address width refused reopen. All 28 focused tests
+passed. Rocq checked bounded numeric round trips and relocation-invariant
+row width, not the decoder implementation or carrier I/O.
+
+The 256 MiB mounted companion was unchanged: both FUSE profiles wrote
+257,687,552 first-copy bytes and 61 complete files, refused the first 128 KiB
+replacement, and wrote zero bytes on copy two. Neither reached cold
+recovery. Keep the format change off `master` and leave the reserve intact.
+Reducing the full inventory does not fund the foreground publication or
+its next checkpoint. Mounted QA log SHA-256:
+`498883674e594366be4949ebd24427cb9f5da42e0753a715d9935583497d6377`.
 
 **Not shipped — inventory pages grouped by record address.** The private
 `4a7a4cd2` trial selected 23 paged checkpoints in strict mode and 28 in
