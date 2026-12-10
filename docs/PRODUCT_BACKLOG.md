@@ -14052,6 +14052,20 @@ import recovered both live byte sets and both pins, then exported cleanly.
 The regression still waits for the named production series to land; this is
 not a result on `master` or a throughput comparison.
 
+The shared [mixed sustained guest cut](../validation/power-cut/README.md#fuse-and-named-ublk-sustained-space-reuse-and-cold-recovery)
+now runs against the ordinary CLI, FUSE file and original named ublk
+attachment on one 16 MiB raw member. The release build from `e84f6ab38`
+passed 12,288 block / 1,536 file overwrites and 65,536 block / 8,192 file
+overwrites, each syncing every 4 KiB write. Both selector copies agreed at
+generations 47 and 237 after their respective guest kills. Fresh Linux
+7.0.0-44 boots verified the live file and volume, the original clone, the
+saved file, and the rolled-back volume including its unwritten block.
+The standalone 4,096-write reuse test and the mixed dependency-prepare
+cut passed with the same build. This qualifies fixed-working-set reuse,
+not near-full replacement, physical power loss or OpenZFS performance.
+QA log SHA-256:
+`072d11da83ff65a3491c484942ef3ea5b964c7f64bc841581c462430bbee7e10`.
+
 The optional canonical pack worker polls every 250 ms after an idle
 follow-mode tick, rather than every 25 ms. Active work retains its 25 ms
 pacing, and shutdown wakes a parked worker before joining it. Linux traces
