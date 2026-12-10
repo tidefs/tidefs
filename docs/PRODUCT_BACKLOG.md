@@ -3287,6 +3287,10 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, same-inode FUSE metadata ingress:** distinguish
+Linux inode locking from a TideFS owner wait in the held-frame
+`setxattr` row. No change to metadata publication or locking.
+
 **Detached FUSE input credit, private candidate:** `19b44ef46`
 charges a Pool-wide byte budget before copying an eligible request.
 The owned payload stays charged through pending work and reply
