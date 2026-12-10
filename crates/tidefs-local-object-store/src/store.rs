@@ -8226,14 +8226,47 @@ impl LocalObjectStore {
     /// same contiguous births observed by the staging writer. The readback
     /// range must exist: individually valid records do not fill a prefix gap.
     pub(crate) fn verify_raw_checkpoint_prefix(&mut self, first: u64, end: u64) -> Result<()> {
-        self.verify_raw_append_prefix(first, end, RecordKind::Put, None, false)
+        self.verify_raw_append_prefix(first, end, RecordKind::Put, None)
     }
 
-    /// A mirror's strict prepare installs the bounded prefix first, then
-    /// appends and checks its separately priced reclaim handoff. Verify
-    /// the original prefix without treating those later records as part of it.
-    pub(crate) fn verify_raw_checkpoint_prefix_before_reclaim(&mut self, first: u64, end: u64) -> Result<()> {
-        self.verify_raw_append_prefix(first, end, RecordKind::Put, None, true)
+    /// Seal one complete bounded mirror prefix, including its receiptless
+    /// predecessor row. The same strict reclaim finish checks the exact row
+    /// and updates the durable queue only after the installed prefix verifies.
+    pub(crate) fn seal_raw_checkpoint_with_pending_reclaim(
+        &mut self,
+        first: u64,
+        handoff_birth: u64,
+        expected: DeadObjectEntry,
+    ) -> Result<()> {
+        if !self.prepublication_tail_verification_deferred
+            || self.raw_member_next_record() != Some(handoff_birth)
+            || expected.replacement_receipt.is_some()
+            || !self.dead_object_reclaim_queue_dirty
+            || self.dead_object_reclaim_pending_upserts.len() != 1
+            || self.dead_object_reclaim_pending_upserts.get(&expected.object_id) != Some(&expected)
+            || !self.dead_object_reclaim_pending_removals.is_empty()
+        {
+            return Err(StoreError::InvalidDeadObjectReceipt {
+                reason: "shared checkpoint did not stage its exact pending predecessor row",
+            });
+        }
+        // Keep the append batch open while the ordinary reclaim writer adds
+        // the one preflighted row. Nothing here attaches replacement evidence.
+        let prepared = self.prepare_dead_object_reclaim_queue_authority()?;
+        let end = handoff_birth.checked_add(1).ok_or(StoreError::NoSpace)?;
+        // Preserve the mirror's full prepare barrier, before selecting either
+        // copy. The reclaim row and root now reach it in one positioned append.
+        self.sync_raw_checkpoint_prepare_with_policy(false)?;
+        self.verify_raw_checkpoint_prefix(first, end)?;
+        let key = dead_object_reclaim_entry_state_key(expected.object_id);
+        let location = self.index_location(&key).filter(|loc| loc.sequence == handoff_birth);
+        if location.and_then(|loc| self.prepublication_readback_record(loc)).is_none() {
+            return Err(StoreError::InvalidDeadObjectReceipt {
+                reason: "pending predecessor row is not the final prepared record",
+            });
+        }
+        let (upserts, removals) = prepared.expect("checked pending predecessor row");
+        self.finish_dead_object_reclaim_queue_authority(&upserts, &removals)
     }
 
     pub(crate) fn verify_raw_retirement_prefix(
@@ -8242,7 +8275,7 @@ impl LocalObjectStore {
         keys: &[ObjectKey],
     ) -> Result<()> {
         let end = first.checked_add(keys.len() as u64).ok_or(StoreError::NoSpace)?;
-        self.verify_raw_append_prefix(first, end, RecordKind::Retire, Some(keys), false)
+        self.verify_raw_append_prefix(first, end, RecordKind::Retire, Some(keys))
     }
 
     fn verify_raw_append_prefix(
@@ -8251,15 +8284,12 @@ impl LocalObjectStore {
         end: u64,
         kind: RecordKind,
         keys: Option<&[ObjectKey]>,
-        followed_by_reclaim: bool,
     ) -> Result<()> {
         self.load_prepublication_readback(kind)?;
         let count = u64::try_from(self.prepublication_readback_records.len()).ok();
         let epoch = self.raw_span.map_or(0, raw_span::Active::epoch);
         if count == Some(0) || end.checked_sub(first) != count
-            || self.raw_member_next_record().is_none_or(|next| {
-                if followed_by_reclaim { next < end } else { next != end }
-            })
+            || self.raw_member_next_record() != Some(end)
             || self.prepublication_readback_records.iter().enumerate().any(|(i, checked)| {
                 first.checked_add(i as u64) != Some(checked.location.sequence)
                     || checked.raw_window_epoch != epoch
@@ -8274,8 +8304,12 @@ impl LocalObjectStore {
     }
 
     pub(crate) fn sync_raw_checkpoint_prepare(&mut self) -> Result<()> {
+        self.sync_raw_checkpoint_prepare_with_policy(true)
+    }
+
+    fn sync_raw_checkpoint_prepare_with_policy(&mut self, data_only: bool) -> Result<()> {
         let prepared_tail = self.current_offset;
-        self.sync_prepublication_batch()?;
+        self.sync_prepublication_batch_with_policy(data_only)?;
         self.verify_block_device_tail_terminator(prepared_tail)?;
         // A serial span seal may move the active offset. Both the prepared
         // record prefix and the empty successor must still be scan-bounded.
@@ -9509,6 +9543,10 @@ impl LocalObjectStore {
     /// state. Directory-backed compatibility stores retain the full existing
     /// barrier because their record and sidecar metadata share that authority.
     pub(crate) fn sync_prepublication_batch(&mut self) -> Result<()> {
+        self.sync_prepublication_batch_with_policy(true)
+    }
+
+    fn sync_prepublication_batch_with_policy(&mut self, data_only: bool) -> Result<()> {
         if !self.block_device_mode {
             return self.sync_all();
         }
@@ -9516,9 +9554,9 @@ impl LocalObjectStore {
         self.ensure_writable("sync prepublication batch")?;
         self.verify_deferred_prepublication_tail_before_barrier()?;
         let path = segment_path(&self.segments_dir, self.current_segment_id);
-        self.sync_member_or_segment(&path, true, "sync prepublication batch")?;
+        self.sync_member_or_segment(&path, data_only, "sync prepublication batch")?;
         for replica in &mut self.replicas {
-            replica.sync_prepublication_batch()?;
+            replica.sync_prepublication_batch_with_policy(data_only)?;
         }
         // Block stores have no checksum sidecar; the in-memory index remains
         // live, while the persisted record checksum and integrity trailer are

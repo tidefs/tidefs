@@ -1963,6 +1963,7 @@ enum BatchParent<'a> {
 
 struct SharedCheckpoint<'a> {
     root: RootAppendPlan,
+    obsolete: Vec<ObsoletePhysicalPlacement>,
     encode: &'a mut dyn FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     write_started: &'a mut bool,
     before_unscoped: &'a mut dyn FnMut(),
@@ -9380,18 +9381,24 @@ impl Pool {
         })?;
         receipt.generation = self.allocate_placement_receipt_generation()?;
         receipt.payload_digest = digest32(&bytes);
-        let (encoded, obsolete) = if indices == [0] {
-            (self.prepare_single_raw_checkpoint(&mut receipt, shared.root.predecessor.as_ref())?, Vec::new())
+        let encoded = if indices == [0] {
+            self.prepare_single_raw_checkpoint(&mut receipt, shared.root.predecessor.as_ref())?
         } else {
-            let predecessor = shared.root.predecessor.as_ref().expect("shared mirror has a predecessor");
-            let encoded = self.prepare_mirror_checkpoint_receipt(&mut receipt)?;
-            // Queue the old lifetime while it is still the exact current
-            // target. The same strict prepare that seals each root also
-            // seals the receiptless handoff. No selection has happened yet.
-            (encoded, self.persist_pending_obsolete_placements(predecessor, receipt.generation)?)
+            self.prepare_mirror_checkpoint_receipt(&mut receipt)?
         };
         let mut prepared = Vec::with_capacity(indices.len());
+        let mut handoffs = Vec::with_capacity(shared.obsolete.len());
         for &idx in indices {
+            if let Some(old) = shared.obsolete.iter().find(|old| old.device_index == idx) {
+                // Enqueue while the old lifetime is still current. The row
+                // stays receiptless until both member selectors have moved.
+                let entry = DeadObjectEntry::new(
+                    old.reclaim_object_id, self.pool_guid, receipt.generation, true, receipt.generation,
+                );
+                self.devices[idx]
+                    .enqueue_pending_receipt_bound_dead_objects_pool_internal(std::slice::from_ref(&entry))?;
+                handoffs.push((idx, entry));
+            }
             let required = frontiers[&self.device_guid_for_index(idx)];
             let append = self.append_raw_checkpoint(idx, &bytes, &receipt, &encoded);
             if indices != [0] {
@@ -9412,10 +9419,12 @@ impl Pool {
                 self.devices[idx].store_mut().sync_raw_checkpoint_prepare()?;
                 self.devices[idx].store_mut().verify_raw_checkpoint_prefix(first, end)?;
             } else {
-                self.devices[idx].sync_strict_pool_authority()?;
-                self.devices[idx].store_mut().verify_raw_checkpoint_prefix_before_reclaim(first, end)?;
+                let entry = handoffs.iter().find(|(member, _)| *member == idx)
+                    .expect("one planned pending row per raw mirror member").1;
+                self.devices[idx].store_mut().seal_raw_checkpoint_with_pending_reclaim(first, end, entry)?;
             }
         }
+        let obsolete = std::mem::take(&mut shared.obsolete);
         Ok(PreparedSharedCheckpoint { bytes, receipt, encoded, prepared, obsolete, before_unscoped: shared.before_unscoped })
     }
 
@@ -10062,32 +10071,44 @@ impl Pool {
             Err(StoreError::NoSpace) => return Ok(false),
             Err(error) => return Err(error),
         }
-        if mirror {
+        let obsolete = if mirror {
             let Some(predecessor) = root.predecessor.as_ref() else { return Ok(false) };
-            for &idx in indices {
+            let obsolete = self.obsolete_physical_placements(predecessor)?;
+            let [first, second] = obsolete.as_slice() else { return Ok(false) };
+            if first.device_index != 0 || second.device_index != 1 {
+                return Ok(false);
+            }
+            for old in &obsolete {
+                let idx = old.device_index;
                 let store = self.devices[idx].store();
                 let (capacity, free) = store.pool_member_append_capacity().expect("direct raw append capacity");
                 let spent = free - credit[&idx];
                 // The quote includes both reclaim handoff records and final
                 // sync work. Do not share across a raw span boundary or
                 // borrow the ordinary Data space held by another writer.
-                if !store.can_share_raw_checkpoint_prefix(spent)
+                if spent > MAX_SHARED_PREPARE_BYTES
+                    || !store.can_share_raw_checkpoint_prefix(spent)
+                    || store.receipt_bound_dead_object_entry_pool_internal(&old.reclaim_object_id).is_some()
                     || spent.checked_add(protected_data).is_none_or(|total| total > data_append_credit(capacity, free))
                 {
                     return Ok(false);
                 }
             }
             self.verify_mirror_checkpoint_predecessor(predecessor)?;
-        } else if root.predecessor.is_none() && !self.has_unselected_canonical_genesis(IoClass::Data, key, indices) {
-            return Ok(false);
-        }
+            obsolete
+        } else {
+            if root.predecessor.is_none() && !self.has_unselected_canonical_genesis(IoClass::Data, key, indices) {
+                return Ok(false);
+            }
+            Vec::new()
+        };
         let placement = root.placement.as_ref().expect("successful root planning");
         if placement.targets.len() != indices.len()
             || indices.iter().any(|idx| !placement.targets.iter().any(|target| self.resolve_receipt_target(target) == Some(*idx)))
         {
             return Ok(false);
         }
-        let mut attempt = SharedCheckpoint { root, encode: &mut encode, write_started, before_unscoped };
+        let mut attempt = SharedCheckpoint { root, obsolete, encode: &mut encode, write_started, before_unscoped };
         let result = self.put_prepublication_batch_and_dependent(
             IoClass::Data, entries, Some(BatchParent::SharedCheckpoint(&mut attempt)),
         );
@@ -23166,6 +23187,7 @@ mod tests {
             pool.prepare_canonical_root_dependencies(&entries[..1]).unwrap();
             let (_, prior) = pool.put_with_receipt(IoClass::Data, root, b"prior").unwrap();
             pool.sync_all().unwrap();
+            let old = pool.obsolete_physical_placements(&prior).unwrap();
             let start = pool.raw_member_next_records();
             let before = pool.devices.iter().map(|d| d.store().full_sync_calls).collect::<Vec<_>>();
             let mut started = false;
@@ -23194,6 +23216,13 @@ mod tests {
             let expected = if fault.is_some() {
                 assert!(result.is_err(), "{fault:?}");
                 assert!(pool.sync_all().is_err(), "{fault:?}");
+                if fault == Some("before selection") {
+                    for entry in &old {
+                        let store = pool.devices[entry.device_index].store();
+                        assert!(store.load_dead_object_reclaim_queue_for_root().unwrap()
+                            .entry(&entry.reclaim_object_id).is_some_and(|row| row.replacement_receipt.is_none()));
+                    }
+                }
                 (b"prior".to_vec(), prior)
             } else {
                 assert!(result.unwrap());
@@ -23202,6 +23231,12 @@ mod tests {
                 }
                 let selected = pool.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap();
                 assert_eq!(selected.0, b"next");
+                for entry in &old {
+                    let store = pool.devices[entry.device_index].store();
+                    assert!(store.load_dead_object_reclaim_queue_for_root().unwrap()
+                        .entry(&entry.reclaim_object_id).and_then(|row| row.replacement_receipt)
+                        .is_some_and(|receipt| receipt.receipt_generation == selected.1.generation));
+                }
                 selected
             };
             assert_eq!(pool.get_with_current_receipt(IoClass::Data, root).unwrap(), Some(expected.clone()));
