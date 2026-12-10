@@ -3273,10 +3273,24 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, detached body node credit:** bound active body
-preparation and member I/O across Pool processes. Reserve credit before
-creating transfer buffers and retain it across owner loss until terminal
-provider I/O. This is not a general foreground or cluster budget.
+**Detached body node credit, private candidate:** `ce73abaaf` uses a
+fixed shared set of file locks. The mounted detached write takes a slot
+before reserving its body range or creating transfer buffers. A saturated
+request waits outside the owner and revalidates on retry. The compute and
+write providers receive the same locked file, so an issuer exit cannot
+release a slot while the provider still owns it.
+
+Two Linux FUSE runs used one slot, two write workers and two Pool
+processes. Pool B's read succeeded, but its body did not reach its member
+while A's member write was held, even after A's owner was killed. A direct
+lock probe also found the slot busy after owner death. After provider
+release, B wrote and synced; read-only reopen verified A's predecessor
+and B's exact bytes. With no configured limit, B reached its member while
+A was still held. Existing cross-Pool frame and buffered receipt rows also
+passed (`7871b197e`). This is not a node limit for parked FUSE input or
+for other reads and writes. The policy must remain fixed while clients
+or providers are live; configuration replacement and fairness are not
+qualified. The runtime remains private.
 
 **Bounded host media-worker scratch, private candidate:** `21ecd7644`
 limits the provider's read/write scratch to 512 KiB per worker, plus

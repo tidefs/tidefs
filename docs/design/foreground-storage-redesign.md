@@ -1930,6 +1930,15 @@ covers the entire request. This does not account for queued or client-owned
 bytes; reserve those separately. Measure the extra syscall and input-read
 cost before adopting a scratch size for production.
 
+For detached preparation and body I/O, acquire node credit before
+reserving a body range or allocating transfer buffers. Charge enough
+for the bounded encoded input, framed output, and witness to coexist.
+Send the same credit with each provider handoff. Owner exit must not
+return a credit still held by a provider. Leave parked ingress input
+under separate admission, and revalidate the Pool predecessor when a
+request retries. A node credit grants neither media range nor root
+authority.
+
 On the local Linux import path, pass the provider a shared lock on the
 exact admitted import record. Takeover and clean export require the
 conflicting exclusive lock. The provider must retain that open file
