@@ -23,7 +23,12 @@ parser.add_argument('zfs_root', type=lambda path: Path(path).resolve(strict=True
 parser.add_argument('mode', choices=('selector', 'detached', 'buffered', 'zfs'))
 parser.add_argument('clients', type=int, choices=(1, 4))
 parser.add_argument('--routing', action='store_true', help='record routing separately from timing rows')
+parser.add_argument('--phase-trace', type=lambda path: Path(path).resolve(),
+                    help='write FUSE and raw-member boundary records to a new directory')
 args = parser.parse_args()
+
+if args.phase_trace and args.mode == 'zfs':
+    parser.error('--phase-trace is for the TideFS roles')
 
 RUNTIME = Path('/run/tidefs')
 assert os.geteuid() == 0
@@ -139,25 +144,31 @@ def timed(work, rows, after=lambda: None):
               'steal_pct': 100 * ticks[7] / max(1, sum(ticks)), 'operations': len(latencies)}
     if latencies[0][1] is not None:
         result['stage_p95_ms'] = dict(zip(('open', 'write', 'fsync', 'close'),
-                                          [p95(column) for column in zip(*(phase for _, phase in latencies))]))
+                                          [p95([(stop - start) / 1e9 for start, stop in column])
+                                           for column in zip(*(sample[1] for _, sample in latencies))]))
         result['directory_sync_ms'] = drain_ms
+        if args.phase_trace:
+            with (args.phase_trace / 'app.json').open('x') as out:
+                json.dump({'window': [round(start * 1e9), round(before_drain * 1e9)],
+                           'files': [{'inode': path.stat().st_ino, 'name': path.name,
+                                      'stages': stages} for _, (path, stages) in latencies]}, out)
     return result
 
 
 def write(path, data):
-    start = time.monotonic()
+    start = time.monotonic_ns()
     stage = 'open'
     try:
         with path.open('r+b', buffering=0) as handle:
-            opened = time.monotonic()
+            opened = time.monotonic_ns()
             stage = 'write'
             assert handle.write(data) == len(data)
-            written = time.monotonic()
+            written = time.monotonic_ns()
             stage = 'fsync'
             os.fsync(handle.fileno())
-            synced = time.monotonic()
+            synced = time.monotonic_ns()
             stage = 'close'
-        return opened - start, written - opened, synced - written, time.monotonic() - synced
+        return path, [(start, opened), (opened, written), (written, synced), (synced, time.monotonic_ns())]
     except OSError as err:
         print(json.dumps({'mode': args.mode, 'clients': args.clients, 'failed_stage': stage,
                           'errno': err.errno, 'file': path.name}), flush=True)
@@ -179,8 +190,22 @@ name = 'qasingleforeground' + secrets.token_hex(6)
 rows = [(point / f'entry-{n:02}', hashlib.shake_256(f'singleton-foreground:{n}'.encode()).digest(64 << 10))
         for n in range(16)]
 owner = provider = None
+shim = root / 'trace.so'
+
+
+def trace_env(role):
+    if not args.phase_trace:
+        return tide_env
+    return {**tide_env, 'LD_PRELOAD': str(shim), 'TIDEFS_QA_MEMBER': str(images[0]),
+            'TIDEFS_QA_TRACE': str(args.phase_trace / f'{role}.bin')}
+
+
 zfs_live = False
 try:
+    if args.phase_trace:
+        args.phase_trace.mkdir(mode=0o700)
+        command('cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
+                '-o', shim, Path(__file__).with_name('trace.c'), '-ldl')
     if args.mode == 'zfs':
         assert not zpool('list', '-H', '-o', 'name'), 'expected an empty disposable ZFS host'
         assert Path('/sys/module/zfs/parameters/zfs_nocacheflush').read_text().strip() == '0'
@@ -194,14 +219,14 @@ try:
     else:
         io_dir = RUNTIME / 'foreground-io'
         io_dir.mkdir(mode=0o700)
-        provider = sp.Popen([args.provider, io_dir, '2', '2'], env=tide_env)
+        provider = sp.Popen([args.provider, io_dir, '2', '2'], env=trace_env('provider'))
         ready(lambda: all((io_dir / lane).is_socket() for lane in ('read', 'write')), provider)
         tide('create', name, '--no-mount', '--file-devices', '--devices', *images)
 
         def mount_tide(*flags):
             with (root / 'owner.log').open('ab') as log:
                 child = sp.Popen([args.cli, 'pool', 'mount', name, point, '--options', 'noatime', *flags, '--devices', *images],
-                                 env=tide_env, stdout=log, stderr=log)
+                                 env=tide_env if flags else trace_env('owner'), stdout=log, stderr=log)
             return child
 
         owner = mount_tide()
@@ -222,6 +247,8 @@ try:
         with log.open('rb') as handle:
             handle.seek(log_start)
             trace = handle.read()
+        if args.phase_trace:
+            (args.phase_trace / 'routing.log').write_bytes(trace)
         result['routing_counts'] = {
             name: trace.count(marker) for name, marker in {
                 'write_ingress': b'fuse write start',

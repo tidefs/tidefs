@@ -5520,9 +5520,14 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, hosted singleton WRITE and close attribution:**
-join ordinary application phase timings to FUSE ingress/replies and
-member calls on disposable media. Do not change scheduling or durability.
+**Hosted singleton WRITE and close attribution:** on the unchanged
+four-client workload, the close wait joined to FUSE `FLUSH`, not the
+later `RELEASE`. Fifteen of sixteen slow closes in the routed samples
+parked on file-barrier admission. Most slow WRITE time was after ingress;
+the owner still issued 167–251 member sync calls per sixteen writes.
+See the [boundary traces](../validation/performance/hosted-singleton/DISPATCH-ATTRIBUTION.md).
+Qualify clean `FLUSH` without skipping dirty or failed-owner checks;
+attribute the owner's sync calls before trying to coalesce them.
 
 **Hosted singleton selector timing, private candidate:** separating a
 handle-only writable `open()` from publication admission removed the
