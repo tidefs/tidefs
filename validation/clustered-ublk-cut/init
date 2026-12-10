@@ -300,9 +300,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         if [ "$mode" = probe-busy ]; then
             grep -Fxq 'tidefsctl block attach-writer: writer grant busy; no device attached' /probe.log || fail 'missing committed writer busy refusal'
         else
-            # The last route can reach a powered-off voter; the switch checks
-            # separately that the same attempt reached the lone live voter.
-            grep -Eq '^tidefsctl block attach-writer: (timed out|No route to host \(os error 113\))$' /probe.log || fail 'unexpected lone voter refusal'
+            grep -Fxq 'tidefsctl block attach-writer: grant unconfirmed; no device attached; check voter reachability and majority health' /probe.log || fail 'missing unconfirmed writer acquisition'
         fi
         ! grep -q 'managed block endpoint serving' /probe.log || fail 'probe served a writer'
         [ ! -S "$socket" ] || fail 'refused voter left a socket'
