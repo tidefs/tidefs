@@ -4324,12 +4324,28 @@ The run does not isolate a handoff cost or qualify a default change. Keep
 existing lanes and repeat on less contended capacity before promoting a
 shared codec pool.
 
-**Taken — release integration (b851), split mirror repair receipts.**
-Cut the installed supervised FUSE owner after the first replacement receipt
-sync. Confirm the second member still has the predecessor. Require read-only
-refusal with unchanged members, writable convergence without a payload
-rewrite, and exact live and retained data after export and fresh import.
-This covers neither physical power cuts nor worker scheduling.
+**Installed mirror repair interrupted with one advanced receipt.** The
+[process-cut fixture](../validation/mounted-repair-workers) passed on the
+offline `.#default` package from `tidefs/tidefs@c8f9226a8`, Linux
+`7.0.0-44-generic`. At the first successful ordinary receipt append sync,
+the fixture killed the owner before it could write the second copy or
+acknowledge repair. Member 0 had generation 42 and member 1 still had 13.
+Read-only import refused without changing either member. Writable import
+converged both members on the exact same receipt bytes at generation 42;
+it did not append another payload to either member. Recovery can append
+an identical receipt to the member that already has it, not allocate a new
+generation. After export, a fresh read-only import returned the exact 1 MiB
+live file and 1 MiB retained snapshot. Both scrub checks, the pre-receipt
+cut, and uninterrupted repair passed on the same package. A second cut
+during recovery and physical power loss remain untested here.
+
+Guest staging `mounted-repair-converged.SqzJTs` retains logs, not the
+closure or media. Source pin: `integration/evidence-mounted-repair-converged`.
+Archive SHA-256 `37bb21900b7200b0e2565bf340da02c2fb73e97db9ba317b3725b3137f67bb58`,
+CLI SHA-256 `0ecc5bd13ffdcc61afc0987babbe425548a502a28ad4f7bf23b891f208e8248a`,
+NAR hash `sha256-wZulceaYQifaWzV+yx4Mn5QfuqfGhp09WYyreBcLXM8=`,
+and evidence manifest SHA-256
+`ae893bac48d6c30fdb0dca3aecc757208eb9ab7dec4434d49c709e750b8f8dce`.
 
 **Installed mirror repair interrupted before receipt publication.** The
 [process-cut fixture](../validation/mounted-repair-workers) passed on the
@@ -4343,8 +4359,8 @@ Writable import recovered without appending another repaired payload or
 moving the unique clean source or target payload. Pool and snapshot scrub
 passed. After export, a fresh read-only import returned the exact 1 MiB
 live file and extracted the exact 1 MiB retained snapshot. The same package
-passed the uninterrupted repair fixture. This does not cover mixed receipt
-copies, a second cut during recovery, or physical power loss.
+passed the uninterrupted repair fixture. This run does not cover mixed
+receipt copies, a second cut during recovery, or physical power loss.
 
 Guest staging `mounted-repair-cut.ASkFfZ` retains logs, not the closure or
 member images. Source pin: `integration/evidence-mounted-repair-cut`.
