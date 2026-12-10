@@ -26,22 +26,23 @@ static void put(int fd, int page, unsigned key) {
     fill(key); if (pwrite(fd, expected, PAGE, (off_t)page * PAGE) != PAGE) fail("pwrite");
 }
 static void barrier(int fd) { if (fsync(fd) < 0) fail("fsync"); }
-static void verify(int fd, int volume, int later) {
-    int pages = volume ? VOLUME_PAGES : FILE_PAGES;
-    for (int p = 0; p < pages; ++p) {
-        unsigned key = 0;
-        if (volume && p == 3) key = 31;
-        if (volume && p == 257) key = 32;
-        if (!volume && p == 0) key = 11;
-        if (!volume && p == FILE_PAGES-1) key = 12;
-        if (p == 47 && later == 1) key = volume ? 34 : 14;
-        if (p == 47 && later == 2) key = volume ? 83 : 81;
-        fill(key);
-        if (pread(fd, got, PAGE, (off_t)p * PAGE) != PAGE) fail("pread");
-        if (memcmp(expected, got, PAGE)) {
-            fprintf(stderr, "%s byte mismatch at page %d, stage %d\n", volume?"volume":"file", p, later); exit(1);
-        }
+static void verify_page(int fd, int volume, int later, int p) {
+    unsigned key = 0;
+    if (volume && p == 3) key = 31;
+    if (volume && p == 257) key = 32;
+    if (!volume && p == 0) key = 11;
+    if (!volume && p == FILE_PAGES-1) key = 12;
+    if (p == 47 && later == 1) key = volume ? 34 : 14;
+    if (p == 47 && later == 2) key = volume ? 83 : 81;
+    fill(key);
+    if (pread(fd, got, PAGE, (off_t)p * PAGE) != PAGE) fail("pread");
+    if (memcmp(expected, got, PAGE)) {
+        fprintf(stderr, "%s byte mismatch at page %d, stage %d\n", volume?"volume":"file", p, later); exit(1);
     }
+}
+static void verify(int fd, int volume, int later) {
+    for (int p = 0; p < (volume ? VOLUME_PAGES : FILE_PAGES); ++p)
+        verify_page(fd, volume, later, p);
 }
 /* One 64 KiB immutable payload is split by seven odd-block overwrites.
  * Discard the last block and keep an independent guard in the next leaf. */
@@ -382,10 +383,15 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "shutdown-held")) {
         int flags = fcntl(9, F_GETFL);
         if (flags < 0 || fcntl(9, F_SETFL, flags | O_DIRECT)) fail("use held block descriptor directly");
-        verify(9, 1, 0);
+        verify_page(9, 1, 0, 47);
         put(9, 47, 34);
         barrier(9);
-        verify(9, 1, 1);
+        // Sample both independent guards and a hole on the original
+        // descriptor. The cold run verifies the whole volume.
+        verify_page(9, 1, 1, 3);
+        verify_page(9, 1, 1, 47);
+        verify_page(9, 1, 1, 257);
+        verify_page(9, 1, 1, 258);
         puts("M2:mixed-owner-held-descriptor-synced");
         return 0;
     }
