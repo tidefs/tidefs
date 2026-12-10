@@ -3322,6 +3322,10 @@ copies, not the kernel input buffer, clean cache, ordinary buffered
 writeback, or total node memory. No performance claim; the runtime
 remains private.
 
+**Taken — snajpagent, detached node slot identity:** make provider
+startup pin the detached-body credit set and reject replacement slots
+before member I/O. Preserve already admitted custody during refusal.
+
 **Detached body node credit, private candidate:** `ce73abaaf` uses a
 fixed shared set of file locks. The mounted detached write takes a slot
 before reserving its body range or creating transfer buffers. A saturated
