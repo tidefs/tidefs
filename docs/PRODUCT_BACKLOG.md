@@ -14944,7 +14944,7 @@ change. These are nested-VM cuts and a startup fix, not physical power-cut
 or OpenZFS performance qualification.
 
 A separate six-arm diagnostic on that landed release alternated 160 direct
-4 KiB QD1 writes with `fsync` after each write on ordinary standalone ublk
+4 KiB QD1 writes with `fdatasync` after each write on ordinary standalone ublk
 and OpenZFS, using the same nested NVMe setup. All arms verified exact bytes
 before close and after reopen. TideFS lost in each pair: its median run
 reached 63.83 writes/s at 25.948 ms p95, versus 170.59 writes/s and 13.922 ms
