@@ -10815,9 +10815,25 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, host write lane for mounted EC appends:** send
-exact staged member bytes through the host write pool. Keep offset
-allocation, durable receipt checks and root selection with the owner.
+**Mounted EC appends on the host write pool, private candidate:**
+`b7ab859d6` delegates the exact coalesced member spans for eligible
+immutable Data batches from mounted `fsync`. Each group covers at most
+four direct members and 8 MiB. The Pool keeps offset allocation, checks
+the zero successor tail, syncs and verifies receipts, and selects the
+root. On an uncertain hosted append it fences live mutation instead
+of retrying through local I/O.
+
+With two host write workers, a second Linux FUSE `2+1` Pool synced while
+Pool A's actual member write was held. With one worker, Pool B's sync
+reached FUSE but its member write waited. A 4 KiB partial append followed
+by `EIO` failed the original sync and live retry. Killing Pool A during
+a held append refused reimport until the provider drained the write.
+In both failure cases, Pool A reopened at its exact predecessor and
+Pool B retained its committed 128 KiB payload (`c09e85f0f`).
+
+The runtime remains private. The Pool owner still waits inline for
+writes; this does not prove same-mount availability during append,
+node-wide byte admission, or a matched OpenZFS speedup.
 
 **Cross-Pool EC readback capacity, private candidate:** two independent
 mounted Linux FUSE `2+1` Pools shared one host provider. In two runs with

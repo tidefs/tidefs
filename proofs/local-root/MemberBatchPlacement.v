@@ -147,3 +147,11 @@ Theorem queued_sync_cannot_overtake_posted cancelled :
   may_run_queued_sync false cancelled = false.
 Proof. reflexivity. Qed.
 Print Assumptions queued_sync_cannot_overtake_posted.
+
+Definition may_install_host_append (all_ranges_written tail_verified : bool) :=
+  all_ranges_written && tail_verified.
+
+Theorem failed_host_append_cannot_install tail_verified :
+  may_install_host_append false tail_verified = false.
+Proof. reflexivity. Qed.
+Print Assumptions failed_host_append_cannot_install.
