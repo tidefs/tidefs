@@ -5611,6 +5611,11 @@ receipt; dirty close and provider-loss fencing stayed on their existing
 paths. The matched sample reduced close latency but remained well
 behind OpenZFS. See the [clean close controls and timing](../validation/performance/hosted-singleton/CLEAN-FLUSH.md).
 
+**Taken — snajpagent, reserve the staged-ingest drain.** Specify the
+space and completion rights a staged write needs before acknowledgement.
+Check the rule against the raw Pool's existing append admission. Do not
+change ordinary WRITE, FLUSH, the selector, or the on-disk format.
+
 **Bounded dirty range admission.** Price each buffered write's operation
 charge with one lookup in the dirty range map, without collecting or
 scanning every range. Adjacent writes still share the existing charge.
