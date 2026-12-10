@@ -351,6 +351,12 @@ log SHA-256 respectively:
 `3221b1c7ed1781c05372c7046b9d6d2863d745d169f58d034741725ea5a20cad`,
 `539620e7b63652e06691474033e3c392667978dc24ecccbf58fd7b9e14f7902b`.
 
+**Taken — session six, mounted ublk attach-client disconnect.** On a
+Linux kernel with safe stop, losing the foreground attach client must not
+remove a named disk with live block openers. Verify the same descriptor can
+sync and later release, with exact cold readback and clean export. This does
+not change FUSE unmount policy, standalone recovery or flush barriers.
+
 **Interrupted standalone ublk startup.** The installed `c961f5854`
 refused a named retry if the owner died after claiming the Pool but before
 allocating a slot. The exact installed `8bb65e59ba4fb5b7f15a81ce1d6f9a1755d21347`
