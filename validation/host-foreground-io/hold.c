@@ -172,7 +172,8 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
         unsigned copy = ++copies;
         if (copy == (unsigned)atoi(selector)) stall_member(fd, offset, count);
         const char *again = getenv("TIDEFS_TEST_STALL_NEXT_SELECTOR_READY");
-        if (copy == 3 && again)
+        const char *next_copy = getenv("TIDEFS_TEST_STALL_NEXT_SELECTOR_COPY");
+        if (again && copy == (next_copy ? (unsigned)atoi(next_copy) : 3))
             wait_gate(again, getenv("TIDEFS_TEST_STALL_NEXT_SELECTOR_RELEASE"), offset, count);
     }
     if (tag ? match != NULL : count >= 4096)

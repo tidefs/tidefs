@@ -181,6 +181,7 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-node-credit', 'detached-file-node-credit-control',
                     'detached-file-frame-cross-pool', 'detached-file-frame-provider-loss',
                     'detached-file-frame-owner-loss', 'detached-file-frame-predecessor',
+                    'detached-file-receipt-resumed-selector', 'detached-file-receipt-resumed-selector-control',
                     'detached-file-mounted-selector-queued', 'detached-file-mounted-selector-queued-loss',
                     'detached-file-mounted-selector-release', 'detached-file-mounted-selector-first-cut',
                     'detached-file-mounted-selector-second-cut', 'detached-file-mounted-selector-lose-first',
@@ -197,6 +198,8 @@ detached_file = scenario.startswith('detached-file')
 mounted_selector = scenario.startswith('detached-file-mounted-selector')
 queued_selector = '-selector-queued' in scenario
 queued_loss = scenario.endswith('-selector-queued-loss')
+resumed_selector = scenario.startswith('detached-file-receipt-resumed-selector')
+resumed_control = resumed_selector and scenario.endswith('-control')
 host_selector = mounted_selector or scenario.startswith('detached-file-host-selector')
 selector_loss = scenario.endswith('-selector-lose-first')
 selector_hold = host_selector or scenario.startswith('detached-file-selector')
@@ -334,6 +337,9 @@ class Pool:
                 TIDEFS_TEST_STALL_ARM=str(arm), TIDEFS_TEST_STALL_READY=str(ready),
                 TIDEFS_TEST_STALL_RELEASE=str(gate), TIDEFS_TEST_STALL_MEMBER=str(self.member),
                 TIDEFS_TEST_SELECTOR_INGRESS=str(row / 'selector-ingress'))
+        if resumed_selector and '--read-only' not in flags:
+            mount_env.update(LD_PRELOAD=str(shim), TIDEFS_TEST_SELECTOR_INGRESS=str(row / 'selector-ingress'),
+                             TIDEFS_TEST_DEFER_FILE_BARRIERS='1', TIDEFS_TEST_DEFER_SELECTOR='1')
         if mounted_selector and self.member.parent.name == 'a' and '--read-only' not in flags:
             mount_env['TIDEFS_TEST_DEFER_SELECTOR'] = '1'
         if host_selector:
@@ -482,10 +488,12 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
             service_env.update(TIDEFS_TEST_STALL_WRITE_TAG=(tag.decode() if buffered_control else 'TFSPRC3' if receipt_media_cut else 'VFSCMAN2'),
                                TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / ('b' if buffered_cross_pool else 'a') / 'member'))
         next_ready, next_gate = row / 'next-ready', row / 'next-gate'
-        if queued_selector:
+        if queued_selector or resumed_selector:
             os.mkfifo(next_gate, 0o600)
             service_env.update(TIDEFS_TEST_STALL_NEXT_SELECTOR_READY=str(next_ready),
                                TIDEFS_TEST_STALL_NEXT_SELECTOR_RELEASE=str(next_gate))
+        if resumed_selector:
+            service_env.update(TIDEFS_TEST_STALL_SELECTOR_COPY='0', TIDEFS_TEST_STALL_NEXT_SELECTOR_COPY='1')
         if host_selector:
             service_env.update(TIDEFS_TEST_STALL_WRITE_TAG='not-the-record-in-this-fixture',
                                TIDEFS_TEST_STALL_SELECTOR_COPY='2' if scenario.endswith('-second-cut') or selector_loss else '1')
@@ -628,6 +636,79 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         parked_writers.append(None)  # Keep this file unopened for export.
                     else:
                         parked_writers.append(direct_writer(path, source, 'observe-refusal'))
+                if resumed_selector:
+                    dirty = b'already dirty before the detached receipt held the frontier\n'
+                    dirty_source = row / 'dirty-data'
+                    dirty_source.write_bytes(dirty)
+
+                    def barrier(path, *data):
+                        proc = sp.Popen([sys.executable, __file__, 'file-barrier', 'fsync', path, *data],
+                                        stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, bufsize=0)
+                        writers.append(proc)
+                        assert select([proc.stdout], [], [], 5)[0] and proc.stdout.readline() == b'open\n'
+                        return proc
+
+                    def choices():
+                        with a.member.open('rb', buffering=0) as member:
+                            return [os.pread(member.fileno(), 80, offset) for offset in (282624, 286720)]
+
+                    def send(proc, byte=b'g'):
+                        proc.stdin.write(byte)
+                        proc.stdin.flush()
+
+                    def arrived(proc, inode):
+                        return f'{proc.pid} 20 {inode}' in (row / 'selector-ingress').read_text().splitlines()
+
+                    def parks(inode):
+                        return any('fuse file barrier parked' in line and f' ino={inode} ' in line
+                                   for line in a.log.read_text().splitlines())
+
+                    waiter = barrier(other, dirty_source)
+                    observer = barrier(a.mount / 'guard')
+                    waiting_inode, observer_inode = other.stat().st_ino, (a.mount / 'guard').stat().st_ino
+                    before = choices()
+                    arm.touch()
+                    send(held)
+                    until(lambda: ready.is_file() and ready.stat().st_size != 0, held)
+                    send(waiter)
+                    until(lambda: arrived(waiter, waiting_inode) and parks(waiting_inode), waiter)
+                    assert not select([held.stdout, waiter.stdout], [], [], .15)[0] and choices() == before
+                    with os.fdopen(os.open(next_gate, os.O_RDWR | os.O_NONBLOCK), 'wb', buffering=0) as next_release:
+                        release.write(b'g')
+                        until(lambda: next_ready.is_file() and next_ready.stat().st_size != 0, waiter)
+                        assert choices() == before and not select([waiter.stdout], [], [], .15)[0]
+                        assert select([held.stdout], [], [], 5)[0] and held.stdout.readline() == b'write\n'
+                        send(observer)
+                        if resumed_control:
+                            until(lambda: 'fuse_simple_request' in Path(f'/proc/{observer.pid}/stack').read_text(), observer)
+                            assert not arrived(observer, observer_inode) and not select([observer.stdout], [], [], .15)[0]
+                        else:
+                            until(lambda: f'exact selector parked ino={waiting_inode}' in a.log.read_text(), waiter)
+                            until(lambda: arrived(observer, observer_inode) and parks(observer_inode), observer)
+                            observer.send_signal(signal.SIGUSR1)
+                            assert select([observer.stdout], [], [], 4)[0] and observer.stdout.readline() == b'interrupted\n'
+                        assert choices() == before and not select([waiter.stdout], [], [], .15)[0]
+                        next_release.write(b'g')
+                        assert select([waiter.stdout], [], [], 5)[0] and waiter.stdout.readline() == b'barrier\n'
+                        assert choices()[0] == choices()[1] != before[0]
+                        assert int.from_bytes(choices()[0][:8], 'little') == int.from_bytes(before[0][:8], 'little') + 1
+                        if resumed_control:
+                            assert select([observer.stdout], [], [], 5)[0] and observer.stdout.readline() == b'barrier\n'
+                        for actor in (waiter, observer):
+                            send(actor, b'c')
+                            out, err = actor.communicate(timeout=6)
+                            assert actor.returncode == 0 and not out, (out, err)
+                        send(held, b's')
+                        out, err = held.communicate(timeout=6)
+                        assert held.returncode == 0 and out == b'sync\n', (out, err)
+                    a.export()
+                    a.start('--read-only')
+                    a.exact()
+                    assert first.read_bytes() == held_payload and other.read_bytes() == dirty
+                    a.export()
+                    outcome = 'no observer ingress' if resumed_control else 'observer dispatched and interrupted'
+                    print(f'{scenario}: queued dirty fsync posted exact selector, {outcome} during hold, fresh open exact', flush=True)
+                    raise SystemExit(0)
                 if selector_hold:
                     peer = pools[1]
                     peer_path = peer.mount / 'peer'
