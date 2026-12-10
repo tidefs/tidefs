@@ -13712,6 +13712,11 @@ back to the member and was rebuilt at a fixed 52 KiB limit. The live sibling
 and both read-only reopens returned exact bytes. Mirrored and authoritative
 packs are unchanged. This is not a native quota or a latency result.
 
+**Taken — Pool cache delivery:** exercise the existing 4 MiB mounted
+inode allowance under Linux FUSE pressure from large extended attributes.
+Check that a sibling under the same Pool owner keeps its charge, releases
+it on unmount, and restores exact metadata on remount. No policy change.
+
 Canonical flat volume reads compare every row against the authenticated
 manifest without serializing an expected leaf. The [Linux ublk trace](../validation/auxiliary-pack-zvol/README.md#count-flat-map-allocations)
 removed one 600-byte allocation per sampled 4 KiB request, including a hole,
