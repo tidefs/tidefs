@@ -5586,6 +5586,11 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, hosted singleton checkpoint prepare continuation:**
+qualify a quiet raw checkpoint's exact record-and-tail batch on the
+existing host write lane, before the selector is issued. Do not change
+the earlier Store drain, native checkpoint or authority accounting.
+
 **Hosted singleton dependency-seal reuse did not apply:** the upstream
 rule was exercised on the private hosted carrier. The Store appended a
 reclaim row before the held sync, so the earlier seal no longer covered
