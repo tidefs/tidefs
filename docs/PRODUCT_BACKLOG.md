@@ -4729,9 +4729,22 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
-**Taken — snajpagent, supervised rebake held read and install fence:**
-exercise the QA-only signed move against one held FUSE read and an
-injected live-install failure. No shared provider or operator command.
+**Supervised rebake read and install fence, private follow-up:** a QA
+build (`tidefs/tidefs@a512663b2`) enabled the existing detached read path
+on the supervised root mount. A 256 KiB direct FUSE read held its old
+mapping across rebake selection, seal, and live installation. It returned
+exact bytes after release; the next direct read used the new mapping.
+
+A separate run injected a live install failure after the final seal. The
+QA read gate refused a fresh direct read, and the mounted mutation fence
+refused write and `fsync`, all with `EIO` on existing descriptors. The
+same ticket returned the saved error. These refusals left the member hash
+and write-sector counter unchanged. After the test stopped the owner,
+read-only reopen found the exact signed successor and retained snapshot.
+Both runs used fresh 128 MiB Linux loop members. Neither the root-mount
+read override nor the read gate is in a release build. This test did not
+exercise cached pages, retirement, or matched performance. Report SHA-256:
+`f91f4d1d999ae4fced90162bfc8dc6f84de2224679b9619cf0c6b3b82f3e894d`.
 
 **Supervised serial rebake, private carrier trial:** a QA-only driver
 (`tidefs/tidefs@ffe67e0db`) replaced one signed 128 KiB chunk under the
