@@ -13353,6 +13353,12 @@ selecting the next bottleneck. Do not remove protection from the test.
 | Candidate module SHA-256 | `6a8023ac9b3611d243650072e6ce650e81e139450387119cac86a6e4fee5160c` |
 | Build, proof, comparison and fault manifest SHA-256 | `efcd0f3bb4bb8ef9dccb74bb1c4e66f8e4d910f071ca6e4f0f6c31dad73fdd5d` |
 
+**Taken — release integration (b851), native and zvol checkpoint boundary timing.**
+Record the checkpoint-command and backing sync times separately in the
+matched replayable comparison while retaining the combined time, lower
+I/O counts, and independent cold readback. Validation-only change; no
+alteration to either carrier or its persistence boundaries.
+
 ### M3/M7: reduce scalar kernel digest work during verification
 
 Do not land the fixed-round scalar BLAKE3 prototype. The proof checked
