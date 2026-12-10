@@ -324,11 +324,20 @@ fn load_authenticated_runtime_manifest(
 fn validate_staged_runtime_successor(
     batch: &PoolTransactionMetadataBatch<'_>,
     dataset_id: DatasetId,
+    draft: &EncodedTransaction,
     root: &RootCommitRecord,
     root_authentication_key: RootAuthenticationKey,
     prior: &IndexedTransactionManifest,
-) -> Result<IndexedTransactionManifest> {
+) -> Result<(IndexedTransactionManifest, BTreeSet<ObjectKey>)> {
     let authentication = validate_root_authentication_record(root, root_authentication_key)?;
+    if root.manifest_checksum != draft.root.manifest_checksum
+        || Some(authentication.manifest_digest)
+            != draft.root.root_authentication.map(|a| a.manifest_digest)
+    {
+        return Err(FileSystemError::CorruptState {
+            reason: "prepared filesystem root does not match the encoded transaction",
+        });
+    }
     let keyspace = FilesystemObjectKeyspace::new(dataset_id);
 
     let superblock_bytes = batch
@@ -355,38 +364,46 @@ fn validate_staged_runtime_successor(
         });
     }
 
-    let manifest_key = keyspace.transaction_manifest(root.transaction_id);
-    let manifest_bytes =
-        batch
-            .pending
-            .get(&manifest_key)
-            .cloned()
-            .ok_or(FileSystemError::CorruptState {
-                reason: "staged filesystem transaction manifest is missing",
-            })?;
-    let manifest_bytes = manifest_pages::read(
-        manifest_bytes,
+    let marker = batch
+        .pending
+        .get(&keyspace.transaction_manifest(root.transaction_id))
+        .ok_or(FileSystemError::CorruptState {
+            reason: "staged filesystem transaction manifest is missing",
+        })?;
+    let mut page_keys = BTreeSet::new();
+    let mut compared = 0;
+    let mismatch = || FileSystemError::CorruptState {
+        reason: "prepared filesystem transaction manifest differs from the signed bytes",
+    };
+    let paged = manifest_pages::visit_pages(
+        marker,
         root.transaction_id,
         Some(root.manifest_entry_count),
         |page| {
-            Ok(batch.pending.get(&page.key(keyspace)).cloned().or_else(|| {
-                batch
-                    .prior_pages
-                    .and_then(|prior| prior.get(page))
-                    .map(<[u8]>::to_vec)
-            }))
+            Ok(batch
+                .pending
+                .get(&page.key(keyspace))
+                .map(Vec::as_slice)
+                .or_else(|| batch.prior_pages.and_then(|prior| prior.get(page))))
         },
-        |_, _| {},
+        |page, range, bytes| {
+            compared = range.end;
+            if draft.manifest.get(range) != Some(bytes) {
+                return Err(mismatch());
+            }
+            page_keys.insert(page.key(keyspace));
+            Ok(())
+        },
     )?;
-    if checksum64(&manifest_bytes) != root.manifest_checksum
-        || root_authentication_digest(ROOT_AUTHENTICATION_MANIFEST_DOMAIN, &manifest_bytes)
-            != authentication.manifest_digest
-    {
-        return Err(FileSystemError::CorruptState {
-            reason: "prepared filesystem transaction manifest failed root authentication",
-        });
+    let exact = if paged {
+        compared == draft.manifest.len()
+    } else {
+        marker == &draft.manifest
+    };
+    if !exact {
+        return Err(mismatch());
     }
-    let indexed = decode_indexed_transaction_manifest(&manifest_bytes)?;
+    let indexed = decode_indexed_transaction_manifest(&draft.manifest)?;
     let manifest = indexed.manifest();
     if manifest.transaction_id != root.transaction_id
         || manifest.generation != root.generation
@@ -437,7 +454,7 @@ fn validate_staged_runtime_successor(
             }
         }
     }
-    Ok(indexed)
+    Ok((indexed, page_keys))
 }
 
 #[derive(Debug)]
@@ -837,7 +854,7 @@ fn stage_state_with_pool_at_transaction(
         // retry discards both the encoded batch and its notes.
         let mut writes = TransactionMetadataWrites::default();
         let prior_pages = batch.prior_pages;
-        let root = persist_transaction_objects_impl(
+        let draft = persist_transaction_objects_impl(
             &mut batch,
             state,
             transaction_id,
@@ -866,30 +883,23 @@ fn stage_state_with_pool_at_transaction(
                     })?;
             continue;
         }
-        let signed = sign_root_commit(&root, root_authentication_key)?;
-        let manifest = prior_index
+        let signed = sign_root_commit(&draft.root, root_authentication_key)?;
+        let validated = prior_index
             .map(|prior| {
                 validate_staged_runtime_successor(
                     &batch,
                     state.dataset_id(),
+                    &draft,
                     &signed,
                     root_authentication_key,
                     prior,
                 )
             })
             .transpose()?;
-        let page_keys = if manifest.is_some() {
-            let marker = &batch.pending[&keyspace.transaction_manifest(transaction_id)];
-            manifest_page_keys(
-                keyspace,
-                transaction_id,
-                marker,
-                Some(signed.manifest_entry_count),
-            )?
-            .map_or_else(BTreeSet::new, |(_, keys)| keys.collect())
-        } else {
-            BTreeSet::new()
-        };
+        let (manifest, page_keys) = validated.map_or_else(
+            || (None, BTreeSet::new()),
+            |(manifest, keys)| (Some(manifest), keys),
+        );
         let sealed_metadata = if retain_reclaim_evidence {
             // Do not seed an inherited edge from its manifest checksum. A
             // receipt for some bytes is not evidence that these exact bytes
@@ -962,7 +972,7 @@ pub(crate) fn persist_state_with_pool_at_transaction_until_boundary(
             Ok((inode.inode_id, entries))
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
-    let root = persist_transaction_objects_impl(
+    let draft = persist_transaction_objects_impl(
         pool.raw_primary_store_mut(),
         state,
         transaction_id,
@@ -981,7 +991,7 @@ pub(crate) fn persist_state_with_pool_at_transaction_until_boundary(
     if stop_after == Some(FilesystemCommitBoundary::TransactionObjectsSynced) {
         return Ok(FilesystemCommitBoundary::TransactionObjectsSynced);
     }
-    publish_root_commit(pool.raw_primary_store_mut(), &root, root_authentication_key)?;
+    publish_root_commit(pool.raw_primary_store_mut(), &draft.root, root_authentication_key)?;
     if stop_after == Some(FilesystemCommitBoundary::RootCommitWritten) {
         return Ok(FilesystemCommitBoundary::RootCommitWritten);
     }
@@ -1315,7 +1325,7 @@ pub(crate) fn persist_received_transaction_objects(
     source: &CommittedRootSummary,
 ) -> Result<RootCommitRecord> {
     let mut batch = PoolTransactionMetadataBatch::new(pool);
-    let root = persist_transaction_objects_impl(
+    let draft = persist_transaction_objects_impl(
         &mut batch,
         state,
         source.transaction_id,
@@ -1331,7 +1341,7 @@ pub(crate) fn persist_received_transaction_objects(
     )?;
     let entries = batch.into_entries();
     persist_staged_transaction_metadata(pool, &entries)?;
-    Ok(root)
+    Ok(draft.root)
 }
 
 #[cfg(test)]
@@ -1353,6 +1363,7 @@ fn persist_raw_transaction_objects(
         None,
         None,
     )
+    .map(|draft| draft.root)
 }
 
 #[cfg(test)]
@@ -1385,6 +1396,13 @@ enum ManifestContent<'a> {
     Prevalidated(&'a BTreeMap<InodeId, Vec<TransactionManifestEntry>>),
 }
 
+// Keep exactly the bytes used to compute this draft root's commitments.
+// Publication can compare its private staged pages directly against them.
+struct EncodedTransaction {
+    root: RootCommitRecord,
+    manifest: Vec<u8>,
+}
+
 fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
     store: &mut S,
     state: &FileSystemState,
@@ -1395,7 +1413,7 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
     receive_extent_maps: bool,
     mut writes: Option<&mut TransactionMetadataWrites>,
     prior_pages: Option<&VerifiedPages>,
-) -> Result<RootCommitRecord> {
+) -> Result<EncodedTransaction> {
     use TransactionManifestObjectRole::TransactionInode;
 
     // Direct snapshot/receive staging has no predecessor admission. Preserve
@@ -1649,7 +1667,7 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
 
     let authentication =
         root_authentication_record_for_bytes(&superblock_bytes, Some(&manifest_bytes));
-    Ok(RootCommitRecord {
+    let root = RootCommitRecord {
         slot: root_slot_for_transaction(transaction_id),
         transaction_id,
         generation: state.generation,
@@ -1659,6 +1677,10 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
         manifest_checksum,
         manifest_entry_count,
         root_authentication: Some(authentication),
+    };
+    Ok(EncodedTransaction {
+        root,
+        manifest: manifest_bytes,
     })
 }
 
@@ -1771,7 +1793,7 @@ mod prior_manifest_tests {
         let auth = RootAuthenticationKey::demo_key();
         let transaction_id = 8;
         let mut batch = PoolTransactionMetadataBatch::new(&pool);
-        let root = persist_transaction_objects_impl(
+        let draft = persist_transaction_objects_impl(
             &mut batch,
             &state,
             transaction_id,
@@ -1786,7 +1808,7 @@ mod prior_manifest_tests {
             None,
         )
         .unwrap();
-        let signed = sign_root_commit(&root, auth).unwrap();
+        let signed = sign_root_commit(&draft.root, auth).unwrap();
         let prior = TransactionManifestRecord {
             transaction_id: 7,
             generation: 1,
@@ -1794,8 +1816,8 @@ mod prior_manifest_tests {
         };
         let prior =
             decode_indexed_transaction_manifest(&encode_transaction_manifest(&prior)).unwrap();
-        let manifest =
-            validate_staged_runtime_successor(&batch, state.dataset_id(), &signed, auth, &prior)
+        let (manifest, _) =
+            validate_staged_runtime_successor(&batch, state.dataset_id(), &draft, &signed, auth, &prior)
                 .unwrap();
         let key = manifest
             .manifest()
@@ -1816,7 +1838,7 @@ mod prior_manifest_tests {
             Some(exact.as_slice())
         );
         assert!(matches!(
-            validate_staged_runtime_successor(&batch, state.dataset_id(), &signed, auth, &prior),
+            validate_staged_runtime_successor(&batch, state.dataset_id(), &draft, &signed, auth, &prior),
             Err(FileSystemError::CorruptState {
                 reason: "staged manifest metadata entry is missing"
             })
@@ -1837,7 +1859,7 @@ mod prior_manifest_tests {
             ))
             .unwrap();
             assert!(matches!(
-                validate_staged_runtime_successor(&batch, state.dataset_id(), &signed, auth, &index),
+                validate_staged_runtime_successor(&batch, state.dataset_id(), &draft, &signed, auth, &index),
                 Err(FileSystemError::CorruptState {
                     reason: "staged manifest metadata entry is missing"
                 })
@@ -1845,13 +1867,13 @@ mod prior_manifest_tests {
         }
         batch.pending.insert(key, b"different bytes".to_vec());
         assert!(matches!(
-            validate_staged_runtime_successor(&batch, state.dataset_id(), &signed, auth, &prior),
+            validate_staged_runtime_successor(&batch, state.dataset_id(), &draft, &signed, auth, &prior),
             Err(FileSystemError::CorruptState {
                 reason: "prepared manifest metadata entry checksum mismatch"
             })
         ));
         batch.pending.insert(key, exact);
-        validate_staged_runtime_successor(&batch, state.dataset_id(), &signed, auth, &prior)
+        validate_staged_runtime_successor(&batch, state.dataset_id(), &draft, &signed, auth, &prior)
             .unwrap();
         let entries = batch.into_entries();
         pool.put_prepublication_metadata_batch(&entries).unwrap();

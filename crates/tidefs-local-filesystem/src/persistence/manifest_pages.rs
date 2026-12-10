@@ -195,43 +195,65 @@ fn invalid_marker() -> FileSystemError {
     }
 }
 
-/// Reassemble logical bytes. Callers must still validate their root digest.
-/// Do not allocate a body from the marker alone; only copy exact read pages.
-pub(super) fn read(
-    stored: Vec<u8>,
+/// Visit the exact bounded spans in stored order, with no copy required.
+/// The caller binds the logical bytes to the authenticated root.
+pub(super) fn visit_pages<B: AsRef<[u8]>>(
+    stored: &[u8],
     transaction_id: u64,
     expected_entries: Option<u64>,
-    mut read_page: impl FnMut(PageRef) -> Result<Option<Vec<u8>>>,
-    mut visited: impl FnMut(PageRef, Range<usize>),
-) -> Result<Vec<u8>> {
-    let Some((len, keys)) = page_refs(&stored, transaction_id, expected_entries)? else {
-        return Ok(stored);
+    mut read_page: impl FnMut(PageRef) -> Result<Option<B>>,
+    mut visit: impl FnMut(PageRef, Range<usize>, &[u8]) -> Result<()>,
+) -> Result<bool> {
+    let Some((len, keys)) = page_refs(stored, transaction_id, expected_entries)? else {
+        return Ok(false);
     };
     let count = keys.len();
-    let mut bytes = Vec::new();
+    let mut offset = 0;
     for (index, key) in keys.into_iter().enumerate() {
         let page = read_page(key)?.ok_or(FileSystemError::CorruptState {
             reason: "filesystem transaction manifest page is missing",
         })?;
+        let page = page.as_ref();
         let last = index + 1 == count;
         let header = if index == 0 { LOGICAL_HEADER } else { 0 };
         if page.len() < header + ROW_BYTES
             || page.len() > MAX_PAGE
             || (page.len() - header) % ROW_BYTES != 0
             || if last {
-                page.len() != len - bytes.len()
+                page.len() != len - offset
             } else {
-                page.len() < MIN_PAGE || page.len() >= len - bytes.len()
+                page.len() < MIN_PAGE || page.len() >= len - offset
             }
         {
             return Err(FileSystemError::CorruptState {
                 reason: "filesystem transaction manifest page has wrong length",
             });
         }
-        visited(key, bytes.len()..bytes.len() + page.len());
-        bytes.extend_from_slice(&page);
+        let end = offset + page.len();
+        visit(key, offset..end, page)?;
+        offset = end;
     }
-    Ok(bytes)
+    Ok(true)
+}
+
+/// Reassemble on cold reads. Do not allocate a body from the marker alone.
+pub(super) fn read(
+    stored: Vec<u8>,
+    transaction_id: u64,
+    expected_entries: Option<u64>,
+    read_page: impl FnMut(PageRef) -> Result<Option<Vec<u8>>>,
+    mut visited: impl FnMut(PageRef, Range<usize>),
+) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    if visit_pages(&stored, transaction_id, expected_entries, read_page, |key, range, page| {
+        visited(key, range);
+        bytes.extend_from_slice(page);
+        Ok(())
+    })? {
+        Ok(bytes)
+    } else {
+        Ok(stored)
+    }
 }
 
 #[cfg(test)]
