@@ -6317,11 +6317,25 @@ claims, and Pool admission before appending. `PoolPayloadAdmission.v`
 media durability. The EC cleanup in `d92ab157` and the fresh-device queue
 limits in `879d92de` address different parts of this same failure.
 
-**Taken — session six, shared radix parents at local volume write admission.**
-Use the already checked shared-parent upper bound before admitting a local
-volume write, not just after a later flush refuses. Preserve sibling and
-filesystem reservations and the clean error path. This does not claim raw
-placement, dataset intent, clustered apply, or any change to flush barriers.
+**Local volume write admission charges shared map parents once.**
+The installed `0b1dc5617` control on an 8 MiB Pool refused the 314th sparse
+4 KiB write at admission. `c9c96f7ef` charges at most the addressable
+parents at each radix level before accepting a write, not just on a flush
+retry. It still charges the leaf and both roots, preserves sibling and
+filesystem credit, and leaves replicated admission unchanged.
+
+The exact default Nix install from `05542b5806765a7799d68d6ac9f8b2c74fffd253`
+(CLI SHA-256 `368f1077f78ba38b249b7b3ab2996973e28026943d982d04f0abd59a0a034e9b`)
+synced all 512 sparse writes and an independent pending sibling write on
+Linux `7.0.0-44-generic`. The [standalone sibling gate](../validation/power-cut/README.md#standalone-named-ublk-siblings)
+killed QEMU after both syncs returned. A fresh guest recovered every written
+page and the zero guards on both volumes, then exported cleanly. The same
+package passed the volume-map growth cut, exact reopen, shrink/regrow and
+snapshot rollback. `PoolPayloadAdmission.v` checks the bound assuming the
+current geometry and Pool append prices, not physical placement or device
+flush behavior. No on-media layout, flush order or throughput claim.
+Sparse recovery log SHA-256:
+`47e62d7bb0eab9599236af73c329cf8d524b90564661e5cc8c00636bf26b41c4`.
 
 On a single 96 MiB member, recovery also passed with two mounted
 filesystems competing with a named volume, and with a file overwrite that
@@ -15873,6 +15887,12 @@ after all three voters restarted and kept a successor out until the old
 writer returned. `VolumeEnrollment.v` checks the transitions assuming
 ordered durable publication; the tests did not cut at an individual storage
 instruction or qualify physical RDMA.
+
+The `replicated_publications_reopen_once_with_exact_history_and_bytes`
+Runtime test still invokes bootstrap on already-enrolled media after
+reopen and fails on unchanged `master`. Keep the refusal; check the
+existing journal identity and commit history at reopen instead. This is a
+stale test call, not a failure of the installed voter enrollment gate above.
 
 **Canonical block journals seal the initial roster.** `098353ee2` refuses
 roster drift on reopen and rejects consensus messages from conflicting
