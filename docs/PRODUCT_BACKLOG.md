@@ -11773,9 +11773,14 @@ The held-append tests and all three unchanged four-client runs verified
 exact data after reopen. This fixes request admission, not performance;
 see the [rerun](../validation/performance/hosted-ec/RESULT.md#writable-open-follow-up).
 
-**Taken — snajpagent, hosted EC data barrier:** route the first
-data-dependency member syncs after a hosted append through the shared
-write provider, preserving readback, failure fencing and root ordering.
+**Hosted EC data barrier, private candidate:** after a hosted append,
+independent member `fdatasync`s use the shared write provider. The
+owner keeps the append reservation until all required members report
+success, then verifies durable payloads and receipts before selecting
+a root. A held member did not stop another member, a same-mount read,
+or a second Pool. Failure and owner-cut tests recovered exact predecessors.
+The [mounted evidence and alternating comparison](../validation/performance/hosted-ec/DATA-BARRIER.md)
+do not qualify performance; the runtime stays private.
 
 **Bounded hosted READ waiting, private candidate:** a third ordinary
 read now waits behind two active hosted reads instead of returning
