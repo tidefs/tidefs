@@ -13326,6 +13326,31 @@ charge. Rebuild the inventory from current exact rows and reject stale
 or overlapping staging before writing. Session five retains the mounted
 caller, dependency sealing, publication pricing and retry policy.
 
+The VM increment `session3/refill-following` (`a3596b3b`, bundle
+`refill-following.bundle`, prerequisite `2bd14495`) adds the actual second
+checkpoint selection to the private Pool API. After sealing the first
+publication, the caller captures `raw_refill_frontier`, prices the next
+complete ordered frames, and passes the current canonical payload digest
+and receipt generation to `checkpoint_raw_following_refill`. The exact
+member descriptor, cursor and next birth must still match. The current
+receipt must be verified and newer than the one before the first
+selection. The Store rebuilds staging and inventory from current rows,
+spends no further retirements, and uses the existing checkpoint installer.
+The call does not turn the quote into credit for a later write.
+
+Five paired checks and 28 checkpoint regressions passed. On 32 MiB Linux
+loop members, stale frontiers, old or wrong receipts, oversize requests
+and overlapping staging were refused without changing the image. The
+successful Pool case recovered both exact 1 MiB payloads, the 2 MiB guard
+and the final canonical receipt on read-only reopen. Rocq checked the
+exact-cut and staging predicates, not the Rust path or device barriers.
+The synthetic Pool root is not a mounted filesystem publication. Keep the
+private branch off `master` pending the mounted integration and six-copy
+gate. Bundle SHA-256:
+`1e968a7df717c3ea4516905bd0df427f4c6f728b36476853b924e4a9a3fe591c`.
+QA log SHA-256:
+`532709a804557cb66dce99948b022e80db988403f136dade4ee0964ec69c73f4`.
+
 The subsequent bounded relocation candidate (`c0dc17ef`, VM branch
 `session3/refill-dec9-adjacent`) completed all six copies and recovered exact
 bytes and metadata after owner kill once in each FUSE profile. The same
