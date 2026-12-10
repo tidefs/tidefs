@@ -4208,6 +4208,12 @@ The run does not isolate a handoff cost or qualify a default change. Keep
 existing lanes and repeat on less contended capacity before promoting a
 shared codec pool.
 
+**Taken — release integration (b851), supervised mirrored repair.**
+Run the installed `pool repair` workflow through foreground `pool import`.
+Require healthy refusal, nonwriting detection of a damaged copy, explicit
+repair and exact cold read-only recovery. Excludes worker tuning and
+physical interruption.
+
 Live `pool repair` uses the scrub/repair lane to compare two exact raw
 mirror payloads when both records can be leased and each is 64–256 KiB.
 Receipt selection, final validation, repair writeback, and reconciliation
