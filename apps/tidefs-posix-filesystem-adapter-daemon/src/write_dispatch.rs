@@ -310,9 +310,6 @@ mod tests {
         let mut d = DaemonWriteDispatch::<4>::new();
         let h = handles(); // inode 99
 
-        let mut h2 = handles();
-        h2.inode = 100;
-
         let p1 = vec![0xAA_u8; 4096];
         let p2 = vec![0xBB_u8; 4096];
 
