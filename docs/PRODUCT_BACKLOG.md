@@ -8,6 +8,13 @@ waiting for an unrelated publish; preserve open unlinked file charges,
 sibling isolation, durable accounting, and nonblocking catalog reads.
 Scope: local mounted filesystem inspection, not Pool or volume usage.
 
+**Taken — release integration (b851), secondary FUSE access authority.**
+Check that `filesystem set access.readonly` cannot leave a mounted secondary
+filesystem writable under stale authority. Cover the target and its
+ancestor, refusal while attached, and successful change after unmount.
+Scope: ordinary mounted local FUSE; not the native, guest, or clustered
+carriers.
+
 **Local volume snapshots receive fresh IDs on same-name recreation.**
 Installed `tidefs/tidefs@0aaa1935b0a5298437d7660e18305f24e7b726ea` reused one GUID
 for three different cuts. Installed `tidefs/tidefs@10980489c895ddb9061c78cba50d2c61dc9db779` returned three
