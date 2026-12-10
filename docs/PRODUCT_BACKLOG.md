@@ -256,12 +256,30 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
-**Taken — session 926a, authoritative pack-bank stale stage.** A fresh
-canonical ublk recycle job must replace its own verified but unpromoted
-stage after the retained cut advances, without touching an inherited stage,
-a losing promotion's conflicting destination, or a retained pack. Verify
-recovery and exact reuse on the original device. No mirrored prepare,
-read admission, namespace, native, or remote pack changes.
+**A failed pack-bank promotion no longer strands its own stale stage.**
+After the selected cut advances, a fresh job may drop the verified stage
+held by the same writer. It first checks the current retained marks, the
+absence of the final name and the exact single-link stage inode. A failed
+directory sync retains custody for an explicit new job; no successor
+writer inherits permission to delete the stage. An exact inherited stage
+still follows the existing promotion path. No on-disk change.
+
+Runtime `dcc57a7f96e1` and regression `f318c4e6257b` were tested at identical
+non-documentation sources in `517e923c3809`. The optimized old binary
+`7dc8a06788cd2622efc645e24b28d0d93eaf1308486bc18d9f6cbe68006cc7db`
+stalled at generation 9 after both name conflicts were removed. The fixed
+binary `06f0791014557e463eb28ae0de72755c742e1f919eb0acbd8b16ea685decf3c9`
+passed ten authoritative Linux ublk cases on ext4 with fs-verity. The
+regression left both conflicts untouched, overwrote the freed member frame
+at offset 1138688 during 96 more writes on the original disk sequence, and
+recovered exact live and snapshot bytes at generation 106 with a separate
+reader after killing the owner. Carrier log SHA-256
+`2a15acb4ef00d1790b91e7c52e21eb30441121ec5e971dfbd6bcb2490f40b925`.
+Six separate QEMU/KVM kill and cold boots passed: prepared, renamed and
+published for both singleton and grouped packs. Cut log SHA-256
+`200ec99821886f4585478a831f6a27254692e994b0e7fa734d76f29769495bfb`.
+These are local canonical block results, not physical power-cut, named Pool,
+native, S3, or cluster qualification.
 
 **Authoritative pack-bank retirement can resume after unlink.** In
 `b420b57b7`, a fresh canonical ublk `recycle-one` job can finish a failed
