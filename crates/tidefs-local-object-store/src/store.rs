@@ -15917,6 +15917,99 @@ mod block_device_open_tests {
         assert_eq!(std::fs::read(&image).unwrap(), before);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires the disposable provider and syscall hold fixture"]
+    fn hosted_raw_selector_excludes_append_but_allows_body() {
+        use std::{io::Write, time::Instant};
+
+        let scratch = PathBuf::from(std::env::var_os("QA_SELECTOR_FRONTIER").unwrap());
+        let image = scratch.join("member");
+        File::options().write(true).create_new(true).open(&image).unwrap().set_len(64 << 20).unwrap();
+        let id = block_test_identity();
+        let options = StoreOptions::test_fast();
+        let open = || LocalObjectStore::open_block_device_writable_existing(&image, options.clone(), id).unwrap();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let mut writer = open();
+        let key = crate::pool::canonical_root_receipt_key();
+        writer.put_pool_internal(key, b"predecessor").unwrap();
+        writer.sync_data().unwrap();
+        assert!(writer.establish_raw_body_arena(1 << 20).unwrap());
+        let successor = b"exact successor";
+        writer.begin_prepublication_append_batch();
+        let sequence = writer.stage_raw_canonical_receipt(successor).unwrap();
+        writer.sync_raw_checkpoint_prepare().unwrap();
+        let fence = File::options().write(true).create_new(true).open(scratch.join("fence")).unwrap();
+        writer.options.host_foreground_io = crate::host_foreground_io::Client::discover(
+            &scratch.join("service"), || Ok(fence),
+        ).unwrap();
+        assert!(writer.options.host_foreground_io.is_some());
+        File::create(scratch.join("armed")).unwrap();
+        let pending = writer.begin_raw_canonical_selection(sequence, successor).unwrap().unwrap();
+        let await_event = |check: &mut dyn FnMut() -> bool| {
+            let start = Instant::now();
+            while !check() {
+                assert!(start.elapsed() < std::time::Duration::from_secs(8), "provider did not progress");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        await_event(&mut || std::fs::metadata(scratch.join("ready")).is_ok_and(|m| m.len() > 0));
+        let selector_ready = std::fs::read_to_string(scratch.join("ready")).unwrap();
+        assert!(matches!(selector_ready.as_str(), "282624 80\n" | "286720 80\n"));
+        let sealed_frontier = (writer.current_offset, writer.next_sequence);
+        assert_eq!(writer.read_raw_canonical_choice().unwrap().unwrap().bytes, b"predecessor");
+        assert!(writer.detached_append_completion().unwrap().is_some());
+        assert!(writer.stage_raw_canonical_receipt(b"another selector").is_err());
+        let other = ObjectKey::from_name(b"disjoint body during selector custody");
+        assert!(writer.put_pool_internal(other, b"not an authorized append").is_err());
+        let payload = vec![0x37; 65536];
+        let range = writer.reserve_raw_body(payload.len() as u64).unwrap().unwrap();
+        let mut body = range.bind(other, 500).prepare(&payload).unwrap();
+        let mut stable = None;
+        await_event(&mut || {
+            match body.poll().unwrap() {
+                RawBodyProgress::Waiting => (),
+                RawBodyProgress::Postable => body.try_post().unwrap(),
+                RawBodyProgress::Stable(verified) => stable = Some(verified),
+            }
+            stable.is_some()
+        });
+        let stable = stable.unwrap();
+        let location = stable.location();
+        assert!(writer.owns_sealed_raw_body(&stable));
+        assert_eq!(writer.get_at_location(location).unwrap(), payload);
+        assert!(writer.index_location(&other).is_none());
+        assert_eq!((writer.current_offset, writer.next_sequence), sealed_frontier);
+        assert_eq!(writer.read_raw_canonical_choice().unwrap().unwrap().bytes, b"predecessor");
+        File::options().write(true).open(scratch.join("release")).unwrap().write_all(b"g").unwrap();
+        let mut verified = pending.wait().unwrap();
+        match std::env::var("QA_SELECTOR_RESULT").unwrap().as_str() {
+            "apply" => {
+                writer.accept_raw_canonical_selection(verified).unwrap();
+                assert_eq!(writer.get(key).unwrap().as_deref(), Some(successor.as_slice()));
+                assert!(writer.put_pool_internal(other, b"frontier released").is_ok());
+            }
+            "stale" => {
+                verified.0.frontier.2 += 1;
+                assert!(writer.accept_raw_canonical_selection(verified).is_err());
+                assert!(writer.abandoned_detached_append());
+                assert!(writer.put_pool_internal(other, b"frontier fenced").is_err());
+            }
+            "abandon" => {
+                drop(verified);
+                assert!(writer.abandoned_detached_append());
+                assert!(writer.put_pool_internal(other, b"frontier fenced").is_err());
+            }
+            _ => panic!("unknown selector result arm"),
+        }
+        drop(writer);
+        let reopened = LocalObjectStore::open_block_device_read_only_existing(
+            &image, options, id.pool_guid, id.device_guid,
+        ).unwrap();
+        assert_eq!(reopened.get(key).unwrap().as_deref(), Some(successor.as_slice()));
+        eprintln!("body stable while selector held; exact reopened successor after {}", std::env::var("QA_SELECTOR_RESULT").unwrap());
+    }
+
     #[test]
     fn raw_receipt_selection_survives_inventory_with_a_newer_unselected_birth() {
         let dir = tempdir().unwrap();
