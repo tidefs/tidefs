@@ -503,11 +503,11 @@ owner recovers the acknowledged live and snapshot bytes. The transition adds
 exact pair reads before selector overwrite; it adds no layout bit or durable
 wait. `RawCheckpointActivation.v` checks the paired-witness rule.
 
-**Taken — live-packs delivery agent, standalone relocation source read.**
-On ordinary named ublk, interrupt an exact retained record read while a raw
-checkpoint is staging predecessor-free copies. Verify that idle retry can
-still select and reuse space without a new foreground write. This covers
-source-read admission, not mirror retirement, packing geometry or timing.
+**Taken — live-packs delivery agent, standalone raw omission read.**
+The Linux guest stack shows the failing 4 KiB frame read is exact retirement
+verification before staging, not relocation. Keep only the interrupted
+Pool attempt eligible, and verify exact retirement without another write.
+This covers pre-staging verification, not mirror retirement or placement.
 
 **A transient receipt read no longer stops standalone idle retirement.**
 The old ordinary named ublk owner stopped the background worker after one
