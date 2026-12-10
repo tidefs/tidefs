@@ -16720,15 +16720,21 @@ mod block_device_open_tests {
             assert_eq!(store.raw_span.unwrap().epoch(), active.epoch());
             assert_eq!((store.current_offset, store.next_sequence), (cursor, frontier));
             assert_eq!(store.location_of(bridge), Some(original));
-            drop(store);
-            let reopened = LocalObjectStore::open_block_device_writable_existing(
-                &image, options.clone(), id,
-            ).unwrap();
-            assert_eq!(reopened.raw_span.unwrap().epoch(), active.epoch());
-            assert_eq!((reopened.current_offset, reopened.next_sequence), (cursor, frontier));
-            assert_eq!(reopened.location_of(bridge), Some(original));
-            assert_eq!(reopened.get(bridge).unwrap().as_deref(), Some(bridge_bytes.as_slice()));
-            store = reopened;
+            if injection == "source" {
+                // The exact source is still selected; a fresh attempt under
+                // this same owner must not need a new append birth.
+                assert!(store.raw_online_checkpoint_due());
+            } else {
+                drop(store);
+                let reopened = LocalObjectStore::open_block_device_writable_existing(
+                    &image, options.clone(), id,
+                ).unwrap();
+                assert_eq!(reopened.raw_span.unwrap().epoch(), active.epoch());
+                assert_eq!((reopened.current_offset, reopened.next_sequence), (cursor, frontier));
+                assert_eq!(reopened.location_of(bridge), Some(original));
+                assert_eq!(reopened.get(bridge).unwrap().as_deref(), Some(bridge_bytes.as_slice()));
+                store = reopened;
+            }
         }
         if damage_copy {
             let gate = Arc::new(RawMutationGate::new(true));
