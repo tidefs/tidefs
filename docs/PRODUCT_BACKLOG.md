@@ -15593,6 +15593,26 @@ mounted quote and retry: charge every control record before staging the
 body, bind the fit to the selected frontier, and leave other claims
 untouched. Session three owns the pressure-time replay split.
 
+The private mounted retry in `529c4241` published that later full 128 KiB
+write in both loop profiles. It priced the encoded body reference, content
+parent, signed filesystem metadata, reclaim queue, Pool root, and a
+3,539-byte accounting hold against one selected frontier. Exact bytes,
+metadata, ACLs, xattrs, and the unrelated guard survived owner loss and
+cold read-write and read-only reopen. The unchanged repeated-copy fixture
+still stopped on copy two with 58 short files in Strict and 59 in
+Writeback; each run published only one detached write.
+
+Combining the mounted retry with the file-flush replay split from
+`281e3769e` released all 33 old body locations for the *first* replacement
+in both 256 MiB loop profiles. The raw planner found a 131,340-byte gap
+for the 128 KiB write. After truncate selected its new root, however, the
+append window had 7,683,766 bytes in Strict and 7,683,758 in Writeback.
+Neither had ordinary control credit above the recovery reserve. The retry
+refused without staging the body, and the first write still returned
+`ENOSPC`. The combined build did not reach cold recovery. Fund the
+truncate and its following publication without spending recovery reserve;
+release alone cannot pay for either. Neither prototype is on `master`.
+
 A guarded foreground retry on the existing allocator settled the truncate
 but still refused the first aligned 128 KiB write in both 256 MiB loop-backed
 FUSE profiles. The checkpoint considered all 15 obsolete pairs. Its largest
