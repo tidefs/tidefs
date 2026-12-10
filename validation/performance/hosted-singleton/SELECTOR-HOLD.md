@@ -33,6 +33,31 @@ new throughput or latency claim is made. The
 [matched singleton comparison](BUFFERED-SELECTION.md#matched-openzfs-bracket)
 still fails the performance gate.
 
+## Selector execution and acceptance
+
+The active raw selector now carries the exact preceding member choice
+through copy I/O and checks it again before accepting the result in
+memory. It still runs inline. In the [Linux FUSE regression](../../selector-activation/run.py),
+owner exits before either copy retained the same recovery boundary as
+above. Erasing the first copy during the second write refused both the
+original `fsync` and retry; read-only reopen recovered the successor
+from the remaining valid copy. No media format or barrier changed.
+[ExactSelectorActivation.v](../../../proofs/local-root/ExactSelectorActivation.v)
+checks the predecessor and the required final first-copy evidence.
+
+The Linux release fixture used source `8e30d4beff2dfb8e502361f1322a025c1bc65152`
+and CLI SHA-256 `e324910695a2a6cf0aa0a06dbf4f1c537d0ddf87235740791ec01e6a22b5ddc0`.
+The focused Store suite passed all four selector tests. Mounted clean sync,
+both cuts, and the first-copy loss case passed on disposable singleton media.
+The logs are, in that order:
+
+```text
+23c91d02812fda0f4b390abb0439407917f501731a3ebef939a5afd2cf868f79
+4ec1b41e0738b6172685343cc206ce54f9c4210ca3c420f2084467f6c21d6e87
+19776f6f282b77bf91349f07cdc58edac03550ae1ccef6b33f1d123cf67a8b5a
+73a0163952d055e9ce3caf3a687044d20ead4e608316136f0b3d76d83c076c6b
+```
+
 ## Acceptance for a replacement
 
 Reuse the actual owner cut and byte checks. While A is held at either
