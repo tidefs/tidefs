@@ -703,11 +703,20 @@ impl Voter {
             || (self.node == block_learner::LEARNER && !self.applied.candidate_can_vote())
             || self.applied.retired_voter(self.node)
             || self.applied.retired_voter(from)
-            || (self.domain.canonical_volume() && !self.metrics().membership_config.membership().voter_ids().any(|id| id == from))
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         self.peer(from, msg.vote)?;
+        if self.domain.canonical_volume() {
+            let metrics = self.metrics();
+            // A pristine original replica may receive the authenticated
+            // genesis election before it receives the first log entry.
+            if metrics.membership_config.log_id().is_some()
+                && !metrics.membership_config.membership().voter_ids().any(|id| id == from)
+            {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+        }
         self.core.vote(msg).await.map_err(io::Error::other)
     }
     pub async fn append(
