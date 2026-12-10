@@ -5,10 +5,13 @@ import contextlib
 import hashlib
 import importlib.util
 import json
+import mmap
 import os
 from pathlib import Path
 import random
+from collections import Counter
 import statistics
+import time
 
 # Reuse the same direct I/O, safe attachment cleanup, and latency boundaries
 # as the canonical pack comparison. Only the setup and workload differ.
@@ -71,7 +74,41 @@ def summaries(rows):
         yield arm, medians, spread
 
 
-def run(cli, work):
+def trace_reads(attach, device, work, data):
+    trace = work / 'named.trace'
+    intervals = []
+    with block.attach(attach, work / 'named-trace.log', trace=trace) as disk, \
+            block.direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, REQUEST) as page:
+        for at in (0, REQUEST, 15 * REQUEST, 16 * REQUEST, PAYLOAD - REQUEST):
+            start = time.time_ns()
+            got = os.preadv(fd, [page], at)
+            end = time.time_ns()
+            assert got == REQUEST and page[:] == data[at:at + REQUEST], (at, got)
+            intervals.append((at, start, end))
+
+    counts = {at: Counter() for at, _, _ in intervals}
+    for line in trace.read_text().splitlines():
+        event = block.TRACE_EVENT.fullmatch(line)
+        assert event, line
+        seconds, fraction, syscall = event.groups()
+        stamp = int(seconds) * 10**9 + int(fraction.ljust(9, '0'))
+        for at, start, end in intervals:
+            if not start <= stamp <= end:
+                continue
+            match = block.PREAD.fullmatch(syscall)
+            assert match, line
+            path, requested, _, received = match.groups()
+            if path == device:
+                assert requested == received, line
+                counts[at][int(received)] += 1
+    for at, counter in counts.items():
+        assert counter, (device, at, trace)
+        print(json.dumps(dict(offset=at, member_calls=sum(counter.values()),
+                              member_bytes=sum(n * count for n, count in counter.items()),
+                              read_sizes=counter)), flush=True)
+
+
+def run(cli, work, trace):
     name = hashlib.sha256(os.fsencode(work)).hexdigest()[:12]
     pool = f'tfsnamed{name}'
     zpool = f'tfsref{name}'
@@ -88,6 +125,10 @@ def run(cli, work):
         attach = [cli, 'block', 'attach', target, '--devices', named, '--queue-depth', '8']
         with block.attach(attach, work / 'named-seed.log') as disk:
             block.seed(disk, data)
+
+        if trace:
+            trace_reads(attach, named, work, data)
+            return True
 
         scan = work / 'zvol-import'
         scan.mkdir()
@@ -139,6 +180,8 @@ def main():
     parser.add_argument('cli', type=Path)
     parser.add_argument('sha256')
     parser.add_argument('scratch', type=Path)
+    parser.add_argument('--trace-named', action='store_true',
+                        help='count exact member preads in a separate run, without timing')
     opts = parser.parse_args()
     cli = opts.cli.resolve(strict=True)
     work = opts.scratch.resolve()
@@ -153,7 +196,7 @@ def main():
     print(opts.sha256, command('uname', '-r'), command('zfs', 'version'), sep='\n', flush=True)
     assert 'LD_PRELOAD' not in os.environ
     os.environ['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '53' * 32
-    qualified = run(cli, work)
+    qualified = run(cli, work, opts.trace_named)
     assert not block.ublk_present()
     for image in work.glob('*.img'):
         assert not command('losetup', '-j', image)
