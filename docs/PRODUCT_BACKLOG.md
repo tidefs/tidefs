@@ -11672,18 +11672,31 @@ member geometry after a release, not just logical free-space accounting.
 Session five retains the mounted admission path; named-volume owners retain
 their reachability and queue policy.
 
-**Taken — session three, disjoint relocation staging for the ordinary raw
-member:** keep one selected append window and the existing checkpoint wire
-format. Try placing the inventory and whole verified relocation copies in
-separate predecessor-free extents. Do not spend append-window bytes as
-staging or move an exact held record. Leave selector I/O, predecessor fencing,
-and the mounted admission caller with their owners.
-
 With the companion using `pool import --foreground`, the Linux 256 MiB loop
 baseline `216fb93b6` wrote 257,687,552 bytes and 61 full files on copy one
 in both profiles. The first 128 KiB write after a synced truncate returned
 `ENOSPC`. The six-copy arms wrote zero bytes on copy two and stopped at
 the metadata assertion. None reached cold recovery.
+
+**Not shipped — disjoint relocation staging by itself.** The private
+`826624ee` build placed each whole relocation frame in a separate
+predecessor-free gap when a single staging extent could not hold both
+copies. It reserved the inventory and proposed append window separately,
+kept held addresses fixed, and used the existing selector and readback.
+On a 32 MiB Linux loop member the new checkpoint staged two 384 KiB
+frames, then accepted an 8 MiB write across both previous addresses.
+Read-only reopen verified those frames, the same held addresses and
+bytes, and the replacement; 27 checkpoint tests passed. Rocq checked
+whole-frame debits and disjointness, not placement progress or device I/O.
+
+The 256 MiB mounted companion was unchanged from `0bd28db8a`: each FUSE
+profile wrote 257,687,552 bytes and 61 complete files on its first copy,
+refused the first 128 KiB replacement after a synced truncate, and wrote
+zero bytes on copy two. Neither reached the cold gate. Do not select this
+algorithm on the strength of the seeded geometry. Use a complete framed
+publication and look ahead to successor staging before selecting a window.
+VM branch: `session3/refill-supervised-dec10`. Build/test log SHA-256:
+`3cca1b941c7f84e6cf6f83d27228730daf234452ef0225daedef5296ebdf3fd2`.
 
 `8c829f320` makes the raw checkpoint mover try the actual remaining
 staging capacity before stopping at a preset copy budget. On a 32 MiB
