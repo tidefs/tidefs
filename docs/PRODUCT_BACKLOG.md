@@ -200,14 +200,6 @@ power-loss or OpenZFS parity evidence. Exact CLI SHA-256:
 Carrier log SHA-256:
 `a66b786b28f86995b2a3ae7a77e76fd5a07427f2717b6a850e895c4cbb7eea8a`.
 
-**Taken — session 926a, final ordinary receipt-selector witness.** On the
-ordinary named ublk singleton, require a successful acknowledgement to retain
-both exact current receipt selectors. Exercise loss of the first newly synced
-copy while the second copy is being persisted, refusal without reconstructing
-a witness, and unchanged healthy recovery. This covers the existing selector
-format and Pool owner, not write-latency reduction, physical power loss, or
-raw span selectors.
-
 **Taken — session four, unconfirmed clustered block attachment.** On the
 installed `tidefs/tidefs@eb03515e`, a direct writer survived leader loss and
 flushed again on its original descriptor. After all voters stopped, the
@@ -17683,6 +17675,32 @@ device. A whole-VM cut and separate boot recovered the earlier acknowledged
 bytes and snapshot exactly. Existing first-selector, erased-copy, inventory
 and live-reuse checks passed. The two selector syncs and their order did not
 change; this is not a throughput or physical power-loss qualification.
+
+**Verify both raw receipt selectors after the final selecting sync.** On
+Linux `7.0.0-44-generic`, the older standalone named ublk CLI acknowledged a
+flush after the first newly selected copy was erased during the second
+selecting sync. The fix adds one bounded read of the first copy after the
+second copy's normal readback, not another sync. With the injected loss,
+`717ebabf8` returned `EIO` and reported `ReopenRequired`. The original disk
+and descriptor stayed in use, prior acknowledged pages remained exact, later
+writes and flushes were refused, and the erased record stayed empty. After a
+whole-guest cut, a separate boot recovered the successor from its surviving
+copy, including the unacknowledged new page, and verified the retained
+snapshot. A failed flush does not promise rollback.
+
+The release build from `e66202e3b` passed the
+[fixed fault, prior receipt custody, and 4,096-write same-handle reuse checks](../validation/power-cut/README.md).
+[`ReceiptedCheckpoint`](../proofs/local-root/ReceiptedCheckpoint.v) checks
+acknowledgement from two exact observations, assuming no additional media
+damage after the corresponding read. The check changes neither the format nor
+the two selector syncs; it does not qualify physical power loss or parity.
+
+| Exact Linux build evidence | SHA-256 |
+| --- | --- |
+| CLI | `690414479d551fc71a270f1b3a041404a85a5ccfce4ee2d3ae7d0e2910e8926e` |
+| Injected fault and cold recovery | `299ca956d05501e3cac60db6cc2fa68f5e3090013d230c203175b8e51ac67afc` |
+| Receipt custody | `adb0eea9b76e5525a06e31ecdc62f57ce97d5e99680cc5d788496692f134c534` |
+| Standalone live reuse | `84175b5d645685d5cc03e32559b079aefefbf90418c6eeec20986c79c39d0e9a` |
 
 Do not put the two live selector copies behind one flush: a cut can tear
 both. Writing a disjoint pair avoids that cut, but must also invalidate
