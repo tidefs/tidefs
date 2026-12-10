@@ -5742,11 +5742,12 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, current FUSE prepublication attribution:** compare
-current combined checkpoint preparation against its split-route control
-on ordinary mounted writes. Identify remaining barriers and clean
-refusals before changing the private hosted carrier. Keep accounting,
-replay, and allocator policy unchanged.
+**Current singleton FUSE prepublication:** combined preparation used
+fewer owner member sync calls than forcing the split. Most combined
+commits took the protected route: the single-prefix prepare fit but
+refused an open Store commit group and intent transaction. Do not
+relax that guard. OpenZFS remains ahead. See the [matched trace and
+next gate](../validation/performance/hosted-singleton/CURRENT-PREPUBLICATION.md).
 
 **Hosted singleton final inode member barrier, private candidate:**
 the shared write lane took the initial member `fsync` after selection.
