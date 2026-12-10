@@ -1154,6 +1154,57 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "remote-snapshot")]
+    fn cli_parse_snapshot_send_requires_complete_target_tuple() {
+        use clap::{error::ErrorKind, Parser};
+
+        for mask in 0..8 {
+            let mut args = vec![
+                "tidefsctl",
+                "snapshot",
+                "send",
+                "mypool",
+                "--output",
+                "/tmp/stream",
+            ];
+            if mask & 1 != 0 {
+                args.extend(["--target-addr", "127.0.0.1:9000"]);
+            }
+            if mask & 2 != 0 {
+                args.extend(["--node-id", "7"]);
+            }
+            if mask & 4 != 0 {
+                args.extend(["--server-node-id", "9"]);
+            }
+            let parsed = Cli::try_parse_from(&args);
+            if !matches!(mask, 0 | 7) {
+                assert_eq!(
+                    parsed.unwrap_err().kind(),
+                    ErrorKind::MissingRequiredArgument,
+                    "{args:?}"
+                );
+                continue;
+            }
+            let Command::Snapshot {
+                cmd: commands::snapshot::SnapshotCommand::Send(send),
+            } = parsed.expect("complete snapshot send arguments").command
+            else {
+                panic!("expected a snapshot send command");
+            };
+            assert_eq!(
+                send.output.as_deref(),
+                Some(std::path::Path::new("/tmp/stream"))
+            );
+            assert_eq!(
+                send.target_addr,
+                (mask == 7).then(|| "127.0.0.1:9000".parse().unwrap())
+            );
+            assert_eq!(send.node_id, (mask == 7).then_some(7));
+            assert_eq!(send.server_node_id, (mask == 7).then_some(9));
+        }
+    }
+
+    #[test]
     #[cfg(feature = "replication-io")]
     fn cli_parse_snapshot_receive_live_pool_positional() {
         use clap::Parser;

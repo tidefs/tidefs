@@ -625,11 +625,11 @@ pub struct SnapshotSendArgs {
     pub target_addr: Option<SocketAddr>,
 
     #[cfg(feature = "remote-snapshot")]
-    #[arg(long = "node-id", requires = "target-addr")]
+    #[arg(long = "node-id", requires = "target_addr")]
     pub node_id: Option<u64>,
 
     #[cfg(feature = "remote-snapshot")]
-    #[arg(long = "server-node-id", requires = "target-addr")]
+    #[arg(long = "server-node-id", requires = "target_addr")]
     pub server_node_id: Option<u64>,
 
     /// Stream format: vfssend1 (default) or vfssend2.
