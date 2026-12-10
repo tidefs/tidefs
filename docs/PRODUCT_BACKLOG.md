@@ -9397,6 +9397,11 @@ sources returned their grants. This validates the fixed-slot handoff in
 this fixture, not latency isolation, a package release, or parity. No
 runtime changes landed.
 
+**Taken — Pool cache delivery:** cut a live, cache-admitted Linux ublk
+reader without grant return in the ordered peer RAM experiment. Check
+whether the one-slot dataset limit survives reader loss and voter replay
+with a new reader on a different node. No product runtime change.
+
 The installed fixed-slot prototype completed 1,152 timed direct 4 KiB
 reads across six paired batches (`ca1a2d35c` runner). The admitted reader
 sent no RXE payload in either arm. During loaded batches the bypassed
