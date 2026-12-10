@@ -14373,6 +14373,11 @@ exact bytes. An uncertain unlink or directory sync stops cleanup without
 counting those bytes as retired. Owner loss still leaves unknown objects
 alone. This is not a cache quota or a performance result.
 
+**Taken — Pool cache delivery:** bypass a busy auxiliary pack directory
+at canonical ublk attach for local `--pack-follow` only. Keep explicit
+one-shot copies, S3 mirroring, authoritative backing, and invalid paths
+strict. Exercise simultaneous owners and exact reopen.
+
 An auxiliary pack whose name was linked but whose directory sync failed
 now keeps its create-time inode for exact retirement on clean follow
 detach. It cannot supply a read receipt. With a one-shot directory sync
