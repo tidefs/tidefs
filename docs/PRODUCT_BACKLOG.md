@@ -44,8 +44,8 @@ not to a newer build or another carrier. No row qualifies a release yet.
 
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
-| Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), [sparse reopen after owner loss and offline snapshot rollback](#combined-installed-sparse-restore), one-member corruption repair on a mirror, and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. | Close the matched FUSE performance gaps. On `787b0239`, [`generic/001`](#combined-installed-copy-chain) took 8.00× as long as ext4 RAID1 (limit 1.25×), and on `d3473f85` the [fixed source-tree slice](#integrated-filesystem-block-and-administration-checks) took 24.14× as long as OpenZFS. The six-pass near-full FUSE test still fails on pass two in strict and writeback mode. Repeat reuse and recovery on the accepted build. |
-| Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the [combined `2927043d` build](#local-block-volume-and-shared-transaction-owner). | The [matched named ublk run on `d3473f85`](#integrated-filesystem-block-and-administration-checks) reopened exactly but reached 33.74% of zvol throughput at 2.20× its p95 latency. Retest after reducing durable write cost. |
+| Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), [sparse reopen after owner loss and offline snapshot rollback](#combined-installed-sparse-restore), one-member corruption repair on a mirror, and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. | Close the matched FUSE performance gaps. On [`87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c), `generic/001` took 7.84× as long as ext4 RAID1 (limit 1.25×), and the fixed source-tree slice took 19.97× as long as OpenZFS. The six-pass near-full FUSE test still fails on pass two in strict and writeback mode. Repeat reuse and recovery on the accepted build. |
+| Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the [combined `2927043d` build](#local-block-volume-and-shared-transaction-owner). | The [matched ublk run on `87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c) reopened exactly but reached 39.79% of zvol throughput at 1.86× its p95 latency. Retest after reducing durable write cost. |
 | Clustered mounted filesystem | [Installed `fa69cacc`](#m5-installed-deployment-generator-and-clustered-recovery) rejected minority read, write and sync; after both lost-reply cuts, all three original members reopened with the exact selected edits. | Bound capacity refusal, replay, and fencing across the supported roster; repeat on the accepted build. The mounted rename improvement is not matched OpenZFS acceptance. |
 | Clustered block volume | [Installed `fa69cacc`](#m5-installed-deployment-generator-and-clustered-recovery) used the deployment-based ublk reader to recover every block in the 8- and 1,024-block runs after all voters restarted. A lone voter refused a fresh reader. [Direct Linux writer and voter-hosted RXE reader failover](#installed-direct-linux-ublk-failover) passed on `18577b24`. The [maintenance hold and exact resume](#integrated-filesystem-block-and-administration-checks) passed independently on `d3473f85`. | Repeat sustained I/O and leader/route-loss tests on the accepted build. These runs do not explain every earlier healthy `EIO`. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
 
@@ -103,6 +103,58 @@ These are process and guest cuts, not physical power-loss tests.
 | Named block comparison | `8e6273d5f24409ee3841b90f0a93abf610f8c8bac8499d038ba4fde55c9f5ba6` |
 | Destroy recovery | `91284992e23bf0caf48cb68ad42832eb71283346e60251516bffed81ea8e416d` |
 | Quorum maintenance | `47c83be754ee94dd655893fffd97a904fa3024531c605d33a3a9a57e08aecf03` |
+
+### Receipt loss, mirror copy, and performance on `87f53f6c`
+
+The default Nix install from `87f53f6c67d796a7b9be3f57712ec1f6d4454ff4`
+passed these installed-carrier checks:
+
+- **Named ublk receipt recovery on Linux `7.0.0-44-generic`:** after the
+  live owner lost one selector copy, flush returned `EIO` and the Pool
+  fenced later writes. A nested KVM cut and fresh import recovered the
+  acknowledged live data and snapshot. Four other fresh imports verified
+  both payloads with split, intact, and separately erased selector copies.
+  Erasing both copies or damaging the selected body refused import without
+  changing the tested image. The model checks the exact surviving predecessor
+  requirement; the guest cuts do not establish physical power-loss behavior.
+- **Mirrored FUSE copy on stock Linux:** injecting `EIO` at one member's
+  bounded copy seal refused the operation. After owner loss, the destination
+  was still the same empty inode. A fresh owner retried successfully; exact
+  bytes, inode identities, and hole boundaries survived a second owner loss.
+  The no-fault arm also reopened exactly.
+- **Mount-wide FUSE sync:** stock Linux completed file `FSYNC` but did not
+  forward `SYNCFS`. The diagnostic `7.4.0-070400rc6-generic` kernel forwarded
+  and acknowledged `SYNCFS` without file flush or release. A fresh read-only
+  owner recovered exact data from both files after the original owner was
+  killed with writers open. The QA guest returned to the stock kernel.
+
+All three performance comparisons missed their targets. Each used three
+alternating runs per filesystem or block device:
+
+| Workload | TideFS median | Reference median | Result |
+| --- | ---: | ---: | --- |
+| Mirrored strict FUSE slice, extract plus drain | 32.639 s | OpenZFS 1.634 s | 19.97× elapsed time |
+| Named block, 160 direct 4 KiB writes with separate `fdatasync` | 205.88 writes/s; p95 6.48 ms | zvol 517.45 writes/s; p95 3.48 ms | 39.79% throughput; 1.86× p95 |
+| Mirrored writeback FUSE `generic/001` on the diagnostic kernel, row plus drain | 51.437 s | ext4 RAID1 6.559 s | 7.84× elapsed time; limit 1.25× |
+
+Every archive arm recovered 5,198 paths and 25,128,021 bytes twice after
+clean reopen. Every block arm verified all 64 MiB after fresh attach;
+TideFS issued 480 backing flushes per arm versus 162 for zvol. Every
+`generic/001` arm passed the independent copy check; clean close, measured
+separately, took a median 10.77 s on TideFS and 0.018 s on ext4 RAID1.
+The archive is a slice with an explicit drain, not the full tree or a
+comparison of equivalent `close()` guarantees. These runs do not isolate
+the effect of inode packing, block-map changes, or any single source change.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Installed `tidefsctl` | `2f93ff02c675d356b4d9d538424079049a459e59992ff64107f5e6452f88d38f` |
+| ublk receipt recovery | `adb0eea9b76e5525a06e31ecdc62f57ce97d5e99680cc5d788496692f134c534` |
+| Mirrored copy fault and retry | `a0a4d4fbc6040ea13044fe805f60a59aa8bb29188d339a7a6335d4b367d0f87c` |
+| Mount-wide sync owner-loss recovery | `888185501a721df25be1962f8097f52cceb3ae3036777999b3cb3c582a3bbf6f` |
+| Archive comparison | `d027e2ed24b229803c986931cf5999c757755a22aa6a0c65a3d81004568a17df` |
+| Named block comparison | `1471d2a6a863f21bb44aa893b278eb88a50b57942b488acc94f3d87e2778fd1e` |
+| `generic/001` comparison | `1d52bb8426694d3003f12ec2689bb563eda5ff12ae278c2a9094f5bc28b51521` |
 
 ### Installed support bundle
 
