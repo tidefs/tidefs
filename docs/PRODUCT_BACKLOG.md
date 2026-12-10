@@ -12362,10 +12362,10 @@ The held-append tests and all three unchanged four-client runs verified
 exact data after reopen. This fixes request admission, not performance;
 see the [rerun](../validation/performance/hosted-ec/RESULT.md#writable-open-follow-up).
 
-**Taken — snajpagent, sparse replay key admission:** bound candidate
-identity probes by replayed ranges and the authenticated predecessor layout,
-not the logical span of a sparse file; preserve refusal to overwrite
-interrupted replay residue.
+**Sparse replay key admission, private candidate:** six candidate identity
+probes replaced 524,292 on a 16 GiB sparse replay case. Real mounted import
+recovered exact ranges and accounting. See the
+[probe counts and mounted evidence](../validation/performance/hosted-ec/SPARSE-REPLAY.md).
 
 **Mounted intent recovery, private candidate:** Linux FUSE import selected
 exact bytes and accounting on both sides of recovery publication. The

@@ -48,3 +48,6 @@ scales, quota/capacity enforcement, receive, or a media transition.
 | Child fixture and runner | `aaecd686f329288c9c6d160e8dfa3548fdcbbce2` |
 | Root result rows | `029cb2a2c3a15fe6c8a2f5b18d6b8a6365dba96b13149cea8de2317051afcbfc` |
 | Child result rows | `9207a35727e8a9578b061e46f08e196997234f948e09d54f2a1559b63db536c5` |
+
+The [sparse replay follow-up](SPARSE-REPLAY.md) checks key admission work
+for a small durable write at a high offset.
