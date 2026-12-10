@@ -4847,10 +4847,17 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
-**Taken — snajpagent, rebake source identity:** observe a signed rebake's
-exact predecessor allocation across snapshot release on a mounted raw
-singleton. Validation only; raw checkpoint geometry, ordinary pressure,
-and mounted `generic/077` stay with their existing owners.
+**Rebake source retirement, private Linux FUSE trial:** on separate
+64 MiB loop members, the retained snapshot kept the exact source chunk
+selected. Destroying the snapshot nominated the same source without
+immediately removing it. Under identical 1 MiB synchronized writes, the
+released source disappeared from the selected inventory and stayed absent
+after owner kill and read-only reopen. The destination stayed selected
+and the live file read back exactly in both arms. Both refused the next
+write with `ENOSPC` after 58 successful batches. This does not establish
+physical reuse, power-cut recovery, or performance. QA source:
+`tidefs/tidefs@3072ae768`; report SHA-256:
+`f720bd57928a20917e466767fd021d7d43c8f5bf876647b440274b839d5b4098`.
 
 **Rebake exact FUSE join, private Linux libfuse3 trial:** after the
 controller aborted the original connection, the QA supervisor refused to

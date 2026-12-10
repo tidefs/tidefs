@@ -1740,6 +1740,24 @@ omission of obsolete metadata after reopen. Its separate mounted pressure
 run returned `ENOSPC` before observing a checkpoint. Neither result proves
 that a moved payload's old range can be allocated again on the mount.
 
+A private Linux FUSE trial on two separate 64 MiB raw singleton fixtures
+tracked the exact source chunk through snapshot release. With the snapshot
+retained, the old member, offset, length, and record sequence stayed
+selected. Removing it nominated the same source but initially left it in
+the inventory. Under write pressure the released source disappeared from
+the selected inventory and was still absent after killing the owner and
+reopening read-only. The rebake destination and live file remained exact in
+both arms. Both refused the next 1 MiB write after 58 synchronized batches.
+This verifies selected inventory retirement, not a trim, a power cut, or
+an allocation over the old range.
+
+Do not budget a new move against the byte count of retired records. Use
+only append credit from installed allocator geometry, after preserving the
+foreground and repair reserves. A useful reuse test must create enough
+released space to change the usable window and then witness a normal write
+at the old range with a fresh birth. Do not select or reserve it through a
+test-only allocator path.
+
 [RebakeReuse.v](../../proofs/local-root/RebakeReuse.v) checks the first reuse
 witness: a committed retirement for the exact prior allocation, no remaining
 reference or live I/O, selected allocator geometry, and a reservation for
