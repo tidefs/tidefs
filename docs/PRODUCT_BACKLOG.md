@@ -6821,9 +6821,20 @@ placements. One funded turn does not fund the batch; reserve the freeze
 and remaining rows before admitting debt. Neither model nor design changes
 the existing writer, selector, or retirement implementation.
 
-**Taken — snajpagent, reclaim fold path pricing (design only).**
-Price exact changed paths and check the raw singleton append-window
-bound without changing placement, selectors, or mounted recovery.
+**Reclaim fold path pricing, design and carrier quote.** A Linux test
+against the `e4aeaa34d` Pool publisher used a 16 MiB file-backed raw
+member and fixed-size objects in place of tree nodes. Six objects plus
+the directory and root cost 24,936 bytes in the clean-window quote and
+fit with 96 KiB usable Data credit. With 81 objects the quote rose to
+232,311 bytes: the same window refused before append, and 320 KiB fit.
+Both fitting plans passed at the exact held-credit boundary and refused
+with one more byte withheld. Cold reopen verified the selected root,
+dependencies and unrelated guard. This qualifies pricing and refusal,
+not the proposed tree, mounted throughput or power-loss recovery.
+[The design](design/foreground-storage-redesign.md#price-the-exact-changed-paths)
+keeps exact shared-path savings separate from the reserve for future
+turns. No runtime change. Run log SHA-256:
+`c2cf974a9cb1d2f3d4321c584e1d7768fe6480e8c79574811f3e2c5efb160d26`.
 
 **Shipped reclaim recovery baseline.** On Linux FUSE, after 64
 acknowledged overwrites and owner loss, the unmodified shared-prepare
