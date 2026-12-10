@@ -16304,10 +16304,15 @@ from a killed worker was not adopted or retired. Five signed loopback
 mirror tests passed. This does not change ordinary Pool writes, establish
 OpenZFS or xfstests parity, or qualify native or cluster placement.
 
-**Taken — Pool cache delivery:** on an auxiliary capacity refusal,
-retire a pack with a changed row in the failed local follow batch before
-withdrawing the rest of the cache. Check unchanged inode and exact reads
-under a fixed ext4 project quota on the same ublk device.
+On a local ublk `--pack-follow` capacity refusal, the worker can retire
+just the pack that contains a changed row in the failed batch. It does
+this only if the failed root is still current and the worker holds that
+pack. At a fixed 28 KiB ext4 project limit, both builds hit `EDQUOT`.
+The old build withdrew both packs; the new build kept the unchanged
+inode and installed the replacement on the same device after one
+refusal. Both packs served exact reads after the retry. The sibling and
+both read-only reopens returned exact data. Kernel quota accounting and
+the existing fallback for an advancing root are unchanged.
 
 Local ublk `--pack-follow` now stops a staging batch before a later
 pack that matches the current view. That pack still needs whole-object

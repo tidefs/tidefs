@@ -88,6 +88,11 @@ replacement beside the two existing packs, but a 16 KiB batch would
 exceed the limit. The test checks that the later pack keeps its inode
 and both packs serve exact reads on the same ublk device.
 
+Run with `selective-pressure` to repeat the overwrite at 28 KiB. At
+that limit the first replacement cannot fit alongside both existing
+packs. The worker must recover after one quota refusal by retiring the
+changed pack, keeping the later inode, and retrying on the same device.
+
 ## Share one project limit across two Pools
 
 Append `shared-project` to give both auxiliary directories the same ext4
