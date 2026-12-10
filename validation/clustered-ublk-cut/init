@@ -779,7 +779,15 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         esac
         echo 'CUT-CACHE-PRIMED'
         IFS= read -r action </dev/ttyS0 || fail 'missing warm read command'
-        if [ "$action" = PROBE-CACHE ]; then
+        if [ "$action" = PROBE-ONE-FRAME ]; then
+            for probe in 1 2 3; do
+                if [ "$probe" != 1 ]; then
+                    IFS= read -r action </dev/ttyS0 && [ "$action" = PROBE-ONE-FRAME ] || fail 'missing one-frame probe'
+                fi
+                consumer "$read_one" "$read_path" "$count" || { cat /holder.log; fail 'exact one-frame probe'; }
+                echo "CUT-CACHE-ONE-FRAME $probe"
+            done
+        elif [ "$action" = PROBE-CACHE ]; then
             consumer "$read_one" "$read_path" "$count" || { cat /holder.log; fail 'exact last block probe'; }
             echo 'CUT-CACHE-LAST'
             IFS= read -r action </dev/ttyS0 && [ "$action" = READ-FIRST ] || fail 'missing evicted-block command'

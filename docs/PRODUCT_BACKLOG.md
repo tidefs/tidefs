@@ -9572,10 +9572,14 @@ a separately enrolled reader took the allowance after a voter change.
 The bypassed reader kept fetching, and the successor's warm read needed
 no RXE payload. This checks a node-local limit, not a cluster-wide limit.
 
-**Taken — Pool cache delivery:** stop one-frame peer-cache churn on
-repeated direct reads of the same witnessed block. Keep the fresh quorum
-witness and exact publication gate; count retained payload allocations and
-check sequential Linux ublk reads over software RoCE.
+At a one-frame limit, the clustered reader keeps a matching fragment
+instead of replacing it with the other fragment of the same block. In
+the focused allocation test, three repeated reads needed no replacement
+payload allocation. On Linux ublk over software RoCE, all three exact
+repeat reads fetched one fragment apiece and received fresh voter
+responses. A two-frame run still sent no peer payload on its warm read.
+Both runs refused reads in minority without peer payload. This does not
+change cluster-wide admission or qualify latency.
 
 Witnessed block misses now record identities until the live grant permits
 publication. The cache drops a full FIFO's oldest payload before copying its

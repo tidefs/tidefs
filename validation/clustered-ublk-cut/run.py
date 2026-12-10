@@ -656,7 +656,7 @@ class Lab:
                             continue
                         if self.frame_fault and segment and self.cut_frame_control(slot, dest, segment):
                             continue
-                        if ((self.opts.fragment_control_cut or self.opts.fragment_recall or
+                        if ((self.opts.reader_cache_frames == 1 or self.opts.fragment_control_cut or self.opts.fragment_recall or
                              self.opts.fragment_leader_cut) and slot == 6 and
                                 segment and self.observe_fragment_cut(dest, segment)):
                             continue
@@ -1570,6 +1570,19 @@ def run(opts, tmp):
                 commands.flush()
                 lab.wait('same blocks on the same live reader', lambda: lab.has(6, 'CUT-CACHE-WARM'), 90)
                 require(lab.roce == before, 'warm sweep sent RoCEv2 packets')
+            elif opts.reader_cache_frames == 1:
+                for probe in range(1, 4):
+                    marker = f'CUT-CACHE-ONE-FRAME {probe}'
+                    lab.fragment_demands.clear()
+                    rx, control = lab.roce.copy(), lab.traffic.copy()
+                    commands.write(b'PROBE-ONE-FRAME\n')
+                    commands.flush()
+                    lab.wait(marker, lambda: lab.has(6, marker), 90)
+                    require(len(lab.fragment_demands) == 1 and lab.roce[source, 6] > rx[source, 6],
+                            f'{marker}: expected one actual peer demand, got {len(lab.fragment_demands)}')
+                    require(any(lab.traffic[s, 6] > control[s, 6] for s in votes),
+                            f'{marker}: missing voter response')
+                    print(f'{marker}: one peer demand and fresh voter traffic', flush=True)
             else:
                 for command, marker, hit in (
                     (b'PROBE-CACHE\n', 'CUT-CACHE-LAST', opts.reader_cache_frames == 2 and not bypass),
@@ -1991,8 +2004,8 @@ def main():
     parser.add_argument('--minority-write', action='store_true', help='isolate two live voters before a direct write on the live ublk device')
     parser.add_argument('--writer-leader-cut', action='store_true', help='kill the elected voter between flushed writes on one open direct Linux descriptor')
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
-    parser.add_argument('--reader-cache-frames', type=int, choices=[0, 2],
-                        help='probe exact retained and evicted blocks with a zero-frame or one-block cache')
+    parser.add_argument('--reader-cache-frames', type=int, choices=[0, 1, 2],
+                        help='probe exact reads with a zero-, one-, or two-frame cache')
     parser.add_argument('--reader-host-ram',
                         choices=['none', 'free', 'full', 'fuse-first', 'fuse-second', 'fuse-bound-policy',
                                  'fuse-bound-runtime', 'bind-slot'],
@@ -2151,8 +2164,9 @@ def main():
     require(opts.reader_cache_frames is None or opts.same_dataset_peer_ram or
             (opts.warm_minority_read and opts.blocks >= 2 and not opts.reader_control_cut),
             '--reader-cache-frames requires --warm-minority-read with at least two blocks and no control cut')
-    require(opts.idle_reader_return or opts.reader_host_ram == 'none' or opts.reader_cache_frames == 2,
-            '--reader-host-ram requires --reader-cache-frames 2')
+    require(opts.idle_reader_return or opts.reader_host_ram == 'none' or opts.reader_cache_frames == 2 or
+            (opts.reader_host_ram == 'free' and opts.reader_cache_frames == 1),
+            '--reader-host-ram requires two frames (free also accepts one frame)')
     require(not opts.reader_host_ram.startswith('fuse-') or not (
             opts.minority_write or opts.writer_leader_cut or opts.write_cut or opts.return_cut or
             opts.issue_cut or opts.reader_control_cut or opts.read_probe_cut or opts.source_connect_cut),
