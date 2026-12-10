@@ -5660,6 +5660,10 @@ receipt; dirty close and provider-loss fencing stayed on their existing
 paths. The matched sample reduced close latency but remained well
 behind OpenZFS. See the [clean close controls and timing](../validation/performance/hosted-singleton/CLEAN-FLUSH.md).
 
+**Taken — snajpagent, streaming frame cost.** Attribute direct FUSE
+content-batch append time to frame construction, coalescing, and the
+positioned write. Leave checkpoint preparation and selection alone.
+
 **Streaming ingest spends owner CPU in the append path.** In three
 instrumented 16 MiB FUSE runs, the file encoder used workers, while
 Pool append consistently used 123–126 ms of owner-thread CPU. All three
