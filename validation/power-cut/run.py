@@ -474,7 +474,42 @@ def mixed_export(opts):
          expect=('M2:mixed-successor-exact', 'M2:mixed-clean-export'))
 
 
+def raw_span_cold_repair(opts):
+    disk = opts.artifacts / 'singleton.raw'
+    with disk.open('xb') as image:
+        image.truncate(128 << 20)
+    boot(opts, 'volume-fence-span-seed', disk, expect=('M2:ublk-receipt-witness-seed',))
+    boot(opts, 'volume-fence-witness-write', disk, cut_when=('M2:ublk-receipt-witness-acked',))
+    with disk.open('r+b') as image:
+        image.seek(274432)
+        before = image.read(88)
+        image.seek(278528)
+        if not before.startswith(b'TFRAWSEL') or image.read(88) != before:
+            raise RuntimeError('raw span repair fixture needs two exact selectors')
+        image.seek(274432)
+        image.write(bytes(88))
+    healthy = opts.artifacts / 'one-copy.raw'
+    shutil.copyfile(disk, healthy)
+    boot(opts, 'volume-fence-span-repair-lost', disk,
+         cut_when=('M2:ublk-span-repair-survivor-erased', 'M2:ublk-span-repair-lost-checked'),
+         forbid=('M2:ublk-span-repair-recreated-witness',))
+    with disk.open('rb') as image:
+        before_refusal = hashlib.file_digest(image, 'sha256').digest()
+    boot(opts, 'volume-fence-span-repair-refuse', disk,
+         expect=('M2:ublk-no-span-witness-refused',))
+    with disk.open('rb') as image:
+        if hashlib.file_digest(image, 'sha256').digest() != before_refusal:
+            raise RuntimeError('cold refusal changed the member')
+    boot(opts, 'volume-fence-span-repair-one', healthy,
+         cut_when=('M2:ublk-span-repair-one-copy-exact', 'M2:ublk-span-repair-one-checked'))
+    boot(opts, 'volume-fence-witness-cold-span-repaired', healthy,
+         expect=('M2:ublk-receipt-witness-live-exact', 'M2:ublk-receipt-witness-snapshot-exact'))
+
+
 def ordinary_ublk_fence(opts):
+    if opts.raw_span_cold_repair:
+        raw_span_cold_repair(opts)
+        return
     if opts.raw_span_mate_fence:
         kind = opts.raw_span_mate_fence
         disk = opts.artifacts / 'singleton.raw'
@@ -714,6 +749,8 @@ def main():
                        help='exercise clean refusal, export and cold reopen on 64 MiB plus the selected member size')
     modes.add_argument('--ordinary-first-publication', action='store_true',
                        help='cut the first writable Pool mount before a catalog is selected')
+    p.add_argument('--raw-span-cold-repair', action='store_true',
+                   help='with --ordinary-ublk-fence, test a disappearing recovery witness')
     p.add_argument('--raw-span-mate-fence', choices=('serial-seal', 'inventory'),
                    help='erase the untouched live predecessor before the first span selector write')
     p.add_argument('--raw-inventory-fence', action='store_true',
@@ -739,6 +776,9 @@ def main():
     opts.volume_snapshot_scrub |= opts.volume_scrub
     if opts.require_mirror_batch and not (opts.mixed_mirror and opts.mixed_receipt and not opts.mixed_erasure):
         p.error('--require-mirror-batch requires a replicated --mixed-mirror with --mixed-receipt')
+    if opts.raw_span_cold_repair and (not opts.ordinary_ublk_fence or opts.raw_span_mate_fence
+                                      or opts.raw_inventory_fence or opts.standalone_export):
+        p.error('--raw-span-cold-repair requires --ordinary-ublk-fence without another fence arm')
     if opts.raw_span_mate_fence and (not opts.ordinary_ublk_fence or opts.raw_inventory_fence or opts.standalone_export):
         p.error('--raw-span-mate-fence requires --ordinary-ublk-fence without another fence arm')
     if opts.raw_inventory_receipt_fence and not opts.raw_inventory_fence:

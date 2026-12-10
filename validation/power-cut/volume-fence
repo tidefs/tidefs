@@ -239,8 +239,33 @@ witness-live-mate)
     echo M2:ublk-receipt-live-mate-fenced
     while :; do $bb sleep 60; done
     ;;
+span-repair-one|span-repair-lost)
+    attach
+    sequence=$($bb cat /sys/class/block/ublkb0/diskseq)
+    $bb dmesg -n 3
+    m2-consumer "volume-$phase" /dev/ublkb0 /dev/vda
+    [ "$($bb cat /sys/class/block/ublkb0/diskseq)" = "$sequence" ]
+    case "$phase" in
+        span-repair-one) check_pool_access ReadWrite;;
+        span-repair-lost) check_pool_access ReopenRequired;;
+    esac
+    echo "M2:ublk-$phase-checked"
+    while :; do $bb sleep 60; done
+    ;;
+span-repair-refuse)
+    if $bb timeout 12 tidefsctl block attach "$volume" --devices /dev/vda >/owner.log 2>&1; then
+        exit 1
+    fi
+    $bb grep -F 'no valid raw span selector' /owner.log
+    [ ! -e /dev/ublkb0 ] && [ ! -e /dev/ublkc0 ]
+    echo M2:ublk-no-span-witness-refused
+    exit 0
+    ;;
 witness-cold-*)
     attach
+    if [ "$phase" = witness-cold-span-repaired ]; then
+        m2-consumer volume-span-repaired-page /dev/ublkb0
+    fi
     m2-consumer volume-sibling-check /dev/ublkb0 M
     echo M2:ublk-receipt-witness-live-exact
     close_disk

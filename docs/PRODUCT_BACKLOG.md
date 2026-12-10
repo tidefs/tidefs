@@ -119,11 +119,25 @@ owner recovers the acknowledged live and snapshot bytes. The transition adds
 exact pair reads before selector overwrite; it adds no layout bit or durable
 wait. `RawCheckpointActivation.v` checks the paired-witness rule.
 
-**Taken — session 926a, cold raw span selector repair.** On the ordinary named
-ublk Pool, verify the previously observed survivor before repairing a missing
-span selector. Test loss between cold observation and the first repair, refusal
-without selector changes, and unchanged one-copy recovery. This is separate
-from receipt selection, live checkpoint timing, and scrub.
+**Cold raw span selector repair rechecks its survivor.** The ordinary named
+ublk owner previously retained authority from cold recovery: after one selector
+was already missing, erasing the observed survivor after attach let the first
+mutation reconstruct an authenticated selector from memory and commit. The
+repair now reads the exact identity-bound survivor immediately before writing
+its mate and fences the Pool on any mismatch or read failure.
+
+On Linux `7.0.0-44-generic`, the old release reproduced that stale repair. The
+fixed owner returned `EIO` at the first flush, left both selector sectors erased,
+and kept the original attachment and disk identity until a whole-VM cut. Two
+fresh attach attempts then refused without changing the image. An independent
+one-copy control repaired the mate on the same open attachment, committed a new
+page, and recovered that page, prior live bytes, and the retained snapshot after
+a separate whole-VM cut. The unchanged 4,096-write live-reuse arm also passed.
+The model checks that no exact survivor means no repair; this is not physical
+power-loss or OpenZFS parity evidence. Exact CLI SHA-256:
+`e87baa8cd7805c7e796a5caeddf521f9bcc9c4bd0adffb301efa76a5c8f12d5b`.
+Carrier log SHA-256:
+`a66b786b28f86995b2a3ae7a77e76fd5a07427f2717b6a850e895c4cbb7eea8a`.
 
 ## Operator acceptance
 

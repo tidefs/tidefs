@@ -337,6 +337,15 @@ snapshot exactly. The serial arm uses an ordinary 128 MiB append span; the
 inventory arm uses a pressured 16 MiB member. Neither arm changes a receipt
 selector or removes physical power.
 
+Use `--raw-span-cold-repair` with `--ordinary-ublk-fence` to open a pool
+with one span selector erased. Erase the observed survivor after the real
+ublk attachment is serving but before its first mutation. The original
+descriptor must report `EIO` and keep its already acknowledged data readable;
+neither selector may be reconstructed. After a whole-VM cut, a new owner must
+refuse to attach without changing the image. An independent one-copy control
+repairs and accepts a new durable write on that same attachment; a fresh boot
+checks the new write, existing live data, and retained snapshot.
+
 Also add `--raw-inventory-receipt-fence` to replace one canonical receipt
 selector with an authentic preceding copy at the live inventory predecessor
 read. The owner must report `ReopenRequired`; flush and write must return
