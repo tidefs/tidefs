@@ -54,3 +54,6 @@ reclamation of conflicting state. No foreground speedup is claimed.
 | CLI binary | `f71382221f392ed58461d7bc89990ca2ac1062145aa83a570601f13d2eeb080e` |
 | Library test log | `a280a47c4a80070b06295f1bfdc0e69b67dd1fc6afcbb86a04f2fc3f9917f8c1` |
 | Mounted result rows | `51c3f6a51e829dea6b4ea65f6a0581e4f2358253040162bdce6bfa15e7ec37c9` |
+
+The [extent-map follow-up](REPLAY-EXTENT-MAPS.md) narrows the allocator
+candidate without changing the collision bound.

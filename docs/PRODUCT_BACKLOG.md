@@ -12537,10 +12537,10 @@ The held-append tests and all three unchanged four-client runs verified
 exact data after reopen. This fixes request admission, not performance;
 see the [rerun](../validation/performance/hosted-ec/RESULT.md#writable-open-follow-up).
 
-**Taken — snajpagent, replay extent maps:** clone or rebuild only the
-extent maps touched by replay, preserving the global locator floor and
-refusal semantics. Check the exact mounted recovery carrier on disposable
-media.
+**Replay extent maps, private candidate:** clone or rebuild only the maps
+touched by replay. A Linux FUSE import changed one map and preserved 48
+untouched maps and their data. Cold replay still scans for the locator floor.
+See the [locality and recovery checks](../validation/performance/hosted-ec/REPLAY-EXTENT-MAPS.md).
 
 **Replay collision budget, private candidate:** sixteen identity advances
 can recover; an occupied seventeenth candidate refuses writable import
