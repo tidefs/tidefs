@@ -7633,8 +7633,16 @@ impl VfsEngine for VfsLocalFileSystem {
         flags: u32,
         _ctx: &RequestCtx,
     ) -> std::result::Result<EngineFileHandle, Errno> {
-        if open_flags_allow_write(flags) || flags & O_TRUNC != 0 {
-            self.ensure_mounted_mutation_allowed("open writable mounted file handle")?;
+        if flags & O_TRUNC != 0 {
+            self.ensure_mounted_mutation_allowed("truncate on open")?;
+        } else if open_flags_allow_write(flags) {
+            // Registering an existing handle reserves no media and does not
+            // change the selected namespace. The actual write still enters
+            // through its own admission checks.
+            self.fs
+                .borrow()
+                .ensure_detached_authority("open writable mounted file handle")
+                .map_err(|error| map_errno(&error))?;
         }
         if self.read_only && (open_flags_allow_write(flags) || flags & O_TRUNC != 0) {
             return Err(Errno::EROFS);
