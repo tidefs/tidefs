@@ -3340,6 +3340,11 @@ copies, not the kernel input buffer, clean cache, ordinary buffered
 writeback, or total node memory. No performance claim; the runtime
 remains private.
 
+**Taken — snajpagent, host provider restart custody:** refuse a new
+provider at the same runtime directory while an imported Pool still
+holds the prior provider generation. Verify both crash and reopen on
+mounted disposable media; no live policy reload.
+
 **Detached node slot identity, private candidate:** `3cb59277e` pins
 the configured slot files at provider startup. Mounted admission
 checks the exact file identity before locking it; the frame and
