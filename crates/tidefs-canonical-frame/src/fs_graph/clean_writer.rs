@@ -520,6 +520,7 @@ impl<P: ExclusiveMember> CleanWriter<P> {
                 g,
                 edits: &edits,
                 insert: false,
+                graft: None,
                 removed: &[],
                 hash: &hash,
             }
@@ -894,6 +895,9 @@ struct IndexEdit<'a, H> {
     g: NonZeroU64,
     edits: &'a [Option<leaf_wire::Edge>],
     insert: bool,
+    // During growth the old manifest becomes the base-zero child at
+    // its original level. Its payload is reused, not its manifest key.
+    graft: Option<(Node, leaf_wire::Edge)>,
     removed: &'a [u64],
     hash: &'a H,
 }
@@ -913,6 +917,8 @@ impl<H: Fn(&[u8]) -> [u8; 32]> IndexEdit<'_, H> {
         batch: &mut Batch<'_, impl ExclusiveMember>,
     ) -> Result<(Option<leaf_wire::Edge>, usize), GraphError> {
         let (page, rest) = pages.split_first_mut().ok_or(GraphError::Workspace)?;
+        let graft_here = self.graft.filter(|(prior, _)| node == *prior);
+        let old = old.or(graft_here.map(|(_, edge)| edge));
         let bytes = if let Some(old) = old {
             Some(read_payload(
                 &old,
@@ -986,6 +992,29 @@ impl<H: Fn(&[u8]) -> [u8; 32]> IndexEdit<'_, H> {
             kept += stride;
         }
         len = kept;
+        if self
+            .graft
+            .is_some_and(|(prior, _)| node.base == 0 && node.level > prior.level)
+        {
+            // Every level above the old manifest starts with an empty
+            // page. Seed its first row before merging new sibling paths.
+            if old.is_some() {
+                return Err(GraphError::InvalidGraph);
+            }
+            let left = Node {
+                level: node.level - 1,
+                base: 0,
+            };
+            let (edge, changes) = self.rewrite(left, false, None, rest, scratch, batch)?;
+            updated += changes;
+            if let Some(edge) = edge {
+                let stride = tree.stride();
+                page[header..header + 8].copy_from_slice(&left.wire().to_le_bytes());
+                page[header + 8..header + stride].copy_from_slice(&leaf_wire::encode_ref(&edge));
+                count = 1;
+                len = header + stride;
+            }
+        }
         if self.insert {
             let stride = tree.stride();
             let mut last = None;
@@ -1025,7 +1054,12 @@ impl<H: Fn(&[u8]) -> [u8; 32]> IndexEdit<'_, H> {
         if count == 0 {
             return Ok((None, updated));
         }
-        if updated == 0 && !manifest {
+        if updated == 0
+            && !manifest
+            && !self
+                .graft
+                .is_some_and(|(prior, _)| node.base == 0 && node.level >= prior.level)
+        {
             return Err(GraphError::InvalidGraph);
         }
         page[..header].copy_from_slice(&row_err(tree.header(count))?);

@@ -150,3 +150,10 @@ an in-capacity write past the old index span through the native block
 device, and requires `EOPNOTSUPP`. It then checks all blocks and the
 unchanged digest before and after reopening through ublk. This profile
 is a negative baseline, not a passing product gate.
+
+Use `--profile native-height-cut` to verify index growth. The native
+writer checkpoints a write past the old index span. The fixture checks
+all blocks, unloads the driver, and opens the exact grown root again.
+It then cuts the VM after a second acknowledged write and verifies all
+blocks through ublk. `--profile native-height-mixed-cut` also zeroes a
+block in the old subtree in the same window that grows the index.
