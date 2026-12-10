@@ -3849,6 +3849,14 @@ Trace summary SHA-256 before/after:
 `ecedf98f4a233f99d440defda301b812103b5a0d2be5859e972ac67eefe1a4f9` /
 `b77cbee650afb968649e108d63122d367bc494cc89eaf662013a2bd9fc0c185e`.
 
+**Taken — session three, one barrier for the raw Store commit anchor and usage.**
+On a plain direct raw singleton, test whether the same Store sync can seal
+its commit anchor and immediately following accounting append together.
+Keep the exact frontier, raw selector checks, and error reporting. Compare
+the actual singleton FUSE fsync path, with cold bytes and usage checks. This
+does not change filesystem accounting selection, dependency prepare, or
+mirror handoff ordering.
+
 **Reuse one synchronous raw accounting append.**
 After the raw commit anchor, one successful accounting record can cover the
 trailing member `fsync`. Reuse requires the exact next append sequence on the
