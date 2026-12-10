@@ -968,6 +968,10 @@ gap it waited. The block read did not reply early. Direct reads and reopen
 verified exact bytes. Fully masked slices, wider gaps, and multiple edits
 on one side still use the guarded path.
 
+**Taken — mounted ublk pinned reads across a two-block leaf gap (snajpagent):**
+keep both allocations pinned and leave three-block gaps on the guarded path.
+Check exact holes, pending writes, and reopen through Linux ublk.
+
 **Mounted ublk reads disjoint from pending edits:** in the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
 FUSE synced during a held member read that stopped immediately before a
