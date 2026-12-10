@@ -4765,6 +4765,12 @@ and orderly export, not device loss, degraded writes or power loss.
 NAR `sha256-06Tblq3So0ltH9i6TefbcSf6i5qTHoYOQyVTL8sojRU=`,
 evidence SHA-256 `0cd709f84d5a9021a350003c62e008e65a42a4d877baa25bb1bd28d3d1cc035f`.
 
+**Taken — release integration (b851), local named dataset identity.**
+Exercise destroy and same-name recreation through installed local filesystem
+and volume commands, with a fresh ID on creation and an unchanged ID on
+rename. This covers ordinary local named datasets, not snapshot/clone IDs,
+clustered creation, or ongoing mount/ublk stop work.
+
 **Installed recovery from interrupted Pool label zeroing.** The installed
 `tidefs/tidefs@601acd9ce` baseline lost all discovery labels after a process
 cut at the first primary zeroing sync. Import stayed closed without writes,
