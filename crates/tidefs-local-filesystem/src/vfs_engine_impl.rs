@@ -164,13 +164,6 @@ fn map_errno(err: &FileSystemError) -> Errno {
     }
 }
 
-fn dataset_path_is_same_or_ancestor(candidate: &str, mounted_path: &str) -> bool {
-    candidate == mounted_path
-        || mounted_path
-            .strip_prefix(candidate)
-            .is_some_and(|suffix| suffix.starts_with('/'))
-}
-
 // ── VfsLocalFileSystem ────────────────────────────────────────────────────
 
 /// VfsEngine adapter wrapping `PoolDatasetOwner` with interior mutability.
@@ -1342,11 +1335,10 @@ impl VfsLocalFileSystem {
         &self,
         request: &LivePoolAdminRequest,
     ) -> std::result::Result<LivePoolAdminResponse, Errno> {
-        let mounted_access_readonly_target =
-            self.live_mounted_access_readonly_change_target(request);
         if Self::live_admin_request_mutates_mounted_state(request) {
             if let Err(error) = self.ensure_mounted_mutation_allowed("administer mounted pool") {
-                if let Some(mounted_path) = mounted_access_readonly_target {
+                if let Some(mounted_path) = self.live_mounted_access_readonly_change_target(request)
+                {
                     return Ok(live_admin_error(
                         1,
                         format!(
@@ -1478,9 +1470,10 @@ impl VfsLocalFileSystem {
         if property != tidefs_dataset_properties::ACCESS_READONLY_PROPERTY_NAME {
             return None;
         }
-        let fs = self.fs.borrow();
-        dataset_path_is_same_or_ancestor(name, fs.mounted_dataset_path())
-            .then(|| fs.mounted_dataset_path().to_string())
+        self.fs
+            .borrow()
+            .attached_filesystem_under(name)
+            .map(str::to_owned)
     }
 
     fn live_admin_request_mutates_mounted_state(request: &LivePoolAdminRequest) -> bool {
@@ -2671,19 +2664,15 @@ impl VfsLocalFileSystem {
         };
         let path = name;
         let mut fs = self.fs.borrow_mut();
-        let mounted_path = fs.mounted_dataset_path();
-        let targets_mounted_access = dataset_path_is_same_or_ancestor(path, mounted_path);
-        if prop_name == tidefs_dataset_properties::ACCESS_READONLY_PROPERTY_NAME
-            && targets_mounted_access
-        {
-            return live_admin_error(
-                1,
-                format!(
-                    "{object_label} set: access.readonly for mounted dataset '{mounted_path}' or its ancestry cannot change live; unmount and set or clear the property offline before remounting"
-                ),
-            );
-        }
         if prop_name == tidefs_dataset_properties::ACCESS_READONLY_PROPERTY_NAME {
+            if let Some(mounted_path) = fs.attached_filesystem_under(path) {
+                return live_admin_error(
+                    1,
+                    format!(
+                        "{object_label} set: access.readonly for mounted dataset '{mounted_path}' or its ancestry cannot change live; unmount and set or clear the property offline before remounting"
+                    ),
+                );
+            }
             if let Err(err) = fs.pool_runtime().ensure_volume_export_lineage_inactive(
                 path,
                 "setting access.readonly on its dataset or an ancestor",

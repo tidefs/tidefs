@@ -3873,6 +3873,20 @@ impl PoolDatasetOwner {
             || self.parked_filesystems.contains_key(dataset.as_bytes())
     }
 
+    /// Find a mounted filesystem affected by changing this catalog path.
+    /// Both the selected engine and parked engines are live attachments.
+    fn attached_filesystem_under(&self, ancestor: &str) -> Option<&str> {
+        std::iter::once(self.filesystem.as_ref())
+            .chain(self.parked_filesystems.values().map(Box::as_ref))
+            .map(|engine| engine.mounted_dataset_path.as_str())
+            .find(|path| {
+                *path == ancestor
+                    || path
+                        .strip_prefix(ancestor)
+                        .is_some_and(|suffix| suffix.starts_with('/'))
+            })
+    }
+
     fn attach_filesystem_engine(
         &mut self,
         path: &str,
@@ -4440,16 +4454,7 @@ impl PoolDatasetOwner {
     /// Atomically rename one canonical Pool dataset and its direct snapshots.
     pub fn rename_pool_dataset(&mut self, old_path: &str, new_path: &str) -> Result<DatasetId> {
         self.ensure_mutation_allowed("rename Pool dataset")?;
-        if std::iter::once(self.filesystem.as_ref())
-            .chain(self.parked_filesystems.values().map(Box::as_ref))
-            .any(|engine| {
-                let path = engine.mounted_dataset_path.as_str();
-                path == old_path
-                    || path
-                        .strip_prefix(old_path)
-                        .is_some_and(|suffix| suffix.starts_with('/'))
-            })
-        {
+        if self.attached_filesystem_under(old_path).is_some() {
             return Err(FileSystemError::Unsupported {
                 operation: "rename Pool dataset",
                 reason: "unmount the target filesystem and its children before renaming",
