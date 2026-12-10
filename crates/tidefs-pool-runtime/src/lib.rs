@@ -3541,7 +3541,7 @@ impl PoolVolume {
 
     /// Select up to two committed payloads. A read may cross one leaf boundary
     /// with one allocation on each side, at most one hole block between them,
-    /// and one edit that does not mask either complete slice.
+    /// and at most one edit per slice without masking either complete slice.
     /// Up to three edits can replace blocks in a single allocation. A lone
     /// leading edit can also supply a block before an allocation in that leaf.
     /// Mapping I/O still runs under the owner; other shapes use read_blocks.
@@ -3666,7 +3666,7 @@ impl PoolVolume {
         let mut right_edits = self.dirty_ranges.get(&(chunk + 1)).into_iter()
             .flat_map(|leaf| leaf.edits.range(..(right_len / BLOCK) as u16));
         let right_edit = right_edits.next();
-        if right_edits.next().is_some() || (left_edit.is_some() && right_edit.is_some()) {
+        if right_edits.next().is_some() {
             return Ok(None);
         }
         let Some(next) = self.export_read_spans(pool, chunk + 1)? else { return Ok(None); };
@@ -3678,18 +3678,23 @@ impl PoolVolume {
         {
             return Ok(None);
         }
-        let edit = match (left_edit, right_edit) {
-            (Some((block, _)), None) if left_end - within == BLOCK
-                || usize::from(*block) * BLOCK >= left_end => return Ok(None),
-            (None, Some((block, _))) if right_len - right_start == BLOCK
-                || usize::from(*block) * BLOCK < right_start => return Ok(None),
-            (Some(edit), None) => Some(StagedReplacement::from_edit(start, edit)),
-            (None, Some(edit)) => {
-                let mut patch = StagedReplacement::from_edit(0, edit);
-                patch.offset += first_len;
-                Some(patch)
-            }
-            _ => None,
+        if left_edit.is_some_and(|(block, _)| {
+            left_end - within == BLOCK || usize::from(*block) * BLOCK >= left_end
+        }) || right_edit.is_some_and(|(block, _)| {
+            right_len - right_start == BLOCK || usize::from(*block) * BLOCK < right_start
+        }) {
+            return Ok(None);
+        }
+        let left_patch = left_edit.map(|edit| StagedReplacement::from_edit(start, edit));
+        let right_patch = right_edit.map(|edit| {
+            let mut patch = StagedReplacement::from_edit(0, edit);
+            patch.offset += first_len;
+            patch
+        });
+        let edit = match (left_patch, right_patch) {
+            (Some(first), second) => Some(StagedReadEdit::Replace { first, second, third: None }),
+            (None, Some(first)) => Some(StagedReadEdit::Replace { first, second: None, third: None }),
+            (None, None) => None,
         };
         let (Some(left_key), Some(right_key)) =
             (volume_span_read_binding(left), volume_span_read_binding(right))
@@ -3703,7 +3708,7 @@ impl PoolVolume {
         let second = usize::from(right.offset) * BLOCK;
         Ok(Some(PreparedLocalVolumeRead {
             _volume: self,
-            edit: edit.map(|first| StagedReadEdit::Replace { first, second: None, third: None }),
+            edit,
             read: VolumeReadPlan {
                 plan,
                 first: first..first + left_end - within,
@@ -8326,8 +8331,11 @@ mod tests {
         volume.zero_blocks(&pool, boundary - 1, 1).unwrap();
         let read = volume.prepare_local_export_read(&pool, boundary - 2, 3).unwrap().unwrap();
         assert_eq!(read.read().unwrap().unwrap(), [[1; BLOCK], [0; BLOCK], [3; BLOCK]].concat());
-        assert!(volume.prepare_local_export_read(&pool, boundary - 2, 4).unwrap().is_none());
+        let read = volume.prepare_local_export_read(&pool, boundary - 2, 4).unwrap().unwrap();
+        assert_eq!(read.read().unwrap().unwrap(), [[1; BLOCK], [0; BLOCK], [3; BLOCK], [5; BLOCK]].concat());
         assert!(volume.prepare_local_export_read(&pool, boundary - 1, 2).unwrap().is_none());
+        volume.write_blocks(&pool, boundary - 2, &[6; BLOCK]).unwrap();
+        assert!(volume.prepare_local_export_read(&pool, boundary - 2, 3).unwrap().is_none());
     }
 
     #[test]

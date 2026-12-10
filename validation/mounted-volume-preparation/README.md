@@ -148,8 +148,13 @@ and reopen for each row.
 Use `block-read-leaves-dirty` on the baseline and
 `block-read-leaves-dirty-overlap` on the candidate for a pending overwrite
 on the right. `block-read-leaves-zero-overlap` tests a tombstone on the
-left. A second edit (`block-read-leaves-two-edits`) still makes FUSE wait.
-`block-read-leaves-dirty-plain` checks the overwrite without the interposer.
+left. `block-read-leaves-dirty-plain` checks the overwrite without the interposer.
+
+Use `block-read-leaves-two-edits` on the baseline and
+`block-read-leaves-two-edits-overlap` on the candidate for a left tombstone
+and a right overwrite. `block-read-leaves-same-side` still waits when both
+edits are on the left. `block-read-leaves-two-edits-plain` checks the same
+range without the interposer.
 
 Run `cold-clean-serial` on the baseline and `cold-clean-overlap` on the
 candidate. A block client flushes a volume with no pending edits; the child
