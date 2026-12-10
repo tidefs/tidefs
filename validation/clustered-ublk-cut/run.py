@@ -137,9 +137,9 @@ def stage(opts, report, tmp):
     cli_runtime = paths(opts.cli)
     for lib in cli_runtime:
         stage_runtime(lib)
-    if opts.seed_install_interrupt:
+    if opts.seed_install_interrupt or opts.member_rebuild:
         tool = shutil.which('strace')
-        require(tool is not None, '--seed-install-interrupt requires strace')
+        require(tool is not None, 'interrupted seed installation or member rebuild requires strace')
         tracer = Path(tool).resolve()
         shutil.copyfile(tracer, base / 'bin/strace')
         (base / 'bin/strace').chmod(0o755)
@@ -345,7 +345,7 @@ class Lab:
         self.dropped_isolated = Counter()
         self.disks = {p: p.stat().st_ino for p in opts.out.glob('*.raw')}
 
-    def spawn(self, slot, mode, source=0):
+    def spawn(self, slot, mode, source=0, journal=''):
         require(slot not in self.vm, 'a disk already has a running VM')
         successor_probe = mode == 'after-issue-cut' and self.opts.successor_read_probe_cut
         guest, switch = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
@@ -358,7 +358,7 @@ class Lab:
                     '-serial', 'stdio', '-no-reboot', '-kernel', str(self.opts.kernel),
                     '-initrd', str(self.tmp / f'boot-{slot}.gz'), '-append',
                     f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 net.ifnames=0 tfs_mode={mode} '
-                    f'tfs_source={source} tfs_successor_probe={int(successor_probe)}',
+                    f'tfs_source={source} tfs_successor_probe={int(successor_probe)} tfs_journal={journal}',
                     '-netdev', f'socket,id=n,fd={guest.fileno()}',
                     '-device', f'virtio-net-pci,netdev=n,mac={self.mac[slot].hex(":")}' ]
             for i, path in enumerate([self.opts.out / f'state-{slot}.raw'] +
@@ -366,7 +366,7 @@ class Lab:
                 require(path.stat().st_ino == self.disks[path], 'test disk replaced')
                 args += ['-drive', f'if=none,id=d{i},file={path},format=raw,cache=none',
                          '-device', f'virtio-blk-pci,drive=d{i},serial=cut-{i}']
-            if mode in ('create', 'seed-interrupt'):
+            if mode in ('create', 'seed-interrupt', 'rebuild-cut'):
                 args += ['-drive', f'if=none,id=seed,file={self.tmp / "seed.img"},format=raw,readonly=on',
                          '-device', 'virtio-blk-pci,drive=seed,serial=cut-seed']
             serial_input = mode in ('source', 'read-cut', 'read-leader-cut', 'read-minority',
@@ -467,7 +467,7 @@ class Lab:
         src, dst, _, payload = tcp
         successor = 5 if (self.opts.writer_handoff or self.opts.return_recovery or
                           self.opts.planned_recall or self.opts.roster_drift or
-                          self.opts.holder_retirement) else 8 if self.opts.issue_cut else 7
+                          self.opts.holder_retirement or self.opts.member_rebuild) else 8 if self.opts.issue_cut else 7
         if slot == successor and dest <= 3 and dst == 19202 and offers_alpn(payload, b'tidefs-write/1'):
             self.successor_write_calls.add((dest, src))
 
@@ -649,7 +649,7 @@ class Lab:
                             if self.opts.minority_write or self.opts.writer_leader_cut:
                                 self.observe_write_call(slot, dest, tcp)
                             if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.planned_recall or
-                                self.opts.roster_drift or self.opts.holder_retirement or self.opts.issue_cut or self.opts.handoff or self.opts.source_return or self.opts.idle_reader_return or
+                                self.opts.roster_drift or self.opts.holder_retirement or self.opts.member_rebuild or self.opts.issue_cut or self.opts.handoff or self.opts.source_return or self.opts.idle_reader_return or
                                     self.opts.minority_read or self.opts.source_reply_cut or self.opts.sink_ready_cut or
                                     self.opts.fragment_recall):
                                 self.observe_successor_write(slot, dest, tcp)
@@ -808,6 +808,45 @@ def holder_retirement(lab, votes, elected):
     print('PASS: retired exact holder remained denied across voter restart; other holder recovered exact blocks', flush=True)
 
 
+def member_rebuild(lab, votes, slot):
+    journal, = [m[1] for l in lab.lines[slot]
+                if (m := re.fullmatch(rf'cluster voter {slot}: journal ID ([0-9a-f]{{64}})', l))]
+    lab.spawn(4, 'write')
+    lab.wait('exact original write and return', lambda: 4 not in lab.vm, 120, holders=(4,))
+    require(lab.has(4, 'CUT-EXACT read 2 ') and lab.has(4, 'CUT-HOLDER-DONE write'), 'no original data')
+    for voter in votes:
+        lab.take_down(voter, cut=True)
+
+    # Replace only the member disk. Keep the original journal disk and inode.
+    member = lab.opts.out / f'pool-{slot}.raw'
+    member.rename(lab.opts.out / f'lost-member-{slot}.raw')
+    with member.open('xb') as f:
+        f.truncate(lab.opts.member_mib << 20)
+    lab.disks[member] = member.stat().st_ino
+    lab.spawn(slot, 'rebuild-cut', journal=journal)
+    lab.wait('invalid journal refusal and interrupted offline rebuild',
+             lambda: slot not in lab.vm, 90, holders=(slot,))
+    require(lab.has(slot, 'CUT-REBUILD-REFUSALS') and lab.has(slot, 'CUT-MEMBER-rebuild-cut'),
+            'no rebuild refusal and cut evidence')
+    lab.spawn(slot, 'rebuild-resume', journal=journal)
+    lab.wait('offline replay on new kernel', lambda: slot not in lab.vm, 90, holders=(slot,))
+    require(lab.has(slot, 'CUT-MEMBER-rebuild-resume'), 'no offline replay receipt')
+
+    # The rebuilt voter is needed for this majority: the third voter stays down.
+    majority = (slot, next(v for v in votes if v != slot))
+    for voter in majority:
+        lab.spawn(voter, 'reopen')
+    lab.wait('new majority includes rebuilt voter',
+             lambda: all(lab.has(v, 'holder service on') for v in majority) and
+             any(lab.has(v, 'confirmed a fresh majority') for v in majority), 90)
+    require(lab.has(slot, f'journal ID {journal}'), 'rebuild acquired a different journal identity')
+    lab.spawn(5, 'write-after-recovery')
+    lab.wait('distinct writer reads the old bytes, writes and returns', lambda: 5 not in lab.vm, 120, holders=(5,))
+    check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
+    require(len(lab.boot_ids) == 9, 'missing independent kernel restart')
+    print('PASS: offline member rebuild kept original voter journal and recovered exact blocks', flush=True)
+
+
 def roster_drift(lab, votes):
     lab.spawn(4, 'write')
     lab.wait('exact original write and return', lambda: 4 not in lab.vm, 120, holders=(4,))
@@ -959,6 +998,9 @@ def run(opts, tmp):
         require(all(lab.has(s, 'CUT-SEED-INSTALLED') for s in votes),
                 'each voter must install and reopen its seed before enrollment')
         original_leader = leader()
+        if opts.member_rebuild:
+            member_rebuild(lab, votes, original_leader)
+            return
         if opts.holder_retirement:
             holder_retirement(lab, votes, original_leader)
             return
@@ -1675,6 +1717,8 @@ def main():
                         help='refuse altered holder role and service incarnation on an enrolled voter')
     parser.add_argument('--holder-retirement', action='store_true',
                         help='retire a drained holder, restart all voters and reject the retired identity')
+    parser.add_argument('--member-rebuild', action='store_true',
+                        help='cut and resume offline rebuild of the original voter on a blank replacement member')
     parser.add_argument('--issue-cut', action='store_true', help='drop the queued writer reply after both RXE grants return')
     parser.add_argument('--reader-control-cut', action='store_true', help='also restore reader-to-voter control on the same warm attachment')
     parser.add_argument('--read-probe-cut', action='store_true', help='interrupt voter confirmation during a warm ublk read')
@@ -1823,15 +1867,16 @@ def main():
                        if type(value) is bool and value and name != 'seed_install_interrupt'}
         require(not conflicting and not opts.rxe_root and opts.reader_host_ram == 'none',
                 '--seed-install-interrupt is a separate provisioning check')
-    if opts.return_recovery or opts.roster_drift or opts.holder_retirement:
-        selected = ('holder_retirement' if opts.holder_retirement else
-                    'roster_drift' if opts.roster_drift else 'return_recovery')
+    offline_check = next((name for name in ('return_recovery', 'roster_drift', 'holder_retirement', 'member_rebuild')
+                          if getattr(opts, name)), None)
+    if offline_check:
+        selected = offline_check
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name != selected}
         require(opts.blocks == 2 and not conflicting and not opts.rxe_root and
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 f'--{selected.replace("_", "-")} requires --blocks 2 without other scenarios or RXE')
-    opts.guests = (1 if opts.seed_install_interrupt else 5 if opts.minority_write or opts.writer_handoff or opts.return_recovery or opts.planned_recall or opts.roster_drift or opts.holder_retirement else 8 if opts.issue_cut else
+    opts.guests = (1 if opts.seed_install_interrupt else 5 if opts.minority_write or opts.writer_handoff or opts.planned_recall or offline_check else 8 if opts.issue_cut else
                    7 if opts.same_dataset_peer_ram or opts.idle_reader_return or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')

@@ -107,7 +107,7 @@ if [ "$mode" = source ] || [ "$source" != 0 ]; then
     ibv_devinfo -d rxe0 | grep PORT_ACTIVE || fail 'RXE provider inactive'
 fi
 case "$mode" in
-create|seed-interrupt|reopen|reopen-minority|source|reject-roster|reordered-roster)
+create|seed-interrupt|reopen|reopen-minority|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume)
     [ -b /dev/vdb ] || fail pool-disk
     if [ "$mode" = create ] || [ "$mode" = seed-interrupt ]; then
         [ -b /dev/vdc ] || fail offline-seed-disk
@@ -165,6 +165,45 @@ create|seed-interrupt|reopen|reopen-minority|source|reject-roster|reordered-rost
     voter() { exec tidefsctl cluster volume-voter "$@" --slot "$slot" \
         --deployment "$deployment" --state-dir /state/private/voter --devices /dev/vdb \
         --private-key /cert/peer.key --holder-service-key /cert/service.key; }
+    if [ "$mode" = rebuild-cut ] || [ "$mode" = rebuild-resume ]; then
+        for word in $(cat /proc/cmdline); do
+            case "$word" in tfs_journal=*) journal=${word#*=};; esac
+        done
+        [ "${#journal}" = 64 ] || fail 'missing original journal ID'
+        journal_hash() { busybox sha256sum /state/private/voter/image /state/private/voter/entries; }
+        journal_hash >/journal.before || fail 'read surviving journal'
+        if [ "$mode" = rebuild-cut ]; then
+            tidefsctl cluster volume-install-seed tidecutseed/test --source /dev/vdc \
+                --seed-report /seed-report.json --target-device /dev/vdb >/installed || fail 'install replacement seed'
+            busybox sha256sum /dev/vdb >/member.before || fail 'hash replacement seed'
+            rc=0
+            (voter --rebuild-member 0000000000000000000000000000000000000000000000000000000000000000) >/refusal 2>&1 || rc=$?
+            [ "$rc" = 1 ] && grep -Fq 'does not match the recorded journal ID' /refusal || { cat /refusal; fail 'wrong rebuild journal ID'; }
+            mv /state/private/voter /state/private/held || fail 'hold journal aside'
+            rc=0
+            (voter --rebuild-member "$journal") >/refusal 2>&1 || rc=$?
+            [ "$rc" = 1 ] && grep -Fq 'No such file or directory' /refusal || { cat /refusal; fail 'rebuild without journal'; }
+            [ ! -e /state/private/voter ] || fail 'rebuild created replacement journal'
+            mv /state/private/held /state/private/voter || fail 'restore original journal path'
+            busybox sha256sum -c /member.before || fail 'refusal changed the seed'
+            echo 'CUT-REBUILD-REFUSALS'
+            rc=0
+            strace -o /rebuild.trace -P /dev/vdb -e trace=fsync,fdatasync \
+                -e inject=fsync:signal=SIGKILL:when=1 \
+                tidefsctl cluster volume-voter --rebuild-member "$journal" --slot "$slot" \
+                --deployment "$deployment" --state-dir /state/private/voter --devices /dev/vdb \
+                --private-key /cert/peer.key --holder-service-key /cert/service.key >/rebuild.out 2>&1 || rc=$?
+            cat /rebuild.trace /rebuild.out
+            [ "$rc" = 137 ] && grep -Fq 'killed by SIGKILL' /rebuild.trace || fail 'did not cut rebuild at member sync'
+        else
+            (voter --rebuild-member "$journal") >/rebuild.out 2>&1 || { cat /rebuild.out; fail 'resume rebuild'; }
+            cat /rebuild.out
+            grep -Eq "^Rebuilt slot $slot through local committed index [1-9][0-9]*; no voter started and no quorum checked\.$" /rebuild.out || fail 'no offline receipt'
+        fi
+        journal_hash >/journal.after && busybox cmp /journal.before /journal.after || fail 'rebuild changed journal bytes'
+        echo "CUT-MEMBER-$mode"
+        poweroff -f
+    fi
     if [ "$mode" = reject-roster ]; then
         fingerprint() { busybox sha256sum /state/private/voter/image /state/private/voter/entries /dev/vdb; }
         fingerprint >/before || fail 'fingerprint before mismatched roster'
