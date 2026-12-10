@@ -4597,6 +4597,10 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
+**Taken — snajpagent, supervised serial rebake carrier:** exercise the
+signed single-chunk replacement through a live Linux FUSE owner before
+considering an operator command. Keep the driver off the release path.
+
 The [mounted rebake install design](design/foreground-storage-redesign.md#install-the-sealed-successor-before-replying-to-the-mounted-caller)
 specifies one supervised serial move. The owner prepares a bounded install
 before selection, applies it after the Runtime seal, and only then replies.
