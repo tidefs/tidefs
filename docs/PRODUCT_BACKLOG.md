@@ -1328,6 +1328,15 @@ Paired run log SHA-256:
 Control profile log SHA-256:
 `9f2f66d8b4d7fac67e1767c4eb56fa52ec56f353851aee38eea1d877f6ca0de3`.
 
+**Taken — session three, wide-directory predecessor retirement.** Use the
+predecessor positions already looked up during authenticated successor
+validation to identify dropped metadata, rather than looking up every old
+key again in the successor. This is the filesystem staging/reclaim boundary
+in `persistence.rs`, not Pool selection, raw retirement or snapshot policy.
+A retained key is not proof of matching bytes. Keep staged-payload validation
+and snapshot protection unchanged; measure the effect on actual FUSE
+`fsyncdir` and verify the acknowledged namespace after owner loss.
+
 **Completed — reuse inode encoding scratch during manifest staging.**
 The same encoder replaces the previous inode's bytes in a transaction-local
 buffer. Inherited rows still require a matching digest of the current
