@@ -514,3 +514,20 @@ Proof.
   intro Hole. unfold partial_chunk_byte.
   destruct ((start <=? i) && (i <? start + len))%bool; auto.
 Qed.
+
+(* One split, two independently verified predecessors: a zero left chunk
+   and an exact live birth on the right. Reassembly uses the guarded byte
+   at every offset, including the first byte after the split. *)
+Theorem partial_hole_crossing_matches_guarded
+    split i left right captured patch start len verified live_birth :
+  left i = 0 ->
+  (verified && live_birth)%bool = true ->
+  (verified = true -> live_birth = true -> captured i = right i) ->
+  partial_chunk_byte (fun j => if j <? split then 0 else captured j) patch start len i =
+  partial_chunk_byte (fun j => if j <? split then left j else right j) patch start len i.
+Proof.
+  intros Hole Live Exact. apply andb_true_iff in Live as [Read Birth].
+  unfold partial_chunk_byte.
+  destruct ((start <=? i) && (i <? start + len))%bool; auto.
+  destruct (i <? split); auto.
+Qed.

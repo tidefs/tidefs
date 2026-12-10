@@ -896,12 +896,13 @@ impl<'a> MountedContentReadAuthority<'a> {
         })
     }
 
-    pub(crate) fn capture_chunk_predecessor(
+    pub(crate) fn capture_chunk_predecessors(
         &self,
         inode: InodeId,
         base: &InodeRecord,
         index: u64,
-    ) -> Result<Option<CapturedChunkPredecessor>> {
+        crossing: bool,
+    ) -> Result<Option<(CapturedChunkPredecessor, Option<CapturedChunkPredecessor>)>> {
         let ContentLayout::Chunked(layout) = self.read_layout(inode, base)? else {
             return Ok(None);
         };
@@ -909,8 +910,33 @@ impl<'a> MountedContentReadAuthority<'a> {
         if layout.chunk_size != grain {
             return Ok(None);
         }
-        let chunk_len = content_chunk_len(grain, base.size, index)? as usize;
-        let Some(reference) = find_chunk_in_manifest(&layout, index).filter(|row| !row.is_hole()) else {
+        if crossing {
+            // Choose both predecessors from the same verified manifest.
+            if !self.pool.has_single_raw_checkpoint_inventory()
+                || find_chunk_in_manifest(&layout, index).is_some_and(|r| !r.is_hole())
+                || find_chunk_in_manifest(&layout, index + 1).is_none_or(ContentChunkRef::is_hole)
+            {
+                return Ok(None);
+            }
+            let Some(right) = self.capture_chunk_from_layout(inode, &layout, index + 1, true)? else {
+                return Ok(None);
+            };
+            let hole = CapturedChunkPredecessor::Hole { index, len: grain as usize };
+            return Ok(Some((hole, Some(right))));
+        }
+        Ok(self.capture_chunk_from_layout(inode, &layout, index, false)?.map(|chunk| (chunk, None)))
+    }
+
+    fn capture_chunk_from_layout(
+        &self,
+        inode: InodeId,
+        layout: &ContentManifestObject,
+        index: u64,
+        lease_only: bool,
+    ) -> Result<Option<CapturedChunkPredecessor>> {
+        let grain = layout.chunk_size;
+        let chunk_len = content_chunk_len(grain, layout.file_size, index)? as usize;
+        let Some(reference) = find_chunk_in_manifest(layout, index).filter(|row| !row.is_hole()) else {
             return Ok(self.pool.has_single_raw_checkpoint_inventory()
                 .then_some(CapturedChunkPredecessor::Hole { index, len: chunk_len }));
         };
@@ -928,6 +954,9 @@ impl<'a> MountedContentReadAuthority<'a> {
             return Ok(Some(CapturedChunkPredecessor::Materialized {
                 reference: reference.clone(), birth, payload: PredecessorChunkPayload::Leased(read),
             }));
+        }
+        if lease_only {
+            return Ok(None);
         }
         let Some((bytes, receipt)) = self.read_current_object(key)? else {
             return Ok(None);
@@ -2616,7 +2645,7 @@ pub(crate) struct PreparedFileChunks {
     batch: Vec<ChunkPayload>,
     descriptors: Vec<ChunkDescriptor>,
     zero_chunks: Vec<u64>,
-    chunk_predecessor: Option<ChunkPredecessorProof>,
+    predecessors: Option<(ChunkPredecessorProof, Option<ChunkPredecessorProof>)>,
 }
 
 struct ChunkPredecessorProof {
@@ -2715,7 +2744,7 @@ impl PreparedFileChunks {
             }
             index += 1;
         }
-        Ok(Some(Self { batch, descriptors, zero_chunks, chunk_predecessor: None }))
+        Ok(Some(Self { batch, descriptors, zero_chunks, predecessors: None }))
     }
 
     pub(crate) fn encode_tail_append(
@@ -2745,7 +2774,7 @@ impl PreparedFileChunks {
             batch: Vec::new(),
             descriptors: Vec::new(),
             zero_chunks: Vec::new(),
-            chunk_predecessor: Some(proof),
+            predecessors: Some((proof, None)),
         };
         for (index, chunk, sparse) in [(index, bytes.as_slice(), sparse), (index + 1, next, true)] {
             if chunk.is_empty() {
@@ -2765,13 +2794,46 @@ impl PreparedFileChunks {
         Ok(Some(prepared))
     }
 
-    pub(crate) fn encode_partial_chunk(
+    pub(crate) fn encode_partial_chunks(
         record: &InodeRecord,
         predecessor: CapturedChunkPredecessor,
+        right: Option<CapturedChunkPredecessor>,
         offset: u64,
         patch: &[u8],
         policy: &ContentCompressionPolicy,
     ) -> Result<Option<Self>> {
+        let grain = content_chunk_size() as usize;
+        let start = (offset % grain as u64) as usize;
+        let (first, rest) = patch.split_at(patch.len().min(grain - start));
+        if right.is_some() == rest.is_empty() {
+            return Ok(None);
+        }
+        let mut prepared = Self {
+            batch: Vec::new(), descriptors: Vec::new(), zero_chunks: Vec::new(),
+            predecessors: None,
+        };
+        // Release the right chunk's lease before the left encoder runs.
+        let right_proof = if let Some(right) = right {
+            let Some(proof) = prepared.push_partial_chunk(record, right, 0, rest, policy)? else { return Ok(None); };
+            Some(proof)
+        } else {
+            None
+        };
+        let Some(proof) = prepared.push_partial_chunk(record, predecessor, start, first, policy)? else { return Ok(None); };
+        prepared.predecessors = Some((proof, right_proof));
+        prepared.batch.reverse();
+        prepared.descriptors.reverse();
+        Ok(Some(prepared))
+    }
+
+    fn push_partial_chunk(
+        &mut self,
+        record: &InodeRecord,
+        predecessor: CapturedChunkPredecessor,
+        start: usize,
+        patch: &[u8],
+        policy: &ContentCompressionPolicy,
+    ) -> Result<Option<ChunkPredecessorProof>> {
         let (proof, mut bytes) = match predecessor {
             CapturedChunkPredecessor::Hole { index, len } => {
                 (ChunkPredecessorProof { index, materialized: None }, vec![0; len])
@@ -2781,8 +2843,6 @@ impl PreparedFileChunks {
                 (ChunkPredecessorProof { index: reference.chunk_index, materialized: Some((reference, birth)) }, bytes)
             }
         };
-        let grain = content_chunk_size();
-        let start = (offset % u64::from(grain)) as usize;
         bytes[start..start + patch.len()].copy_from_slice(patch);
         let index = proof.index;
         let zero = proof.materialized.is_none() && patch.iter().all(|&byte| byte == 0);
@@ -2790,12 +2850,12 @@ impl PreparedFileChunks {
             Err(_) if zero => return Ok(None),
             encoded => encoded?,
         };
-        Ok(Some(Self {
-            batch: vec![payload],
-            descriptors: vec![descriptor],
-            zero_chunks: if zero { vec![index] } else { Vec::new() },
-            chunk_predecessor: Some(proof),
-        }))
+        self.batch.push(payload);
+        self.descriptors.push(descriptor);
+        if zero {
+            self.zero_chunks.push(index);
+        }
+        Ok(Some(proof))
     }
 
     fn omit_zeros_over_holes(&mut self, old: &ContentManifestObject) {
@@ -3557,6 +3617,14 @@ pub(crate) fn partial_existing_chunk(grain: u32, eof: u64, next: u64, start: u64
         .then_some(index)
 }
 
+pub(crate) fn partial_chunk_crossing(grain: u32, eof: u64, next: u64, start: u64, len: usize) -> Option<u64> {
+    let grain = u64::from(grain);
+    let end = start.checked_add(len as u64)?;
+    let index = start / grain;
+    (eof == next && start % grain != 0 && len != 0 && end < eof
+        && end % grain != 0 && end / grain == index + 1).then_some(index)
+}
+
 pub(crate) fn write_mounted_content_with_patch_batch(
     request: WriteChunkedContentPatchBatch<'_, FilesystemContentWriteStore<PoolStoreMut<'_>>>,
     predecessor: &MountedPatchPredecessor,
@@ -3589,19 +3657,27 @@ pub(crate) fn write_mounted_content_with_patch_batch(
                 covered_end = end;
                 range
             });
-            let exact = match (&prepared.chunk_predecessor, request.patches) {
-                (Some(tail), [patch]) => {
-                    short_tail_append(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
-                        .or_else(|| partial_existing_chunk(grain, predecessor.file_size, size, patch.offset, patch.bytes.len()))
-                        == Some(tail.index)
-                        && match &tail.materialized {
-                            Some((reference, birth)) => {
-                                let key = content_chunk_object_key_for_version(predecessor.inode_id, reference.data_version, tail.index);
-                                find_chunk_in_manifest(old, tail.index) == Some(reference)
-                                    && request.store.current_raw_birth(key) == Some(*birth)
-                            }
-                            None => find_chunk_in_manifest(old, tail.index).is_none_or(ContentChunkRef::is_hole),
+            let exact = match (&prepared.predecessors, request.patches) {
+                (Some((first, right)), [patch]) => {
+                    let matches_live = |captured: &ChunkPredecessorProof| match &captured.materialized {
+                        Some((reference, birth)) => {
+                            let key = content_chunk_object_key_for_version(predecessor.inode_id, reference.data_version, captured.index);
+                            find_chunk_in_manifest(old, captured.index) == Some(reference)
+                                && request.store.current_raw_birth(key) == Some(*birth)
                         }
+                        None => find_chunk_in_manifest(old, captured.index).is_none_or(ContentChunkRef::is_hole),
+                    };
+                    if let Some(right) = right {
+                        partial_chunk_crossing(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
+                            == Some(first.index)
+                            && right.index == first.index + 1
+                            && first.materialized.is_none() && right.materialized.is_some()
+                            && matches_live(first) && matches_live(right)
+                    } else {
+                        short_tail_append(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
+                            .or_else(|| partial_existing_chunk(grain, predecessor.file_size, size, patch.offset, patch.bytes.len()))
+                            == Some(first.index) && matches_live(first)
+                    }
                 }
                 (Some(_), _) => false,
                 (None, _) => detached_replacement_bytes(
@@ -4509,18 +4585,18 @@ mod tests {
         let live = fs.inode(inode).unwrap();
         // A busy lease is not a reason to block while owning the Pool.
         let reader = fs.mounted_content_reader();
-        let Some(CapturedChunkPredecessor::Materialized { payload: held, .. }) = reader.capture_chunk_predecessor(inode, &committed, 2).unwrap() else {
+        let Some((CapturedChunkPredecessor::Materialized { payload: held, .. }, None)) = reader.capture_chunk_predecessors(inode, &committed, 2, false).unwrap() else {
             panic!("expected a materialized tail");
         };
         assert!(matches!(held, PredecessorChunkPayload::Leased(_)));
-        let Some(CapturedChunkPredecessor::Materialized { payload: guarded, .. }) = reader.capture_chunk_predecessor(inode, &committed, 2).unwrap() else {
+        let Some((CapturedChunkPredecessor::Materialized { payload: guarded, .. }, None)) = reader.capture_chunk_predecessors(inode, &committed, 2, false).unwrap() else {
             panic!("expected a materialized tail");
         };
         assert!(matches!(guarded, PredecessorChunkPayload::Owned(_)));
         assert_eq!(held.read().unwrap(), guarded.read().unwrap());
         for recalculate_checksum in [false, true] {
-            let Some(CapturedChunkPredecessor::Materialized { mut reference, birth, payload }) = reader
-                .capture_chunk_predecessor(inode, &committed, 2).unwrap() else {
+            let Some((CapturedChunkPredecessor::Materialized { mut reference, birth, payload }, None)) = reader
+                .capture_chunk_predecessors(inode, &committed, 2, false).unwrap() else {
                 panic!("expected a materialized tail");
             };
             assert!(matches!(payload, PredecessorChunkPayload::Leased(_)));

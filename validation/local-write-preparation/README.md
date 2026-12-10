@@ -99,9 +99,12 @@ overwrite-interior-crossing` for the guarded rewrite spanning two chunks.
 Reopen checks the whole file, including the untouched bytes on both sides.
 
 Use the encoder gate with `--extents overwrite-interior-hole` to patch a
-committed hole. `serial --extents overwrite-interior-hole-crossing` checks the
-guarded two-chunk path. `plain --extents overwrite-interior-hole-zero`
-checks that a zero-only patch leaves the hole unmapped after reopening.
+committed hole. `plain --extents overwrite-interior-hole-zero` checks that a
+zero-only patch leaves the hole unmapped after reopening. For a patch that
+crosses from a hole into data, use the actual member read gate with
+`--extents overwrite-interior-hole-crossing`: `serial` on the baseline and
+`overlap` on the candidate. Keep `overwrite-interior-crossing` as the
+guarded control with two materialized chunks.
 
 `--extents extend-sparse` writes 64 KiB at
 2 MiB after a chunk-aligned EOF. Use `serial` on the baseline and `overlap`
