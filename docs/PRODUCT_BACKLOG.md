@@ -7911,9 +7911,14 @@ No runtime change. The renewal and the existing signed serial test
 both passed on repeat. Repeat log SHA-256:
 `53ea138637082fb5568900af33ff177e52eb4463fa01512f52dba5a5c37a13dc`.
 
-**Taken — snajpagent, exact singleton rebake authority reads.** Quote
-the selected predecessor pair and receipt-generation marker without
-history. Check the combined grant and corrupt-marker refusal on Linux.
+**One singleton rebake authority check fits two exact member reads.**
+On two Linux loop runs, the read-only trial verified the generation marker
+and selected predecessor pair in 1,724 bytes without searching history.
+A short byte or read-count grant and a deferred tail refused before I/O.
+Marker corruption stopped after 288 bytes, before the pair read. This
+does not replace subsequent authority checks or change the publisher.
+Trace summary SHA-256:
+`4058693712b44de290444b68013aa1401984e9b2c1fa9ba6b9a85bd9b1dbd207`.
 
 **Clean singleton rebake can quote write ranges without member I/O.**
 On two Linux loop runs, an in-memory projection matched the ordinary
