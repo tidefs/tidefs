@@ -154,12 +154,12 @@ Proof. reflexivity. Qed.
 
 (* Managed import records the root carrier in the filesystem inventory. Its
    registered identity must match the one visible to the owner at admission.
-   Hold both inventories across replacement, preventing another carrier from
+   For removal and replacement, hold both inventories, preventing a carrier from
    being admitted before the mutation completes. *)
-Inductive ReplaceCarrier := WritableRoot | ReadOnlyRoot | OtherFilesystem.
+Inductive TopologyCarrier := WritableRoot | ReadOnlyRoot | OtherFilesystem.
 
-Definition may_replace_managed_device
-    (filesystems : list ReplaceCarrier)
+Definition managed_topology_admission
+    (filesystems : list TopologyCarrier)
     (visible serving closing failed_fs_close block_owned failed_block_close : bool) : bool :=
   match filesystems with
   | WritableRoot :: nil =>
@@ -168,19 +168,43 @@ Definition may_replace_managed_device
   | _ => false
   end%bool.
 
-Theorem managed_replacement_requires_exact_sole_writable_root
+Theorem managed_topology_requires_exact_sole_writable_root
     filesystems visible serving closing failed_fs_close block_owned failed_block_close :
-  may_replace_managed_device filesystems visible serving closing failed_fs_close
+  managed_topology_admission filesystems visible serving closing failed_fs_close
       block_owned failed_block_close = true <->
   filesystems = (WritableRoot :: nil)%list /\ visible = true /\ serving = true /\
   closing = false /\ failed_fs_close = false /\ block_owned = false /\
   failed_block_close = false.
 Proof.
   destruct filesystems as [|carrier [|other siblings]]; try destruct carrier;
-    cbn [may_replace_managed_device];
+    cbn [managed_topology_admission];
     try (split; [intros H | intros [H _]]; discriminate H).
   rewrite !andb_true_iff, !negb_true_iff.
   intuition.
 Qed.
 
-Print Assumptions managed_replacement_requires_exact_sole_writable_root.
+Print Assumptions managed_topology_requires_exact_sole_writable_root.
+
+(* These are the only commands that can use the managed-root exception to
+   the secondary-mount guard. Rebuild and repair keep their separate rules. *)
+Inductive MountedTopologyCommand := RemoveDevice | ReplaceDevice | RebuildDevice | RepairPool.
+
+Definition uses_managed_root_gate (command : MountedTopologyCommand) : bool :=
+  match command with RemoveDevice | ReplaceDevice => true | _ => false end.
+
+Theorem managed_root_exception_is_removal_or_replacement command :
+  uses_managed_root_gate command = true <-> command = RemoveDevice \/ command = ReplaceDevice.
+Proof. destruct command; intuition discriminate. Qed.
+
+Theorem managed_remove_and_replace_share_admission
+    command filesystems visible serving closing failed_fs_close block_owned failed_block_close :
+  uses_managed_root_gate command = true ->
+  (managed_topology_admission filesystems visible serving closing failed_fs_close
+       block_owned failed_block_close = true <->
+   filesystems = (WritableRoot :: nil)%list /\ visible = true /\ serving = true /\
+   closing = false /\ failed_fs_close = false /\ block_owned = false /\
+   failed_block_close = false).
+Proof. intros _. apply managed_topology_requires_exact_sole_writable_root. Qed.
+
+Print Assumptions managed_root_exception_is_removal_or_replacement.
+Print Assumptions managed_remove_and_replace_share_admission.

@@ -368,8 +368,9 @@ runtime directory. Co-owned Pool-runtime volumes, volume snapshots, and volume
 clones survive because their immutable typed roots carry keys and digests while
 Pool lifecycle relocates their complete receipt-backed object graphs. Removal
 still refuses before evacuation for independently mountable filesystem dataset
-clones, non-active filesystem datasets, or simultaneous multi-mounted
-ownership. This is current implementation behavior, not a production-readiness,
+clones or non-active filesystem datasets. With supervised import, keep the
+writable root mounted and close other filesystem mounts and block attachments
+before removing a member. This is current implementation behavior, not a production-readiness,
 failed-device, replacement, rebuild, secure-erase, media-remanence,
 sanitization, or decommissioning claim.
 

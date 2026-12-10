@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-move-wave-') as scratch:
     def mount_pool(*flags, executable=ctl, refusal=None, mount_env=None):
         global child
         with log.open('wb') as out:
-            child = sp.Popen([executable, 'pool', 'mount', name, mount, *flags, '--devices', *active_members],
+            child = sp.Popen([executable, 'pool', 'import', name, '--foreground', '--mountpoint', mount, *flags, '--devices', *active_members],
                               stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, env=(env if mount_env is None else mount_env) | preload)
         if refusal:
             assert child.wait(timeout=15) != 0
@@ -124,6 +124,39 @@ with tempfile.TemporaryDirectory(prefix='tidefs-move-wave-') as scratch:
         before_stat = filename.stat()
         start = time.monotonic()
         if args.live:
+            def media():
+                def digest(path):
+                    with path.open('rb') as f:
+                        return hashlib.file_digest(f, 'sha256').digest()
+                return [digest(path) for path in members]
+
+            def refuse(needle):
+                before = media()
+                p = sp.run([ctl, 'device', 'remove', name, target], env=env,
+                           text=True, capture_output=True, timeout=30)
+                assert p.returncode == 1 and needle in p.stderr, p
+                assert 'refusing to fall back' in p.stderr, p
+                assert media() == before and child.poll() is None
+
+            cli('filesystem', 'umount', name)
+            assert not mounted()
+            refuse('removal needs the live writable root')
+            cli('filesystem', 'mount', name, mount)
+            assert mounted() and filename.read_bytes() == payload
+
+            dataset = f'{name}/sibling'
+            sibling = scratch / 'sibling'
+            sibling.mkdir()
+            cli('filesystem', 'create', dataset, '--no-mount')
+            cli('filesystem', 'mount', dataset, sibling)
+            try:
+                assert os.path.ismount(sibling)
+                refuse('removal needs the live writable root')
+            finally:
+                cli('filesystem', 'umount', dataset)
+            assert not os.path.ismount(sibling) and mounted()
+            assert filename.read_bytes() == payload
+            start = time.monotonic()
             report = cli('device', 'remove', name, target)
             assert 'durable survivor topology commit' in report, report
             elapsed = (time.monotonic() - start) * 1000
