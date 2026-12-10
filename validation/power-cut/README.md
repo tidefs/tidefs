@@ -388,6 +388,12 @@ Check the live disk sequence, the unaffected guard page, and the unchanged
 member hashes across both commands. The damaged live page must return `EIO`.
 The FUSE owner must still verify the filesystem snapshot and export.
 
+Use `--volume-scrub-mirror` for the same three boots on a two-copy mirror.
+Damage the retained payload on the first member and, in a separate boot, the
+live payload on the second member. Only the affected generation may fail
+scrub; a direct block read must still return exact live bytes from the
+surviving copy. Hash both members across each scrub to rule out repair.
+
 ## Mixed low-space refusal and reopen
 
 Run `--mixed-pressure` on the default installed CLI. FUSE and named ublk
