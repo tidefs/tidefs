@@ -9718,10 +9718,14 @@ a separately enrolled reader took the allowance after a voter change.
 The bypassed reader kept fetching, and the successor's warm read needed
 no RXE payload. This checks a node-local limit, not a cluster-wide limit.
 
-**Taken — Pool cache delivery:** capture two consecutive resident peer
-fragments under one cache guard. Release the guard before every miss
-fetch and take a fresh snapshot after it. Preserve the fresh quorum
-witness, per-fragment routing checks, and read publication gate.
+The clustered block reader now captures two consecutive cache hits
+under one cache guard. It releases the guard before a miss fetch and
+checks residency again for the next fragment. On Linux ublk over
+software RoCE, a warm two-frame read returned exact bytes without peer
+payload; losing quorum still refused the read. Blocking the second
+fragment's route refused the whole cold read without warming the cache.
+Restoring the route let the same attachment fetch both fragments and
+return exact bytes. This does not establish a latency improvement.
 
 At a one-frame limit, the clustered reader keeps a matching fragment
 instead of replacing it with the other fragment of the same block. In
