@@ -4105,19 +4105,9 @@ impl PoolVolume {
         self.range_append_bytes = edit.append_bytes;
     }
 
-    /// Bound the current (one path per edited ordinal) publisher, without a
-    /// scan of the existing volume or the accumulated dirty set. A level can
-    /// never contain more children than are addressable by this geometry.
+    /// Bound every changed map level and both roots without scanning the map
+    /// or the dirty set. Keep the existing replicated admission price.
     fn commit_bound(&self, runtime: &PoolRuntime, paths: u64) -> Result<u64> {
-        self.map_publication_bound(runtime, paths, false)
-    }
-
-    fn map_publication_bound(
-        &self,
-        runtime: &PoolRuntime,
-        paths: u64,
-        shared: bool,
-    ) -> Result<u64> {
         let replicated = runtime
             .root
             .replicated_volume
@@ -4142,7 +4132,7 @@ impl PoolVolume {
             n = n.div_ceil(256);
             // prepare_volume_map groups all edits in each child before emitting
             // its parent once. There cannot be more parents than this level has.
-            let nodes = if shared { paths.min(n) } else { paths };
+            let nodes = if replicated { paths } else { paths.min(n) };
             let level = cost(size)?
                 .checked_mul(nodes)
                 .ok_or(PoolRuntimeError::Bounds)?;
@@ -4281,11 +4271,9 @@ impl PoolVolume {
         }
         match self.claim.check_flush(runtime) {
             Err(PoolRuntimeError::PhysicalNoSpace { .. }) if replicated.is_none() => {
-                // Sibling publication can consume space since admission. Refine
-                // only duplicate map paths. Keep dirty leaf/payload demand, both
-                // roots, sibling debits, and all Pool allocator checks intact.
-                let map_and_roots =
-                    self.map_publication_bound(runtime, self.dirty_ranges.len() as u64, true)?;
+                // The Pool root can have shrunk after admission. Check the
+                // current price without releasing this claim or using a sibling's.
+                let map_and_roots = self.commit_bound(runtime, self.dirty_ranges.len() as u64)?;
                 let planned = self
                     .range_append_bytes
                     .checked_add(map_and_roots)
@@ -6306,7 +6294,7 @@ mod tests {
     }
 
     #[test]
-    fn volume_flush_shares_paths_but_never_a_sibling_claim() {
+    fn volume_admission_shares_map_parents_but_not_sibling_claims() {
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());
         create_volume(&mut pool, "alpha", 31);
@@ -6315,27 +6303,27 @@ mod tests {
         let mut beta = pool.open_volume_export("beta").unwrap();
         let second = (VOLUME_CHUNK_SIZE / 4096) as u64;
         alpha.write_blocks(&pool, 0, &[1; 4096]).unwrap();
-        alpha.write_blocks(&pool, second, &[2; 4096]).unwrap();
         beta.write_blocks(&pool, 0, &[3; 4096]).unwrap();
-        let own = alpha.range_append_bytes + alpha.commit_bound(&pool, 2).unwrap();
-        let plan = alpha.range_append_bytes + alpha.map_publication_bound(&pool, 2, true).unwrap();
-        let sibling = beta.range_append_bytes + beta.commit_bound(&pool, 1).unwrap();
-        assert!(plan < own);
-        assert_eq!(pool.pending_payload.total(), own + sibling);
-        assert!(alpha.claim.check_planned_flush(&pool, own + 1).is_err());
+        assert_eq!(alpha.range_append_bytes, beta.range_append_bytes);
+        let prior = alpha.claim.reserved_bytes();
+        let sibling = beta.claim.reserved_bytes();
+        // This geometry has one level-zero parent. Its price after admitting
+        // the second leaf must equal the price with just the first leaf.
+        assert_eq!(alpha.root.geometry.map_level(), 0);
+        let plan = prior + alpha.range_append_bytes;
         let free = pool.pool().pool_stats().available_bytes;
-        pool.pool_mut()
-            .set_low_watermark_bytes(free - sibling - plan + 1);
-        let before = pool.pool().raw_member_next_records();
+        let frontier = pool.pool().raw_member_next_records();
+        pool.pool_mut().set_low_watermark_bytes(free - sibling - plan + 1);
         assert!(matches!(
-            alpha.flush(&mut pool),
+            alpha.write_blocks(&pool, second, &[2; 4096]),
             Err(PoolRuntimeError::PhysicalNoSpace { .. })
         ));
-        assert_eq!(pool.pool().raw_member_next_records(), before);
-        assert_eq!(pool.pending_payload.total(), own + sibling);
-        pool.pool_mut()
-            .set_low_watermark_bytes(free - sibling - plan);
-        assert!(alpha.claim.check_flush(&pool).is_err());
+        assert_eq!(alpha.read_blocks(&pool, second, 1).unwrap(), [0; 4096]);
+        assert_eq!(pool.pool().raw_member_next_records(), frontier);
+        assert_eq!(pool.pending_payload.total(), prior + sibling);
+        pool.pool_mut().set_low_watermark_bytes(free - sibling - plan);
+        alpha.write_blocks(&pool, second, &[2; 4096]).unwrap();
+        assert_eq!(pool.pending_payload.total(), plan + sibling);
         alpha.flush(&mut pool).unwrap();
         assert_eq!(pool.pending_payload.total(), sibling);
         pool.pool_mut().set_low_watermark_bytes(0);
