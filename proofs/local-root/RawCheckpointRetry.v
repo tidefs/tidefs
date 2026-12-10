@@ -52,3 +52,29 @@ Proof. reflexivity. Qed.
 Print Assumptions unsettled_work_keeps_attempt_state.
 Print Assumptions settled_work_retries_at_the_same_frontier.
 Print Assumptions eligible_attempt_still_bounds_repeated_no_fit.
+
+(* The idle owner retries only read-side failures before a mutation fence,
+   with a caller-owned finite budget. Success resets that budget; this model
+   concerns scheduling only, not the device read or checkpoint publication. *)
+Definition retry_idle_read (fenced read_error : bool) (remaining : nat) :=
+  negb fenced && read_error && Nat.ltb 0 remaining.
+
+Theorem an_unfenced_read_failure_gets_a_bounded_retry :
+  retry_idle_read false true 1 = true.
+Proof. reflexivity. Qed.
+
+Theorem a_fenced_checkpoint_never_retries remaining read_error :
+  retry_idle_read true read_error remaining = false.
+Proof. destruct read_error, remaining; reflexivity. Qed.
+
+Theorem a_non_read_failure_never_retries fenced remaining :
+  retry_idle_read fenced false remaining = false.
+Proof. destruct fenced, remaining; reflexivity. Qed.
+
+Theorem exhausted_idle_read_budget_stops fenced :
+  retry_idle_read fenced true 0 = false.
+Proof. destruct fenced; reflexivity. Qed.
+
+Print Assumptions an_unfenced_read_failure_gets_a_bounded_retry.
+Print Assumptions a_fenced_checkpoint_never_retries.
+Print Assumptions exhausted_idle_read_budget_stops.

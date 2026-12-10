@@ -802,6 +802,17 @@ impl PoolRuntime {
         self.publication_requires_reopen || self.pool.mutation_requires_reopen()
     }
 
+    /// Whether the standalone idle worker can retry this checkpoint failure.
+    /// A read before publication can be transient. Any mutation uncertainty,
+    /// non-read failure, or exhausted caller budget must stop the worker.
+    #[must_use]
+    pub fn standalone_raw_retirement_read_retryable(&self, error: &PoolRuntimeError) -> bool {
+        !self.publication_requires_reopen()
+            && matches!(error,
+                PoolRuntimeError::Store(StoreError::Io { operation, .. })
+                    if operation.starts_with("read"))
+    }
+
     /// Attach the renewable deadline of an externally committed writer lease.
     pub fn install_external_mutation_deadline(
         &mut self,
