@@ -2137,6 +2137,60 @@ pub struct FsyncStatsSnapshot {
 ///
 /// # Concurrency
 ///
+struct PendingFilesystemCommit {
+    #[cfg(target_os = "linux")]
+    pool: tidefs_pool_runtime::PendingMetadataPublication,
+    #[cfg(target_os = "linux")]
+    publication: persistence::FilesystemStatePublication,
+    #[cfg(target_os = "linux")]
+    had_intent_log_entries: bool,
+    sync: Option<(InodeId, Instant)>,
+}
+
+#[cfg(target_os = "linux")]
+struct PendingMountedSync {
+    owner: SharedPoolDatasetOwner,
+    commit: Option<PendingFilesystemCommit>,
+}
+
+#[cfg(target_os = "linux")]
+impl tidefs_vfs_engine::DeferredFileSync for PendingMountedSync {
+    fn readiness(&self, out: &mut Vec<i32>) {
+        if let Some(commit) = &self.commit {
+            commit.pool.readiness(out);
+        }
+    }
+
+    fn poll(&mut self) -> std::task::Poll<std::result::Result<(), Errno>> {
+        use std::task::Poll::{Pending, Ready};
+        let commit = self.commit.as_mut().expect("mounted sync polled after completion");
+        match commit.pool.poll() {
+            Ok(false) => return Pending,
+            Err(error) => {
+                self.commit.take();
+                // The live Pool also remains fenced by loss of the member ticket.
+                self.owner.lock_selected().arm_mutation_reopen_fence();
+                return Ready(Err(vfs_engine_impl::map_errno(&FileSystemError::from(error))));
+            }
+            Ok(true) => (),
+        }
+        let commit = self.commit.take().unwrap();
+        Ready(self.owner.scoped_file_change(true, |owner| {
+            let (inode, started) = commit.sync.expect("mounted inode sync captured its reply");
+            let result = (|| {
+                owner.store.complete_metadata_publication(commit.pool)?;
+                owner.accept_committed_filesystem(commit.publication)?;
+                owner.finish_commit_tail(commit.had_intent_log_entries, false)?;
+                owner.finish_inode_sync(inode, started)
+            })();
+            if result.is_err() {
+                owner.arm_mutation_reopen_fence();
+            }
+            result
+        }).map_err(|error| vfs_engine_impl::map_errno(&error)))
+    }
+}
+
 /// Mounted carriers share one [`SharedPoolDatasetOwner`]. The VFS adapter
 /// projects filesystem operations through that lock; live administration and
 /// mounted block I/O lock the same owner for one bounded operation.
@@ -2595,7 +2649,7 @@ impl DetachedNewFileWrite {
         let shared = self.owner.clone();
         let (target, policy, body) = {
             let mut owner = shared.lock_selected();
-            owner.ensure_mutation_allowed("admit detached body")?;
+            owner.ensure_detached_authority("admit detached body")?;
             if !self.current(&owner)? {
                 // Fresh dispatch must not enter the synchronous append while
                 // another receipt owns the frontier.
@@ -2666,7 +2720,7 @@ impl DetachedNewFileWrite {
                 tidefs_local_object_store::RawBodyProgress::Postable => {
                     let shared = self.owner.clone();
                     let owner = shared.lock_selected();
-                    owner.ensure_mutation_allowed("post detached body")?;
+                    owner.ensure_detached_authority("post detached body")?;
                     if !self.current(&owner)? {
                         if let Some(wait) = owner.store.pool().detached_receipt_completion()? {
                             self.park(tidefs_local_object_store::BodyAdmissionWait::Receipt(wait))?;
@@ -2710,7 +2764,7 @@ impl DetachedNewFileWrite {
             if !self.current(&owner)? {
                 return Ok(Ready(None));
             }
-            owner.ensure_mutation_allowed("prepare stable detached receipt")?;
+            owner.ensure_detached_authority("prepare stable detached receipt")?;
             if let Some(wait) = owner.store.pool().detached_receipt_completion()? {
                 self.phase = ReceiptSlot(body, wait);
                 return Ok(Pending);
@@ -3119,6 +3173,19 @@ impl SharedPoolDatasetOwner {
             }
             Ok(())
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn begin_sync_open_handle(&self, inode: InodeId)
+        -> Result<Option<Box<dyn tidefs_vfs_engine::DeferredFileSync>>>
+    {
+        let owner = self.lock_selected();
+        let preserve_view = !owner.has_buffered_file_state(inode)
+            && !owner.inode_has_pending_sync_work(inode);
+        let commit = self.scoped_file_change_locked(owner, false, preserve_view, |owner| {
+            owner.prepare_inode_sync(inode, true)
+        })?;
+        Ok(commit.map(|commit| Box::new(PendingMountedSync { owner: self.clone(), commit: Some(commit) }) as _))
     }
 
     fn sync_open_handle(&self, inode: InodeId, datasync: bool) -> Result<()> {
@@ -17102,6 +17169,13 @@ impl PoolDatasetOwner {
     /// content-object flush for just this inode's dirty data. If the
     /// inode has no dirty content, the call is a no-op (idempotent).
     pub fn sync_inode(&mut self, inode_id: InodeId) -> Result<()> {
+        if self.prepare_inode_sync(inode_id, false)?.is_some() {
+            unreachable!("serial inode sync does not park");
+        }
+        Ok(())
+    }
+
+    fn prepare_inode_sync(&mut self, inode_id: InodeId, defer_selector: bool) -> Result<Option<PendingFilesystemCommit>> {
         self.ensure_mutation_allowed("synchronize mounted inode")?;
         check_crash_hook(CrashInjectionPoint::OpFsyncBeforeFlush);
         self.flush_write_buffer(inode_id)?;
@@ -17117,7 +17191,7 @@ impl PoolDatasetOwner {
                 LocalAckReceiptTarget::inode(inode_id.get()),
                 None,
             );
-            return Ok(());
+            return Ok(None);
         }
 
         // Flush pending write intents to durable storage first.
@@ -17147,7 +17221,15 @@ impl PoolDatasetOwner {
         // `do_commit` persists all dirty inode records, namespace,
         // extent maps, and content manifests so that the inode and its
         // data survive a crash consistently.
-        self.do_commit()?;
+        if let Some(mut pending) = self.run_commit(false, defer_selector)? {
+            pending.sync = Some((inode_id, started));
+            return Ok(Some(pending));
+        }
+        self.finish_inode_sync(inode_id, started)?;
+        Ok(None)
+    }
+
+    fn finish_inode_sync(&mut self, inode_id: InodeId, started: Instant) -> Result<()> {
         let result = self.finish_scoped_sync();
         self.filesystem
             .fsync_stats
@@ -17376,17 +17458,24 @@ impl PoolDatasetOwner {
     }
 
     fn do_commit_with_snapshot_admission(&mut self, protect_snapshot_append: bool) -> Result<()> {
+        if self.run_commit(protect_snapshot_append, false)?.is_some() {
+            unreachable!("serial filesystem commit does not park");
+        }
+        Ok(())
+    }
+
+    fn run_commit(&mut self, protect_snapshot_append: bool, defer_selector: bool) -> Result<Option<PendingFilesystemCommit>> {
         let mut published = false;
-        let result = self.do_commit_inner(&mut published, protect_snapshot_append);
+        let result = self.do_commit_inner(&mut published, protect_snapshot_append, defer_selector);
         if published && result.is_err() && !self.filesystem.mutation_requires_reopen {
-            // The Pool has selected a root. Neither a readback error nor
-            // a later failure permits rollback or another live mutation.
             self.arm_mutation_reopen_fence();
         }
         result
     }
 
-    fn do_commit_inner(&mut self, published: &mut bool, protect_snapshot_append: bool) -> Result<()> {
+    fn do_commit_inner(&mut self, published: &mut bool, protect_snapshot_append: bool, defer_selector: bool)
+        -> Result<Option<PendingFilesystemCommit>>
+    {
         self.ensure_mutation_allowed("commit mounted filesystem state")?;
         #[cfg(not(feature = "data-policy"))]
         if feature_flags_select_data_policy(&self.filesystem.feature_flags) {
@@ -17495,7 +17584,7 @@ impl PoolDatasetOwner {
                 reason: "mounted commit lost its selected transaction identity",
             })?;
             let retain_reclaim_evidence = canonical_reclaim_evidence_enabled(self.store.pool());
-            let publication = match persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
+            let mut publication = match persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
                 &mut self.store,
                 &self.filesystem.state,
                 persistence::TransactionIdentity::VacantRingSuccessor(transaction_id),
@@ -17505,6 +17594,7 @@ impl PoolDatasetOwner {
                 checkpoint_retirement.then_some(&mut self.filesystem.publication_chunk_evidence),
                 retain_reclaim_evidence,
                 protect_snapshot_append,
+                defer_selector,
             ) {
                 Ok(publication) => publication,
                 Err(error) => {
@@ -17514,41 +17604,55 @@ impl PoolDatasetOwner {
                     return Err(error);
                 }
             };
-            // The Pool selected this root before returning success. Revoke
-            // rollback before the extra filesystem readback can fail.
-            *published = true;
-            self.discard_mutation_delta();
-            self.filesystem.pending_snapshot_root_rewrites.clear();
-            check_crash_hook(CrashInjectionPoint::CommitGroupAfterAppendData);
-            // Re-verify the stored root commit (#870).
-            check_crash_hook(CrashInjectionPoint::CommitGroupBeforeCommit);
-            // Persistence already re-read and authenticated the prepared
-            // superblock, manifest, and every changed metadata entry before
-            // publication. Re-read the canonical typed root after publication
-            // without turning each commit into a scrub of every unchanged
-            // content object.
-            let stored_bytes = self.store.load_dataset_root(
-                DatasetId::from_bytes(self.filesystem.mounted_dataset_id),
-                DatasetRootKind::Filesystem,
-            )?;
-            let stored_root = decode_root_commit(&stored_bytes)?;
-            if stored_root != publication.root {
-                return Err(FileSystemError::CorruptState {
-                    reason: "canonical Pool root selected a different filesystem commit",
-                });
+            #[cfg(target_os = "linux")]
+            if let Some(pool) = publication.pending_pool.take() {
+                return Ok(Some(PendingFilesystemCommit {
+                    pool, publication, had_intent_log_entries, sync: None,
+                }));
             }
-            check_crash_hook(CrashInjectionPoint::CommitGroupAfterCommit);
-            let keyspace = self.object_keyspace();
-            self.filesystem.idle_reclaim_evidence.record_sealed_metadata(
-                self.store.pool(), keyspace, publication.sealed_metadata,
-            );
-            self.mark_metalogue_committed(
-                publication.root.transaction_id,
-                &publication.inode_write_ids,
-                &publication.directory_write_ids,
-                &publication.extent_map_write_ids,
-            )?;
+            *published = true;
+            self.accept_committed_filesystem(publication)?;
         }
+        self.finish_commit_tail(had_intent_log_entries, protect_snapshot_append)?;
+        Ok(None)
+    }
+
+    fn accept_committed_filesystem(&mut self, publication: persistence::FilesystemStatePublication) -> Result<()> {
+        self.discard_mutation_delta();
+        self.filesystem.pending_snapshot_root_rewrites.clear();
+        check_crash_hook(CrashInjectionPoint::CommitGroupAfterAppendData);
+        // Re-verify the stored root commit (#870).
+        check_crash_hook(CrashInjectionPoint::CommitGroupBeforeCommit);
+        // Persistence already re-read and authenticated the prepared
+        // superblock, manifest, and every changed metadata entry before
+        // publication. Re-read the canonical typed root after publication
+        // without turning each commit into a scrub of every unchanged
+        // content object.
+        let stored_bytes = self.store.load_dataset_root(
+            DatasetId::from_bytes(self.filesystem.mounted_dataset_id),
+            DatasetRootKind::Filesystem,
+        )?;
+        let stored_root = decode_root_commit(&stored_bytes)?;
+        if stored_root != publication.root {
+            return Err(FileSystemError::CorruptState {
+                reason: "canonical Pool root selected a different filesystem commit",
+            });
+        }
+        check_crash_hook(CrashInjectionPoint::CommitGroupAfterCommit);
+        let keyspace = self.object_keyspace();
+        self.filesystem.idle_reclaim_evidence.record_sealed_metadata(
+            self.store.pool(), keyspace, publication.sealed_metadata,
+        );
+        self.mark_metalogue_committed(
+            publication.root.transaction_id,
+            &publication.inode_write_ids,
+            &publication.directory_write_ids,
+            &publication.extent_map_write_ids,
+        )?;
+        Ok(())
+    }
+
+    fn finish_commit_tail(&mut self, had_intent_log_entries: bool, protect_snapshot_append: bool) -> Result<()> {
         // The snapshot changes neither accounting nor the derivative tables.
         // Its source was quiescent; the selecting checkpoint covered all
         // snapshot work. Maintenance must not spend a different writer's claim
@@ -18024,6 +18128,15 @@ impl PoolDatasetOwner {
     /// Mutation adapters in other crates must call this before validation or
     /// no-op handling so a fenced instance consistently requires reopen.
     pub fn ensure_mutation_allowed(&self, operation: &'static str) -> Result<()> {
+        self.ensure_detached_authority(operation)?;
+        #[cfg(target_os = "linux")]
+        if self.store.metadata_publication_pending() {
+            return Err(FileSystemError::MountedPublicationPending);
+        }
+        Ok(())
+    }
+
+    fn ensure_detached_authority(&self, operation: &'static str) -> Result<()> {
         if self.filesystem.mutation_requires_reopen
             || self.filesystem.intent_log.requires_reopen()
             || self.store.publication_requires_reopen()

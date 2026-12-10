@@ -1902,6 +1902,21 @@ pub trait DeferredWrite: Send {
     fn poll(&mut self) -> core::task::Poll<Result<Option<u32>, Errno>>;
 }
 
+/// An exact filesystem transaction whose selector and final sync must
+/// complete before FUSE acknowledges it. The mount only polls readiness.
+#[cfg(target_os = "linux")]
+pub trait DeferredFileSync: Send {
+    fn readiness(&self, out: &mut Vec<i32>);
+    fn poll(&mut self) -> core::task::Poll<Result<(), Errno>>;
+}
+
+#[cfg(target_os = "linux")]
+pub enum FileSyncStart {
+    Unsupported,
+    Complete,
+    Pending(alloc::boxed::Box<dyn DeferredFileSync>),
+}
+
 /// A short-lived exclusion returned before running the existing file barrier.
 #[cfg(target_os = "linux")]
 pub trait FileBarrierGuard: Send {}
@@ -1947,6 +1962,11 @@ pub trait VfsEngineStatFs: VfsEngine {
         -> Result<Option<alloc::boxed::Box<dyn DeferredWrite>>, Errno>
     {
         Ok(None)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn begin_file_sync(&self, _handle: &EngineFileHandle) -> Result<FileSyncStart, Errno> {
+        Ok(FileSyncStart::Unsupported)
     }
 
     /// Discover a file-barrier dependency before touching adapter dirty state.

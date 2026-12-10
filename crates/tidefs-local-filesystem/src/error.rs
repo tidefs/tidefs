@@ -80,6 +80,8 @@ pub enum FileSystemError {
     DetachedBodyQueueFull,
     /// The Pool cannot own another detached write payload.
     DetachedInputCreditFull,
+    /// A mounted selector owns the current filesystem commit.
+    MountedPublicationPending,
     AdvisoryLockConflict {
         conflict: LockConflict,
     },
@@ -348,6 +350,7 @@ impl fmt::Display for FileSystemError {
                 "cannot perform {operation} after an uncertain committed-root publication; reopen the filesystem first"
             ),
             Self::DetachedBodyQueueFull => write!(f, "detached body admission queue is full"),
+            Self::MountedPublicationPending => write!(f, "mounted publication is pending"),
             Self::DetachedInputCreditFull => write!(f, "detached write input byte limit reached"),
             Self::AdvisoryLockConflict { conflict } => {
                 write!(f, "advisory lock conflicts with {conflict:?}")

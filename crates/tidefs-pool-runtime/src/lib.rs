@@ -2931,23 +2931,25 @@ impl PoolRuntime {
     }
 
     fn ensure_publishable(&self) -> Result<()> {
-        #[cfg(target_os = "linux")]
-        if self.metadata_publication_in_flight {
-            if self.publication_requires_reopen() {
-                return Err(PoolRuntimeError::PublicationRequiresReopen);
-            }
-            return Err(StoreError::Io {
-                operation: "another canonical Pool publication is pending",
-                path: self.pool.raw_primary_store().root().to_owned(),
-                source: std::io::Error::from(std::io::ErrorKind::WouldBlock),
-            }.into());
-        }
         self.ensure_writable_owner("canonical Pool publication")
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn metadata_publication_pending(&self) -> bool {
+        self.metadata_publication_in_flight
     }
 
     fn ensure_writable_owner(&self, operation: &'static str) -> Result<()> {
         if self.publication_requires_reopen() {
             return Err(PoolRuntimeError::PublicationRequiresReopen);
+        }
+        #[cfg(target_os = "linux")]
+        if self.metadata_publication_in_flight {
+            return Err(StoreError::Io {
+                operation: "another canonical Pool publication is pending",
+                path: self.pool.raw_primary_store().root().to_owned(),
+                source: std::io::Error::from(std::io::ErrorKind::WouldBlock),
+            }.into());
         }
         self.ensure_external_mutation_authority(operation)
     }

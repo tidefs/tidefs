@@ -3137,6 +3137,22 @@ struct DeferredFileBarrier {
     _reply_credit: Box<dyn tidefs_vfs_engine::FileBarrierGuard>,
 }
 
+struct FileSyncDirtyBoundary {
+    worker: Arc<Mutex<crate::workers_writeback::DirtyPageTracker>>,
+    worker_boundary: crate::workers_writeback::FsyncBoundaryToken,
+    ranges: DirtyRanges,
+}
+
+#[cfg(target_os = "linux")]
+struct DeferredSelectorSync {
+    inode: u64,
+    started: std::time::Instant,
+    reply: ReplyEmpty,
+    work: Box<dyn tidefs_vfs_engine::DeferredFileSync>,
+    dirty: FileSyncDirtyBoundary,
+    _exclusion: Option<Box<dyn tidefs_vfs_engine::FileBarrierGuard>>,
+}
+
 /// FUSE filesystem adapter backed by a `VfsEngine`.
 pub struct FuseVfsAdapter {
     #[cfg(target_os = "linux")]
@@ -3145,6 +3161,10 @@ pub struct FuseVfsAdapter {
     deferred_writes: Vec<DeferredFuseWrite>,
     #[cfg(target_os = "linux")]
     deferred_file_barriers: Vec<DeferredFileBarrier>,
+    #[cfg(target_os = "linux")]
+    deferred_selector_sync: Option<DeferredSelectorSync>,
+    #[cfg(target_os = "linux")]
+    defer_selector_sync: bool,
     #[cfg(target_os = "linux")]
     defer_busy_file_barriers: bool,
     #[cfg(target_os = "linux")]
@@ -3288,6 +3308,10 @@ impl FuseVfsAdapter {
             deferred_writes: Vec::new(),
             #[cfg(target_os = "linux")]
             deferred_file_barriers: Vec::new(),
+            #[cfg(target_os = "linux")]
+            deferred_selector_sync: None,
+            #[cfg(target_os = "linux")]
+            defer_selector_sync: false,
             #[cfg(target_os = "linux")]
             defer_busy_file_barriers: false,
             #[cfg(target_os = "linux")]
@@ -5763,8 +5787,9 @@ impl FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     pub(crate) fn configure_detached_file_ingress(&mut self, admitted: bool) {
         self.detached_file_writes = admitted;
-        self.defer_busy_file_barriers = admitted
-            && std::env::var_os("TIDEFS_TEST_DEFER_FILE_BARRIERS").is_some();
+        self.defer_selector_sync = admitted && std::env::var_os("TIDEFS_TEST_DEFER_SELECTOR").is_some();
+        self.defer_busy_file_barriers = self.defer_selector_sync
+            || (admitted && std::env::var_os("TIDEFS_TEST_DEFER_FILE_BARRIERS").is_some());
     }
 
     #[cfg(target_os = "linux")]
@@ -5788,6 +5813,9 @@ impl FuseVfsAdapter {
             || (!direct && (self.writeback_cache_enabled || self.writeback_page_cache.is_some()))
         {
             return Ok(None);
+        }
+        if self.deferred_selector_sync.as_ref().is_some_and(|sync| sync.inode == ino) {
+            return Err(Errno::EAGAIN);
         }
         if self.deferred_writes.iter().any(|entry| entry.ino == ino) {
             // Do not let a contender for the same inode fall through to a
@@ -7326,8 +7354,74 @@ impl FuseVfsAdapter {
                 None
             }
         } else { None };
+        #[cfg(target_os = "linux")]
+        if self.defer_selector_sync && matches!(operation, FileBarrierOp::Sync { datasync: false }) {
+            return self.serve_selector_sync(ino, fh, &ctx, started, reply, _exclusion);
+        }
         let result = self.dispatch_file_barrier(&ctx, ino, fh, operation);
         operation.finish(ino, started, result, reply);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn serve_selector_sync(&mut self, ino: u64, fh: u64, ctx: &RequestCtx,
+        started: std::time::Instant, reply: ReplyEmpty,
+        exclusion: Option<Box<dyn tidefs_vfs_engine::FileBarrierGuard>>,
+    ) {
+        use tidefs_vfs_engine::FileSyncStart;
+        let op = FileBarrierOp::Sync { datasync: false };
+        // Kernel writeback and block-volume projections have separate dirty
+        // tracking and retain their existing synchronous contract.
+        if self.writeback_cache_enabled || self.writeback_range_tracker.is_some()
+            || self.block_volume.lock().unwrap().is_some()
+        {
+            return op.finish(ino, started, self.dispatch_fsync(ctx, ino, fh), reply);
+        }
+        let handle = match self.resolve_file_handle(ino, fh, 0) {
+            Ok(handle) => handle,
+            Err(error) => return op.finish(ino, started, Err(error), reply),
+        };
+        let gate = self.write_cache_reconciliation.lock(ino);
+        let dirty = self.file_sync_dirty_boundary(ino);
+        let result = {
+            let engine = self.engine.lock().unwrap();
+            let bridge = crate::fuse_flush_fsync::PageCacheDirtyFlush::new(&**engine, &handle, ctx);
+            tidefs_local_filesystem::fuse_fsync::dispatch_namespace_fsync(&bridge, handle.inode_id, false)
+                .and_then(|()| engine.begin_file_sync(&handle))
+        };
+        match result {
+            Ok(FileSyncStart::Pending(work)) => {
+                drop(gate);
+                assert!(self.deferred_selector_sync.is_none());
+                self.deferred_selector_sync = Some(DeferredSelectorSync {
+                    inode: ino, started, reply, work, dirty, _exclusion: exclusion,
+                });
+            }
+            Ok(FileSyncStart::Complete) => {
+                self.retire_file_sync_dirty(ino, &dirty);
+                op.finish(ino, started, Ok(()), reply);
+            }
+            Ok(FileSyncStart::Unsupported) => {
+                drop(gate);
+                op.finish(ino, started, self.dispatch_fsync(ctx, ino, fh), reply);
+            }
+            Err(error) => op.finish(ino, started, Err(error), reply),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn poll_selector_sync(&mut self, descriptors: &mut Vec<i32>) {
+        let Some(sync) = self.deferred_selector_sync.as_mut() else { return; };
+        let std::task::Poll::Ready(result) = sync.work.poll() else {
+            sync.work.readiness(descriptors);
+            return;
+        };
+        let DeferredSelectorSync { inode, started, reply, dirty, _exclusion, .. } =
+            self.deferred_selector_sync.take().unwrap();
+        if result.is_ok() {
+            let _gate = self.write_cache_reconciliation.lock(inode);
+            self.retire_file_sync_dirty(inode, &dirty);
+        }
+        FileBarrierOp::Sync { datasync: false }.finish(inode, started, result, reply);
     }
 
     #[cfg(target_os = "linux")]
@@ -7497,7 +7591,7 @@ impl FuseVfsAdapter {
         // Serialize the selected dirty boundary and its final cleanup with the
         // same-inode write path that publishes every adapter projection.
         let _write_cache_reconciliation_guard = self.write_cache_reconciliation.lock(ino);
-        let (worker_dirty_tracker, worker_dirty_boundary) = self.take_worker_dirty_boundary();
+        let dirty = self.file_sync_dirty_boundary(ino);
         let tracked_ranges = if let Some(ref tracker) = self.writeback_range_tracker {
             let mut tracker = tracker.lock().unwrap();
             let selected = tracker
@@ -7512,14 +7606,6 @@ impl FuseVfsAdapter {
         } else {
             Vec::new()
         };
-        let dirty_state_snapshot = self
-            .dirty_state
-            .lock()
-            .unwrap()
-            .get(&ino)
-            .cloned()
-            .unwrap_or_default();
-
         let sync_result = (|| {
             // Move the selected bytes toward the engine without allowing this
             // weaker flush stage to clean any adapter mirror.
@@ -7540,7 +7626,7 @@ impl FuseVfsAdapter {
                 let mut bv_guard = self.block_volume.lock().unwrap();
                 if let Some(bv) = bv_guard.as_mut() {
                     let e = self.engine.lock().unwrap();
-                    for &(start, end) in dirty_state_snapshot.ranges() {
+                    for &(start, end) in dirty.ranges.ranges() {
                         let len = u32::try_from(end - start).map_err(|_| Errno::EFBIG)?;
                         let data = e.read(efh, start, len, ctx)?;
                         let entries = e.lookup_extents(efh.inode_id, start, len as u64);
@@ -7627,16 +7713,23 @@ impl FuseVfsAdapter {
             return Err(Errno::EIO);
         }
 
-        worker_dirty_tracker
-            .lock()
-            .unwrap()
-            .clear_until_boundary(ino, worker_dirty_boundary);
-        self.retire_dirty_state_snapshot(ino, &dirty_state_snapshot);
+        self.retire_file_sync_dirty(ino, &dirty);
+        Ok(())
+    }
+
+    fn file_sync_dirty_boundary(&self, ino: u64) -> FileSyncDirtyBoundary {
+        let (worker, worker_boundary) = self.take_worker_dirty_boundary();
+        let ranges = self.dirty_state.lock().unwrap().get(&ino).cloned().unwrap_or_default();
+        FileSyncDirtyBoundary { worker, worker_boundary, ranges }
+    }
+
+    fn retire_file_sync_dirty(&self, ino: u64, dirty: &FileSyncDirtyBoundary) {
+        dirty.worker.lock().unwrap().clear_until_boundary(ino, dirty.worker_boundary);
+        self.retire_dirty_state_snapshot(ino, &dirty.ranges);
         self.retire_page_cache_mirrors(ino);
         self.reconcile_writeback_inode_cache(ino);
         self.writeback_cache_stats.lock().unwrap().record_flush();
         self.invalidate_inode_metadata_after_engine_write(ino);
-        Ok(())
     }
 
     #[tracing::instrument(skip(self, ctx), fields(ino = %ino, fh = %fh, op = "fsync"))]
@@ -9815,6 +9908,7 @@ impl Filesystem for FuseVfsAdapter {
 
     #[cfg(target_os = "linux")]
     fn poll_deferred_replies(&mut self, descriptors: &mut Vec<i32>) {
+        self.poll_selector_sync(descriptors);
         let mut index = 0;
         while index < self.deferred_writes.len() {
             let entry = &mut self.deferred_writes[index];
@@ -9924,6 +10018,12 @@ impl Filesystem for FuseVfsAdapter {
     }
 
     fn destroy(&mut self) {
+        #[cfg(target_os = "linux")]
+        if let Some(sync) = self.deferred_selector_sync.take() {
+            // Dropping the continuation fences this owner; the provider
+            // retains member custody until the submitted pair is terminal.
+            sync.reply.reply_errno(Errno::EINTR);
+        }
         #[cfg(target_os = "linux")]
         for entry in self.deferred_file_barriers.drain(..) {
             entry.reply.reply_errno(Errno::EINTR);

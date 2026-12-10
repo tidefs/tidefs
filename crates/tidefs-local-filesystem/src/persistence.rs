@@ -518,6 +518,8 @@ pub(crate) struct FilesystemStatePublication {
     pub(crate) directory_write_ids: BTreeSet<InodeId>,
     pub(crate) extent_map_write_ids: Vec<InodeId>,
     pub(crate) sealed_metadata: Vec<TransactionManifestEntry>,
+    #[cfg(target_os = "linux")]
+    pub(crate) pending_pool: Option<tidefs_pool_runtime::PendingMetadataPublication>,
 }
 
 fn current_transaction_metadata_writes(
@@ -619,6 +621,7 @@ pub(crate) fn persist_state_with_runtime_at_vacant_successor(
             None,
             false,
             false,
+            false,
         )?
         .root,
     )
@@ -642,6 +645,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
     retain_reclaim_evidence: bool,
     protect_snapshot_append: bool,
+    defer_selector: bool,
 ) -> Result<FilesystemStatePublication> {
     let source_dataset_id = state.dataset_id();
     let (prior_manifest, mut obsolete) =
@@ -778,10 +782,19 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         }
         None => None,
     };
-    runtime.publish_metadata_with_roots_and_reclaim(
-        &updates, reclaim, protect_snapshot_append.then_some(entries.as_slice()),
+    let publication = runtime.prepare_metadata_with_roots_and_reclaim(
+        &updates, reclaim, protect_snapshot_append.then_some(entries.as_slice()), defer_selector,
     )?;
+    #[cfg(target_os = "linux")]
+    let pending_pool = match publication {
+        tidefs_pool_runtime::MetadataPublication::Complete => None,
+        tidefs_pool_runtime::MetadataPublication::Pending(pending) => Some(pending),
+    };
+    #[cfg(not(target_os = "linux"))]
+    let _ = publication;
     Ok(FilesystemStatePublication {
+        #[cfg(target_os = "linux")]
+        pending_pool,
         root: signed,
         inode_write_ids,
         directory_write_ids,

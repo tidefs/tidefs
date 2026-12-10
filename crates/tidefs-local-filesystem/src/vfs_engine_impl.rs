@@ -134,7 +134,8 @@ fn build_child_path(parent_path: &str, name: &[u8]) -> std::result::Result<Strin
 pub(crate) fn map_errno(err: &FileSystemError) -> Errno {
     match err {
         FileSystemError::NotFound { .. } => Errno::ENOENT,
-        FileSystemError::DetachedBodyQueueFull | FileSystemError::DetachedInputCreditFull => Errno::EAGAIN,
+        FileSystemError::DetachedBodyQueueFull | FileSystemError::DetachedInputCreditFull
+        | FileSystemError::MountedPublicationPending => Errno::EAGAIN,
         FileSystemError::AlreadyExists { .. } => Errno::EEXIST,
         FileSystemError::NotDirectory { .. } => Errno::ENOTDIR,
         FileSystemError::AclValidationFailed { .. } => Errno::EINVAL,
@@ -8485,13 +8486,27 @@ impl VfsEngineStatFs for VfsLocalFileSystem {
         if self.read_only {
             return Ok(None);
         }
-        self.ensure_mounted_mutation_allowed("stage detached write through VFS")?;
+        self.fs.borrow().ensure_detached_authority("stage detached write through VFS")
+            .map_err(|error| map_errno(&error))?;
         let live = self.validate_file_handle(handle)?;
         if !open_flags_allow_write(live.open_flags) || live.open_flags & O_APPEND != 0 {
             return Ok(None);
         }
         self.fs.begin_detached_new_file_write(handle.inode_id, bytes, self.timestamp_policy)
             .map_err(|error| map_errno(&error))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn begin_file_sync(&self, handle: &EngineFileHandle)
+        -> std::result::Result<tidefs_vfs_engine::FileSyncStart, Errno>
+    {
+        use tidefs_vfs_engine::FileSyncStart;
+        if self.read_only || self.sync_guarantee != SyncGuarantee::Local {
+            return Ok(FileSyncStart::Unsupported);
+        }
+        self.validate_file_handle(handle)?;
+        let pending = self.fs.begin_sync_open_handle(handle.inode_id).map_err(|error| map_errno(&error))?;
+        Ok(pending.map_or(FileSyncStart::Complete, FileSyncStart::Pending))
     }
 
     #[cfg(target_os = "linux")]
@@ -8504,7 +8519,7 @@ impl VfsEngineStatFs for VfsLocalFileSystem {
         let mut owner = self.fs.borrow_mut();
         // Unlike admission to the frontier, an uncertain append or an expired
         // writer authority is a permanent refusal for this incarnation.
-        owner.ensure_mutation_allowed("admit mounted file barrier").map_err(|e| map_errno(&e))?;
+        owner.ensure_detached_authority("admit mounted file barrier").map_err(|e| map_errno(&e))?;
         let decision = owner.store.pool_mut().admit_mounted_file_barrier()
             .map_err(|error| map_errno(&error.into()))?;
         match decision {
