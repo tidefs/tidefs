@@ -519,7 +519,10 @@ static void volume_span_mate_lost(const char *volume, const char *member)
     CHECK(close(raw) == 0 && close(fd) == 0);
 }
 
-static void volume_span_repair(const char *volume, const char *member, int drop_survivor)
+enum span_repair_fault { REPAIR_HEALTHY, REPAIR_LOST_BEFORE, REPAIR_LOST_AT_SYNC };
+
+static void volume_span_repair(const char *volume, const char *member,
+                               enum span_repair_fault fault)
 {
     const off_t base = 274432, stride = 4096;
     unsigned char copies[2][88], survivor[88], erased[88] = {0};
@@ -535,7 +538,7 @@ static void volume_span_repair(const char *volume, const char *member, int drop_
     CHECK(memcmp(copies[lost], erased, sizeof erased) == 0);
     CHECK(!memcmp(copies[lost ^ 1], "TFRAWSEL", 8));
     memcpy(survivor, copies[lost ^ 1], sizeof survivor);
-    if (drop_survivor) {
+    if (fault == REPAIR_LOST_BEFORE) {
         CHECK(pwrite(raw, erased, sizeof erased, base + (off_t)(lost ^ 1) * stride) == sizeof erased);
         CHECK(fdatasync(raw) == 0);
         CHECK(pread(raw, copies[lost ^ 1], sizeof erased, base + (off_t)(lost ^ 1) * stride) == sizeof erased);
@@ -551,7 +554,7 @@ static void volume_span_repair(const char *volume, const char *member, int drop_
     int sync_error = errno;
     for (size_t i = 0; i < 2; ++i)
         CHECK(pread(raw, copies[i], sizeof copies[i], base + (off_t)i * stride) == sizeof copies[i]);
-    if (drop_survivor) {
+    if (fault == REPAIR_LOST_BEFORE) {
         if (memcmp(copies[0], erased, sizeof erased) || memcmp(copies[1], erased, sizeof erased)) {
             printf("M2:ublk-span-repair-recreated-witness write=%zd errno=%d sync=%d errno=%d\n",
                    written, write_error, sync, sync_error);
@@ -560,6 +563,15 @@ static void volume_span_repair(const char *volume, const char *member, int drop_
         printf("M2:ublk-span-repair-refused write=%zd errno=%d sync=%d errno=%d\n",
                written, write_error, sync, sync_error);
         CHECK((written == -1 && write_error == EIO) || (sync == -1 && sync_error == EIO));
+        CHECK(pwrite(fd, page, FRAME, 3 * FRAME) == -1 && errno == EIO);
+        CHECK(fdatasync(fd) == -1 && errno == EIO);
+    } else if (fault == REPAIR_LOST_AT_SYNC) {
+        CHECK(!memcmp(copies[lost], survivor, sizeof survivor));
+        CHECK(!memcmp(copies[lost ^ 1], erased, sizeof erased));
+        printf("M2:ublk-span-repair-sync-loss-outcome write=%zd errno=%d sync=%d errno=%d\n",
+               written, write_error, sync, sync_error);
+        CHECK((written == -1 && write_error == EIO) ||
+              (written == FRAME && sync == -1 && sync_error == EIO));
         CHECK(pwrite(fd, page, FRAME, 3 * FRAME) == -1 && errno == EIO);
         CHECK(fdatasync(fd) == -1 && errno == EIO);
     } else {
@@ -810,8 +822,10 @@ int main(int argc, char **argv)
     else if (strcmp(argv[1], "volume-span-mate-lost") == 0 && argc == 4)
         volume_span_mate_lost(argv[2], argv[3]);
     else if (strncmp(argv[1], "volume-span-repair-", 19) == 0 && argc == 4) {
-        CHECK(!strcmp(argv[1] + 19, "one") || !strcmp(argv[1] + 19, "lost"));
-        volume_span_repair(argv[2], argv[3], !strcmp(argv[1] + 19, "lost"));
+        const char *arm = argv[1] + 19;
+        CHECK(!strcmp(arm, "one") || !strcmp(arm, "lost") || !strcmp(arm, "sync-loss"));
+        volume_span_repair(argv[2], argv[3], !strcmp(arm, "one") ? REPAIR_HEALTHY :
+                           !strcmp(arm, "lost") ? REPAIR_LOST_BEFORE : REPAIR_LOST_AT_SYNC);
     } else if (strcmp(argv[1], "volume-span-repaired-page") == 0 && argc == 3) {
         int fd = open(argv[2], O_RDONLY | O_DIRECT | O_NOFOLLOW);
         map_page(fd, 2 * FRAME, 'R', 0);

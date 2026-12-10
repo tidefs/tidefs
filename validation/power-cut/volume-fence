@@ -261,7 +261,11 @@ span-final-pair)
     echo M2:ublk-span-final-pair-fenced
     while :; do $bb sleep 60; done
     ;;
-span-repair-one|span-repair-lost)
+span-repair-one|span-repair-lost|span-repair-sync-loss)
+    if [ "$phase" = span-repair-sync-loss ]; then
+        export LD_PRELOAD=/checkpoint-cut.so
+        touch /lose-span-repair-survivor
+    fi
     attach
     sequence=$($bb cat /sys/class/block/ublkb0/diskseq)
     $bb dmesg -n 3
@@ -269,7 +273,7 @@ span-repair-one|span-repair-lost)
     [ "$($bb cat /sys/class/block/ublkb0/diskseq)" = "$sequence" ]
     case "$phase" in
         span-repair-one) check_pool_access ReadWrite;;
-        span-repair-lost) check_pool_access ReopenRequired;;
+        span-repair-lost|span-repair-sync-loss) check_pool_access ReopenRequired;;
     esac
     echo "M2:ublk-$phase-checked"
     while :; do $bb sleep 60; done
