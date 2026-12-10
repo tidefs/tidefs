@@ -2809,11 +2809,17 @@ checks the omission and parent-match rules given authenticated ancestry, exact
 roster observations and a complete protected set. It does not show that the Rust
 walk found all references or that a real device honored its barriers. The ublk
 cut-and-resume gate checks those boundaries for a fixed working set on Linux
-virtio block. Mounted FUSE retirement and administrative topology changes are
-outside that gate. An administrative readmission that enumerates obsolete
-placement receipts can still refuse a mixed inventory; it must not ignore a
-missing copy of a live object. This needs a separate reachability-aware check
-through the mounted owner, not a weaker strict receipt read.
+virtio block. Mounted FUSE retirement is outside that gate.
+
+If both members still hold the pair when a checkpoint is planned, the selected
+inventory records the omitted object's exact placement receipt digest along with
+the omission. The witness does not keep a physical range live. A later mirrored
+retirement can drop it once the peer stops advertising the receipt. During
+mounted `device online`, the Pool verifies the selected inventory and checks
+that both slots are absent locally and the peer still has the exact pair. Only
+then may readmission disregard that obsolete placement. A different receipt,
+a half pair, or an unexplained missing copy still fails strict verification.
+Ordinary reads do not consult omission witnesses.
 
 #### Admit standalone idle retirement without spending the pressure path
 
