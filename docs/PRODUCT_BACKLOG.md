@@ -13567,6 +13567,20 @@ and no leftover slot. Neither prototype meets parity. Stop iterating on
 this arena and keep the shipped layout. Evidence manifest SHA-256:
 `d541c8e67792e34e801e211a7da8e9ed026a6e57df83373478149456dae66d96`.
 
+On unmodified `master` at `941c4ff45`, the same Linux ublk/NVMe bracket
+reopened byte-exact in all six arms. Across the three paired 160-write
+runs, TideFS reached 175.44 writes/s and 8.387 ms p95 at the median;
+OpenZFS reached 531.44 writes/s and 2.908 ms p95. TideFS issued 487
+backing flushes and wrote 11,120 sectors per run, versus 165 flushes
+and 5,440 sectors at the OpenZFS median. The timed arms used orderly
+shutdown. Separate whole-guest cuts with the same binary recovered live
+and snapshot bytes after 4,096 overwrites and a new allocation through
+the original ublk descriptor. With either receipt selector erased,
+recovery was exact; with both erased, two attaches refused and left the
+member unchanged. The parity gap is on the shipped path. Evidence
+manifest SHA-256:
+`7c6f53af4b1fa8f08612319a01770668a110febf65bbb14beb75ef03f95d06b6`.
+
 **Taken — session 926a, named ublk dataset `sync=disabled`.** Durable sync
 remains the default. An explicit dataset setting may acknowledge FLUSH and
 FUA without persisting the new writes; those writes may be lost in a crash.
