@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use super::{io_error, raw_span, BlockStoreIdentity, Result, StoreError};
+use super::{io_error, raw_span, BlockStoreIdentity, RawPositionedIo, Result, StoreError};
 use std::{fs::File, os::unix::fs::FileExt, path::Path};
+
+pub(super) const CHECKPOINT_RECEIPT_SELECTION_CHANGED: &str =
+    "raw checkpoint canonical receipt selectors changed";
 
 const SLOTS: [u64; 2] = [raw_span::SLOTS_END, raw_span::SLOTS_END + raw_span::ALIGN];
 pub(super) const DATA_START: u64 = SLOTS[1] + raw_span::ALIGN;
@@ -104,6 +107,46 @@ impl Selection {
             [Some(_), Some(_)] => return Err(invalid("raw receipt selector copies disagree")),
         };
         Ok(Self { id, choice, repair_slot })
+    }
+
+    /// An online checkpoint may not adopt or repair a choice it did not
+    /// publish. A complete mismatch dominates an unread mate.
+    pub(super) fn verify_checkpoint_predecessor(self, file: &File, path: &Path) -> Result<()> {
+        let expected = self.choice.encode(self.id);
+        let mut read_error = None;
+        for offset in SLOTS {
+            let mut observed = [0; LEN];
+            match RawPositionedIo::SingleAttempt.read_at(file, &mut observed, offset) {
+                Ok(()) if observed != expected => {
+                    return Err(invalid(CHECKPOINT_RECEIPT_SELECTION_CHANGED));
+                }
+                Ok(()) => {}
+                Err(source) => {
+                    read_error.get_or_insert(source);
+                }
+            }
+        }
+        if let Some(source) = read_error {
+            return Err(io_error(
+                "read raw checkpoint receipt selector",
+                path,
+                source,
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn read_slot(file: &File, slot: usize) -> [u8; LEN] {
+        let mut bytes = [0; LEN];
+        file.read_exact_at(&mut bytes, SLOTS[slot]).unwrap();
+        bytes
+    }
+
+    #[cfg(test)]
+    pub(super) fn overwrite_slot(file: &File, slot: usize, bytes: &[u8; LEN]) {
+        file.write_all_at(bytes, SLOTS[slot]).unwrap();
+        file.sync_data().unwrap();
     }
 
     pub const fn is_virgin(self) -> bool {

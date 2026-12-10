@@ -129,3 +129,29 @@ Theorem standalone_clean_admission_services_due_work singleton open pending due 
   singleton = true -> open = true -> pending = false -> due = true ->
   standalone_admission singleton open pending due = true.
 Proof. now intros -> -> -> ->. Qed.
+
+(* Live selection requires exact reads of both canonical receipt witnesses.
+   A complete differing read dominates an I/O failure; unlike cold import,
+   live retirement may not choose the other copy or repair on suspicion. *)
+Inductive ReceiptObservation := ExactReceipt | DifferentReceipt | UnreadableReceipt.
+Inductive CheckpointAdmission := Install | Defer | Fence.
+
+Definition admit_live_receipt_pair first mate :=
+  match first, mate with
+  | DifferentReceipt, _ | _, DifferentReceipt => Fence
+  | ExactReceipt, ExactReceipt => Install
+  | _, _ => Defer
+  end.
+
+Theorem only_exact_live_receipt_pair_allows_install first mate :
+  admit_live_receipt_pair first mate = Install <->
+    first = ExactReceipt /\ mate = ExactReceipt.
+Proof. destruct first, mate; cbn; intuition discriminate. Qed.
+
+Theorem any_different_live_receipt_copy_fences first mate :
+  first = DifferentReceipt \/ mate = DifferentReceipt ->
+  admit_live_receipt_pair first mate = Fence.
+Proof. destruct first, mate; cbn; intuition discriminate. Qed.
+
+Print Assumptions only_exact_live_receipt_pair_allows_install.
+Print Assumptions any_different_live_receipt_copy_fences.

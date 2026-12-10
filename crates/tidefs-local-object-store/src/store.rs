@@ -9684,6 +9684,7 @@ impl LocalObjectStore {
         !self.read_only
             && !self.raw_span_transition_uncertain
             && self.raw_checkpoint_authority_settled()
+            && self.raw_receipt_selection.is_some_and(|s| !s.needs_repair())
             && self.raw_read_generation.load(Ordering::Acquire) & RawReadLease::PIN_MASK == 0
             && self.supports_raw_retirement()
             && self
@@ -9750,7 +9751,9 @@ impl LocalObjectStore {
         let Some(active) = self.raw_span.filter(|_| self.pool_bound_block_member) else {
             return Ok(None);
         };
-        if !self.raw_checkpoint_authority_settled() {
+        if !self.raw_checkpoint_authority_settled()
+            || (online && self.raw_receipt_selection.is_some_and(|s| s.needs_repair()))
+        {
             return Ok(None);
         }
         let empty = active.has_empty_checkpoint(self.current_offset);
@@ -10009,6 +10012,18 @@ impl LocalObjectStore {
         } else {
             raw_span::Active::recover(&self.current_file, &self.root, active.identity(), self.capacity_bytes())?
         };
+        let receipt_selection = self.raw_receipt_selection.expect("bound raw receipt selector");
+        if online {
+            receipt_selection
+                .verify_checkpoint_predecessor(&self.current_file, &self.root)
+                .inspect_err(|error| {
+                    if matches!(error, StoreError::InvalidOptions {
+                        reason: raw_receipt_selection::CHECKPOINT_RECEIPT_SELECTION_CHANGED,
+                    }) {
+                        self.fence_raw_checkpoint_predecessor();
+                    }
+                })?;
+        }
         let (mut index, history, retired, sequence, end) = Self::scan_block_device_for_index(
             &self.current_file,
             &self.root,
@@ -10019,7 +10034,6 @@ impl LocalObjectStore {
             true,
             predecessor_read,
         )?;
-        let receipt_selection = self.raw_receipt_selection.expect("bound raw receipt selector");
         let receipt_check = if check_live_predecessor {
             let key = crate::pool::canonical_root_receipt_key();
             RawReceiptLocationCheck::Expect(receipt_selection, self.index_location(&key))
@@ -16318,7 +16332,16 @@ mod block_device_open_tests {
         raw_checkpoint_with_selected_receipt(false);
     }
 
+    #[test]
+    fn raw_checkpoint_fences_a_changed_receipt_selector_before_reusing_history() {
+        raw_checkpoint_with_receipt_fault(false, true);
+    }
+
     fn raw_checkpoint_with_selected_receipt(change_location: bool) {
+        raw_checkpoint_with_receipt_fault(change_location, false);
+    }
+
+    fn raw_checkpoint_with_receipt_fault(change_location: bool, change_selector: bool) {
         let dir = tempdir().unwrap();
         let mut image = dir.path().join("member.img");
         File::create(&image).unwrap().set_len(64 << 20).unwrap();
@@ -16336,6 +16359,8 @@ mod block_device_open_tests {
         let mut store = open();
         let receipt = crate::pool::canonical_root_receipt_key();
         let body = b"selected raw receipt body";
+        let read_slot = raw_receipt_selection::Selection::read_slot;
+        let stale_copy = read_slot(&store.current_file, 0);
         store.put_pool_internal(receipt, body).unwrap();
         store.sync_strict_pool_authority().unwrap();
         assert!(store.checkpoint_raw_inventory(&[], false).unwrap().0 > 0);
@@ -16353,7 +16378,28 @@ mod block_device_open_tests {
         let gate = Arc::new(RawMutationGate::new(true));
         store.install_pool_raw_mutation_guard(Arc::clone(&gate));
         let injected_read = std::env::var("TIDEFS_TEST_CHECKPOINT_PREDECESSOR_READ_ERROR").ok();
-        if change_location {
+        if change_selector {
+            let current = read_slot(&store.current_file, 0);
+            let mate = read_slot(&store.current_file, 1);
+            let span = store.raw_span.unwrap().selector_bytes();
+            assert_eq!(current, mate);
+            assert_ne!(stale_copy, current);
+            let media = OpenOptions::new().read(true).write(true).open(&image).unwrap();
+            raw_receipt_selection::Selection::overwrite_slot(&media, 0, &stale_copy);
+            assert!(matches!(store.install_raw_checkpoint(plan, &mut Vec::new()),
+                Err(StoreError::InvalidOptions {
+                    reason: raw_receipt_selection::CHECKPOINT_RECEIPT_SELECTION_CHANGED,
+                })));
+            assert!(store.ensure_writable("test refused receipt selectors").is_err());
+            assert!(gate.transition_requires_reopen());
+            assert_eq!(read_slot(&media, 0), stale_copy);
+            assert_eq!(read_slot(&media, 1), mate);
+            for offset in [raw_span::SELECTOR, raw_span::SELECTOR + raw_span::ALIGN] {
+                let mut observed = span;
+                media.read_exact_at(&mut observed, offset).unwrap();
+                assert_eq!(observed, span);
+            }
+        } else if change_location {
             // Replay still finds the intact selected birth. A match on
             // sequence or digest alone would permit an unquoted body read.
             let mut wrong = exact;
@@ -16420,6 +16466,10 @@ mod block_device_open_tests {
             assert_eq!(reopened.raw_span.unwrap().epoch(), epoch);
             assert_eq!((reopened.current_offset, reopened.next_sequence), frontier);
             assert_eq!(reopened.index_location(&receipt), Some(exact));
+            if change_selector {
+                assert!(!reopened.raw_online_checkpoint_due());
+                reopened.sync_strict_pool_authority().unwrap();
+            }
             assert!(reopened.checkpoint_raw_online().unwrap() > 0);
         }
         drop(reopened);
