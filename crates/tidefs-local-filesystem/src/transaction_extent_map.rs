@@ -147,7 +147,7 @@ fn descriptor(bytes: &[u8]) -> Result<(usize, usize)> {
     Ok((split, len))
 }
 
-#[cfg(any(test, feature = "replication-io"))]
+#[cfg(feature = "replication-io")]
 pub(crate) fn validate_record(bytes: &[u8]) -> Result<()> {
     if bytes.starts_with(LEAF) {
         if !(LEAF_HEADER + 1..=LEAF_HEADER + PAGE).contains(&bytes.len()) || field(bytes, 8)? == 0 {
