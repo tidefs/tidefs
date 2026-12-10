@@ -131,3 +131,20 @@ Theorem detached_map_cannot_publish_after_stale_or_no_space same capacity graph 
   same = false \/ capacity = false ->
   select_detached same capacity graph semantic publish = RetainOld.
 Proof. intros [-> | ->]; [reflexivity | now destruct same]. Qed.
+
+(* The volume handle supplies the generation and map of the successor.
+   Equal predecessor inputs give the same deterministic semantic object;
+   preparation grants no authority to make that object reachable. *)
+Section SemanticObject.
+Context {Predecessor Map Object : Type}.
+Variable encode_next : Predecessor -> Map -> Object.
+
+Theorem detached_semantic_object_matches_live captured live map :
+  captured = live -> encode_next captured map = encode_next live map.
+Proof. now intros ->. Qed.
+End SemanticObject.
+
+Theorem detached_semantic_object_needs_live_selection same capacity graph semantic publish :
+  select_detached same capacity graph semantic publish = Acknowledge ->
+  same = true /\ capacity = true /\ graph = true /\ semantic = true /\ publish = RootDurable.
+Proof. destruct same, capacity, graph, semantic, publish; discriminate || auto. Qed.

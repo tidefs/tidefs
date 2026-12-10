@@ -14,6 +14,11 @@ after both child nodes were prepared. `flush-map-two-existing` first
 commits a prefix and must still wait. `flush-map-two-plain` checks exact
 bytes on both sides of the boundary without the gate.
 
+Run the same `flush-map-two-*` cases with `instrument.py SOURCE
+flush-semantic` to pause encoding the volume root after map preparation.
+Only the candidate with an empty map should let FUSE finish during the
+hold. Use an uninstrumented build for `flush-map-two-plain`.
+
 For `plan-serial`, `plan-overlap`, and `plan-fresh`, run `instrument.py
 SOURCE plan` before building. The gate holds the private leaf scan during
 a positioned overwrite of an already staged range. FUSE sync waits on the

@@ -8,7 +8,7 @@ path = Path(sys.argv[1]) / 'crates/tidefs-pool-runtime/src/lib.rs'
 text = path.read_text()
 mode = sys.argv[2:]
 assert mode in ([], ['copy'], ['scan'], ['scan-wide'], ['plan'], ['plan-zero'], ['plan-wide'],
-                ['flush-discard'], ['flush-map'], ['flush-map-top']), 'unknown gate mode'
+                ['flush-discard'], ['flush-map'], ['flush-map-top'], ['flush-semantic']), 'unknown gate mode'
 if mode == ['copy']:
     cut = text.index('leaf.edits.insert(block, bytes.map(Box::<[u8]>::from));')
 elif mode in (['plan'], ['plan-zero'], ['plan-wide']):
@@ -19,6 +19,8 @@ elif mode == ['flush-discard']:
     cut = text.index('let mut spans = dirty.base.clone();', text.index('    fn prepare_dirty_leaf('))
 elif mode in (['flush-map'], ['flush-map-top']):
     cut = text.index('let bytes = encode_volume_map_node(node);', text.index('fn encode_volume_map_ref('))
+elif mode == ['flush-semantic']:
+    cut = text.index('let geometry = root.geometry;', text.index('fn encode_volume_root('))
 elif not mode:
     cut = text.index('let digest = *blake3::hash(&payload).as_bytes();', text.index('    fn prepare_volume_write('))
 assert 'TIDEFS_QA_VOLUME_PREPARE' not in text

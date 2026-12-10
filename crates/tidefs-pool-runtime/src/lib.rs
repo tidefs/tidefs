@@ -1161,6 +1161,19 @@ impl PoolRuntime {
         semantic_generation: u64,
         bytes: &[u8],
     ) -> Result<DatasetRootRef> {
+        self.publish_dataset_root_with_ref(id, kind, bytes, || {
+            make_dataset_root_ref(id, kind, semantic_generation, bytes)
+        })
+    }
+
+    /// The caller must supply the exact reference to these bytes.
+    fn publish_dataset_root_with_ref(
+        &mut self,
+        id: DatasetId,
+        kind: DatasetRootKind,
+        bytes: &[u8],
+        reference: impl FnOnce() -> DatasetRootRef,
+    ) -> Result<DatasetRootRef> {
         self.ensure_publishable()?;
         if self.pending_metadata.is_some() {
             return Err(PoolRuntimeError::CorruptRoot(
@@ -1168,16 +1181,12 @@ impl PoolRuntime {
             ));
         }
         validate_catalog_dataset_type(&self.root.catalog, id, kind)?;
-        let reference = make_dataset_root_ref(id, kind, semantic_generation, bytes);
+        let reference = reference();
+        debug_assert_eq!((reference.dataset_id, reference.kind), (id, kind));
         self.stage_immutable_dependencies(&[(reference.object_key, bytes)])?;
-
-        self.publish_prepared_dataset_root(reference)?;
-        Ok(reference)
-    }
-
-    fn publish_prepared_dataset_root(&mut self, reference: DatasetRootRef) -> Result<()> {
         let next = self.next_dataset_root(reference)?;
-        self.publish_root(next)
+        self.publish_root(next)?;
+        Ok(reference)
     }
 
     /// Capture the selected filesystem root before preparing a replacement.
@@ -3497,13 +3506,19 @@ pub struct PreparedLocalVolumeFlush<'a> {
     prepared: PreparedVolumeObjects,
 }
 
-enum PreparedVolumeMap {
+enum PreparedVolumeSuccessor {
     Leaves(Vec<(u64, Option<ImmutableObjectRef>)>),
-    Ready(Option<ImmutableObjectRef>),
+    Ready(EncodedVolumeRoot),
+}
+
+struct EncodedVolumeRoot {
+    root: VolumeRoot,
+    reference: DatasetRootRef,
+    bytes: Vec<u8>,
 }
 
 struct PreparedVolumeObjects {
-    map: PreparedVolumeMap,
+    successor: PreparedVolumeSuccessor,
     objects: Vec<(ObjectKey, Vec<u8>)>,
 }
 
@@ -4234,7 +4249,8 @@ impl PoolVolume {
     }
 
     /// Pack bounded edits across at most eight local leaves without touching the
-    /// Pool. An empty predecessor with up to two levels also needs no map reads.
+    /// Pool. An empty predecessor with up to two levels also needs no map reads,
+    /// so the successor map and semantic object can both be encoded here.
     /// No append space, receipts, or root are selected here.
     pub fn prepare_local_flush(&mut self) -> Option<PreparedLocalVolumeFlush<'_>> {
         if !self.can_prepare_local_flush() {
@@ -4244,18 +4260,19 @@ impl PoolVolume {
         let mut objects = Vec::new();
         let edits = self.pack_dirty_leaves(generation, volume_ranges::PAYLOAD_BLOCKS, &mut objects);
         let level = self.root.geometry.map_level();
-        let map = if self.root.map_root.is_none() && level <= 1 {
+        let successor = if self.root.map_root.is_none() && level <= 1 {
             // With no committed predecessor there are no old children to load.
             // Reuse the same bottom-up encoder without access to the Pool.
-            PreparedVolumeMap::Ready(prepare_volume_map(
+            let map_root = prepare_volume_map(
                 None, self.dataset_id, None, level, &edits, &mut objects,
-            ).ok()?)
+            ).ok()?;
+            PreparedVolumeSuccessor::Ready(self.encode_successor(generation, map_root))
         } else {
-            PreparedVolumeMap::Leaves(edits)
+            PreparedVolumeSuccessor::Leaves(edits)
         };
         Some(PreparedLocalVolumeFlush {
             volume: self,
-            prepared: PreparedVolumeObjects { map, objects },
+            prepared: PreparedVolumeObjects { successor, objects },
         })
     }
 
@@ -4334,34 +4351,24 @@ impl PoolVolume {
         let batch = replicated.is_none()
             && runtime.pool.redundancy_policy() == (PoolRedundancyPolicy::Replicated { copies: 1 })
             && !runtime.root.member_next_records.is_empty();
-        let (map_root, objects) = if let Some(PreparedVolumeObjects { map, mut objects }) = prepared {
-            let map_root = match map {
-                PreparedVolumeMap::Ready(reference) => reference,
-                PreparedVolumeMap::Leaves(edits) => prepare_volume_map(
-                    Some(runtime.pool()), self.dataset_id, self.root.map_root,
-                    self.root.geometry.map_level(), &edits, &mut objects,
-                )?,
+        let (encoded, objects) = if let Some(PreparedVolumeObjects { successor, mut objects }) = prepared {
+            let encoded = match successor {
+                PreparedVolumeSuccessor::Ready(encoded) => encoded,
+                PreparedVolumeSuccessor::Leaves(edits) => {
+                    let map_root = prepare_volume_map(
+                        Some(runtime.pool()), self.dataset_id, self.root.map_root,
+                        self.root.geometry.map_level(), &edits, &mut objects,
+                    )?;
+                    self.encode_successor(next_volume_generation, map_root)
+                }
             };
-            (map_root, objects)
+            (encoded, objects)
         } else {
             let mut objects = Vec::new();
             let map_root = self.prepare_volume_write(runtime, next_volume_generation, &mut objects)?;
-            (map_root, objects)
+            (self.encode_successor(next_volume_generation, map_root), objects)
         };
-        let next_root = VolumeRoot {
-            geometry: self.root.geometry,
-            generation: next_volume_generation,
-            resize_generation: self.root.resize_generation,
-            snapshot_generation: self.root.snapshot_generation,
-            map_root,
-        };
-        let bytes = encode_volume_root(&next_root);
-        let reference = make_dataset_root_ref(
-            self.dataset_id,
-            DatasetRootKind::Volume,
-            next_root.generation,
-            &bytes,
-        );
+        let EncodedVolumeRoot { root, reference, bytes } = encoded;
         if batch {
             // Prepare the semantic root with the immutable graph it names.
             // Neither makes the successor reachable. The Pool owns whether
@@ -4378,21 +4385,25 @@ impl PoolVolume {
             if let Some(write) = replicated {
                 runtime.publish_replicated_volume_root(reference, &bytes, write)?;
             } else {
-                runtime.publish_dataset_root(
-                    self.dataset_id,
-                    DatasetRootKind::Volume,
-                    next_root.generation,
-                    &bytes,
+                runtime.publish_dataset_root_with_ref(
+                    self.dataset_id, DatasetRootKind::Volume, &bytes, || reference,
                 )?;
             }
         }
-        self.root = next_root;
+        self.root = root;
         self.committed_reference = reference;
         self.read_pin.advance(reference);
         self.dirty_ranges.clear();
         self.range_append_bytes = 0;
         self.claim.clear();
         Ok(())
+    }
+
+    fn encode_successor(&self, generation: u64, map_root: Option<ImmutableObjectRef>) -> EncodedVolumeRoot {
+        let root = VolumeRoot { generation, map_root, ..self.root.clone() };
+        let bytes = encode_volume_root(&root);
+        let reference = make_dataset_root_ref(self.dataset_id, DatasetRootKind::Volume, generation, &bytes);
+        EncodedVolumeRoot { root, reference, bytes }
     }
 
     fn payload_limit(&self, runtime: &PoolRuntime) -> usize {
@@ -8807,13 +8818,20 @@ mod tests {
         let mut guarded = Vec::new();
         let root = volume.prepare_volume_write(&owner, next_generation(volume.root.generation).unwrap(),
             &mut guarded).unwrap();
+        let expected = volume.encode_successor(next_generation(volume.root.generation).unwrap(), root);
         let prepared = volume.prepare_local_flush().unwrap();
-        assert!(matches!(prepared.prepared.map, PreparedVolumeMap::Ready(reference) if reference == root));
+        let PreparedVolumeSuccessor::Ready(encoded) = &prepared.prepared.successor else {
+            panic!("empty two-level map requires no committed reads");
+        };
+        assert_eq!(encoded.reference, expected.reference);
+        assert_eq!(encoded.bytes, expected.bytes);
+        assert_eq!(decode_volume_root(&encoded.bytes).unwrap().map_root, root);
         assert_eq!(prepared.prepared.objects, guarded);
         prepared.flush(&mut owner).unwrap();
         let owner = reopen(owner);
         let volume = owner.open_volume("vol").unwrap();
         assert_eq!(volume.root.map_root, root);
+        assert_eq!(volume.committed_reference, expected.reference);
         assert_eq!(volume.read_blocks(&owner, 0, 2).unwrap(), [[2; BLOCK], [0; BLOCK]].concat());
         assert_eq!(volume.read_blocks(&owner, high - 1, 3).unwrap(),
             [[0; BLOCK], [3; BLOCK], [0; BLOCK]].concat());
@@ -8830,7 +8848,7 @@ mod tests {
         let bytes = vec![0x31; BLOCK * PAYLOAD_BLOCKS];
         volume.write_blocks(&owner, start, &bytes).unwrap();
         let prepared = volume.prepare_local_flush().unwrap();
-        assert!(matches!(prepared.prepared.map, PreparedVolumeMap::Ready(Some(_))));
+        assert!(matches!(prepared.prepared.successor, PreparedVolumeSuccessor::Ready(_)));
         drop(prepared);
         volume.write_blocks(&owner, start + PAYLOAD_BLOCKS as u64, &[0x33; BLOCK]).unwrap();
         assert!(volume.prepare_local_flush().is_none());
@@ -8863,7 +8881,7 @@ mod tests {
                 .unwrap();
         }
         let prepared = volume.prepare_local_flush().unwrap();
-        assert!(matches!(prepared.prepared.map, PreparedVolumeMap::Ready(Some(_))));
+        assert!(matches!(prepared.prepared.successor, PreparedVolumeSuccessor::Ready(_)));
         drop(prepared);
         volume.write_blocks(&owner, 4 * stride + 1, &[6; BLOCK]).unwrap();
         assert!(volume.prepare_local_flush().is_none());
@@ -8873,8 +8891,8 @@ mod tests {
         for leaf in 0..8 {
             volume.write_blocks(&owner, leaf * stride, &[7; BLOCK]).unwrap();
         }
-        assert!(matches!(volume.prepare_local_flush().unwrap().prepared.map,
-            PreparedVolumeMap::Leaves(edits) if edits.len() == 8));
+        assert!(matches!(volume.prepare_local_flush().unwrap().prepared.successor,
+            PreparedVolumeSuccessor::Leaves(edits) if edits.len() == 8));
         volume.write_blocks(&owner, 8 * stride, &[7; BLOCK]).unwrap();
         assert!(volume.prepare_local_flush().is_none());
     }
@@ -8958,7 +8976,7 @@ mod tests {
         let before = *owner.dataset_root(id).unwrap();
         let capacity = owner.physical_capacity().unwrap();
         let prepared = stale.prepare_local_flush().unwrap();
-        assert!(matches!(prepared.prepared.map, PreparedVolumeMap::Ready(Some(_))));
+        assert!(matches!(prepared.prepared.successor, PreparedVolumeSuccessor::Ready(_)));
         assert!(matches!(
             prepared.flush(&mut owner),
             Err(PoolRuntimeError::StaleVolumeHandle(stale_id)) if stale_id == id
