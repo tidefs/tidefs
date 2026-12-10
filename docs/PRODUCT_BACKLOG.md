@@ -12836,55 +12836,25 @@ with exact data. Denying the worker's capability change stopped copying
 without stopping authoritative block I/O. TideFS still does not provision
 or attest the external quota.
 
-**Taken — session 926a, auxiliary pack capacity recovery.** Retry bounded
-follow-mode copying for the same committed root after anonymous `ENOSPC` or
-`EDQUOT`, without a new client write or attachment. Test the existing local
-ublk carrier and ext4 tier with its original descriptor and an unaffected
-sibling. Preserve terminal refusal for uncertain custody and one-shot work.
+**Recover auxiliary follow packs after capacity returns.** The worker
+retries anonymous `ENOSPC` or `EDQUOT` for the same committed root with
+monotonic backoff from one to thirty seconds. A new root does not inherit
+the wait. Each retry uses normal staging and verified installation after
+retirement checks; unlink alone does not grant allocation credit. One-shot
+failures and uncertain publication or retirement still stop copying.
 
-The Linux auxiliary follow worker abandons a copy on `EDQUOT` during
-anonymous file preparation. It does not retry the same committed view,
-and only a later root can restart copying. One-shot failures and uncertain
-publication or retirement remain terminal. In two Linux ublk runs, one
-view stayed uncached even after the operator raised its project limit;
-its successor installed on the same live device and both members read
-back exactly. The unchanged worker continued to bypass the successor.
-The detach report counts the bypass even after recovery. This verifies
-recovery under an external ext4 limit, not a TideFS quota option, physical
-NVMe performance, or cluster-wide accounting.
-
-The canonical local follow worker can recover from `ENOSPC` during
-anonymous pack preparation. On a [full ext4 tier](../validation/auxiliary-project-quota/README.md#fill-the-shared-filesystem),
-the old worker stopped; the new worker withdrew its stale pack and cached
-the successor on the same live ublk device once space returned and the head
-advanced. The refused view stayed uncached. A held descriptor kept the
-retired inode charged, the sibling stayed cached, and both volumes reopened
-exact. The report distinguishes filesystem space from project quota.
-The same bypass now handles space or quota refusal at link time, but only
-when the original descriptor confirms the pack is still anonymous. In the
-[Linux ublk link test](../validation/auxiliary-project-quota/README.md#refuse-the-pack-link),
-the control stopped refreshing after injected `ENOSPC`. The fix skipped
-the refused root and cached its successor on the same live device; the
-other volume stayed cached. Both members reopened exactly. Unknown link
-outcomes, directory sync, unconfirmed retirement, and one-shot copy
-failures remain terminal for copying.
-
-On anonymous `EDQUOT`, the follow worker withdraws its stale installed
-copy. The ordinary retirement checks
-still apply; the worker does not infer that unlink freed space. In two
-live ublk runs at the same 16 KiB ext4 project limit, the old inode stayed
-charged after unlink while an independent descriptor held it open. The
-refused view stayed uncached after close; a newer committed root installed
-on the same device without raising the limit. The previous worker left
-its old pack in place. The other project and independent member reopens
-returned exact bytes. This does not adopt unknown files or add native
-dataset quotas.
-
-The follow worker now handles a [commit racing quota refusal](../validation/auxiliary-project-quota/README.md#commit-during-quota-refusal).
-If the head advances before `EDQUOT` returns, it still withdraws its own
-stale copy and keeps only the attempted root bypassed. At the same 16 KiB
-limit, the control refused both roots; the fix installed the successor.
-The sibling kept its pack and both volumes reopened exact. No quota policy change.
+On Linux `7.0.0-44-generic`, the old carrier stayed uncached after a full
+ext4 tier regained space. The candidate built and read a new pack on the
+same ublk descriptor, with no new write. At a 16 KiB ext4 project limit,
+the kernel continued to charge an unlinked pack until its independent
+reader closed it; then the same root fit without raising the limit. The
+sibling stayed exact and separate read-only reopens matched both members.
+The [carrier gate](../validation/auxiliary-project-quota/) also passed a
+commit racing `EDQUOT`, an injected `ENOSPC` leaving the inode anonymous
+at link, verified pack reuse, and damaged-pack fallback. The stranded inode
+from a killed worker was not adopted or retired. Five signed loopback
+mirror tests passed. This does not change ordinary Pool writes, establish
+OpenZFS or xfstests parity, or qualify native or cluster placement.
 
 The canonical local follow worker can reuse a complete unchanged pack.
 It verifies the same inode, header, and every selected frame before accepting

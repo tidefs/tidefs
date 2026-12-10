@@ -23,7 +23,8 @@ directory block, but not a replacement while the first pack remains.
 On quota refusal the worker withdraws its stale installed copy and leaves
 the refused view uncached. Holding that old pack open keeps the project
 charged at 16 KiB after unlink. Closing it lowers the charge to 4 KiB;
-a later committed root installs at the same limit without reattaching.
+the same committed root installs at the same limit without a new write
+or reattachment.
 The second directory can refresh its pack on the same filesystem.
 Holding its retired pack open keeps the project's charge at 28 KiB
 after unlink; closing that descriptor lowers it to 16 KiB. Both devices
@@ -80,17 +81,17 @@ Append `full` to exhaust the disposable ext4 tier without exceeding either
 project's limit. An overwrite on the first live ublk device must still
 commit to its member. The worker withdraws its stale pack, but the project
 still counts that inode while an independent descriptor holds it open.
-Freeing space does not retry the refused view. A later commit installs a
-pack on the same live device; the sibling stays cached and both members
-reopen with exact bytes. The detach report counts the filesystem refusal
+After space returns, a bounded retry installs a pack for the same root
+on the same live device without a new write. The sibling stays cached and
+both members reopen with exact bytes. The detach report counts the filesystem refusal
 as `space_bypasses`, not `quota_bypasses`.
 
 ## Refuse the pack link
 
 Append `link-space` to the same command. This test needs `strace` to
 inject `ENOSPC` on the second pack `linkat`, after the anonymous file has
-been written and synced. The refused root stays uncached. A held
-descriptor keeps the retired old pack charged until close. A later
-commit installs a pack on the same device, the sibling stays cached,
-and both authoritative volumes reopen with exact bytes. This tests link
+been written and synced. A held descriptor keeps the retired old pack charged until close. The
+worker retries the refused root on the same device without a new write.
+The sibling stays cached and both authoritative volumes reopen with exact
+bytes. This tests link
 failure handling, not whether a real full filesystem fails at that step.
