@@ -4152,6 +4152,11 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
+**Taken — snajpagent, bounded raw checkpoint predecessor metadata:** use one
+submission per predecessor metadata and exact receipt read. Refuse on read
+failure without treating it as a different selection. Leave recovery and
+repair unchanged.
+
 Online raw checkpoints with a selected inventory now submit each append
 framing read once. On a fresh 64 MiB Linux loop device, injecting `EINTR`
 into a 224-byte paired read led to one 16-byte footer read and a separate
