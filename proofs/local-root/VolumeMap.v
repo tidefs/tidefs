@@ -23,6 +23,47 @@ Theorem unchanged_range lo hi first last q :
  (hi <= first \/ last < lo) -> lo <= q < hi -> ~ (first <= q <= last).
 Proof. lia. Qed.
 
+(* Once the envelope is authenticated, the child walk validates every
+   digit, even after finding the requested child. The seen predicate
+   abstracts a membership test in the bitmap of byte-sized digits. *)
+Section ReadChild.
+  Context {Child : Type}.
+  Definition mark (seen : nat -> bool) digit := fun i => (i =? digit) || seen i.
+
+  Fixpoint unique_rows (seen : nat -> bool) (rows : list (nat * Child)) :=
+    match rows with
+    | [] => true
+    | (digit, _) :: rest => if seen digit then false else unique_rows (mark seen digit) rest
+    end.
+
+  Fixpoint find_child target (rows : list (nat * Child)) :=
+    match rows with
+    | [] => None
+    | (digit, child) :: rest => if target =? digit then Some child else find_child target rest
+    end.
+
+  Fixpoint checked_child (seen : nat -> bool) target (rows : list (nat * Child)) :=
+    match rows with
+    | [] => Some None
+    | (digit, child) :: rest =>
+        if seen digit then None else
+        match checked_child (mark seen digit) target rest with
+        | None => None
+        | Some next => Some (if target =? digit then Some child else next)
+        end
+    end.
+
+  Theorem checked_child_preserves_full_validation seen target rows :
+    checked_child seen target rows =
+    if unique_rows seen rows then Some (find_child target rows) else None.
+  Proof.
+    revert seen. induction rows as [|[digit child] rest IH]; intros seen; simpl; [reflexivity|].
+    destruct (seen digit); [reflexivity|]. rewrite IH.
+    now destruct (unique_rows (mark seen digit) rest).
+  Qed.
+End ReadChild.
+Print Assumptions checked_child_preserves_full_validation.
+
 (* The planner marks each live page as newly staged or carried. The root is
    always new. Reserving that many map frames leaves room for data and both
    pool leaves, assuming the writer's successful stage consumes one slot. *)

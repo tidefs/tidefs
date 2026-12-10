@@ -4966,9 +4966,9 @@ fn lookup_volume_map(
         return Ok(None);
     };
     loop {
-        let node = load_volume_map_node(pool, reference, level)?;
         let digit = ((chunk_index >> (u32::from(level) * 8)) & 0xff) as u8;
-        let Some(child) = node.children.get(&digit).copied() else {
+        let bytes = load_immutable_ref(pool, reference)?;
+        let Some(child) = select_volume_map_child(&bytes, level, digit)? else {
             return Ok(None);
         };
         if level == 0 {
@@ -5675,6 +5675,42 @@ fn encode_volume_map_node(node: &VolumeMapNode) -> Vec<u8> {
 }
 
 fn decode_volume_map_node(bytes: &[u8]) -> Result<VolumeMapNode> {
+    let mut children = BTreeMap::new();
+    let level = visit_volume_map_children(bytes, |index, row| {
+        children.insert(index, volume_map_child_ref(row));
+    })?;
+    Ok(VolumeMapNode { level, children })
+}
+
+fn select_volume_map_child(
+    bytes: &[u8],
+    expected_level: u8,
+    digit: u8,
+) -> Result<Option<ImmutableObjectRef>> {
+    let mut child = None;
+    let level = visit_volume_map_children(bytes, |index, row| {
+        if index == digit {
+            child = Some(volume_map_child_ref(row));
+        }
+    })?;
+    if level != expected_level {
+        return Err(PoolRuntimeError::InvalidVolume(
+            "volume map level differs from its parent",
+        ));
+    }
+    Ok(child)
+}
+
+fn volume_map_child_ref(row: &[u8]) -> ImmutableObjectRef {
+    ImmutableObjectRef {
+        object_key: ObjectKey::from_bytes32(row[1..33].try_into().unwrap()),
+        digest: row[33..].try_into().unwrap(),
+    }
+}
+
+// Every caller must validate all rows before using the result. Row order is
+// not part of the read contract, but each byte-sized digit must be unique.
+fn visit_volume_map_children(bytes: &[u8], mut visit: impl FnMut(u8, &[u8])) -> Result<u8> {
     const HEADER: usize = 8 + 2 + 1 + 2;
     const ENTRY: usize = 1 + 32 + 32;
     if bytes.len() < HEADER + CHECKSUM_LEN || &bytes[..8] != VOLUME_MAP_MAGIC {
@@ -5707,20 +5743,20 @@ fn decode_volume_map_node(bytes: &[u8]) -> Result<VolumeMapNode> {
             "volume-map node length is invalid",
         ));
     }
-    let mut children = BTreeMap::new();
-    for _ in 0..count {
-        let index = take_u8(bytes, &mut offset)?;
-        let reference = ImmutableObjectRef {
-            object_key: ObjectKey::from_bytes32(take_array::<32>(bytes, &mut offset)?),
-            digest: take_array::<32>(bytes, &mut offset)?,
-        };
-        if children.insert(index, reference).is_some() {
+    let mut seen = [0_u64; 4];
+    for row in bytes[offset..payload_len].chunks_exact(ENTRY) {
+        let index = row[0];
+        let word = &mut seen[usize::from(index) / 64];
+        let bit = 1 << (index % 64);
+        if *word & bit != 0 {
             return Err(PoolRuntimeError::InvalidVolume(
                 "volume-map node contains a duplicate child",
             ));
         }
+        *word |= bit;
+        visit(index, row);
     }
-    Ok(VolumeMapNode { level, children })
+    Ok(level)
 }
 
 fn take_u8(bytes: &[u8], offset: &mut usize) -> Result<u8> {
