@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Direct I/O to two canonical block carriers sharing one quota-backed tier."""
 import contextlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import errno
 import json
 import mmap
@@ -8,9 +9,12 @@ import os
 from pathlib import Path
 import re
 import signal
+import secrets
 import subprocess as sp
 import sys
+import tempfile
 import time
+import threading
 
 CLI, ROOT, DEVICE = sys.argv[1:4]
 RACE = sys.argv[4:] == ['race']
@@ -18,7 +22,8 @@ DAMAGE = sys.argv[4:] == ['reuse-damaged']
 REUSE = sys.argv[4:] == ['reuse'] or DAMAGE
 FULL = sys.argv[4:] == ['full']
 LINK_SPACE = sys.argv[4:] == ['link-space']
-assert not sys.argv[4:] or RACE or REUSE or FULL or LINK_SPACE
+MIRROR = sys.argv[4:] == ['mirror-capacity']
+assert not sys.argv[4:] or RACE or REUSE or FULL or LINK_SPACE or MIRROR
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -60,12 +65,13 @@ class Volume:
         return int((self.sysfs / 'diskseq').read_text())
 
     @contextlib.contextmanager
-    def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None):
+    def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None, mirror=()):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
         if follow:
             args += ['--pack-copy-dir', self.directory, '--pack-bytes', '12288', '--pack-follow']
+        args += mirror
         if readonly:
             args += ['--read-only']
         if link_trace is not None:
@@ -384,6 +390,128 @@ def link_space(left, right):
     print('PASS: anonymous link refusal retried the same root; sibling and reopens exact', flush=True)
 
 
+def mirror_capacity(left, right):
+    objects = {}
+    puts = []
+    lock = threading.Lock()
+
+    class Gateway(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def reply(self, status, body=b''):
+            self.send_response(status)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_PUT(self):
+            assert self.path.startswith('/bucket/') and self.path.endswith('.tpack')
+            assert self.headers['Authorization'].startswith('AWS4-HMAC-SHA256 ')
+            assert self.headers['If-None-Match'] == '*'
+            length = int(self.headers['Content-Length'])
+            assert 0 < length <= 3 * BLOCK
+            body = self.rfile.read(length)
+            assert len(body) == length
+            with lock:
+                puts.append(self.path)
+                if self.path in objects:
+                    self.reply(412)
+                    return
+                objects[self.path] = body
+            self.reply(200)
+
+        def do_GET(self):
+            assert self.headers['Authorization'].startswith('AWS4-HMAC-SHA256 ')
+            with lock:
+                body = objects.get(self.path)
+            if body is None:
+                self.reply(404)
+            else:
+                self.reply(200, body)
+
+    with tempfile.TemporaryDirectory(prefix='tidefs-mirror-') as credentials, \
+            ThreadingHTTPServer(('127.0.0.1', 0), Gateway) as server:
+        netrc = Path(credentials) / 'netrc'
+        netrc.write_text(f'machine 127.0.0.1 login {secrets.token_hex(16)} password {secrets.token_hex(16)}\n')
+        t = threading.Thread(target=server.serve_forever)
+        t.start()
+        try:
+            port = server.server_address[1]
+            mirror = ['--s3-region', 'us-east-1', '--s3-mirror', f'http://127.0.0.1:{port}/bucket',
+                      '--s3-netrc', netrc]
+            # Disjoint ranges materialize two packs. Only the first fits in
+            # this project, even in the absence of an installed stale map.
+            with left.attached('mirror-seed') as (disk, _):
+                write(disk, 0x42, 2 * BLOCK)
+            with left.attached('mirror-capacity', follow=True, mirror=mirror) as (a, alog), \
+                    right.attached('mirror-sibling', follow=True) as (b, blog):
+                old_b = installed(right, b, 0x32)
+                seq = left.diskseq, right.diskseq
+                # The worker must actually stage and then retire a partial
+                # prefix under EDQUOT; observe this twice before raising it.
+                import ctypes
+                api = ctypes.CDLL(None, use_errno=True)
+                watch = api.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
+                assert watch >= 0
+                try:
+                    assert api.inotify_add_watch(watch, os.fsencode(left.directory), 0x100 | 0x200) >= 0
+                    retired = 0
+
+                    def pressure_retries():
+                        nonlocal retired
+                        exact(a, 0x21)
+                        exact(a, 0x42, 2 * BLOCK)
+                        try:
+                            data = os.read(watch, 4096)
+                        except BlockingIOError:
+                            return retired >= 2
+                        i = 0
+                        while i < len(data):
+                            mask = int.from_bytes(data[i+4:i+8], sys.byteorder)
+                            n = int.from_bytes(data[i+12:i+16], sys.byteorder)
+                            name = data[i+16:i+16+n].rstrip(b'\0')
+                            retired += bool(mask & 0x200 and name.endswith(b'.tpack'))
+                            i += 16 + n
+                        return retired >= 2
+
+                    until(pressure_retries, alog.read_text)
+                finally:
+                    os.close(watch)
+                with lock:
+                    assert not puts, f'uploaded {len(puts)} objects for incomplete copies'
+                set_limit(21, 40)
+                def mirrored():
+                    local = left.packs()
+                    with lock:
+                        if len(local) != 2 or len(puts) != 2 or len(objects) != 2:
+                            return False
+                        return all(objects.get(f'/bucket/{p.name}') == p.read_bytes() for p in local)
+                until(mirrored, alog.read_text)
+                first = pack_at(left, 0x21)
+                (second,) = left.packs() - {first}
+                assert_pack_reads(first, a, 0x21)
+                assert_pack_reads(second, a, 0x42, 2 * BLOCK)
+                assert_pack_reads(old_b, b, 0x32)
+                assert (left.diskseq, right.diskseq) == seq
+            report = alog.read_text()
+            assert re.search(r' quota_bypasses=(?:[2-9]|[1-9]\d+) error=None', report), report
+            assert ' remote_failures=0 ' in report and not left.packs(), report
+            for v, value in ((left, 0x21), (right, 0x32)):
+                with v.attached('mirror-reopen', readonly=True) as (disk, _):
+                    exact(disk, value)
+                    if v is left:
+                        exact(disk, 0x42, 2 * BLOCK)
+            print('PASS: incomplete packs never mirrored; same root installed two exact objects on ublk', flush=True)
+        finally:
+            server.shutdown()
+            t.join()
+
+
+def set_limit(project, kib):
+    sp.run([ROOT / 'quota', DEVICE, str(project), str(kib)], check=True, timeout=10)
+
+
 left, right = Volume('a', '07', 21), Volume('b', '09', 22)
 for v, value in ((left, 0x21), (right, 0x32)):
     with v.attached('seed') as (disk, _):
@@ -392,6 +520,10 @@ for v, value in ((left, 0x21), (right, 0x32)):
         if REUSE and v is left:
             write(disk, 0x42, 2 * BLOCK)
             exact(disk, 0x42, 2 * BLOCK)
+
+if MIRROR:
+    mirror_capacity(left, right)
+    sys.exit(0)
 
 if FULL:
     full_tier(left, right)
@@ -489,10 +621,6 @@ for v, value in ((left, 0x78), (right, 0x67)):
 assert left.packs() == {stranded} and quota(21) == 4 * BLOCK
 assert stranded.stat().st_ino == stranded_ino and stranded.read_bytes() == stranded_bytes
 print('PASS: a new carrier bypassed a full stale project; sibling refreshed and both members reopened exact', flush=True)
-
-
-def set_limit(project, kib):
-    sp.run([ROOT / 'quota', DEVICE, str(project), str(kib)], check=True, timeout=10)
 
 
 set_limit(22, 16)
