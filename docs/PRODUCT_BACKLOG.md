@@ -963,14 +963,16 @@ still use the guarded path.
 **Mounted ublk reads across a one-block gap with a pending write:** the
 staged block fills the gap after both pinned allocations verify. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
-FUSE synced during the held member read; on `4a95968a3` and with a wider
-gap it waited. The block read did not reply early. Direct reads and reopen
-verified exact bytes. Fully masked slices, wider gaps, and multiple edits
-on one side still use the guarded path.
+FUSE synced during the held member read; on `4a95968a3` it waited. The
+block read did not reply early. Direct reads and reopen verified exact bytes.
 
-**Taken — mounted ublk pinned reads across a two-block leaf gap (snajpagent):**
-keep both allocations pinned and leave three-block gaps on the guarded path.
-Check exact holes, pending writes, and reopen through Linux ublk.
+**Mounted ublk pinned reads across a two-block leaf gap:** both allocations
+must verify before the read returns zeroes or pending bytes in the gap.
+In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+FUSE synced during the held member read with two holes and with one pending
+write in the gap. On `0af618bdd` and with a three-block gap it waited. No
+read replied early. Direct reads and reopen verified exact bytes. Three-block
+gaps, fully masked slices, and multiple edits on one side remain guarded.
 
 **Mounted ublk reads disjoint from pending edits:** in the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
