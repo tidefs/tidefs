@@ -4689,6 +4689,11 @@ and orderly export, not device loss, degraded writes or power loss.
 NAR `sha256-06Tblq3So0ltH9i6TefbcSf6i5qTHoYOQyVTL8sojRU=`,
 evidence SHA-256 `0cd709f84d5a9021a350003c62e008e65a42a4d877baa25bb1bd28d3d1cc035f`.
 
+**Taken — release integration (b851), interrupted destroy label zeroing.**
+Cut optional label zeroing on disposable members after terminal publication.
+Verify import stays refused and that restart does not lose member identity or
+redirect writes to unrelated media. No decommissioning or physical-power claim.
+
 **Installed recovery from interrupted offline Pool destroy.** On the
 installed baseline `tidefs/tidefs@70b537c59`, a process cut after the second
 trailing-label `fsync` left both primary labels exported. For an initialized
