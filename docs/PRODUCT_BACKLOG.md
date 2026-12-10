@@ -18631,6 +18631,14 @@ after restart. Covers the canonical block deployment, pool log, membership
 epoch projection, and installed ublk runner. No FUSE, forced holder release,
 or physical fencing.
 
+**Taken — session nine, rebuild a promoted block voter's member disk:**
+from a verified seed and the stopped slot's surviving journal, rebuild slot 4
+offline and rejoin the successor quorum with the same keys. Require the exact
+journal ID and authenticated slot before changing the member; test refusal and
+an interrupted rebuild on the installed Linux CLI. Covers `cluster
+volume-learner`, canonical block replay, and the ublk validation runner. Does
+not restore a lost journal, change membership, or release a holder grant.
+
 **Taken — release integration agent:** qualify the first quorum-backed
 canonical FUSE mutation and readback. Use the same logical filesystem
 transaction and canonical member as the local carrier. Scope the first
