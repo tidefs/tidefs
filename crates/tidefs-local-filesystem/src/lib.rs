@@ -2552,12 +2552,13 @@ struct DetachedFileImage {
     record: InodeRecord,
     extents: PinnedWriteExtents,
     policy: ContentCompressionPolicy,
-    predecessors: Option<(CapturedChunkPredecessor, Option<CapturedChunkPredecessor>)>,
+    predecessors: Option<CapturedChunkPredecessors>,
 }
 
 impl DetachedFileImage {
     fn encode(&mut self) -> Result<Option<PreparedFileChunks>> {
-        if let Some((first, right)) = self.predecessors.take() {
+        if let Some(predecessors) = self.predecessors.take() {
+            let Some((first, right)) = predecessors.resolve()? else { return Ok(None); };
             let (start, bytes) = self.extents.segments().next().expect("captured write extent");
             return if self.record.size == self.base_size {
                 PreparedFileChunks::encode_partial_chunks(&self.record, first, right, start, bytes, &self.policy)

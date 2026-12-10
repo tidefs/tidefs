@@ -531,3 +531,26 @@ Proof.
   destruct ((start <=? i) && (i <? start + len))%bool; auto.
   destruct (i <? split); auto.
 Qed.
+
+Definition live_predecessor_pair left_read right_read left_birth right_birth :=
+  (left_read && right_read && left_birth && right_birth)%bool.
+
+Theorem two_predecessor_overwrite_matches_guarded
+    split i left right captured_left captured_right patch start len lr rr lb rb :
+  live_predecessor_pair lr rr lb rb = true ->
+  (lr = true -> lb = true -> captured_left i = left i) ->
+  (rr = true -> rb = true -> captured_right i = right i) ->
+  partial_chunk_byte (fun j => if j <? split then captured_left j else captured_right j) patch start len i =
+  partial_chunk_byte (fun j => if j <? split then left j else right j) patch start len i.
+Proof.
+  unfold live_predecessor_pair.
+  intros Live Left Right.
+  repeat rewrite andb_true_iff in Live. destruct Live as [[[LR RR] LB] RB].
+  unfold partial_chunk_byte.
+  destruct ((start <=? i) && (i <? start + len))%bool; auto.
+  destruct (i <? split); auto.
+Qed.
+
+Theorem two_predecessor_overwrite_refuses_stale_birth lr rr lb rb :
+  lb = false \/ rb = false -> live_predecessor_pair lr rr lb rb = false.
+Proof. destruct lr, rr, lb, rb; cbn; intuition discriminate. Qed.

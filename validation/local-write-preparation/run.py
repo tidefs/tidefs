@@ -32,7 +32,7 @@ LARGE_OVERWRITE = hashlib.shake_256(b"a larger file image").digest(768 << 10)
 LARGE_PREVIOUS = hashlib.shake_256(b"the larger predecessor").digest(len(LARGE_OVERWRITE))
 TAIL_SIZE = 320 << 10
 TAIL_OVERWRITES = ("overwrite-tail", "overwrite-tail-partial")
-INTERIOR_OVERWRITES = ("overwrite-interior-chunk", "overwrite-interior-crossing")
+INTERIOR_OVERWRITES = ("overwrite-interior-chunk", "overwrite-interior-crossing", "overwrite-interior-wide")
 INTERIOR_HOLES = ("overwrite-interior-hole", "overwrite-interior-hole-zero", "overwrite-interior-hole-crossing")
 INTERIOR_MEMBER_READS = (*INTERIOR_OVERWRITES, "overwrite-interior-hole-crossing")
 SPARSE_APPENDS = ("append-sparse-tail", "append-sparse-tail-zero", "append-sparse-tail-wide")
@@ -62,6 +62,8 @@ def ranges(shape):
 def overwrite(shape):
     if shape in (*INTERIOR_OVERWRITES, *INTERIOR_HOLES):
         start = 160 << 10
+        if shape == "overwrite-interior-wide":
+            return [(32 << 10, CHILD[32 << 10:288 << 10])]
         end = (288 if shape.endswith("-crossing") else 224) << 10
         return [(start, bytes(end - start) if shape.endswith("-zero") else CHILD[start:end])]
     if shape in TAIL_OVERWRITES:
