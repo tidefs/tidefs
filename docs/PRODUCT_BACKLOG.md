@@ -1134,6 +1134,14 @@ This was an owner cut, not physical power loss or a new OpenZFS comparison.
 The manifest is still traversed, encoded and authenticated as a whole;
 this saves media writes, not whole-tree CPU work.
 
+**Taken — session three, first namespace sync after cold reopen:** stop
+rewriting already selected inode and directory records on the first mounted
+`fsyncdir`. Reuse the exact namespace object keys bound to the recovered
+filesystem, not guessed transaction IDs. Verify on a wide directory with a
+writeable reopen, a new durable name and an independent cold readback. This
+does not claim device-lifecycle receipt repair, block recovery, or Pool
+publication scheduling.
+
 `READDIRPLUS` needs
 an ordering boundary before it can leave ingress. Unrelated directory
 edits still need separate admission, and cross-directory rename must
