@@ -11259,9 +11259,13 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, hosted EC foreground comparison:** alternate the
-private mounted candidate, its same-binary provider-off control and
-OpenZFS RAIDZ1 with explicit sync and exact cold reopen.
+**Hosted EC foreground comparison:** the private candidate returned
+`EAGAIN` from ordinary writable `open` in all three four-client runs.
+The same binary without the host provider completed all three. The
+one-client runs verified both read passes, but the high CPU steal and
+separately repeated OpenZFS control do not qualify performance. See
+[commands and results](../validation/performance/hosted-ec/RESULT.md).
+Fix non-mutating writable-handle admission before rerunning.
 
 **Writable EC read/append overlap, private candidate:** `771020106`
 lets a clean 2+1 file read use the host read lane while the host write lane
