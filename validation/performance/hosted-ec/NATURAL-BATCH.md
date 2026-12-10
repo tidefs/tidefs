@@ -78,3 +78,45 @@ per-mount executor or inline overflow route. Prove a third ordinary read
 reaches the kernel channel while two provider operations are held, waits
 without a reply, and verifies its bytes after release. Also test cancellation,
 close/owner death and cross-Pool capacity before resuming the commit work.
+
+
+## Bounded read waiting
+
+Private candidate `33521e4ea495ef963196b67e7853fa9f32455133` keeps two
+active hosted reads per mount and up to 32 waiting requests. A waiting
+request retains only metadata and its reply, not a read buffer or member
+lease. It re-enters normal handle and range validation when it reaches the
+front of the queue. Exhausting the waiting bound can still return `EAGAIN`;
+this is not unbounded admission. Neither an overflow executor nor a new
+inline route was added. The
+[Rocq model](../../../proofs/local-root/HostedReadWaiting.v) covers the
+queue bound, refusal to dispatch without credit, and FIFO admission of the
+live head.
+
+The mounted test (`1e96aa99be8ecc976169769b9058338d26a3bfaa`) held
+physical reads for two different files at the shared provider. The third
+ordinary FUSE read reached the owner and remained pending, then the provider
+read its marked payload and the caller received the exact bytes. The peer
+Pool could not bypass two occupied workers but completed after release.
+The cancellation case used `O_DIRECT` so the syscall reported `EINTR`
+without a kernel readahead retry. The cancelled request never reached the
+provider. Killing the owner likewise prevented the queued work from
+starting, and the active provider reads kept the exact import claim until
+they drained. Both Pools reopened with exact contents. The earlier binary
+returned `EAGAIN` on the third read in the same fixture. EC read corruption
+and read/append overlap regression checks also passed.
+
+On the retained three-member media from the earlier `EAGAIN` reproduction,
+the candidate completed 24 four-client read-only reopens before and 24
+after the control run. Each reopen verified both 2 MiB passes without
+retrying a read. The control failed with `EAGAIN` before receiving bytes.
+This verifies the observed saturation case, not a matched OpenZFS
+performance result or the full queue-exhaustion boundary.
+
+Retained-media run logs, SHA-256 in candidate/control/candidate order:
+
+```text
+68f8eb195500266efb473eccf7fc0202bcbb8939a21453a0cc257142d13194b8
+11d9afb8e80f2d6ca210e738f937fc9c44bebcccf3fb67c32bd7ed25c4e9282c
+da00afd0ed2b987f687006e9a66d211023776274aa9271ff39c66a5827b577b2
+```

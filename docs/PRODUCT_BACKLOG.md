@@ -11617,9 +11617,13 @@ The held-append tests and all three unchanged four-client runs verified
 exact data after reopen. This fixes request admission, not performance;
 see the [rerun](../validation/performance/hosted-ec/RESULT.md#writable-open-follow-up).
 
-**Taken — snajpagent, bounded hosted READ waiting:** keep ordinary
-FUSE reads pending when the two hosted dispatch slots are busy, with
-FIFO admission, cancellation and exact mounted reopen checks.
+**Bounded hosted READ waiting, private candidate:** a third ordinary
+read now waits behind two active hosted reads instead of returning
+`EAGAIN`. The mounted tests covered cancellation, owner death with
+provider custody, peer Pool progress, and 48 exact four-client
+read-only reopens on the retained media. See the
+[read-admission follow-up](../validation/performance/hosted-ec/NATURAL-BATCH.md#bounded-read-waiting).
+The runtime has not been integrated or performance-qualified.
 
 **Natural hosted EC batching and read saturation:** 40 of 160 syncs
 shared a hosted append in the successful four-client traces; the owner
