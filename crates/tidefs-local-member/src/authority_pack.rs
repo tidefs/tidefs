@@ -25,9 +25,21 @@ fn unmarked(marks: Option<u16>, slot: u8) -> bool {
 
 pub(super) struct AuthorityPack {
     dir: File,
-    entries: std::sync::Mutex<Vec<Option<Entry>>>,
+    slots: std::sync::Mutex<Vec<Slot>>,
     writer: bool,
     id: MemberIdentity,
+}
+#[derive(Default)]
+struct Slot {
+    published: Option<Entry>,
+    #[cfg(target_os = "linux")]
+    staged: Option<OwnedStage>,
+}
+#[cfg(target_os = "linux")]
+struct OwnedStage {
+    inode: File,
+    cut: RootStamp,
+    unlinked: bool,
 }
 struct Entry {
     inode: File,
@@ -45,9 +57,9 @@ impl AuthorityPack {
         count: u8,
     ) -> Result<Self, Error> {
         let dir = PackDirectory::lock_directory(path, writer)?;
-        let mut entries = Vec::with_capacity(usize::from(count));
+        let mut slots = Vec::with_capacity(usize::from(count));
         for i in 0..count {
-            entries.push(match Self::named(&dir, &name(count, i)) {
+            let published = match Self::named(&dir, &name(count, i)) {
                 Ok(inode) => {
                     let e = Self::inspect(inode, id, count)?;
                     if writer {
@@ -59,16 +71,20 @@ impl AuthorityPack {
                 // a referenced missing slot still fails during the retained walk.
                 Err(e) if (writer || count > 1) && e.kind() == io::ErrorKind::NotFound => None,
                 Err(e) => return Err(e.into()),
+            };
+            slots.push(Slot {
+                published,
+                ..Slot::default()
             });
         }
-        if writer && entries.iter().any(Option::is_some) {
+        if writer && slots.iter().any(|slot| slot.published.is_some()) {
             dir.sync_all()?;
         }
         Ok(Self {
             dir,
             writer,
             id,
-            entries: std::sync::Mutex::new(entries),
+            slots: std::sync::Mutex::new(slots),
         })
     }
     fn named(dir: &File, name: &str) -> io::Result<File> {
@@ -79,6 +95,31 @@ impl AuthorityPack {
             Mode::empty(),
         )?
         .into())
+    }
+    #[cfg(target_os = "linux")]
+    fn name_absent(&self, name: &str) -> io::Result<bool> {
+        match rustix::fs::statat(&self.dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => Ok(false),
+            Err(rustix::io::Errno::NOENT) => Ok(true),
+            Err(error) => Err(error.into()),
+        }
+    }
+    #[cfg(target_os = "linux")]
+    fn discard_stage(&self, name: &str, stage: &mut OwnedStage) -> Result<(), Error> {
+        if stage.unlinked {
+            if !self.name_absent(name)? || stage.inode.metadata()?.nlink() != 0 {
+                return Err(Error::InvalidPack);
+            }
+        } else {
+            if !same_inode(&stage.inode, &Self::named(&self.dir, name)?)? {
+                return Err(Error::InvalidPack);
+            }
+            rustix::fs::unlinkat(&self.dir, name, rustix::fs::AtFlags::empty())
+                .map_err(io::Error::from)?;
+            stage.unlinked = true;
+        }
+        self.dir.sync_all()?;
+        Ok(())
     }
     fn inspect(inode: File, id: MemberIdentity, slots: u8) -> Result<Entry, Error> {
         let m = inode.metadata()?;
@@ -127,9 +168,9 @@ impl AuthorityPack {
         })
     }
     pub(super) fn read(&self, ordinal: u64, r: &FrameRef) -> Result<[u8; FRAME_BYTES], Error> {
-        let entries = self.entries.lock().map_err(|_| Error::WriterFenced)?;
+        let slots = self.slots.lock().map_err(|_| Error::WriterFenced)?;
         let i = usize::try_from(ordinal).map_err(|_| Error::InvalidPack)?;
-        let Some(e) = entries.get(i).ok_or(Error::InvalidPack)?.as_ref() else {
+        let Some(e) = &slots.get(i).ok_or(Error::InvalidPack)?.published else {
             return Err(io::Error::from_raw_os_error(libc::ENOENT).into());
         };
         if e.unlinked {
@@ -153,6 +194,7 @@ impl AuthorityPack {
         frames: &[(FrameRef, [u8; FRAME_BYTES])],
         recycle: bool,
         marks: Option<u16>,
+        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] cut: RootStamp,
     ) -> Result<Option<u8>, Error> {
         let r = &p.frame;
         if !self.writer {
@@ -164,26 +206,29 @@ impl AuthorityPack {
             return Err(Error::InvalidPackTarget);
         }
 
-        let mut entries = self.entries.lock().map_err(|_| Error::WriterFenced)?;
-        let count = entries.len() as u8; // fixed by validated labels, at most 16
+        let mut slots = self.slots.lock().map_err(|_| Error::WriterFenced)?;
+        let count = slots.len() as u8; // fixed by validated labels, at most 16
         if count == 1 && frames.len() != 1 {
             return Err(Error::InvalidPackTarget);
         }
-        let chosen = entries
+        let chosen = slots
             .iter()
-            .position(|v| v.as_ref().is_some_and(|e| !e.unlinked && e.pages.contains(&r.digest)))
-            .or_else(|| entries.iter().position(Option::is_none))
+            .position(|s| {
+                s.published.as_ref().is_some_and(|e| !e.unlinked && e.pages.contains(&r.digest))
+            })
+            .or_else(|| slots.iter().position(|s| s.published.is_none()))
             .or_else(|| {
-                entries.iter().enumerate().position(|(i, v)| {
-                    recycle && unmarked(marks, i as u8) && v.as_ref().is_some_and(|e| e.may_retire)
+                slots.iter().enumerate().position(|(i, s)| {
+                    recycle && unmarked(marks, i as u8)
+                        && s.published.as_ref().is_some_and(|e| e.may_retire)
                 })
             });
         let Some(i) = chosen else { return Ok(None) };
         let ordinal = i as u8;
         let name = name(count, ordinal);
         let unmarked = unmarked(marks, ordinal);
-        let slot = &mut entries[i];
-        if let Some(e) = slot.as_mut().filter(|e| e.unlinked || !e.pages.contains(&r.digest)) {
+        let slot = &mut slots[i];
+        if let Some(e) = slot.published.as_mut().filter(|e| e.unlinked || !e.pages.contains(&r.digest)) {
             // Every attempt uses the current retained graph under the owner
             // lock; in-memory custody never makes a marked slot available.
             let session = recycle && self.writer && e.may_retire;
@@ -213,14 +258,25 @@ impl AuthorityPack {
                 e.unlinked = true;
             }
             self.dir.sync_all()?;
-            *slot = None;
+            slot.published = None;
         }
-        if slot.is_none() {
+        if slot.published.is_none() {
             #[cfg(not(target_os = "linux"))]
             return Err(Error::UnsupportedBacking);
             #[cfg(target_os = "linux")]
             {
                 let stage = stage_name(count, ordinal);
+                if let Some(owned) = slot.staged.as_mut() {
+                    if owned.cut != cut || owned.unlinked {
+                        if p.identity != self.id || !unmarked || !self.name_absent(&name)? {
+                            return Err(Error::InvalidPack);
+                        }
+                        self.discard_stage(&stage, owned)?;
+                        slot.staged = None;
+                    } else if !same_inode(&owned.inode, &Self::named(&self.dir, &stage)?)? {
+                        return Err(Error::InvalidPack);
+                    }
+                }
                 let (ro, created) = crate::pack_prepare::stage(&self.dir, &stage, self.id, frames)?;
                 let mut e = Self::inspect(ro, self.id, count)?;
                 // Recheck the stage name against the sealed, held inode. The
@@ -229,20 +285,38 @@ impl AuthorityPack {
                 if !same_inode(&e.inode, &named)? {
                     return Err(Error::InvalidPack);
                 }
-                rustix::fs::renameat_with(
+                let owned = match &slot.staged {
+                    Some(owned) => {
+                        if !same_inode(&owned.inode, &e.inode)? {
+                            return Err(Error::InvalidPack);
+                        }
+                        true
+                    }
+                    None => created,
+                };
+                if let Err(error) = rustix::fs::renameat_with(
                     &self.dir,
                     stage.as_str(),
                     &self.dir,
                     name.as_str(),
                     rustix::fs::RenameFlags::NOREPLACE,
-                )
-                .map_err(io::Error::from)?;
-                // Do not infer deletion authority from recovery of a stage.
-                e.may_retire = recycle && created;
-                *slot = Some(e);
+                ) {
+                    if created {
+                        slot.staged = Some(OwnedStage {
+                            inode: e.inode,
+                            cut,
+                            unlinked: false,
+                        });
+                    }
+                    return Err(io::Error::from(error).into());
+                }
+                // A verified inherited stage is usable, but not ours to retire.
+                e.may_retire = recycle && owned;
+                slot.staged = None;
+                slot.published = Some(e);
             }
         }
-        let entry = slot.as_ref().ok_or(Error::InvalidPack)?;
+        let entry = slot.published.as_ref().ok_or(Error::InvalidPack)?;
         if !entry.pages.contains(&r.digest) {
             return Ok(None);
         }

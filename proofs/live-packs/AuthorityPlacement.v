@@ -129,6 +129,27 @@ Proof. unfold resume_unlink; destruct (_ && synced); discriminate. Qed.
 Print Assumptions complete_pending_unlink.
 Print Assumptions pending_retry_does_not_restore_named_entry.
 
+(* A stage is not a placement. A failed promotion retains cleanup custody
+   only for an inode created by this writer. The stage and final names are
+   disjoint under exclusive custody; the current retained walk must still
+   show the destination slot is unused. *)
+Definition clear_stage owned stale_or_pending local unmarked destination_absent exact synced :=
+  owned && stale_or_pending && local && unmarked && destination_absent && exact && synced.
+
+Theorem no_inherited_or_substituted_stage_cleanup owned stale_or_pending local
+    unmarked destination_absent exact synced :
+  clear_stage owned stale_or_pending local unmarked destination_absent exact synced = true ->
+  owned = true /\ exact = true /\ local = true /\ unmarked = true /\
+  destination_absent = true /\ synced = true.
+Proof. unfold clear_stage; rewrite !andb_true_iff; tauto. Qed.
+
+Theorem failed_stage_sync_retains_custody owned stale_or_pending local unmarked destination_absent exact :
+  clear_stage owned stale_or_pending local unmarked destination_absent exact false = false.
+Proof. unfold clear_stage; apply andb_false_r. Qed.
+
+Print Assumptions no_inherited_or_substituted_stage_cleanup.
+Print Assumptions failed_stage_sync_retains_custody.
+
 (* v5: both labels bound all slot ordinals below 16. The retained-graph walk
    visits every external edge (including snapshots and retained descriptors)
    before giving its u16 to the current-cut owner. The fold is insensitive to

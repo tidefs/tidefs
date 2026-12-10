@@ -72,7 +72,7 @@ impl AttachedVolume {
             .as_ref()
             .filter(|_| p.member.head.map(|h| h.0) == Some(cut))
             .map(|r| r.external);
-        let destination = store.persist(&old, &frames, recycle, marks)?;
+        let destination = store.persist(&old, &frames, recycle, marks, cut)?;
         let durable = destination.is_some();
         let same_cut = p.member.head.map(|h| h.0) == Some(cut);
         let member_row = layout.contains_frame(old.offset);
