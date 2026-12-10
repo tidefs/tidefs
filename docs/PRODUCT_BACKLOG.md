@@ -11942,9 +11942,10 @@ The held-append tests and all three unchanged four-client runs verified
 exact data after reopen. This fixes request admission, not performance;
 see the [rerun](../validation/performance/hosted-ec/RESULT.md#writable-open-follow-up).
 
-**Taken — snajpagent, EC accounting recovery boundary:** measure what
-live dataset accounting reports when the selected root survives but the
-separate counters do not, and record the publication constraint.
+**EC accounting recovery boundary:** an owner cut after root selection
+preserved exact files and reservations but left stale logical and accounted
+physical usage. Bind a checked accounting snapshot to the selected root
+before removing the separate write. See the [mounted cut and design gate](../validation/performance/hosted-ec/ACCOUNTING-CUT.md).
 
 **Unchanged EC tables, private candidate:** a complete raw 2+1 Pool
 can retain the quota table and feature-flag directory receipts only after
