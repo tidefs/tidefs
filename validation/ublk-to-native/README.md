@@ -109,9 +109,8 @@ expected path cuts QEMU without unmounting. A new boot attaches via ublk,
 lets Linux recover the ext4 journal, then checks the unmounted filesystem
 with `e2fsck -fn` and verifies both files on a read-only mount.
 
-The bounded replayable native writer currently rejects newly allocated
-ext4 file data during `fsync`. Add `--expect-native-shape-refusal` to
-reproduce that specific failure: the fixture requires `EOPNOTSUPP` at
+When testing the pre-fix module, add `--expect-native-shape-refusal`
+to reproduce the old failure. This mode requires both `EOPNOTSUPP` at
 ext4 file `fsync` and a matching native write refusal in the kernel log.
-This mode does not pass the mounted cut gate. Keep the fixture sparse;
+It does not pass the mounted cut gate. Keep the fixture sparse;
 pre-filling its free blocks would hide the failure.
