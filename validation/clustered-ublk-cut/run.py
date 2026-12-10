@@ -721,6 +721,33 @@ def ram_contention(lab):
     lab.wait('new leader while both readers remain live', lambda: heard(2) or heard(3), 90)
     probe(2, 6, 'READ-ELECTED', True)
     probe(3, 7, 'READ-ELECTED', False)
+    if lab.opts.ram_reader_loss:
+        # Cut only the admitted reader, leaving its source live initially.
+        lab.take_down(6, cut=True)
+        require(not lab.has(6, 'CUT-READER-CACHE-DRAINED') and not lab.has(6, 'CUT-RAM-RETURNED'),
+                'admitted reader unexpectedly returned before the cut')
+        probe(3, 7, 'READ-AFTER-LOSS', False)
+        finish(7)
+        # Reopen the original journals with no live voter left to remember
+        # the charge. Source admission is not cache admission.
+        for src in (2, 3):
+            lab.take_down(src, cut=True)
+        for src in (1, 2, 3):
+            lab.lines[src] = []
+        for src in (2, 3):
+            lab.spawn(src, 'reopen-minority')
+        lab.wait('fresh majority from the original journals', lambda: heard(2) or heard(3), 90)
+        lab.spawn(1, 'source')
+        start(1, 8, 'bypassed')
+        probe(1, 8, 'READ-COLD', False)
+        probe(1, 8, 'READ-WARM', False)
+        finish(8)
+        command(1, 'STOP-SOURCE')
+        lab.wait('new source return', lambda: 1 not in lab.vm, 90, holders=(1,))
+        require(lab.has(1, 'cluster frame source: grant returned at committed index') and
+                lab.has(1, 'CUT-SOURCE-DONE'), 'new source did not return')
+        print('PASS: lost peer reader kept its allowance across all-voter replay', flush=True)
+        return
     finish(6)
     probe(3, 7, 'READ-AFTER-RETURN', False)
     # Reopen the old voter as a third, provisioned source without disturbing
@@ -1449,8 +1476,12 @@ def main():
                         help='compare hot direct reads with the second reader idle or continuously fetching')
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
+    parser.add_argument('--ram-reader-loss', action='store_true',
+                        help='cut the admitted reader and replay voters before attaching its replacement')
     opts = parser.parse_args()
     require(not opts.ram_latency or opts.ram_contention, '--ram-latency requires --ram-contention')
+    require(not opts.ram_reader_loss or (opts.ram_contention and not opts.ram_latency),
+            '--ram-reader-loss requires --ram-contention without a timing workload')
     require(not (opts.source_reply_cut and opts.sink_ready_cut), 'cut either the source reply or the sink READY')
     require(not (opts.source_reply_cut or opts.sink_ready_cut) or (opts.rxe_root and opts.blocks == 2 and not (
             opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or opts.handoff or
