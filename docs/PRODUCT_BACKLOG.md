@@ -560,9 +560,9 @@ not to a newer build or another carrier. No row qualifies a release yet.
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
 | Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), [sparse reopen after owner loss and offline snapshot rollback](#combined-installed-sparse-restore), one-member corruption repair on a mirror, [mounted quota refusal](#installed-filesystem-quota-and-nonvoting-block-learner), and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. [Secondary mount read-only checks on `b278c297`](#installed-four-carrier-recovery-cases). | Close the matched FUSE performance gaps. On [`87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c), `generic/001` took 7.84× as long as ext4 RAID1 (limit 1.25×), and the [fixed source-tree slice on `58c3fd46`](#the-mirrored-archive-gap-remains-on-the-named-volume-build) took 20.35× as long as OpenZFS. The [near-full FUSE refill](#mounted-admission-after-replay-split) still refuses the first 128 KiB replacement in both profiles. [Ordinary named virtiofs handoff](#ordinary-local-virtiofs-handoff) is unimplemented on the tested install; the passing pinned-worker reset is not a substitute. |
-| Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. [Read-only authority, cold span repair and mapped recovery](#local-and-clustered-recovery-on-the-same-installed-package) passed together on `eb03515e`. [Recreated clones, direct cross-leaf edits, and damaged-copy scrub](#one-installed-package-for-named-volumes-fuse-and-mirror-readmission) passed on `58c3fd46`. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the [combined `2927043d` build](#local-block-volume-and-shared-transaction-owner). [Guest handback and late receipt loss on `b278c297`](#installed-four-carrier-recovery-cases). | The [matched ublk run on `87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c) reopened exactly but reached 39.79% of zvol throughput at 1.86× its p95 latency. [Shared prepare on `9c7a236f5`](#shared-prepare-for-mirrored-ublk) passed clean, crash, error and mixed FUSE/ublk recovery and cut backing flushes from 2,560 to 1,920 per 160 overwrites versus `da3fdeb72`. In the exact matched run it reached 50.42 vs 283.88 ops/s at 25.86 vs 5.93 ms p95. An [independent two-member loop comparison](#independent-local-mirror-sync-replay) also missed both targets. Retest after reducing durable write cost. |
-| Clustered mounted filesystem | [Installed `b278c297`](#installed-four-carrier-recovery-cases) refused minority read, write, and sync, and recovered the exact selected edits on all three original members after cold and warm lost-reply cuts. | Bound capacity refusal, replay, and fencing across the supported roster; repeat on the accepted build. The mounted rename improvement is not matched OpenZFS acceptance. |
-| Clustered block volume | [Installed `eb03515e`](#local-and-clustered-recovery-on-the-same-installed-package) used the deployment-based ublk reader to recover every block in the 8- and 1,024-block runs after all voters restarted. [Installed `b278c297`](#installed-four-carrier-recovery-cases) distinguished a lone voter’s unconfirmed attachment from committed busy and repeated the same-descriptor writer failover and the 1,024-block RXE recovery. [Direct Linux writer and voter-hosted RXE reader failover](#installed-direct-linux-ublk-failover) passed on `18577b24`. The [maintenance hold and exact resume](#integrated-filesystem-block-and-administration-checks) passed independently on `d3473f85`. The [nonvoting learner](#installed-filesystem-quota-and-nonvoting-block-learner) passed on `3034212a`. | Repeat sustained I/O and leader/route-loss tests on the accepted build. These runs do not explain every earlier healthy `EIO`. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
+| Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. [Read-only authority, cold span repair and mapped recovery](#local-and-clustered-recovery-on-the-same-installed-package) passed together on `eb03515e`. [Recreated clones, direct cross-leaf edits, and damaged-copy scrub](#one-installed-package-for-named-volumes-fuse-and-mirror-readmission) passed on `58c3fd46`. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the [combined `2927043d` build](#local-block-volume-and-shared-transaction-owner). [Guest handback and late receipt loss on `b278c297`](#installed-four-carrier-recovery-cases). [Selector-loss recovery and optional directory contention](#installed-selector-reader-and-capacity-cases). | The [matched ublk run on `87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c) reopened exactly but reached 39.79% of zvol throughput at 1.86× its p95 latency. [Shared prepare on `9c7a236f5`](#shared-prepare-for-mirrored-ublk) passed clean, crash, error and mixed FUSE/ublk recovery and cut backing flushes from 2,560 to 1,920 per 160 overwrites versus `da3fdeb72`. In the exact matched run it reached 50.42 vs 283.88 ops/s at 25.86 vs 5.93 ms p95. An [independent two-member loop comparison](#independent-local-mirror-sync-replay) also missed both targets. Retest after reducing durable write cost. |
+| Clustered mounted filesystem | [Installed `b278c297`](#installed-four-carrier-recovery-cases) refused minority read, write, and sync, and recovered the exact selected edits on all three original members after cold and warm lost-reply cuts. [Mounted capacity refusal and smaller-voter catch-up](#installed-selector-reader-and-capacity-cases). | Repeat capacity, replay, and fencing across the supported roster on the accepted build. The mounted rename improvement is not matched OpenZFS acceptance. |
+| Clustered block volume | [Installed `eb03515e`](#local-and-clustered-recovery-on-the-same-installed-package) used the deployment-based ublk reader to recover every block in the 8- and 1,024-block runs after all voters restarted. [Installed `b278c297`](#installed-four-carrier-recovery-cases) distinguished a lone voter’s unconfirmed attachment from committed busy and repeated the same-descriptor writer failover and the 1,024-block RXE recovery. [Direct Linux writer and voter-hosted RXE reader failover](#installed-direct-linux-ublk-failover) passed on `18577b24`. The [maintenance hold and exact resume](#integrated-filesystem-block-and-administration-checks) passed independently on `d3473f85`. The [nonvoting learner](#installed-filesystem-quota-and-nonvoting-block-learner) passed on `3034212a`. [Same-attempt RXE reader retry](#installed-selector-reader-and-capacity-cases). | Repeat sustained I/O and leader/route-loss tests on the accepted build. These runs do not explain every earlier healthy `EIO`. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
 
 Across all rows, record installation, administration, data and error behavior,
 recovery cuts, and the applicable [performance results](TEST_SIGNAL_POLICY.md#performance-acceptance)
@@ -606,6 +606,46 @@ These runs use isolated Linux guests, not physical power cuts or RNICs.
 They do not cover the later same-attempt reader retry or establish sustained
 performance. The installed CLI SHA-256 is `8d4dcaf753c1185844544617e4274f424d7c4b0801bf2357779d00468179b169`.
 Qualification log SHA-256: `ea27839cc7a64c535c10b2b243ab3150d77f1f66b8575f7812d53f9d2a7966e2`.
+
+<a id="installed-selector-reader-and-capacity-cases"></a>
+
+### Selector loss, acquisition retry, and capacity on one install
+
+The default Nix install from `tidefs/tidefs@0afb5388b2b7c2ea22629b9af7f04c9f4a4fbe35` passed
+six independent carrier checks on Linux `7.0.0-44-generic`.
+
+- **Local block:** The first new raw span selector copy was lost during
+  the final sync. Flush returned `EIO` and later I/O on the same ublk
+  descriptor was fenced. After a VM cut, the live volume and named
+  snapshot matched exactly. In a separate named guest test, a stable
+  write returned `EIO` after the first placement selector reached disk
+  but before the second write; the copies showed generations 5 and 4.
+  Status required a live owner, and a fresh Linux ublk owner recovered
+  the exact 8 MiB successor image.
+- **Auxiliary storage:** Two real ublk devices contended for the same
+  auxiliary directory. The opt-in local follow mode kept serving from
+  its member without a pack worker; one-shot and S3 setup requests
+  refused attachment. Writes and cold read-only reopens matched exactly.
+  This did not test a live S3 service.
+- **Clustered block:** A lone restarted voter refused an unconfirmed
+  attachment without creating a device. After a majority returned, the
+  same reader attachment retried when every original voter withheld its
+  first acquisition reply. The fresh Linux reader verified both blocks
+  over software RXE, then the reader and source returned their grants.
+- **Clustered FUSE:** After the cluster ran out of overwrite space, a lost
+  refusal reply left the edit pending until `fsync` resolved the same
+  `ENOSPC`. The cluster kept serving and returned the grant. In a separate
+  run, the smaller voter reclaimed slots over 96 synced overwrites,
+  caught up, and served the exact bytes with the remaining voter after
+  the leader stopped.
+
+Rocq checked the affected raw checkpoint, acquisition, and filesystem
+edit models. The carrier runs exercised Linux guests, not physical power
+loss or hardware RDMA. They do not qualify sustained performance, local
+near-full refill, or subsequent master revisions.
+
+Installed CLI SHA-256: `4aa22fb14a17d8b387a9b1bc10c0642bb5b959327dd25e411aec093ccadec0bf`.
+Combined run log SHA-256: `b59c67a7b44e3de7e0603c1990e02cb010d9b37ad26a4f796f18219fa6cc1827`.
 
 ### One installed package for named volumes, FUSE, and mirror readmission
 
