@@ -1847,17 +1847,14 @@ impl PoolRuntime {
         let source_path = volume_snapshot_source_path(path)?;
         let volume = self.open_volume(source_path)?;
         self.ensure_volume_not_exported(volume.dataset_id, "creating a volume snapshot")?;
-        let snapshot_id = volume_snapshot_dataset_id(path, volume.dataset_id);
         if self.root.catalog.contains(path) {
             return Err(PoolRuntimeError::InvalidSnapshot(
                 "snapshot target already exists",
             ));
         }
-        if self.root.catalog.get_by_id(&snapshot_id).is_some() {
-            return Err(PoolRuntimeError::InvalidSnapshot(
-                "derived snapshot identity collides with an existing dataset",
-            ));
-        }
+        // A fresh catalog publication owns this snapshot identity, not the
+        // source and pathname that an earlier snapshot might have used.
+        let snapshot_id = self.next_named_dataset_id()?;
 
         let snapshot_generation = next_generation(volume.root.snapshot_generation)?;
         let volume_generation = next_generation(volume.root.generation)?;
@@ -4850,16 +4847,6 @@ fn snapshot_source_path(path: &str) -> Result<&str> {
 
 fn volume_snapshot_source_path(path: &str) -> Result<&str> {
     snapshot_source_path(path)
-}
-
-fn volume_snapshot_dataset_id(path: &str, source_id: DatasetId) -> DatasetId {
-    let mut identity = Vec::with_capacity(path.len().saturating_add(48));
-    identity.extend_from_slice(b"tidefs:volume-snapshot-id:v1\0");
-    identity.extend_from_slice(source_id.as_bytes());
-    identity.extend_from_slice(path.as_bytes());
-    let mut bytes = [0_u8; 16];
-    bytes.copy_from_slice(&blake3::hash(&identity).as_bytes()[..16]);
-    DatasetId::from_bytes(bytes)
 }
 
 fn volume_snapshot_summary(
