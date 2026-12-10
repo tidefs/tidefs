@@ -240,7 +240,7 @@ fn held_receipt_does_not_stop_disjoint_bodies_or_predecessor_reads() {
     };
     assert!(pool.get_with_current_receipt(IoClass::Data, key_a).unwrap().is_none());
     let receipt_a = pool.complete_plain_body_receipt(completed).unwrap();
-    assert_eq!(pool.get_with_current_receipt(IoClass::Data, key_a).unwrap(), Some((bytes_a.clone(), receipt_a)));
+    assert_eq!(pool.get_with_current_receipt(IoClass::Data, key_a).unwrap(), Some((bytes_a.clone(), receipt_a.receipt().clone())));
     let unposted = pool.prepare_plain_body_receipt(body_b).unwrap();
     drop(unposted);
     assert!(pool.mutation_requires_reopen());
