@@ -133,3 +133,10 @@ discard or write-zeroes offload. It checks index shrink, flattening, and
 cold ublk replay of the final acknowledged zero write. Use
 `--expect-native-zero-refusal` only on the pre-fix module; that control
 requires `EOPNOTSUPP` and does not count as recovery.
+
+To reproduce the missing native attach path for an ordinary named Pool,
+run `--profile ordinary-native-refusal`. This profile creates the Pool on
+a disposable raw virtio disk and verifies the seeded volume across a clean
+ublk detach and reopen. It then requires the CLI and module to leave the
+native device unregistered. A successful refusal check is not a native
+handoff pass.

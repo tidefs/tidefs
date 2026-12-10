@@ -38,6 +38,56 @@ for arg in $($bb cat /proc/cmdline); do case "$arg" in
     tidefs_m3b_aio=1) submit=measure-aio;;
     tidefs_m3b_digest=*) checkpoint_digest=${arg#*=};;
 esac; done
+if [ "$mode" = ordinary-native-refusal ]; then
+    export HOME=/root
+    # The disposable virtio disk is the ordinary raw Pool member, not the
+    # ext4 scratch used by the canonical file-member tests. Never alias it
+    # to /dev/tidefs_pool_member (the unnamed raw-export interface).
+    export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$(printf '%064d' 1)
+    target=ordinary/volume
+    tidefsctl pool create --no-mount --zero ordinary --devices /dev/vda --json
+    tidefsctl volume create "$target" --size 8388608 --devices /dev/vda
+    previous=0
+    for phase in seed reopen; do
+        tidefsctl block attach "$target" --devices /dev/vda --queue-depth 8 \
+            --drain-deadline-secs 5 >/ordinary-carrier 2>&1 &
+        owner=$!
+        n=0
+        until [ -b /dev/ublkb0 ] && $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /ordinary-carrier; do
+            n=$((n+1))
+            if [ "$n" -ge 600 ] || ! kill -0 "$owner"; then $bb cat /ordinary-carrier; exit 41; fi
+            $bb sleep 0.05
+        done
+        seq=$($bb cat /sys/class/block/ublkb0/diskseq)
+        [ "$seq" -gt "$previous" ]; previous=$seq
+        if [ "$phase" = seed ]; then indexed-cost promotion-seed /dev/ublkb0; fi
+        indexed-cost promotion-verify-seed /dev/ublkb0
+        kill -TERM "$owner"
+        wait "$owner"
+        [ ! -e /sys/class/block/ublkb0 ]
+        tidefsctl pool status ordinary --devices /dev/vda --json >/status
+        $bb grep -Eq '"state"[[:space:]]*:[[:space:]]*"EXPORTED"' /status
+        echo "M3B:ordinary-ublk-$phase-exported"
+    done
+    tidefsctl block --help >/block-help
+    $bb cat /block-help
+    # Negative baseline: neither selecting native on the named block
+    # command nor passing the name to the module is supported.
+    rc=0
+    tidefsctl block attach "$target" --devices /dev/vda --native >/refusal 2>&1 || rc=$?
+    [ "$rc" = 2 ]; $bb cat /refusal
+    $bb grep -Fq "unexpected argument '--native'" /refusal
+    echo M3B:ordinary-native-cli-unavailable
+    if $bb insmod /block.ko "target=$target" >/refusal 2>&1; then exit 42; fi
+    $bb cat /refusal
+    $bb dmesg | $bb grep -E 'tidefs_block_kmod:.*unknown parameter .target.'
+    [ ! -e /sys/class/block/tidefs ] && [ ! -b /dev/tidefs ]
+    [ ! -e /sys/module/tidefs_block_kmod ]
+    tidefsctl pool status ordinary --devices /dev/vda --json >/final-status
+    $bb cmp /status /final-status
+    echo M3B:ordinary-native-not-registered-member-still-exported
+    exit 0
+fi
 lower=/dev/vda
 if [ "$mode" = native-flush-error ] || [ "$mode" = native-checkpoint-error-cut ]; then
     dm_flakey=builtin
