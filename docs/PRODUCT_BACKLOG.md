@@ -20,7 +20,7 @@ not to a newer build or another carrier. No row qualifies a release yet.
 
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
-| Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), exact sparse reopen and offline snapshot rollback across owner cuts, one-member corruption repair on a mirror, and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. | Close the matched FUSE performance gaps: `generic/001` on `87ad2f3e` was 7.87× ext4 RAID1 (limit 1.25×), and the fixed source-tree slice on `57a9b70b` was 20.10× OpenZFS by elapsed medians. The six-pass near-full FUSE test still fails on pass two in strict and writeback mode. Repeat reuse and recovery on the accepted build. |
+| Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), exact sparse reopen and offline snapshot rollback across owner cuts, one-member corruption repair on a mirror, and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. | Close the matched FUSE performance gaps: [`generic/001` on `a001c5fa`](#mirrored-copy-chain) was 4.94× ext4 RAID1 (limit 1.25×), and the fixed source-tree slice on `57a9b70b` was 20.10× OpenZFS by elapsed medians. The six-pass near-full FUSE test still fails on pass two in strict and writeback mode. Repeat reuse and recovery on the accepted build. |
 | Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the [combined `2927043d` build](#local-block-volume-and-shared-transaction-owner). | The [matched named ublk run](#local-block-volume-and-shared-transaction-owner) reopened exactly but reached 38.3% of OpenZFS throughput and 2.28× its p95 latency. Retest after reducing durable write cost. |
 | Clustered mounted filesystem | A real FUSE holder read exact committed data after leader loss; the small reclaimable voter caught up on its original media. Separate VM cuts checked rename, overwrite, and reopen. | Bound capacity refusal, replay, and fencing across the supported roster; repeat on the combined build. The mounted rename improvement is not matched OpenZFS acceptance. |
 | Clustered block volume | A real Linux ublk holder verified lost-reply recovery and minority refusal. An independent installed run on `0ddaf677` read back all 1,024 blocks before an all-voter VM cut and after recovery over software RoCE. | Repeat sustained I/O and leader/route-loss tests on the combined build. The passing run does not explain every earlier healthy `EIO`. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
@@ -5607,6 +5607,33 @@ Exact shipped evidence SHA-256:
 Earlier `6ad64bc1` paired log SHA-256: `340cb97d188aa173d295ad2853c02b5dcce9580f87158a973cf7f40f66c63115`.
 Barrier probe SHA-256: `386860f5386ec4a34ebb8031aeb2da06ee672723d37077f99d19473f9a940d4c`.
 Trace summary SHA-256: `4c2c221dce1486462e0fab02cbba2df799830c88583ca3f9e791dda67802ca12`.
+
+**Installed `a001c5fa`: sparse-copy recovery passed, timing missed.**
+The [mounted fault test](../validation/mirrored-copy-seal/README.md) used
+supervised `pool import` and injected one member-barrier `EIO` into a
+sparse copy on stock Linux `7.0.0-44-generic`. Read-only reopen after owner
+termination found the same source and empty destination inodes. A retry
+in a fresh owner and a separate no-fault copy both recovered exact bytes
+and holes after destination `fsync` and owner termination. Fault log
+SHA-256: `12e184ce3c5a2b4140d111451d854d37b8ceb61f2a1bedc422d8b7f59073996b`.
+
+Stock Linux did not send FUSE `SYNCFS`. The alternate Linux
+`7.4.0-070400rc6-generic` did, and the same installed binary recovered the
+exact acknowledged batch after owner termination before closing the writer
+handles. Only then did timing start. Three alternating pairs each passed
+pinned `generic/001`, the independent copy witness and clean close on two
+fresh 1 GiB loop members per run. Clean close is reported separately.
+
+| Filesystem | Row plus drain, seconds (run order) | Median |
+| --- | --- | ---: |
+| ext4 RAID1 | 14.514 / 14.919 / 7.071 | 14.514 |
+| TideFS | 71.667 / 122.091 / 61.877 | 71.667 |
+
+**4.94× ext4 RAID1 misses the 1.25× limit.** This does not show improvement
+from the earlier 7.87× series: TideFS took longer and the ext4 reference
+varied widely. The series is not an OpenZFS comparison. QA returned to the
+stock kernel with no test devices or traces left. Timing log SHA-256:
+`309f4ea53bd31b34be26dc29a8f31cf385b883d3988e88cf63b356d27b076d17`.
 
 **Avoid republishing unchanged mirrored tables.** `a06e1f0e8` retains
 quota and feature-root tables only when the current receipt verifies both
