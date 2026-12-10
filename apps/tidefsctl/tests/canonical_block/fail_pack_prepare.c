@@ -27,12 +27,33 @@ static ssize_t fd_path(int fd, char *path, size_t capacity)
     return readlink(proc, path, capacity);
 }
 
+/* rustix may use raw openat; fault the identity check on the freshly
+   reopened stage. No authority or foreground fd matches this predicate. */
+static int fail_stage_stat(int fd)
+{
+    const char *stage = getenv("TIDEFS_TEST_PACK_STAGE");
+    if (!stage || !getenv("TIDEFS_TEST_AUX_PACK_STAGE_ID_FAULT") ||
+        (fcntl(fd, F_GETFL) & O_ACCMODE) != O_RDONLY) return 0;
+    char path[4096];
+    ssize_t n = fd_path(fd, path, sizeof(path));
+    return n > 0 && (size_t)n == strlen(stage) && !memcmp(path, stage, (size_t)n) && fail_once();
+}
+
+int statx(int fd, const char *path, int flags, unsigned int mask, struct statx *st)
+{
+    int (*real_stat)(int, const char *, int, unsigned int, struct statx *) =
+        dlsym(RTLD_NEXT, "statx");
+    if ((flags & AT_EMPTY_PATH) && !*path && fail_stage_stat(fd)) return -1;
+    return real_stat(fd, path, flags, mask, st);
+}
+
 ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
 {
     ssize_t (*real_write)(int, const void *, size_t, off64_t) =
         dlsym(RTLD_NEXT, "pwrite64");
     const char *dir = getenv("TIDEFS_TEST_AUX_PACK_DIR");
     if (dir && !getenv("TIDEFS_TEST_AUX_PACK_SYNC_FAULT") &&
+        !getenv("TIDEFS_TEST_AUX_PACK_STAGE_ID_FAULT") &&
         !getenv("TIDEFS_TEST_AUX_RETIRING_PACK") && count == 4096 && offset == 8192) {
         char path[4096];
         ssize_t n = fd_path(fd, path, sizeof(path));
