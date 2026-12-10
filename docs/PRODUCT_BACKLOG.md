@@ -13380,11 +13380,30 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
-**Taken — session six, direct raw receipt publication readback.** The
-publication verifier reads the selected receipt through strict Store consensus
-and enumerates the same slot again on a direct raw member without replicas.
-Share that read only for the proven single slot. Keep exact bytes and the
-multiple-copy check, both selector barriers, and final acknowledgement.
+**Reuse one post-publication receipt read on a direct raw member.**
+`992e5dc87` checks the same strict read for both decoded identity and exact
+wire bytes when the member has no configured or attached Store replicas.
+All other devices retain the full copy scan. There is no reuse across a
+barrier, and selector writes, syncs and acknowledgement are unchanged. The
+[model](../proofs/local-root/StrictReceiptObservation.v) checks the sole-slot
+rule under stable authority within one observation. Eleven focused Store
+tests passed, including refusal of different wire bytes that decode to the
+same receipt and the existing all-copy refusal check.
+
+The exact default Nix install from `c73e9f31feabf59c4f2c9e0d4a15e4e948791787`
+(CLI SHA-256 `18836472b1ef6f1afde6a08e9d6e41d17ee5faee01a8b12816310e2c10afc871`)
+passed the [standalone selector-loss check](../validation/power-cut/README.md#standalone-named-ublk-lose-receipt-selectors-after-acknowledgement)
+on Linux `7.0.0-44-generic`: exact live and snapshot bytes with either selector,
+and nonwriting refusal with neither. The
+[mixed FUSE/ublk prepare cut](../validation/power-cut/README.md#named-singleton-ublk-cut-during-shared-checkpoint-preparation)
+recovered the acknowledged predecessor and then the newly synced successor
+after clean export and reopen. Two mixed attempts hit the 55 s host deadline
+before the last assertion; the passing run used 150 s per boot with unchanged
+cut markers and byte checks. This is VM-cut evidence, not proof of physical
+power-loss durability or a measured speedup. The matched OpenZFS gap is open.
+Selector and mixed run log SHA-256 values:
+`920b97917167b92f0f16a5e190e26045bea298c9e7ae6a9760a10a1b2b5adfb1`,
+`2b95dcbecd5c37e419c25e0d375cd5d04e23c9a2afedcaaf88bb37e2b488f781`.
 `fd3af0cd8` skips the duplicate receipt-generation ceiling read within a
 bounded shared checkpoint. The Pool validates the ceiling before planning;
 the exclusive owner does not change it during planning, and the bound
