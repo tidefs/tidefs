@@ -2174,6 +2174,8 @@ mod prior_manifest_tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn signed_serial_rebake_reopens_only_the_selected_filesystem_root() {
+        use std::os::unix::fs::FileExt;
+
         use crate::content::MountedContentReadAuthority;
         use crate::recovery::{
             load_canonical_committed_state_for_dataset,
@@ -2477,12 +2479,47 @@ mod prior_manifest_tests {
                 assert_eq!(owner.mounted_mutation_quiescence_failure(), None);
                 let runtime = owner.pool_runtime_mut("select serial rebake fixture")?;
                 let frontiers = runtime.pool().raw_member_next_records();
+                let location = runtime
+                    .pool()
+                    .raw_primary_store()
+                    .location_of(staged.object_key)
+                    .unwrap();
+                let member = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&devices[0])
+                    .unwrap();
+                let mut byte = [0];
+                member.read_exact_at(&mut byte, location.payload_offset).unwrap();
+                member
+                    .write_all_at(&[byte[0] ^ 1], location.payload_offset)
+                    .unwrap();
+                member.sync_data().unwrap();
+
+                // A stale capture must short-circuit even when its staged
+                // payload would fail strict verification under a live capture.
                 assert!(!runtime.publish_filesystem_root_replacement(
                     &before,
                     staged,
                     &staged_receipt
                 )?);
+                assert!(matches!(
+                    runtime.publish_filesystem_root_replacement(&current, staged, &staged_receipt),
+                    Err(tidefs_pool_runtime::PoolRuntimeError::Store(_)),
+                ));
                 assert_eq!(runtime.pool().raw_member_next_records(), frontiers);
+                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                assert!(!runtime.publication_requires_reopen());
+
+                member.write_all_at(&byte, location.payload_offset).unwrap();
+                member.sync_data().unwrap();
+                assert!(!runtime.publish_filesystem_root_replacement(
+                    &current,
+                    staged,
+                    &old_receipt
+                )?);
+                assert_eq!(runtime.pool().raw_member_next_records(), frontiers);
+                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
                 assert!(runtime.publish_filesystem_root_replacement(
                     &current,
                     staged,

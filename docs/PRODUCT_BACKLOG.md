@@ -7729,9 +7729,15 @@ No runtime change. The renewal and the existing signed serial test
 both passed on repeat. Repeat log SHA-256:
 `53ea138637082fb5568900af33ff177e52eb4463fa01512f52dba5a5c37a13dc`.
 
-**Taken — snajpagent, signed rebake refusal order.** Distinguish stale
-capture before staged-root I/O from a wrong receipt or damaged staged
-root in the current signed serial fixture. No new caller or API.
+**The signed rebake fixture distinguishes stale capture from read failure.**
+On a file-backed member and two Linux loop runs, an old capture refused
+even with a damaged staged root. With the current capture, the same
+damage returned a Store error. After restoring the bytes, a wrong
+receipt also refused. None of those calls advanced the member frontier
+or selected the successor. The exact receipt then selected and reopened
+the signed successor, preserving the old snapshot. No new caller or API.
+Run log SHA-256:
+`2790dbab7422e26b69f50669fecfa4b6cee0c598fadc8d506e80a5809c826307`.
 
 **One signed rebake renewal budget, private Linux raw-member trial.**
 On a 64 MiB file-backed singleton, the strict reader spent one content

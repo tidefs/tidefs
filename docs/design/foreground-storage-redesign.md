@@ -1827,6 +1827,15 @@ attempt must bind a new read to its exact root and receipt within that
 credit; it cannot reuse the old read ticket or evidence. If the read
 was issued or its disposition is unknown, do not renew in this lane.
 
+The signed serial fixture now distinguishes those outcomes using the
+ordinary publisher on Linux raw members. A stale capture refused even
+when a damaged staged root failed strict verification under a current
+capture. After restoring the bytes, a different receipt also returned
+`false`; only the exact receipt selected the successor. The fixture
+checks the decision order, not the number of reads. A bounded caller
+must carry the reason and the issue state from the same owner decision;
+do not infer them from `false` or make another probe after refusal.
+
 [RebakeRenewalBudget.v](../../proofs/local-root/RebakeRenewalBudget.v)
 checks that two validation attempts and the final read fit one grant
 and excludes renewal after an uncertain result or an issued final read.
