@@ -120,6 +120,7 @@ struct Inspection {
     view: View,
     tip: Record,
     preceding: Option<Record>,
+    tip_marks: usize,
     frontier: u64,
     mirrored: bool,
     replayable: bool,
@@ -667,6 +668,7 @@ fn traverse(
         view: selected.ok_or(GraphError::MissingFilesystem)?,
         tip: *tip,
         preceding: n.checked_sub(2).and_then(|i| candidates[i]),
+        tip_marks: used - spans[n - 1].0,
         frontier: previous_frontier,
         mirrored,
         replayable,
@@ -864,57 +866,83 @@ pub fn read_volume(
         let n = (out.len() - done)
             .min(volume_wire::chunk_len(volume.capacity, ordinal).unwrap() - within);
         let dest = &mut out[done..done + n];
-        let mut edge = volume.manifest;
-        let mut payload = read_payload(&edge, sector, &mut read, &hash)?;
-        let mut node = top(payload)?;
-        loop {
-            if let Some(parent) = node.filter(|n| n.level != 0) {
-                let mut next = None;
-                for row in row_err(Tree::VolumeIndex.rows(payload))? {
-                    let child = parent
-                        .child(leaf_wire::u64_at(row, 0), None)
-                        .ok_or(GraphError::InvalidGraph)?;
-                    if child.contains(ordinal) {
-                        next = Some((
-                            row_err(leaf_wire::decode_ref(
-                                &row[8..],
-                                edge.frame.key.version,
-                                |v| child.page_key(volume.id, v),
-                                |_, _| false,
-                            ))?,
-                            child,
-                        ));
-                        break;
-                    }
-                }
-                if let Some((child_edge, child)) = next {
-                    edge = child_edge;
-                    node = Some(child);
-                    payload = read_payload(&edge, sector, &mut read, &hash)?;
-                } else {
-                    dest.fill(0);
-                    break;
-                }
-            } else {
-                let mut found = None;
-                for row in row_err(Tree::Volume.rows(payload))? {
-                    if leaf_wire::u64_at(row, 0) == ordinal {
-                        found = Some(data_edge(volume, edge, row)?);
-                        break;
-                    }
-                }
-                if let Some(data) = found {
-                    let bytes = read_payload(&data, sector, &mut read, &hash)?;
-                    dest.copy_from_slice(&bytes[within..within + n]);
-                } else {
-                    dest.fill(0);
-                }
-                break;
-            }
-        }
+        read_volume_part(volume, ordinal, within, dest, sector, &mut read, &hash)?;
         done += n;
     }
     Ok(())
+}
+
+/// Authenticate the catalog and the exact path proving a full chunk's
+/// placement or absence. An allocated payload of zeroes is not a hole.
+fn read_volume_chunk(
+    volume: Volume,
+    ordinal: u64,
+    out: &mut [u8],
+    sector: &mut Sector,
+    mut read: impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
+    hash: &impl Fn(&[u8]) -> [u8; 32],
+) -> Result<bool, GraphError> {
+    if volume_wire::chunk_len(volume.capacity, ordinal) != Some(out.len()) {
+        return Err(GraphError::InvalidGraph);
+    }
+    read_payload(&volume.catalog, sector, &mut read, hash)?;
+    read_volume_part(volume, ordinal, 0, out, sector, &mut read, hash)
+}
+
+fn read_volume_part(
+    volume: Volume,
+    ordinal: u64,
+    within: usize,
+    out: &mut [u8],
+    sector: &mut Sector,
+    read: &mut impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
+    hash: &impl Fn(&[u8]) -> [u8; 32],
+) -> Result<bool, GraphError> {
+    let mut edge = volume.manifest;
+    let mut payload = read_payload(&edge, sector, read, hash)?;
+    let mut node = top(payload)?;
+    loop {
+        if let Some(parent) = node.filter(|n| n.level != 0) {
+            let mut next = None;
+            for row in row_err(Tree::VolumeIndex.rows(payload))? {
+                let child = parent
+                    .child(leaf_wire::u64_at(row, 0), None)
+                    .ok_or(GraphError::InvalidGraph)?;
+                if child.contains(ordinal) {
+                    let bound = row_err(leaf_wire::decode_ref(
+                        &row[8..],
+                        edge.frame.key.version,
+                        |v| child.page_key(volume.id, v),
+                        |_, _| false,
+                    ))?;
+                    next = Some((bound, child));
+                    break;
+                }
+            }
+            let Some((bound, child)) = next else {
+                break;
+            };
+            edge = bound;
+            node = Some(child);
+            payload = read_payload(&edge, sector, read, hash)?;
+        } else {
+            for row in row_err(Tree::Volume.rows(payload))? {
+                if leaf_wire::u64_at(row, 0) == ordinal {
+                    let data = data_edge(volume, edge, row)?;
+                    let bytes = read_payload(&data, sector, read, hash)?;
+                    out.copy_from_slice(
+                        bytes
+                            .get(within..within + out.len())
+                            .ok_or(GraphError::InvalidGraph)?,
+                    );
+                    return Ok(true);
+                }
+            }
+            break;
+        }
+    }
+    out.fill(0);
+    Ok(false)
 }
 
 #[cfg(test)]
