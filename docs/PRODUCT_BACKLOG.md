@@ -16091,6 +16091,11 @@ from a killed worker was not adopted or retired. Five signed loopback
 mirror tests passed. This does not change ordinary Pool writes, establish
 OpenZFS or xfstests parity, or qualify native or cluster placement.
 
+**Taken — Pool cache delivery:** stop a local auxiliary staging batch
+before a reusable short pack later in the current view. Verify reuse
+under the original ext4 project limit through direct Linux ublk reads.
+Keep mirror, retirement, and authority unchanged.
+
 Local ublk `--pack-follow` can keep a complete short pack when data is
 appended. It uses the held pack's size to select the rows, then verifies
 the inode, header, and every frame before reuse. At a fixed 28 KiB ext4
