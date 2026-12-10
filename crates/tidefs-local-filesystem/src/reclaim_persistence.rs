@@ -305,6 +305,175 @@ mod tests {
     }
 
     #[test]
+    fn paged_forget_validation_refusal_retains_the_exact_live_and_selected_queue() {
+        check_paged_forget_failure(false);
+    }
+
+    #[test]
+    fn uncertain_paged_forget_keeps_live_queue_and_fences_writes() {
+        check_paged_forget_failure(true);
+    }
+
+    fn check_paged_forget_failure(uncertain: bool) {
+        let root = tempfile::tempdir().unwrap();
+        let member = root.path().join("member.img");
+        std::fs::File::create(&member)
+            .unwrap()
+            .set_len(64 << 20)
+            .unwrap();
+        let open = |policy| {
+            let mut filesystem = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                root.path(),
+                std::slice::from_ref(&member),
+                "tidefs",
+                tidefs_local_object_store::pool::PoolRedundancyPolicy::default(),
+                StoreOptions::default(),
+                RootAuthenticationKey::demo_key(),
+                policy,
+            )
+            .unwrap();
+            filesystem.stop_background_scheduler();
+            filesystem
+        };
+        let mut fs = open(RecoveryPolicy::default());
+        fs.create_file("/guard", 0o640).unwrap();
+        fs.write_file("/guard", 0, &[0x31; 4096]).unwrap();
+        fs.sync_all().unwrap();
+        let keyspace = fs.object_keyspace();
+        let completed = ReclaimObjectKey([0xc3; 32]);
+        let retained = ReclaimObjectKey([0xc4; 32]);
+        let unrelated_page = ReclaimObjectKey([0xd1; 32]);
+        let queue = fs.filesystem.reclaim_queue.clone();
+        for key in [completed, retained, unrelated_page] {
+            queue.lock().unwrap().insert(ReclaimQueueEntry::new(
+                key,
+                -1,
+                ReclaimQueueFamily::Extent,
+            ));
+            assert!(
+                fs.store
+                    .pool()
+                    .get_with_current_receipt(DeviceIoClass::Data, ObjectKey::from_bytes(key.0))
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        // Force a paged selector without altering the production size limits.
+        pending_checkpoint(&fs.store, keyspace, &queue.lock().unwrap())
+            .unwrap()
+            .unwrap()
+            .persist(&mut fs.store, keyspace)
+            .unwrap();
+        fs.store.pool_mut().sync_all().unwrap();
+        let previous = fs
+            .store
+            .filesystem_reclaim_index(keyspace.dataset_id())
+            .unwrap()
+            .unwrap();
+        assert!(index_rows(&previous).unwrap().count() >= 2);
+        let exact = load(&fs.store, keyspace).unwrap().entries();
+        let done = std::collections::BTreeSet::from([completed]);
+        let before = fs.store.generation();
+        let after: Vec<_> = exact
+            .iter()
+            .copied()
+            .filter(|(key, _)| *key != completed)
+            .collect();
+        if uncertain {
+            fs.store
+                .fail_next_root_sync_for_test(std::io::Error::from_raw_os_error(5));
+            let error = fs.forget_completed_reclaim_entries(&done, true).unwrap_err();
+            match error {
+                FileSystemError::PublishOutcomeUncertain {
+                    source: tidefs_local_object_store::StoreError::Io { operation, source, .. },
+                    ..
+                } => {
+                    assert_eq!(operation, "sync written canonical root");
+                    assert_eq!(source.raw_os_error(), Some(5));
+                }
+                error => panic!("expected uncertain canonical root sync: {error:?}"),
+            }
+            let live = queue.lock().unwrap().entries();
+            assert_eq!(live, exact);
+            assert_eq!(fs.store.generation(), before);
+            assert!(matches!(
+                fs.fsync_all(),
+                Err(FileSystemError::MutationRequiresReopen { .. })
+            ));
+            fs.recovery_policy = RecoveryPolicy::ReadOnly;
+            drop(fs);
+            let cold = open(RecoveryPolicy::ReadOnly);
+            let recovered = load(&cold.store, keyspace).unwrap().entries();
+            assert!(recovered == exact || recovered == after);
+            assert_eq!(cold.read_file("/guard").unwrap(), &[0x31; 4096]);
+            return;
+        }
+        let page = index_rows(&previous).unwrap().next().unwrap().1;
+        let damaged = page_key(keyspace.dataset_id(), page);
+        let backup = fs
+            .store
+            .pool()
+            .get_with_current_receipt(DeviceIoClass::Data, damaged)
+            .unwrap()
+            .expect("selected page to remove")
+            .0;
+        assert!(
+            fs.store
+                .pool_mut()
+                .delete_unreachable_data(damaged)
+                .unwrap()
+        );
+        fs.store.pool_mut().sync_all().unwrap();
+        let frontier = fs.store.pool().raw_member_next_records();
+        let result = fs.forget_completed_reclaim_entries(&done, true);
+        eprintln!(
+            "forget={result:?}, fenced={} before={before} after={}",
+            fs.store.publication_requires_reopen(),
+            fs.store.generation()
+        );
+        assert!(
+            matches!(
+                result,
+                Err(FileSystemError::CorruptState {
+                    reason: "selected mounted reclaim page is missing",
+                })
+            ),
+            "selected page loss must be reported: {result:?}"
+        );
+        assert_eq!(fs.store.generation(), before);
+        assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
+        assert_eq!(
+            fs.store
+                .filesystem_reclaim_index(keyspace.dataset_id())
+                .unwrap()
+                .unwrap(),
+            previous
+        );
+        // Restore the deliberately removed dependency for the retry and independent
+        // persistent comparison. The selecting index and queue are unchanged.
+        fs.store
+            .pool_mut()
+            .put(DeviceIoClass::Data, damaged, &backup)
+            .unwrap();
+        fs.store.pool_mut().sync_all().unwrap();
+        assert_eq!(load(&fs.store, keyspace).unwrap().entries(), exact);
+        let live = queue.lock().unwrap().entries();
+        assert_eq!(live, exact);
+        // The failure came before selecting the new root. A clean same-owner
+        // retry must drop exactly the absent original and keep the guard.
+        assert!(!fs.store.publication_requires_reopen());
+        assert!(fs.forget_completed_reclaim_entries(&done, true).unwrap());
+        assert_eq!(load(&fs.store, keyspace).unwrap().entries(), after);
+        let live = queue.lock().unwrap().entries();
+        assert_eq!(live, after);
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
+        drop(fs);
+        let cold = open(RecoveryPolicy::ReadOnly);
+        assert_eq!(load(&cold.store, keyspace).unwrap().entries(), after);
+        assert_eq!(cold.read_file("/guard").unwrap(), &[0x31; 4096]);
+    }
+
+    #[test]
     fn mounted_queue_staged_pages_do_not_select_debt_and_missing_selected_page_refuses() {
         let root = tempfile::tempdir().unwrap();
         let member = root.path().join("member.img");

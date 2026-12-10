@@ -8047,29 +8047,66 @@ impl PoolDatasetOwner {
         let keyspace = self.object_keyspace();
         let queue = Arc::clone(&self.filesystem.reclaim_queue);
         let mut current = queue.lock().unwrap();
-        if mounted && self.store.pool().has_single_raw_checkpoint_inventory()
+        // A completed object handoff does not select persistent queue removal.
+        // Keep the live predecessor until the replacement passes its barrier.
+        let next = current
+            .prepare_delete_batch(completed)
+            .map_err(invalid_queue)?;
+        let candidate = next.as_ref().map_or(&*current, |(queue, _)| queue);
+        let publication = if mounted
+            && self.store.pool().has_single_raw_checkpoint_inventory()
             && current.encoded_len() <= reclaim_persistence::INLINE_BYTES
-            && self.store.filesystem_reclaim_index(keyspace.dataset_id())?.is_none()
+            && self
+                .store
+                .filesystem_reclaim_index(keyspace.dataset_id())?
+                .is_none()
         {
-            // Durable body/receipt handoff already completed. Do not lose the
-            // replay log in memory if a removal-only rewrite cannot begin.
-            let mut next = current.clone();
-            next.delete_batch(completed).map_err(invalid_queue)?;
-            if let Some((key, bytes)) = pending_legacy_filesystem_reclaim_queue(self.store.pool(), keyspace, &next)? {
+            if let Some((key, bytes)) =
+                pending_legacy_filesystem_reclaim_queue(self.store.pool(), keyspace, candidate)?
+            {
                 let mut preflight_refused = false;
-                match self.store.pool_mut().put_inline_reclaim_with_preflight(key, &bytes, &mut preflight_refused) {
-                    Ok(()) => {},
-                    Err(tidefs_local_object_store::StoreError::NoSpace) if preflight_refused => return Ok(false),
-                    Err(error) => return Err(error.into()),
+                match self.store.pool_mut().put_inline_reclaim_with_preflight(
+                    key,
+                    &bytes,
+                    &mut preflight_refused,
+                ) {
+                    Err(tidefs_local_object_store::StoreError::NoSpace) if preflight_refused => {
+                        return Ok(false);
+                    }
+                    result => result.map(|()| true).map_err(FileSystemError::from),
                 }
+            } else {
+                Ok(false)
             }
-            self.store.pool_mut().sync_all()?;
-            *current = next;
-            return Ok(true);
+        } else if let Some(pending) =
+            reclaim_persistence::pending(&self.store, keyspace, candidate)?
+        {
+            pending.persist(&mut self.store, keyspace).map(|()| true)
+        } else {
+            Ok(false)
+        };
+        let changed = match publication {
+            Ok(changed) => changed,
+            Err(error) => {
+                drop(current);
+                if self.store.publication_requires_reopen() {
+                    self.arm_mutation_reopen_fence();
+                }
+                return Err(error);
+            }
+        };
+        if let Err(error) = self.store.pool_mut().sync_all() {
+            drop(current);
+            // A write may already have selected the replacement. Do not retry
+            // from either live queue until recovery has resolved authority.
+            if changed || self.store.publication_requires_reopen() {
+                self.arm_mutation_reopen_fence();
+            }
+            return Err(error.into());
         }
-        current.delete_batch(completed).map_err(invalid_queue)?;
-        drop(current);
-        self.persist_local_reclaim_queue(true)?;
+        if let Some((next, _)) = next {
+            *current = next;
+        }
         Ok(true)
     }
 
