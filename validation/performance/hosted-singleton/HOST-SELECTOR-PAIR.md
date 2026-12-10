@@ -187,3 +187,53 @@ release integration are addressed.
 | Lost copy | `1cae83e5bd8e617426925d279f3de9ca1fe4ae2df067feef7887d852c61ede9f` |
 | Disabled continuation | `a14ba4aa99fd8efd21d160ef3251c471c241d763307b98271f6237fc8c760206` |
 | Body-hold control | `bb406c7ac3bcc91353b921a9c562d173a48f2758523b7d3e1dab6157bfdd868e` |
+
+## Queued mounted barriers
+
+A woken full `fsync` now revalidates its handle and takes the ordinary
+owner exclusion before starting the same selector continuation as a fresh
+request. The existing per-Pool queued-reply credit stays with the reply
+through the new continuation. It does not get released when the first wait
+ends. The session registers the new readiness descriptor in that dispatch
+turn. An interruption can retire an admission waiter, not a submitted root.
+The [Rocq model](../../../proofs/local-root/QueuedMountedSelector.v) checks
+these state transitions; it does not model kernel ingress, storage, or time.
+
+The discriminating Linux arm buffered a 60-byte file, held a different
+file's detached receipt, and queued the dirty file's real FUSE `fsync`.
+With the receipt released, the queued `fsync` prepared and posted its
+root. With its first selector copy held, a third `fsync` reached the owner,
+parked and was interrupted. The dirty file's reply did not complete and
+neither selector copy changed until release. Both copies then chose the
+same single successor. The earlier runtime ran the same woken `fsync`
+synchronously: the third request reached the kernel wait but not FUSE
+userspace until release. Both arms killed the owner after acknowledged
+synchronization and recovered both files exactly, without an export flush.
+
+A separate two-selector arm checked that a clean disjoint queued `fsync`
+resumed after the first selector, a second dirty file selected only after
+its own hold was released, and the peer Pool kept syncing. Killing the
+provider before the first copy in the loss arm returned `EIO` for the
+queued `fsync`, left both copies unchanged, and reopened both unsynced
+files empty. The first-copy owner-cut control still refused takeover
+while the provider held the import description. Attempting to queue
+`fsync` on the inode of the still-outstanding WRITE did not reach FUSE;
+Linux serialized that pair before userspace. This is disjoint-inode
+progress, not a claim about arbitrary same-inode requests.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime source | `c41d1c1ed46f3f36a1f57f3c9f828e3e0ed13417` |
+| Candidate CLI | `e96a2909154e6f3f85de052db69fff3d116b1d5d34c2644c0c0f8ceb1055f765` |
+| Candidate provider | `11ea90db734929971edfb3a1820fc073f3692054978da70742905977320b5e9f` |
+| Earlier runtime | `b39cb8c552c391ca4d33d3a60ceb9674e4344b01` |
+| Dirty resumed-arm fixture | `eccd0fab6cde652090c37b787965adbb8c458889` |
+| Two-selector and loss fixture | `aac7ba8602cf033a436a85a889e034745b06e89f` |
+| Dirty resumed arm | `67baa2d7b078ca703b6d413cdea297a002b6ab9f11b74b6d477673724642c26a` |
+| Dirty synchronous-resume control | `c995a465004809e5ec11a6d73c7b0b4d49101d83e867a62a6a8adf44ae273548` |
+| Two-selector arm | `5ce44e04a67222aab023ff2ef117c1b2c2bfbdf9364b7f12475c7cb82c138bda` |
+| Queued provider-loss arm | `adf9924df33a56308f0eff842665e358024f1032cf91f736889d51f7204faedc` |
+
+The runtime is still an opt-in cumulative prototype; no matched OpenZFS
+rerun or release integration is asserted here. `fdatasync`, kernel
+writeback, and general mutation scheduling are outside this result.
