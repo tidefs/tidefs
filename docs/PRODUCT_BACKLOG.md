@@ -12900,10 +12900,11 @@ The runtime remains private. This validates overlap for a committed file
 beside a new-file append on direct 2+1 members, not concurrent allocator
 ownership, degraded EC reads or matched OpenZFS performance.
 
-**Taken — snajpagent, hosted initial EC receipts:** on clean read-only
-2+1 raw mounts, fetch all three pinned receipt copies with their data
-shards. Validate the complete receipt and member binding before reply.
-Keep writable and degraded authority unchanged.
+**Hosted initial EC receipts, private candidate:** read all three pinned
+receipt copies with the data shards on clean read-only 2+1 imports. A held
+data or parity receipt no longer blocked unrelated reads on the same
+mount. A damaged parity receipt returned `EIO` and both Pools reopened
+byte-exact. See the [initial receipt checks](../validation/performance/hosted-ec/READ-INITIAL-RECEIPTS.md).
 
 **Hosted completion receipt rereads, private candidate:** fetch the pinned
 copy alongside its payload on the host read lane. Holding the reread no

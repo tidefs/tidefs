@@ -52,3 +52,6 @@ transformed, degraded, or writeback-cache mounts.
 | Candidate hold | `1b36b8ae6d60668b01a0a0f42abbb9edb04761df0a196d2a69dc706707a482ab` |
 | Receipt damage | `24662b2c0668c05c65d88ac5a58f967feaf7765845455c9a8aa7141f68227044` |
 | Ordinary comparison | `0a6000854ab15354274d77549169790040104d4d697c61e6b216715fda02a85e` |
+
+The [initial receipt follow-up](READ-INITIAL-RECEIPTS.md) tests moving
+selection reads onto the provider for healthy read-only 2+1 pools.
