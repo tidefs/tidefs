@@ -326,6 +326,17 @@ release both ublk nodes, and leave the Pool `EXPORTED`. A third boot verifies
 the last synced page and its guard and exports normally. This variant does not
 run the sibling-resize fault above.
 
+Use `--raw-span-mate-fence serial-seal` or
+`--raw-span-mate-fence inventory` with `--ordinary-ublk-fence` to remove the
+raw-span selector copy that the next first write would leave untouched. The
+same named ublk attachment then churns until the corresponding span transition
+is due. It must return `EIO`, report `ReopenRequired`, and leave the exact
+surviving predecessor and erased mate unchanged. After the whole VM is cut, a
+fresh owner must recover the acknowledged live pages and the preexisting
+snapshot exactly. The serial arm uses an ordinary 128 MiB append span; the
+inventory arm uses a pressured 16 MiB member. Neither arm changes a receipt
+selector or removes physical power.
+
 Also add `--raw-inventory-receipt-fence` to replace one canonical receipt
 selector with an authentic preceding copy at the live inventory predecessor
 read. The owner must report `ReopenRequired`; flush and write must return

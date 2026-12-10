@@ -85,11 +85,12 @@ the integrated console SHA-256 was
 Other lower-filesystem names and references remain outside this job. This
 change adds no durable Pool placement, import, unlink or S3 authority.
 
-**Taken — session 926a, live raw-span predecessor pair.** Require both
-current span selectors immediately before staging a serial seal or inventory
-transition. Reproduce loss of the mate that the next first write leaves
-untouched through the ordinary named ublk owner; refuse before changing the
-surviving copy. No format, recovery fallback or healthy-path barrier change.
+The ordinary named ublk raw-span predecessor test now erases the selector mate
+that the next first write leaves untouched. Both serial seal and online
+inventory transitions return `EIO` without changing the survivor, and a fresh
+owner recovers the acknowledged live and snapshot bytes. The transition adds
+exact pair reads before selector overwrite; it adds no layout bit or durable
+wait. `RawCheckpointActivation.v` checks the paired-witness rule.
 
 ## Operator acceptance
 

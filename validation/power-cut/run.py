@@ -475,6 +475,18 @@ def mixed_export(opts):
 
 
 def ordinary_ublk_fence(opts):
+    if opts.raw_span_mate_fence:
+        kind = opts.raw_span_mate_fence
+        disk = opts.artifacts / 'singleton.raw'
+        with disk.open('xb') as image:
+            image.truncate((16 if kind == 'inventory' else 128) << 20)
+        boot(opts, 'volume-fence-span-seed', disk, expect=('M2:ublk-receipt-witness-seed',))
+        boot(opts, f'volume-fence-span-live-{kind}', disk,
+             cut_when=('M2:ublk-span-live-mate-erased', 'M2:ublk-span-live-mate-fenced'),
+             forbid=('M2:ublk-span-live-mate-unexpected-advance',))
+        boot(opts, 'volume-fence-witness-cold-span', disk,
+             expect=('M2:ublk-receipt-witness-live-exact', 'M2:ublk-receipt-witness-snapshot-exact'))
+        return
     if opts.raw_inventory_fence:
         disk = opts.artifacts / 'singleton.raw'
         with disk.open('xb') as image:
@@ -702,6 +714,8 @@ def main():
                        help='exercise clean refusal, export and cold reopen on 64 MiB plus the selected member size')
     modes.add_argument('--ordinary-first-publication', action='store_true',
                        help='cut the first writable Pool mount before a catalog is selected')
+    p.add_argument('--raw-span-mate-fence', choices=('serial-seal', 'inventory'),
+                   help='erase the untouched live predecessor before the first span selector write')
     p.add_argument('--raw-inventory-fence', action='store_true',
                    help='with --ordinary-ublk-fence, inject a raw inventory selection error instead')
     p.add_argument('--raw-inventory-receipt-fence', action='store_true',
@@ -725,6 +739,8 @@ def main():
     opts.volume_snapshot_scrub |= opts.volume_scrub
     if opts.require_mirror_batch and not (opts.mixed_mirror and opts.mixed_receipt and not opts.mixed_erasure):
         p.error('--require-mirror-batch requires a replicated --mixed-mirror with --mixed-receipt')
+    if opts.raw_span_mate_fence and (not opts.ordinary_ublk_fence or opts.raw_inventory_fence or opts.standalone_export):
+        p.error('--raw-span-mate-fence requires --ordinary-ublk-fence without another fence arm')
     if opts.raw_inventory_receipt_fence and not opts.raw_inventory_fence:
         p.error('--raw-inventory-receipt-fence requires --raw-inventory-fence')
     if opts.raw_inventory_fence and (not opts.ordinary_ublk_fence or opts.standalone_export):

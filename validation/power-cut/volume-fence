@@ -183,9 +183,13 @@ inventory-verify)
     echo M2:raw-inventory-fence-reopened
     exit 0
     ;;
-witness-seed)
+span-seed|witness-seed)
     [ "$($bb cat /sys/block/vda/serial)" = tidefs-m2-test ]
-    [ "$($bb cat /sys/block/vda/size)" = 32768 ] && [ ! -e /dev/vdb ]
+    [ ! -e /dev/vdb ]
+    case "$($bb cat /sys/block/vda/size):$phase" in
+        32768:*|262144:span-seed) ;;
+        *) exit 1 ;;
+    esac
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda
     tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
     attach
@@ -206,6 +210,17 @@ witness-write|witness-cut-first)
     m2-consumer volume-sibling-write /dev/ublkb0 M
     m2-consumer volume-sibling-check /dev/ublkb0 M
     echo M2:ublk-receipt-witness-acked
+    while :; do $bb sleep 60; done
+    ;;
+span-live-*)
+    attach
+    sequence=$($bb cat /sys/class/block/ublkb0/diskseq)
+    m2-consumer volume-sibling-write /dev/ublkb0 M
+    $bb dmesg -n 3
+    m2-consumer volume-span-mate-lost /dev/ublkb0 /dev/vda
+    [ "$($bb cat /sys/class/block/ublkb0/diskseq)" = "$sequence" ]
+    check_pool_access ReopenRequired
+    echo M2:ublk-span-live-mate-fenced
     while :; do $bb sleep 60; done
     ;;
 witness-live-mate)

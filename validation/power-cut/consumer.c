@@ -364,6 +364,55 @@ static void volume_receipt_mate_lost(const char *volume, const char *member)
     puts("M2:ublk-receipt-live-mate-refused");
 }
 
+static void volume_span_mate_lost(const char *volume, const char *member)
+{
+    const off_t base = 274432, stride = 4096;
+    unsigned char prior[88], mate[88], copies[2][88], erased[88] = {0};
+    _Alignas(FRAME) unsigned char page[FRAME];
+    int fd = open(volume, O_RDWR | O_DIRECT | O_NOFOLLOW);
+    int raw = open(member, O_RDWR | O_NOFOLLOW);
+    CHECK(fd >= 0 && raw >= 0);
+    CHECK(pread(raw, prior, sizeof prior, base) == sizeof prior);
+    CHECK(pread(raw, mate, sizeof mate, base + stride) == sizeof mate);
+    CHECK(!memcmp(prior, "TFRAWSEL", 8) && memcmp(prior, mate, sizeof prior) == 0);
+    // The mate left untouched by the next first write has the current
+    // generation's parity. Remove it before any transition work begins.
+    size_t lost = prior[8] & 1;
+    CHECK(pwrite(raw, erased, sizeof erased, base + (off_t)lost * stride) == sizeof erased);
+    CHECK(fdatasync(raw) == 0);
+    CHECK(pread(raw, mate, sizeof mate, base + (off_t)lost * stride) == sizeof mate);
+    CHECK(memcmp(mate, erased, sizeof mate) == 0);
+    puts("M2:ublk-span-live-mate-erased");
+    int written = 0, write_error = 0, flush = 0, sync_error = 0;
+    for (unsigned i = 0; i < 2048; ++i) {
+        memset(page, 1 + i % 251, sizeof page);
+        errno = 0;
+        written = pwrite(fd, page, FRAME, (256 + i % 32) * FRAME);
+        write_error = errno;
+        errno = 0;
+        flush = written == FRAME ? fdatasync(fd) : -1;
+        sync_error = errno;
+        for (size_t copy = 0; copy < 2; ++copy)
+            CHECK(pread(raw, copies[copy], sizeof copies[copy], base + (off_t)copy * stride) == sizeof copies[copy]);
+        if (flush == -1 || written != FRAME) break;
+        if (memcmp(copies[lost ^ 1], prior, sizeof prior) || memcmp(copies[lost], erased, sizeof erased)) {
+            puts("M2:ublk-span-live-mate-unexpected-advance");
+            exit(1);
+        }
+    }
+    int survivor_exact = memcmp(copies[lost ^ 1], prior, sizeof prior) == 0;
+    int mate_erased = memcmp(copies[lost], erased, sizeof erased) == 0;
+    printf("M2:ublk-span-mate-outcome write=%d errno=%d flush=%d errno=%d survivor=%d mate=%d\n",
+           written, write_error, flush, sync_error, survivor_exact, mate_erased);
+    CHECK(survivor_exact && mate_erased);
+    CHECK((written == -1 && write_error == EIO) || (flush == -1 && sync_error == EIO));
+    CHECK(fdatasync(fd) == -1 && errno == EIO);
+    CHECK(pwrite(fd, page, FRAME, FRAME) == -1 && errno == EIO);
+    map_page(fd, 0, 'M', 0);
+    map_page(fd, 8 * FRAME, 'N', 0);
+    CHECK(close(raw) == 0 && close(fd) == 0);
+}
+
 static void volume_scrub_test(const char *op, const char *path, const char *value)
 {
     const int write = !strcmp(op, "volume-scrub-write");
@@ -589,6 +638,8 @@ int main(int argc, char **argv)
         volume_sparse_batch(argv[2], argv[3], 0);
     else if (strcmp(argv[1], "volume-receipt-mate-lost") == 0 && argc == 4)
         volume_receipt_mate_lost(argv[2], argv[3]);
+    else if (strcmp(argv[1], "volume-span-mate-lost") == 0 && argc == 4)
+        volume_span_mate_lost(argv[2], argv[3]);
     else if (strncmp(argv[1], "volume-scrub-", 13) == 0 && argc == 4)
         volume_scrub_test(argv[1], argv[2], argv[3]);
     else if (strncmp(argv[1], "volume-sibling-", 15) == 0 && argc == 4)
