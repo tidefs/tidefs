@@ -41,3 +41,14 @@ post-attach publication warms the ordinary overwrite path without the
 injector armed. A trace showed that the cold first publication after
 creating the retained snapshot uses the serial general path; a parked
 member cannot be used to test the joined helper there.
+
+## Single final handoff barrier
+
+After `final-*.patch`, apply `one-final-barrier-*.patch` to the same
+copy of `probe/`. This targets the serial preview `19757fcdc` against
+`2e8efd834`. Only the full `fsync` may cover the final attached row;
+the injector refuses a separate `fdatasync` at that boundary. One cut
+stops before the first full barrier, the other after its exact attachment
+readback. Fault A must not complete either readback; fault B must follow
+successful A readback. The failed flush and retry must return `EIO` and
+no arm may lose the exact live image or retained snapshot.

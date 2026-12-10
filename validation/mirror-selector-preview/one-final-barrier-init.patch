@@ -1,0 +1,5 @@
+--- a/init
++++ b/init
+@@ -54 +54 @@
+-        select-a|select-b|fault-a|fault-b)
++        select-a|select-before|fault-a|fault-b)

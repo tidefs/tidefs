@@ -1,0 +1,50 @@
+--- a/stall.c
++++ b/stall.c
+@@ -36,14 +35,0 @@
+-static void signal_peer(const char *path) {
+-    int flag = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+-    if (flag < 0 || close(flag)) _exit(72);
+-}
+-static void wait_for(const char *path) {
+-    for (unsigned i = 0; i < 4000; ++i) {
+-        if (exists(path)) return;
+-        usleep(1000);
+-    }
+-    _exit(73);
+-}
+-static int active_member(void) { return exists("/select-b") || exists("/fault-b"); }
+-static int faulted(void) { return exists("/fault-a") || exists("/fault-b"); }
+-
+@@ -68,0 +55 @@
++    if (fd == final_fd) _exit(86); // the full fsync must be this row's first sync
+@@ -90,8 +76,0 @@
+-    if (m != active_member()) {
+-        signal_peer("/peer-parked");
+-        if (!faulted()) for (;;) pause();
+-        wait_for("/primary-failed");
+-        usleep(30000);
+-    } else {
+-        wait_for("/peer-parked");
+-    }
+@@ -109,3 +88,9 @@
+-    if (member(fd) == active_member() && faulted()) {
+-        mark(active_member() ? "final-drain-b-sync-eio" : "final-drain-a-sync-eio");
+-        signal_peer("/primary-failed"); errno = EIO; return -1;
++    int m = member(fd);
++    if (!m && exists("/select-before")) {
++        mark("exact-final-drain-before-barrier");
++        for (;;) pause();
++    }
++    if ((!m && exists("/fault-a")) || (m && exists("/fault-b"))) {
++        mark(m ? "final-drain-b-sync-eio" : "final-drain-a-sync-eio");
++        errno = EIO;
++        return -1;
+@@ -126,2 +111,3 @@
+-    if (member(fd) == active_member()) {
+-        mark(active_member() ? "exact-final-drain-b" : "exact-final-drain-a");
++    int m = member(fd);
++    if (!m && exists("/select-a")) {
++        mark("exact-final-drain-a");
+@@ -130 +116 @@
+-    mark("final-drain-peer-readback-after-eio");
++    mark(m ? "final-drain-b-exact-readback" : "final-drain-a-exact-readback");

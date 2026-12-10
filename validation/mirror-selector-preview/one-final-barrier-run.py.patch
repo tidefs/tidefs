@@ -1,0 +1,38 @@
+--- a/run.py
++++ b/run.py
+@@ -85,0 +86,2 @@
++        if len(pending) != 1:
++            raise RuntimeError('the preselection durable pending row is missing')
+@@ -91 +93 @@
+-    for mode in ('select-a', 'select-b', 'fault-a', 'fault-b'):
++    for mode in ('select-before', 'select-a', 'fault-a', 'fault-b'):
+@@ -96,3 +98,6 @@
+-            expected = (f'M2:final-drain-{mode[-1]}-sync-eio',
+-                        'M2:final-drain-peer-readback-after-eio',
+-                        'M2:final-drain-flush-refused-and-fenced')
++            result = f'M2:final-drain-{mode[-1]}-sync-eio'
++            left = 'M2:final-drain-a-exact-readback'
++            expected = ((left,) if mode == 'fault-b' else ()) + (
++                result, 'M2:final-drain-flush-refused-and-fenced')
++            forbidden = ('M2:unexpected-ack', 'M2:final-drain-b-exact-readback')
++            if mode == 'fault-a': forbidden += (left,)
+@@ -100 +105 @@
+-                             forbid=('M2:unexpected-ack',))
++                             forbid=forbidden)
+@@ -102 +107 @@
+-                raise RuntimeError('flush error returned before the peer was joined')
++                raise RuntimeError('final handoff did not fail in serial member order')
+@@ -103,0 +109 @@
++            mark = 'M2:exact-final-drain-a' if mode == 'select-a' else 'M2:exact-final-drain-before-barrier'
+@@ -105 +111 @@
+-                     cut_when=('M2:exact-final-drain-' + mode[-1],), forbid=('M2:unexpected-ack',))
++                     cut_when=(mark,), forbid=('M2:unexpected-ack',))
+@@ -120,4 +126,4 @@
+-        if not mode.startswith('fault-'):
+-            winner = 0 if mode.endswith('a') else 1
+-            if len(attachments[winner]) != 1 or attachments[1-winner]:
+-                raise RuntimeError('wanted one exact receipt-bound handoff only on the unparked member')
++        if mode in ('select-a', 'fault-b') and len(attachments[0]) != 1:
++            raise RuntimeError('first Store completed without its one exact attached row')
++        if mode != 'fault-b' and attachments[1]:
++            raise RuntimeError('second Store attached before the cut or first-member error')
