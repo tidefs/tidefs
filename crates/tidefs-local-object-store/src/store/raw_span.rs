@@ -245,14 +245,6 @@ impl Active {
             let previous = Pointer::decode(&bytes[32..72]);
             let checkpoint_len = number(&bytes[72..80]);
             let checkpoint_digest = &bytes[80..DESCRIPTOR_BODY_LEN];
-            if expected.is_some_and(|span| {
-                checkpoint_len == 0
-                    || span.start != start
-                    || span.end != end
-                    || span.checkpoint_metadata_end != inventory_end(tip.offset, checkpoint_len)
-            }) {
-                return Err(invalid(CHECKPOINT_PREDECESSOR_CHANGED));
-            }
             if generation == selection.generation && predecessor.is_some_and(|p| p.tip != previous)
             {
                 return Err(invalid(
@@ -315,6 +307,15 @@ impl Active {
         }
         if active_start > limit.saturating_sub(RECORD_HEADER_LEN_U64) {
             return Err(invalid("raw span selector leaves member geometry"));
+        }
+        // A live predecessor can still be a serial chain. Compare the
+        // recovered geometry, not a checkpoint-only descriptor shape.
+        if expected.is_some_and(|span| {
+            span.start != active_start
+                || span.end != active_end
+                || span.checkpoint_metadata_end != checkpoint_metadata_end
+        }) {
+            return Err(invalid(CHECKPOINT_PREDECESSOR_CHANGED));
         }
         ranges.reverse();
         Ok((
