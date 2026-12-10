@@ -5,19 +5,37 @@ use std::os::unix::fs::MetadataExt;
 #[test]
 #[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
 fn snapshot_pins_first_slot_while_second_recycles_on_one_direct_fd() {
-    exercise(false)
+    exercise(false, false)
 }
 #[test]
 #[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
 fn snapshot_only_page_pins_entire_group_while_other_pack_turns_over() {
-    exercise(true)
+    exercise(true, false)
 }
-fn exercise(grouped: bool) {
+#[test]
+#[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
+fn retired_bank_slot_retries_sync_on_the_same_writer() {
+    exercise(false, true)
+}
+fn exercise(grouped: bool, fault: bool) {
     let (f, vol) = Fixture::with_slots(192, Some(2));
-    let (mut srv, dev, fd) = f.attach(
+    let notice = f._dir.path().join("retirement-sync-failed");
+    let retiring = f._dir.path().join("retiring-pack");
+    let (mut srv, dev, fd) = f.attach_with(
         vol["generation"].as_u64().unwrap(),
         vol["root_digest"].as_str().unwrap(),
+        |cmd| {
+            if fault {
+                cmd.env("LD_PRELOAD", pack_fault_library(f._dir.path()))
+                    .env("TIDEFS_TEST_AUX_PACK_DIR", f.tier.canonicalize().unwrap())
+                    .env("TIDEFS_TEST_AUX_PACK_FAULT", &notice)
+                    .env("TIDEFS_TEST_AUX_RETIRING_PACK", &retiring);
+            }
+        },
     );
+    let rdev = fd.metadata().unwrap().rdev();
+    let seq = format!("/sys/dev/block/{}:{}/diskseq", libc::major(rdev), libc::minor(rdev));
+    let diskseq = fs::read_to_string(&seq).unwrap();
     let st = f.job("status", None);
     let token = st["instance"].as_str().unwrap();
     let job = |want| {
@@ -74,7 +92,41 @@ fn exercise(grouped: bool) {
             fs::metadata(&one).unwrap().ino()
         );
         write(0x60 + i);
-        assert_eq!(job("complete"), g + 3);
+        if fault && i == 0 {
+            std::os::unix::fs::symlink(&one, &retiring).unwrap();
+            assert_eq!(job("failed"), g + 2);
+            assert!(notice.exists() && !one.exists());
+            assert_eq!(held.metadata().unwrap().nlink(), 0);
+            assert_eq!(fs::read(&zero).unwrap(), first);
+            let stopped = fs::read(&f.member).unwrap();
+            let mut live = Page([0; 4096]);
+            fd.read_exact_at(&mut live.0, 0).unwrap();
+            assert_eq!(live.0, [0x60; 4096]);
+
+            fs::write(&one, b"foreign inode").unwrap();
+            let foreign = fs::metadata(&one).unwrap().ino();
+            assert_eq!(job("failed"), g + 2);
+            assert_eq!(fs::metadata(&one).unwrap().ino(), foreign);
+            assert_eq!(fs::read(&one).unwrap(), b"foreign inode");
+            assert_eq!(fs::read(&f.member).unwrap(), stopped);
+            fs::remove_file(&one).unwrap();
+
+            f.job("recycle-one", Some(token));
+            let end = Instant::now() + Duration::from_secs(8);
+            loop {
+                let status = f.job("status", None);
+                match status["state"].as_str() {
+                    Some("complete") => {
+                        assert_eq!(status["generation"], g + 3);
+                        break;
+                    }
+                    Some("pending") if Instant::now() < end => thread::sleep(Duration::from_millis(5)),
+                    _ => panic!("retirement retry did not publish on the original attachment: {status}"),
+                }
+            }
+        } else {
+            assert_eq!(job("complete"), g + 3);
+        }
         g += 3;
         assert_eq!(held.metadata().unwrap().nlink(), 0);
         assert_ne!(
@@ -105,6 +157,7 @@ fn exercise(grouped: bool) {
     assert!(retries > 0);
     let tip = f.job("status", None)["generation"].as_u64().unwrap();
     assert_eq!(tip, g + 96);
+    assert_eq!(fs::read_to_string(&seq).unwrap(), diskseq);
     let after = fs::read(&f.member).unwrap();
     assert_eq!(after.len(), f.size as usize);
     assert_ne!(&after[source..source + 4096], &second[4096..8192]);
