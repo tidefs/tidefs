@@ -977,9 +977,54 @@ state, or sent a reply. Reopen or a lost reply never authorizes a fresh
 destination or transaction for the old attempt. A new move requires fresh
 admission. Do not add a durable job log to the first carrier.
 
+#### Fence the mounted carrier, not just the Pool owner
+
+Closing read admission under the owner prevents new reads of its old
+mapping. It cannot intercept a kernel page-cache hit or a load through an
+existing mapping. Allow cached pages to remain during a successful move
+only because the first move preserves file bytes, holes, length, identity,
+and access. Do not use this exception for a move that changes any of them.
+A cache hit is not a reply to the rebake or proof that the mount installed
+the successor.
+
+If the live install fails after selection, mark the carrier unsafe before
+releasing the owner. Stop new daemon admissions, including read-view
+acquisition, and ask the supervisor to stop serving the exact FUSE session.
+Let it do so outside the Pool borrow. Do not treat this as normal export:
+that path can encounter busy descriptors or run a clean close against the
+filesystem state that failed to install. Do not use a pathname alone to
+identify the carrier to stop. If termination cannot be confirmed, keep
+the carrier fenced; do not report recovery or start serving on it again.
+
+Stopping the session is not a claim that the client lost access to pages
+it already touched. It is also not terminal evidence for outstanding raw
+reads or provider writes. Keep their original custody until they complete
+or recovery establishes it is safe to proceed. Reopen with a fresh owner
+only after the old session has stopped, outstanding member I/O is resolved,
+and strict recovery has verified the selected signed root. Do not allow
+daemon notification or lazy unmount alone to substitute for those checks.
+
+In the private Linux FUSE fixture, a warmed 4 KiB buffered read and
+read-only mapping still returned the exact bytes after the live install
+failed, while fresh direct I/O returned `EIO`. The test then killed the
+owner. The same buffered read returned `EIO` and an access to the
+inherited mapping in a child raised `SIGBUS`, both before and after lazy
+detach. Fresh read-only import recovered the exact successor and retained
+snapshot. A process kill in this fixture is not a production shutdown
+mechanism or a general guarantee about resident mappings.
+
+**Is this good enough?** Keep the normal path free of a cache scan,
+broadcast invalidation, or global lock. A failure is rare and may take the
+affected carrier offline; healthy independent Pools must not wait on its
+drain. Qualify the actual supervisor stop with warm buffered and mapped
+reads, a held member request, and a replaced mount identity before enabling
+it. Do not infer cheap-hardware or clustered performance from this test.
+
 [MountedRebakeInstall.v](../../proofs/local-root/MountedRebakeInstall.v)
 checks that the seal alone cannot acknowledge the move, install failure
-fences the owner, and recovery observes selection without retrying a write.
+fences daemon admission, and recovery observes selection without retrying
+a write. It treats kernel-cache access independently from the owner fence
+and requires a stopped carrier and resolved I/O before a verified reopen.
 It assumes exact bindings and does not model filesystem cache code or media.
 
 **Is this good enough?** A prebuilt delta keeps a small host from copying

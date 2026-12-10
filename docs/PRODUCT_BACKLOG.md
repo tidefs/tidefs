@@ -4751,9 +4751,15 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
-**Taken — snajpagent, rebake kernel-cache recovery boundary:** test an
-already-open buffered descriptor across the private post-seal fence and
-carrier loss; specify what the supervisor can actually fence.
+**Rebake kernel-cache recovery boundary:** on Linux, a warmed 4 KiB
+buffered read and read-only mapping survived the QA owner fence even
+though direct I/O failed. After the test killed the owner, the buffered
+read returned `EIO` and access through the inherited mapping in a child
+raised `SIGBUS`, both before and after lazy detach. Strict read-only reopen
+recovered the signed successor and retained snapshot. The design separates
+daemon admission, supervisor stop, and member I/O custody; the supervisor
+stop is not implemented. Report SHA-256:
+`e95ced88e954e45414a7044f38e862b313799fa60a1fe23f2954550323a7d65a`.
 
 **Supervised rebake read and install fence, private follow-up:** a QA
 build (`tidefs/tidefs@a512663b2`) enabled the existing detached read path

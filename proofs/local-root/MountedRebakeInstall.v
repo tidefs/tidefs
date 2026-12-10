@@ -78,3 +78,21 @@ Print Assumptions install_failure_fences_without_acknowledgment.
 Print Assumptions new_acknowledgment_requires_seal_and_install.
 Print Assumptions selected_successor_after_install_failure.
 Print Assumptions displaced_selection_is_unknown.
+
+(* Fencing admission does not revoke a page already accessible to a client.
+   A supervisor stop is a distinct event, as is resolution of member I/O. *)
+Definition cached_read_available (_ : phase) (page_accessible : bool) := page_accessible.
+
+Theorem fenced_owner_does_not_imply_cached_read_revocation :
+  serves Fenced = false /\ cached_read_available Fenced true = true.
+Proof. now split. Qed.
+
+Definition may_serve_reopened (carrier_stopped io_resolved signed_root_verified : bool) :=
+  carrier_stopped && io_resolved && signed_root_verified.
+
+Theorem reopen_requires_carrier_stop_io_resolution_and_verified_root stopped io verified :
+  may_serve_reopened stopped io verified = true -> stopped = true /\ io = true /\ verified = true.
+Proof. unfold may_serve_reopened. now rewrite !andb_true_iff; intuition. Qed.
+
+Print Assumptions fenced_owner_does_not_imply_cached_read_revocation.
+Print Assumptions reopen_requires_carrier_stop_io_resolution_and_verified_root.
