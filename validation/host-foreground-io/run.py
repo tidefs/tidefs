@@ -36,7 +36,7 @@ if sys.argv[1] == 'actor':
 
 
 if sys.argv[1] == 'direct-writer':
-    fd = os.open(sys.argv[2], os.O_WRONLY | os.O_DIRECT)
+    fd = os.open(sys.argv[2], os.O_WRONLY | (0 if 'buffered' in sys.argv[4:] else os.O_DIRECT))
     print('open', flush=True)
     assert sys.stdin.buffer.read(1) == b'g'
     payload = Path(sys.argv[3]).read_bytes()
@@ -165,8 +165,13 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-frame', 'detached-file-frame-single',
                     'detached-file-frame-cross-pool', 'detached-file-frame-provider-loss',
                     'detached-file-frame-owner-loss', 'detached-file-frame-predecessor',
+                    'detached-file-receipt-buffered', 'detached-file-receipt-buffered-cut',
+                    'detached-file-receipt-buffered-cross-pool', 'detached-file-receipt-buffered-control',
                     'detached-file-leaf', 'detached-file-leaf-control', 'detached-file-leaf-corrupt')
 detached_file = scenario.startswith('detached-file')
+buffered = scenario.startswith('detached-file-receipt-buffered')
+buffered_control = buffered and scenario.endswith('-control')
+buffered_cross_pool = buffered and scenario.endswith('-cross-pool')
 leaf_receipt = scenario.startswith('detached-file-leaf')
 leaf_control = scenario == 'detached-file-leaf-control'
 leaf_corrupt = scenario == 'detached-file-leaf-corrupt'
@@ -274,7 +279,7 @@ class Pool:
 
     def start(self, *flags, wait=True):
         mount_env = env.copy()
-        if detached_file and scenario != 'detached-file-control' and '--read-only' not in flags:
+        if detached_file and scenario != 'detached-file-control' and not buffered_control and '--read-only' not in flags:
             mount_env['TIDEFS_TEST_DETACHED_FILE_WRITES'] = '1'
             mount_env['TIDEFS_FUSE_OP_DIAGNOSTICS'] = '1'
             if (file_barriers or body_saturation) and not barriers_control:
@@ -412,6 +417,9 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                                TIDEFS_TEST_STALL_FRAME='1',
                                TIDEFS_TEST_STALL_MEMBER='/memfd:tidefs-frame-input (deleted)',
                                TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / ('b' if frame_cross_pool else 'a') / 'member'))
+        if buffered:
+            service_env.update(TIDEFS_TEST_STALL_WRITE_TAG=(tag.decode() if buffered_control else 'VFSCMAN2'),
+                               TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / ('b' if buffered_cross_pool else 'a') / 'member'))
         if manifest_hold:
             service_env['TIDEFS_TEST_STALL_WRITE_TAG'] = 'VFSCMAN2'
         if receipt_media_cut:
@@ -428,7 +436,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
             until(lambda: (directory / 'write').exists() and (directory / 'read').exists(), worker)
             if frame_compute:
                 until(lambda: (directory / 'frame').is_socket(), worker)
-            for path in ([row / 'a'] if mirror or (detached_file and not frame_cross_pool) else [row / 'a', row / 'b']):
+            for path in ([row / 'a'] if mirror or (detached_file and not (frame_cross_pool or buffered_cross_pool)) else [row / 'a', row / 'b']):
                 pool = Pool(path, mirrored=mirror)
                 pools.append(pool)
                 pool.start()
@@ -436,7 +444,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
             if detached_file:
                 a = pools[0]
                 child = scenario.endswith('-child')
-                other_dir = (pools[1].mount if frame_cross_pool else a.mount / 'child' if child else a.mount)
+                other_dir = (pools[1].mount if frame_cross_pool or buffered_cross_pool else a.mount / 'child' if child else a.mount)
                 if child:
                     result = sp.run([cli, 'dataset', 'create', 'filesystem', a.name + '/child'], env=env,
                                     capture_output=True, timeout=15)
@@ -456,6 +464,8 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     assert previous.read() == b''
                 def direct_writer(path, payload, *flags):
                     handoff = ['before-sync'] if receipt_hold or frame_compute or leaf_receipt else []
+                    if buffered:
+                        handoff.append('buffered')
                     proc = sp.Popen([sys.executable, __file__, 'direct-writer', path, payload, *handoff, *flags],
                                     stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE)
                     writers.append(proc)
@@ -650,7 +660,32 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         pool.export()
                     print(f'{scenario}: exact reopened bytes after held host frame preparation')
                     raise SystemExit(0)
-                if manifest_hold_control:
+                if buffered_cross_pool:
+                    until(lambda: sibling.is_file() and sibling.stat().st_size != 0, second)
+                    assert select([second.stdout], [], [], 6)[0] and second.stdout.readline() == b'write\n'
+                    assert other.read_bytes() == other_payload and first.stat().st_size == 0
+                    second.stdin.write(b's')
+                    second.stdin.flush()
+                    out, err = second.communicate(timeout=10)
+                    assert second.returncode == 0 and out == b'sync\n', (out, err)
+                    assert not select([held.stdout], [], [], .08)[0]
+                    release.write(b'g')
+                    assert select([held.stdout], [], [], 6)[0] and held.stdout.readline() == b'write\n'
+                    assert first.read_bytes() == held_payload
+                    held.stdin.write(b's')
+                    held.stdin.flush()
+                    out, err = held.communicate(timeout=10)
+                    assert held.returncode == 0 and out == b'sync\n', (out, err)
+                    for pool in pools:
+                        pool.export()
+                        pool.start('--read-only')
+                        pool.exact()
+                    assert first.read_bytes() == held_payload and other.read_bytes() == other_payload
+                    for pool in pools:
+                        pool.export()
+                    print(f'{scenario}: second Pool synced ordinary buffered write while A manifest held')
+                    raise SystemExit(0)
+                if manifest_hold_control or buffered_control:
                     assert not select([held.stdout, second.stdout], [], [], .6)[0]
                     assert not sibling.exists(), 'old owner let B reach the member while A manifest was held'
                     release.write(b'g')
@@ -807,6 +842,10 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                                 assert writer.returncode == 0 and not out, (out, err)
                         for writer in completed:
                             assert select([writer.stdout], [], [], 8)[0] and writer.stdout.readline() == b'write\n'
+                        if buffered:
+                            # Read ordinary (cached) handles before either file
+                            # sync. Replies must not expose stale EOF/pages.
+                            assert first.read_bytes() == held_payload and other.read_bytes() == other_payload
                         for writer in completed:
                             writer.stdin.write(b's')
                             writer.stdin.flush()
