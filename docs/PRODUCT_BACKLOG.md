@@ -5490,10 +5490,12 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, queued mounted selector barriers:** send a woken
-full `fsync` through the same continuation as fresh ingress, keeping its
-reply credit through completion. Verify ordered selection on two held
-selectors; no claim over standby, reclaim, or kernel writeback.
+**Queued mounted selector barriers, private candidate:** a dirty `fsync`
+woken after a detached receipt now parks its own selector while FUSE
+continues dispatching. The previous binary blocked ingress at this
+second boundary. Provider loss refused an already queued `fsync` without
+publishing unselected data. See the [queued barrier evidence](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#queued-mounted-barriers).
+Same-inode Linux ingress can still serialize before FUSE.
 
 **Mounted selector continuation, private candidate:** with the exact
 `fsync` reply parked, a second ordinary 64 KiB WRITE on the same raw
