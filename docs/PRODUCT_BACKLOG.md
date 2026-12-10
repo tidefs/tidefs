@@ -457,6 +457,12 @@ owner recovers the acknowledged live and snapshot bytes. The transition adds
 exact pair reads before selector overwrite; it adds no layout bit or durable
 wait. `RawCheckpointActivation.v` checks the paired-witness rule.
 
+**Taken — session 926a, standalone idle retirement retry.** Check whether
+an isolated read error before planning stops the ordinary named ublk idle
+retirement worker. Restore bounded retry only for unfenced read-side I/O
+failures; preserve the Pool checkpoint gate and write-pressure admission.
+Use the original attachment, then cold-check live and snapshot bytes.
+
 **A raw span transition verifies both new selectors before allowing writes.**
 On ordinary named Linux ublk, the old release build completed a write and
 flush after the first new span selector was erased during the second
