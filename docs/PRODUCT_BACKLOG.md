@@ -6865,6 +6865,10 @@ cold reader, not the mounted filesystem. No runtime change or power-loss
 claim. Run log SHA-256:
 `9c5aeb78c36ebf774837efdf3cbf39e2302494d2485b8441717f43b013f1b6bd`.
 
+**Taken — snajpagent, full-width reclaim split bound.** Compare ordered
+layouts and test a bounded leaf-to-root split with the existing raw
+Pool publisher. No mounted writer, selector, or format migration.
+
 **Shipped reclaim recovery baseline.** On Linux FUSE, after 64
 acknowledged overwrites and owner loss, the unmodified shared-prepare
 build (`tidefs/tidefs@e4aeaa34d`) reopened with the exact updated file
