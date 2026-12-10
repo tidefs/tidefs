@@ -590,7 +590,8 @@ impl SecondaryFilesystemMount {
             let mut root = self.owner.borrow_mut();
             root.release_all_locks_for_mount();
             if !read_only {
-                root.fsync_all().map_err(|error| error.to_string())?;
+                root.drain_joined_root_carrier()
+                    .map_err(|error| error.to_string())?;
             }
             return Ok(());
         }

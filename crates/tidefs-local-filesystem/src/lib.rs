@@ -9437,6 +9437,22 @@ impl PoolDatasetOwner {
         self.sync_all()
     }
 
+    /// Drain the joined root carrier without closing its shared Pool owner.
+    /// A clean underwidth owner can sync already selected state, but must
+    /// neither commit dirty state nor drain reclaim without the required width.
+    pub fn drain_joined_root_carrier(&mut self) -> Result<()> {
+        if self.store.pool().has_data_placement_width()? {
+            return self.fsync_all();
+        }
+        if let Some(reason) = self.mounted_mutation_quiescence_failure() {
+            return Err(FileSystemError::Unsupported {
+                operation: "drain underwidth root filesystem",
+                reason,
+            });
+        }
+        self.sync_retaining_reclaim_queue()
+    }
+
     fn sync_retaining_reclaim_queue(&mut self) -> Result<()> {
         self.ensure_mutation_allowed("synchronize underwidth mounted filesystem")?;
         if !self.filesystem.deferred_rewrite_trims.is_empty()

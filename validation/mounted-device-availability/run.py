@@ -75,6 +75,9 @@ def run(root):
             if mounted():
                 try:
                     cli('pool', 'status', name)
+                    typ, opts = sp.check_output(['findmnt', '-rn', '-o', 'FSTYPE,OPTIONS',
+                                                 '-M', mount], text=True, timeout=8).split()
+                    assert typ == 'fuse' and ('ro' if '--read-only' in flags else 'rw') in opts.split(',')
                     return
                 except AssertionError:
                     pass
@@ -161,6 +164,8 @@ def run(root):
         assert refusal['status'] == 'refused' and refusal['device_guid'] == guid, refusal
         assert any(word in refusal['message'].lower() for word in ('checksum', 'integrity', 'digest')), refusal
         assert hashes() == damaged and roster('Degraded', ['Online', 'Offline']) == guids
+        print(json.dumps({'readmission_refusal': refusal['message'],
+                          'damaged_media_unchanged': True}), flush=True)
         replace_byte(members[1], pos, corrupt, original)
         assert hashes() == clean
         online = cli('device', 'online', name, guid, '--json')
