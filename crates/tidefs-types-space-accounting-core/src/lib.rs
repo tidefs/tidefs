@@ -869,6 +869,12 @@ pub enum SpaceAccountingError {
         current_value: u64,
         delta: i64,
     },
+    /// A counter overflow was detected (the result cannot fit in a `u64`).
+    CounterOverflow {
+        counter_name: &'static str,
+        current_value: u64,
+        delta: i64,
+    },
     /// Counters are internally inconsistent.
     InconsistentCounters { reason: &'static str },
     /// Quota ceiling would be exceeded.
@@ -895,6 +901,14 @@ impl fmt::Display for SpaceAccountingError {
             } => write!(
                 f,
                 "space accounting counter underflow: {counter_name} = {current_value}, delta = {delta}"
+            ),
+            Self::CounterOverflow {
+                counter_name,
+                current_value,
+                delta,
+            } => write!(
+                f,
+                "space accounting counter overflow: {counter_name} = {current_value}, delta = {delta}"
             ),
             Self::InconsistentCounters { reason } => {
                 write!(f, "inconsistent space accounting counters: {reason}")
@@ -927,118 +941,77 @@ impl fmt::Display for SpaceAccountingError {
 /// Apply a [`SpaceDelta`] to [`DatasetSpaceCountersV1`] with full
 /// validation.
 ///
-/// Returns an error on underflow or quota-ceiling violation.  The counters
-/// are only mutated if validation passes.
+/// Returns an error on an unrepresentable result or a quota-ceiling violation.
+/// The counters are only mutated if every check passes.
 pub fn apply_space_delta(
     counters: &mut DatasetSpaceCountersV1,
     delta: SpaceDelta,
     phys_capacity_bytes: u64,
 ) -> Result<(), SpaceAccountingError> {
-    // Check for underflow on each counter.
-    if delta.logical_used_delta < 0 {
-        let abs = (-delta.logical_used_delta) as u64;
-        if abs > counters.logical_used_bytes {
-            return Err(SpaceAccountingError::CounterUnderflow {
-                counter_name: "logical_used_bytes",
-                current_value: counters.logical_used_bytes,
-                delta: delta.logical_used_delta,
-            });
-        }
-    }
-    if delta.reserved_delta < 0 {
-        let abs = (-delta.reserved_delta) as u64;
-        if abs > counters.reserved_bytes {
-            return Err(SpaceAccountingError::CounterUnderflow {
-                counter_name: "reserved_bytes",
-                current_value: counters.reserved_bytes,
-                delta: delta.reserved_delta,
-            });
-        }
-    }
-    if delta.orphan_delta < 0 {
-        let abs = (-delta.orphan_delta) as u64;
-        if abs > counters.orphan_bytes {
-            return Err(SpaceAccountingError::CounterUnderflow {
-                counter_name: "orphan_bytes",
-                current_value: counters.orphan_bytes,
-                delta: delta.orphan_delta,
-            });
-        }
-    }
-    if delta.pinned_snapshot_delta < 0 {
-        let abs = (-delta.pinned_snapshot_delta) as u64;
-        if abs > counters.pinned_snapshot_bytes {
-            return Err(SpaceAccountingError::CounterUnderflow {
-                counter_name: "pinned_snapshot_bytes",
-                current_value: counters.pinned_snapshot_bytes,
-                delta: delta.pinned_snapshot_delta,
-            });
-        }
-    }
-
-    let apply_counter = |counter: u64, delta: i64| -> u64 {
-        if delta >= 0 {
-            counter.saturating_add(delta as u64)
-        } else {
-            counter.saturating_sub((-delta) as u64)
-        }
+    let project = |counter_name, current_value: u64, delta: i64| {
+        current_value.checked_add_signed(delta).ok_or_else(|| {
+            if delta < 0 {
+                SpaceAccountingError::CounterUnderflow {
+                    counter_name,
+                    current_value,
+                    delta,
+                }
+            } else {
+                SpaceAccountingError::CounterOverflow {
+                    counter_name,
+                    current_value,
+                    delta,
+                }
+            }
+        })
     };
-    let projected_logical_used =
-        apply_counter(counters.logical_used_bytes, delta.logical_used_delta);
-    let projected_reserved = apply_counter(counters.reserved_bytes, delta.reserved_delta);
-    let projected_orphan = apply_counter(counters.orphan_bytes, delta.orphan_delta);
-    let _projected_pinned_snapshot =
-        apply_counter(counters.pinned_snapshot_bytes, delta.pinned_snapshot_delta);
-    let projected_logical_alloc = projected_logical_used
-        .saturating_add(projected_reserved)
-        .saturating_add(projected_orphan);
-    // pinned_snapshot_bytes is a subset of logical_used_bytes (#638, #649);
-    // do not include it in projected_total_consumed for quota/ENOSPC gating.
-    let projected_total_consumed = projected_logical_alloc;
+    let logical_used_bytes = project(
+        "logical_used_bytes",
+        counters.logical_used_bytes,
+        delta.logical_used_delta,
+    )?;
+    let reserved_bytes = project(
+        "reserved_bytes",
+        counters.reserved_bytes,
+        delta.reserved_delta,
+    )?;
+    let orphan_bytes = project("orphan_bytes", counters.orphan_bytes, delta.orphan_delta)?;
+    let pinned_snapshot_bytes = project(
+        "pinned_snapshot_bytes",
+        counters.pinned_snapshot_bytes,
+        delta.pinned_snapshot_delta,
+    )?;
 
-    // Check quota ceiling (projected). Pure frees must be allowed even when
-    // the current counters are already over a ceiling; otherwise cleanup cannot
-    // recover an overcommitted dataset.
-    // needed bytes for quota/capacity gating: pinned_snapshot_delta is
-    // excluded because snapshot-pinned bytes are a subset of logical_used
-    // and must not gate ENOSPC (#638, #649).
-    let needed = delta.logical_used_delta.max(0) as u64
-        + delta.reserved_delta.max(0) as u64
-        + delta.orphan_delta.max(0) as u64;
-    if needed > 0 && counters.quota_bytes > 0 {
-        let ceiling = counters.quota_bytes.saturating_sub(counters.slop_bytes);
-        if projected_total_consumed > ceiling {
+    // Snapshot-pinned bytes are already included in logical usage. Pure frees
+    // can bring an overcommitted dataset back below its ceiling.
+    let needed = (delta.logical_used_delta.max(0) as u64)
+        .saturating_add(delta.reserved_delta.max(0) as u64)
+        .saturating_add(delta.orphan_delta.max(0) as u64);
+    if needed > 0 {
+        // A sum larger than u64::MAX must still exceed a u64::MAX ceiling.
+        let consumed =
+            u128::from(logical_used_bytes) + u128::from(reserved_bytes) + u128::from(orphan_bytes);
+        let quota_ceiling = counters.quota_bytes.saturating_sub(counters.slop_bytes);
+        let violation = if counters.quota_bytes > 0 && consumed > u128::from(quota_ceiling) {
+            Some((counters.quota_bytes, quota_ceiling))
+        } else if consumed > u128::from(phys_capacity_bytes) {
+            Some((phys_capacity_bytes, phys_capacity_bytes))
+        } else {
+            None
+        };
+        if let Some((quota_bytes, ceiling)) = violation {
             return Err(SpaceAccountingError::QuotaExceeded {
-                quota_bytes: counters.quota_bytes,
+                quota_bytes,
                 requested_bytes: needed,
                 available_bytes: ceiling.saturating_sub(counters.total_consumed_bytes()),
             });
         }
     }
 
-    // Physical capacity ceiling.
-    if needed > 0 && projected_total_consumed > phys_capacity_bytes {
-        return Err(SpaceAccountingError::QuotaExceeded {
-            quota_bytes: phys_capacity_bytes,
-            requested_bytes: needed,
-            available_bytes: phys_capacity_bytes.saturating_sub(counters.total_consumed_bytes()),
-        });
-    }
-
-    // All checks passed — apply deltas.
-    counters.logical_used_bytes = (counters.logical_used_bytes as i64)
-        .saturating_add(delta.logical_used_delta)
-        .max(0) as u64;
-    counters.reserved_bytes = (counters.reserved_bytes as i64)
-        .saturating_add(delta.reserved_delta)
-        .max(0) as u64;
-    counters.orphan_bytes = (counters.orphan_bytes as i64)
-        .saturating_add(delta.orphan_delta)
-        .max(0) as u64;
-    counters.pinned_snapshot_bytes = (counters.pinned_snapshot_bytes as i64)
-        .saturating_add(delta.pinned_snapshot_delta)
-        .max(0) as u64;
-
+    counters.logical_used_bytes = logical_used_bytes;
+    counters.reserved_bytes = reserved_bytes;
+    counters.orphan_bytes = orphan_bytes;
+    counters.pinned_snapshot_bytes = pinned_snapshot_bytes;
     Ok(())
 }
 
@@ -1526,6 +1499,73 @@ mod tests {
         let delta = SpaceDelta::new_write(50);
         assert!(apply_space_delta(&mut counters, delta, 1000).is_ok());
         assert_eq!(counters.logical_used_bytes, 150);
+    }
+
+    #[test]
+    fn apply_delta_preserves_unsigned_counters() {
+        let large = i64::MAX as u64 + 2;
+        let mut counters = DatasetSpaceCountersV1 {
+            logical_used_bytes: large,
+            ..Default::default()
+        };
+        apply_space_delta(&mut counters, SpaceDelta::new_free(1), u64::MAX).unwrap();
+        assert_eq!(counters.logical_used_bytes, large - 1);
+    }
+
+    #[test]
+    fn apply_delta_accepts_minimum_signed_free() {
+        let mut counters = DatasetSpaceCountersV1 {
+            logical_used_bytes: 1 << 63,
+            ..Default::default()
+        };
+        let delta = SpaceDelta {
+            logical_used_delta: i64::MIN,
+            ..SpaceDelta::ZERO
+        };
+        apply_space_delta(&mut counters, delta, 0).unwrap();
+        assert_eq!(counters.logical_used_bytes, 0);
+    }
+
+    #[test]
+    fn apply_delta_rejects_counter_overflow_without_mutation() {
+        let before = DatasetSpaceCountersV1 {
+            logical_used_bytes: u64::MAX,
+            pinned_snapshot_bytes: u64::MAX,
+            reserved_bytes: 3,
+            ..Default::default()
+        };
+        let mut counters = before;
+        let delta = SpaceDelta {
+            reserved_delta: -1,
+            pinned_snapshot_delta: 1,
+            ..SpaceDelta::ZERO
+        };
+        assert_eq!(
+            apply_space_delta(&mut counters, delta, u64::MAX),
+            Err(SpaceAccountingError::CounterOverflow {
+                counter_name: "pinned_snapshot_bytes",
+                current_value: u64::MAX,
+                delta: 1,
+            })
+        );
+        assert_eq!(counters, before);
+    }
+
+    #[test]
+    fn apply_delta_rejects_projected_usage_above_maximum_capacity() {
+        let before = DatasetSpaceCountersV1::default();
+        let mut counters = before;
+        let delta = SpaceDelta {
+            logical_used_delta: i64::MAX,
+            reserved_delta: i64::MAX,
+            orphan_delta: i64::MAX,
+            ..SpaceDelta::ZERO
+        };
+        assert!(matches!(
+            apply_space_delta(&mut counters, delta, u64::MAX),
+            Err(SpaceAccountingError::QuotaExceeded { .. })
+        ));
+        assert_eq!(counters, before);
     }
 
     #[test]
