@@ -36,6 +36,12 @@ the integrated console SHA-256 was
 Other lower-filesystem names and references remain outside this job. This
 change adds no durable Pool placement, import, unlink or S3 authority.
 
+**Taken — session 926a, live raw-span predecessor pair.** Require both
+current span selectors immediately before staging a serial seal or inventory
+transition. Reproduce loss of the mate that the next first write leaves
+untouched through the ordinary named ublk owner; refuse before changing the
+surviving copy. No format, recovery fallback or healthy-path barrier change.
+
 ## Operator acceptance
 
 The table tracks evidence and remaining work for the four README modes. A
