@@ -1084,6 +1084,10 @@ candidate, it waited. The block flush did not reply early. Direct reads and
 reopen verified the discarded leaf, untouched leaf, and new write. Live
 predecessor, capacity, and ordered publication checks remain in force.
 
+**Taken — mounted ublk detached rewrite of a committed two-level map (snajpagent):**
+capture the authenticated parent and only touched child nodes. Keep flush
+budgets, exact live predecessor checks, and deeper-map fallback.
+
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
