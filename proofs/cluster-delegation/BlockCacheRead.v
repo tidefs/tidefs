@@ -108,6 +108,16 @@ Proof. rewrite complete_block_exact. intros [N [W P]]. repeat split; auto.
  intros r I. rewrite Forall_forall in W. specialize (W _ I). unfold captured in W.
  apply existsb_exists in W as [entries [E F]]. apply existsb_exists in F as [x [X Hx]].
  apply Nat.eqb_eq in Hx; subst x. eauto. Qed.
+(* A managed reader can ask the host for cache space only after the
+   initial source check. This check is not authority for any future fetch. *)
+Definition requests_host_slot source_ready cache_enabled :=
+  andb source_ready cache_enabled.
+
+Theorem host_slot_needs_ready_source source_ready cache_enabled :
+  requests_host_slot source_ready cache_enabled = true <->
+  source_ready = true /\ cache_enabled = true.
+Proof. apply andb_true_iff. Qed.
+
 Theorem single_slot_snapshots_suffice h g root view a b : publishable h g root view=true ->
  complete_block h g root view (Some [a;b]) (captured [[a];[b]])=Some [a;b].
 Proof. intro P. apply complete_block_exact. split; [reflexivity|]. split; [|exact P].

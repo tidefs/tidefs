@@ -140,21 +140,6 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
     const {
         assert!(VolumeCache::MAX_RETAINED_PAYLOAD_BYTES <= PeerReadReservation::PAYLOAD_BYTES);
     }
-    let reservation = (config.cache_frames != Some(0))
-        .then(|| PeerReadReservation::on_host(owner.scope.pool, owner.scope.dataset));
-    if let Some(admission) = &reservation {
-        if !admission.permits_retention() {
-            cache
-                .set_frame_limit(0)
-                .map_err(|error| io::Error::other(format!("cache admission: {error:?}")))?;
-        }
-        eprintln!(
-            "cluster block attach-reader: cache host admission {}",
-            admission.status()
-        );
-    }
-    // Tuple fields drop in order even when attachment or drain fails.
-    let cache_residency = (cache, reservation);
     let endpoint = ManagedEndpoint::bind(socket)?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -171,11 +156,15 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
         let (residency, _) = holder
             .begin_read_view(offer.serial)
             .map_err(|error| io::Error::other(format!("reader cache pin: {error:?}")))?;
+        // Declare the reservation before the cache in this scope so implicit
+        // drop on an error also discards resident frames before unlocking.
+        let reservation;
+        let cache = cache;
         let mut sink = client.canonical_frame_sink(
             first,
             &holder,
             offer,
-            &cache_residency.0,
+            &cache,
             PeerSource {
                 scope: source,
                 addr: config.source_address,
@@ -186,6 +175,19 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
         )?;
         let source_ready = rt.block_on(sink.check_source()).map(|_| ());
         if source_ready.is_ok() {
+            reservation = (config.cache_frames != Some(0))
+                .then(|| PeerReadReservation::on_host(offer.scope.pool, offer.scope.dataset));
+            if let Some(admission) = &reservation {
+                if !admission.permits_retention() {
+                    cache.set_frame_limit(0).map_err(|error| {
+                        io::Error::other(format!("cache admission: {error:?}"))
+                    })?;
+                }
+                eprintln!(
+                    "cluster block attach-reader: cache host admission {}",
+                    admission.status()
+                );
+            }
             endpoint.run_peer_reader(
                 ReaderDevice {
                     client: &client,
@@ -199,9 +201,11 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
         } else {
             // No device or receive has been admitted. An unavailable source
             // does not prevent returning the otherwise idle grant.
+            reservation = None;
             drop(sink);
         }
-        drop(cache_residency);
+        drop(cache);
+        drop(reservation);
         eprintln!("cluster block attach-reader: cache drained before grant return");
         residency
             .complete()

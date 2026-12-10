@@ -602,9 +602,10 @@ to withdraw while a Linux opener prevents clean teardown.
 
 With `--rxe-root` and `--blocks 2`, use `--idle-reader-return` to leave
 the source grant absent after restarting the voter quorum. The reader
-must reserve host RAM, receive a quorum refusal without exposing a device
-or sending RXE payload, and drain before committing its grant return. The
-same guest checks that the host slot is free. A distinct writer then
+must receive a quorum refusal without attempting host RAM admission,
+exposing a device, or sending RXE payload. It must still drain before
+committing its grant return. The same guest checks that the host slot is
+free. A distinct writer then
 verifies both existing blocks, writes and flushes one more, and verifies
 all three. This tests a missing source grant, not a TLS failure or a
 cluster-wide cache quota.
