@@ -5915,9 +5915,20 @@ unchanged. A one-byte-smaller successor passed and reopened with the new
 root, the exact new dependency, and the retained object. Four separate
 mounted FUSE runs reopened with exact file bytes: two retired 125–128
 entries; two with an injected credit shortage retained every entry and
-exported. The mounted refusal is not a physically full-member test. The
-candidate remains private pending mounted physical-pressure and
-process-cut checks on this publisher, and a matched performance rerun.
+exported.
+
+A follow-up on Linux FUSE filled a 96 MiB regular-file member under the
+mounted owner. With 44,960 append bytes left after the fixture's sync,
+export deferred the batch at the same record frontier, retained all 460
+queue entries, and reopened with exact acknowledged bytes. In two other
+runs, killing the owner after a 64-entry retirement, just before or just
+after selecting its new queue, withheld export acknowledgement. Both
+reopened with exact bytes before and after a writable import. These were
+process cuts, not power-loss tests. The new close path only nominates live
+receipts; it still needs a funded way to forget entries already retired
+before a cut. Keep it private until that replay case and the matched
+performance comparison pass. Run log SHA-256:
+`03ff5fb1e962043afe88112d72d730a7104188c404129a0b22a5ef6e1567531e`.
 
 **Bounded retirement cuts clean-export time on the roomy FUSE singleton.**
 Three alternating pairs on Linux compared the existing serial close with a
