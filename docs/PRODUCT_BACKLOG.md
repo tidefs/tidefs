@@ -14493,14 +14493,24 @@ separate minority test refused I/O without releasing the old grant. The
 same binary passed the four focused installed tests. This is not a
 certificate rotation procedure or physical RDMA qualification.
 
-**Taken — session nine, shared block writer deployment:** make managed
-Linux ublk and the clustered guest writer derive the same Pool identity,
-service routes and holder registration from the voter deployment file.
-Keep private keys, local state and carrier sockets host-local. Cut over
-both writers and their active callers; do not keep a second writer config
-format. Preserve reader/frame routes, FUSE, journal custody and grant
-semantics. Block seed installation, live status and committed membership
-changes remain separate work.
+`7a400b50c` cut over both block writers to the voter deployment. Only the
+private key, state directory and carrier socket remain host-local; the
+deployment does not grant access. The installed package at `565bdca4c`
+passed all four focused tests, including wrong key, unknown holder and
+reader-role refusal before ublk allocation. Independent Linux kernels
+verified eight exact blocks after a full voter restart over software RXE,
+and a minority returned `EIO` without releasing its grant. The guest
+writer also survived leader loss, verified two exact blocks and a hole
+after rebind and reattach, and refused a minority write. Physical RDMA
+and administrative grant recovery remain unqualified.
+
+**Taken — session nine, live block reservation status:** query an
+authenticated block quorum from the shared deployment without starting a
+holder or changing reservations. Report the applied position and committed
+grants, or explicitly report unknown when a current majority cannot
+confirm. Do not equate reported grants with local device liveness or use
+status as fencing evidence. Preserve FUSE, read-frame routes, membership
+and recovery behavior.
 
 **Taken — release integration agent:** qualify the first quorum-backed
 canonical FUSE mutation and readback. Use the same logical filesystem
