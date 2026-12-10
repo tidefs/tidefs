@@ -17774,6 +17774,16 @@ through live and cold receipt authority and checks that further writes refuse;
 its former assertion inspected the private member index, which can retain an
 unselected append. It does not change the publisher or recovery.
 
+**Taken — session six, shared prepare for mirrored named ublk.** Try
+one verified append prefix per direct member for the immutable graph and
+its canonical Pool checkpoint. Follow the existing shared singleton
+prepare and mirror selection rules. Each member must fund its own
+ordinary Data dependencies and preserve held claims. Keep both selecting
+copies, independent final sync, and conservative fallback for pending
+Store work, near-full boundaries, and incomplete rosters. Verify through
+ordinary local Linux ublk with FUSE sharing the Pool; do not change raw
+reclaim, FUSE close, clustered apply, or any disk format.
+
 **Taken — session six:** reproduce and reduce the cost of a flush-acknowledged
 4 KiB overwrite on ordinary named ublk. Compare both throughput and p95 on
 the same QA host and media, and verify exact data after reopen. Keep the
