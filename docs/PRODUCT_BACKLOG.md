@@ -14071,10 +14071,20 @@ fallbacks during the timing. Wide reads improved in each pair (median
 and guest CPU steal ranged from 31% to 38%. This does not qualify small
 reads, OpenZFS parity, or a cache tier.
 
-**Taken — Pool cache delivery:** test a no-allocation held-root check for
-live append-only auxiliary reads with matching descriptor pairs. Keep
-both media reads and the full scanner for all other cases. Do not change
-replayable members, publication, repair, or clustered authority.
+Keep the live held-root shortcut (`experiment/canonical-live-root-pairs`,
+`tidefs/tidefs@40c8c4b9e`) unmerged. It freshly read both root sides,
+decoded identical parity pairs once, and checked the same retained chain
+without constructing a recovery report. On real Linux ublk, both builds
+fenced the attachment on a damaged current copy before catalog or pack
+I/O and reopened with exact bytes after restoration. The candidate also
+passed the exact-sector fallback for a short root-side read.
+
+Four rotated trials checked 8,192 direct reads per arm and size. At
+4 KiB, the packed control and candidate medians were 4,378 and 5,023 IOPS
+and 0.288 and 0.256 ms p95. At 128 KiB, they were 2,014 and 2,056 IOPS
+and 0.630 and 0.623 ms p95. Control p95 varied by up to 146% from its
+median; the candidate remained behind the zvol at both sizes. This does
+not establish a performance gain or qualify new cache policy.
 
 The [sustained auxiliary-pack comparison](../validation/auxiliary-pack-zvol/README.md#sustained-comparison-and-pack-lifecycle)
 checked 147,456 exact direct reads across packed ublk, the same member
