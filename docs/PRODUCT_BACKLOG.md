@@ -18936,6 +18936,22 @@ writes cross the append window. If reuse fails, isolate the standalone
 named-volume retirement and admission path before changing it. This does
 not claim mounted refill, raw geometry, selector redesign, or live packs.
 
+The default Nix install from `afc020411` returned write-time `ENOSPC`
+on overwrite 1,298 of 32 fixed 4 KiB pages (sync after each overwrite).
+The 8 MiB volume stayed attached to two 16 MiB raw members. A fresh Linux
+`7.0.0-44-generic` guest after the cut verified the 1,297 acknowledged
+writes, guard and unwritten block, restored the exact retained snapshot,
+and closed both member labels as `EXPORTED`. Neither inventory had
+advanced past epoch 2. This is a space-reuse failure, not acknowledged
+loss or physical power-loss evidence. The failing carrier check is
+preserved at `5ec3dd93d`.
+
+| Installed control evidence | Identity |
+| --- | --- |
+| CLI SHA-256 | `2a67161fb791f7fdb090fb1aeb7f486b7a7a9c60b8707deeeb48effa1d9264f0` |
+| Workspace NAR | `sha256-oqSUaCnChPxTMux8eXZZk3E7UocB+VYvnoRot4/T6sc=` |
+| Live churn and cold recovery logs SHA-256 | `8bf1fa36b28735abb23eb1548dba2df443c757dd0cbcd78b250a1464537148ed`, `a3fc673488eae4108a0a7a341e53cf05ef458e3ca5be0c6f92c273e99dff65ed` |
+
 **Shipped — standalone named-volume space reuse on one raw member.**
 An ordinary `block attach --devices` export can retire obsolete named-volume
 records without FUSE or closing the disk. Its existing Pool owner runs the
