@@ -1768,6 +1768,53 @@ checks that an incomplete selector read cannot authorize descriptor access
 or cause fencing without mismatch evidence. It does not model the kernel or
 media.
 
+#### Admit standalone idle retirement without spending the pressure path
+
+Standalone ublk currently calls the same retirement operation from its idle
+timer and before a write or zero takes new append credit. The timer's
+`try_lock` proves only that the Pool owner is available at that instant. It
+does not reserve member service time, and the next foreground request can
+arrive while retirement holds the owner. Keep the write and zero paths on
+the existing space-pressure rule. An idle refusal must not lower their
+reserve, cache a failed placement, or consume their attempt at this frontier.
+
+Use the existing timer as the first bounded idle caller. Give it two charges:
+
+1. **Nomination and planning.** Charge authenticated root and receipt walks,
+   object reads, and temporary rows before doing the work. The existing row
+   ceilings do not bound bytes: a large record can fit in one row. Charge the
+   indexed lengths before materializing bodies, and stop on the first cost
+   that the idle caller cannot cover. Do not spend nomination history on a
+   partial graph. Do not fall back to another uncharged scan in the same turn.
+2. **Installation.** Under the same exclusive owner, price the exact plan's
+   predecessor replay, copies, staging, verification, and selector barriers.
+   Bind the charge to the selected inventory and receipt, member identity,
+   and append frontier. Reserve its full cost before the first data barrier
+   or read-generation advance. If the owner needs repair or the predecessor
+   is not yet a selected inventory, leave the attempt to the existing path.
+
+Charge operations, bytes, memory, and durability barriers separately. Refill
+idle credit from measured foreground demand and member service; one slow
+barrier must not disappear inside a byte budget. Admit at most one plan per
+member, and do not refund submitted work on refusal. An unchanged budget
+refusal can suppress another idle scan at the same frontier until its credit
+or inputs change; that suppression is separate from the owner's geometry
+attempt cache. Never retain a planned successor across owner release without
+revalidation. Once staging starts, finish verification and publication or
+take the existing reopen fence. Do not cancel between selectors to meet a
+timer deadline.
+
+On small hosts, use the existing idle worker and plan, not a second scanner
+or a thread per device. On wide or streaming systems, cap work ahead of
+foreground requests and preserve a separate control and completion reserve;
+averaging over spare members would hide a hot member's tail. These are
+submission and memory limits, not latency guarantees. At equal durability,
+an idle scheduler cannot fix a write path that loses to OpenZFS before any
+checkpoint runs. First reduce the measured foreground cost. Qualify runtime
+admission with a workload that actually selects inventories, including exact
+reopen and a write-pressure retry after idle refusal. Compare throughput and
+tail latency with the same guarantees, not with a run that never reclaims.
+
 ### Check erasure placement against the losses the policy names
 
 A healthy stripe is not evidence that it can survive a controller, rack, or

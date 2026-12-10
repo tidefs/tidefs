@@ -14073,6 +14073,30 @@ exactly after VM loss. CLI SHA-256:
 log SHA-256: `84175b5d645685d5cc03e32559b079aefefbf90418c6eeec20986c79c39d0e9a`.
 This is not native or clustered reuse, S3 tiering, or durable-write parity.
 
+**Standalone idle admission remains unqualified.** On a release build of
+`5a6246b1a`, three alternating pairs ran 160 direct 4 KiB QD1 overwrites
+with an `fsync` after each write. Both used fresh 8 MiB volumes on equivalent
+128 MiB ext4-backed Linux loops in the same guest. OpenZFS used a single vdev,
+4 KiB zvol blocks, `sync=standard`, checksums on, compression and dedup off,
+and cache flushes enabled. All arms reopened with 32 data pages, a guard, and
+an unwritten page exact. TideFS issued 484 backing flushes per arm; OpenZFS
+issued 162, 164, and 166. TideFS measured 8.82, 13.67, and 12.28 writes/s
+(p95 343.92, 256.69, and 255.57 ms); OpenZFS measured 32.30, 21.30, and
+13.52 writes/s (p95 118.03, 225.87, and 319.65 ms). Guest CPU steal was
+33–37%; both carriers exceeded the allowed timing variation. No arm reached
+inventory retirement, so this is foreground cost evidence, not a result
+for retirement admission or a stable performance ratio.
+
+A separate TideFS-only pressure run used a 16 MiB member and the same 8 MiB
+volume. It completed 4,096 synced overwrites on one open descriptor; both
+selectors reached generation 8 and named a 5,013-byte inventory. The same
+pages, guard, and hole verified after orderly reopen. This run exercised
+retirement but had no matched reference and no power cut. Keep write-pressure
+retirement unchanged. The [idle admission design](design/foreground-storage-redesign.md#admit-standalone-idle-retirement-without-spending-the-pressure-path)
+separates credit for nomination from credit for installing an exact plan.
+Run report SHA-256:
+`85515de3c600d9ec7abaecdef4e3118f658758c21bca54b4b791613c66f3f102`.
+
 **Shipped — named volume retirement on one ordinary local raw member.**
 `20716298f` through `fe3ed29e0` let the mounted Pool owner retire obsolete
 named-volume receipt/root pairs using the existing raw reuse planner.
