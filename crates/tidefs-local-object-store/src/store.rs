@@ -16820,6 +16820,15 @@ mod block_device_open_tests {
 
     #[test]
     fn raw_checkpoint_fences_a_divergent_sealed_stream() {
+        raw_checkpoint_divergent_serial_case(false);
+    }
+
+    #[test]
+    fn raw_checkpoint_fences_a_divergent_serial_descriptor() {
+        raw_checkpoint_divergent_serial_case(true);
+    }
+
+    fn raw_checkpoint_divergent_serial_case(descriptor: bool) {
         let dir = tempdir().unwrap();
         let mut image = dir.path().join("member.img");
         File::create(&image).unwrap().set_len(64 << 20).unwrap();
@@ -16855,25 +16864,40 @@ mod block_device_open_tests {
             .write(true)
             .open(&image)
             .unwrap();
-        let corrupt_at = raw_span::DATA_START;
+        let corrupt_at = if descriptor {
+            let selected_bytes = selected.selector_bytes();
+            // Corrupt the durable tip itself, not the payload stream that
+            // is scanned only after the descriptor authenticates.
+            u64::from_le_bytes(selected_bytes[16..24].try_into().unwrap())
+        } else {
+            raw_span::DATA_START
+        };
         let mut header = [0; RECORD_HEADER_LEN];
         media.read_exact_at(&mut header, corrupt_at).unwrap();
-        assert!(decode_header(&header, 0, corrupt_at).is_ok());
+        if descriptor {
+            assert_eq!(&header[..8], b"TFRAWDES");
+        } else {
+            assert!(decode_header(&header, 0, corrupt_at).is_ok());
+        }
         media
             .write_all_at(&[0; RECORD_HEADER_LEN], corrupt_at)
             .unwrap();
         media.sync_data().unwrap();
 
-        assert!(matches!(
-            store.checkpoint_raw_online(),
-            Err(StoreError::CorruptHeader {
+        let refusal = store.checkpoint_raw_online();
+        if descriptor {
+            assert!(matches!(refusal, Err(StoreError::InvalidOptions {
+                reason: "invalid selected raw span descriptor",
+            })), "{refusal:?}");
+        } else {
+            assert!(matches!(refusal, Err(StoreError::CorruptHeader {
                 reason: "truncated record stream in selected raw span",
                 ..
-            })
-        ));
+            })), "{refusal:?}");
+        }
         assert!(
             gate.transition_requires_reopen(),
-            "a completed sealed-stream mismatch must fence the Store"
+            "a completed serial predecessor mismatch must fence the Store"
         );
         let successor = ObjectKey::from_name(b"append after divergent sealed stream");
         assert!(store.put_direct(successor, b"must not append").is_err());
