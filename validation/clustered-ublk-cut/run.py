@@ -1223,12 +1223,13 @@ def run(opts, tmp):
                 commands.write(b'VERIFY-LEADER-RECOVERY\n')
         if opts.warm_minority_read:
             lab.wait('exact cold sweep', lambda: lab.has(6, 'CUT-CACHE-PRIMED'), 90)
-            bypass = opts.reader_host_ram in ('full', 'fuse-first', 'fuse-bound-policy', 'bind-slot')
+            bound_fuse = opts.reader_host_ram in ('fuse-bound-policy', 'fuse-bound-runtime')
+            bypass = bound_fuse or opts.reader_host_ram in ('full', 'fuse-first', 'bind-slot')
             if opts.reader_host_ram != 'none':
                 outcome = 'bypassed' if bypass else 'reserved'
                 require(lab.has(6, f'CUT-HOST-RAM {outcome}'), 'missing exact host RAM disposition')
                 if opts.reader_host_ram.startswith('fuse-'):
-                    fuse = ('reserved' if opts.reader_host_ram in ('fuse-first', 'fuse-bound-policy')
+                    fuse = ('reserved' if bound_fuse or opts.reader_host_ram == 'fuse-first'
                             else 'bypassed')
                     require(lab.has(6, f'CUT-HOST-FUSE-EXACT {fuse}') and
                             lab.has(6, f'CUT-EXACT direct-sweep {opts.blocks}'),
@@ -1368,7 +1369,7 @@ def run(opts, tmp):
             commands.flush()
             lab.wait('exact block refused with one voter',
                      lambda: lab.has(6, f'CUT-MINORITY-REFUSED {opts.blocks}'), 30)
-            if opts.reader_host_ram == 'fuse-bound-policy':
+            if bound_fuse:
                 require(lab.has(6, 'CUT-HOST-POLICY-RESTORED'),
                         'missing original FUSE reservation and release checks')
             require(lab.roce == before and
@@ -1657,7 +1658,8 @@ def main():
     parser.add_argument('--reader-cache-frames', type=int, choices=[0, 2],
                         help='probe exact retained and evicted blocks with a zero-frame or one-block cache')
     parser.add_argument('--reader-host-ram',
-                        choices=['none', 'free', 'full', 'fuse-first', 'fuse-second', 'fuse-bound-policy', 'bind-slot'],
+                        choices=['none', 'free', 'full', 'fuse-first', 'fuse-second', 'fuse-bound-policy',
+                                 'fuse-bound-runtime', 'bind-slot'],
                         default='none',
                         help='probe a host slot, optionally with a collocated ordinary FUSE owner')
     parser.add_argument('--write-cut', action='store_true', help='lose the second 4 KiB write reply and recover its exact receipt')

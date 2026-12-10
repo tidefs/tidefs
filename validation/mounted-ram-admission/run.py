@@ -51,8 +51,8 @@ class Pool:
         assert self.owner is None and not mounted(self.mnt)
         log = self.row / f'{phase}.log'
         with log.open('xb') as out:
-            self.owner = sp.Popen([self.cli, 'pool', 'mount', self.name, self.mnt,
-                                   '--devices', self.member], stdin=sp.DEVNULL,
+            self.owner = sp.Popen([self.cli, 'pool', 'import', self.name, '--foreground',
+                                   '--mountpoint', self.mnt, '--devices', self.member], stdin=sp.DEVNULL,
                                   stdout=out, stderr=sp.STDOUT, env=self.env)
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline and self.owner.poll() is None:
@@ -224,12 +224,15 @@ def replacement(cli, scratch, expected):
 
 
 def require_private_runtime():
+    def mount_at(path):
+        return sp.check_output(['findmnt', '-rn', '-T', path, '-o', 'TARGET,FSTYPE,PROPAGATION'],
+                               text=True, timeout=5).split()
+
     if (os.geteuid() != 0
             or os.readlink('/proc/self/ns/mnt') == os.readlink('/proc/1/ns/mnt')
-            or sp.check_output(['findmnt', '-rn', '-M', RUNTIME, '-o', 'FSTYPE'],
-                               text=True, timeout=5).strip() != 'tmpfs'
+            or mount_at(RUNTIME) != ['/run', 'tmpfs', 'private']
             or any(RUNTIME.iterdir())):
-        raise ValueError('run as root with a fresh private tmpfs at /run/tidefs')
+        raise ValueError('run as root with a fresh private tmpfs at /run')
 
 
 def main(cli, scratch, replacement_expected):
@@ -349,6 +352,33 @@ def main(cli, scratch, replacement_expected):
             b.read(reads, 'reserved')
         b.export()
         print('bound slot and limit: exact uncached reads; original slot kept and reused', flush=True)
+        replacement_runtime = RUNTIME.parent / 'other-tidefs'
+        replacement_policy = replacement_runtime / 'cache-ram'
+        replacement_policy.mkdir(parents=True)
+        (replacement_policy / 'limit').write_text('1\n')
+        (replacement_policy / 'slot-0').touch()
+        a.mount('original-runtime')
+        with ExitStack() as reads, slot.open('rb') as original_slot:
+            src = a.read(reads, 'reserved')
+            with bind_entry(replacement_runtime, RUNTIME):
+                b.mount('bind-runtime')
+                try:
+                    with ExitStack() as readers:
+                        b.read(readers, 'bypassed')
+                        src.seek(0)
+                        assert src.read() == a.payload
+                        assert_file_locked(original_slot, True)
+                        assert_locked(replacement_policy / 'slot-0', False)
+                finally:
+                    b.export()
+            a.assert_status('reserved', True)
+            assert_file_locked(original_slot, True)
+        a.export()
+        b.mount('runtime-restored')
+        with ExitStack() as reads:
+            b.read(reads, 'reserved')
+        b.export()
+        print('bound runtime directory: exact uncached read; original slot kept and reused', flush=True)
         slot.unlink()
         for case in ('missing', 'invalid', 'zero'):
             (policy / 'limit').unlink()

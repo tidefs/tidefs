@@ -23,11 +23,12 @@ attachments before enabling, disabling or editing the policy. Never
 replace a slot inode while an owner is running. Recreate the policy before
 mounting after a reboot if `/run` is volatile.
 
-Keep `cache-ram` on the same mount as `/run/tidefs`, with `limit` and every
-slot on that mount too. A separately mounted directory or entry, including
-a bind mount from the same filesystem, disables retention for a new
-attachment. Admission also bypasses retention if the kernel cannot check
-the mount boundary.
+Keep `/run/tidefs`, `cache-ram`, `limit`, and every slot on the same mount as
+`/run`. A separately mounted directory or entry, including a bind mount
+from the same filesystem, disables retention for a new attachment.
+Admission also bypasses retention if the kernel cannot check the mount
+boundary. Participants must share the same `/run` mount and policy inodes;
+this check does not coordinate independent mount namespaces.
 
 `pool status --json` reports `mounted_cache_host_admission` as `reserved`,
 `bypassed`, or `not_configured`. Valid but full, zero, or broken policy means
@@ -47,12 +48,13 @@ are outside this policy. It is not a cluster-wide limit.
 ## Verify on Linux FUSE
 
 Run as root in a disposable Linux guest with `/dev/fuse`, `findmnt`,
-`unshare`, Python 3, and an existing `/run/tidefs` directory. The private
-tmpfs avoids touching the host's policy or Pool manifests.
+`unshare`, and Python 3. The private tmpfs avoids touching the host's
+policy or Pool manifests.
 
 ```sh
 unshare --mount --propagation private sh -ec '
-  mount -t tmpfs -o mode=0755,size=4m tmpfs /run/tidefs
+  mount -t tmpfs -o mode=0755,size=4m tmpfs /run
+  mkdir /run/tidefs
   exec python3 validation/mounted-ram-admission/run.py "$1" "$2"
 ' sh "$tidefsctl" "$scratch"
 ```
@@ -62,10 +64,11 @@ Pool owners; lock release on clean export and on `SIGKILL` with data still
 resident; and exact reopen on both members. It also checks missing slots,
 malformed policy, a zero limit and absence of policy. These checks do not
 measure performance or establish limits across clustered owners.
-The runner separately bind-mounts a replacement policy directory, slot,
-and `limit` file. In each case the next owner must bypass retention and
-read exact data. In the directory case the original slot stays locked
-until its owner exports, and a fresh mount can then reserve it again.
+The runner separately bind-mounts a replacement runtime directory, policy
+directory, slot, and `limit` file. In each case the next owner must bypass
+retention and read exact data. In the directory cases the original slot
+stays locked until its owner exports, and a fresh mount can then reserve
+it again.
 
 Add `--replacement protect` to the Python command to test the clean
 payload policy. The runner fills all 256 entries, drops a reused file's
@@ -81,7 +84,8 @@ Run `compare.py` in the same private mount namespace and tmpfs as `run.py`:
 
 ```sh
 unshare --mount --propagation private sh -ec '
-  mount -t tmpfs -o mode=0755,size=4m tmpfs /run/tidefs
+  mount -t tmpfs -o mode=0755,size=4m tmpfs /run
+  mkdir /run/tidefs
   exec python3 validation/mounted-ram-admission/compare.py "$1" "$2"
 ' sh "$tidefsctl" "$scratch"
 ```

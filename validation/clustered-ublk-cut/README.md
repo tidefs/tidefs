@@ -365,6 +365,11 @@ original FUSE owner must keep its slot and release it on export; the reader
 must not acquire the replacement slot. The test stops the reader in minority
 without treating process exit as a committed grant return.
 
+Use `--reader-host-ram fuse-bound-runtime` to cover `/run/tidefs` instead of
+the policy directory. The live FUSE mount must still return exact bytes
+while its status socket is hidden. The original slot and the clustered
+reader must behave as in the policy-directory test.
+
 Run with `--same-dataset-peer-ram --blocks 3 --rxe-root "$rxe"` instead
 to check the per-dataset host limit. Two read-only ublk devices for the
 same Pool and dataset use the same host policy and separate source

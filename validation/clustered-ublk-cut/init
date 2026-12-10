@@ -312,7 +312,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         writer >/holder.log 2>&1 &
     else
         case "$host_ram" in
-            fuse-first|fuse-second|fuse-bound-policy)
+            fuse-first|fuse-second|fuse-bound-policy|fuse-bound-runtime)
                 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=3737373737373737373737373737373737373737373737373737373737373737
                 mkdir /state/ramfuse
                 busybox truncate -s 256M /state/fuse.member || fail 'create scratch FUSE member'
@@ -336,19 +336,28 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             fi
         fi
         case "$host_ram" in
-            fuse-first|fuse-bound-policy)
+            fuse-first|fuse-bound-policy|fuse-bound-runtime)
                 mount_host_fuse
                 check_host_fuse reserved;;
         esac
-        if [ "$host_ram" = fuse-bound-policy ]; then
-            exec 4<>/run/tidefs/cache-ram/slot-0
-            consumer check-cache-slot-held || fail 'original FUSE slot not locked'
-            mkdir /run/tidefs/other-policy
-            printf '1\n' > /run/tidefs/other-policy/limit
-            : > /run/tidefs/other-policy/slot-0
-            busybox mount --bind /run/tidefs/other-policy /run/tidefs/cache-ram ||
-                fail 'install disposable bind-mounted policy'
-        fi
+        case "$host_ram" in
+            fuse-bound-policy|fuse-bound-runtime)
+                exec 4<>/run/tidefs/cache-ram/slot-0
+                consumer check-cache-slot-held || fail 'original FUSE slot not locked'
+                if [ "$host_ram" = fuse-bound-runtime ]; then
+                    alternate=/run/other-tidefs/cache-ram
+                    covered=/run/tidefs
+                else
+                    alternate=/run/tidefs/other-policy
+                    covered=/run/tidefs/cache-ram
+                fi
+                mkdir -p "$alternate"
+                printf '1\n' > "$alternate/limit"
+                : > "$alternate/slot-0"
+                source_dir="$alternate"
+                [ "$host_ram" != fuse-bound-runtime ] || source_dir="${alternate%/cache-ram}"
+                busybox mount --bind "$source_dir" "$covered" || fail 'install disposable bind mount';;
+        esac
         reader "$reader_2_holder" 2 /state/private "$source" 4<&- >/holder.log 2>&1 &
     fi
     pid=$!
@@ -641,7 +650,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
         if [ "$host_ram" != none ]; then
             outcome=reserved
-            case "$host_ram" in full|fuse-first|fuse-bound-policy|bind-slot) outcome=bypassed;; esac
+            case "$host_ram" in full|fuse-first|fuse-bound-policy|fuse-bound-runtime|bind-slot) outcome=bypassed;; esac
             grep -Fxq "cluster block attach-reader: cache host admission $outcome" /holder.log || {
                 cat /holder.log
                 fail 'wrong cache host admission'
@@ -655,6 +664,14 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         consumer "$read_sweep" "$read_path" "$count" || { cat /holder.log; fail 'exact cold sweep'; }
         case "$host_ram" in
             fuse-first|fuse-bound-policy) check_host_fuse reserved;;
+            fuse-bound-runtime)
+                # The replacement also covers the status socket. The live
+                # FUSE descriptor and the original reservation still work.
+                exec 3</state/ramfuse/payload
+                consumer fuse-payload /fuse-pattern || fail 'wrong FUSE payload under bind mount'
+                exec 3<&-
+                consumer check-cache-slot-held || fail 'original FUSE slot not locked'
+                echo 'CUT-HOST-FUSE-EXACT reserved';;
             fuse-second) mount_host_fuse; check_host_fuse bypassed;;
         esac
         echo 'CUT-CACHE-PRIMED'
@@ -732,13 +749,13 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             IFS= read -r action </dev/ttyS0 || fail 'missing minority read command after recovery'
         fi
         [ "$action" = READ-IN-MINORITY ] || fail 'invalid minority read command'
-        if [ "$host_ram" = fuse-bound-policy ]; then
+        if [ "$host_ram" = fuse-bound-policy ] || [ "$host_ram" = fuse-bound-runtime ]; then
             busybox dmesg -n 3 || fail 'set console log level'
             consumer direct-refuse-eio /dev/ublkb0 "$count" || { cat /holder.log; fail 'minority ublk read did not return EIO'; }
             busybox dmesg -n 4 || fail 'restore console log level'
             consumer check-cache-slot-held || fail 'substitution lost the original reservation'
             (exec 4<>/run/tidefs/cache-ram/slot-0; consumer hold-cache-slot) || fail 'reader locked the replacement slot'
-            busybox umount /run/tidefs/cache-ram || fail 'restore original policy'
+            busybox umount "$covered" || fail 'restore original policy'
             check_host_fuse reserved
             export_host_fuse
             consumer hold-cache-slot || fail 'original FUSE slot not released on export'
