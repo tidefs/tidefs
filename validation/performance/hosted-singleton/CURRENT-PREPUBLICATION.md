@@ -111,25 +111,19 @@ result or qualify a write-path change.
 
 ## Next gate
 
-Keep the current protected quote, preflight and fallback. First test
-whether an already-synchronous **existing** `SpaceBook` row can avoid
-queueing another Store transaction on the qualified raw singleton.
-Keep the cold manifest install, dirty retry, byte and checksum semantics,
-and all directory, replica and geometry fallbacks. Leave an unrelated
-open group intact: either carry its exact transaction and anchor or
-use the protected path. This is a proposed test, not permission to
-reinterpret a prefix seal as a Store commit or to change which usage
-values the filesystem selects.
+Keep the current protected quote, preflight and fallback. The follow-up
+[existing usage row trial](EXISTING-USAGE-ROW.md) made most prepares
+eligible for a single prefix but did not reduce total member syncs in the
+four-client diagnostic pair. Keep the tracked writer. When the separate
+selected filesystem accounting work reaches this carrier, repeat the
+ordinary workload and check Store openers, end-to-end member syncs, and
+exact accounting and bytes after process cuts. Do not treat a dependency
+seal as a Store commit or weaken the open-group guard.
 
-Require the expected anchor reduction and increased single-prefix use
-against the current combined route, not the forced split. Exercise
-short writes and barrier errors, exact preselection, first-copy and
-postselection cuts, and compare public counters as well as file bytes
-on read-only and writable reopen. Include growth, shrink, untouched
-neighbor data and a new accounting-manifest control. Any executor
-integration also needs ordinary same-mount progress, cross-Pool shared
-capacity and matched OpenZFS runs. Neither maximum prefix size nor
-moving the same sync to a worker addresses the producer observed here.
+The executor integration gate remains independent: show ordinary
+same-mount progress under a controlled member hold, cross-Pool capacity
+on the shared lanes, exact preselection/first-copy/postselection
+recovery, and matched OpenZFS performance.
 
 ## Reproduction pins
 
