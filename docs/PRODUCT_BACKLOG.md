@@ -19446,15 +19446,38 @@ improvement. It verifies recovery, not parity or a stable speedup.
 Integrated paired log SHA-256:
 `1818bad0d05327c07317a68d69c9eb28e680c3d69e44661963326402de3b0c8c`.
 
-**Taken — session six, one barrier for the final direct-mirror handoff.**
-After the existing direct-mirror shared checkpoint verifies both selector
-pairs, test appending a single receipt-bound handoff under the existing
-final Store barrier rather than syncing the row separately first. Match
-an exact already-durable pending row; leave all other queue changes,
-prepare, selector, admission, and general Store paths alone. Require a
-real flush reduction, exact predecessor and snapshot retention at cuts,
-final-sync failure and retry fencing, and the same mixed/held-credit gate.
-This does not change reclaim pricing, folding, or the on-media layout.
+**One barrier for the final direct-mirror handoff.** `af7a68cbd` leaves
+both selector pairs, serial final drains, and post-barrier readback in
+place. On the bounded direct-mirror path, each Store can append one exact
+receipt attachment under its existing full sync. The Store verifies the
+already-durable receiptless row and uses the ordinary append for other
+queue changes or raw selector work. Prices and media format are unchanged.
+The model checks that an unsealed attachment cannot authorize reclaim
+on its own and that success needs both barriers and exact readbacks.
+
+The default Nix install from preview `19757fcdc` on Linux `7.0.0-44-generic`
+passed VM cuts before and after the first final barrier. Both live and
+retained-snapshot 64 MiB images checked byte for byte. A final `fsync`
+fault on either member returned `EIO` and fenced the retry; the second
+fault followed verified first-member readback. The mixed FUSE/ublk cuts
+in both write orders, held-credit pressure, and clean exports also passed.
+
+Three rotating arms per system each ran 160 QD1 4 KiB direct overwrites
+with `fdatasync` and exact cold reopen. All preview arms reduced backing
+flushes from 1,920 to 1,600 and write requests from 3,200 to 2,880 (17,664
+sectors unchanged); the matched OpenZFS zvol used 324 flushes. Preview,
+control (`2e8efd834`) and OpenZFS medians were 98.931, 97.685 and 322.952
+writes/s, with p95s of 12.377, 13.314 and 4.375 ms. This is a repeatable
+reduction in backing work, not a demonstrated throughput win or parity.
+Exact integrated install and carrier rerun remain pending.
+
+| Preview artifact | Exact identity |
+| --- | --- |
+| CLI SHA-256 | `415589e8029d37d4401a5a5670127be3aa75db85c60be72b03a060b26958891e` |
+| Control CLI SHA-256 | `63e287cda5a2c7f4c770f4a4c8ccab485c1b7e4b0ed86accf87a5f732f9ccab0` |
+| Cut and fault log SHA-256 | `71c6340670849f8314bff2c89a0591e6059bbfa965279f3f12b57896aa770322` |
+| Paired run log SHA-256 | `5a1583a4dfc165b91364b9cbf32fffcf558958d6b9595d05ccce39d719547554` |
+| Fixture Git revision | `ebbca3c95b26096285063f20f0a30ab8a7d69bf7` (`session6/mirror-selection-fixture`) |
 
 **Not shipped — overlap the final drains on the bounded direct mirror.**
 The `157912f65` preview joined both existing Store drains after ordered
