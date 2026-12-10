@@ -145,6 +145,8 @@ const LOCAL_ONLY_COMMANDS: &[&str] = &[
     "filesystem seal-key",
     "filesystem upgrade",
     "filesystem set",
+    "volume attach",
+    "volume detach",
     "volume create",
     "volume resize",
     "volume destroy",
@@ -485,6 +487,10 @@ mod tests {
             "filesystem seal-key",
             "filesystem upgrade",
             "filesystem set",
+            #[cfg(feature = "block-volume")]
+            "volume attach",
+            #[cfg(feature = "block-volume")]
+            "volume detach",
             "volume create",
             "volume resize",
             "volume destroy",

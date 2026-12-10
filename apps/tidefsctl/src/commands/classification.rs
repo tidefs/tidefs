@@ -742,6 +742,20 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         routing: RoutingSemantics::LiveOwnerOrOfflineInput,
         summary: "create block volumes through owner authority or explicit devices",
     },
+    #[cfg(feature = "block-volume")]
+    CommandSurface {
+        path: "volume attach",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::LiveOwner,
+        summary: "expose one named block volume through its imported Pool owner",
+    },
+    #[cfg(feature = "block-volume")]
+    CommandSurface {
+        path: "volume detach",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::LiveOwner,
+        summary: "drain one named block volume without exporting its Pool",
+    },
     CommandSurface {
         path: "volume list",
         class: CommandClass::PublicOperator,

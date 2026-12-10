@@ -2038,6 +2038,8 @@ pub enum LivePoolAdminCommand {
     DeviceReplace,
     DeviceRebuild,
     BlockAttach,
+    VolumeAttach,
+    VolumeDetach,
 }
 
 const LIVE_POOL_ADMIN_COMMAND_ROUTES: &[(LivePoolAdminCommand, &str, &str)] = &[
@@ -2126,6 +2128,8 @@ const LIVE_POOL_ADMIN_COMMAND_ROUTES: &[(LivePoolAdminCommand, &str, &str)] = &[
     (LivePoolAdminCommand::DeviceReplace, "device", "replace"),
     (LivePoolAdminCommand::DeviceRebuild, "device", "rebuild"),
     (LivePoolAdminCommand::BlockAttach, "block", "attach"),
+    (LivePoolAdminCommand::VolumeAttach, "volume", "attach"),
+    (LivePoolAdminCommand::VolumeDetach, "volume", "detach"),
 ];
 
 impl LivePoolAdminCommand {

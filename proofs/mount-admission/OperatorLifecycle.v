@@ -61,3 +61,12 @@ Definition root_session_after (owned opened : bool) (current : RootSession) :=
 Theorem root_can_remount_without_reimport :
   root_session_after true true (root_session_after true false Attached) = Attached.
 Proof. reflexivity. Qed.
+
+(* The stop request targets the named attachment and keeps the owner and
+   siblings alive. Kernel acceptance is not final drain completion. *)
+Inductive BlockStop := BusyStop | AcceptedStop | ClosedStop.
+Definition may_report_detached exact stop :=
+  andb exact (match stop with ClosedStop => true | _ => false end).
+Theorem detach_success_requires_exact_attachment_close exact stop :
+  may_report_detached exact stop = true -> exact = true /\ stop = ClosedStop.
+Proof. now destruct exact, stop. Qed.

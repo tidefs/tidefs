@@ -146,6 +146,100 @@ impl Drop for Pool<'_> {
     }
 }
 
+#[cfg(feature = "block-volume")]
+#[test]
+#[ignore = "requires FUSE and ublk safe stop on an isolated Linux guest"]
+fn named_volume_detach_preserves_owner_sibling_and_data() {
+    use std::os::unix::fs::FileExt;
+
+    struct Attachment(Child);
+    impl Drop for Attachment {
+        fn drop(&mut self) {
+            if matches!(self.0.try_wait(), Ok(None)) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+    }
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "vol-detach");
+    json(pool.create().arg("--no-mount"));
+    let status = || {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let output = ctl().args(["pool", "status", &pool.name, "--json"]).output().unwrap();
+            let report: Value = serde_json::from_slice(&output.stdout).expect("pool status JSON");
+            if output.status.success() {
+                return report;
+            }
+            assert!(report["kind"] == "owner_busy" && Instant::now() < deadline, "{output:?}");
+            thread::sleep(Duration::from_millis(25));
+        }
+    };
+    let imported = json(ctl()
+        .args(["pool", "import", &pool.name, "--no-mount", "--devices"])
+        .arg(&pool.member));
+    let targets = ["first", "second"].map(|name| format!("{}/{name}", pool.name));
+    for target in &targets {
+        json(ctl().args(["vol", "create", target, "--size", "16MiB"]));
+    }
+    let attach = |name: &str, target: &str| {
+        let log = File::create(work.path().join(format!("{name}.log"))).unwrap();
+        let mut child = Attachment(ctl().args(["vol", "attach", target, "--queue-depth", "8"])
+            .stdout(Stdio::from(log.try_clone().unwrap())).stderr(Stdio::from(log)).spawn().unwrap());
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            if let Some(device) = status()["block_attachments"].as_array().unwrap().iter()
+                .find(|row| row["volume"] == name).and_then(|row| row["device"].as_str())
+            {
+                if Path::new(device).exists() {
+                    return (child, PathBuf::from(device));
+                }
+            }
+            assert!(child.0.try_wait().unwrap().is_none() && Instant::now() < deadline,
+                "vol attach {name}: {}", fs::read_to_string(work.path().join(format!("{name}.log"))).unwrap());
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let (mut first, first_device) = attach("first", &targets[0]);
+    let (mut second, second_device) = attach("second", &targets[1]);
+    fs::create_dir(&pool.mount).unwrap();
+    json(ctl().args(["fs", "mount", &pool.name]).arg(&pool.mount));
+    let root_marker = pool.mount.join("marker");
+    fs::write(&root_marker, b"FUSE stays live while volumes detach").unwrap();
+    let bytes = [0x56; 4096];
+    let open = |path: &Path| fs::OpenOptions::new().read(true).write(true).open(path).unwrap();
+    let held = open(&first_device);
+    held.write_all_at(&bytes, 0).unwrap();
+    held.sync_all().unwrap();
+    let busy = ctl().args(["vol", "detach", &targets[0]]).output().unwrap();
+    assert!(!busy.status.success(), "{busy:?}");
+    assert!(String::from_utf8_lossy(&busy.stderr).to_ascii_lowercase().contains("busy"), "{busy:?}");
+    let mut readback = [0; 4096];
+    held.read_exact_at(&mut readback, 0).unwrap();
+    assert_eq!(readback, bytes);
+    drop(held);
+    success(ctl().args(["vol", "detach", &targets[0]]).output().unwrap());
+    assert!(first.0.wait().unwrap().success());
+    assert_eq!(status()["pid"], imported["pid"]);
+    assert_eq!(status()["block_attachments"].as_array().unwrap().len(), 1);
+    assert_eq!(status()["block_attachments"][0]["device"], second_device.to_string_lossy().as_ref());
+    let sibling = open(&second_device);
+    sibling.write_all_at(&[0x35; 4096], 0).unwrap();
+    sibling.sync_all().unwrap();
+    drop(sibling);
+    let (mut first_again, first_reopened) = attach("first", &targets[0]);
+    File::open(first_reopened).unwrap().read_exact_at(&mut readback, 0).unwrap();
+    assert_eq!(readback, bytes);
+    for target in &targets {
+        success(ctl().args(["vol", "detach", target]).output().unwrap());
+    }
+    assert!(first_again.0.wait().unwrap().success() && second.0.wait().unwrap().success());
+    assert!(status()["block_attachments"].as_array().unwrap().is_empty());
+    assert_eq!(fs::read(root_marker).unwrap(), b"FUSE stays live while volumes detach");
+    pool.export();
+}
+
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn root_filesystem_remount_does_not_replace_the_imported_owner() {

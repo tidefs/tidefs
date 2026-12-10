@@ -328,6 +328,7 @@ pub fn run_ublk_live_device(
 pub fn run_attached_ublk_device(
     backend: &mut dyn BlockVolumeStorageBackend,
     shutdown: Arc<AtomicBool>,
+    stop_requests: mpsc::Receiver<StandaloneExportRequest>,
     nr_hw_queues: u16,
     queue_depth: u16,
     drain_deadline_secs: u64,
@@ -338,7 +339,7 @@ pub fn run_attached_ublk_device(
         true,
         backend,
         shutdown,
-        None,
+        Some(stop_requests),
         Some(serving),
         false,
         nr_hw_queues,

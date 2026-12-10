@@ -109,6 +109,21 @@ pub enum FilesystemCommand {
 /// Subcommands for the Product Contract volume object.
 #[derive(Subcommand, Debug)]
 pub enum VolumeCommand {
+    /// Expose a volume through its live owner; stay in the foreground until detached
+    #[cfg(feature = "block-volume")]
+    Attach {
+        /// Volume name in <pool>/<volume> form
+        target: String,
+        #[arg(long, default_value_t = 1)]
+        nr_hw_queues: u16,
+        #[arg(long, default_value_t = 64)]
+        queue_depth: u16,
+        #[arg(long, default_value_t = 30)]
+        drain_deadline_secs: u64,
+    },
+    /// Drain and detach a named block volume without exporting the pool
+    #[cfg(feature = "block-volume")]
+    Detach { target: String },
     /// Create a block volume in the pool-wide catalog
     #[command(visible_alias = "mk")]
     Create(VolumeCreateArgs),
@@ -642,9 +657,43 @@ pub fn handle_filesystem(cmd: FilesystemCommand) {
     }
 }
 
+#[cfg(feature = "block-volume")]
+fn route_volume_carrier(
+    raw_target: &str,
+    operation: &str,
+    options: impl IntoIterator<Item = (&'static str, LivePoolAdminArg)>,
+) -> ! {
+    let target = parser::parse_dataset_target(raw_target).unwrap_or_else(|error| {
+        eprintln!("tidefsctl volume {operation}: {error}");
+        process::exit(1);
+    });
+    let args = super::live_owner::live_admin_args(
+        [("volume", LivePoolAdminArg::String(target.dataset))]
+            .into_iter()
+            .chain(options),
+    );
+    super::live_owner::route_unique_reachable_owner_with_format_and_args(
+        "volume", operation, &target.pool, false, args,
+    )
+}
+
 /// Dispatch a Product Contract volume command.
 pub fn handle_volume(cmd: VolumeCommand) {
     match cmd {
+        #[cfg(feature = "block-volume")]
+        VolumeCommand::Attach { target, nr_hw_queues, queue_depth, drain_deadline_secs } => {
+            let _guard = super::authz::require_local_only("volume attach");
+            route_volume_carrier(&target, "attach", [
+                ("nr_hw_queues", LivePoolAdminArg::U64(nr_hw_queues.into())),
+                ("queue_depth", LivePoolAdminArg::U64(queue_depth.into())),
+                ("drain_deadline_secs", LivePoolAdminArg::U64(drain_deadline_secs)),
+            ]);
+        }
+        #[cfg(feature = "block-volume")]
+        VolumeCommand::Detach { target } => {
+            let _guard = super::authz::require_local_only("volume detach");
+            route_volume_carrier(&target, "detach", []);
+        }
         VolumeCommand::Create(args) => {
             handle_create(args.into(), DatasetTypeArg::Volume, "volume create")
         }

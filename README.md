@@ -236,6 +236,13 @@ runtime mountpoint. Use `--no-mount` to start the owner without mounting a
 filesystem. The pool stays imported, answers `pool status`, and can be
 exported without a mount. Repeating an import never changes existing mounts.
 
+To serve a block volume through the imported pool owner, run
+`tidefsctl vol attach <pool>/<volume>` in the foreground. In a separate
+terminal, `tidefsctl vol detach <pool>/<volume>` requests a normal stop
+and waits for the selected device to drain and close. Close block users
+first; if the kernel cannot safely stop the device, detach refuses.
+Neither operation changes the mount state or exports the pool.
+
 To serve named volumes without mounting FUSE, start `tidefsctl block attach
 <pool>/<volume> --devices <device>...` in the foreground. While it serves the
 Pool, run `tidefsctl block attach <pool>/<other-volume>` in another terminal.
