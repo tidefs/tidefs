@@ -216,6 +216,10 @@ def actor(kind, path):
         elif kind.startswith('flush-leaves-'):
             for offset, data in leaf_writes(int(kind.rsplit('-', 1)[1])):
                 block_io(fd, offset, data, write=True)
+        elif kind == 'flush-map-first':
+            block_io(fd, 0, bytes(3 * BLOCK + len(BLOCK_PAYLOADS['volume'])))
+            block_io(fd, 2 * BLOCK, BLOCK_PAYLOADS['volume'], write=True)
+            block_io(fd, 0, bytes(2 * BLOCK) + BLOCK_PAYLOADS['volume'] + bytes(BLOCK))
         elif kind in ('cross', 'cross-large'):
             data = CROSS_PAYLOAD + DIRTY_BLOCK if kind == 'cross-large' else CROSS_PAYLOAD
             block_io(fd, CROSS_START, data, write=True)
@@ -303,6 +307,7 @@ def scenario(cli, work, mode):
                          else int(mode.startswith('block-read-pair-gap'))))
     cross = mode.startswith('cross-')
     flush_discard = mode.startswith('flush-discard-')
+    first_map = mode.startswith('flush-map-') and mode != 'flush-map-existing'
     fragmented = mode == 'leaves-eight-fragmented'
     # Together with PREFIX, the first leaf has 65 committed spans.
     fragment_start = 16 * BLOCK
@@ -485,7 +490,8 @@ def scenario(cli, work, mode):
             for disk in disks.values():
                 fd = os.open(disk, os.O_RDWR | os.O_DIRECT)
                 try:
-                    block_io(fd, 0, PREFIX, write=True)
+                    if not first_map:
+                        block_io(fd, 0, PREFIX, write=True)
                     if flush_discard:
                         block_io(fd, 2 * BLOCK, DISCARD_FLUSH_SEED, write=True)
                     if fragmented:
@@ -542,6 +548,8 @@ def scenario(cli, work, mode):
                 block = start('cross-large' if mode == 'cross-guarded' else 'cross', disks['volume'])
             elif flush_discard:
                 block = start(mode, disks['volume'])
+            elif first_map:
+                block = start('flush-map-first', disks['volume'])
             elif leaves:
                 block = start(f'flush-leaves-{leaves}', disks['volume'])
             elif copy:
@@ -721,7 +729,8 @@ def scenario(cli, work, mode):
                         if fragmented:
                             block_io(fd, fragment_start, fragments)
                     else:
-                        block_io(fd, 0, PREFIX + bytes(BLOCK) + payload + bytes(BLOCK))
+                        prefix = bytes(BLOCK) if first_map else PREFIX
+                        block_io(fd, 0, prefix + bytes(BLOCK) + payload + bytes(BLOCK))
                 finally:
                     os.close(fd)
             assert file.read_bytes() == (COLD_PREFIX + COLD_DATA if cold else FILE)
@@ -757,6 +766,8 @@ if __name__ == '__main__':
         parser.add_argument('cli', type=Path)
         parser.add_argument('scratch', type=Path)
         parser.add_argument('mode', choices=('plain', 'serial', 'overlap', 'dual-serial', 'dual-overlap',
+                                             'flush-map-serial', 'flush-map-overlap', 'flush-map-plain',
+                                             'flush-map-existing',
                                              'full-serial', 'full-overlap',
                                              'cold-serial', 'cold-overlap', 'cold-fallback',
                                              'cold-clean-serial', 'cold-clean-overlap',

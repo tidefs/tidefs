@@ -35,6 +35,28 @@ Proof.
 Qed.
 End Overlay.
 
+(* An empty level-zero map starts with no children. Its packed leaves are
+   the complete successor bindings; a tombstone leaves the slot empty. *)
+Section EmptyFlatMap.
+Context {Slot Ref : Type}.
+Variable equal_slot : Slot -> Slot -> bool.
+Definition empty : Slot -> option Ref := fun _ => None.
+
+Fixpoint flat_children (changes : list (Slot * option Ref)) slot :=
+  match changes with
+  | [] => None
+  | (key, value) :: rest =>
+      if equal_slot slot key then value else flat_children rest slot
+  end.
+
+Theorem detached_empty_flat_matches_guarded changes slot :
+  flat_children changes slot = batch equal_slot empty changes slot.
+Proof.
+  induction changes as [|[key value] rest IH]; simpl; auto.
+  now destruct (equal_slot slot key).
+Qed.
+End EmptyFlatMap.
+
 (* The Pool batch verifies dependencies before publication begins. An uncertain
    write ends this owner; recovery may select either complete root, never the
    new root over failed preparation. Device barriers are assumed, not proved. *)
@@ -74,3 +96,12 @@ Proof. destruct graph; reflexivity. Qed.
 Theorem one_prepare_keeps_uncertain_publication_fenced :
   seal true true true RootUnknown = Fence.
 Proof. reflexivity. Qed.
+
+Definition select_detached (same_predecessor capacity graph semantic : bool)
+    (publish : root_effect) :=
+  if same_predecessor && capacity then seal graph semantic true publish else RetainOld.
+
+Theorem detached_map_cannot_publish_after_stale_or_no_space same capacity graph semantic publish :
+  same = false \/ capacity = false ->
+  select_detached same capacity graph semantic publish = RetainOld.
+Proof. intros [-> | ->]; [reflexivity | now destruct same]. Qed.

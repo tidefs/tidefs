@@ -1,5 +1,12 @@
 # Mounted volume preparation
 
+Run `instrument.py SOURCE flush-map` to pause immediately before map
+encoding. Use `flush-map-serial` on the baseline and `flush-map-overlap`
+on the candidate with the same empty, single-level volume. The
+`flush-map-existing` control first commits a prefix, so FUSE sync must
+still wait during map encoding. Run `flush-map-plain` without the gate
+to verify the write and its neighboring holes after reopen.
+
 For `plan-serial`, `plan-overlap`, and `plan-fresh`, run `instrument.py
 SOURCE plan` before building. The gate holds the private leaf scan during
 a positioned overwrite of an already staged range. FUSE sync waits on the

@@ -3469,11 +3469,16 @@ impl VolumeReadPlan {
 #[must_use]
 pub struct PreparedLocalVolumeFlush<'a> {
     volume: &'a mut PoolVolume,
-    leaves: PreparedVolumeLeaves,
+    prepared: PreparedVolumeObjects,
 }
 
-struct PreparedVolumeLeaves {
-    edits: Vec<(u64, Option<ImmutableObjectRef>)>,
+enum PreparedVolumeMap {
+    Leaves(Vec<(u64, Option<ImmutableObjectRef>)>),
+    Ready(Option<ImmutableObjectRef>),
+}
+
+struct PreparedVolumeObjects {
+    map: PreparedVolumeMap,
     objects: Vec<(ObjectKey, Vec<u8>)>,
 }
 
@@ -3489,7 +3494,7 @@ impl PreparedLocalVolumeFlush<'_> {
         runtime: &mut PoolRuntime,
         withdraw: &mut dyn FnMut(),
     ) -> Result<()> {
-        let result = self.volume.flush_inner(runtime, None, Some(self.leaves), withdraw);
+        let result = self.volume.flush_inner(runtime, None, Some(self.prepared), withdraw);
         if result.is_err() {
             withdraw();
         }
@@ -4204,7 +4209,8 @@ impl PoolVolume {
     }
 
     /// Pack bounded edits across at most eight local leaves without touching the
-    /// Pool. No append space, receipts, or root are selected here.
+    /// Pool. An empty, single-level predecessor also needs no map reads.
+    /// No append space, receipts, or root are selected here.
     pub fn prepare_local_flush(&mut self) -> Option<PreparedLocalVolumeFlush<'_>> {
         if !self.can_prepare_local_flush() {
             return None;
@@ -4212,9 +4218,21 @@ impl PoolVolume {
         let generation = next_generation(self.root.generation).ok()?;
         let mut objects = Vec::new();
         let edits = self.pack_dirty_leaves(generation, volume_ranges::PAYLOAD_BLOCKS, &mut objects);
+        let map = if self.root.map_root.is_none() && self.root.geometry.map_level() == 0 {
+            // Leaf edits have distinct indices, all within this geometry.
+            let children = edits.iter().filter_map(|(index, child)| {
+                child.map(|reference| (*index as u8, reference))
+            }).collect();
+            PreparedVolumeMap::Ready(finish_volume_map(self.dataset_id, &VolumeMapNode {
+                level: 0,
+                children,
+            }, &mut objects))
+        } else {
+            PreparedVolumeMap::Leaves(edits)
+        };
         Some(PreparedLocalVolumeFlush {
             volume: self,
-            leaves: PreparedVolumeLeaves { edits, objects },
+            prepared: PreparedVolumeObjects { map, objects },
         })
     }
 
@@ -4222,7 +4240,7 @@ impl PoolVolume {
         &mut self,
         runtime: &mut PoolRuntime,
         replicated: Option<CommittedVolumeWrite>,
-        prepared: Option<PreparedVolumeLeaves>,
+        prepared: Option<PreparedVolumeObjects>,
         before_unscoped: &mut dyn FnMut(),
     ) -> Result<()> {
         if replicated.is_some()
@@ -4293,11 +4311,14 @@ impl PoolVolume {
         let batch = replicated.is_none()
             && runtime.pool.redundancy_policy() == (PoolRedundancyPolicy::Replicated { copies: 1 })
             && !runtime.root.member_next_records.is_empty();
-        let (map_root, objects) = if let Some(PreparedVolumeLeaves { edits, mut objects }) = prepared {
-            let map_root = prepare_volume_map(
-                runtime.pool(), self.dataset_id, self.root.map_root,
-                self.root.geometry.map_level(), &edits, &mut objects,
-            )?;
+        let (map_root, objects) = if let Some(PreparedVolumeObjects { map, mut objects }) = prepared {
+            let map_root = match map {
+                PreparedVolumeMap::Ready(reference) => reference,
+                PreparedVolumeMap::Leaves(edits) => prepare_volume_map(
+                    runtime.pool(), self.dataset_id, self.root.map_root,
+                    self.root.geometry.map_level(), &edits, &mut objects,
+                )?,
+            };
             (map_root, objects)
         } else {
             let mut objects = Vec::new();
@@ -4997,12 +5018,20 @@ fn prepare_volume_map(
             }
         }
     }
+    Ok(finish_volume_map(id, &node, changed_nodes))
+}
+
+fn finish_volume_map(
+    id: DatasetId,
+    node: &VolumeMapNode,
+    changed_nodes: &mut Vec<(ObjectKey, Vec<u8>)>,
+) -> Option<ImmutableObjectRef> {
     if node.children.is_empty() {
-        return Ok(None);
+        return None;
     }
-    let (reference, bytes) = encode_volume_map_ref(id, &node);
+    let (reference, bytes) = encode_volume_map_ref(id, node);
     changed_nodes.push((reference.object_key, bytes));
-    Ok(Some(reference))
+    Some(reference)
 }
 
 /// Growth adds zero digits to old indices. Shrink drops high digits: only
@@ -8735,7 +8764,7 @@ mod tests {
         let bytes = vec![0x31; BLOCK * PAYLOAD_BLOCKS];
         volume.write_blocks(&owner, start, &bytes).unwrap();
         let prepared = volume.prepare_local_flush().unwrap();
-        assert_eq!(prepared.leaves.edits.len(), 2);
+        assert!(matches!(prepared.prepared.map, PreparedVolumeMap::Ready(Some(_))));
         drop(prepared);
         volume.write_blocks(&owner, start + PAYLOAD_BLOCKS as u64, &[0x33; BLOCK]).unwrap();
         assert!(volume.prepare_local_flush().is_none());
@@ -8768,7 +8797,7 @@ mod tests {
                 .unwrap();
         }
         let prepared = volume.prepare_local_flush().unwrap();
-        assert_eq!(prepared.leaves.edits.len(), 5);
+        assert!(matches!(prepared.prepared.map, PreparedVolumeMap::Ready(Some(_))));
         drop(prepared);
         volume.write_blocks(&owner, 4 * stride + 1, &[6; BLOCK]).unwrap();
         assert!(volume.prepare_local_flush().is_none());
@@ -8778,7 +8807,8 @@ mod tests {
         for leaf in 0..8 {
             volume.write_blocks(&owner, leaf * stride, &[7; BLOCK]).unwrap();
         }
-        assert_eq!(volume.prepare_local_flush().unwrap().leaves.edits.len(), 8);
+        assert!(matches!(volume.prepare_local_flush().unwrap().prepared.map,
+            PreparedVolumeMap::Leaves(edits) if edits.len() == 8));
         volume.write_blocks(&owner, 8 * stride, &[7; BLOCK]).unwrap();
         assert!(volume.prepare_local_flush().is_none());
     }
@@ -8861,8 +8891,10 @@ mod tests {
         ));
         let before = *owner.dataset_root(id).unwrap();
         let capacity = owner.physical_capacity().unwrap();
+        let prepared = stale.prepare_local_flush().unwrap();
+        assert!(matches!(prepared.prepared.map, PreparedVolumeMap::Ready(Some(_))));
         assert!(matches!(
-            stale.prepare_local_flush().unwrap().flush(&mut owner),
+            prepared.flush(&mut owner),
             Err(PoolRuntimeError::StaleVolumeHandle(stale_id)) if stale_id == id
         ));
         assert_eq!(*owner.dataset_root(id).unwrap(), before);
