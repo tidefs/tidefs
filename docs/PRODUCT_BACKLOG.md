@@ -5597,10 +5597,23 @@ receipt; dirty close and provider-loss fencing stayed on their existing
 paths. The matched sample reduced close latency but remained well
 behind OpenZFS. See the [clean close controls and timing](../validation/performance/hosted-singleton/CLEAN-FLUSH.md).
 
-**Taken — snajpagent, bounded dirty range admission.** Replace the full
-range scan used to price a buffered WRITE's dirty-operation increment.
-Keep the same charge and reply floor; do not change FLUSH, selectors, or
-the detached predecessor reads.
+**Bounded dirty range admission.** Price each buffered write's operation
+charge with one lookup in the dirty range map, without collecting or
+scanning every range. Adjacent writes still share the existing charge.
+The [checked model](../proofs/local-root/DirtyRangeAdmission.v) depends on
+the buffer's disjoint range invariant. The byte charge, commit triggers,
+and reply guarantees do not change.
+
+On Linux 7.0.0-44, both builds recovered exact bytes and holes after two
+FUSE owner kills each, immediately after file `fsync`. Three clean runs
+per arm used 1,280 buffered 4 KiB writes to one fragmented file, then
+`fsync`, export, and read-only reopen. Median time through `fsync` was
+3.789 s on the control, 3.259 s with the lookup, and 0.220 s on OpenZFS;
+buffered-write p95 was 7.018, 5.509, and 0.039 ms. Run spread exceeded
+5%, and an earlier complete set of clean arms was essentially unchanged
+through `fsync` (3.490 vs 3.518 s). Do not attribute an end-to-end speedup
+to the lookup or claim parity. Final timing log SHA-256:
+`3a3c97628adbd001e54ded68b2d6e484c59ac535b4781b03f91227c5c504b069`.
 
 **Hosted singleton WRITE and close attribution:** on the unchanged
 four-client workload, the close wait joined to FUSE `FLUSH`, not the

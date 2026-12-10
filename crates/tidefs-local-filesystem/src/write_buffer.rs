@@ -253,6 +253,15 @@ impl WriteBuffer {
             .collect()
     }
 
+    /// Include adjacent ranges when pricing the next buffered write.
+    pub(crate) fn joins_dirty_range(&self, offset: u64, end: u64) -> bool {
+        // Segments are disjoint, so earlier starts also have earlier ends.
+        self.segments
+            .range(..=end)
+            .next_back()
+            .is_some_and(|(&start, data)| Self::segment_end(start, data) >= offset)
+    }
+
     /// Return the highest byte offset covered by any buffered segment
     /// (offset + length). Returns `None` when the buffer is empty.
     pub fn max_offset(&self) -> Option<u64> {
@@ -545,6 +554,28 @@ mod tests {
     fn default_threshold_matches_writeback_batch_policy() {
         let config = WriteBufferConfig::default();
         assert_eq!(config.flush_threshold_bytes, 8 * 1024 * 1024);
+    }
+
+    #[test]
+    fn dirty_admission_lookup_matches_the_full_range_scan() {
+        let mut buffer = WriteBuffer::new(test_config());
+        for slot in (1..7).rev() {
+            buffer.ingest(b"ab", slot * 4);
+        }
+        let check = |buffer: &WriteBuffer| {
+            let ranges = buffer.dirty_ranges();
+            for start in 0..=30 {
+                for end in start + 1..=31 {
+                    let scan = ranges.iter().any(|&(first, last)| first <= end && last >= start);
+                    assert_eq!(buffer.joins_dirty_range(start, end), scan, "{start}..{end}");
+                }
+            }
+        };
+        check(&buffer);
+        buffer.ingest(b"bridge", 6);
+        buffer.clear_range(8, 3);
+        buffer.truncate(21);
+        check(&buffer);
     }
 
     #[test]
