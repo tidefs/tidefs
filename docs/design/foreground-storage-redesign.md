@@ -169,7 +169,10 @@ Preserve the current queue's replacement rules for repeated keys. Replay
 rows in commit order, not as a set; fold an older value only underneath
 any later value in the active batch. Never apply evidence for an old
 lifetime to a replacement. Start with an exclusive retirement commit
-that matches the exact effective row before removing it.
+that matches the exact effective row before removing it. If either batch
+mentions the key, fold it first. Otherwise dropping a newer row could
+expose an older one. The final retirement check and removal run under
+the same authority.
 
 Bound fold work as well as replay work. An immutable ordered base can
 replace just the affected leaves and their authentication paths. Split
@@ -179,10 +182,30 @@ rewrite on each fold would eventually spend background I/O faster than
 foreground commits can create debt. Do not rely on it for sustained
 progress.
 
-Cold reopen validates the selected base and both batches. Bound the
-additional replay work from the batches separately from the cost of the
-base queue. A missing, corrupt or reordered dependency refuses ordinary
-writable recovery. Scrub and retirement still read actual media.
+Use the typed, content-addressed node pattern from the Pool's volume
+map, not its chunk-index geometry. Key base leaves by ordered reclaim
+keys. Bind node digests to the dataset and node kind. Authenticate each
+child reference with its key range and level; reject overlapping child
+ranges and rows outside their leaf range.
+Bound the encoded node size and tree height before admitting a fold;
+authenticate only the changed paths for publication. Keep the old paths
+protected while any recoverable root or worker still uses them. The flat
+queue index remains authoritative until an explicit migration proves
+that the new tree decodes to the same effective queue.
+
+Cold reopen validates the selected base and both batches, including
+unchanged base nodes. Bound additional replay work from the batches
+separately from the cost of the base queue. In ordinary read-only and
+writable reopen, missing, corrupt or reordered selected debt refuses
+open; never roll back to a readable predecessor to hide the failure.
+Scrub and retirement still read actual media.
+
+[ReclaimDebtFold.v](../../proofs/local-root/ReclaimDebtFold.v) checks
+ordered replacement, bounded admission, exact fold installation after
+concurrent additions, retirement without resurrection, and recovery
+from an exact selected state. It assumes authenticated, non-reused
+references, exact media verification, and the Pool's selection result.
+It does not check the tree codec, device persistence or fold progress.
 
 This changes *when inherited corruption is detected*: a new debt
 addition would not reread untouched base pages. A matching digest or
@@ -202,10 +225,27 @@ perform an unbounded fold. The cheap-host target is work proportional
 to the changed rows without new threads or an unbounded hot cache. The
 wide-system target is independent progress across pools and datasets,
 with bounded extra replay work per Pool; megabytes of new debt in one
-operation still need admitted space and ordered publication. Prove the
-fold preserves the selected queue across interruption and measure
-foreground p95, retirement progress, and cold reopen as old debt grows.
-Re-run the matched OpenZFS gate; fewer calls alone are not acceptance.
+operation still need admitted space and ordered publication. A per-dataset
+limit alone does not bound total replay: charge both batches to a Pool
+limit, and the jobs that fold them to the host worker budget. Give a
+fold a turn before the active batch fills, and refuse rather than
+spin if repeated same-key updates keep a lifetime ineligible to retire.
+Reserve for a base path split as well as the new delta. An immutable
+tree only helps if the cost of the new paths fits the grant even when
+the inserts land in different leaves.
+
+For a mounted trial, hold a fold after it authenticates a frozen
+prefix. Append a newer value for the same key and debt for a different
+key. Cut before and after the fold selects; both ordinary reopen modes
+must recover the same effective rows, and retirement evidence for the
+old value must not remove the replacement. Corrupt an untouched base
+page on a disposable image and check that ordinary reopen refuses
+without picking a predecessor. Use a healthy control to show that this
+refusal was not caused by the fixture. Measure foreground p95, fold and
+retirement progress, and cold reopen as old debt grows. Re-run the
+matched OpenZFS gate; fewer calls alone are not acceptance. Coordinate
+the mounted trial with the overwrite receipt owner rather than creating
+another selecting path.
 
 ### Wait on the dependency, not in the owner
 
