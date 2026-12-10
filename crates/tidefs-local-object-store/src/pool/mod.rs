@@ -1972,6 +1972,14 @@ pub enum SharedCheckpointOutcome {
     Pending(PendingSharedCheckpoint),
 }
 
+/// Result of the ordinary dependency path, which always attempts a root.
+pub enum CanonicalCheckpointOutcome {
+    /// Root was selected; whether the owner still owes the final Pool barrier.
+    Selected { final_barrier_complete: bool },
+    #[cfg(target_os = "linux")]
+    Pending(PendingSharedCheckpoint),
+}
+
 /// The prepared singleton root and exact member selection. This token has
 /// no authority to alter the live Pool; completion must return to its owner.
 #[cfg(target_os = "linux")]
@@ -9949,9 +9957,9 @@ impl Pool {
         encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<()> {
         match self.prepare_canonical_root_with_dependencies(entries, len, protected_data, root_write_started, false, encode)? {
-            SharedCheckpointOutcome::Complete | SharedCheckpointOutcome::Unmoved => Ok(()),
+            CanonicalCheckpointOutcome::Selected { .. } => Ok(()),
             #[cfg(target_os = "linux")]
-            SharedCheckpointOutcome::Pending(_) => unreachable!("serial checkpoint cannot park"),
+            CanonicalCheckpointOutcome::Pending(_) => unreachable!("serial checkpoint cannot park"),
         }
     }
 
@@ -9965,7 +9973,7 @@ impl Pool {
         root_write_started: &mut bool,
         defer_selector: bool,
         encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
-    ) -> Result<SharedCheckpointOutcome> {
+    ) -> Result<CanonicalCheckpointOutcome> {
         if protected_data.is_some()
             && !(self.has_single_raw_checkpoint_inventory() || self.has_complete_raw_protection_mirror())
         {
@@ -10034,13 +10042,13 @@ impl Pool {
                 self.verify_single_raw_checkpoint_payload(&bytes, &receipt)?;
                 if self.full_sync_only_barriers_raw_member() {
                     if let Some(selection) = self.devices[0].store_mut().begin_raw_canonical_selection(birth, &encoded)? {
-                        return Ok(SharedCheckpointOutcome::Pending(PendingSharedCheckpoint { selection, receipt: receipt.clone(), birth, object }));
+                        return Ok(CanonicalCheckpointOutcome::Pending(PendingSharedCheckpoint { selection, receipt: receipt.clone(), birth, object }));
                     }
                 }
                 self.select_single_raw_checkpoint(&bytes, &receipt, &encoded, birth)?;
                 self.finish_single_raw_checkpoint_attempt(len, &Ok(object));
                 self.finish_shared_checkpoint_barrier(birth, &mut || {})?;
-                Ok(SharedCheckpointOutcome::Complete)
+                Ok(CanonicalCheckpointOutcome::Selected { final_barrier_complete: true })
             })();
             if let Err(error) = &result {
                 self.devices[0].store_mut().clear_prepublication_batch_readback();
@@ -10064,7 +10072,7 @@ impl Pool {
             ReceiptPublicationDurability::Immediate { reuse_evacuation_flush: false },
         )?;
         // The serial compatibility path still owes the runtime barrier.
-        Ok(SharedCheckpointOutcome::Unmoved)
+        Ok(CanonicalCheckpointOutcome::Selected { final_barrier_complete: false })
     }
 
     /// Publish a replacement on a healthy raw singleton only if the exact

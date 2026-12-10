@@ -3150,7 +3150,8 @@ struct DeferredSelectorSync {
     reply: ReplyEmpty,
     work: Box<dyn tidefs_vfs_engine::DeferredFileSync>,
     dirty: FileSyncDirtyBoundary,
-    _exclusion: Option<Box<dyn tidefs_vfs_engine::FileBarrierGuard>>,
+    _exclusion: Box<dyn tidefs_vfs_engine::FileBarrierGuard>,
+    _reply_credit: Option<Box<dyn tidefs_vfs_engine::FileBarrierGuard>>,
 }
 
 /// FUSE filesystem adapter backed by a `VfsEngine`.
@@ -7360,7 +7361,9 @@ impl FuseVfsAdapter {
         } else { None };
         #[cfg(target_os = "linux")]
         if self.defer_selector_sync && matches!(operation, FileBarrierOp::Sync { datasync: false }) {
-            return self.serve_selector_sync(ino, fh, &ctx, started, reply, _exclusion);
+            if let Some(exclusion) = _exclusion {
+                return self.serve_selector_sync(ino, fh, &ctx, started, reply, exclusion, None);
+            }
         }
         let result = self.dispatch_file_barrier(&ctx, ino, fh, operation);
         operation.finish(ino, started, result, reply);
@@ -7369,7 +7372,8 @@ impl FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     fn serve_selector_sync(&mut self, ino: u64, fh: u64, ctx: &RequestCtx,
         started: std::time::Instant, reply: ReplyEmpty,
-        exclusion: Option<Box<dyn tidefs_vfs_engine::FileBarrierGuard>>,
+        exclusion: Box<dyn tidefs_vfs_engine::FileBarrierGuard>,
+        reply_credit: Option<Box<dyn tidefs_vfs_engine::FileBarrierGuard>>,
     ) {
         use tidefs_vfs_engine::FileSyncStart;
         let op = FileBarrierOp::Sync { datasync: false };
@@ -7401,7 +7405,7 @@ impl FuseVfsAdapter {
                 drop(gate);
                 assert!(self.deferred_selector_sync.is_none());
                 self.deferred_selector_sync = Some(DeferredSelectorSync {
-                    inode: ino, started, reply, work, dirty, _exclusion: exclusion,
+                    inode: ino, started, reply, work, dirty, _exclusion: exclusion, _reply_credit: reply_credit,
                 });
             }
             Ok(FileSyncStart::Complete) => {
@@ -7423,7 +7427,7 @@ impl FuseVfsAdapter {
             sync.work.readiness(descriptors);
             return;
         };
-        let DeferredSelectorSync { inode, started, reply, dirty, _exclusion, .. } =
+        let DeferredSelectorSync { inode, started, reply, dirty, _exclusion, _reply_credit, .. } =
             self.deferred_selector_sync.take().unwrap();
         if result.is_ok() {
             let _gate = self.write_cache_reconciliation.lock(inode);
@@ -7462,14 +7466,25 @@ impl FuseVfsAdapter {
                 continue;
             }
             let DeferredFileBarrier { inode, fh, operation, ctx, started, reply, _reply_credit, .. } = self.deferred_file_barriers.remove(i);
-            let result = match decision {
-                Err(error) => Err(error),
-                Ok(admission) => {
-                    let _exclusion = admission;
-                    self.dispatch_file_barrier(&ctx, inode, fh, operation)
+            match decision {
+                Ok(FileBarrierAdmission::Run(guard)) if self.defer_selector_sync
+                    && matches!(operation, FileBarrierOp::Sync { datasync: false }) =>
+                {
+                    self.serve_selector_sync(inode, fh, &ctx, started, reply, guard, Some(_reply_credit));
+                    // This continuation was posted after the selector poll at
+                    // the start of this turn. Do not sleep on /dev/fuse alone.
+                    if let Some(sync) = &self.deferred_selector_sync {
+                        sync.work.readiness(descriptors);
+                    }
                 }
-            };
-            operation.finish(inode, started, result, reply);
+                decision => {
+                    let result = match decision {
+                        Err(error) => Err(error),
+                        Ok(_exclusion) => self.dispatch_file_barrier(&ctx, inode, fh, operation),
+                    };
+                    operation.finish(inode, started, result, reply);
+                }
+            }
             // Let reads and ingress run between actual ready barriers.
             for barrier in &self.deferred_file_barriers[i..] {
                 let fd = barrier.wait.completion_fd();
