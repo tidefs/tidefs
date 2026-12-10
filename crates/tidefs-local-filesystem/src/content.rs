@@ -751,6 +751,38 @@ pub(crate) struct PatchManifestRead {
     record: InodeRecord,
 }
 
+pub(crate) struct InitialPatchManifestRead {
+    manifest: PatchManifestRead,
+    read: PreparedMemberReads,
+}
+
+impl InitialPatchManifestRead {
+    pub(crate) fn read(self) -> Result<Option<(RetainedPatchManifest, PlacementReceipt)>> {
+        let Some(mut rows) = self.read.read_map(None, |_, bytes, receipt| (bytes, receipt.clone())) else {
+            return Ok(None);
+        };
+        let (bytes, receipt) = rows.pop().expect("one leased manifest")?;
+        Ok(Some((self.manifest.verify_layout(&bytes)?, receipt)))
+    }
+}
+
+impl PatchManifestRead {
+    fn verify_layout(self, bytes: &[u8]) -> Result<RetainedPatchManifest> {
+        let inode_id = self.record.inode_id;
+        let layout = decode_and_validate_content_layout(inode_id, &self.record, bytes)?;
+        Ok(RetainedPatchManifest {
+            predecessor: MountedPatchPredecessor {
+                keyspace: self.keyspace,
+                inode_id,
+                data_version: self.record.data_version,
+                file_size: self.record.size,
+                layout,
+            },
+            birth: self.birth,
+        })
+    }
+}
+
 impl MountedPatchPredecessor {
     pub(crate) fn layout(&self) -> &ContentLayout {
         &self.layout
@@ -923,15 +955,34 @@ impl<'a> MountedContentReadAuthority<'a> {
             .then_some(predecessor)
     }
 
+    pub(crate) fn prepare_initial_patch_manifest(
+        &self,
+        base: &InodeRecord,
+    ) -> Result<Option<InitialPatchManifestRead>> {
+        let key = self.keyspace.scope(content_object_key_for_version(base.inode_id, base.data_version));
+        let Some(birth) = self.pool.raw_receipt_identity(DeviceIoClass::Data, key) else { return Ok(None); };
+        let Some(read) = self.pool.prepare_current_member_metadata(key)? else { return Ok(None); };
+        Ok(Some(InitialPatchManifestRead {
+            manifest: PatchManifestRead { birth, keyspace: self.keyspace, record: base.clone() },
+            read,
+        }))
+    }
+
     pub(crate) fn capture_chunk_predecessors(
         &self,
         inode: InodeId,
         base: &InodeRecord,
         index: u64,
         crossing: bool,
+        initial: Option<(RetainedPatchManifest, PlacementReceipt)>,
     ) -> Result<Option<CapturedChunkPredecessors>> {
         let manifest_key = content_object_key_for_version(inode, base.data_version);
-        let (layout, manifest_receipt) = if crossing {
+        let initial = initial.filter(|_| crossing).and_then(|(manifest, receipt)| {
+            self.reuse_patch_predecessor(inode, base, manifest).map(|p| (p.layout, receipt))
+        });
+        let (layout, manifest_receipt) = if let Some((layout, receipt)) = initial {
+            (layout, Some(receipt))
+        } else if crossing {
             let Some((bytes, receipt)) = self.read_current_object(manifest_key)? else {
                 return Err(FileSystemError::CorruptState {
                     reason: "file-like inode is missing its versioned content object",
@@ -2758,15 +2809,7 @@ impl CapturedChunkPredecessors {
                 let Some(mut payloads) = read.read(None) else { return Ok(None); };
                 let retained = if let Some(manifest) = manifest {
                     let Some(bytes) = payloads.pop() else { return Ok(None); };
-                    let inode_id = manifest.record.inode_id;
-                    let layout = decode_and_validate_content_layout(inode_id, &manifest.record, &bytes?)?;
-                    Some(RetainedPatchManifest {
-                        predecessor: MountedPatchPredecessor {
-                            keyspace: manifest.keyspace, inode_id, data_version: manifest.record.data_version,
-                            file_size: manifest.record.size, layout,
-                        },
-                        birth: manifest.birth,
-                    })
+                    Some(manifest.verify_layout(&bytes?)?)
                 } else { None };
                 let Ok([left_bytes, right_bytes]) = <[_; 2]>::try_from(payloads) else {
                     return Ok(None);
@@ -4722,18 +4765,18 @@ mod tests {
         let live = fs.inode(inode).unwrap();
         // A busy lease is not a reason to block while owning the Pool.
         let reader = fs.mounted_content_reader();
-        let Some(CapturedChunkPredecessors::One(CapturedChunkPredecessor::Materialized { payload: held, .. })) = reader.capture_chunk_predecessors(inode, &committed, 2, false).unwrap() else {
+        let Some(CapturedChunkPredecessors::One(CapturedChunkPredecessor::Materialized { payload: held, .. })) = reader.capture_chunk_predecessors(inode, &committed, 2, false, None).unwrap() else {
             panic!("expected a materialized tail");
         };
         assert!(matches!(held, PredecessorChunkPayload::Leased(_)));
-        let Some(CapturedChunkPredecessors::One(CapturedChunkPredecessor::Materialized { payload: guarded, .. })) = reader.capture_chunk_predecessors(inode, &committed, 2, false).unwrap() else {
+        let Some(CapturedChunkPredecessors::One(CapturedChunkPredecessor::Materialized { payload: guarded, .. })) = reader.capture_chunk_predecessors(inode, &committed, 2, false, None).unwrap() else {
             panic!("expected a materialized tail");
         };
         assert!(matches!(guarded, PredecessorChunkPayload::Owned(_)));
         assert_eq!(held.read().unwrap(), guarded.read().unwrap());
         for recalculate_checksum in [false, true] {
             let Some(CapturedChunkPredecessors::One(CapturedChunkPredecessor::Materialized { mut reference, birth, payload })) = reader
-                .capture_chunk_predecessors(inode, &committed, 2, false).unwrap() else {
+                .capture_chunk_predecessors(inode, &committed, 2, false, None).unwrap() else {
                 panic!("expected a materialized tail");
             };
             assert!(matches!(payload, PredecessorChunkPayload::Leased(_)));

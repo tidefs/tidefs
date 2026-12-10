@@ -409,7 +409,7 @@ use tidefs_local_object_store::{
 };
 use tidefs_orphan_index::OrphanIndex;
 pub use tidefs_pool_runtime::ExternalMutationDeadline;
-use tidefs_local_object_store::pool::RawReceiptIdentity;
+use tidefs_local_object_store::pool::{PlacementReceipt, RawReceiptIdentity};
 use tidefs_pool_runtime::{DatasetRootKind, DatasetRootRef, PoolRuntime, PoolRuntimeError};
 #[cfg(feature = "quorum-write")]
 use tidefs_quorum_write_runtime::{QuorumConfig, QuorumObjectStore};
@@ -2931,7 +2931,18 @@ impl SharedPoolDatasetOwner {
             owner = self.lock_selected();
             permit
         };
-        let mut image = match owner.pin_detached_file(inode) {
+        // A speculative read may lose its authority before we reacquire
+        // the owner. Select the current dirty extents anew and let the
+        // guarded reader decide any error the speculation could not prove.
+        let initial = if let Ok(Some(read)) = owner.prepare_initial_detached_manifest(inode) {
+            drop(owner);
+            let result = read.read().ok().flatten();
+            owner = self.lock_selected();
+            result
+        } else {
+            None
+        };
+        let mut image = match owner.pin_detached_file(inode, initial) {
             Ok(Some(image)) => image,
             Ok(None) => {
                 drop(permit);
@@ -11402,7 +11413,25 @@ impl PoolDatasetOwner {
             .or_else(|| partial_chunk_crossing(grain, eof, next, start, bytes.len()).map(|index| (index, true)))
     }
 
-    fn pin_detached_file(&mut self, inode: InodeId) -> Result<Option<DetachedFileImage>> {
+    fn prepare_initial_detached_manifest(&self, inode: InodeId) -> Result<Option<InitialPatchManifestRead>> {
+        if self.detached_file_image_size(inode).is_none() {
+            return Ok(None);
+        }
+        let base = &self.filesystem.buffered_write_base_records[&inode];
+        let current = &self.filesystem.state.inodes[&inode];
+        let buffer = &self.filesystem.write_buffers[&inode];
+        if !matches!(Self::detached_predecessor_range(base.size, current.size, buffer), Some((_, true))) {
+            return Ok(None);
+        }
+        self.ensure_mutation_allowed("flush inode write buffer")?;
+        self.mounted_content_reader().prepare_initial_patch_manifest(base)
+    }
+
+    fn pin_detached_file(
+        &mut self,
+        inode: InodeId,
+        initial: Option<(RetainedPatchManifest, PlacementReceipt)>,
+    ) -> Result<Option<DetachedFileImage>> {
         if self.detached_file_image_size(inode).is_none() {
             return Ok(None);
         }
@@ -11410,7 +11439,7 @@ impl PoolDatasetOwner {
         let record = self.filesystem.state.inodes[&inode].clone();
         let predecessors = if let Some((index, crossing)) = Self::detached_predecessor_range(base.size, record.size, &self.filesystem.write_buffers[&inode]) {
             self.ensure_mutation_allowed("flush inode write buffer")?;
-            let Some(predecessors) = self.mounted_content_reader().capture_chunk_predecessors(inode, base, index, crossing)? else {
+            let Some(predecessors) = self.mounted_content_reader().capture_chunk_predecessors(inode, base, index, crossing, initial)? else {
                 return Ok(None);
             };
             Some(predecessors)

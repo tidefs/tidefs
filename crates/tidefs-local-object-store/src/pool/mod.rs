@@ -1992,6 +1992,7 @@ struct PreparedMemberRead {
 enum MemberReadBinding {
     Generation(u64),
     Digest([u8; 32]),
+    CurrentBounded,
 }
 
 enum MemberReadPin {
@@ -10606,6 +10607,18 @@ impl Pool {
         )
     }
 
+    /// Select one small current raw object under the live Pool owner.
+    /// Callers must revalidate their logical authority after the read.
+    pub fn prepare_current_member_metadata(
+        &self,
+        key: ObjectKey,
+    ) -> Result<Option<PreparedMemberReads>> {
+        self.prepare_bound_member_reads(
+            std::iter::once((key, MemberReadBinding::CurrentBounded, 4096)),
+            MemberReadPin::Exclusive,
+        )
+    }
+
     fn prepare_bound_member_reads(
         &self,
         keys: impl ExactSizeIterator<Item = (ObjectKey, MemberReadBinding, u64)>,
@@ -10635,7 +10648,7 @@ impl Pool {
         };
         let mut budget = 2_u64 * 1024 * 1024;
         let mut plans = Vec::with_capacity(keys.len());
-        for (key, binding, plain_len) in keys {
+        for (key, binding, len) in keys {
             // This member has only one copy slot. The first strict
             // observation also reads that target's exact receipt copy.
             let (Some(receipt), exact_targets) =
@@ -10644,11 +10657,15 @@ impl Pool {
                 return Ok(None);
             };
             let matches_binding = match binding {
-                MemberReadBinding::Generation(generation) => receipt.generation == generation,
-                MemberReadBinding::Digest(digest) => receipt.payload_digest == digest,
+                MemberReadBinding::Generation(generation) => {
+                    receipt.generation == generation && receipt.payload_len == len
+                }
+                MemberReadBinding::Digest(digest) => {
+                    receipt.payload_digest == digest && receipt.payload_len == len
+                }
+                MemberReadBinding::CurrentBounded => receipt.payload_len <= len,
             };
             if !matches_binding
-                || receipt.payload_len != plain_len
                 || self.pending_deletion_hides_generation(IoClass::Data, key, Some(receipt.generation))
             {
                 return Ok(None);
@@ -10665,7 +10682,7 @@ impl Pool {
             let Some(payload) = member.leased_raw_record(key) else {
                 return Ok(None);
             };
-            if payload.stored_len() != plain_len {
+            if payload.stored_len() != receipt.payload_len {
                 return Ok(None);
             }
             let Some(copy) = member.leased_raw_record(placement_receipt_object_key(key)) else {

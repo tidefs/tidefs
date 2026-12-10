@@ -99,7 +99,7 @@ fn detached_new_file_image_is_rejected_after_an_overlapping_write() {
     fs.write_file_by_inode(inode, 0, &bytes[..first]).unwrap();
     fs.write_file_by_inode(inode, (2 * first) as u64, &bytes[2 * first..prefix]).unwrap();
     fs.write_file_by_inode(inode, start as u64, &bytes[start..]).unwrap();
-    let mut image = fs.pin_detached_file(inode).unwrap().unwrap();
+    let mut image = fs.pin_detached_file(inode, None).unwrap().unwrap();
     assert!(image.encode().unwrap().is_some());
     assert!(fs.detached_file_image_is_current(inode, &image));
 
@@ -153,7 +153,7 @@ fn detached_partial_hole_overwrite_keeps_zero_hole_and_rejects_stale_patch() {
     let offset = grain + grain / 4;
     for mut patch in [vec![0; grain / 2], vec![0x52; grain / 2]] {
         fs.write_file_by_inode(inode, offset as u64, &patch).unwrap();
-        let mut image = fs.pin_detached_file(inode).unwrap().unwrap();
+        let mut image = fs.pin_detached_file(inode, None).unwrap().unwrap();
         assert!(matches!(image.predecessors, Some(CapturedChunkPredecessors::One(CapturedChunkPredecessor::Hole { index: 1, .. }))));
         let mut prepared = image.encode().unwrap().unwrap();
         let zero = patch[0] == 0;
@@ -161,7 +161,7 @@ fn detached_partial_hole_overwrite_keeps_zero_hole_and_rejects_stale_patch() {
             patch[..4096].fill(0x63);
             fs.write_file_by_inode(inode, offset as u64, &patch[..4096]).unwrap();
             assert!(!fs.detached_file_image_is_current(inode, &image));
-            image = fs.pin_detached_file(inode).unwrap().unwrap();
+            image = fs.pin_detached_file(inode, None).unwrap().unwrap();
             prepared = image.encode().unwrap().unwrap();
         }
         assert!(fs.detached_file_image_is_current(inode, &image));
@@ -198,17 +198,17 @@ fn detached_hole_crossing_keeps_zero_hole_and_rejects_stale_patch() {
     patch[grain / 2..].fill(0x52);
     fs.write_file_by_inode(inode, offset as u64, &patch).unwrap();
     assert_eq!(fs.detached_file_image_size(inode), Some((2 * grain) as u64));
-    let mut stale = fs.pin_detached_file(inode).unwrap().unwrap();
+    let mut stale = fs.pin_detached_file(inode, None).unwrap().unwrap();
     assert!(matches!(stale.predecessors,
         Some(CapturedChunkPredecessors::Mixed(CapturedChunkPredecessor::Hole { index: 1, .. },
               CapturedChunkPredecessor::Materialized { payload: PredecessorChunkPayload::Leased(_), .. }))));
     // Busy lease: do not capture a second image or read the body under the owner.
-    assert!(fs.pin_detached_file(inode).unwrap().is_none());
+    assert!(fs.pin_detached_file(inode, None).unwrap().is_none());
     assert!(stale.encode().unwrap().is_some());
     patch[grain / 2..grain / 2 + 4096].fill(0x63);
     fs.write_file_by_inode(inode, (2 * grain) as u64, &patch[grain / 2..grain / 2 + 4096]).unwrap();
     assert!(!fs.detached_file_image_is_current(inode, &stale));
-    let mut image = fs.pin_detached_file(inode).unwrap().unwrap();
+    let mut image = fs.pin_detached_file(inode, None).unwrap().unwrap();
     let prepared = image.encode().unwrap().unwrap();
     assert!(fs.detached_file_image_is_current(inode, &image));
     fs.flush_write_buffer_with_prepared(inode, Some(prepared)).unwrap();
@@ -242,18 +242,18 @@ fn detached_data_to_hole_keeps_zero_suffix_and_rejects_stale_patch() {
     let mut patch = vec![0; grain];
     patch[..grain / 2].fill(0x52);
     fs.write_file_by_inode(inode, offset as u64, &patch).unwrap();
-    let mut stale = fs.pin_detached_file(inode).unwrap().unwrap();
+    let mut stale = fs.pin_detached_file(inode, None).unwrap().unwrap();
     assert!(matches!(stale.predecessors,
         Some(CapturedChunkPredecessors::Mixed(
             CapturedChunkPredecessor::Materialized { payload: PredecessorChunkPayload::Leased(_), .. },
             CapturedChunkPredecessor::Hole { index: 2, .. },
         ))));
-    assert!(fs.pin_detached_file(inode).unwrap().is_none());
+    assert!(fs.pin_detached_file(inode, None).unwrap().is_none());
     assert!(stale.encode().unwrap().is_some());
     patch[..4096].fill(0x63);
     fs.write_file_by_inode(inode, offset as u64, &patch[..4096]).unwrap();
     assert!(!fs.detached_file_image_is_current(inode, &stale));
-    let mut image = fs.pin_detached_file(inode).unwrap().unwrap();
+    let mut image = fs.pin_detached_file(inode, None).unwrap().unwrap();
     let prepared = image.encode().unwrap().unwrap();
     assert!(fs.detached_file_image_is_current(inode, &image));
     fs.flush_write_buffer_with_prepared(inode, Some(prepared)).unwrap();
@@ -281,19 +281,21 @@ fn detached_two_materialized_chunks_use_one_lease_and_reject_a_stale_image() {
     fs.sync_inode(inode).unwrap();
     let mut patch = vec![0x52; grain];
     fs.write_file_by_inode(inode, offset as u64, &patch).unwrap();
-    let mut stale = fs.pin_detached_file(inode).unwrap().unwrap();
-    assert!(matches!(stale.predecessors, Some(CapturedChunkPredecessors::LeasedPair { .. })));
-    assert!(fs.pin_detached_file(inode).unwrap().is_none());
+    let first = fs.prepare_initial_detached_manifest(inode).unwrap().unwrap();
+    assert!(fs.prepare_initial_detached_manifest(inode).unwrap().is_none());
+    let mut stale = fs.pin_detached_file(inode, first.read().unwrap()).unwrap().unwrap();
+    assert!(matches!(stale.predecessors, Some(CapturedChunkPredecessors::LeasedPair { manifest: Some(_), .. })));
+    assert!(fs.pin_detached_file(inode, None).unwrap().is_none());
     let mut stale_prepared = stale.encode().unwrap().unwrap();
     let base = fs.committed_inode_record(inode).unwrap();
     let retained = stale_prepared.retained_manifest.take().expect("verified small manifest");
     assert!(fs.mounted_content_reader().reuse_patch_predecessor(inode, &base, retained).is_some());
-    let retired = fs.pin_detached_file(inode).unwrap().unwrap().encode().unwrap().unwrap()
+    let retired = fs.pin_detached_file(inode, None).unwrap().unwrap().encode().unwrap().unwrap()
         .retained_manifest.expect("verified small manifest");
     patch[..4096].fill(0x63);
     fs.write_file_by_inode(inode, offset as u64, &patch[..4096]).unwrap();
     assert!(!fs.detached_file_image_is_current(inode, &stale));
-    let mut image = fs.pin_detached_file(inode).unwrap().unwrap();
+    let mut image = fs.pin_detached_file(inode, None).unwrap().unwrap();
     let prepared = image.encode().unwrap().unwrap();
     assert!(fs.detached_file_image_is_current(inode, &image));
     assert!(prepared.retained_manifest.is_some());
@@ -347,12 +349,12 @@ fn detached_short_tail_append_keeps_new_hole_and_rejects_stale_suffix() {
     suffix[..grain / 2].fill(0x52);
     fs.write_file_by_inode(inode, eof as u64, &suffix).unwrap();
     assert_eq!(fs.detached_file_image_size(inode), Some((grain * 5 / 4) as u64));
-    let mut stale = fs.pin_detached_file(inode).unwrap().unwrap();
+    let mut stale = fs.pin_detached_file(inode, None).unwrap().unwrap();
     assert!(stale.predecessors.is_some());
     assert!(stale.encode().unwrap().is_some());
     fs.write_file_by_inode(inode, eof as u64, &[0x63; 4096]).unwrap();
     assert!(!fs.detached_file_image_is_current(inode, &stale));
-    let mut current = fs.pin_detached_file(inode).unwrap().unwrap();
+    let mut current = fs.pin_detached_file(inode, None).unwrap().unwrap();
     let prepared = current.encode().unwrap().unwrap();
     assert!(fs.detached_file_image_is_current(inode, &current));
     fs.flush_write_buffer_with_prepared(inode, Some(prepared)).unwrap();
@@ -391,12 +393,12 @@ fn detached_sparse_tail_append_preserves_holes_and_rejects_stale_suffix() {
     let boundary = 3 * grain;
     let suffix = vec![0; boundary - eof + 4096];
     fs.write_file_by_inode(inode, eof as u64, &suffix).unwrap();
-    let mut stale = fs.pin_detached_file(inode).unwrap().unwrap();
+    let mut stale = fs.pin_detached_file(inode, None).unwrap().unwrap();
     assert!(matches!(stale.predecessors, Some(CapturedChunkPredecessors::One(CapturedChunkPredecessor::Hole { index: 2, .. }))));
     assert!(stale.encode().unwrap().is_some());
     fs.write_file_by_inode(inode, boundary as u64, &[0x52; 4096]).unwrap();
     assert!(!fs.detached_file_image_is_current(inode, &stale));
-    let mut current = fs.pin_detached_file(inode).unwrap().unwrap();
+    let mut current = fs.pin_detached_file(inode, None).unwrap().unwrap();
     let prepared = current.encode().unwrap().unwrap();
     assert!(fs.detached_file_image_is_current(inode, &current));
     fs.flush_write_buffer_with_prepared(inode, Some(prepared)).unwrap();
@@ -496,7 +498,7 @@ fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, 
         _ => extents.iter().map(|&(_, len)| len as u64).sum(),
     };
     assert_eq!(fs.detached_file_image_size(inode), Some(prepared_bytes));
-    let mut image = fs.pin_detached_file(inode).unwrap().unwrap();
+    let mut image = fs.pin_detached_file(inode, None).unwrap().unwrap();
     assert_eq!(image.base_size, size as u64);
     assert!(image.encode().unwrap().is_some());
     assert!(fs.detached_file_image_is_current(inode, &image));
