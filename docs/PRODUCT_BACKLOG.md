@@ -5600,9 +5600,29 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
-**Taken — snajpagent, FUSE rebake dependency baseline:** compare the
-existing one-member mounted read and explicit file sync path with OpenZFS
-under a fixed mixed workload. No overwrite or rebake implementation change.
+**The mounted path that rebake would share misses the OpenZFS gate.**
+Release `tidefs/tidefs@acb41b073` and OpenZFS ran the same 64 pairs of a
+128 KiB positioned read and a separate file's 4 KiB overwrite plus
+`fsync`. Three alternating pairs used fresh 512 MiB file-backed singleton
+pools on the same ext4-backed Linux guest, with checksums and explicit
+sync on both. All six clean read-only reopens verified the final bytes.
+
+| Median across three runs | TideFS FUSE | OpenZFS |
+| --- | ---: | ---: |
+| Mixed operations/s (higher is better) | 13.21 | 42.55 |
+| Read p95 | 0.26 ms | 1.12 ms |
+| Write + `fsync` p95 | 371.78 ms | 213.23 ms |
+| Timed batch plus clean export | 21.50 s | 3.72 s |
+
+Host caches were not dropped. The read result does not overturn the
+sequential-read miss. Setup and exact-byte checks are outside the timed
+batch; export is timed separately and charged in the last row. Correct
+readback does not establish parity, a physical power-loss guarantee,
+or timed xfstests coverage. There is no mounted release caller for the
+signed filesystem rebake primitives, and no new entry point was added.
+Separate `fsync` and clean-export costs before changing the shared path;
+do not treat detached validation as a remedy for those costs. Run log
+SHA-256: `22b1c33e68dce679d15dc6d0f5c8b490335d4299c48d53cc49f9b050d8a155fc`.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
