@@ -17324,6 +17324,13 @@ updated pages and the independent guard exact. This shows lower write
 amplification, not OpenZFS-class durability performance. Comparison
 log SHA-256: `3eb463bd2dbb268115c5f50e96b6700b8c120a89a0a67ad2cd4aee7268de04e6`.
 
+**Taken — session six, ordinary named ublk mirrored dependencies.** Check
+whether one verified Data batch can replace per-object barriers during an
+ordinary raw two-copy volume flush. Keep dependency readback, both selecting
+copies, error propagation, admission and exact cold recovery. Scope is the
+named volume's immutable dependencies, not receipt-selector ownership, raw
+extent reuse, FUSE close, or clustered apply.
+
 **Taken — session six:** reproduce and reduce the cost of a flush-acknowledged
 4 KiB overwrite on ordinary named ublk. Compare both throughput and p95 on
 the same QA host and media, and verify exact data after reopen. Keep the
