@@ -6924,7 +6924,7 @@ impl Pool {
             self.devices[idx].sync_strict_pool_authority()?;
         }
         self.verify_canonical_roster_prepare(receipt, encoded, prepared, buffered)?;
-        self.select_canonical_roster_receipt(indices, receipt, encoded, prepared)
+        self.select_canonical_roster_receipt(indices, receipt, encoded, prepared, false)
     }
 
     fn verify_canonical_roster_prepare(
@@ -6961,12 +6961,33 @@ impl Pool {
         receipt: &PlacementReceipt,
         encoded: &[u8],
         prepared: &[(usize, u64)],
+        overlap_direct_mirror: bool,
     ) -> Result<()> {
         self.ensure_writable("select canonical roster receipt")?;
         self.canonical_root_selection_uncertain = true;
         let result = (|| {
-            for &(idx, birth) in prepared {
-                self.devices[idx].store_mut().select_raw_canonical_prepare(birth, encoded)?;
+            if overlap_direct_mirror {
+                let ([(0, left_birth), (1, right_birth)], [left, right]) =
+                    (prepared, self.devices.as_mut_slice())
+                else {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "shared mirror selection lost its direct roster",
+                    });
+                };
+                // Both prepares were read back by the owner before here.
+                // Each Store still orders and checks both local selector copies.
+                // Only the owner accepts the roster after both calls finish.
+                Self::run_direct_mirror_member_pair(
+                    &self.worker_budget,
+                    left,
+                    right,
+                    |member| member.store_mut().select_raw_canonical_prepare(*left_birth, encoded),
+                    |member| member.store_mut().select_raw_canonical_prepare(*right_birth, encoded),
+                )?;
+            } else {
+                for &(idx, birth) in prepared {
+                    self.devices[idx].store_mut().select_raw_canonical_prepare(birth, encoded)?;
+                }
             }
             self.verify_placement_receipt_publication(indices, receipt)
         })();
@@ -7459,7 +7480,7 @@ impl Pool {
         }
         // Read the exact prepared receipt birth and parent before changing
         // either selector copy.
-        self.select_canonical_roster_receipt(&[0], receipt, encoded, &[(0, birth)])
+        self.select_canonical_roster_receipt(&[0], receipt, encoded, &[(0, birth)], false)
     }
 
     fn finish_single_raw_checkpoint_attempt(&mut self, len: usize, succeeded: bool) {
@@ -9429,29 +9450,48 @@ impl Pool {
                 device.sync_strict_pool_authority()?;
                 device.store_mut().verify_raw_checkpoint_prefix_before_reclaim(first, end)
             };
-            // Store work is disjoint. The Pool owner retains the only
-            // selection authority and joins the right member even when
-            // the left seal fails. Preserve left-to-right error priority.
-            let concurrent = self.worker_budget.try_reserve(1).and_then(|_permit| {
-                std::thread::scope(|scope| {
-                    let worker = std::thread::Builder::new()
-                        .name("tidefs-mirror-prepare".into())
-                        .spawn_scoped(scope, || seal(right, right_first, right_end)).ok()?;
-                    let left_result = seal(left, left_first, left_end);
-                    let right_result = worker.join().unwrap_or(Err(StoreError::InvalidOptions {
-                        reason: "shared mirror prepare worker failed before selection",
-                    }));
-                    Some(left_result.and(right_result))
-                })
-            });
-            if let Some(result) = concurrent {
-                result?;
-            } else {
-                seal(left, left_first, left_end)?;
-                seal(right, right_first, right_end)?;
-            }
+            Self::run_direct_mirror_member_pair(
+                &self.worker_budget,
+                left,
+                right,
+                |member| seal(member, left_first, left_end),
+                |member| seal(member, right_first, right_end),
+            )?;
         }
         Ok(PreparedSharedCheckpoint { bytes, receipt, encoded, prepared, obsolete, before_unscoped: shared.before_unscoped })
+    }
+
+    /// The caller holds the complete Pool owner and has verified both members.
+    /// A step may affect only its Store and the shared monotonic fence.
+    fn run_direct_mirror_member_pair(
+        budget: &crate::worker_budget::WorkerBudget,
+        left: &mut Device,
+        right: &mut Device,
+        run_left: impl Fn(&mut Device) -> Result<()>,
+        run_right: impl Fn(&mut Device) -> Result<()> + Sync,
+    ) -> Result<()> {
+        let concurrent = budget.try_reserve(1).and_then(|_permit| {
+            std::thread::scope(|scope| {
+                let worker = std::thread::Builder::new()
+                    .name("tidefs-mirror-member".into())
+                    .spawn_scoped(scope, || run_right(right))
+                    .ok()?;
+                let left_result = run_left(left);
+                // Join even after a left failure, retaining left-first error
+                // priority. Never leave a worker holding the right member.
+                let right_result = worker.join().unwrap_or(Err(StoreError::InvalidOptions {
+                    reason: "shared mirror member worker did not finish",
+                }));
+                Some(left_result.and(right_result))
+            })
+        });
+        match concurrent {
+            Some(result) => result,
+            None => {
+                run_left(left)?;
+                run_right(right)
+            }
+        }
     }
 
     fn select_shared_checkpoint(
@@ -9470,7 +9510,7 @@ impl Pool {
         for &idx in indices {
             self.devices[idx].clear_prepublication_batch_readback();
         }
-        self.select_canonical_roster_receipt(indices, &receipt, &encoded, &prepared)?;
+        self.select_canonical_roster_receipt(indices, &receipt, &encoded, &prepared, true)?;
         self.cleanup_stale_replicated_copies(receipt.object_key, indices, &receipt);
         self.finish_obsolete_placement_handoff(&obsolete, &receipt);
         self.health = compute_health(&self.devices);
@@ -10781,7 +10821,7 @@ impl Pool {
             });
         }
         let encoded = pending.receipt.encode()?;
-        self.select_canonical_roster_receipt(&indices, &pending.receipt, &encoded, &pending.lagging)?;
+        self.select_canonical_roster_receipt(&indices, &pending.receipt, &encoded, &pending.lagging, false)?;
         self.sync_all()
     }
 
