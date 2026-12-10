@@ -1125,6 +1125,10 @@ and with five leaves whose paths could require ten nodes on the candidate.
 The block flush did not reply early, and direct reads and reopen verified
 updated ranges, discarded data, neighboring holes, and an untouched branch.
 
+**Taken — mounted ublk committed deep-map prefix budget (snajpagent):**
+use the nine-node limit at every supported map depth. Exercise a committed
+four-level map and guarded over-budget control on mounted ublk.
+
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
