@@ -1156,9 +1156,12 @@ candidate, it waited. The block flush did not reply early; reopen verified
 the discard, updated ranges, holes, and an untouched branch. Publication
 still checks the exact live predecessor and capacity.
 
-**Taken — mounted ublk first deep map encoding (snajpagent):** apply the
-nine-node prefix budget to the first map on an empty predecessor. Keep
-publication checks and guarded fallback for over-budget batches.
+**First deep map encoding on mounted ublk:** apply the same nine-node
+prefix budget to an empty predecessor. In the matched Linux regression,
+FUSE synced during held first-root encoding for a write crossing the
+16 TiB boundary; it waited on `7268f5508` and with a ten-node batch on the
+candidate. The flush did not reply early. Direct reads and reopen verified
+the writes and neighboring holes. Live publication checks are unchanged.
 
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
