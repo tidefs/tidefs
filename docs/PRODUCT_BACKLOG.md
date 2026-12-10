@@ -12712,15 +12712,44 @@ was qualified.
 | Native module SHA-256 | `e1c84e2f752aa0da108c56f1479ae7880e0825964c8f0fadfd9f4089815c754b` |
 | Negative-control evidence SHA-256 | `469e77fd8c432a58ee6e89c65ca40abefd9c10ea05bed3146526c4d2e3f019bb` |
 
-**Taken — release integration (b851), shape-changing replayable native block writes.**
-Fix the bounded indexed canonical replayable checkpoint path, not
-ordinary Pool publication. Today it reserves a replacement-only path
-and rejects all-zero to nonzero edits before storing an intent. Admit
-new extents only when the complete accepted prefix can still fold into
-canonical indexed pages, and preserve the existing media witness,
-checkpoint verification, and failure fencing. Check insertions across
-child boundaries and overwrites at the old OpenZFS gate. Re-run the
-mounted fixture without masking allocation by pre-filling free blocks.
+### M3: recover ext4 allocation through replayable native block
+
+The bounded indexed native writer now admits new rows and child pages
+within the existing radix height. It reserves the complete intent prefix
+before writing a receipt, verifies each touched chunk or hole against its
+bound map, and keeps untouched placements and publication barriers.
+[NativeSparseIntent](../proofs/local-root/NativeSparseIntent.v) checks
+row preservation, page occupancy, and the frame reservation bound. Coq
+8.20.1 checked the model, and ten focused Rust tests passed.
+
+The exact default install from `tidefs/tidefs@242b4b531d464fb814e7e383d7c1ccbc23c4c660`
+with its same-source `7.0.0-44-generic` module passed all three mounted
+cuts. Native ext4 verified the open predecessor across rename, then
+acknowledged file and directory `fsync`. QEMU was killed without unmount.
+Cold ublk recovered the journal; `e2fsck -fn` returned zero and both files
+matched exactly. The lower checkpoint and standalone flush fault tests
+also passed: errors fenced the writer and ublk recovered the prior
+acknowledged data. This is VM-cut evidence, not physical power loss.
+
+The earlier matched bracket recovered all 2,048 blocks in each of 36
+runs. Median cut throughput was 6.872/6.826/9.824 MiB/s (control/fix/
+OpenZFS); p95 was 0.411/0.391/0.457 ms. Clean checkpoint medians were
+19.982/20.377/6.712 ms. The integrated package independently repeated
+three clean and three cut comparisons per carrier: all 12 recovered
+exact bytes. It measured 6.911 vs. 9.578 MiB/s on cuts and 20.383 vs.
+6.600 ms at clean checkpoint. The performance gate remains open.
+
+| Exact artifact | Identity |
+| --- | --- |
+| Installed workspace NAR | `sha256-fD6XJSD5bwFnmyjcnO/yWBBv61TNVfzRGPVCtRXo1T8=` |
+| Installed CLI SHA-256 | `1338ecfbf94edefd1d473bca595701441a3be9004110f92d1eef70601d5d801b` |
+| Native module SHA-256 | `6a6a6a16fe746a6fa4b9cdce348bb6f6a2bb17d13d6db5066a98ad9f46dc4f23` |
+| Installed cut, fault and comparison evidence SHA-256 | `ccbe20eaf8b107442229b9bac073a0b2162e82e4eeff32116b656a442dc247f7` |
+| Earlier matched comparison evidence SHA-256 | `494d0c83b47dcfd019dbf3b62b0e1955ce3d860e391a85f38c18b2a9447a260e` |
+
+Still restricted to an already indexed map at fixed height. Flat map
+admission, promotions or demotions, erasing a mapped chunk by writing
+zeroes, and ordinary native Pool admission remain outside this result.
 
 ### M3/M7: reduce scalar kernel digest work during verification
 
