@@ -216,6 +216,13 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
+**Taken — session 926a, authoritative pack-bank stale stage.** A fresh
+canonical ublk recycle job must replace its own verified but unpromoted
+stage after the retained cut advances, without touching an inherited stage,
+a losing promotion's conflicting destination, or a retained pack. Verify
+recovery and exact reuse on the original device. No mirrored prepare,
+read admission, namespace, native, or remote pack changes.
+
 **Authoritative pack-bank retirement can resume after unlink.** In
 `b420b57b7`, a fresh canonical ublk `recycle-one` job can finish a failed
 directory sync under the same writer. The held inode must have no links,
