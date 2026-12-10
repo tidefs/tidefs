@@ -16668,15 +16668,22 @@ did it read the two original blocks and write and read a third. The
 five-kernel runner uses `--planned-recall --blocks 2`. No cross-holder
 administration, force release, FUSE change, or voter membership change.
 
-**Taken — session nine, block admission roster:** seal the three holder
-service identities and the sorted holder identities, incarnations, and roles
-alongside the original voting identities. A single edited deployment must
-not expand admission, and an incompatible enrolled journal must refuse
-without changing media. Keep routes out of the roster. Scope: the canonical
-block quorum carrier, its enrollment tests, and `volume-voter`/`volume-status`;
-do not change FUSE or introduce an alternative membership authority. The
-initial cutover applies to the pre-release block format, not a released or
-operator-owned data set. It must not reset or silently re-enroll used media.
+**Landed — session nine, block admission roster:** the canonical block
+journal seals the voter and holder-service identities and the sorted holder
+identities, incarnations, and roles. Routes are not authority. Startup holds
+the Pool claim and checks the locked journal and read-only member before
+activating labels. An older development journal without the full seal is
+refused, not migrated or re-enrolled. FUSE is unchanged.
+
+The installed build from `c0246de31` on Linux `7.0.0-44` (CLI SHA-256
+`ba2b9cdb7e04ed8dfaeb2f5b6b793302512f55b55e0f7862cd18ec66f3035153`)
+passed `--roster-drift --blocks 2 --member-mib 192` across nine distinct
+kernel boots. A different holder role and a different service incarnation
+each refused; both journal files and the member disk were byte-identical.
+After all three voters restarted with one reordered deployment, the next
+writer read both original blocks and wrote and read a third. The Rocq
+model, enrollment tests and cross-roster socket check passed. This does
+not change membership or fence a holder.
 
 **Taken — session nine, planned block holder retirement:** let an enrolled
 holder irrevocably surrender its own admission through `tidefsctl`. Apply the
