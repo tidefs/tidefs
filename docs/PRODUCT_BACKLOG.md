@@ -4122,9 +4122,15 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
-**Taken — snajpagent, raw checkpoint receipt location check:** compare the
-replayed canonical receipt with the exact location held by the online owner
-before opening the body. Keep cold recovery and relocation geometry unchanged.
+Online raw checkpoints with a selected inventory now compare the replayed
+canonical receipt location with the live index before reading its body.
+A mismatch fences the owner. In a 64 MiB Linux loop-device test, shifting
+only the live expected address while preserving the receipt birth stopped
+the checkpoint after replay, with no receipt body reads or checkpoint
+writes. Reopen recovered the exact receipt and frontier; a matching retry
+verified the receipt and completed. Cold recovery and allocation are
+unchanged. Trace summary SHA-256:
+`2358718e09486d74adcfed84df7e4aaba501e8e37226bf3cabdafedbae265150`.
 
 Online raw checkpoints with a selected inventory now require both span
 selectors to match the live owner's expected selection after normal repair.

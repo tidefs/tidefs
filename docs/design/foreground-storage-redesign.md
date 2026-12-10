@@ -1715,10 +1715,12 @@ This is a no-retry bound on requested I/O, not elapsed time, memory, or CPU.
 Short reads and fallback from paired framing reads can spend more operations
 or revisit a range. The online selected-inventory installer checks both span
 selectors against the live owner's selection before following the descriptor.
-A mismatch fences the owner; cold recovery still selects from the on-media
-copies. Before using the budget for admission, also compare the replayed
-receipt location to the quoted location before reading its body, and enforce
-a separate allowance for fallbacks and retries. Keep mandatory recovery and
+A selector mismatch fences the owner; cold recovery still selects from the
+on-media copies. The online installer also compares the replayed receipt's
+exact location to the live index before reading the frame. A location
+mismatch fences the owner; a match still requires strict body verification.
+Before using the budget for admission, enforce a separate allowance for
+fallbacks and retries. Keep mandatory recovery and
 repair on their existing path. For optional work, prefer the empty-window
 case and defer if the width bound is too large. For a tighter bound on wide
 windows, keep the selected inventory's starting sequence when installing or

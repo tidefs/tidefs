@@ -248,6 +248,25 @@ Section ExpectedPredecessor.
   Qed.
 End ExpectedPredecessor.
 
+(* The online receipt check authorizes a physical read, not a birth or a
+   digest. Strict body verification is still required after authorization. *)
+Section ExpectedReceiptLocation.
+  Context {Location : Type}.
+  Variable equal : option Location -> option Location -> bool.
+  Hypothesis equal_exact : forall a b, equal a b = true -> a = b.
+
+  Definition authorize_read expected replayed :=
+    if equal expected replayed then replayed else None.
+
+  Theorem online_receipt_read_requires_exact_location expected replayed location :
+    authorize_read expected replayed = Some location ->
+    expected = Some location /\ replayed = Some location.
+  Proof.
+    unfold authorize_read. destruct (equal expected replayed) eqn:E; try discriminate.
+    apply equal_exact in E. now intros ->.
+  Qed.
+End ExpectedReceiptLocation.
+
 Print Assumptions staging_does_not_change_predecessor.
 Print Assumptions selection_requires_the_whole_durable_verified_stage.
 Print Assumptions one_verified_selector_does_not_grant_append.
@@ -264,3 +283,4 @@ Print Assumptions replay_fit_bounds_clean_window.
 Print Assumptions replay_fit_bounds_record_count.
 Print Assumptions empty_selected_window_reads_no_frames.
 Print Assumptions online_follows_only_the_expected_predecessor.
+Print Assumptions online_receipt_read_requires_exact_location.
