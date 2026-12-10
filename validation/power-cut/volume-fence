@@ -15,7 +15,7 @@ if [ "$phase" = inject ] || [ "$phase" = fuse-inject ]; then
     export LD_PRELOAD=/checkpoint-cut.so
 fi
 attach() {
-    tidefsctl block attach "$volume" --devices /dev/vda --queue-depth 8 "$@" >/owner.log 2>&1 & owner=$!
+    tidefsctl block attach "$volume" --devices /dev/vda ${scrub_peer:+"$scrub_peer"} --queue-depth 8 "$@" >/owner.log 2>&1 & owner=$!
     unset LD_PRELOAD
     tries=0
     until $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /owner.log 2>/dev/null && [ -b /dev/ublkb0 ]; do
@@ -342,8 +342,14 @@ pid-reuse-*)
 snapshot-scrub-*)
     arm=${phase#snapshot-scrub-}
     target="$volume@before"
+    scrub_peer=; redundancy=single
+    if [ -f /check-mirror-volume ]; then
+        [ "$($bb cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
+        scrub_peer=/dev/vdb; redundancy=replicated=2
+    fi
+    member_hash() { $bb sha256sum /dev/vda ${scrub_peer:+"$scrub_peer"}; }
     mount_fs() {
-        tidefsctl pool import "$pool" --foreground --mountpoint /mnt --devices /dev/vda "$@" >/mount.log 2>&1 & mount_owner=$!
+        tidefsctl pool import "$pool" --foreground --mountpoint /mnt --devices /dev/vda ${scrub_peer:+"$scrub_peer"} "$@" >/mount.log 2>&1 & mount_owner=$!
         tries=0
         until mounted; do
             kill -0 "$mount_owner"; tries=$((tries+1)); [ "$tries" -lt 200 ]; $bb sleep 0.05
@@ -355,12 +361,12 @@ snapshot-scrub-*)
         ! mounted
     }
     if [ "$arm" = seed ]; then
-        tidefsctl pool create "$pool" --no-mount --devices /dev/vda
-        tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
+        tidefsctl pool create "$pool" --no-mount --redundancy "$redundancy" --devices /dev/vda ${scrub_peer:+"$scrub_peer"}
+        tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda ${scrub_peer:+"$scrub_peer"}
         attach
         m2-consumer volume-scrub-write /dev/ublkb0 G
         close_disk
-        tidefsctl snapshot create "$target" --devices /dev/vda
+        tidefsctl snapshot create "$target" --devices /dev/vda ${scrub_peer:+"$scrub_peer"}
         attach
         m2-consumer volume-scrub-write /dev/ublkb0 M
         close_disk
@@ -405,11 +411,11 @@ snapshot-scrub-*)
     attach
     ! mounted
     seq=$($bb cat /sys/class/block/ublkb0/diskseq)
-    before=$($bb sha256sum /dev/vda)
+    before=$(member_hash)
     scrub_both
-    [ "$before" = "$($bb sha256sum /dev/vda)" ]
+    [ "$before" = "$(member_hash)" ]
     [ "$seq" = "$($bb cat /sys/class/block/ublkb0/diskseq)" ]
-    if [ "$arm" = live-damaged ]; then
+    if [ "$arm" = live-damaged ] && [ -z "$scrub_peer" ]; then
         m2-consumer volume-scrub-live-damage /dev/ublkb0 M
         $bb dmesg >/kernel.log
         if $bb grep -Fq 'invalid error, dev ublkb0' /kernel.log; then exit 1; fi
@@ -419,13 +425,13 @@ snapshot-scrub-*)
     close_disk
     echo "M2:volume-snapshot-scrub-$arm-standalone"
     mount_fs --read-only
-    before=$($bb sha256sum /dev/vda)
+    before=$(member_hash)
     scrub_both
     tidefsctl snapshot scrub "$pool@fs-guard" --json > /scrub-fs.out
     $bb grep -Eq '"pass"[[:space:]]*:[[:space:]]*true' /scrub-fs.out
     $bb grep -q 'source_transaction_id' /scrub-fs.out
     [ "guard" = "$($bb cat /mnt/guard)" ]
-    [ "$before" = "$($bb sha256sum /dev/vda)" ]
+    [ "$before" = "$(member_hash)" ]
     export_fs
     echo "M2:volume-snapshot-scrub-$arm-fuse"
     exit 0

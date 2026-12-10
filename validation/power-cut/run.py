@@ -94,6 +94,8 @@ def stage(opts, dst):
                 here.parent / 'missing-mirror-rebuild/cut.c', '-o', out / 'rebuild-cut.so', '-ldl')
         if opts.volume_scrub:
             (out / 'check-live-volume').touch()
+        if opts.volume_scrub_mirror:
+            (out / 'check-mirror-volume').touch()
         if not opts.ordinary_fuse and isinstance(opts.ublk, Path):
             files.append((opts.ublk, 'ublk.ko'))
         for candidate, name in files:
@@ -666,6 +668,8 @@ def main():
                        help='scrub a retained volume before and after damaging its old-only payload')
     modes.add_argument('--volume-scrub', action='store_true',
                        help='scrub a live and retained volume, with isolated damage in each')
+    modes.add_argument('--volume-scrub-mirror', action='store_true',
+                       help='scrub a live and retained volume after damage to one copy')
     modes.add_argument('--import-pid-reuse', choices=('fuse', 'ublk'),
                        help='recover a real local Pool owner after Linux reuses its PID')
     modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked', 'host-refused', 'no-safe-stop'),
@@ -707,6 +711,7 @@ def main():
                          help='use a four-member 3+1 stripe in the mixed-carrier test')
     opts = p.parse_args()
     # Both modes share the same guest and snapshot corruption regression.
+    opts.volume_scrub |= opts.volume_scrub_mirror
     opts.volume_snapshot_scrub |= opts.volume_scrub
     if opts.require_mirror_batch and not (opts.mixed_mirror and opts.mixed_receipt and not opts.mixed_erasure):
         p.error('--require-mirror-batch requires a replicated --mixed-mirror with --mixed-receipt')
@@ -987,32 +992,39 @@ def main():
         mixed_export(opts)
         return
     if opts.volume_snapshot_scrub:
-        disk = dst / 'singleton.raw'
-        with disk.open('xb') as image:
-            image.truncate(128 << 20)
-        boot(opts, 'volume-fence-snapshot-scrub-seed', disk,
-             expect=('M2:volume-snapshot-scrub-seed-standalone',
-                     'M2:volume-snapshot-scrub-seed-fuse'))
-        # Corrupt exactly one page in one generation at a time.
+        disk = dst / ('mirror-a.raw' if opts.volume_scrub_mirror else 'singleton.raw')
+        members = (dst / 'mirror-b.raw',) if opts.volume_scrub_mirror else ()
+        for member in (disk, *members):
+            with member.open('xb') as image:
+                image.truncate(128 << 20)
+        def scrub_boot(arm):
+            boot(opts, f'volume-fence-snapshot-scrub-{arm}', disk,
+                 expect=(f'M2:volume-snapshot-scrub-{arm}-standalone',
+                         f'M2:volume-snapshot-scrub-{arm}-fuse'), members=members)
+        scrub_boot('seed')
+        # Locate the exact payload on every member before damaging one copy.
         import mmap
         for arm, value in (('damaged', b'G'), ('live-damaged', b'M')):
             if arm == 'live-damaged' and not opts.volume_scrub:
                 break
-            with disk.open('rb') as image, mmap.mmap(image.fileno(), 0, access=mmap.ACCESS_READ) as media:
-                needle = value * 4096
-                offset = media.find(needle)
-                if offset < 0 or media.find(needle, offset + 1) != -1:
-                    raise RuntimeError(f'{arm}: payload does not have one exact raw location')
-            with disk.open('r+b') as image:
-                image.seek(offset + 2048)
+            locations = {}
+            for member in (disk, *members):
+                with member.open('rb') as image, mmap.mmap(image.fileno(), 0, access=mmap.ACCESS_READ) as media:
+                    needle = value * 4096
+                    offset = media.find(needle)
+                    if offset < 0 or media.find(needle, offset + 1) != -1:
+                        raise RuntimeError(f'{arm}: payload does not have one exact location on {member.name}')
+                    locations[member] = offset + 2048
+            # Exercise either member as the damaged copy, one object at a time.
+            member = members[0] if members and arm == 'live-damaged' else disk
+            with member.open('r+b') as image:
+                image.seek(locations[member])
                 image.write(bytes([value[0] ^ 1]))
                 image.flush()
                 os.fsync(image.fileno())
-            boot(opts, f'volume-fence-snapshot-scrub-{arm}', disk,
-                 expect=(f'M2:volume-snapshot-scrub-{arm}-standalone',
-                         f'M2:volume-snapshot-scrub-{arm}-fuse'))
-            with disk.open('r+b') as image:
-                image.seek(offset + 2048)
+            scrub_boot(arm)
+            with member.open('r+b') as image:
+                image.seek(locations[member])
                 image.write(value)
                 image.flush()
                 os.fsync(image.fileno())
