@@ -300,3 +300,32 @@ Qed.
 
 Print Assumptions exact_older_receipt_defers_retirement.
 Print Assumptions retirement_projection_uses_current_epoch.
+
+(* Current projection and historical nomination are different authorities.
+   Once the current receipt is exact for this topology, an older selected
+   ancestor with the same physical roster may nominate candidates only.
+   [exact] includes authenticated ancestry, receipt structure and payload
+   verification. Epochs cannot decrease along the selected ancestry. *)
+Definition historical_nomination exact same_roster previous_epoch historical_epoch current_epoch :=
+  exact && same_roster && (previous_epoch <=? historical_epoch) &&
+  (historical_epoch <=? current_epoch).
+
+Theorem same_roster_older_ancestor_nominates previous_epoch historical_epoch current_epoch :
+  previous_epoch <= historical_epoch -> historical_epoch < current_epoch ->
+  historical_nomination true true previous_epoch historical_epoch current_epoch = true /\
+  retirement_authority true historical_epoch current_epoch = RetirementDefer.
+Proof.
+  intros Ordered Older. split.
+  - unfold historical_nomination. simpl. rewrite andb_true_iff, !Nat.leb_le. split; [exact Ordered | now apply Nat.lt_le_incl].
+  - now apply exact_older_receipt_defers_retirement.
+Qed.
+
+Theorem history_rejects_unknown_roster_or_epoch exact roster previous_epoch historical_epoch current_epoch :
+  historical_nomination exact roster previous_epoch historical_epoch current_epoch = true ->
+  exact = true /\ roster = true /\ previous_epoch <= historical_epoch /\ historical_epoch <= current_epoch.
+Proof.
+  unfold historical_nomination. now rewrite !andb_true_iff, !Nat.leb_le; intros [[[? ?] ?] ?].
+Qed.
+
+Print Assumptions same_roster_older_ancestor_nominates.
+Print Assumptions history_rejects_unknown_roster_or_epoch.
