@@ -14990,6 +14990,14 @@ clone, saved file, and rolled-back volume including the unwritten block.
 This verifies short fixed-working-set reuse, not long-run completion,
 physical power loss, or matched OpenZFS performance. Run log SHA-256:
 `34009fa8ff4203e31d6a4bfebc764257a652a6f1b7c990e0e84e7fb377fe681b`.
+The same installed binary then completed the long profile without a
+concurrent build: 65,536 synced block overwrites and 8,192 synced FUSE
+overwrites, with both inventory selectors at generation 233. After the
+whole-guest cut at the final acknowledgement, the fresh guest verified
+both live and pinned datasets and exact rollback. This is still a fixed
+working set on one 16 MiB member, not the separate six-pass near-full
+workflow or physical power-loss qualification. Run log SHA-256:
+`89ea6b9a620445613307f203a7bc123a4539ed712af28a41a6e6d4e750627f9d`.
 
 The optional canonical pack worker polls every 250 ms after an idle
 follow-mode tick, rather than every 25 ms. Active work retains its 25 ms
