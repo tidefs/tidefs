@@ -19529,7 +19529,7 @@ publication when the lagging member's own parent has already been pruned.
 
 This verifies reuse and recovery on the standalone two-member path at this
 working set, not physical power loss, sustained mixed mounted refill, or
-OpenZFS performance parity. **Open — administrative readmission after mixed
+OpenZFS performance parity. **Taken — session six, administrative readmission after mixed
 inventory:** the strict mounted `device online` path enumerates discoverable
 receipts and may refuse if a lagging member still lists a pair the other member
 retired. The standalone resume check converges the inventories, but does not
