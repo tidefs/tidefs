@@ -2553,6 +2553,7 @@ struct DetachedFileImage {
     extents: PinnedWriteExtents,
     policy: ContentCompressionPolicy,
     predecessors: Option<CapturedChunkPredecessors>,
+    aligned_manifest: Option<RetainedPatchManifest>,
 }
 
 impl DetachedFileImage {
@@ -2570,7 +2571,11 @@ impl DetachedFileImage {
                 prepared
             }));
         }
-        PreparedFileChunks::encode(&self.record, &self.extents, &self.policy, self.base_size != 0)
+        Ok(PreparedFileChunks::encode(&self.record, &self.extents, &self.policy, self.base_size != 0)?
+            .map(|mut prepared| {
+                prepared.retained_manifest = self.aligned_manifest.take();
+                prepared
+            }))
     }
 }
 
@@ -11456,7 +11461,11 @@ impl PoolDatasetOwner {
         let base = &self.filesystem.buffered_write_base_records[&inode];
         let current = &self.filesystem.state.inodes[&inode];
         let buffer = &self.filesystem.write_buffers[&inode];
-        if Self::detached_predecessor_range(base.size, current.size, buffer).is_none() {
+        // A whole-chunk replacement of an existing same-size file also
+        // needs its old layout at seal, even though encoding needs no old bytes.
+        if Self::detached_predecessor_range(base.size, current.size, buffer).is_none()
+            && (base.size == 0 || base.size != current.size)
+        {
             return Ok(None);
         }
         self.ensure_mutation_allowed("flush inode write buffer")?;
@@ -11473,16 +11482,23 @@ impl PoolDatasetOwner {
         }
         let base = &self.filesystem.buffered_write_base_records[&inode];
         let record = self.filesystem.state.inodes[&inode].clone();
-        let predecessors = if let Some((index, crossing)) = Self::detached_predecessor_range(base.size, record.size, &self.filesystem.write_buffers[&inode]) {
+        let (predecessors, aligned_manifest) = if let Some((index, crossing)) = Self::detached_predecessor_range(base.size, record.size, &self.filesystem.write_buffers[&inode]) {
             self.ensure_mutation_allowed("flush inode write buffer")?;
             // Choose the range again: the speculative read only proved the
             // immutable base, not the shape or contents of this dirty write.
             let Some(predecessors) = self.mounted_content_reader().capture_chunk_predecessors(inode, base, index, crossing, initial)? else {
                 return Ok(None);
             };
-            Some(predecessors)
+            (Some(predecessors), None)
         } else {
-            None
+            // This witness affects only the inherited layout. The seal
+            // checks its birth; encoding uses only pinned extents.
+            let aligned = if base.size != 0 && record.size == base.size {
+                initial.map(|(manifest, _)| manifest)
+            } else {
+                None
+            };
+            (None, aligned)
         };
         let extents = self.filesystem.write_buffers.get_mut(&inode).expect("eligible dirty buffer")
             .pin_write_extents().expect("bounded dirty buffer");
@@ -11493,6 +11509,7 @@ impl PoolDatasetOwner {
             extents,
             policy: self.filesystem.content_compression_policy.clone(),
             predecessors,
+            aligned_manifest,
         }))
     }
 
