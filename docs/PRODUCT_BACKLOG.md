@@ -4746,6 +4746,10 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
+**Taken — snajpagent, rebake exact FUSE stop:** qualify a retained
+connection stop on disposable mounts, with a replacement at the original
+path and a separately held member read. No release stop path.
+
 **Rebake kernel-cache recovery boundary:** on Linux, a warmed 4 KiB
 buffered read and read-only mapping survived the QA owner fence even
 though direct I/O failed. After the test killed the owner, the buffered
