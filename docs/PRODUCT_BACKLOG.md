@@ -17722,6 +17722,14 @@ identities and DER before any append; the Rocq checks cover the unchanged
 quorum, exact admission and applied closure. Installed candidate `32f764985`,
 CLI SHA-256 `df2e50b15314cdc27ced29c955e1bce85678a49547ecfe0283d4044cc80e7e5b`.
 
+**Taken — session nine, planned block voter replacement:** replace one
+original voter with the verified learner under a committed, empty
+maintenance hold. Prove and exercise the old/joint/new quorum transition,
+the replacement holder-service route, and the retired voter's refusal
+after restart. Covers the canonical block deployment, pool log, membership
+epoch projection, and installed ublk runner. No FUSE, forced holder release,
+or physical fencing.
+
 **Taken — release integration agent:** qualify the first quorum-backed
 canonical FUSE mutation and readback. Use the same logical filesystem
 transaction and canonical member as the local carrier. Scope the first
