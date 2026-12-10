@@ -1205,11 +1205,28 @@ Paired run log SHA-256:
 Control profile log SHA-256:
 `9f2f66d8b4d7fac67e1767c4eb56fa52ec56f353851aee38eea1d877f6ca0de3`.
 
-**Taken — session three, wide inode encoding allocations:** remove the
-per-inode temporary allocation in mounted manifest staging with the same
-encoder and exact inherited-record checks. Measure directory syncs and
-verify the existing selected-root recovery path. No inode cache, format,
-writeback, authority handoff, or Pool changes in this slice.
+**Completed — reuse inode encoding scratch during manifest staging.**
+The same encoder replaces the previous inode's bytes in a transaction-local
+buffer. Inherited rows still require a matching digest of the current
+canonical bytes, including when a dirty marker is absent. The canonical
+encoding, publication order, and disk format are unchanged.
+
+One Linux loop-backed FUSE pair created 158,192 names with periodic
+`fsyncdir` in 53.989 s on the control and 52.609 s with buffer reuse.
+The first create plus directory sync after writable reopen took 268 vs
+245 ms with identical member write and flush counts. The integrated
+`2075881f` run repeated at 52.044 s and 250 ms. All runs recovered all
+158,193 names and 1 GiB exactly after two owner kills. Ten focused tests
+passed, including a shorter inode after a larger one and an encode
+refusal. `proofs/local-root/InodeEncodingScratch.v` checks abstract
+staging-result and first-error equivalence, not Rust or I/O. This is a
+small improvement; full-manifest work remains and neither OpenZFS parity
+nor physical power-loss durability is established.
+
+Paired run log SHA-256:
+`7677bc382b2d679bc93be3b643bd827271554cb6bef0450eeab2e75f66187efb`.
+Integrated log SHA-256:
+`cabe98eaf1310222b6847dfbbaeaa9fb4a8f4f909a0fbf7279a8ca848d880e29`.
 
 Cold filesystem recovery now carries the exact inode and directory object
 keys already validated against the selected root. The first mounted sync
