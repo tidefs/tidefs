@@ -150,6 +150,26 @@ Proof. now intros -> ->. Qed.
 
 Print Assumptions same_shape_reuses_root_size.
 
+(* Pool Runtime uses this quote for both kinds of single-row replacement.
+   All sections outside these two fixed-width row groups are unchanged.
+   First publication of a row or a changed frontier count must re-encode. *)
+Definition dataset_root_replacement_size fixed old_rows new_rows old_members new_members :=
+  if (old_rows =? new_rows) && (old_members =? new_members) then
+    rebake_root_size fixed old_rows old_members
+  else rebake_root_size fixed new_rows new_members.
+
+Theorem dataset_root_replacement_quote_exact fixed old_rows new_rows old_members new_members :
+  dataset_root_replacement_size fixed old_rows new_rows old_members new_members =
+  rebake_root_size fixed new_rows new_members.
+Proof.
+  unfold dataset_root_replacement_size.
+  destruct (old_rows =? new_rows) eqn:Rows; destruct (old_members =? new_members) eqn:Members;
+    try reflexivity.
+  now apply Nat.eqb_eq in Rows, Members; subst.
+Qed.
+
+Print Assumptions dataset_root_replacement_quote_exact.
+
 (* The first strict receipt observation and read-only placement planning
    share one owner. A later observation still gates physical preparation. *)
 Section PredecessorPlanning.

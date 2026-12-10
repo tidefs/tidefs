@@ -1343,14 +1343,7 @@ impl PoolRuntime {
         }
         let mut next = self.next_dataset_root(replacement)?;
         self.validate_root_publication(&next)?;
-        next.member_next_records = self.pool.raw_member_next_records();
-        // Only the generation and one existing, fixed-width dataset row
-        // changed. A different frontier row count needs a fresh size quote.
-        let len = if next.member_next_records.len() == self.root.member_next_records.len() {
-            self.canonical_root_len as usize
-        } else {
-            encode_pool_root(&next).len()
-        };
+        let len = self.quote_dataset_root_replacement(&mut next);
         let mut started = false;
         match self.pool.replace_canonical_root_if_current(
             &captured.receipt,
@@ -1382,6 +1375,19 @@ impl PoolRuntime {
         Ok(next)
     }
 
+    // Successors from next_dataset_root can only grow or shrink in these
+    // two fixed-width row groups.
+    fn quote_dataset_root_replacement(&self, next: &mut CanonicalPoolRoot) -> usize {
+        next.member_next_records = self.pool.raw_member_next_records();
+        if next.dataset_roots.len() == self.root.dataset_roots.len()
+            && next.member_next_records.len() == self.root.member_next_records.len()
+        {
+            self.canonical_root_len as usize
+        } else {
+            encode_pool_root(next).len()
+        }
+    }
+
     fn publish_volume_writeback(
         &mut self,
         reference: DatasetRootRef,
@@ -1390,8 +1396,7 @@ impl PoolRuntime {
     ) -> Result<()> {
         let mut next = self.next_dataset_root(reference)?;
         self.validate_root_publication(&next)?;
-        next.member_next_records = self.pool.raw_member_next_records();
-        let len = encode_pool_root(&next).len();
+        let len = self.quote_dataset_root_replacement(&mut next);
         let mut started = false;
         match self.pool.try_put_canonical_root_with_shared_dependencies(
             dependencies, len, &mut started, before_unscoped, |frontiers| {
@@ -6075,6 +6080,27 @@ mod tests {
                 "inconsistent span payload length"
             ))
         ));
+    }
+
+    #[test]
+    fn raw_volume_overwrite_encodes_pool_root_once_and_reopens() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        create_volume(&mut owner, "vol", 73);
+        let mut volume = owner.open_volume("vol").unwrap();
+        volume.write_blocks(&owner, 0, &[0x21; 4096]).unwrap();
+        volume.flush(&mut owner).unwrap();
+        volume.write_blocks(&owner, 0, &[0x42; 4096]).unwrap();
+        let before = POOL_ROOT_ENCODINGS.get();
+        let quoted_len = owner.canonical_root_len;
+        volume.flush(&mut owner).unwrap();
+        assert_eq!(POOL_ROOT_ENCODINGS.get() - before, 1);
+        assert_eq!(owner.canonical_root_len, quoted_len);
+        let owner = reopen(owner);
+        assert_eq!(owner.canonical_root_len, quoted_len);
+        let volume = owner.open_volume("vol").unwrap();
+        assert_eq!(volume.read_blocks(&owner, 0, 1).unwrap(), [0x42; 4096]);
+        assert_eq!(volume.read_blocks(&owner, 1, 1).unwrap(), [0; 4096]);
     }
 
     #[test]
