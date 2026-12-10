@@ -12761,6 +12761,12 @@ with exact data. Denying the worker's capability change stopped copying
 without stopping authoritative block I/O. TideFS still does not provision
 or attest the external quota.
 
+**Taken — session 926a, auxiliary pack capacity recovery.** Retry bounded
+follow-mode copying for the same committed root after anonymous `ENOSPC` or
+`EDQUOT`, without a new client write or attachment. Test the existing local
+ublk carrier and ext4 tier with its original descriptor and an unaffected
+sibling. Preserve terminal refusal for uncertain custody and one-shot work.
+
 The Linux auxiliary follow worker abandons a copy on `EDQUOT` during
 anonymous file preparation. It does not retry the same committed view,
 and only a later root can restart copying. One-shot failures and uncertain
