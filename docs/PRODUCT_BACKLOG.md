@@ -5848,10 +5848,13 @@ receipt; dirty close and provider-loss fencing stayed on their existing
 paths. The matched sample reduced close latency but remained well
 behind OpenZFS. See the [clean close controls and timing](../validation/performance/hosted-singleton/CLEAN-FLUSH.md).
 
-**Taken — snajpagent, best-effort plain singleton append reservation.**
-Test a candidate that pre-sizes empty scratch for a large ordinary Data
-batch. Reservation failure leaves the existing append path in charge;
-no changes to write admission, combined checkpoint, or selection.
+**Best-effort scratch reservation preserves the ordinary append on a miss.**
+Two forced reservation misses fell back to the existing append and
+reopened exactly after post-`fsync` owner cuts. The candidate did not
+establish a throughput gain: the 16 MiB run took 1.090 s through `fsync`
+versus 1.061 s for the control and 0.222 s for OpenZFS (noisy arms).
+Keep the candidate out of the release path. See the
+[fallback and timing checks](../validation/performance/hosted-singleton/DIRECT-INGEST.md#make-the-reservation-best-effort).
 
 **The current ordinary singleton can refuse scratch before writing.**
 On a private build from `tidefs/tidefs@c7c5c66e2`, the placement plan
