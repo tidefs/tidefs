@@ -12904,6 +12904,13 @@ writing zeroes to remove existing rows.
 | Native module SHA-256 | `3a8bf7a831ab41cddbbf25ac60ef957aaa9b9c7eeffe7ccf13cdebbc154d92c0` |
 | Installed promotion, cut, fault and comparison evidence SHA-256 | `cc318fedbf64e32c5d3d3383dd0cc15e18cdb06befa2709856aa5c27818836c0` |
 
+**Taken — release integration (b851), replayable native block zero-write removal.**
+Use an ordinary aligned zero write on the native replayable block device,
+not discard or write-zeroes offload. Reproduce the refusal on allocated
+chunks, then test canonical row removal, pruning, shrinking or flattening
+of the index, and exact cold ublk recovery of acknowledged zeroes. Keep
+this within the existing append-only native replayable profile.
+
 ### M3/M7: reduce scalar kernel digest work during verification
 
 Do not land the fixed-round scalar BLAKE3 prototype. The proof checked
