@@ -11137,9 +11137,24 @@ provider response; this does not prove same-mount progress under a
 held ordinary read, general EC or transformed reads, or a matched
 OpenZFS speedup.
 
-**Taken — snajpagent, FUSE readiness during hosted appends:** keep
-same-mount reads available while a provider write holds a reserved EC
-span. Verify mutation refusal, failure and exact recovery.
+**FUSE readiness during hosted EC appends, private candidate:**
+`3365dc42f` returns to the dispatcher after posting the reserved member
+spans for an eligible mounted `fsync`. The live Pool excludes mutation
+until every submitted write is terminal, then verifies each exact tail,
+syncs and reads back the batch before ordinary publication. A failed or
+abandoned write fences mutation until reopen.
+
+Two Linux FUSE runs completed an unrelated aligned 4 KiB read and its
+clean close before releasing the held append. A competing rename returned
+`EAGAIN` and left the names unchanged. The prior candidate stalled the
+read. Partial-write `EIO` and owner death recovered the exact predecessor
+while the other Pool kept its exact committed data. The owner-death test
+refused reimport until provider release. One-worker capacity and the
+multi-chunk read regression passed (`6bc77dfe7`).
+
+The runtime remains private. During this append phase conflicting
+mutations are refused rather than queued. This does not yet qualify
+concurrent same-mount writes or a matched OpenZFS speedup.
 
 **Mounted EC appends on the host write pool, private candidate:**
 `b7ab859d6` delegates the exact coalesced member spans for eligible

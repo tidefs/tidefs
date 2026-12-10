@@ -178,3 +178,11 @@ Theorem one_bad_hosted_range_prevents_reply prefix suffix :
   all_hosted_ranges_exact (prefix ++ false :: suffix) = false.
 Proof. unfold all_hosted_ranges_exact. rewrite forallb_app. simpl. now rewrite andb_false_r. Qed.
 Print Assumptions one_bad_hosted_range_prevents_reply.
+
+Definition may_reuse_hosted_append_span (reserved terminal fenced : bool) :=
+  negb fenced && (negb reserved || terminal).
+
+Theorem posted_append_excludes_reuse fenced :
+  may_reuse_hosted_append_span true false fenced = false.
+Proof. now destruct fenced. Qed.
+Print Assumptions posted_append_excludes_reuse.
