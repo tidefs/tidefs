@@ -67,6 +67,10 @@ pub enum ClusterCommand {
     /// Report quorum-confirmed block reservations without taking a grant
     VolumeStatus(quorum::block_deployment::StatusArgs),
 
+    /// Replay one checkpointed block grant return without reopening the holder
+    #[cfg(feature = "block-volume")]
+    VolumeRecoverReturn(quorum::block_deployment::RecoverReturnArgs),
+
     /// Create a verified, public deployment bundle for three initial block voters
     #[cfg(target_os = "linux")]
     VolumeCreateDeployment(quorum::block_deployment::create::Args),
@@ -256,6 +260,15 @@ pub fn handle_cluster(cmd: ClusterCommand) {
             Ok(false) => process::exit(2),
             Err(e) => {
                 eprintln!("cluster volume-status: {e}");
+                process::exit(1);
+            }
+        },
+        #[cfg(feature = "block-volume")]
+        ClusterCommand::VolumeRecoverReturn(args) => match quorum::block_deployment::recover_return(args) {
+            Ok(true) => (),
+            Ok(false) => process::exit(2),
+            Err(e) => {
+                eprintln!("cluster volume-recover-return: {e}");
                 process::exit(1);
             }
         },

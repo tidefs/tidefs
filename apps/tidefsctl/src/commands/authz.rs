@@ -168,6 +168,8 @@ const LOCAL_ONLY_COMMANDS: &[&str] = &[
     "cluster volume-install-seed",
     #[cfg(all(feature = "cluster", target_os = "linux"))]
     "cluster volume-create-deployment",
+    #[cfg(all(feature = "cluster", feature = "block-volume", target_os = "linux"))]
+    "cluster volume-recover-return",
     "defrag",
 ];
 

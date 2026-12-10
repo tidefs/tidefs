@@ -112,6 +112,19 @@ pub struct StatusArgs {
     json: bool,
 }
 
+#[cfg(feature = "block-volume")]
+#[derive(clap::Args, Debug)]
+pub struct RecoverReturnArgs {
+    #[command(flatten)]
+    identity: HolderIdentityArgs,
+    /// Original absolute owner-only holder state directory
+    #[arg(long)]
+    state_dir: PathBuf,
+    /// Exact grant serial to replay; never inferred from a missing row
+    #[arg(long)]
+    grant: NonZeroU64,
+}
+
 #[cfg_attr(target_os = "linux", derive(serde::Serialize))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -437,12 +450,7 @@ struct HolderIdentity {
 
 impl Validated {
     fn enrollment(&self, id: &str, role: Access) -> io::Result<&Enrollment> {
-        let id = identity(id).map_err(bad)?;
-        let enrollment = self
-            .holders
-            .iter()
-            .find(|row| row.holder.scope.holder == id)
-            .ok_or_else(|| bad("holder ID is absent from the deployment"))?;
+        let enrollment = self.enrolled(id)?;
         if enrollment.maximum != role {
             return Err(bad(match role {
                 Access::Read => "the selected holder is not enrolled as a reader",
@@ -452,8 +460,20 @@ impl Validated {
         Ok(enrollment)
     }
 
+    fn enrolled(&self, id: &str) -> io::Result<&Enrollment> {
+        let id = identity(id).map_err(bad)?;
+        self.holders
+            .iter()
+            .find(|row| row.holder.scope.holder == id)
+            .ok_or_else(|| bad("holder ID is absent from the deployment"))
+    }
+
     fn holder(&self, id: &str, private_key: &Path, role: Access) -> io::Result<HolderIdentity> {
         let enrollment = self.enrollment(id, role)?;
+        self.holder_identity(enrollment, private_key)
+    }
+
+    fn holder_identity(&self, enrollment: &Enrollment, private_key: &Path) -> io::Result<HolderIdentity> {
         let private_key = key(private_key)?;
         let chain = vec![enrollment.holder.leaf.clone()];
         let provider = rustls::crypto::ring::default_provider();
@@ -624,6 +644,39 @@ pub(in crate::commands::cluster) fn status(args: StatusArgs) -> io::Result<bool>
         println!("Reservation status only; not device liveness or fencing evidence.");
     }
     Ok(true)
+}
+
+#[cfg(feature = "block-volume")]
+pub(in crate::commands::cluster) fn recover_return(args: RecoverReturnArgs) -> io::Result<bool> {
+    use crate::commands::quorum_holder::route;
+
+    let _local = crate::commands::authz::require_local_only("cluster volume-recover-return");
+    let deploy = validate(&args.identity.deployment)?;
+    let enrollment = deploy.enrolled(&args.identity.holder)?;
+    let id = deploy.holder_identity(enrollment, &args.identity.private_key)?;
+    let (client, permit) = deploy.owner(id, args.state_dir)?.recover_return(args.grant)?;
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(route(1, async |slot| client.finish_return(slot, &permit).await));
+    let recall = permit.binding().0;
+    let holder = canonical_hex(recall.scope.holder);
+    match result {
+        Ok((slot, index)) => {
+            println!(
+                "return confirmed: holder {holder} incarnation {} grant {} committed at index {index} (voter {slot})",
+                recall.scope.incarnation, recall.grant,
+            );
+            Ok(true)
+        }
+        Err(e) => {
+            eprintln!(
+                "return unconfirmed: holder {holder} incarnation {} grant {}: {e}; keep the original checkpoint",
+                recall.scope.incarnation, recall.grant,
+            );
+            Ok(false)
+        }
+    }
 }
 
 pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {

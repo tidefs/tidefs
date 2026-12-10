@@ -942,6 +942,13 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         routing: RoutingSemantics::NoLivePoolState,
         summary: "query authenticated block quorum reservations without opening local Pool or holder state",
     },
+    #[cfg(all(feature = "cluster", feature = "block-volume", target_os = "linux"))]
+    CommandSurface {
+        path: "cluster volume-recover-return",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::NoLivePoolState,
+        summary: "replay a checkpointed block holder return without reopening admission",
+    },
     #[cfg(all(feature = "cluster", target_os = "linux"))]
     CommandSurface {
         path: "cluster volume-create-deployment",
