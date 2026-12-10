@@ -4797,11 +4797,33 @@ and orderly export, not device loss, degraded writes or power loss.
 NAR `sha256-06Tblq3So0ltH9i6TefbcSf6i5qTHoYOQyVTL8sojRU=`,
 evidence SHA-256 `0cd709f84d5a9021a350003c62e008e65a42a4d877baa25bb1bd28d3d1cc035f`.
 
-**Taken — release integration (b851), local named dataset identity.**
-Exercise destroy and same-name recreation through installed local filesystem
-and volume commands, with a fresh ID on creation and an unchanged ID on
-rename. This covers ordinary local named datasets, not snapshot/clone IDs,
-clustered creation, or ongoing mount/ublk stop work.
+**Local named dataset identity survives rename, not destruction.** The
+installed `tidefs/tidefs@cdf9a3b42713c2bb6d4b3d308b048e3dba85d47b` control
+returned the same filesystem and volume IDs after destroy and recreation,
+including after cold reopen. The installed `tidefs/tidefs@fe03b46cb4dc116ad1d3db1b1c545197cf866f50`
+fixed this using the next serialized Pool publication generation. The
+filesystem and volume were created offline, then renamed and destroyed
+through the live FUSE owner. Destroy reported the original IDs at the new
+names. An open file survived refused forced destruction, the renamed
+filesystem kept the synced bytes, and recreating the old names produced
+new IDs both before and after cold reopen. Existing IDs and on-disk fields
+are unchanged. This does not test ublk I/O, snapshot or clone IDs,
+clustered creation, physical power loss, or cross-Pool ID uniqueness.
+
+[Installed fixture](../validation/local-dataset-identity/README.md).
+Coq 8.18 checked all three statements in
+[NamedDatasetIdentity](../proofs/local-root/NamedDatasetIdentity.v); the
+model assumes exact selected-root recovery and proves generation-based
+separation within one Pool. Product `tidefs/tidefs@3bd03cc64212bb651537e821587d32bad3fff10c` kept the
+tested product paths. Exact default Nix install, Linux `7.0.0-44-generic`:
+
+| Artifact | Digest |
+| --- | --- |
+| Source archive SHA-256 | `1fbde7785cf9b4d2ed709e597118f89a1f7356b827e8fc4599f627e5e601ed82` |
+| CLI SHA-256 | `92e1fbf20d8e825d0a2bee774eec20d6933a943a9eb423be87b8e1f4d8689ac2` |
+| Workspace NAR | `sha256-P+bIXENtw547hU6oVJ/ENL/vue2nXXsHLIxq4H+ySLI=` |
+| Candidate evidence SHA-256 | `75f2e8369b8e2a1667094aad48ac7fa007c9cc1b629594cd246dd8f861400157` |
+| Negative-control evidence SHA-256 | `51ff3462060a7c2d300ac0ecc51376b249d2a68b115d9a0ef4050f5ee09a5c80` |
 
 **Installed recovery from interrupted Pool label zeroing.** The installed
 `tidefs/tidefs@601acd9ce` baseline lost all discovery labels after a process
