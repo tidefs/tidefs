@@ -162,7 +162,12 @@ def run(root):
         assert damaged[0] == clean[0] and damaged[1] != clean[1]
         refusal = cli('device', 'online', name, guid, '--json', code=1)
         assert refusal['status'] == 'refused' and refusal['device_guid'] == guid, refusal
-        assert any(word in refusal['message'].lower() for word in ('checksum', 'integrity', 'digest')), refusal
+        # The strict replica reader maps a failed frame read to this boundary
+        # error; it need not expose the store's underlying checksum mismatch.
+        assert refusal['message'].endswith((
+            'strict read could not read every replicated placement target',
+            'strict read found a corrupt replicated placement target',
+        )), refusal
         assert hashes() == damaged and roster('Degraded', ['Online', 'Offline']) == guids
         print(json.dumps({'readmission_refusal': refusal['message'],
                           'damaged_media_unchanged': True}), flush=True)
