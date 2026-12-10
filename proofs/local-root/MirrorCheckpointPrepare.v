@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool.
+From Stdlib Require Import Bool List.
 
 (* One Pool owner over a complete, unchanged, direct raw mirror. A member
    reports sealed only after its strict barrier (including existing reclaim
@@ -65,3 +65,41 @@ Print Assumptions incomplete_batch_does_not_replace_predecessor.
 Print Assumptions cut_after_selection_recovers_the_prepared_successor.
 Print Assumptions lost_lagging_prepare_refuses_instead_of_rolling_back.
 Print Assumptions success_does_not_skip_selection_or_final_barrier.
+
+(* Local volume writeback can seal the complete immutable successor graph
+   (including the semantic volume root) once before the same selecting
+   checkpoint. An exact dependency has both member payloads and receipts
+   verified after its seal, or an exact already-durable immutable retry.
+   These observations assume one unchanged Pool owner. A failed stage may
+   leave unreachable records, not authority to change the selected root. *)
+Definition dependency_gate (sealed_a sealed_b : bool) (exact : list bool) :=
+  sealed_a && sealed_b && forallb (fun observed => observed) exact.
+
+Definition may_ack_volume sealed_a sealed_b exact a b first second final :=
+  dependency_gate sealed_a sealed_b exact && may_ack a b first second final.
+
+Theorem volume_ack_requires_all_dependencies_and_selection
+    sealed_a sealed_b exact a b first second final :
+  may_ack_volume sealed_a sealed_b exact a b first second final = true ->
+  sealed_a = true /\ sealed_b = true /\ Forall (fun x => x = true) exact /\
+  first = true /\ second = true /\ final = true /\
+  reopen BothSelected a b = Successor.
+Proof.
+  unfold may_ack_volume, dependency_gate. intros H.
+  apply andb_true_iff in H as [D R].
+  apply andb_true_iff in D as [Sealed Exact].
+  apply andb_true_iff in Sealed as [A B].
+  assert (All : Forall (fun x => x = true) exact).
+  { rewrite Forall_forall. exact (proj1 (forallb_forall _ _) Exact). }
+  apply success_does_not_skip_selection_or_final_barrier in R.
+  tauto.
+Qed.
+
+Theorem failed_dependencies_withhold_selection a b sealed_a sealed_b exact :
+  dependency_gate sealed_a sealed_b exact = false ->
+  (if dependency_gate sealed_a sealed_b exact then reopen BothSelected a b
+   else reopen NoSelection a b) = Previous.
+Proof. now intros ->. Qed.
+
+Print Assumptions volume_ack_requires_all_dependencies_and_selection.
+Print Assumptions failed_dependencies_withhold_selection.
