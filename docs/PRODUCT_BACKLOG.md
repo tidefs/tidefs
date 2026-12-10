@@ -1234,6 +1234,12 @@ Paired run log SHA-256:
 Integrated log SHA-256:
 `cabe98eaf1310222b6847dfbbaeaa9fb4a8f4f909a0fbf7279a8ca848d880e29`.
 
+**Taken — session three, mounted create-intent parent recovery:** verify
+and preserve the parent directory's change when replay restores a newly
+created inode after owner loss. Keep full `fsyncdir` publication, existing
+barriers, admission, and close/writeback behavior unchanged. This covers
+namespace create-intent records and replay, not Pool publication.
+
 Cold filesystem recovery now carries the exact inode and directory object
 keys already validated against the selected root. The first mounted sync
 can reuse them only when the current signed predecessor still admits the
