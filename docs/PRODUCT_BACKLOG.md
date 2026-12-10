@@ -1150,11 +1150,21 @@ and after clean export and read-only reopen. Failed seeks at EOF returned
 checks passed, including on the debug build at `f8732bcbd` with immutable
 extent-map retention. This does not qualify FIEMAP or hardware power loss.
 
-**Taken — session 926a, real S3 gateway on local ublk.** Run the signed
-VersityGW gateway outage and deferred mirror repair test on current
-Linux ublk. Verify use of the same block attachment, then distinguish
-member recovery from remote fallback. Fix only defects reproduced on
-this existing carrier; no remote authority or garbage collection claim.
+**Real S3 gateway outage and repair on an open ublk device.** With
+VersityGW 1.12.0 stopped, a synced overwrite installed two new local
+packs and retired the previous two. Restarting only the gateway repaired
+both missing mirrors without another write. After the test removed the
+local copies, the original direct descriptor and disk sequence returned
+exact bytes, including one verified signed S3 range read. A separate
+open of the local member after clean detach, with the gateway stopped,
+returned exact live and snapshot bytes. The local member remains
+canonical; recovery does not require the gateway. This does not test
+power loss, authoritative S3 placement, or removal of old remote objects.
+
+Regression `a5a4a9e84204` was built and run at identical non-backlog
+sources in `b021804a9ae5` on Linux `7.0.0-44-generic`. It requests raw CLI
+units and checks 49,152 verified bytes. Release CLI SHA-256:
+`a71f7af2477aa1de5b552735a4cf1e99e05bbc775ac787bbe4bbb3ffee682d6e`.
 
 **Optional S3 mirror and local pack installation.** On isolated Linux
 ublk (`7.0.0-44-generic`), a signed loopback endpoint held the second full
