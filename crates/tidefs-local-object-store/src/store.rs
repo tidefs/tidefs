@@ -236,6 +236,7 @@ const BLOCK_DATA_FORMAT_HEADER_SIZE: u64 = 80;
 /// Block-device format version.
 const BLOCK_DATA_FORMAT_VERSION: u32 = 2;
 const BLOCK_DATA_FORMAT_CHECKSUM_OFFSET: usize = 48;
+mod raw_framing_window;
 mod raw_inventory;
 mod raw_receipt_selection;
 mod raw_span;
@@ -1718,19 +1719,31 @@ impl LocalObjectStore {
         let mut next_sequence = next_sequence.max(1);
         let sealed_count = sealed.len();
         let mut cursor = active.start;
+        let mut window = (pool_bound && matches!(framing_read, RawPositionedIo::Recovery))
+            .then(raw_framing_window::Window::new);
         for (i, range) in sealed
             .into_iter()
             .chain([active.start..active.end.min(device_end)])
             .enumerate()
         {
             cursor = range.start;
+            if let Some(window) = &mut window {
+                window.clear();
+            }
+            let mut read = |dest: &mut [u8], offset| {
+                let exact = |dest: &mut [u8], at| framing_read.read_at(file, dest, at);
+                match &mut window {
+                    Some(window) => window.read_at(offset, dest, range.end, exact),
+                    None => exact(dest, offset),
+                }
+            };
             let mut next_header = None;
             while range.end.saturating_sub(cursor) >= RECORD_HEADER_LEN_U64 {
                 let header = match next_header.take() {
                     Some(header) => header,
                     None => {
                         let mut header = [0; RECORD_HEADER_LEN];
-                        framing_read.read_at(file, &mut header, cursor).map_err(|source| {
+                        read(&mut header, cursor).map_err(|source| {
                             io_error("read raw member record header", path, source)
                         })?;
                         header
@@ -1766,21 +1779,20 @@ impl LocalObjectStore {
                 };
                 let framed = match record.kind {
                     RecordKind::Put if pool_bound => Self::verify_bound_raw_put_footer(
-                        file,
                         path,
                         record,
                         cursor,
                         record_range,
                         Some(range.end),
                         &mut next_header,
-                        framing_read,
+                        &mut read,
                     ),
                     RecordKind::Put => Ok(()),
                     // A header is not a deletion: in particular, a torn
                     // reclaim tombstone must not clear an outstanding row.
                     RecordKind::Delete | RecordKind::Retire => {
                         Self::verify_raw_delete(
-                            file, path, location, record, header, record_range, framing_read,
+                            path, location, record, header, record_range, &mut read,
                         )
                     }
                 };
@@ -1901,14 +1913,13 @@ impl LocalObjectStore {
     // authenticity. PUT payloads are still authenticated through exact reads;
     // do not read and hash an entire member just to discover its frontier.
     fn verify_bound_raw_put_footer(
-        file: &File,
         path: &Path,
         record: RecordHeader,
         offset: u64,
         range: CheckedRecordRange,
         span_end: Option<u64>,
         next_header: &mut Option<[u8; RECORD_HEADER_LEN]>,
-        framing_read: RawPositionedIo,
+        read: impl FnMut(&mut [u8], u64) -> io::Result<()>,
     ) -> Result<()> {
         if record.format_version != RECORD_FORMAT_VERSION {
             return Err(StoreError::CorruptHeader {
@@ -1918,7 +1929,7 @@ impl LocalObjectStore {
             });
         }
         let (footer, paired_header) = read_raw_put_framing(
-            |dest, offset| framing_read.read_at(file, dest, offset),
+            read,
             range,
             span_end,
         )
@@ -11007,24 +11018,22 @@ impl LocalObjectStore {
             });
         }
         Self::verify_raw_delete(
-            &self.current_file,
             &self.root,
             location,
             record,
             header,
             range,
-            RawPositionedIo::Recovery,
+            |dest, offset| self.current_file.read_exact_at(dest, offset),
         )
     }
 
     fn verify_raw_delete(
-        file: &File,
         path: &Path,
         location: ObjectLocation,
         record: RecordHeader,
         header: [u8; RECORD_HEADER_LEN],
         range: CheckedRecordRange,
-        framing_read: RawPositionedIo,
+        mut read: impl FnMut(&mut [u8], u64) -> io::Result<()>,
     ) -> Result<()> {
         let bad_delete = || StoreError::CorruptHeader {
             segment_id: location.segment_id,
@@ -11043,7 +11052,7 @@ impl LocalObjectStore {
         }
         let trailer_offset = range.integrity_trailer_offset.ok_or_else(bad_delete)?;
         let mut tail = [0; RECORD_FOOTER_LEN + INTEGRITY_TRAILER_V2_LEN];
-        framing_read.read_at(file, &mut tail, range.footer_offset)
+        read(&mut tail, range.footer_offset)
             .map_err(|source| io_error("read raw delete footer and trailer", path, source))?;
         let (footer, trailer) = tail.split_at(RECORD_FOOTER_LEN);
         let footer = footer.try_into().unwrap();
