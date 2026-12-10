@@ -2431,6 +2431,10 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
+**Taken — detached overwrite across two holes (snajpagent):** admit one
+bounded FUSE overwrite spanning two verified holes on a single raw member.
+Keep the guarded fallback and preserve sparse zero writes.
+
 **Detached one-sided chunk overwrites:** bounded, same-size FUSE overwrites
 of one chunk's prefix or suffix can verify the predecessor under a read
 lease. On Linux root fsync completed during the held chunk receipt read
