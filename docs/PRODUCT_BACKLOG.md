@@ -776,8 +776,8 @@ not to a newer build or another carrier. No row qualifies a release yet.
 
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
-| Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), [sparse reopen after owner loss and offline snapshot rollback](#combined-installed-sparse-restore), one-member corruption repair on a mirror, [mounted quota refusal](#installed-filesystem-quota-and-nonvoting-block-learner), and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. [Secondary mount read-only checks on `b278c297`](#installed-four-carrier-recovery-cases). [Installed `5f11be9f`: named remount and quota refusal](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). | Close the matched FUSE performance gaps. On [`87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c), `generic/001` took 7.84× as long as ext4 RAID1 (limit 1.25×), and the [fixed source-tree slice on `58c3fd46`](#the-mirrored-archive-gap-remains-on-the-named-volume-build) took 20.35× as long as OpenZFS. The [near-full FUSE refill](#mounted-admission-after-replay-split) still fails on the installed path. Private tests recovered two exact replacements in both profiles; the third still fails. [Ordinary named virtiofs handoff](#ordinary-local-virtiofs-handoff) is unimplemented on the tested install; the passing pinned-worker reset is not a substitute. |
-| Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. [Read-only authority, cold span repair and mapped recovery](#local-and-clustered-recovery-on-the-same-installed-package) passed together on `eb03515e`. [Recreated clones, direct cross-leaf edits, and damaged-copy scrub](#one-installed-package-for-named-volumes-fuse-and-mirror-readmission) passed on `58c3fd46`. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the [combined `2927043d` build](#local-block-volume-and-shared-transaction-owner). [Guest handback and late receipt loss on `b278c297`](#installed-four-carrier-recovery-cases). [Selector-loss recovery and optional directory contention](#installed-selector-reader-and-capacity-cases). [Installed `5f11be9f`: selector and live/snapshot recovery](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). | The [matched ublk run on `87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c) reopened exactly but reached 39.79% of zvol throughput at 1.86× its p95 latency. [Shared prepare on `9c7a236f5`](#shared-prepare-for-mirrored-ublk) passed clean, crash, error and mixed FUSE/ublk recovery and cut backing flushes from 2,560 to 1,920 per 160 overwrites versus `da3fdeb72`. In the exact matched run it reached 50.42 vs 283.88 ops/s at 25.86 vs 5.93 ms p95. A [later two-member loop comparison](#shared-prepare-for-mirrored-ublk) at `cfa6b9f0` cut backing flushes from 1,920 to 1,600 but reached only 19.78% of zvol throughput at 3.98× its p95 latency. These are separate comparisons on different builds and host loads. |
+| Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), [sparse reopen after owner loss and offline snapshot rollback](#combined-installed-sparse-restore), one-member corruption repair on a mirror, [mounted quota refusal](#installed-filesystem-quota-and-nonvoting-block-learner), and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. [Secondary mount read-only checks on `b278c297`](#installed-four-carrier-recovery-cases). [Installed `5f11be9f`: named remount and quota refusal](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). | Close the matched FUSE performance gaps. The [default package still serializes the second manifest receipt](#default-package-second-manifest-receipt). On [`87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c), `generic/001` took 7.84× as long as ext4 RAID1 (limit 1.25×), and the [fixed source-tree slice on `58c3fd46`](#the-mirrored-archive-gap-remains-on-the-named-volume-build) took 20.35× as long as OpenZFS. The [near-full FUSE refill](#mounted-admission-after-replay-split) still fails on the installed path. Private tests recovered two exact replacements in both profiles; the third still fails. [Ordinary named virtiofs handoff](#ordinary-local-virtiofs-handoff) is unimplemented on the tested install; the passing pinned-worker reset is not a substitute. |
+| Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. [Read-only authority, cold span repair and mapped recovery](#local-and-clustered-recovery-on-the-same-installed-package) passed together on `eb03515e`. [Recreated clones, direct cross-leaf edits, and damaged-copy scrub](#one-installed-package-for-named-volumes-fuse-and-mirror-readmission) passed on `58c3fd46`. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the [combined `2927043d` build](#local-block-volume-and-shared-transaction-owner). [Guest handback and late receipt loss on `b278c297`](#installed-four-carrier-recovery-cases). [Selector-loss recovery and optional directory contention](#installed-selector-reader-and-capacity-cases). [Installed `5f11be9f`: selector and live/snapshot recovery](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). [Installed `ea8bb283`: index growth and checkpoint retry](#installed-index-growth-checkpoint-retry-and-edit-reply-cuts). | The [matched ublk run on `87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c) reopened exactly but reached 39.79% of zvol throughput at 1.86× its p95 latency. [Shared prepare on `9c7a236f5`](#shared-prepare-for-mirrored-ublk) passed clean, crash, error and mixed FUSE/ublk recovery and cut backing flushes from 2,560 to 1,920 per 160 overwrites versus `da3fdeb72`. In the exact matched run it reached 50.42 vs 283.88 ops/s at 25.86 vs 5.93 ms p95. A [later two-member loop comparison](#shared-prepare-for-mirrored-ublk) at `cfa6b9f0` cut backing flushes from 1,920 to 1,600 but reached only 19.78% of zvol throughput at 3.98× its p95 latency. These are separate comparisons on different builds and host loads. |
 | Clustered mounted filesystem | [Installed `b278c297`](#installed-four-carrier-recovery-cases) refused minority read, write, and sync, and recovered the exact selected edits on all three original members after cold and warm lost-reply cuts. [Mounted capacity refusal and smaller-voter catch-up](#installed-selector-reader-and-capacity-cases). [Installed `5f11be9f`: warm reply withheld on the original connection](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). | Repeat capacity, replay, and fencing across the supported roster on the accepted build. The [revised warm-cut fixture](#integrated-recovery-pass-and-open-transport-cases) verified the same connection across three runs on two installed builds; repeat on the accepted revision. The [overwrite diagnostic](#clustered-fuse-overwrite-openzfs-reference) is well below its OpenZFS reference; repeat with equivalent durability and topology for acceptance. |
 | Clustered block volume | [Installed `eb03515e`](#local-and-clustered-recovery-on-the-same-installed-package) used the deployment-based ublk reader to recover every block in the 8- and 1,024-block runs after all voters restarted. [Installed `b278c297`](#installed-four-carrier-recovery-cases) distinguished a lone voter’s unconfirmed attachment from committed busy and repeated the same-descriptor writer failover and the 1,024-block RXE recovery. [Direct Linux writer and voter-hosted RXE reader failover](#installed-direct-linux-ublk-failover) passed on `18577b24`. The [maintenance hold and exact resume](#integrated-filesystem-block-and-administration-checks) passed independently on `d3473f85`. The [nonvoting learner](#installed-filesystem-quota-and-nonvoting-block-learner) passed on `3034212a`. [Same-attempt RXE reader retry](#installed-selector-reader-and-capacity-cases). [Installed `5f11be9f`: two cold RXE runs and interrupted promoted-voter rebuild](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). | Repeat sustained I/O and leader/route-loss tests on the accepted build. The [combined `9021ffb4` run](#integrated-recovery-pass-and-open-transport-cases) reproduced a cold RXE `EIO` after all voters restarted. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
 
@@ -786,6 +786,47 @@ recovery cuts, and the applicable [performance results](TEST_SIGNAL_POLICY.md#pe
 for the final shipped revision. Name the cut: owner termination, VM loss, and
 physical power loss are distinct. A refusal test does not qualify support for
 the refused operation. The detailed runs below identify the tested revisions.
+
+### Installed index growth, checkpoint retry, and edit-reply cuts
+
+The default Nix install from `tidefs/tidefs@ea8bb283471d9ce4362b004d3c55441c43834f24`
+passed these independent checks on Linux `7.0.0-44-generic`:
+
+- **Local block:** After an acknowledged flush grew the native index, a VM
+  cut and a later independent reopen recovered all 2,048 blocks, including
+  holes. In a separate cut with an acknowledged intent still pending, cold
+  ublk replay selected the grown root and the native read-only device returned
+  the same 2,048 blocks. Each of two injected checkpoint read errors left the
+  original ublk device usable for retry. The omission and predecessor-read
+  arms each verified 4,096 synced overwrites and exact live and snapshot data
+  after VM loss. The two-member arm cut between inventory selections, resumed
+  with different member epochs, and verified the same live and snapshot
+  data after another cut.
+- **Clustered FUSE:** A cold control and a warm reply cut returned `EIO` and
+  recovered the exact committed edits on all three original voters, then on a
+  replacement writer with committed grant return. The warm arm withheld the
+  second reply on the first edit's TCP connection. The fixture now binds its
+  flow verdict to the cut that selected the leader. A focused packet check
+  reproduced the previous overwrite of that verdict and verified both flow
+  outcomes after the correction.
+- **Local FUSE:** The default package did **not** reproduce the [second
+  manifest receipt overlap](#default-package-second-manifest-receipt). Both
+  tested builds reopened with exact contents after releasing the read. The
+  split is a package configuration gap, not evidence of data loss.
+
+The index and retry models passed `rocq check`; the fixture model only
+checks that later candidate replies cannot replace the selected verdict.
+Neither proves the Linux implementation or substitutes for the runtime tests.
+These checks do not qualify physical power loss or the performance gate.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed `tidefsctl` | `c49c1ae78d36ab9a34570195e1ecc7b511fbfa628bdfef53da8da712d9911655` |
+| Native module | `efd93cafda5c01f37153b66b2ed9c2c4a20c27cee12baf906077e3f2d74d5527` |
+| Local block qualification | `d0cec22bca5b7c47fc778526d2f406392ad1604325ee949810e16b4aad6893a5` |
+| Native and retry model check | `32c47c04e9fab6520dae3fcb854ccd9ea1dc38945ea3eb4753b297c6ea0e7dd6` |
+| Clustered FUSE qualification | `cf4f0dd832ee758261f0600326482e6954a8622e57b7d9d60a957aaac7b339dc` |
+| First-cut witness model check | `a0276a286b461cc3e2b052f22f338975ab59d0197aa48915c5f209dd6e649195` |
 
 ### Repeated cold RXE and selector recovery on one installed build
 
@@ -2314,6 +2355,22 @@ read lease. A mismatch falls back to the strict guarded read. On Linux root
 fsync completed during the held second receipt read for a two-chunk overwrite;
 the matched `9eccad719` baseline waited. Exact overwrite and sparse reopen
 checks passed. Chunk receipt selection and final publication remain guarded.
+
+<a id="default-package-second-manifest-receipt"></a>
+
+**The default package still serializes the second receipt.** Independent
+Linux runs of the default Nix installs from `tidefs/tidefs@5f11be9f` and
+`tidefs/tidefs@ea8bb283` held the second read of the same manifest receipt
+for a two-chunk overwrite. The disjoint root `fsync` waited in both runs;
+both reopened with exact bytes. Stack traces put both reads in the guarded
+FUSE `FLUSH` path. The default package selects `tidefs-local-filesystem/full`,
+which enables `policy-observation`. `allows_detached_file_encoding` excludes
+that configuration. Do not count the narrower build's overlap as a default
+package gain. Session four will check whether the observer can retain its
+accounting contract with detached preparation, then recheck the installed
+package and matched workload; removing the guard is not an acceptance test.
+Held-read run: `bc1ddc7dc7e41ca96dc43d5bff255a99d3295b0be199356e786f2bbc81f70050`.
+Stack attribution and exact reopen: `0728d86b20e86ed80e8ad307fce9b81ecbb7ca80ba4e124a0a1a37eeada39a97`.
 
 **Detached first FUSE manifest receipt verification:** on one raw member,
 pin the exact predecessor and receipt locations under the Pool owner and
