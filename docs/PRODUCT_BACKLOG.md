@@ -7082,6 +7082,13 @@ evidence manifest SHA-256
 The guest evidence ref `integration/evidence-foreground-loop-overlap` pins
 the test source (`46ae77397`), and b851 `loop-import.cfn1tq` retains both logs.
 
+**Taken — release integration (b851), real-loop replacement with a sibling.**
+Extend the adjacent case in `validation/loop-lifecycle-overlap`: refuse
+replacement of a disjoint member while a distinct filesystem is mounted,
+with no image, roster, or data change. Unmount just that filesystem and
+require the same owner to accept the same candidate. This covers the test,
+not the operator lifecycle implementation or the single-root fix.
+
 **Real-loop lifecycle gate now uses supervised import.** The offline
 package archived at `7413d8465` passed all three rebuild cases on Linux
 `7.0.0-44-generic`: overlap with the survivor refused unchanged; an adjacent
