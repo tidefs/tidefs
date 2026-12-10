@@ -2376,12 +2376,21 @@ repeated the mounted error checks and both exact read passes. The
 16,384-file stock comparison and the aligned file-sync comparison
 both remain short of the OpenZFS target.
 
-**Taken — session eight, one strict barrier for a new pending reclaim row.**
-Check whether the existing strict Store barrier can also cover one fresh,
-non-authorizing reclaim row on the default single-member mount. Keep the
-placement receipt, scan tail, member sync and exact row readback. Leave
-replacement evidence, removals, selector changes and other carriers on the
-existing path. Exercise the file fsync boundary and failures before shipping.
+**Keep the serial strict barrier for fresh reclaim rows.** A local
+prototype kept the strict member `fsync` and exact readback, moving the
+barrier into the append of one previously absent row without replacement
+evidence. On the 128-file Linux 7.0 slice, with `fsync` before each close,
+it removed 127 member `fdatasync` calls (1,571 to 1,444) and kept all 268
+member `fsync` calls. Injected failures in the pending row payload write
+and its member `fsync` both reached file `fsync` as `EIO`. The previously
+synced guard survived both immediate owner kills; the refused target was
+visible on both fresh mounts. This was not a power-cut test.
+
+Three untraced pairs all verified 135 paths and 631,857 bytes twice after
+immediate owner loss. Median time through file and directory sync was
+3.070 s before and 3.024 s with the prototype. The runs overlap, so the
+change stays off `master`. It does not address the stock tar close barrier.
+Six-arm log SHA-256: `8a90a4534fb2e928e5acb61e1c42a286e68883f868d123173b175ad0b1f764f5`.
 
 **Reuse the verified selector barrier for ordinary singleton roots.**
 After the root and its dependencies are written, the Pool reuses the second
