@@ -12978,6 +12978,11 @@ The runtime remains private. This validates overlap for a committed file
 beside a new-file append on direct 2+1 members, not concurrent allocator
 ownership, degraded EC reads or matched OpenZFS performance.
 
+**Taken — snajpagent, hosted layout-only reads:** complete inline ranges
+and fully sparse ranges from the checked hosted layout without rereading
+it on the owner. Use real sparse FUSE writes and reopen as the primary
+carrier check; keep inline coverage distinct from ordinary writes.
+
 **Hosted EC manifest, private candidate:** clean read-only 2+1 imports
 fetch the bounded content layout through the host read lane before posting
 chunks. Holding the manifest no longer blocked unrelated same-mount reads.
