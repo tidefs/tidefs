@@ -2189,7 +2189,7 @@ impl tidefs_vfs_engine::DeferredFileSync for PendingMountedSync {
             Ok(true) => (),
         }
         let phase = self.phase.take().unwrap();
-        let outcome = self.owner.scoped_file_change(false, |owner| {
+        let outcome = self.owner.scoped_file_change_with_checkpoint(self.owner.lock_selected(), false, |next: &Option<MountedSyncPhase>| next.is_none(), |owner| {
             let result = (|| {
                 match phase {
                     MountedSyncPhase::Select(commit) => {
@@ -2214,7 +2214,6 @@ impl tidefs_vfs_engine::DeferredFileSync for PendingMountedSync {
                         owner.record_inode_sync_outcome(inode, started, done)?;
                     }
                 }
-                owner.serve_raw_file_checkpoint();
                 Ok(None)
             })();
             if result.is_err() { owner.arm_mutation_reopen_fence(); }
@@ -3124,6 +3123,16 @@ impl SharedPoolDatasetOwner {
         preserve_view: bool,
         f: impl FnOnce(&mut PoolDatasetOwner) -> Result<T>,
     ) -> Result<T> {
+        self.scoped_file_change_with_checkpoint(owner, preserve_view, |_| synchronized_file, f)
+    }
+
+    fn scoped_file_change_with_checkpoint<T>(
+        &self,
+        owner: MutexGuard<'_, PoolDatasetOwner>,
+        preserve_view: bool,
+        synchronized_file: impl FnOnce(&T) -> bool,
+        f: impl FnOnce(&mut PoolDatasetOwner) -> Result<T>,
+    ) -> Result<T> {
         let mut owner = SharedPoolOwnerGuard { owner, open_reads: &self.open_file_reads };
         if self.attached && !preserve_view {
             let mut views = self.open_file_reads.lock().unwrap();
@@ -3136,10 +3145,10 @@ impl SharedPoolDatasetOwner {
             self.open_file_reads.lock().unwrap().fill(None);
         }
         let result = f(&mut owner.owner);
-        if result.is_err() {
-            self.open_file_reads.lock().unwrap().fill(None);
-        } else if synchronized_file {
-            owner.serve_raw_file_checkpoint();
+        match &result {
+            Err(_) => self.open_file_reads.lock().unwrap().fill(None),
+            Ok(value) if synchronized_file(value) => owner.serve_raw_file_checkpoint(),
+            Ok(_) => (),
         }
         result
     }
