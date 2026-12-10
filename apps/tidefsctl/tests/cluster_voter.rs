@@ -457,6 +457,64 @@ fn cli_command() -> Command {
 }
 
 #[test]
+fn deployment_generation_publishes_only_complete_public_inputs() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let config = Config::setup(dir.path());
+    let report = dir.path().join("seed-report.json");
+    fs::write(&report, serde_json::json!({
+        "pool_id": "12".repeat(16), "dataset_id": "34".repeat(16),
+        "root": "56".repeat(32), "volume_bytes": 64 << 20,
+    }).to_string()).unwrap();
+    let generate = |out: &Path, slots: [usize; 3], service: &str| {
+        let mut cmd = cli_command();
+        cmd.args(["cluster", "volume-create-deployment"]).arg(out)
+            .args(["--volume", "test", "--seed-report"]).arg(&report)
+            .arg("--ca").arg(dir.path().join("root.der"));
+        for i in slots {
+            cmd.args(["--voter", &(i + 1).to_string(), &config.address[i].to_string(), "localhost"])
+                .arg(dir.path().join(format!("leaf-{}.der", i + 1)))
+                .args([&config.service[i].to_string(), "localhost"])
+                .arg(dir.path().join(if i == 0 { service.to_owned() } else { format!("leaf-{}.der", i + 4) }));
+        }
+        cmd.args(["--writer", &"19".repeat(16)]).arg(dir.path().join("leaf-7.der"))
+            .args(["--reader", &"39".repeat(16)]).arg(dir.path().join("leaf-9.der"))
+            .output().unwrap()
+    };
+    let success = |output: std::process::Output| {
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    };
+    let bundle = dir.path().join("deployment");
+    success(generate(&bundle, [2, 0, 1], "leaf-4.der"));
+    let document = bundle.join("deployment.toml");
+    let original = fs::read(&document).unwrap();
+    let other = dir.path().join("copied-deployment");
+    success(generate(&other, [0, 1, 2], "leaf-4.der"));
+    assert_eq!(fs::read(other.join("deployment.toml")).unwrap(), original);
+    let copied: Vec<_> = fs::read_dir(&other).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(copied.len(), 10);
+    assert_eq!(fs::read(other.join("voter-1-consensus.der")).unwrap(),
+        fs::read(dir.path().join("leaf-1.der")).unwrap());
+    success(config.volume_command(&other.join("deployment.toml"), 1, 4).arg("--check").output().unwrap());
+    for (name, slots, service, reason) in [
+        ("duplicate-slot", [0, 0, 2], "leaf-4.der", "slots 1, 2 and 3 exactly once"),
+        ("duplicate-pin", [0, 1, 2], "same-key.der", "TLS public keys must be distinct"),
+        ("private-input", [0, 1, 2], "key-4.der", "cluster volume-create-deployment:"),
+    ] {
+        let out = dir.path().join(name);
+        let failure = generate(&out, slots, service);
+        let error = String::from_utf8_lossy(&failure.stderr);
+        assert!(!failure.status.success() && error.contains(reason), "{error}");
+        assert!(!out.exists());
+    }
+    assert!(!generate(&bundle, [0, 1, 2], "leaf-4.der").status.success());
+    assert_eq!(fs::read(&document).unwrap(), original);
+    assert!(fs::read_dir(dir.path()).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".volume-deployment-")));
+}
+
+#[test]
 fn block_credentials_are_local_and_never_overwrite_an_identity() {
     use std::os::unix::fs::PermissionsExt;
 
