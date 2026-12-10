@@ -1480,6 +1480,24 @@ recovered the slice exactly twice. Leave admission policy unchanged.
 Trace summary SHA-256:
 `7c5a46b40436d0515fa3d8f0b60f942286b164630297556fd35a601e336ccee2`.
 
+**Taken — session eight, seal ordinary singleton filesystem publication.**
+Test one verified immutable dependency seal for transaction metadata and the
+new typed root on healthy default FUSE. Work in the local filesystem
+publisher and existing Pool dependency path; keep admission and reservation
+checks, exact readback, both selector syncs, and post-publication duties.
+Leave pressured refill, overwrite intent, mirror/EC, and VM-cut work with
+their owners. If the combined plan cannot preserve the existing admission
+and error boundary, keep the separate seals.
+
+On installed `230a2d4f`, TideFS took 5.021 s through 128 file `fsync`s and
+eight directory `fsync`s versus OpenZFS 0.414 s (medians of three alternating
+runs on each). All six runs verified 135 paths and 631,857 bytes twice.
+TideFS used owner loss and OpenZFS used clean export/import, after timing.
+In a separate lossless trace, 127 of 128 file syncs made 21 member sync
+calls; filesystem-state publication accounted for 2.358 of the 3.972 s
+inside member sync calls. This motivates testing the dependency seal; it is
+not a result for the full archive or a matched crash comparison.
+
 **Reuse the verified selector barrier for ordinary singleton roots.**
 After the root and its dependencies are written, the Pool reuses the second
 selector sync only if this publication selected the receipt at the current
