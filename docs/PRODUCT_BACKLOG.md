@@ -431,10 +431,27 @@ owner recovers the acknowledged live and snapshot bytes. The transition adds
 exact pair reads before selector overwrite; it adds no layout bit or durable
 wait. `RawCheckpointActivation.v` checks the paired-witness rule.
 
-**Taken — session 926a, raw span successor witness.** On ordinary named
-Linux ublk, lose the first new raw span selector during the second sync.
-Check the live completion, exact paired authority and independent cold
-recovery. No receipt publication, replay sizing, or disk format change.
+**A raw span transition verifies both new selectors before allowing writes.**
+On ordinary named Linux ublk, the old release build completed a write and
+flush after the first new span selector was erased during the second
+selector sync. The fix rereads the first copy after the second sync and
+verification. It adds one positioned read only on span transition, without
+adding a barrier or changing the format. The existing Store and Pool fences
+prevent further mutation when the final pair cannot be verified.
+
+Runtime `76f3451d852f` and regression `022ae652e691` were tested from the
+identical non-backlog source tree `a08270711be9`. The new Linux KVM arm
+returned `EIO` on the flush, kept the original attachment and earlier pages
+readable, and fenced later writes and flushes. After `SIGKILL` of QEMU the
+first selector was still erased, the mate held generation 2, and a fresh
+boot recovered the previously acknowledged live pages and snapshot exactly.
+The cold span repair, receipt-pair fence, and separate 4,096-write live reuse
+and cold recovery arms passed, as did 5 activation and 31 raw checkpoint
+checks. CLI SHA-256
+`b06e4998ec74362a1e846d3f7114b24d06fabcd7fc88ab0e83fe8c6761111c48`;
+new cut/recovery log SHA-256
+`c66aeb6c9f830685db46f1fa775f2b8590d4e2c8e3481a4e8f3d2d4151b7c269`.
+This is not physical power-cut or performance qualification.
 
 **Cold raw span selector repair rechecks its survivor.** The ordinary named
 ublk owner previously retained authority from cold recovery: after one selector
