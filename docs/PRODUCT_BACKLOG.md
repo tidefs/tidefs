@@ -10,12 +10,33 @@ checks the release before publication, a surviving file across child creation,
 and exact state after export/reopen. The accounting and admission paths are
 unchanged.
 
-**Taken — release integration (b851), secondary FUSE access authority.**
-Check that `filesystem set access.readonly` cannot leave a mounted secondary
-filesystem writable under stale authority. Cover the target and its
-ancestor, refusal while attached, and successful change after unmount.
-Scope: ordinary mounted local FUSE; not the native, guest, or clustered
-carriers.
+**FUSE refuses live read-only changes on every attached filesystem.**
+Installed `tidefs/tidefs@453ace176222f5a4f4e76ecfb4c29424286a09db` accepted
+`access.readonly=on` on a mounted child and on its unmounted parent, then
+let the child's open writer sync new bytes. On installed
+`tidefs/tidefs@9117d0baffc599c274f3328010a60f9e7e6f5456`, the owner refused both changes and
+kept the old property and writer valid. It also refused to disable or clear
+read-only while mounted. A same-prefix unrelated path was unaffected.
+After detach, changing the property worked. Fresh and cold mounts honored
+it (`EROFS`) and retained the exact synced bytes. Clearing it after detach
+restored write access. The same package passed the named ublk read-only
+fixture through both mounted and standalone owners.
+
+The owner now checks both the selected and parked engines under the Pool
+lock. Coq 8.20.1 checked
+[`publication_preserves_all_attachment_authority`](../proofs/local-root/MountedFilesystemAccess.v)
+without assumptions beyond the model. The landed change differs from the
+installed source by formatting only on the tested paths. See the [FUSE
+fixture](../validation/local-fuse-access/README.md). This does not qualify
+native, guest, or clustered carriers.
+
+| Exact default Nix install, Linux `7.0.0-44-generic` | Digest |
+| --- | --- |
+| Source archive SHA-256 | `50dcc5a149f16fc4970e2ec9b87fff0807f86edd5b4ec7f93acc6a5905e5037a` |
+| CLI SHA-256 | `e172c34b0f39787e49f13bf7c55dceb193377c1de60e1289ac849ee26b707f47` |
+| Workspace NAR | `sha256-294qqHx/LL8eObfwol7pOYomhOL+RXyzPoCfDkS2qSw=` |
+| Candidate evidence SHA-256 | `a996db77c5d11c2617fff4e5ce7330afa81ce6d662069c9b4ec20bdb26e40a30` |
+| Negative-control evidence SHA-256 | `2c52eddf4670401becc00c23f989e96d379290257ccd76a4184cb6e11b751d1a` |
 
 **Local volume snapshots receive fresh IDs on same-name recreation.**
 Installed `tidefs/tidefs@0aaa1935b0a5298437d7660e18305f24e7b726ea` reused one GUID
