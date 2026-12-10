@@ -315,6 +315,26 @@ static void volume_sibling(const char *operation, const char *path, const char *
     CHECK(close(fd) == 0);
 }
 
+static void volume_sparse_batch(const char *path, const char *peer, int write)
+{
+    const off_t stride = 1024 * 1024;
+    int fd = open(path, (write ? O_RDWR : O_RDONLY) | O_DIRECT | O_NOFOLLOW);
+    int sibling = open(peer, (write ? O_RDWR : O_RDONLY) | O_DIRECT | O_NOFOLLOW);
+    CHECK(fd >= 0 && sibling >= 0);
+    // Keep an unrelated claim outstanding while the sparse batch is admitted.
+    map_page(sibling, 0, 0xc3, write);
+    for (unsigned i = 0; i < 512; ++i)
+        map_page(fd, i * stride, 1 + i % 251, write);
+    if (write) {
+        CHECK(fsync(fd) == 0);
+        CHECK(fsync(sibling) == 0);
+    }
+    map_page(fd, FRAME, 0, 0);
+    map_page(fd, 512 * stride, 0, 0);
+    map_page(sibling, FRAME, 0, 0);
+    CHECK(close(fd) == 0 && close(sibling) == 0);
+}
+
 static void volume_fence(const char *phase, const char *path)
 {
     int fd = open(path, O_RDWR | O_DIRECT);
@@ -491,7 +511,11 @@ int main(int argc, char **argv)
         map_page(9, 0, next, 1);
         map_page(9, 8 * FRAME, next + 1, 1);
         CHECK(fsync(9) == 0);
-    } else if (strncmp(argv[1], "volume-sibling-", 15) == 0 && argc == 4)
+    } else if (strcmp(argv[1], "volume-sparse-batch-write") == 0 && argc == 4)
+        volume_sparse_batch(argv[2], argv[3], 1);
+    else if (strcmp(argv[1], "volume-sparse-batch-check") == 0 && argc == 4)
+        volume_sparse_batch(argv[2], argv[3], 0);
+    else if (strncmp(argv[1], "volume-sibling-", 15) == 0 && argc == 4)
         volume_sibling(argv[1], argv[2], argv[3]);
     else if (strcmp(argv[1], "volume-fence-signal-held") == 0 && argc == 3) {
         int flags = fcntl(9, F_GETFL);

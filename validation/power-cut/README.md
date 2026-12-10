@@ -497,6 +497,13 @@ member sync. Both foreground commands must report the error, and the Pool
 label must remain `ACTIVE`. A fresh guest must read the previously synced
 bytes from both volumes and stop cleanly.
 
+Use `--ordinary-ublk-siblings space` to hold an unsynced sibling write
+while writing one 4 KiB page in each of 512 map leaves on an 8 MiB Pool.
+Sync both volumes, kill QEMU after both syncs return, then read all written
+pages and the zero guards on a fresh boot. The Pool must export cleanly.
+This tests sparse write admission and sibling reservation isolation, not
+sustained space reuse or performance.
+
 ## Pending host requests across owner loss
 
 ```sh

@@ -592,8 +592,8 @@ def main():
                        help='recover a real local Pool owner after Linux reuses its PID')
     modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked'),
                        help='kill a standalone named ublk owner before disk publication')
-    modes.add_argument('--ordinary-ublk-siblings', choices=('recover', 'close-error'),
-                       help='serve two named volumes through a standalone owner and recover after owner loss')
+    modes.add_argument('--ordinary-ublk-siblings', choices=('recover', 'close-error', 'space'),
+                       help='check standalone sibling recovery, close error, or sparse write admission')
     modes.add_argument('--ordinary-ublk-status', choices=('busy', 'blocked'),
                        help='check live status during a held standalone member sync')
     modes.add_argument('--ordinary-ublk-map', action='store_true',
@@ -931,8 +931,13 @@ def main():
     if opts.ordinary_ublk_siblings:
         disk = dst / 'singleton.raw'
         with disk.open('xb') as image:
-            image.truncate(128 << 20)
-        if opts.ordinary_ublk_siblings == 'close-error':
+            image.truncate((8 if opts.ordinary_ublk_siblings == 'space' else 128) << 20)
+        if opts.ordinary_ublk_siblings == 'space':
+            boot(opts, 'volume-fence-siblings-space-cut', disk,
+                 cut_when=('M2:standalone-sparse-batch-acked',))
+            boot(opts, 'volume-fence-siblings-space-reopen', disk,
+                 expect=('M2:standalone-sparse-batch-cold-exact',))
+        elif opts.ordinary_ublk_siblings == 'close-error':
             boot(opts, 'volume-fence-siblings-fault', disk,
                  expect=('M2:mixed-drain-member-sync-injected ',
                          'M2:standalone-sibling-close-failure-active'))

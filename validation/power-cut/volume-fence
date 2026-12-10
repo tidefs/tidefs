@@ -403,11 +403,13 @@ startup-*)
     if [ "$cut" != blocked ]; then check_startup after-start; fi
     exit 0
     ;;
-siblings-loss|siblings-final|siblings-fault|siblings-fault-reopen)
+siblings-loss|siblings-final|siblings-fault|siblings-fault-reopen|siblings-space-cut|siblings-space-reopen)
     sibling="$pool/sibling"
-    if [ "$phase" = siblings-loss ] || [ "$phase" = siblings-fault ]; then
+    if [ "$phase" = siblings-loss ] || [ "$phase" = siblings-fault ] || [ "$phase" = siblings-space-cut ]; then
+        size=8388608
+        if [ "$phase" = siblings-space-cut ]; then size=1073741824; fi
         tidefsctl pool create "$pool" --no-mount --devices /dev/vda
-        tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
+        tidefsctl volume create "$volume" --size "$size" --devices /dev/vda
         tidefsctl volume create "$sibling" --size 8388608 --devices /dev/vda
     fi
     attach_sibling() {
@@ -436,6 +438,20 @@ siblings-loss|siblings-final|siblings-fault|siblings-fault-reopen)
     attach
     ! mounted
     case "$phase" in
+    siblings-space-cut)
+        attach_sibling
+        m2-consumer volume-sparse-batch-write /dev/ublkb0 "$disk"
+        echo M2:standalone-sparse-batch-acked
+        while :; do $bb sleep 30; done
+        ;;
+    siblings-space-reopen)
+        attach_sibling
+        m2-consumer volume-sparse-batch-check /dev/ublkb0 "$disk"
+        kill -TERM "$owner"; wait "$child"; wait "$owner"
+        [ ! -e /dev/ublkb0 ]; [ ! -e "$disk" ]
+        tidefsctl pool scan --devices /dev/vda | $bb grep -q 'pool_state=EXPORTED'
+        echo M2:standalone-sparse-batch-cold-exact
+        ;;
     siblings-loss)
         attach_sibling --devices /dev/vda
         [ "$disk" != /dev/ublkb0 ]
