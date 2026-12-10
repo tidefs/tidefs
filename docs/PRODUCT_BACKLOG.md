@@ -3129,6 +3129,11 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, ordinary FUSE write-through first chunk:** test the
+non-`O_DIRECT` carrier against the detached append. Preserve ordinary
+adapter dirty-range and cache reconciliation, and leave negotiated
+kernel writeback-cache and buffered-close batching unchanged.
+
 **Detached first-chunk manifest append, private candidate:** Linux FUSE
 runtime `65b823c8a` carried the body locator, its receipt, the manifest,
 and its receipt on one delegated append ticket. Holding this write let a
