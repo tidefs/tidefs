@@ -5497,6 +5497,10 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, handle registration during selector wait:** qualify
+ordinary nontruncating writable `open()` without permitting a publication or
+truncation. Verify exact mounted recovery and rerun the unchanged workload.
+
 **Hosted singleton selector timing, failed workload gate:** enabling the
 private continuation caused ordinary nontruncating writable `open()` to
 return `EAGAIN` in four of four four-client attempts; disabling it on the
