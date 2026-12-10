@@ -6542,12 +6542,11 @@ times, so these counts do not measure untraced media cost. Repeated
 addresses alone do not prove that a read is redundant. Trace summary
 SHA-256: `c809ccda07ad8bb23f072dd3f9145253b1c940d8f1dba5802686ece12f57d4e2`.
 
-**Taken — snajpagent, shared prepare for the ordinary singleton FUSE
-checkpoint:** test whether the bounded filesystem dependency batch and
-the canonical root can use the existing shared prepare barrier. Preserve
-held Data credit, both selector barriers, and the final scoped sync.
-Leave overwrite acknowledgement, replay split, and idle retirement to
-their existing owners.
+**Shared prepare for the ordinary singleton FUSE checkpoint.** When
+the existing quote funds a bounded filesystem dependency batch and its
+canonical root, try one verified prepare for both. A clean refusal keeps
+the separate prepares; an uncertain append requires reopen. Held Data
+credit, both selector barriers, and the final scoped sync are unchanged.
 
 Two scoped Linux FUSE traces attributed 88% of member reads during
 `fsync` to selected reclaim-page verification. A private trial widened
@@ -6572,6 +6571,18 @@ against syscalls; all three runs reopened with the exact bytes. This
 identifies an opportunity to share a prepare barrier, not permission to
 remove a selector or final acknowledgement barrier. Summary SHA-256:
 `9a7b104da4fc560c0c2fe9d96ccdb97607b6e86a342e2e4bada01e235faa9c98`.
+
+On Linux FUSE, the shared prepare removed exactly one member `fdatasync`
+in each of 64 measured file syncs. Two process cuts before and after
+selection withheld acknowledgement; read-only and writable imports
+recovered the exact predecessor and successor respectively. In three
+matched pairs against `b68f6e0e0`, mixed batch medians were 10.88 and
+8.69 seconds, and write plus `fsync` p95 medians were 342 and 333 ms.
+One pair was slower with shared prepare, so these runs do not establish
+a reliable tail-latency win. All six mixed runs and four no-overwrite
+controls reopened exactly. This is not a power-loss test or an OpenZFS
+parity result. Matched run log SHA-256:
+`44977190a979a0cc7931b09ec5e7ec5da835e38d40d6d818b4ad1807b1b2ad11`.
 
 **The mounted path that rebake would share misses the OpenZFS gate.**
 Release `tidefs/tidefs@acb41b073` and OpenZFS ran the same 64 pairs of a

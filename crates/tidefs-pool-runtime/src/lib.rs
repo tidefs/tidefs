@@ -1518,6 +1518,28 @@ impl PoolRuntime {
         if !self.pool.can_append_combined_filesystem_checkpoint(&entries, len, protected)? {
             return Ok(false);
         }
+        // The filesystem quote funds these exact dependencies and the
+        // checkpoint without spending any held Data credit. Keep this owner
+        // through shared preparation; a clean refusal still uses the
+        // protected publisher, and an attempted write must never fall back.
+        let mut started = false;
+        match self.pool.try_put_canonical_root_with_shared_dependencies(
+            &entries, len, protected, &mut started, &mut || {}, |frontiers| {
+                next.member_next_records = frontiers;
+                encode_pool_root(&next)
+            },
+        ) {
+            Ok(true) => {
+                self.finish_root_publication(next, len, true)?;
+                return Ok(true);
+            }
+            Ok(false) => {}
+            Err(error) if started => {
+                self.publication_requires_reopen = true;
+                return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
+            }
+            Err(error) => return Err(error.into()),
+        }
         self.publish_root_with_required_dependencies(next, &entries, Some(protected))?;
         Ok(true)
     }
