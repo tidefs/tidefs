@@ -61,6 +61,13 @@ const VOLUME_RECLAIM_HANDOFF_LIMIT: usize = 1024;
 const MAX_VOLUME_RECLAIM_PLAN_KEYS: usize = 1_000_000;
 const MAX_PENDING_VOLUME_RECLAIM_PLANS: usize = 4096;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BlockDeviceOpenMode {
+    Writable,
+    ReadOnly,
+    StandaloneVolumeProbe,
+}
+
 /// Stable root-filesystem identity shared by all product compositions.
 pub const ROOT_DATASET_ID: DatasetId = DatasetId::from_bytes([0_u8; 16]);
 
@@ -637,7 +644,7 @@ impl PoolRuntime {
             pool_name,
             redundancy_policy,
             options,
-            false,
+            BlockDeviceOpenMode::Writable,
         )
     }
 
@@ -655,7 +662,28 @@ impl PoolRuntime {
             pool_name,
             redundancy_policy,
             options,
-            true,
+            BlockDeviceOpenMode::ReadOnly,
+        )
+    }
+
+    /// Resolve a standalone carrier target before writable recovery can run.
+    ///
+    /// Inspect the exact labelled roster using the writable owner's receipt
+    /// projection without replay, publication or reclamation.
+    pub fn open_block_devices_for_volume_probe(
+        metadata_dir: &Path,
+        block_devices: &[PathBuf],
+        pool_name: &str,
+        redundancy_policy: PoolRedundancyPolicy,
+        options: &StoreOptions,
+    ) -> Result<Self> {
+        Self::open_device_paths(
+            metadata_dir,
+            block_devices,
+            pool_name,
+            redundancy_policy,
+            options,
+            BlockDeviceOpenMode::StandaloneVolumeProbe,
         )
     }
 
@@ -665,7 +693,7 @@ impl PoolRuntime {
         pool_name: &str,
         redundancy_policy: PoolRedundancyPolicy,
         options: &StoreOptions,
-        read_only: bool,
+        mode: BlockDeviceOpenMode,
     ) -> Result<Self> {
         let mut devices = Vec::with_capacity(block_devices.len());
         for path in block_devices {
@@ -701,10 +729,14 @@ impl PoolRuntime {
             redundancy_policy,
             ..PoolProperties::default()
         };
-        let pool = if read_only {
-            Pool::open_read_only_existing(config, properties, options)?
-        } else {
-            Pool::create(config, properties, options)?
+        let pool = match mode {
+            BlockDeviceOpenMode::Writable => Pool::create(config, properties, options)?,
+            BlockDeviceOpenMode::ReadOnly => {
+                Pool::open_read_only_existing(config, properties, options)?
+            }
+            BlockDeviceOpenMode::StandaloneVolumeProbe => {
+                Pool::open_for_standalone_volume_probe(config, properties, options)?
+            }
         };
         Self::open(pool)
     }

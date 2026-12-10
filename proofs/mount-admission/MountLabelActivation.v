@@ -57,3 +57,47 @@ Theorem standalone_refusal_does_not_write_or_drop_takeover kind :
 Proof. now destruct kind. Qed.
 
 Print Assumptions standalone_refusal_does_not_write_or_drop_takeover.
+
+(* A standalone block target is authenticated through a read-only Pool before
+   the writable Pool is opened. Rejected target names therefore cannot run
+   roster repair, reclaim handoff, or any other writable-open recovery. *)
+Inductive TargetAdmission := TargetRefused | TargetAdmitted.
+Inductive RecoveryWrite := RecoveryDeferred | RecoveryAllowed.
+
+Definition recovery_after_target admission :=
+  match admission with
+  | TargetRefused => RecoveryDeferred
+  | TargetAdmitted => RecoveryAllowed
+  end.
+
+Theorem rejected_standalone_target_cannot_run_recovery :
+  recovery_after_target TargetRefused = RecoveryDeferred.
+Proof. reflexivity. Qed.
+
+Theorem only_admitted_standalone_target_can_run_recovery admission :
+  recovery_after_target admission = RecoveryAllowed ->
+  admission = TargetAdmitted.
+Proof. now destruct admission. Qed.
+
+Print Assumptions rejected_standalone_target_cannot_run_recovery.
+Print Assumptions only_admitted_standalone_target_can_run_recovery.
+
+(* The complete-roster probe shares the writer's strict read predicate for
+   present-member replacement. Exactness stands for the predecessor fence,
+   the recorded replacement identity and epoch, and strict survivor checks.
+   The proof treats those checks and the read-only member opens as premises. *)
+Inductive PresentReplacementOpen := Writer | StandaloneProbe | InspectOnly.
+
+Definition admits_present_replacement_read mode exact :=
+  match mode with Writer | StandaloneProbe => exact | InspectOnly => false end.
+
+Definition admits_present_replacement_mutation mode :=
+  match mode with Writer => true | StandaloneProbe | InspectOnly => false end.
+
+Theorem standalone_replacement_probe_retains_exact_reads_without_mutation exact :
+  admits_present_replacement_read StandaloneProbe exact =
+    admits_present_replacement_read Writer exact /\
+  admits_present_replacement_mutation StandaloneProbe = false.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions standalone_replacement_probe_retains_exact_reads_without_mutation.

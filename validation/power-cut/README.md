@@ -538,6 +538,14 @@ prepared receipt and checks that read-only import refuses without modifying
 any member. It then restores the byte and verifies recovery. Both phases
 advance both carriers and verify exact data after export and a new kernel.
 
+For `--mixed-mirror --mixed-receipt select`, add `--standalone-target-probe`
+to test refusal before writable recovery. After the volume-first cut, two
+standalone attaches for a nonexistent volume must fail without creating
+an ublk device or changing either member image. A fresh boot then attaches
+the real volume from those same images, checks all 8 MiB including holes,
+and detaches. The subsequent mounted checks sync new writes through both
+carriers and verify exact cold recovery.
+
 For the direct two-member mirror, add `--require-mirror-batch` to either
 receipt phase. Before permitting the cut, the hook must see a single write
 containing the complete root frame, its prepared receipt and the zero tail

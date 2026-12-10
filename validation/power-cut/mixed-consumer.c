@@ -258,6 +258,20 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "pressure-hold-filesystem-snapshot")) return mixed_pressure(1, NULL, 1, 1);
     if (!strcmp(argv[1], "pressure-reopen-fuse")) return mixed_pressure(0, argv[2], 0, 0);
     if (!strcmp(argv[1], "pressure-reopen-ublk")) return mixed_pressure(0, argv[2], 1, 0);
+    if (!strcmp(argv[1], "standalone-selected")) {
+        if (strcmp(argv[2], "volume-first")) return 2;
+        const char *path = getenv("M2_MIXED_DISK");
+        if (!path) return 2;
+        int fd = open(path, O_RDONLY | O_DIRECT | O_NOFOLLOW);
+        if (fd < 0) fail("open recovered standalone volume");
+        uint64_t len = 0;
+        if (ioctl(fd, BLKGETSIZE64, &len) || len != (uint64_t)VOLUME_PAGES * PAGE)
+            fail("recovered standalone volume geometry");
+        verify(fd, 1, 2);
+        if (close(fd)) fail("close recovered standalone volume");
+        puts("M2:standalone-valid-target-exact");
+        return 0;
+    }
     const int span_seed = !strcmp(argv[1], "span-seed");
     if (span_seed || !strcmp(argv[1], "span-verify")) {
         const char *path = getenv("M2_MIXED_DISK");

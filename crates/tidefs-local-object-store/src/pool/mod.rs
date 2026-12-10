@@ -1913,6 +1913,7 @@ enum PoolOpenMode {
     Writable,
     ReadOnlyExisting,
     MountAccessProbe,
+    StandaloneVolumeProbe,
     MissingMemberRebuild,
 }
 
@@ -2149,6 +2150,9 @@ pub struct Pool {
     properties: PoolProperties,
     /// Whether this Pool was imported for side-effect-free inspection.
     read_only: bool,
+    /// Allow strict lifecycle reads of a complete standalone roster without
+    /// granting that probe any mutation capability.
+    standalone_volume_probe: bool,
     /// Whether one explicit missing-member rebuild may arm raw mutation.
     missing_member_rebuild_only: bool,
     /// Scoped mutation capability held only by the live rebuild command.
@@ -2981,14 +2985,14 @@ fn restore_device_removal_evidence(pool: &mut Pool) -> Result<()> {
     Ok(())
 }
 
-/// Check for a pending device removal marker and finish only an already
-/// committed reduced topology.
+/// Restore the in-memory allocation fence for a verified pending removal.
+/// This does not publish or advance the durable device lifecycle.
 ///
 /// A still-attached target is deliberately left for the mounted owner. Pool
 /// relocation rotates placement receipt generations, and only the filesystem
 /// owner can durably advance receipt references embedded in content manifests
 /// before the target is detached.
-fn resume_device_removal_if_pending(pool: &mut Pool) -> Result<()> {
+fn restore_pending_device_removal_fence(pool: &mut Pool) -> Result<()> {
     if let Some(marker) = pool.device_removal_marker.clone() {
         if marker.pool_guid != pool.pool_guid {
             return Err(StoreError::InvalidOptions {
@@ -3975,6 +3979,7 @@ impl Pool {
             config,
             properties,
             read_only: false,
+            standalone_volume_probe: false,
             missing_member_rebuild_only: false,
             missing_member_rebuild_active: false,
             classes,
@@ -4032,8 +4037,7 @@ impl Pool {
 
         pool.persist_active_labels_if_needed()?;
 
-        // Resume interrupted device removal if a pending marker exists.
-        resume_device_removal_if_pending(&mut pool)?;
+        restore_pending_device_removal_fence(&mut pool)?;
 
         Ok(pool)
     }
@@ -4075,6 +4079,22 @@ impl Pool {
         options: &StoreOptions,
     ) -> Result<Self> {
         Self::open_with_mode(config, properties, options, PoolOpenMode::MountAccessProbe)
+    }
+
+    /// Inspect the exact labelled roster for standalone volume admission.
+    /// Restore the writable owner's in-memory topology projection, but do
+    /// not reconcile deletions, publish selectors or open writable members.
+    pub fn open_for_standalone_volume_probe(
+        config: PoolConfig,
+        properties: PoolProperties,
+        options: &StoreOptions,
+    ) -> Result<Self> {
+        Self::open_with_mode(
+            config,
+            properties,
+            options,
+            PoolOpenMode::StandaloneVolumeProbe,
+        )
     }
 
     /// Open one surviving member of an exact two-copy Pool for a scoped
@@ -4567,7 +4587,13 @@ impl Pool {
             && selected_lifecycle.as_ref().is_some_and(|record| {
                 record.kind == pool_label::PoolLifecycleKindV1::DeviceRemoval
             });
-        if probing_removal {
+        if mode == PoolOpenMode::StandaloneVolumeProbe {
+            if device_guids != durable_device_guids {
+                return Err(StoreError::InvalidOptions {
+                    reason: "standalone volume probe requires the complete labelled topology",
+                });
+            }
+        } else if probing_removal {
             if device_guids != durable_device_guids || device_guids.len() < 2 {
                 return Err(StoreError::InvalidOptions {
                     reason: "mount access probe requires the complete predecessor topology for pending removal",
@@ -4645,7 +4671,9 @@ impl Pool {
             PoolOpenMode::Writable | PoolOpenMode::MissingMemberRebuild => {
                 open_devices_existing(&config, options, &identities, &mut held)?
             }
-            PoolOpenMode::ReadOnlyExisting | PoolOpenMode::MountAccessProbe => {
+            PoolOpenMode::ReadOnlyExisting
+            | PoolOpenMode::MountAccessProbe
+            | PoolOpenMode::StandaloneVolumeProbe => {
                 open_devices_read_only_existing(&config, options, &identities)?
             }
         };
@@ -4679,6 +4707,7 @@ impl Pool {
             PoolOpenMode::Writable
             | PoolOpenMode::ReadOnlyExisting
             | PoolOpenMode::MountAccessProbe
+            | PoolOpenMode::StandaloneVolumeProbe
             | PoolOpenMode::MissingMemberRebuild => 0,
         };
         let raw_store_mutation_allowed = install_pool_raw_mutation_guard(
@@ -4735,6 +4764,7 @@ impl Pool {
             config,
             properties,
             read_only: mode.has_read_only_namespace(),
+            standalone_volume_probe: mode == PoolOpenMode::StandaloneVolumeProbe,
             missing_member_rebuild_only: mode == PoolOpenMode::MissingMemberRebuild,
             missing_member_rebuild_active: false,
             classes,
@@ -4806,12 +4836,13 @@ impl Pool {
         if mode == PoolOpenMode::Writable && !pool.locked {
             pool.reconcile_pending_deletions_on_open();
         }
-        if mode == PoolOpenMode::Writable {
+        if matches!(mode, PoolOpenMode::Writable | PoolOpenMode::StandaloneVolumeProbe) {
             restore_device_removal_evidence(&mut pool)?;
             restore_device_replacement_evidence(&mut pool)?;
-            // Resume interrupted device removal if a pending marker exists.
-            resume_device_removal_if_pending(&mut pool)?;
-            pool.persist_bootstrap_topology_roster()?;
+            restore_pending_device_removal_fence(&mut pool)?;
+            if mode == PoolOpenMode::Writable {
+                pool.persist_bootstrap_topology_roster()?;
+            }
         } else if mode == PoolOpenMode::MissingMemberRebuild {
             restore_missing_member_rebuild_evidence(&mut pool)?;
         } else if probing_removal {
@@ -6152,7 +6183,12 @@ impl Pool {
                     if *guid == evidence.old_device_guid || *guid == evidence.new_device_guid
             );
 
-        (((!self.read_only && evidence.old_member_present) || missing_rebuild_loaded)
+        // The standalone probe may authenticate the same exact survivor as
+        // the owner while its complete predecessor roster is in custody.
+        // Mutation still goes through ensure_writable, which rejects probes.
+        let present_replacement_loaded =
+            (!self.read_only || self.standalone_volume_probe) && evidence.old_member_present;
+        ((present_replacement_loaded || missing_rebuild_loaded)
             && self.expected_device_count == 2
             && (self.devices.len() == 2 || missing_rebuild_loaded)
             && matches!(
@@ -26175,6 +26211,53 @@ mod tests {
         assert_eq!(resumed.new_device_guid, new_device_guid);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn standalone_volume_probe_preserves_pending_replacement_projection() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = two_regular_file_pool_config(dir.path());
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(2),
+            ..PoolProperties::default()
+        };
+        let options = StoreOptions::default();
+        let old_path = config.devices[0].path.clone();
+        let replacement = regular_file_device_config(dir.path().join("replacement.img"));
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let key = ObjectKey::from_name(b"probe-reads-exact-replacement-survivor");
+        let payload = b"verified replacement survivor";
+        pool.put_with_receipt(IoClass::Data, key, payload).unwrap();
+        pool.replace_device(&old_path, replacement, &options).unwrap();
+        drop(pool);
+
+        let before: Vec<_> = config
+            .devices
+            .iter()
+            .map(|member| fs::read(&member.path).unwrap())
+            .collect();
+        assert_invalid_options_reason_contains(
+            Pool::open_read_only_existing(config.clone(), properties.clone(), &options),
+            "unresolved device replacement",
+        );
+        let probe =
+            Pool::open_for_standalone_volume_probe(config.clone(), properties.clone(), &options)
+                .unwrap();
+        assert!(probe.is_read_only());
+        assert!(probe.has_device_replacement_predecessor_resume());
+        let fence = probe.allocation_fenced_device_guid;
+        assert_eq!(fence, Some(probe.device_guids[0]));
+        let (bytes, receipt) = probe.get_with_current_receipt(IoClass::Data, key).unwrap().unwrap();
+        assert_eq!(bytes, payload);
+        assert!(receipt.targets.iter().all(|target| Some(target.device_guid) != fence));
+        assert!(matches!(probe.ensure_writable("test probe"), Err(StoreError::ReadOnly { .. })));
+        drop(probe);
+        for (member, bytes) in config.devices.iter().zip(before) {
+            assert_eq!(fs::read(&member.path).unwrap(), bytes);
+        }
+        let owner = Pool::open(config, properties, &options).unwrap();
+        assert!(owner.has_device_replacement_predecessor_resume());
+        assert_eq!(owner.allocation_fenced_device_guid, fence);
     }
 
     #[test]

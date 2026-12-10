@@ -725,14 +725,46 @@ fn handle_attach(
     )
     .map_err(|error| format!("import Pool: {error}"))?;
     let metadata_dir = super::offline_pool::metadata_dir("block", "attach", &config.pool_uuid);
+    let redundancy_policy =
+        tidefs_local_object_store::PoolRedundancyPolicy::from_label_policy(
+            config.redundancy_policy,
+        );
+    let store_options = tidefs_local_object_store::StoreOptions::default();
+    // The exact import claim excludes a competing owner across both opens.
+    // Do not repair receipts or reclaim anything for an inadmissible target.
+    let probe = match PoolRuntime::open_block_devices_for_volume_probe(
+        &metadata_dir,
+        devices,
+        &target.pool,
+        redundancy_policy,
+        &store_options,
+    ) {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            let error = format!("inspect canonical Pool runtime: {error}");
+            return Err(finish_import_setup_error(
+                error,
+                import_owner,
+                recovery_requested,
+            ));
+        }
+    };
+    if let Err(error) = probe.open_volume_export(&target.dataset) {
+        drop(probe);
+        return Err(finish_import_setup_error(
+            format!("inspect Pool volume '{}': {error}", target.dataset),
+            import_owner,
+            recovery_requested,
+        ));
+    }
+    drop(probe);
+
     let runtime = match PoolRuntime::open_block_devices(
         &metadata_dir,
         devices,
         &target.pool,
-        tidefs_local_object_store::PoolRedundancyPolicy::from_label_policy(
-            config.redundancy_policy,
-        ),
-        &tidefs_local_object_store::StoreOptions::default(),
+        redundancy_policy,
+        &store_options,
     ) {
         Ok(runtime) => runtime,
         Err(error) => {

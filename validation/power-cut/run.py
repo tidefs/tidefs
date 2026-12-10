@@ -435,6 +435,22 @@ def mixed_mirror(opts):
         lines = boot(opts, 'mixed-interrupt:' + order, a, members=roster[1:],
                      cut_when=('M2:mixed-sync-issued', *witness, marker),
                      forbid=('M2:mixed-unexpected-ack',))
+        if opts.standalone_target_probe and order == 'volume-first':
+            before = []
+            for path in roster:
+                with path.open('rb') as member:
+                    before.append(hashlib.file_digest(member, 'sha256').digest())
+            boot(opts, 'mixed-target-refuse:' + order, a, members=roster[1:],
+                 expect=('M2:standalone-missing-target-refused',))
+            for path, digest in zip(roster, before):
+                with path.open('rb') as member:
+                    observed = hashlib.file_digest(member, 'sha256').digest()
+                if observed != digest:
+                    raise RuntimeError(f'missing standalone target changed {path.name}')
+            boot(opts, 'mixed-target-recover:' + order, a, members=roster[1:],
+                 expect=('M2:standalone-valid-target-exact',
+                         'M2:standalone-valid-target-recovered'))
+
         if opts.mixed_receipt == 'select' and order == 'file-first':
             # With one member selected, loss of a still-unselected exact
             # prepare must not allow either rollback or successful import.
@@ -563,6 +579,8 @@ def main():
                    help='cut before any selector or after the first selector becomes durable')
     p.add_argument('--require-mirror-batch', action='store_true',
                    help='require both canonical pairs to be appended in one write each and synced before selection')
+    p.add_argument('--standalone-target-probe', action='store_true',
+                   help='refuse a missing standalone volume before repairing an interrupted Pool decision')
     erasure = p.add_mutually_exclusive_group()
     erasure.add_argument('--mixed-erasure', action='store_const', const='2+1',
                          help='use a three-member 2+1 stripe in the mixed-carrier test')
@@ -573,6 +591,9 @@ def main():
         p.error('--require-mirror-batch requires a replicated --mixed-mirror with --mixed-receipt')
     if opts.raw_inventory_fence and (not opts.ordinary_ublk_fence or opts.standalone_export):
         p.error('--raw-inventory-fence requires --ordinary-ublk-fence without --standalone-export')
+    if opts.standalone_target_probe and not (
+            opts.mixed_mirror and opts.mixed_receipt == 'select' and not opts.mixed_erasure):
+        p.error('--standalone-target-probe requires replicated --mixed-mirror --mixed-receipt select')
     if opts.standalone_export and not opts.ordinary_ublk_fence:
         p.error('--standalone-export requires --ordinary-ublk-fence')
     if not opts.mixed_mirror and (opts.mixed_receipt or opts.mixed_erasure):

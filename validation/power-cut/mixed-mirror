@@ -9,7 +9,7 @@ fi
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]; [ -c /dev/fuse ]
 mode=${1%%:*}; order=${1#*:}
-case "$mode" in seed|interrupt|advance|selected|final|refuse|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-hold-catalog|pressure-hold-property|pressure-hold-destroy|pressure-hold-volume-destroy|pressure-hold-create|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize|pressure-hold-filesystem-snapshot|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
+case "$mode" in seed|interrupt|advance|selected|final|refuse|target-refuse|target-recover|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-hold-catalog|pressure-hold-property|pressure-hold-destroy|pressure-hold-volume-destroy|pressure-hold-create|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize|pressure-hold-filesystem-snapshot|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
 case "$order" in file-first|volume-first) :;; *) exit 2;; esac
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$($bb cat /test-key)"
 pool=mirrorcut
@@ -28,6 +28,35 @@ elif [ -f /mixed-erasure ]; then
         *) exit 2;;
     esac
     redundancy=erasure=$width
+fi
+if [ "$mode" = target-refuse ]; then
+    for attempt in 1 2; do
+        rc=0
+        tidefsctl block attach "$pool/missing" --devices "$@" >/owner.log 2>&1 || rc=$?
+        [ "$rc" = 1 ]; $bb cat /owner.log
+        $bb grep -Fq 'dataset not found in catalog' /owner.log
+        for slot in /dev/ublkb* /sys/class/ublk-char/ublkc*; do
+            [ ! -e "$slot" ]
+        done
+    done
+    echo M2:standalone-missing-target-refused
+    exit 0
+fi
+if [ "$mode" = target-recover ]; then
+    tidefsctl block attach "$pool/v" --devices "$@" >/owner.log 2>&1 & owner=$!
+    i=0
+    until $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /owner.log 2>/dev/null && [ -b /dev/ublkb0 ]; do
+        if ! kill -0 "$owner"; then wait "$owner"; fi
+        i=$((i+1)); [ "$i" -lt 500 ]; $bb sleep 0.05
+    done
+    M2_MIXED_DISK=/dev/ublkb0 m2-consumer standalone-selected "$order"
+    kill -TERM "$owner"; wait "$owner"
+    i=0
+    while [ -e /dev/ublkb0 ] || [ -e /sys/class/ublk-char/ublkc0 ]; do
+        i=$((i+1)); [ "$i" -lt 300 ]; $bb sleep 0.05
+    done
+    echo M2:standalone-valid-target-recovered
+    exit 0
 fi
 if [ "$mode" = refuse ]; then
     if tidefsctl pool import "$pool" --foreground --mountpoint /mnt --devices "$@" --read-only >/owner.log 2>&1; then
