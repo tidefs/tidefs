@@ -659,7 +659,7 @@ def main():
                        help='scrub a retained volume before and after damaging its old-only payload')
     modes.add_argument('--import-pid-reuse', choices=('fuse', 'ublk'),
                        help='recover a real local Pool owner after Linux reuses its PID')
-    modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked', 'host-refused'),
+    modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked', 'host-refused', 'no-safe-stop'),
                        help='check standalone ublk startup admission and interrupted publication')
     modes.add_argument('--ordinary-ublk-siblings', choices=('recover', 'close-error', 'space'),
                        help='check standalone sibling recovery, close error, or sparse write admission')
@@ -683,7 +683,7 @@ def main():
                    help='with --ordinary-ublk-fence, inject a raw inventory selection error instead')
     p.add_argument('--raw-inventory-receipt-fence', action='store_true',
                    help='with --raw-inventory-fence, replace one canonical receipt selector instead')
-    p.add_argument('--standalone-export', choices=('busy', 'unsupported', 'retired'),
+    p.add_argument('--standalone-export', choices=('busy', 'retired'),
                    help='also check standalone export refusal or recovery after a label-write failure')
     p.add_argument('--mixed-receipt', choices=('prepare', 'select'),
                    help='cut before any selector or after the first selector becomes durable')
@@ -1003,6 +1003,13 @@ def main():
         disk = dst / 'singleton.raw'
         with disk.open('xb') as image:
             image.truncate(128 << 20)
+        if opts.ordinary_ublk_startup == 'no-safe-stop':
+            boot(opts, 'volume-fence-startup-no-safe-stop', disk,
+                 expect=('M2:ublk-standalone-no-safe-stop', 'M2:ublk-mounted-no-safe-stop'),
+                 forbid=('M2:ublk-unsafe-attach-started',))
+            boot(opts, 'volume-fence-startup-no-safe-stop-reopen', disk,
+                 expect=('M2:ublk-no-safe-stop-fuse-reopened-exact',))
+            return
         if opts.ordinary_ublk_startup == 'host-refused':
             boot(opts, 'volume-fence-startup-host-refused', disk,
                  expect=('M2:ublk-host-refused-without-custody', 'M2:ublk-host-retry-exact'))

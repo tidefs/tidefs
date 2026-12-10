@@ -25,7 +25,7 @@ attach() {
 }
 mounted() { $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; }
 mount_pool() {
-    tidefsctl pool import "$pool" --foreground --mountpoint /mnt --devices /dev/vda >/mount.log 2>&1 & owner=$!
+    tidefsctl pool import "$pool" --foreground --mountpoint /mnt --devices /dev/vda "$@" >/mount.log 2>&1 & owner=$!
     unset LD_PRELOAD
     tries=0
     until mounted && tidefsctl pool status "$pool" >/dev/null 2>&1; do
@@ -390,6 +390,67 @@ snapshot-scrub-*)
     [ "$before" = "$($bb sha256sum /dev/vda)" ]
     export_fs
     echo "M2:volume-snapshot-scrub-$arm-fuse"
+    exit 0
+    ;;
+startup-no-safe-stop)
+    # Exercise GET_FEATURES on a real driver even if this fixture kernel
+    # predates the ordinary version baseline. This does not bypass feature checks.
+    export TIDEFS_ALLOW_KERNEL_BELOW_BASELINE=1
+    tidefsctl pool create "$pool" --no-mount --devices /dev/vda
+    tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
+    refuse_attach() {
+        "$@" >/retry.log 2>&1 & attach_pid=$!
+        tries=0
+        while kill -0 "$attach_pid" 2>/dev/null; do
+            if [ -e /dev/ublkb0 ] || [ -e /dev/ublkc0 ]; then
+                echo M2:ublk-unsafe-attach-started
+                kill -TERM "$attach_pid"; wait "$attach_pid" || :
+                exit 1
+            fi
+            tries=$((tries+1)); [ "$tries" -lt 100 ] || { kill -KILL "$attach_pid"; wait "$attach_pid" || :; exit 1; }
+            $bb sleep 0.05
+        done
+        if wait "$attach_pid"; then exit 1; fi
+        $bb grep -F 'kernel does not support ublk TRY_STOP_DEV' /retry.log
+        [ ! -e /dev/ublkb0 ] && [ ! -e /dev/ublkc0 ] && [ ! -e /sys/class/ublk-char/ublkc0 ]
+    }
+    member=$($bb sha256sum /dev/vda)
+    refuse_attach tidefsctl block attach "$volume" --devices /dev/vda
+    [ "$member" = "$($bb sha256sum /dev/vda)" ]
+    [ -z "$($bb find /run/tidefs/import -type f 2>/dev/null || :)" ]
+    [ -z "$($bb find /run/tidefs/pools -name 'ublk-disk' 2>/dev/null || :)" ]
+    tidefsctl pool scan --devices /dev/vda | $bb grep -q 'pool_state=EXPORTED'
+    echo M2:ublk-standalone-no-safe-stop
+    mount_pool
+    m2-consumer fuse-seed /mnt
+    tidefsctl pool export "$pool"
+    wait "$owner"
+    # A read-only owner keeps unrelated background retirement from moving
+    # the member bytes during the attach refusal observation.
+    mount_pool --read-only
+    member=$($bb sha256sum /dev/vda)
+    refuse_attach tidefsctl vol attach "$volume"
+    [ "$member" = "$($bb sha256sum /dev/vda)" ]
+    m2-consumer fuse-first-readonly /mnt
+    tidefsctl pool export "$pool"
+    wait "$owner"
+    # Also refuse under a writable owner and continue to write and export.
+    mount_pool
+    refuse_attach tidefsctl vol attach "$volume"
+    m2-consumer fuse-verify /mnt
+    tidefsctl pool export "$pool"
+    wait "$owner"
+    ! mounted
+    echo M2:ublk-mounted-no-safe-stop
+    exit 0
+    ;;
+startup-no-safe-stop-reopen)
+    mount_pool
+    m2-consumer fuse-reopen /mnt
+    tidefsctl pool export "$pool"
+    wait "$owner"
+    ! mounted
+    echo M2:ublk-no-safe-stop-fuse-reopened-exact
     exit 0
     ;;
 startup-host-refused)
@@ -762,7 +823,7 @@ same-boot)
     ! mounted
     echo M2:ublk-orphan-recovered-and-exported
     ;;
-busy-export|unsupported-export)
+busy-export)
     m2-consumer volume-fence-verify /dev/ublkb0
     exec 9<>/dev/ublkb0
     sequence=$($bb cat /sys/class/block/ublkb0/diskseq)
@@ -771,10 +832,7 @@ busy-export|unsupported-export)
         exit 1
     fi
     $bb cat /busy-export.log
-    case "$phase" in
-        busy-export) $bb grep -q 'Device or resource busy' /busy-export.log ;;
-        unsupported-export) $bb grep -q 'kernel does not support ublk TRY_STOP_DEV' /busy-export.log ;;
-    esac
+    $bb grep -q 'Device or resource busy' /busy-export.log
     kill -0 "$owner"
     [ "$($bb cat /sys/class/block/ublkb0/diskseq)" = "$sequence" ]
     m2-consumer volume-fence-held-verify /dev/ublkb0
@@ -782,17 +840,12 @@ busy-export|unsupported-export)
     m2-consumer volume-fence-after-refusal /dev/ublkb0
     echo "M2:ublk-$phase-refused"
     exec 9>&-
-    if [ "$phase" = busy-export ]; then
-        $bb timeout 8 tidefsctl pool export "$pool"
-        wait "$owner"
-        [ ! -e /dev/ublkb0 ]
-        attach
-        m2-consumer volume-fence-verify-after-refusal /dev/ublkb0
-        $bb timeout 8 tidefsctl pool export "$pool"
-    else
-        # Operator-controlled stop is still possible after all users close.
-        kill -TERM "$owner"
-    fi
+    $bb timeout 8 tidefsctl pool export "$pool"
+    wait "$owner"
+    [ ! -e /dev/ublkb0 ]
+    attach
+    m2-consumer volume-fence-verify-after-refusal /dev/ublkb0
+    $bb timeout 8 tidefsctl pool export "$pool"
     wait "$owner"
     [ ! -e /dev/ublkb0 ]
     echo "M2:ublk-$phase-closed"

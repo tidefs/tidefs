@@ -340,10 +340,15 @@ Add `--standalone-export busy` on a kernel that advertises ublk
 `TRY_STOP_DEV`. Hold the disk open and require `pool export` to return busy
 without replacing the disk. Read through the original descriptor and sync a
 new direct write while it is still open. Then close the descriptor, export,
-reattach and verify the exact new bytes and unchanged guard. For a kernel
-without `TRY_STOP_DEV`, use `--standalone-export unsupported` instead: normal
-export must refuse without disrupting I/O, and a controlled shutdown after
-all users close must still release the disk.
+reattach and verify the exact new bytes and unchanged guard.
+
+On a guest whose driver supports the attach profile but lacks
+`TRY_STOP_DEV`, use `--ordinary-ublk-startup no-safe-stop`. A standalone
+attach must refuse without creating a Linux disk, taking Pool custody, or
+changing member bytes. An attach through either a read-only or writable
+FUSE owner also refuses. Check the member hash under the read-only owner,
+then sync a new file under the writable owner, export and verify exact data
+after a fresh boot.
 
 Add `--standalone-export retired` on a safe-stop kernel to fail the first
 export label write after Linux deletes the old disk and control slot. Require
