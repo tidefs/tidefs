@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::{io_error, raw_span, BlockStoreIdentity, Result, StoreError};
-use std::{fs::File, os::unix::fs::FileExt, path::Path};
+use std::{fs::File, io, os::unix::fs::FileExt, path::Path};
 
 const SLOTS: [u64; 2] = [raw_span::SLOTS_END, raw_span::SLOTS_END + raw_span::ALIGN];
 pub(super) const DATA_START: u64 = SLOTS[1] + raw_span::ALIGN;
-const LEN: usize = 80;
+pub(crate) const LEN: usize = 80;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct ReceiptBirth {
@@ -62,11 +62,71 @@ impl Choice {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Selection {
     id: BlockStoreIdentity,
     choice: Choice,
     repair_slot: Option<usize>,
+}
+
+struct Activation {
+    predecessor: Selection,
+    next: Choice,
+}
+
+impl Activation {
+    fn execute(&self, file: &File, path: &Path) -> Result<()> {
+        let prior = self.predecessor.choice.encode(self.predecessor.id);
+        let next = self.next.encode(self.predecessor.id);
+        execute_pair(file, &prior, &next).map_err(|source| io_error("execute raw receipt selector pair", path, source))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn begin(&self, host: &crate::host_foreground_io::Client, file: &File) -> io::Result<crate::host_foreground_io::PendingWrite> {
+        let mut bytes = [0; 2 * LEN];
+        bytes[..LEN].copy_from_slice(&self.predecessor.choice.encode(self.predecessor.id));
+        bytes[LEN..].copy_from_slice(&self.next.encode(self.predecessor.id));
+        host.begin_selector_pair(file, &bytes)
+    }
+
+    fn accept(self, selection: &mut Selection) -> Result<()> {
+        if *selection != self.predecessor {
+            return Err(invalid("raw receipt selector predecessor changed"));
+        }
+        selection.choice = self.next;
+        Ok(())
+    }
+}
+
+/// The two offsets are derived from the member format, never the request.
+/// The provider has custody of the descriptor, not authority to pick bytes.
+pub(crate) fn execute_pair(file: &File, prior: &[u8; LEN], next: &[u8; LEN]) -> io::Result<()> {
+    for slot in 0..SLOTS.len() {
+        verify_copy(file, slot, prior)?;
+    }
+    let generation = |bytes: &[u8; LEN]| u64::from_le_bytes(bytes[..8].try_into().unwrap());
+    let next_generation = generation(next);
+    if generation(prior).checked_add(1) != Some(next_generation) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "raw selector is not a successor"));
+    }
+    let first = (next_generation & 1) as usize;
+    write_copy(file, first, next)?;
+    write_copy(file, first ^ 1, next)?;
+    verify_copy(file, first, next)
+}
+
+fn verify_copy(file: &File, slot: usize, expected: &[u8; LEN]) -> io::Result<()> {
+    let mut observed = [0; LEN];
+    if file.read_at(&mut observed, SLOTS[slot])? != LEN || &observed != expected {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "raw selector copy differs"));
+    }
+    Ok(())
+}
+
+fn write_copy(file: &File, slot: usize, bytes: &[u8; LEN]) -> io::Result<()> {
+    file.write_all_at(bytes, SLOTS[slot])?;
+    file.sync_data()?;
+    verify_copy(file, slot, bytes)
 }
 
 impl Selection {
@@ -130,30 +190,34 @@ impl Selection {
         Ok(())
     }
 
-    pub fn activate(&mut self, file: &File, path: &Path, receipt: Option<ReceiptBirth>) -> Result<()> {
+    pub fn activate(
+        &mut self, file: &File, path: &Path, receipt: Option<ReceiptBirth>, host: &super::HostIo,
+    ) -> Result<()> {
+        let repair = self.needs_repair();
         self.repair(file, path)?;
         let generation = self.choice.generation.checked_add(1)
             .ok_or_else(|| invalid("raw receipt selector generation exhausted"))?;
-        let next = Choice { generation, receipt };
-        let first = (generation & 1) as usize;
-        self.write_copy(file, path, first, next)?;
-        self.write_copy(file, path, first ^ 1, next)?;
-        self.choice = next;
-        Ok(())
+        let activation = Activation { predecessor: *self, next: Choice { generation, receipt } };
+        #[cfg(target_os = "linux")]
+        if !repair {
+            if let Some(host) = host {
+                // This first slice joins under the existing publisher. A
+                // mounted continuation must replace the join before claiming
+                // independent same-Pool progress.
+                activation.begin(host, file).and_then(|pending| pending.wait())
+                    .map_err(|source| io_error("execute hosted receipt selector pair", path, source))?;
+                return activation.accept(self);
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (repair, host);
+        activation.execute(file, path)?;
+        activation.accept(self)
     }
 
     fn write_copy(&self, file: &File, path: &Path, slot: usize, choice: Choice) -> Result<()> {
-        let bytes = choice.encode(self.id);
-        let mut observed = [0; LEN];
-        let offset = SLOTS[slot];
-        file.write_all_at(&bytes, offset)
-            .and_then(|()| file.sync_data())
-            .and_then(|()| file.read_exact_at(&mut observed, offset))
-            .map_err(|source| io_error("publish raw receipt selector", path, source))?;
-        if observed != bytes {
-            return Err(invalid("raw receipt selector failed verification after sync"));
-        }
-        Ok(())
+        write_copy(file, slot, &choice.encode(self.id))
+            .map_err(|source| io_error("publish raw receipt selector", path, source))
     }
 }
 
@@ -177,7 +241,7 @@ mod tests {
         let restore = || Selection::recover(file, path, id).unwrap();
         assert_eq!(restore().receipt(), None);
         assert!(Selection::recover(file, path, BlockStoreIdentity { device_guid: [0x35; 16], ..id }).is_err());
-        restore().activate(file, path, Some(old)).unwrap();
+        restore().activate(file, path, Some(old), &None).unwrap();
         let erase = |slot: usize| file.write_all_at(&[0; LEN], SLOTS[slot]).unwrap();
 
         // The next generation writes slot 0 first; a failed write preserves 1.
@@ -196,7 +260,7 @@ mod tests {
         restore().repair(file, path).unwrap();
         erase(1);
         assert_eq!(restore().receipt(), Some(new));
-        restore().activate(file, path, None).unwrap();
+        restore().activate(file, path, None, &None).unwrap();
         erase(0);
         assert_eq!(restore().receipt(), None);
         erase(1);

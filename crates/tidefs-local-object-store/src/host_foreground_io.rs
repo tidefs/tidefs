@@ -21,6 +21,7 @@ const VERSION: [u8; 4] = *b"TFI4";
 const HEADER: usize = 8;
 const STABLE_WRITE: u32 = 1 << 31;
 const BODY_CREDIT: u32 = 1 << 30;
+const SELECTOR_PAIR: u32 = 1 << 29;
 const RANGE: usize = 16;
 const MAX_RANGES: usize = 16;
 pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -325,6 +326,14 @@ impl Client {
         let borrowed = [file.as_fd(), fence.as_fd(), input.as_fd(), credit.unwrap_or(input).as_fd()];
         try_submit(&self.directory, Lane::Write, &borrowed[..3 + usize::from(credit.is_some())],
             frame, || self.fence_uncertain())
+    }
+
+    pub(crate) fn begin_selector_pair(&self, file: &File, bytes: &[u8; 2 * crate::store::raw_receipt_selection::LEN]) -> io::Result<PendingWrite> {
+        let mut pending = self.stage_positioned_write(file, 0, bytes, false, None)?;
+        let WriteHandoff::Unposted { frame, .. } = &mut pending.handoff else { unreachable!() };
+        frame.bytes[4..8].copy_from_slice(&(1 | SELECTOR_PAIR).to_le_bytes());
+        pending.try_post()?;
+        Ok(pending)
     }
 
     pub(crate) fn begin_write(&self, file: &File, offset: u64, bytes: &[u8]) -> io::Result<PendingWrite> {
@@ -762,7 +771,8 @@ fn execute(stream: &mut UnixStream, lane: Lane, bytes: &mut [u8]) -> io::Result<
     let control = u32::from_le_bytes(header[4..8].try_into().unwrap());
     let stable = control & STABLE_WRITE != 0;
     let credit = control & BODY_CREDIT != 0;
-    let count = (control & !(STABLE_WRITE | BODY_CREDIT)) as usize;
+    let selector = control & SELECTOR_PAIR != 0;
+    let count = (control & !(STABLE_WRITE | BODY_CREDIT | SELECTOR_PAIR)) as usize;
     let _credit = if credit {
         let expected = match lane { Lane::Frame => 3, Lane::Write if stable => 4, _ => 0 };
         if files.len() != expected { return Err(invalid("body credit does not match the lane")); }
@@ -772,6 +782,7 @@ fn execute(stream: &mut UnixStream, lane: Lane, bytes: &mut [u8]) -> io::Result<
     } else { None };
     if header[..4] != VERSION || !(1..=MAX_RANGES).contains(&count)
         || (stable && !matches!(lane, Lane::Write))
+        || (selector && (!matches!(lane, Lane::Write) || stable || credit || count != 1))
     {
         return Err(invalid("unsupported positioned I/O request"));
     }
@@ -788,6 +799,20 @@ fn execute(stream: &mut UnixStream, lane: Lane, bytes: &mut [u8]) -> io::Result<
     if credit && matches!(lane, Lane::Write) && total as u64 > body_credit_write_limit() {
         return Err(invalid("positioned write exceeds node body credit"));
     }
+    if selector {
+        use crate::store::raw_receipt_selection::{execute_pair, LEN};
+        let [file, _fence, input] = files.as_slice() else { return Err(invalid("selector pair requires import custody")); };
+        if ranges[0] != (0, 2 * LEN) || input.metadata()?.len() != (2 * LEN) as u64
+            || !fcntl_get_seals(input)?.contains(frame_seals())
+        {
+            return Err(invalid("invalid selector pair input"));
+        }
+        let mut request = [0; 2 * LEN];
+        input.read_exact_at(&mut request, 0)?;
+        execute_pair(file, request[..LEN].try_into().unwrap(), request[LEN..].try_into().unwrap())?;
+        return Ok(0);
+    }
+
     if matches!(lane, Lane::Frame) {
         let [input, output] = files.as_slice() else { return Err(invalid("frame compute takes only input and output")); };
         if count != 1 || ranges[0].0 != 0 || total > MAX_FRAME_INPUT

@@ -199,7 +199,7 @@ const BLOCK_DATA_FORMAT_HEADER_SIZE: u64 = 80;
 const BLOCK_DATA_FORMAT_VERSION: u32 = 2;
 const BLOCK_DATA_FORMAT_CHECKSUM_OFFSET: usize = 48;
 mod raw_inventory;
-mod raw_receipt_selection;
+pub(crate) mod raw_receipt_selection;
 mod raw_span;
 #[cfg(all(test, target_os = "linux"))]
 mod selected_partial_reply_tests;
@@ -8591,9 +8591,10 @@ impl LocalObjectStore {
         &mut self,
         birth: Option<raw_receipt_selection::ReceiptBirth>,
     ) -> Result<()> {
+        let host = self.host_io();
         let selection = self.raw_receipt_selection.as_mut().expect("raw receipt selector");
         self.raw_span_transition_uncertain = true;
-        selection.activate(&self.current_file, &self.root, birth)?;
+        selection.activate(&self.current_file, &self.root, birth, &host)?;
         self.raw_span_transition_uncertain = false;
         Ok(())
     }
