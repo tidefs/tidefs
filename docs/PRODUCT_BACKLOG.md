@@ -10650,6 +10650,11 @@ a separately enrolled reader took the allowance after a voter change.
 The bypassed reader kept fetching, and the successor's warm read needed
 no RXE payload. This checks a node-local limit, not a cluster-wide limit.
 
+**Taken — Pool cache delivery:** recover a drained block grant when its
+saved return never committed before a voter election. Exercise the real
+ublk drain and authenticated return before allowing any reuse. A stopped
+process without a drain checkpoint still cannot return its grant.
+
 An experimental clustered ublk reader passes a checked receive into
 private block staging instead of reconstructing and hashing the same
 frame again. The receipt binds the fragment, grant and exact staging
