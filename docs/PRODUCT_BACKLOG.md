@@ -7187,10 +7187,13 @@ read the relevant map metadata and receipts. All nine timed batches
 returned exact bytes, but none of the three workloads met the 5% timing
 noise allowance. No read authority changed.
 
-**Taken — Pool cache delivery:** select one span without an owned leaf
-vector in the committed block read used by the clustered voter. Validate
-the whole leaf before returning a hit or hole; keep receipt, payload,
-quorum, and read fallback checks unchanged.
+The clustered voter's committed block read keeps one matching span
+instead of allocating a vector for the sparse leaf. It still validates
+all rows before returning data or a hole. On Linux ublk with RXE, the
+same direct descriptor read exact cold, warm, and hole blocks after a
+leader cut, and both grants returned. A separate warm-cache run refused
+reads in minority. Receipt and payload checks are unchanged; this removes
+an allocation, not an I/O or quorum round. No latency gain was measured.
 
 Volume-map point lookup keeps only the selected child instead of building
 an owned map. It still checks the full immutable node, including duplicate
