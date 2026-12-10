@@ -2,6 +2,12 @@
 
 The [README product contract](../README.md#product-contract) defines the product. This file orders the remaining work, not the features TideFS supports today. The [review register](REVIEW_TODO_REGISTER.md) tracks longer-lived architectural debt. Neither is a substitute for testing the installed product.
 
+**Taken — session 00d33f0e, live mounted filesystem usage.** Report
+accepted dataset accounting in `ds ls` and `fs get space.used` without
+waiting for an unrelated publish; preserve open unlinked file charges,
+sibling isolation, durable accounting, and nonblocking catalog reads.
+Scope: local mounted filesystem inspection, not Pool or volume usage.
+
 **Local volume snapshots receive fresh IDs on same-name recreation.**
 Installed `tidefs/tidefs@0aaa1935b0a5298437d7660e18305f24e7b726ea` reused one GUID
 for three different cuts. Installed `tidefs/tidefs@10980489c895ddb9061c78cba50d2c61dc9db779` returned three
