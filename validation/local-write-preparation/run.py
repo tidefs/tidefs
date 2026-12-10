@@ -551,8 +551,10 @@ if __name__ == "__main__":
         if (args.child_sync != "close" or args.sparse or args.extents) and args.mode not in ("plain", "serial", "overlap"):
             parser.error("--child-sync, --sparse and --extents apply to plain, serial, and overlap")
         if args.manifest_gate:
-            if not args.member_read_gate or args.mode not in ("serial", "overlap") or args.extents not in (*INTERIOR_OVERWRITES, *INTERIOR_HOLES):
-                parser.error("--manifest-gate requires --member-read-gate, serial or overlap, and an interior overwrite")
+            if not args.member_read_gate or args.mode not in ("serial", "overlap") or args.extents not in (
+                *INTERIOR_OVERWRITES, *INTERIOR_HOLES, "append-unaligned-crossing", "append-unaligned-wide", *SPARSE_APPENDS,
+            ):
+                parser.error("--manifest-gate requires --member-read-gate, serial or overlap, and an interior overwrite or unaligned append")
         elif args.member_read_gate and (args.mode not in ("serial", "overlap")
                                        or args.extents not in ("append-unaligned-crossing", "append-unaligned-wide", *INTERIOR_MEMBER_READS)):
             parser.error("--member-read-gate requires serial or overlap with a supported append or interior overwrite")
