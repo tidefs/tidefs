@@ -5806,6 +5806,11 @@ receipt; dirty close and provider-loss fencing stayed on their existing
 paths. The matched sample reduced close latency but remained well
 behind OpenZFS. See the [clean close controls and timing](../validation/performance/hosted-singleton/CLEAN-FLUSH.md).
 
+**Taken — snajpagent, current singleton scratch reservation.** Test the
+placement-derived size and a failed reservation on the current ordinary
+mounted Data path. Do not change combined checkpoint preparation,
+allocation policy, or publication.
+
 **The plain direct-ingest plan sized append scratch exactly in QA.**
 A private FUSE build reserved 16,880,609 bytes from the existing payload
 and receipt prices plus one tail, rather than growing to 33,647,616
