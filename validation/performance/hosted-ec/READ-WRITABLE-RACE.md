@@ -56,3 +56,6 @@ cover attached or degraded Pools.
 | Candidate damaged truncate | `f7f9f5e740d4d308c4119d1b8bf065daa6e4c2b0584607ea2cdfed8069d9571d` |
 | Current writable parity damage | `4859b289a814437a783e5e14687d228ac81b3cf7aa5e7707c56fc8c809f9fc8d` |
 | Mounted comparison | `ff8a5112a5c68295e2bbd97ef01d9be330b0d1f0565ef94740477e1f68f8feb9` |
+
+The [writable chunk follow-up](READ-WRITABLE-CHUNKS.md) checks current
+receipt reads after the manifest has cleared the live inode check.

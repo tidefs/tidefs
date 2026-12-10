@@ -40,3 +40,24 @@ Proof. reflexivity. Qed.
 
 Print Assumptions obsolete_layout_error_cannot_determine_reply.
 Print Assumptions current_layout_still_refuses_damage.
+
+Definition bound_chunk (same_generation same_length same_targets : bool) :=
+  same_generation && same_length && same_targets.
+
+Theorem no_chunk_from_another_generation : forall len targets,
+  bound_chunk false len targets = false.
+Proof. reflexivity. Qed.
+
+Theorem hosted_chunk_requires_all_receipts_and_current_index : forall
+    inode index generation len targets (copies : nat -> bool),
+  complete_layout inode index (bound_chunk generation len targets && verified_layout copies) = select_chunks ->
+  inode = true /\ index = true /\ generation = true /\ len = true /\ targets = true
+    /\ copies 0 = true /\ copies 1 = true /\ copies 2 = true.
+Proof.
+  unfold complete_layout, bound_chunk, verified_layout.
+  intros [] [] [] [] [] copies; destruct (copies 0), (copies 1), (copies 2);
+    simpl; intuition discriminate.
+Qed.
+
+Print Assumptions no_chunk_from_another_generation.
+Print Assumptions hosted_chunk_requires_all_receipts_and_current_index.
