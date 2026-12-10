@@ -10,7 +10,7 @@ mounted() { $bb grep -q ' /mnt .* - fuse ' /proc/self/mountinfo; }
 mount_pool() {
     set -- "$@" --devices /dev/vda
     if [ -b /dev/vdb ]; then set -- "$@" /dev/vdb; fi
-    tidefsctl pool mount "$pool" /mnt "$@" &
+    tidefsctl pool import "$pool" --foreground --mountpoint /mnt "$@" &
     owner=$!
     i=0
     until mounted && tidefsctl pool status "$pool" >/dev/null 2>&1; do
@@ -90,7 +90,7 @@ fuse-first-cut)
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda
     export LD_PRELOAD=/checkpoint-cut.so
     : > /arm
-    tidefsctl pool mount "$pool" /mnt --devices /dev/vda
+    tidefsctl pool import "$pool" --foreground --mountpoint /mnt --devices /dev/vda
     echo 'M2:fuse-first-unexpected-mount-return'
     exit 1;;
 fuse-first-recover)
@@ -119,7 +119,7 @@ fuse-cut|fuse-receipt-cut|fuse-receipt-ack)
     exit 1;;
 fuse-receipt-probe:*)
     args=${1#*:}; offset=${args%:*}
-    tidefsctl pool mount "$pool" /mnt --devices /dev/vda > /mount.log 2>&1 &
+    tidefsctl pool import "$pool" --foreground --mountpoint /mnt --devices /dev/vda > /mount.log 2>&1 &
     owner=$!
     i=0
     until mounted && tidefsctl pool status "$pool" >/dev/null 2>&1; do

@@ -463,7 +463,7 @@ EOF
     # ── Phase 1: Start FUSE daemon ──────────────────────────────────
     echo "--- Phase 1: Start FUSE daemon ---"
     DAEMON_LOG="$TMPDIR/daemon.log"
-    "$TIDEFSCTL" pool mount "$POOL" "$MNT" --devices "$DEVICE" \
+    "$TIDEFSCTL" pool import "$POOL" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEVICE" \
       > "$DAEMON_LOG" 2>&1 &
     DAEMON_PID=$!
 
@@ -546,7 +546,7 @@ EOF
     echo ""
     echo "--- Phase 5: Remount and verify ---"
     mkdir -p "$MNT"
-    "$TIDEFSCTL" pool mount "$POOL" "$MNT" --devices "$DEVICE" \
+    "$TIDEFSCTL" pool import "$POOL" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEVICE" \
       > "$TMPDIR/daemon_remount.log" 2>&1 &
     REMOUNT_PID=$!
 

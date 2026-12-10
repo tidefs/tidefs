@@ -176,7 +176,7 @@ if [ "$FUSE_READY" -eq 1 ]; then
     mkdir -p "$MNT"
     truncate -s 1073741824 "$DEVICE"
     /bin/tidefsctl pool create --no-mount "$POOL" --file-devices --devices "$DEVICE"
-    /bin/tidefsctl pool mount "$POOL" "$MNT" --devices "$DEVICE" \
+    /bin/tidefsctl pool import "$POOL" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEVICE" \
       > /tmp/daemon.log 2>&1 &
     DAEMON_PID=$!
 

@@ -192,7 +192,8 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
                               "overwrite-disjoint-unaligned": "4"}.get(shape)
                 if instrument and gate_chunk:
                     mounted_env["TIDEFS_QA_PREP_CHUNK"] = gate_chunk
-                process = sp.Popen([cli, "pool", "mount", name, mnt, "--devices", member],
+                process = sp.Popen([cli, "pool", "import", name, "--foreground",
+                                      "--mountpoint", mnt, "--devices", member],
                                    env=mounted_env,
                                    stdout=log, stderr=sp.STDOUT)
             deadline = time.monotonic() + 15

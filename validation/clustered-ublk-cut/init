@@ -17,7 +17,7 @@ check_reader_return() {
     fi
 }
 mount_host_fuse() {
-    tidefsctl pool mount ramfuse /state/ramfuse --devices /state/fuse.member >/fuse.log 2>&1 &
+    tidefsctl pool import ramfuse --foreground --mountpoint /state/ramfuse --devices /state/fuse.member >/fuse.log 2>&1 &
     fuse_pid=$!
     attempts=0
     until tidefsctl pool status ramfuse --json >/fuse-status.json 2>/dev/null &&

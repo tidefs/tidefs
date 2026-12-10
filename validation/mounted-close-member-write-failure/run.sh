@@ -41,9 +41,9 @@ test "${#TIDEFS_ROOT_AUTHENTICATION_KEY_HEX}" -eq 64
 mount_tidefs(){
     if [[ $1 == fault ]]; then
         env LD_PRELOAD="$work/fail.so" S8_FAULT_MEMBER="$member" S8_FAULT_STAGE="$stage" \
-            "$ctl" pool mount "$pool" "$mountpoint" --devices "$member" >"$work/fault.log" 2>&1 &
+            "$ctl" pool import "$pool" --foreground --mountpoint "$mountpoint" --devices "$member" >"$work/fault.log" 2>&1 &
     else
-        "$ctl" pool mount "$pool" "$mountpoint" --devices "$member" >"$work/reopen.log" 2>&1 &
+        "$ctl" pool import "$pool" --foreground --mountpoint "$mountpoint" --devices "$member" >"$work/reopen.log" 2>&1 &
     fi
     worker=$!
     for _ in {1..300}; do

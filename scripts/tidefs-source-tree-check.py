@@ -123,9 +123,12 @@ def open_cut_target(pid, executable, member, mountpoint):
                 or (proc / "exe").resolve(strict=True) != executable):
             raise ValueError("owner has the wrong mount namespace or executable")
         argv = (proc / "cmdline").read_bytes().split(b"\0")
-        if (argv[1:3] != [b"pool", b"mount"] or len(argv) < 6
-                or Path(os.fsdecode(argv[4])).resolve(strict=True) != mountpoint):
-            raise ValueError("owner is not the selected tidefsctl pool mount")
+        if (argv[1:3] != [b"pool", b"import"] or b"--foreground" not in argv[4:]
+                or argv[4:].count(b"--mountpoint") != 1):
+            raise ValueError("owner is not a foreground tidefsctl pool import")
+        path_arg = argv.index(b"--mountpoint", 4) + 1
+        if path_arg >= len(argv) or Path(os.fsdecode(argv[path_arg])).resolve(strict=True) != mountpoint:
+            raise ValueError("owner does not name the selected mountpoint")
         expected = member.stat()
         for fd in (proc / "fd").iterdir():
             try:

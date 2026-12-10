@@ -730,7 +730,7 @@ else
 fi
 
 echo "--- Phase 1: Start FUSE daemon ---"
-/bin/tidefsctl pool mount "$POOL" "$MNT" --devices "$DEVICE" \
+/bin/tidefsctl pool import "$POOL" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEVICE" \
     --options noatime \
     > "$DAEMON_LOG" 2>&1 &
 DAEMON_PID=$!
@@ -865,7 +865,7 @@ pass "crash_simulated"
 echo ""
 echo "--- Phase 5: Remount and verify ---"
 mkdir -p "$MNT"
-/bin/tidefsctl pool mount "$POOL" "$MNT" --devices "$DEVICE" \
+/bin/tidefsctl pool import "$POOL" --foreground --exit-on-unmount --mountpoint "$MNT" --devices "$DEVICE" \
     --options noatime \
     > "$REMOUNT_LOG" 2>&1 &
 REMOUNT_PID=$!

@@ -24,8 +24,8 @@ mountpoint that no other process will replace. Use the same archive and
 oracle for extraction, sync, and verification. Keep both outside the
 mount. This is a process-loss test, not a power-loss test.
 
-Start the installed `tidefsctl pool mount POOL MOUNTPOINT --devices MEMBER`
-in the background and keep its child PID. Once the mount is ready and the
+Start `tidefsctl pool import POOL --foreground --mountpoint MOUNTPOINT
+--devices MEMBER` in the background and keep its child PID. Once the mount is ready and the
 archive is extracted, run the checker with that PID, executable, and member:
 
 ```sh
@@ -38,6 +38,6 @@ executable and held member, and sends `SIGKILL` only after every file and
 then directory sync succeeds, including the mount root. Treat a nonzero
 checker status, a missing `owner_cut: true` result, or an unexpected owner
 exit as a failed test. Wait for the child to exit from `SIGKILL`, unmount
-the dead FUSE mount, and mount the same member with a new owner. Run
-`verify` once, with its default two exact passes. Use
+the dead FUSE mount, and rerun the foreground import against the same member.
+Run `verify` once, with its default two exact passes. Use
 ordinary `sync`, not `sync-cut`, for an OpenZFS clean-export reference.

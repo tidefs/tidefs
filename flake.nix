@@ -488,7 +488,7 @@
               record("pool_create", "pass")
               machine.succeed(
                   f"sh -c 'TIDEFS_ROOT_AUTHENTICATION_KEY_HEX={auth} "
-                  f"tidefsctl pool mount {pool} {mount_dir} --devices {device} "
+                  f"tidefsctl pool import {pool} --foreground --exit-on-unmount --mountpoint {mount_dir} --devices {device} "
                   f">/tmp/tidefs-qemu-mount.log 2>&1 & echo $! >/tmp/tidefs-qemu-mount.pid'"
               )
               mount_pid = machine.succeed("cat /tmp/tidefs-qemu-mount.pid").strip()
@@ -505,7 +505,7 @@
               record("clean_unmount_export", "pass")
               machine.succeed(
                   f"sh -c 'TIDEFS_ROOT_AUTHENTICATION_KEY_HEX={auth} "
-                  f"tidefsctl pool mount {pool} {mount_dir} --devices {device} "
+                  f"tidefsctl pool import {pool} --foreground --exit-on-unmount --mountpoint {mount_dir} --devices {device} "
                   f">/tmp/tidefs-qemu-smoke-remount.log 2>&1 & echo $! >/tmp/tidefs-qemu-smoke-remount.pid'"
               )
               remount_pid = machine.succeed("cat /tmp/tidefs-qemu-smoke-remount.pid").strip()

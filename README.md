@@ -177,8 +177,8 @@ remains a development harness until the full lifecycle passes focused boundary
 tests. Block-volume, kernel-resident, and clustered modes follow unless a
 demonstrated safety prerequisite requires earlier work.
 
-For this pilot, the selected carrier is `tidefsctl pool mount` calling the
-library `tidefs_posix_filesystem_adapter_daemon::run_mount` path. Mounted
+For this pilot, `tidefsctl pool import` starts the userspace owner and its
+root FUSE carrier. Mounted
 validation creates regular-file device pools through `tidefsctl pool create`
 and exercises that same carrier; the daemon binary has no separate local mount
 or smoke carrier. Ordinary development is selected by this contract, current
@@ -335,7 +335,7 @@ with the Pool members and the same root authentication key used to mount it.
 Use `root` for the Pool's root filesystem. Rollback discards filesystem
 changes after the snapshot. The offline procedure also works for filesystems
 mounted with `--writeback-cache`, which refuse live rollback. Reopen the Pool
-with `tidefsctl pool mount` to use the restored filesystem.
+with `tidefsctl pool import` to use the restored filesystem.
 
 The current source also implements one bounded pilot lifecycle operation:
 `tidefsctl device remove` can route to the reachable mounted local owner of a

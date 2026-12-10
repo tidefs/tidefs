@@ -20,7 +20,7 @@ trap cleanup EXIT
 start() {
     local phase=$1
     shift
-    "$ctl" pool mount "$name" "$PWD/mnt" "$@" --devices "$member" > "mount-$phase.log" 2>&1 &
+    "$ctl" pool import "$name" --foreground --exit-on-unmount --mountpoint "$PWD/mnt" "$@" --devices "$member" > "mount-$phase.log" 2>&1 &
     child=$!
     for ((n=0; n<200; n++)); do
         if mountpoint -q mnt; then return; fi
