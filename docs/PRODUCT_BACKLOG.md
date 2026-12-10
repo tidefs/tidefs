@@ -5684,6 +5684,10 @@ receipt; dirty close and provider-loss fencing stayed on their existing
 paths. The matched sample reduced close latency but remained well
 behind OpenZFS. See the [clean close controls and timing](../validation/performance/hosted-singleton/CLEAN-FLUSH.md).
 
+**Taken — snajpagent, mixed direct-ingest scratch and read fault.**
+Exercise the private allocation handoff across large and small writes
+and a failed post-barrier content read. No selector or checkpoint change.
+
 **Completed append scratch can hold fresh readback.** In a private
 16 MiB FUSE comparison, lending the empty append allocation cut the
 two buffers' retained capacity from 48.19 to 32.09 MiB. Both owner cuts
