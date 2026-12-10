@@ -456,12 +456,20 @@ tidefsctl cluster volume-recover-return --deployment /etc/tidefs/deployment.toml
 ```
 
 Exit `0` reports the committed index of that exact return. Exit `2` means
-the return is unconfirmed: keep the original checkpoint and retry when the
+the return is unconfirmed: keep the holder's checkpoint and retry when the
 voters are reachable. Exit `1` reports invalid local inputs or a missing or
 invalid checkpoint; a stopped process or a missing device is not a substitute.
-The command never reopens admission or requests a new recall. If an old round
-did not commit and quorum no longer accepts it, recovery refuses rather than
-creating new fencing evidence.
+The command first retries the saved return. If the grant is still outstanding
+and quorum supplies a newer recall for that same grant, recovery saves the
+new round before sending it. It does not activate the holder, reopen the
+device, or return any other grant.
+
+Run `--return-renewal --blocks 2` to withhold the original return before it
+reaches a voter, cut the drained holder and elected voter, then replay on the
+holder's original state disk. The test checks that the grant stays reserved
+until the return commits and that a distinct holder can then read and write
+the same volume. `--return-recovery --blocks 2` separately checks a committed
+return whose acknowledgement was lost.
 
 ## Attach the initial writer
 
