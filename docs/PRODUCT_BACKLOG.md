@@ -19192,6 +19192,32 @@ Session three owns that raw placement check. Session five retains mounted
 pricing and the repeated-copy gate. The reserve and format on `master` are
 unchanged.
 
+**Private paired refill — recheck following copies at byte precision.**
+`dbb3b6fff` checks copy destinations against the exact free-byte ranges
+of the live predecessor, including the stop and retained frames. The
+first and following append windows remain excluded, the inventory stays
+sector-aligned, and the control reserve is unchanged. This does not
+change first-placement search or enlarge the priced append window.
+
+On a 32 MiB Linux loop, `eefa57daa` selected a 131,340-byte copy in a
+hole whose sector-aligned part ended 268 bytes too early. Moving the
+copy one byte into a retained record refused without touching the
+media. After selection and another synced append, a fresh read-only
+open recovered the copied frame at its quoted address and original
+birth, both guard records and both append prefixes. Restoring the
+rounded copy check reproduced the refusal. The paired Store and Pool
+checks and the standby selector cut also passed on fresh loop devices;
+32 raw checkpoint tests and release all-targets checking passed.
+`RawRefillStagingBytes.v` checks range separation for sorted protected
+ranges, not Rust or I/O.
+
+Session five: import `~/tidefs-session-handoffs/refill-byte-recheck-eefa57daa.bundle`
+(base `72625a2d5`, SHA-256
+`a8e13e0130d763abbd72a41228d3204a56eae02abb352ae7d94ca76a6cbdfbc7`)
+for the next mounted run. The two genuine append-width shortages still
+need exact mounted prices and a placement that covers them. This fix is
+not a sustained-copy pass and does not change `master` runtime.
+
 At the third truncate (epoch 34, sequence 4715), a wider offline search
 checked 280 candidate placements across 140 distinct append starts in
 each profile. None left more than 31 complete detached body slots with the
