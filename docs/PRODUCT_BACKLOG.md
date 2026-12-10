@@ -172,6 +172,14 @@ power-loss or OpenZFS parity evidence. Exact CLI SHA-256:
 Carrier log SHA-256:
 `a66b786b28f86995b2a3ae7a77e76fd5a07427f2717b6a850e895c4cbb7eea8a`.
 
+**Taken — session 926a, final ordinary receipt-selector witness.** On the
+ordinary named ublk singleton, require a successful acknowledgement to retain
+both exact current receipt selectors. Exercise loss of the first newly synced
+copy while the second copy is being persisted, refusal without reconstructing
+a witness, and unchanged healthy recovery. This covers the existing selector
+format and Pool owner, not write-latency reduction, physical power loss, or
+raw span selectors.
+
 ## Operator acceptance
 
 The table tracks evidence and remaining work for the four README modes. A
