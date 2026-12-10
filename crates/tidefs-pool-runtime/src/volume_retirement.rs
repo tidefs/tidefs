@@ -12,6 +12,7 @@ pub(super) fn checkpoint(
     latest: Option<ObjectKey>,
     files: &[ObjectKey],
     permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
+    standalone: bool,
 ) -> Result<(u64, Vec<ObjectKey>)> {
     if runtime.external_mutation_deadline.is_some() || runtime.root.replicated_volume.is_some() {
         return Ok((0, Vec::new()));
@@ -24,7 +25,8 @@ pub(super) fn checkpoint(
     if !ordinary_due && (files.is_empty() || !runtime.pool.has_raw_checkpoint_work_for_files()) {
         return Ok((0, Vec::new()));
     }
-    if !runtime.pool.has_single_raw_checkpoint_inventory() {
+    let named_mirror = standalone && runtime.pool.has_complete_raw_protection_mirror();
+    if !runtime.pool.has_single_raw_checkpoint_inventory() && !named_mirror {
         return runtime.pool.checkpoint_one_raw_member_online_with_retirement(latest, files, permits_file_payload).map_err(Into::into);
     }
     let expected = *blake3::hash(&encode_pool_root(&runtime.root)).as_bytes();
@@ -36,6 +38,7 @@ pub(super) fn checkpoint(
     let mut permits_file_payload = permits_file_payload;
     match select(runtime, expected, latest, files, &mut permits_file_payload) {
         Ok(Some(report)) => Ok(report),
+        Ok(None) | Err(VolumeRetirementScanError::Deferred) if named_mirror => Ok((0, Vec::new())),
         Ok(None) | Err(VolumeRetirementScanError::Deferred) => {
             runtime.pool.checkpoint_raw_preserving_named_history(expected, latest, files, permits_file_payload).map_err(Into::into)
         }
