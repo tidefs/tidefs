@@ -1539,13 +1539,33 @@ full-manifest work and serialized create path instead.
 QA log SHA-256:
 `48714e12a347cb94425c186ba7d12ad41f25025420654204e534914b59adb9f1`.
 
-**Taken — session three, cold filesystem metadata reads.** Reduce time
-from ordinary raw-singleton FUSE import to the ready mount by reading a
-bounded group of objects from the authenticated filesystem manifest in
-parallel. Preserve exact receipt, payload, ordering and complete-graph
-checks, including the first failing manifest row. Verify time, contents and
-corruption refusal on Linux. This does not change receipt selection, the
-raw prefix scanner, Pool checkpoints, allocation or the disk format.
+**Cold singleton filesystem import reads metadata in bounded windows.**
+After authenticating the manifest, the filesystem reads up to 64 rows at
+a time using at most four admitted workers. They borrow the raw member's
+checked receipt and payload reads, not the Pool owner. Unsupported or
+failed reads return to the ordinary Pool path in manifest order. The
+full graph, manifest and content authority checks remain in place. Small
+manifests, mirrors and degraded imports retain serial reads. No disk
+format or checkpoint change is involved.
+
+Fresh foreground Linux FUSE runs took 10.519 / 8.996 / 10.362 s to reopen
+writable and 6.556 / 5.491 / 6.558 s to reopen read-only (control /
+candidate / control). The integrated rerun took 9.150 and 5.496 s. All four
+recovered 158,193 names and 1 GiB exactly after two owner kills. A separate
+installed 512-file test corrupted the returned inode bytes for both the
+worker and the owner's retry. The CLI refused the mount. Removing the
+fault restored the same inode and all names. Raw-member regressions check
+matched receipts and first-error order. `ColdMetadataReadOrder.v` checks
+ordered fallback assuming equivalent verified reads; it does not prove
+Rust or member I/O. Namespace load and sync did not materially improve,
+and neither OpenZFS parity nor physical power-loss durability is shown.
+
+Paired log SHA-256:
+`9c2b6e70f6cdc9bfe4015297c13d053741ddc7328102b695463ea6be8226c203`.
+Integrated log SHA-256:
+`238622780c51cc2fc8e0bdbc944908fcb2f14b2b24699917883335a1f8d3ea9c`.
+Installed read fault log SHA-256:
+`fd71e24baa3af3785d005aaa39420a6f26f7091bf70a3942ebf9cacb86313193`.
 
 **Mounted directory sync commits unflushed creates directly.** When all
 entries are unflushed creates for the synced directory, with no log device

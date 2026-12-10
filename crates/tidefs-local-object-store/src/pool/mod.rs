@@ -10215,6 +10215,43 @@ impl Pool {
         self.get_with_receipt(&receipt)
     }
 
+    /// Borrow the sole raw Metadata member for independent reads under a
+    /// held Pool owner. A missing, unsupported or failed read is not an
+    /// authority result: retry it through the ordinary Pool read path.
+    pub fn singleton_metadata_read_probe(
+        &self,
+    ) -> Option<impl Fn(ObjectKey) -> Option<Vec<u8>> + Sync + '_> {
+        let [Device::Single(device)] = self.devices.as_slice() else { return None; };
+        if !self.has_single_raw_checkpoint_inventory()
+            || !self.pending_deletions.is_empty()
+            || device.status().state != DeviceState::Online
+        {
+            return None;
+        }
+        let read = device.store().borrow_checked_raw_read().ok()??;
+        let accounting = device.read_accounting();
+        let guid = self.device_guids[0];
+        let epoch = self.placement_epoch;
+        Some(move |key| {
+            if key == Self::canonical_root_key() {
+                return None;
+            }
+            let raw = accounting.observe(read.read(placement_receipt_object_key(key), 4096)).ok()??;
+            let receipt = decode_strict_receipt(&raw, key).ok()?;
+            let [target] = receipt.targets.as_slice() else { return None; };
+            if receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+                || receipt.epoch != epoch
+                || target.device_guid != guid
+                || receipt.payload_len > 1024 * 1024
+            {
+                return None;
+            }
+            let bytes = accounting.observe(read.read(key, receipt.payload_len)).ok()??;
+            verify_detached_payload(&bytes, &receipt).ok()?;
+            Some(bytes)
+        })
+    }
+
     fn verify_strict_receipt_target_copies(&self, receipt: &PlacementReceipt) -> Result<()> {
         self.verify_observed_receipt_target_copies(receipt, 0)
     }

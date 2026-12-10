@@ -819,6 +819,31 @@ impl RawReadSource {
     }
 }
 
+/// A short-lived checked view under an ordinary shared Store borrow. Only
+/// these fields are shared with workers; the Store owns crash hooks and its
+/// mutable authority. Do not retain the view across a Pool owner operation.
+pub(crate) struct BorrowedRawRead<'a> {
+    raw: RawReadSource,
+    lease: RawReadLease,
+    checksums: Option<&'a BTreeMap<ObjectKey, ObjectDigest>>,
+}
+
+impl BorrowedRawRead<'_> {
+    pub(crate) fn read(&self, key: ObjectKey, max_len: u64) -> Result<Option<Vec<u8>>> {
+        let Some(mut record) = self.raw.record(key) else { return Ok(None); };
+        if record.stored_len() > max_len {
+            return Ok(None);
+        }
+        // An internal authority read verifies the single wire record, not
+        // the optional ordinary-object checksum. Capture checked there are
+        // no configured or attached replica slots.
+        if !is_strict_pool_authority_key(key) {
+            record.checksum = self.checksums.and_then(|checksums| checksums.get(&key).copied());
+        }
+        self.lease.read(&record)
+    }
+}
+
 pub(crate) struct LeasedRawRecord {
     location: ObjectLocation,
     checksum: Option<ObjectDigest>,
@@ -9615,6 +9640,19 @@ impl LocalObjectStore {
             data_end: capacity.saturating_sub(POOL_LABEL_SIZE as u64),
             generation: Arc::clone(&self.raw_read_generation),
             expected,
+        }))
+    }
+
+    pub(crate) fn borrow_checked_raw_read(&self) -> Result<Option<BorrowedRawRead<'_>>> {
+        if self.options.replica_count() != 0 {
+            return Ok(None);
+        }
+        let Some(raw) = self.raw_read_source()? else { return Ok(None); };
+        let Some(lease) = raw.pin_shared() else { return Ok(None); };
+        Ok(Some(BorrowedRawRead {
+            raw,
+            lease,
+            checksums: self.options.verify_read_checksums.then_some(&self.checksums),
         }))
     }
 
