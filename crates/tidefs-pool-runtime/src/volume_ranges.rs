@@ -268,4 +268,36 @@ mod tests {
         bytes[ENTRY] ^= 0x40;
         assert!(decode(&bytes).is_err());
     }
+
+    #[test]
+    fn sparse_point_checks_every_row_before_returning_hit_or_hole() {
+        let rows: Vec<_> = (0..BLOCKS)
+            .step_by(2)
+            .map(|start| Span {
+                start,
+                count: 1,
+                offset: start,
+                object_blocks: BLOCKS,
+                reference: reference(start as u8),
+            })
+            .collect();
+        let bytes = encode(&rows);
+        let decoded = decode(&bytes).unwrap();
+        for block in 0..BLOCKS {
+            let expected = decoded.iter().copied()
+                .find(|span| span.start <= block && block < span.end());
+            assert_eq!(select(&bytes, block).unwrap(), expected);
+        }
+
+        // Damage a late row both without and with a recomputed checksum.
+        let mut damaged = bytes;
+        damaged[HEADER + ENTRY * (rows.len() - 1)] ^= 1;
+        let mut overlapping = rows;
+        overlapping.last_mut().unwrap().start -= 2;
+        for bytes in [&damaged, &encode(&overlapping)] {
+            assert!(decode(bytes).is_err());
+            assert!(select(bytes, 0).is_err());
+            assert!(select(bytes, 1).is_err());
+        }
+    }
 }
