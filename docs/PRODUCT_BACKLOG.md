@@ -582,13 +582,26 @@ failed in the pre-change control (`c4f5a5873` plus compile-only `3aec41625`);
 all 43 focused live-owner tests passed. The carrier gates above do not resolve
 or excuse the existing unit-suite failures.
 
-**Taken — session six, detect the loss of either copy during mirrored volume scrub.**
-Use the existing exact two-copy Pool receipt checks for committed local volume
-roots, maps and payloads, including retained volume snapshots. A readable
-survivor must not make a damaged mirror pass. Run the existing named-volume
-scrub and held-block checks on a healthy mirror and with one damaged copy;
-keep normal block fallback, member bytes and repair authority unchanged.
-This does not change filesystem scrub, EC policy or durable publication.
+**Installed mirrored volume scrub detects one damaged copy.** The default
+Nix package from `e9a9f95811a76977d8d3f6f1aec8813cc55b67dc` passed
+`--volume-scrub-mirror` and `--volume-scrub` through standalone ublk and
+read-only FUSE on Linux `7.0.0-44-generic`. With both copies intact, live
+and retained scrubs passed. With retained-only damage on the first member
+or live-only damage on the second, only that generation failed. Direct
+block reads still returned exact bytes, including the independent guard;
+member hashes and the open disk incarnation did not change across scrub.
+The preceding `79c9accae` build reported a passing retained scrub on the
+same single-copy fault. The singleton regression still returned `EIO` on
+the damaged live block and read the guard exactly.
+
+The [scrub model](../proofs/local-root/RetainedSnapshotScrub.v) requires two
+exact target reads per mirrored object against the pinned graph's digest.
+The installed gate checks payload damage and non-repair, not physical-drive
+failures or every topology transition. EC scrub and whole-Pool verification
+and repair remain open. Installed CLI SHA-256:
+`35bf5c5094c15d30c3af72bce5aec62f15f01eb49f5b8dc24f2e410932d363bc`.
+Combined gate log SHA-256:
+`8481f68e146ebbe9d16cc49416d56ac8888a76cbb2161a42d3674e339b1a075a`.
 
 <a id="installed-named-volume-live-scrub"></a>
 **Installed live named-volume scrub distinguishes current from retained data.**
@@ -612,8 +625,8 @@ Pool Runtime test keeps that pin across dirty writes and a later flush.
 The [completion model](../proofs/host-device/NamedVolumeCompletion.v) maps
 integrity failure to `EIO` without changing range or capacity errors. The
 KVM tests check the installed carrier behavior, not physical media failure
-or performance. The command does not check unsynced data or every replica;
-whole-Pool integrity verification and repair remain open.
+or performance. This revision checks logical objects, not every replica or
+unsynced data. See the later mirrored verification above.
 
 Scrub gate log SHA-256:
 `01118d399d14e7f1ebc0aa9874a35101e2d175a0e3797fa42fcb383486421e02`.
