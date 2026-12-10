@@ -8543,12 +8543,11 @@ edit took 0.04 s. The copy requests totaled 37.13 s, with 36.21 s inside
 content cloning and no entry into the streamed-copy batch path. Request
 totals are not CPU time. The trace ran separately from the benchmark.
 
-**Taken — session four, mounted whole-file copy:** overlap the two Store
-barriers for a newly staged immutable single-parent batch on a settled
-raw mirror. Join both members and keep exact post-sync readback on the
-owner. Require both failure directions, exact cold recovery, and a matched
-copy comparison. This does not change reclaim, strict checkpoint prepare,
-or the multi-parent buffered close path.
+**Taken — session four, mounted whole-file copy:** reduce the number of
+copy dependency barriers without weakening the selecting root or the
+copy's failure behavior. Keep the current serial Store barriers: a worker
+per batch did not produce a repeatable gain. This is separate from reclaim,
+strict checkpoint prepare, and the multi-parent buffered close path.
 
 The default install from `tidefs/tidefs@cfa6b9f0` completed the pinned
 `generic/001` row, its independent copy witness, and clean export. On two
@@ -8569,6 +8568,23 @@ seals. Closing both append tails took 0.934 s, coalesced readback took
 0.891 s, and payload verification calls took 0.192 s. This identifies the
 cost inside the seal, not a speedup or a benchmark result. Trace summary
 SHA-256: `4ed7b3b7edb7aff100982fa0d483d8dccaffd9050b8fd2047049c5a578d37146`.
+
+The unshipped `tidefs/tidefs@cf824910f15b62f657cc5fd83f78462c990e7a79`
+default package tried overlapping the two member syncs. On the mounted
+sparse copy, injected EIO on either member returned only after the other
+member completed. A fresh owner recovered the same empty destination;
+retry and success cases recovered exact sparse contents after owner loss.
+The zero-worker control retained serial behavior. The checked model
+covers the join, both exact readbacks and refusal, assuming exclusive
+ownership and truthful media results. The test cuts the owner, not power.
+
+Each of three runs per arm passed the same pinned `generic/001` and its
+companion copy check. Median row times were 54.379 s with the worker,
+52.271 s inline in the same build, 52.139 s in the previous install, and
+7.541 s on ext4 over RAID1. TideFS timings had wide spread and there was
+no repeatable gain; the performance gate remains closed. The stock kernel
+still does not forward `syncfs` to FUSE. Run and witness manifest SHA-256:
+`19bd42a4f14d5906dd7a032aed5027ac2af7e781a1eeb6ffcea89709bc96cd39`.
 
 A second loss-free trace used the same QA binary (`tidefs/tidefs@7206a3c5`)
 on the older Linux `7.0.0-44-generic`, so it is not a `syncfs` or timed
