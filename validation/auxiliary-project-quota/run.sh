@@ -4,8 +4,8 @@ set -eu
 umask 077
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 case ${1-}:${2-}:${3-} in
-    /*:/*:|/*:/*:race|/*:/*:reuse|/*:/*:reuse-short|/*:/*:reuse-boundary|/*:/*:selective-pressure|/*:/*:selective-pressure-s3|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync|/*:/*:retire-header|/*:/*:retire-header-refusal|/*:/*:retire-header-s3|/*:/*:link-sync|/*:/*:link-sync-s3|/*:/*:shared-project|/*:/*:busy-directory|/*:/*:anonymous-stage|/*:/*:readonly-tier) ;;
-    *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|reuse|reuse-short|reuse-boundary|selective-pressure|selective-pressure-s3|reuse-damaged|full|link-space|mirror-capacity|retire-sync|retire-header|retire-header-refusal|retire-header-s3|link-sync|link-sync-s3|shared-project|busy-directory|anonymous-stage|readonly-tier]' >&2; exit 2;;
+    /*:/*:|/*:/*:race|/*:/*:reuse|/*:/*:reuse-short|/*:/*:reuse-boundary|/*:/*:selective-pressure|/*:/*:selective-pressure-s3|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync|/*:/*:retire-header|/*:/*:retire-header-refusal|/*:/*:retire-header-s3|/*:/*:link-sync|/*:/*:link-sync-s3|/*:/*:shared-project|/*:/*:busy-directory|/*:/*:anonymous-stage|/*:/*:readonly-tier|/*:/*:readonly-tier-s3) ;;
+    *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|reuse|reuse-short|reuse-boundary|selective-pressure|selective-pressure-s3|reuse-damaged|full|link-space|mirror-capacity|retire-sync|retire-header|retire-header-refusal|retire-header-s3|link-sync|link-sync-s3|shared-project|busy-directory|anonymous-stage|readonly-tier|readonly-tier-s3]' >&2; exit 2;;
 esac
 test "${TIDEFS_TEST_ISOLATED_UBLK-}" = 1
 test "$(id -u)" = 0
@@ -16,7 +16,7 @@ test -x "$1"
 case ${3-} in
     *-s3) case ${TIDEFS_TEST_VERSITYGW-} in /*) test -x "$TIDEFS_TEST_VERSITYGW";; *) exit 2;; esac;;
 esac
-case ${3-} in link-space|readonly-tier) command -v strace >/dev/null;; esac
+case ${3-} in link-space|readonly-tier|readonly-tier-s3) command -v strace >/dev/null;; esac
 mkdir -m 700 -- "$2"
 root=$(realpath "$2")
 tier=$root/tier
