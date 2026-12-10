@@ -13179,6 +13179,12 @@ log SHA-256: `3eb463bd2dbb268115c5f50e96b6700b8c120a89a0a67ad2cd4aee7268de04e6`.
 the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
+
+**Taken — session six, direct raw receipt publication readback.** The
+publication verifier reads the selected receipt through strict Store consensus
+and enumerates the same slot again on a direct raw member without replicas.
+Share that read only for the proven single slot. Keep exact bytes and the
+multiple-copy check, both selector barriers, and final acknowledgement.
 `fd3af0cd8` skips the duplicate receipt-generation ceiling read within a
 bounded shared checkpoint. The Pool validates the ceiling before planning;
 the exclusive owner does not change it during planning, and the bound
