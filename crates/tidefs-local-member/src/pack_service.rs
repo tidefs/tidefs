@@ -139,6 +139,29 @@ fn respect_local_quota() -> rustix::io::Result<()> {
     Ok(())
 }
 
+// Only anonymous capacity failures back off. The exact current root is
+// still copied from scratch through normal custody and seal admission.
+struct CapacityRetry {
+    root: RootStamp,
+    not_before: Instant,
+    delay: Duration,
+}
+impl CapacityRetry {
+    const FIRST: Duration = Duration::from_secs(1);
+    const MAX: Duration = Duration::from_secs(30);
+
+    fn after_refusal(previous: Option<&Self>, root: RootStamp, now: Instant) -> Self {
+        let delay = previous.filter(|p| p.root == root).map_or(Self::FIRST, |p| {
+            (p.delay * 2).min(Self::MAX)
+        });
+        Self { root, not_before: now + delay, delay }
+    }
+
+    fn waits(&self, root: RootStamp, now: Instant) -> bool {
+        self.root == root && now < self.not_before
+    }
+}
+
 struct CopyService {
     owner: Weak<Mutex<AttachedVolume>>,
     store: Arc<PackDirectory>,
@@ -146,7 +169,7 @@ struct CopyService {
     repairs: Repairs,
     follow: bool,
     plan: Option<VolumePackPlan>,
-    capacity_refused_root: Option<RootStamp>,
+    capacity_retry: Option<CapacityRetry>,
     target: PackTarget,
     stop: Arc<AtomicBool>,
     progress: Arc<Mutex<PackProgress>>,
@@ -196,7 +219,9 @@ impl CopyService {
                     return Err(Error::WriterFenced);
                 }
                 let current = o.pack_current_root()?;
-                if self.capacity_refused_root == Some(current) {
+                if self.capacity_retry.as_ref().is_some_and(|retry| {
+                    retry.waits(current, Instant::now())
+                }) {
                     return Ok(r);
                 }
                 if o.packed_root() == Some(current) {
@@ -247,7 +272,9 @@ impl CopyService {
             let receipt = match b.seal() {
                 Err(Error::AnonymousPackCapacity(cause)) if self.follow => {
                     let refused = plan.stamp();
-                    self.capacity_refused_root = Some(refused);
+                    self.capacity_retry = Some(CapacityRetry::after_refusal(
+                        self.capacity_retry.as_ref(), refused, Instant::now(),
+                    ));
                     self.plan = None;
                     self.repairs.clear();
                     // A publication can advance while seal runs outside the
@@ -262,9 +289,9 @@ impl CopyService {
                     drop(old);
                     let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
                     if cause.raw_os_error() == Some(libc::ENOSPC) {
-                        p.space_bypasses += 1;
+                        p.space_bypasses = p.space_bypasses.saturating_add(1);
                     } else {
-                        p.quota_bypasses += 1;
+                        p.quota_bypasses = p.quota_bypasses.saturating_add(1);
                     }
                     p.error = Some(Error::AnonymousPackCapacity(cause).to_string());
                     r.items_consumed = count;
@@ -307,7 +334,7 @@ impl CopyService {
             let mut copy = self.plan.take().ok_or(Error::StalePackCopy)?.finish(&o)?;
             copy.set_read_mirror(self.mirror.as_ref().filter(|m| m.read_fallback).cloned());
             o.install_pack_copy(copy)?;
-            self.capacity_refused_root = None;
+            self.capacity_retry = None;
             let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
             p.installed = true;
             p.error = None;
@@ -396,7 +423,7 @@ impl PackWorker {
         let svc = CopyService {
             owner: Arc::downgrade(owner),
             plan: Some(plan),
-            capacity_refused_root: None,
+            capacity_retry: None,
             store,
             mirror,
             repairs: Repairs::default(),

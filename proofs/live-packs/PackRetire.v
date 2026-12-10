@@ -48,13 +48,13 @@ Theorem prepare_receipt_requires_sync_and_check owned synced checked n :
 Proof. destruct owned, synced, checked; simpl; intuition discriminate. Qed.
 
 (* Only the Linux anonymous phase can classify a capacity refusal.
-   A failure at or after link is not a cache miss. An abandoned root stays
-   bypassed; the caller must select a new exact root to stage. *)
+   Publication or uncertain custody is not a cache miss. A capacity
+   refusal suppresses its exact root only until the monotonic deadline. *)
 Inductive pack_failure := ProjectQuota | NoSpace | OtherIo.
 Definition capacity_bypass follow anonymous error :=
   follow && anonymous && (match error with ProjectQuota | NoSpace => true | OtherIo => false end).
-Definition quota_stage (refused : option nat) root :=
-  match refused with None => true | Some prior => negb (prior =? root) end.
+Definition capacity_waits prior root now not_before :=
+  (prior =? root) && (now <? not_before).
 
 Theorem capacity_bypass_requires_anonymous_follow follow anonymous error :
   capacity_bypass follow anonymous error = true ->
@@ -78,9 +78,17 @@ Proof.
 Qed.
 Print Assumptions failed_link_bypass_requires_unlinked_inode.
 
-Theorem quota_bypass_waits_for_new_root prior root :
-  quota_stage (Some prior) root = true <-> prior <> root.
-Proof. unfold quota_stage. now rewrite negb_true_iff, Nat.eqb_neq. Qed.
+(* CopyService checks this under the owner after processing retirement;
+   expiration permits fresh staging, not installation or allocation credit. *)
+Theorem capacity_wait_only_for_same_root_before_deadline prior root now not_before :
+  capacity_waits prior root now not_before = true <->
+    prior = root /\ now < not_before.
+Proof. unfold capacity_waits. now rewrite andb_true_iff, Nat.eqb_eq, Nat.ltb_lt. Qed.
+
+Theorem capacity_retries_at_deadline root deadline :
+  capacity_waits root root deadline deadline = false.
+Proof. unfold capacity_waits. now rewrite Nat.ltb_irrefl, andb_false_r. Qed.
+Print Assumptions capacity_retries_at_deadline.
 
 (* Refusal suppresses the failed plan, not an advancing head. Compare the
    installed copy to the head under the owner lock. Its last pin still
@@ -95,12 +103,14 @@ Proof.
   unfold quota_withdraw. now rewrite andb_true_iff, negb_true_iff, Nat.eqb_neq.
 Qed.
 
-Theorem superseded_refusal_can_free_stale_copy refused current installed :
+Theorem superseded_refusal_can_free_stale_copy refused current installed now deadline :
   refused <> current -> installed <> current ->
-  quota_stage (Some refused) current = true /\ quota_withdraw true current installed = true.
+  capacity_waits refused current now deadline = false /\
+    quota_withdraw true current installed = true.
 Proof.
-  intros R I. split; [now apply quota_bypass_waits_for_new_root |].
-  unfold quota_withdraw. simpl. now rewrite negb_true_iff, Nat.eqb_neq.
+  intros R I. split.
+  - apply Nat.eqb_neq in R. unfold capacity_waits. now rewrite R.
+  - unfold quota_withdraw. simpl. now rewrite negb_true_iff, Nat.eqb_neq.
 Qed.
 
 (* The online worker may advance past a confirmed retirement, but must
