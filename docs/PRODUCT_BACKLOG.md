@@ -4851,6 +4851,10 @@ The shared waiter woke after the Runtime fence; the Pool fence stayed clear.
 Both uncut controls passed. No runtime change or power-loss claim. Result log
 SHA-256: `e76e58ee58b1a38e87e18103059f20b01697614959551f6720c709d8ca53dea2`.
 
+**Taken — snajpagent, rebake fresh-range witness:** test whether an
+ordinary mounted write reaches the retired signed source with a fresh
+record sequence. No raw geometry or `generic/077` changes.
+
 **Rebake source retirement, private Linux FUSE trial:** on separate
 64 MiB loop members, the retained snapshot kept the exact source chunk
 selected. Destroying the snapshot nominated the same source without
