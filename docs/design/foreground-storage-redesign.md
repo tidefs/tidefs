@@ -1864,6 +1864,16 @@ model requires the full reference and the current birth to agree; it does
 not model the disk or digest implementation. Neither the receipt nor the
 manifest selects the inode version by itself.
 
+A small immutable first-chunk manifest and its receipt can follow the
+leaf pair on the same delegated ticket. Spend already durable receipt
+generation credit and require all four locations to fit one clean window.
+Apply their exact indexed identities together after full stable readback;
+application precedes filesystem acceptance but does not publish an inode.
+At reopen, a replayed prefix or the complete bundle still needs the
+selected root. [DetachedReceiptFrontier.v](../../proofs/local-root/DetachedReceiptFrontier.v)
+models ticket retirement and the separate selection decision. The trial
+leaves normal manifest fallback and root selection on their existing paths.
+
 On the local Linux import path, pass the provider a shared lock on the
 exact admitted import record. Takeover and clean export require the
 conflicting exclusive lock. The provider must retain that open file

@@ -3129,10 +3129,25 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, detached first-chunk manifest append:** keep the
-body locator, receipt and first-chunk manifest on one delegated frontier
-ticket. Check that the prepared manifest cannot select a file on reopen.
-This does not take canonical selector or ordinary buffered-close work.
+**Detached first-chunk manifest append, private candidate:** Linux FUSE
+runtime `65b823c8a` carried the body locator, its receipt, the manifest,
+and its receipt on one delegated append ticket. Holding this write let a
+disjoint body reach the same member and a guard read return exact bytes.
+In the paired older build (`bb42e55fa`), the manifest write held the owner
+and the disjoint body reached the member only after release. Both builds
+synced and reopened both files byte-for-byte in the release cases.
+
+The process cuts persisted, in turn, the locator alone, the leaf pair,
+the leaf pair plus manifest, and all four records. The last two cuts
+confirmed that neither a durable manifest nor a durable manifest receipt
+selected the inode. The original owner acknowledged neither file, reopen
+was refused while delegated I/O had custody, and the previous bytes and
+file sizes were exact after the provider was killed. Nine candidate
+mounted cases, the paired earlier build, and six integration tests
+passed. Fixture `04e9769e9`. This requires a clean append window and
+already durable generation credit. The runtime remains off `master`;
+this does not establish asynchronous root selection, ordinary buffered
+writes, power-loss behavior, or matched OpenZFS performance.
 
 **Detached first-chunk receipt consumption, private candidate:** the Linux
 runtime `7b0b04837` passed the exact applied leaf receipt and current raw
