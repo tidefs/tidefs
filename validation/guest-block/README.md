@@ -225,3 +225,36 @@ The host exits only after Linux removes the block device and the quorum
 acknowledges the grant return. A new ARM64 guest checks all three pages and
 the zero hole through vhost-user-blk. This is orderly carrier handoff after
 voter failure, not a cut of the ublk host during its write.
+
+## Ordinary local Pool handoff
+
+Use `block guest` for a named local Pool volume. Export the Pool and stop
+any host attachment first. Give the command the full roster of local
+members and a fresh absolute socket path in a directory you own with
+mode `0700`. Run the VMM under the same uid as the server. In a separate
+terminal, point the VMM at the socket with one vhost-user-blk queue.
+
+```sh
+tidefsctl block guest tank/data --socket /path/to/private/tidefs.sock --devices /dev/member
+```
+
+The guest sees the volume's effective `access.readonly` mode, including
+inheritance. A writable guest gets stable completion for each aligned
+4 KiB write; guest flushes use the same Pool barrier. The volume and its
+mode stay pinned until the single-peer session ends. Shut down the VMM
+before returning the volume to the host. A guest machine reset can rebind
+the queue through its existing connection; a disconnected VMM needs a
+new export. This command does not attach to an existing mounted owner or
+perform distributed fencing.
+
+The installed check runs in a disposable Linux host with ublk, KVM, a
+static BusyBox, and a guest kernel with built-in virtio-blk and virtio PCI.
+Use an unused artifact path on ext4 and isolate `/run/tidefs` from other
+owners. The test seeds with ublk, checks direct and inherited read-only
+exports, resets a writable guest, and checks exact bytes after ublk reopens
+the original volume. The host rejects a second export while the guest owns
+the Pool. This is not a physical power-cut test.
+
+```sh
+python3 -I validation/guest-block/named.py "$CLI" "$KERNEL" "$BUSYBOX" "$ARTIFACTS"
+```
