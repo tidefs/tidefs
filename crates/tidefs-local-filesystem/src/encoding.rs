@@ -2303,6 +2303,31 @@ mod tests {
     }
 
     #[test]
+    fn inode_encoding_scratch_replaces_longer_and_rejected_rows() {
+        let small = sample_file_inode(0, BTreeMap::new());
+        let large = sample_file_inode(
+            0,
+            BTreeMap::from([(b"user.alpha".to_vec(), vec![0x2a; 512])]),
+        );
+        let mut scratch = vec![0x99; 2048];
+        encode_inode_into(&large, &mut scratch).unwrap();
+        assert_eq!(decode_inode(&scratch).unwrap(), large);
+        assert_eq!(scratch, try_encode_inode(&large).unwrap());
+        let capacity = scratch.capacity();
+
+        let mut unsupported = large;
+        unsupported.xattr_storage_kind = 1;
+        assert!(matches!(
+            encode_inode_into(&unsupported, &mut scratch),
+            Err(FileSystemError::Unsupported { .. })
+        ));
+        encode_inode_into(&small, &mut scratch).unwrap();
+        assert_eq!(decode_inode(&scratch).unwrap(), small);
+        assert_eq!(scratch, try_encode_inode(&small).unwrap());
+        assert_eq!(scratch.capacity(), capacity);
+    }
+
+    #[test]
     fn external_xattr_selection_path_refuses_encode_before_publish() {
         let mut xattrs = BTreeMap::new();
         xattrs.insert(b"user.large".to_vec(), vec![7_u8; 4097]);
