@@ -4689,10 +4689,38 @@ and orderly export, not device loss, degraded writes or power loss.
 NAR `sha256-06Tblq3So0ltH9i6TefbcSf6i5qTHoYOQyVTL8sojRU=`,
 evidence SHA-256 `0cd709f84d5a9021a350003c62e008e65a42a4d877baa25bb1bd28d3d1cc035f`.
 
-**Taken — release integration (b851), interrupted offline Pool destroy.**
-Cut the installed local mirror destroy during tombstone publication, before
-any label zeroing. Check import refusal and authorized completion with the
-exact roster. This does not cover clustered destruction or physical power.
+**Installed recovery from interrupted offline Pool destroy.** On the
+installed baseline `tidefs/tidefs@70b537c59`, a process cut after the second
+trailing-label `fsync` left both primary labels exported. For an initialized
+mirror, read-only import refused but an exact-UUID destroy retry also refused,
+leaving the primary copies unchanged. For a never-mounted mirror, read-only
+import incorrectly selected the exported primary labels and reached mount
+startup; that startup refused because the filesystem had no committed root.
+The initialized baseline evidence manifest SHA-256 is
+`b399cd7fb3801ae383fbf1ec47e312b9bbe28df0fbd87e3981d81df4fcdb9e43`.
+
+The offline `.#default` install from exact
+`tidefs/tidefs@fd5f9fbd89e6e7c8d66ccde37f24a31369e35294` on Linux
+`7.0.0-44-generic` passed `validation/pool-destroy-recovery` on initialized
+and never-mounted mirrors. With the dead process record deliberately removed
+from private `/run`, read-only and writable imports refused the media without
+writes, including reversed member order and a one-member probe. Wrong UUID or
+incomplete roster could not resume. The exact UUID and both members finished
+both label families, including a retry requesting zeroing; all data-region
+hashes matched. The ordinary destroy-admission and overlapping-loop regressions
+passed on the same package. All four `DestroyTombstoneRecovery` properties
+passed Coq 8.18 and `coqchk` with no added assumptions.
+
+| Tested artifact | Digest |
+| --- | --- |
+| Source archive | `b03f95d75ffc6fe60c07f9abe60d45f3b56999d8ec4d81ebeece5fe1f2d44bf8` |
+| `tidefsctl` | `2b578959dc0697ae68129ab45e16981ff49885c72ae408af1b3be444e4de5467` |
+| Workspace NAR | `sha256-O6L967i4SITgmVVx5OB3lPns8YVDML8JT8213u35dnY=` |
+| Evidence manifest | `a1f25573dbb88c573c76f88ecd6cc437de9a1efbf7fd6e523e85a1b99261617d` |
+
+Only run records and exact source references were retained. This cut does not
+establish safe resume after zeroing has begun, physical power-loss behavior,
+clustered destruction, or release acceptance.
 
 **Installed exact offline Pool destroy admission.** The offline command now
 requires `--confirm-uuid` from `pool scan`, even with `--force`. Under the
