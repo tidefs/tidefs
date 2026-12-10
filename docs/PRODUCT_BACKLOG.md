@@ -1541,6 +1541,11 @@ and after clean export and read-only reopen. Failed seeks at EOF returned
 checks passed, including on the debug build at `f8732bcbd` with immutable
 extent-map retention. This does not qualify FIEMAP or hardware power loss.
 
+**Taken — live-packs delivery agent, a failed local pack link sync with an S3 mirror.**
+Test custody after link but before a pack obtains a verified receipt on
+standalone ublk. Recover local quota without publishing that failed pack,
+changing attachments, or touching remote retirement.
+
 **Mirrored follow preserves unchanged local packs under quota pressure.**
 On a 28 KiB ext4 project, the old Linux ublk worker withdrew an unchanged
 12 KiB pack when a synced append made it try a 16 KiB batch. With a real
