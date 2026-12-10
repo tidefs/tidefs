@@ -4188,7 +4188,7 @@ impl PoolVolume {
     #[must_use]
     pub fn can_prepare_local_flush(&self) -> bool {
         const MAX_WIDE_BASE_SPANS: usize = 64;
-        const MAX_TOMBSTONES: usize = 64;
+        const MAX_WIDE_EDITS: usize = 64;
         let leaves = self.dirty_ranges.len();
         if !(1..=8).contains(&leaves) || self.root.generation == u64::MAX {
             return false;
@@ -4199,10 +4199,12 @@ impl PoolVolume {
         if edits <= volume_ranges::PAYLOAD_BLOCKS {
             return leaves <= 5 || spans_fit();
         }
-        // Tombstones carry no payload. Bound both the edit scan and the
-        // existing span work; one payload block keeps the ordinary limit.
-        edits <= MAX_TOMBSTONES && spans_fit()
-            && self.dirty_ranges.values().all(|dirty| dirty.edits.values().all(Option::is_none))
+        // Tombstones count toward map work but not the payload allocation.
+        edits <= MAX_WIDE_EDITS && spans_fit()
+            && self.dirty_ranges.values()
+                .flat_map(|dirty| dirty.edits.values())
+                .filter(|data| data.is_some())
+                .nth(volume_ranges::PAYLOAD_BLOCKS).is_none()
     }
 
     /// Pack bounded edits across at most eight local leaves without touching the
@@ -8793,7 +8795,7 @@ mod tests {
     }
 
     #[test]
-    fn prepared_discard_only_flush_has_a_separate_budget() {
+    fn prepared_flush_bounds_total_edits_and_payloads_separately() {
         use volume_ranges::BLOCK;
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
@@ -8810,15 +8812,16 @@ mod tests {
         volume.write_blocks(&owner, 1, &vec![1; 64 * BLOCK]).unwrap();
         volume.flush(&mut owner).unwrap();
         volume.zero_blocks(&owner, 1, 64).unwrap();
-        volume.write_blocks(&owner, 1, &[3; BLOCK]).unwrap();
+        volume.write_blocks(&owner, 1, &vec![3; 17 * BLOCK]).unwrap();
         assert!(volume.prepare_local_flush().is_none());
-        volume.zero_blocks(&owner, 1, 1).unwrap();
+        volume.zero_blocks(&owner, 17, 1).unwrap();
         volume.prepare_local_flush().unwrap().flush(&mut owner).unwrap();
         drop(volume);
         let owner = reopen(owner);
         let live = owner.open_volume("vol").unwrap();
         let mut expected = vec![0; 67 * BLOCK];
         expected[..BLOCK].fill(1);
+        expected[BLOCK..17 * BLOCK].fill(3);
         expected[65 * BLOCK..66 * BLOCK].fill(2);
         expected[66 * BLOCK..].fill(1);
         assert_eq!(live.read_blocks(&owner, 0, 67).unwrap(), expected);

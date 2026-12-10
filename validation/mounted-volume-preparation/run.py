@@ -76,9 +76,16 @@ def discard_flush_count(kind):
     return 65 if kind.endswith('oversized') else 64
 
 
+def discard_flush_payload(kind):
+    if kind == 'flush-discard-mixed-payload-over':
+        return DIRTY_BLOCK * 17
+    return DIRTY_BLOCK if kind.startswith('flush-discard-mixed') else b''
+
+
 def discard_flush_image(kind):
     count = discard_flush_count(kind)
-    cleared = DIRTY_BLOCK + bytes((count - 1) * BLOCK) if kind.endswith('mixed') else bytes(count * BLOCK)
+    payload = discard_flush_payload(kind)
+    cleared = payload + bytes(count * BLOCK - len(payload))
     return DISCARD_FLUSH_SEED[:BLOCK] + cleared + DISCARD_FLUSH_SEED[(1 + count) * BLOCK:]
 
 
@@ -202,8 +209,9 @@ def actor(kind, path):
         elif kind.startswith('flush-discard-'):
             count = discard_flush_count(kind)
             fcntl.ioctl(fd, BLKDISCARD, struct.pack('=QQ', DISCARD_FLUSH_START, count * BLOCK))
-            if kind.endswith('mixed'):
-                block_io(fd, DISCARD_FLUSH_START, DIRTY_BLOCK, write=True)
+            payload = discard_flush_payload(kind)
+            if payload:
+                block_io(fd, DISCARD_FLUSH_START, payload, write=True)
             block_io(fd, 2 * BLOCK, discard_flush_image(kind))
         elif kind.startswith('flush-leaves-'):
             for offset, data in leaf_writes(int(kind.rsplit('-', 1)[1])):
@@ -792,6 +800,8 @@ if __name__ == '__main__':
                                              'leaves-eight-fragmented', 'leaves-nine-guarded',
                                              'flush-discard-serial', 'flush-discard-overlap', 'flush-discard-plain',
                                              'flush-discard-oversized', 'flush-discard-mixed',
+                                             'flush-discard-mixed-overlap', 'flush-discard-mixed-plain',
+                                             'flush-discard-mixed-payload-over',
                                              'copy-serial', 'copy-overlap',
                                              'plan-serial', 'plan-overlap', 'plan-fresh', 'plan-plain',
                                              'plan-cross-serial', 'plan-cross-overlap',

@@ -214,11 +214,16 @@ same byte count: both still wait. Run `leaves-eight-plain` without the gate.
 For discard-only flushes, use `instrument.py SOURCE flush-discard` to hold
 leaf packing before it copies the committed spans. `flush-discard-serial`
 and `flush-discard-overlap` remove 64 committed blocks on the baseline and
-candidate, respectively. `flush-discard-oversized` removes 65 blocks;
-`flush-discard-mixed` replaces one of the discard markers with a pending
-write. Both controls must still wait. `flush-discard-plain` checks the same
-64-block discard without instrumentation. Check the discarded range and
-neighboring data before flush and after reopen.
+candidate, respectively. `flush-discard-oversized` removes 65 blocks and
+must still wait. `flush-discard-plain` checks the same 64-block discard
+without instrumentation.
+
+Use the same gate with `flush-discard-mixed` on the discard-only baseline
+and `flush-discard-mixed-overlap` on the mixed-batch candidate. Both replace
+one of the 64 discard markers with a pending write. The
+`flush-discard-mixed-payload-over` control replaces 17 markers with data
+and must still wait. Run `flush-discard-mixed-plain` without instrumentation.
+Check writes, discards, and neighboring bytes before flush and after reopen.
 
 Run `instrument.py SOURCE copy` in a disposable source copy before building
 for `copy-serial` (baseline) or `copy-overlap` (candidate). The gate pauses an

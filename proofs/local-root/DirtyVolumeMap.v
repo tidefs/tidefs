@@ -55,22 +55,22 @@ Proof. unfold select_leaf. intros [-> | ->]; [reflexivity | now destruct current
 Definition batch_cost (cost : Image -> nat) (images : list Image) :=
   fold_right (fun image total => cost image + total) 0 images.
 
-Definition pack_bounded (edits spans : Image -> nat) (tombstones : Image -> bool)
+Definition pack_bounded (edits spans payloads : Image -> nat)
     budget (images : list Image) :=
   if ((1 <=? length images) && (length images <=? 8)) &&
      (((batch_cost edits images <=? budget) &&
        ((length images <=? 5) || (batch_cost spans images <=? 64))) ||
       (((batch_cost edits images <=? 64) && (batch_cost spans images <=? 64)) &&
-       forallb tombstones images))
+       (batch_cost payloads images <=? budget)))
   then Some (map pack images) else None.
 
-Theorem bounded_preparation_keeps_order_and_budget edits spans tombstones budget images leaves :
-  pack_bounded edits spans tombstones budget images = Some leaves ->
+Theorem bounded_preparation_keeps_order_and_budget edits spans payloads budget images leaves :
+  pack_bounded edits spans payloads budget images = Some leaves ->
   leaves = map pack images /\ 1 <= length images <= 8 /\
   ((batch_cost edits images <= budget /\
     (length images <= 5 \/ batch_cost spans images <= 64)) \/
    (batch_cost edits images <= 64 /\ batch_cost spans images <= 64 /\
-    Forall (fun image => tombstones image = true) images)).
+    batch_cost payloads images <= budget)).
 Proof.
   unfold pack_bounded. destruct (_ && _) eqn:Bound; [|discriminate].
   intro H. inversion H. apply andb_true_iff in Bound as [Bounds Costs].
@@ -82,10 +82,9 @@ Proof.
     apply orb_true_iff in Spans as [Small|Sparse].
     + left. now apply Nat.leb_le.
     + right. now apply Nat.leb_le.
-  - right. apply andb_true_iff in Discard as [Both Clean].
+  - right. apply andb_true_iff in Discard as [Both Payloads].
     apply andb_true_iff in Both as [Edits Spans].
-    repeat split; try now apply Nat.leb_le.
-    apply Forall_forall. exact (proj1 (forallb_forall _ _) Clean).
+    repeat split; now apply Nat.leb_le.
 Qed.
 End PreparedLeaf.
 
