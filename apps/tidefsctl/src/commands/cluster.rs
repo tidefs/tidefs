@@ -64,6 +64,9 @@ pub enum ClusterCommand {
     /// Check or serve a canonical block voter from the shared deployment file
     VolumeVoter(quorum::block_deployment::Args),
 
+    /// Hold or resume block acquisition with the enrolled operator key
+    VolumeMaintenance(quorum::block_deployment::MaintenanceArgs),
+
     /// Report quorum-confirmed block reservations without taking a grant
     VolumeStatus(quorum::block_deployment::StatusArgs),
 
@@ -263,6 +266,14 @@ pub fn handle_cluster(cmd: ClusterCommand) {
                 process::exit(1);
             }
         }
+        ClusterCommand::VolumeMaintenance(args) => match quorum::block_deployment::maintenance(args) {
+            Ok(0) => (),
+            Ok(code) => process::exit(code),
+            Err(e) => {
+                eprintln!("cluster volume-maintenance: {e}");
+                process::exit(1);
+            }
+        },
         ClusterCommand::VolumeStatus(args) => match quorum::block_deployment::status(args) {
             Ok(true) => (),
             Ok(false) => process::exit(2),

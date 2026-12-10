@@ -956,6 +956,13 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         routing: RoutingSemantics::NoLivePoolState,
         summary: "request an exact block grant recall without confirming drain or return",
     },
+    #[cfg(all(feature = "cluster", target_os = "linux"))]
+    CommandSurface {
+        path: "cluster volume-maintenance",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::NoLivePoolState,
+        summary: "quorum-confirmed block acquisition hold or exact resume",
+    },
     #[cfg(all(feature = "cluster", feature = "block-volume", target_os = "linux"))]
     CommandSurface {
         path: "cluster volume-retire-holder",

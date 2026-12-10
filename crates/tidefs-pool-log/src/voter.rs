@@ -266,6 +266,33 @@ impl Voter {
         Ok(self.propose(&cmd).await?.1)
     }
 
+    pub(crate) async fn volume_maintenance(
+        &self,
+        roster: [u8; 32],
+        op: crate::write_rpc::MaintenanceOp,
+    ) -> io::Result<crate::write_rpc::MaintenanceReply> {
+        use crate::write_rpc::{MaintenanceOp, MaintenanceReply};
+        if !self.domain.canonical_volume() || self.roster != Some(roster) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.barrier().await?;
+        let cmd = match op {
+            MaintenanceOp::Status => {
+                let (index, state) = self.applied.volume_maintenance_status()?;
+                return Ok(MaintenanceReply::Status(index, state));
+            }
+            MaintenanceOp::Enter(revision) => self.inspect(|t| t.hold_volume(revision)),
+            MaintenanceOp::Resume(hold) => self.inspect(|t| t.resume_volume(hold)),
+        };
+        Ok(match self.propose(&cmd).await?.1 {
+            Decision::MaintenanceHeld(index) => MaintenanceReply::Held(index),
+            Decision::MaintenanceResumed(index) => MaintenanceReply::Resumed(index),
+            Decision::Busy => MaintenanceReply::Busy,
+            Decision::Stale => MaintenanceReply::Stale,
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        })
+    }
+
     async fn data_barrier(&self) -> io::Result<()> {
         self.run_read_check(&self.read_checks.data).await
     }
@@ -325,7 +352,7 @@ impl Voter {
     /// error or timeout is an unknown outcome, never an authorization.
     pub async fn propose(&self, cmd: &ReservationCommand) -> io::Result<(u64, Decision)> {
         if !cmd.belongs_to(self.domain.pool, self.domain.dataset)
-            || (cmd.is_retirement() && !self.domain.canonical_volume())
+            || (cmd.requires_block() && !self.domain.canonical_volume())
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }

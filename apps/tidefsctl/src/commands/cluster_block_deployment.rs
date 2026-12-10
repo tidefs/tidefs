@@ -108,6 +108,34 @@ struct HolderIdentityArgs {
 }
 
 #[derive(clap::Args, Debug)]
+pub struct MaintenanceArgs {
+    /// Shared public TOML deployment used by the voters
+    #[arg(long)]
+    deployment: PathBuf,
+    /// Owner-only PKCS#8 private key for the enrolled operator leaf
+    #[arg(long)]
+    private_key: PathBuf,
+    #[command(subcommand)]
+    operation: MaintenanceCommand,
+}
+
+#[derive(clap::Subcommand, Debug)]
+enum MaintenanceCommand {
+    /// Inspect maintenance state through a fresh quorum
+    Status,
+    /// Close acquisition if this revision is current and there are no grants or tickets
+    Enter {
+        #[arg(long)]
+        revision: u64,
+    },
+    /// Reopen acquisition only for this exact hold
+    Resume {
+        #[arg(long)]
+        hold: NonZeroU64,
+    },
+}
+
+#[derive(clap::Args, Debug)]
 pub struct StatusArgs {
     #[command(flatten)]
     identity: HolderIdentityArgs,
@@ -154,6 +182,8 @@ struct Deployment {
     ca: PathBuf,
     voters: [VoterConfig; 3],
     holders: Vec<HolderConfig>,
+    #[cfg_attr(target_os = "linux", serde(skip_serializing_if = "Option::is_none"))]
+    operator: Option<PathBuf>,
 }
 
 #[cfg_attr(target_os = "linux", derive(serde::Serialize))]
@@ -278,6 +308,7 @@ struct Validated {
     peers: [Peer; 3],
     services: [Peer; 3],
     holders: Vec<Enrollment>,
+    operator: Option<CertificateDer<'static>>,
 }
 
 impl Deployment {
@@ -385,6 +416,15 @@ impl Deployment {
                 },
             });
         }
+        let operator = self.operator.map(|cert| -> io::Result<_> {
+            let leaf = leaf(&base.join(cert))?;
+            if !pins.insert(public_key_pin(&leaf)?) {
+                return Err(bad("operator TLS public key must be distinct from all other identities"));
+            }
+            clients.verify_client_cert(&leaf, &[], now)
+                .map_err(|e| configuration_error("operator certificate", e))?;
+            Ok(leaf)
+        }).transpose()?;
         Ok(Validated {
             domain,
             volume,
@@ -394,6 +434,7 @@ impl Deployment {
                 .try_into()
                 .map_err(|_| bad("expected three services"))?,
             holders: entries,
+            operator,
         })
     }
 }
@@ -409,6 +450,7 @@ impl Validated {
     fn block_roster(&self) -> io::Result<tidefs_pool_log::BlockRoster> {
         tidefs_pool_log::BlockRoster::new(
             self.domain.clone(), self.peers.clone(), self.services.clone(), self.holders.clone(),
+            self.operator.clone(),
         )
     }
 
@@ -762,6 +804,52 @@ pub(in crate::commands::cluster) fn recover_return(args: RecoverReturnArgs) -> i
             Ok(false)
         }
     }
+}
+
+pub(in crate::commands::cluster) fn maintenance(args: MaintenanceArgs) -> io::Result<i32> {
+    use crate::commands::{authz::require_local_only, quorum_holder::route};
+    use tidefs_pool_log::write_rpc::{MaintenanceOp, MaintenanceReply};
+
+    let _local = require_local_only("cluster volume-maintenance");
+    let deploy = validate(&args.deployment)?;
+    let seal = deploy.block_roster()?.seal();
+    let operator = deploy.operator.ok_or_else(|| bad("no operator enrolled in this deployment"))?;
+    let client = Client::new(deploy.domain, deploy.services, deploy.roots, vec![operator], key(&args.private_key)?)
+        .map_err(|e| configuration_error("invalid local operator certificate or private key does not match", e))?;
+    let op = match args.operation {
+        MaintenanceCommand::Status => MaintenanceOp::Status,
+        MaintenanceCommand::Enter { revision } => MaintenanceOp::Enter(revision),
+        MaintenanceCommand::Resume { hold } => MaintenanceOp::Resume(hold),
+    };
+    let result = tokio::runtime::Builder::new_current_thread().enable_all().build()?
+        .block_on(route(1, async |slot| client.volume_maintenance(slot, seal, op).await));
+    Ok(match result {
+        Ok((slot, MaintenanceReply::Status(index, state))) => {
+            let hold = state.hold.map_or_else(|| "none".into(), |h| h.to_string());
+            println!("maintenance confirmed: revision={} hold={hold} applied={index} voter={slot}", state.revision);
+            0
+        }
+        Ok((slot, MaintenanceReply::Held(hold))) => {
+            println!("maintenance held: hold={hold} voter={slot}");
+            0
+        }
+        Ok((slot, MaintenanceReply::Resumed(revision))) => {
+            println!("maintenance resumed: revision={revision} voter={slot}");
+            0
+        }
+        Ok((_, MaintenanceReply::Busy)) => {
+            eprintln!("maintenance refused: active grant or queued writer; drain and return or withdraw before entering");
+            3
+        }
+        Ok((_, MaintenanceReply::Stale)) => {
+            eprintln!("maintenance refused: stale revision or hold; check quorum status before making a new request");
+            3
+        }
+        Err(e) => {
+            eprintln!("maintenance unconfirmed: {e}; restore quorum and retry the exact request or check status");
+            2
+        }
+    })
 }
 
 pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {

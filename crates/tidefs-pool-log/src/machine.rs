@@ -356,6 +356,18 @@ impl Machine {
         }
         Ok(view)
     }
+
+    pub(super) fn volume_maintenance_status(
+        &self,
+    ) -> std::io::Result<(Nz, tidefs_delegation_rpc::authority::MaintenanceState)> {
+        use std::io::ErrorKind;
+        let s = self.0.try_lock().map_err(|_| ErrorKind::WouldBlock)?;
+        let index = s.last.and_then(|id| Nz::new(id.index)).ok_or(ErrorKind::WouldBlock)?;
+        if s.table.applied_index() != Some(index) {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        Ok((index, s.table.maintenance()))
+    }
 }
 fn unsupported() -> ErrStore {
     failure(ErrorVerb::Read, "snapshots disabled; retain complete log")

@@ -36,6 +36,9 @@ pub struct Args {
     /// Authorized reader holder ID and its public leaf certificate (repeatable)
     #[arg(long = "reader", num_args = 2, value_names = ["ID", "CERT"])]
     readers: Vec<String>,
+    /// Public certificate for the distinct block maintenance operator
+    #[arg(long)]
+    operator: Option<PathBuf>,
 }
 
 const INCARNATION: NonZeroU64 = NonZeroU64::MIN;
@@ -116,6 +119,9 @@ pub(in crate::commands) fn run(args: Args) -> io::Result<()> {
             ca,
             voters: rows.try_into().map_err(|_| bad("expected three voters"))?,
             holders: entries,
+            operator: args.operator.as_deref()
+                .map(|path| certificate(stage, path, "operator.der".into()))
+                .transpose()?,
         };
         let text = toml::to_string(&deployment).map_err(io::Error::other)?;
         save(stage, DEPLOYMENT, text.as_bytes(), 0o644)?;

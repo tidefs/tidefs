@@ -180,7 +180,7 @@ impl Reservations {
         if let Some(d) = self.prior(c, Intent::Queue, seq) {
             return d;
         }
-        let d = if self.waiting.is_some()
+        let d = if self.maintenance.hold.is_some() || self.waiting.is_some()
             || self
                 .rows
                 .iter()

@@ -89,7 +89,7 @@ impl Client {
         }
         decode(
             &self
-                .acquire_exchange(id, scope, VOLUME_QUERY, Nz::MIN, Some(roster))
+                .acquire_exchange(id, scope, VOLUME_QUERY, Nz::MIN.get(), Some(roster))
                 .await?,
             Nz::MIN,
         )?
@@ -110,7 +110,7 @@ impl Client {
         let scope = self.holder_scope(h)?;
         decode(
             &self
-                .acquire_exchange(id, scope, FILESYSTEM_BUSY_QUERY, attempt, None)
+                .acquire_exchange(id, scope, FILESYSTEM_BUSY_QUERY, attempt.get(), None)
                 .await?,
             Nz::MIN,
         )
@@ -127,7 +127,7 @@ impl Client {
         let scope = self.holder_scope(h)?;
         decode(
             &self
-                .acquire_exchange(id, scope, QUERY, ticket, None)
+                .acquire_exchange(id, scope, QUERY, ticket.get(), None)
                 .await?,
             ticket,
         )

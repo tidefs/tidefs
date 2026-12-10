@@ -31,7 +31,7 @@ mod write_receipt;
 mod writer_read;
 pub const WRITE_RECEIPT_ALPN: &[u8] = b"tidefs-write-receipt/1";
 pub const WRITER_READ_ALPN: &[u8] = b"tidefs-writer-read/1";
-pub use acquire::{Enrollment, QueueResult, Retirement, TryGrant};
+pub use acquire::{Enrollment, MaintenanceOp, MaintenanceReply, QueueResult, Retirement, TryGrant};
 pub use release::RecallPoll;
 pub const ACQUIRE_ALPN: &[u8] = b"tidefs-acquire/1";
 mod wire;
@@ -353,6 +353,7 @@ pub struct Server {
     inc: Nz,
     tls: TlsAcceptor,
     enrollment: Vec<Enrollment>,
+    operator: Option<CertificateDer<'static>>,
     service_leaf: CertificateDer<'static>,
     roster: Option<[u8; 32]>,
 }
@@ -384,6 +385,7 @@ impl Server {
         }
         let mut server = Self::configure(roster.domain().clone(), id, service.incarnation, roots, chain, key)?;
         server.enrollment = roster.holders().to_vec();
+        server.operator = roster.operator().cloned();
         server.roster = Some(roster.seal());
         Ok(server)
     }
@@ -419,6 +421,7 @@ impl Server {
             id,
             inc,
             enrollment: vec![],
+            operator: None,
             roster: None,
             service_leaf: chain.first().ok_or_else(denied)?.clone(),
             tls: tls::server(protocols, roots, chain, key)?,

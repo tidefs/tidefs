@@ -6,8 +6,8 @@ use super::{
     *,
 };
 use tidefs_delegation_rpc::{
-    Access, BoundView, GrantOffer, Holder,
-    authority::{Decision, EnrolledHolder, QueuePlan},
+    Access, BoundView, GrantOffer, Holder, Scope,
+    authority::{Decision, EnrolledHolder, MaintenanceState, QueuePlan},
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 #[path = "wait_status.rs"]
@@ -19,6 +19,28 @@ const REQUEST: usize = DOMAIN_OFFSET + 32;
 const ROSTER_REQUEST: usize = REQUEST + 32; // expected sealed block admission roster
 const RESULT: usize = 81;
 const RETIRE: u8 = 9;
+const MAINT_STATUS: u8 = 10;
+const MAINT_ENTER: u8 = 11;
+const MAINT_RESUME: u8 = 12;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MaintenanceOp {
+    Status,
+    Enter(u64),
+    Resume(Nz),
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MaintenanceReply {
+    Status(Nz, MaintenanceState),
+    Held(Nz),
+    Resumed(Nz),
+    Busy,
+    Stale,
+}
+fn operator_scope(d: &Domain) -> Scope {
+    // Not a holder identity. Authentication uses only the sealed operator leaf.
+    Scope { pool: d.pool, dataset: d.dataset, holder: [0; 16], incarnation: Nz::MIN }
+}
 #[derive(Clone)]
 pub struct Enrollment {
     pub holder: EnrolledHolder,
@@ -107,10 +129,13 @@ impl Server {
         let e = self
             .enrollment
             .iter()
-            .find(|e| &e.holder.leaf == leaf)
-            .ok_or_else(denied)?;
-        let c = &e.holder;
-        let scope = c.scope;
+            .find(|e| &e.holder.leaf == leaf);
+        let is_operator = self.operator.as_ref() == Some(leaf);
+        let scope = if is_operator {
+            operator_scope(&self.domain)
+        } else {
+            e.ok_or_else(denied)?.holder.scope
+        };
         let mut h = [0; HEADER];
         s.read_exact(&mut h).await?;
         let round = nz(&h, 60)?;
@@ -136,8 +161,39 @@ impl Server {
         {
             return Err(bad());
         }
-        let seq = nz(&b, 32)?;
         let hash = digest(&h, &b);
+        if matches!(b[40], MAINT_STATUS | MAINT_ENTER | MAINT_RESUME) {
+            if !is_operator || len != ROSTER_REQUEST || !self.domain.canonical_volume() {
+                return Err(denied());
+            }
+            let operand = n(&b, 32);
+            let op = match b[40] {
+                MAINT_STATUS if operand == 0 => MaintenanceOp::Status,
+                MAINT_ENTER => MaintenanceOp::Enter(operand),
+                MAINT_RESUME => MaintenanceOp::Resume(nz(&b, 32)?),
+                _ => return Err(bad()),
+            };
+            let decision = v.volume_maintenance(b[REQUEST..].try_into().unwrap(), op).await?;
+            let mut reply = [0; RESULT];
+            reply[..32].copy_from_slice(&hash);
+            let (kind, index) = match decision {
+                MaintenanceReply::Status(index, state) => {
+                    reply[41..49].copy_from_slice(&state.revision.to_le_bytes());
+                    reply[49..57].copy_from_slice(&state.hold.map_or(0, Nz::get).to_le_bytes());
+                    (8, index.get())
+                }
+                MaintenanceReply::Held(index) => (9, index.get()),
+                MaintenanceReply::Resumed(index) => (10, index.get()),
+                MaintenanceReply::Busy => (2, 0),
+                MaintenanceReply::Stale => (3, 0),
+            };
+            reply[32] = kind;
+            reply[33..41].copy_from_slice(&index.to_le_bytes());
+            return send(s, &header(scope.pool, server_id(self.id), self.inc, round, REPLY, RESULT), &reply).await;
+        }
+        let e = e.ok_or_else(denied)?;
+        let c = &e.holder;
+        let seq = nz(&b, 32)?;
         let filesystem_status = b[40] == wait_status::FILESYSTEM_BUSY_QUERY;
         let volume_status = b[40] == wait_status::VOLUME_QUERY;
         let retire = b[40] == RETIRE;
@@ -282,12 +338,45 @@ impl Client {
         {
             return Err(bad());
         }
-        let b = self.acquire_exchange(id, scope, RETIRE, Nz::MIN, Some(roster)).await?;
+        let b = self.acquire_exchange(id, scope, RETIRE, Nz::MIN.get(), Some(roster)).await?;
         match b[32] {
             7 if b[41..].iter().all(|&x| x == 0) => Ok(Retirement::Retired(nz(&b, 33)?)),
             2 if b[33..].iter().all(|&x| x == 0) => Ok(Retirement::Busy),
             _ => Err(bad()),
         }
+    }
+    pub async fn volume_maintenance(
+        &self, id: u64, roster: [u8; 32], op: MaintenanceOp,
+    ) -> io::Result<MaintenanceReply> {
+        if !self.domain.canonical_volume() {
+            return Err(bad());
+        }
+        let (opcode, operand) = match op {
+            MaintenanceOp::Status => (MAINT_STATUS, 0),
+            MaintenanceOp::Enter(revision) => (MAINT_ENTER, revision),
+            MaintenanceOp::Resume(hold) => (MAINT_RESUME, hold.get()),
+        };
+        let b = self.acquire_exchange(id, operator_scope(&self.domain), opcode, operand, Some(roster)).await?;
+        Ok(match (op, b[32]) {
+            (MaintenanceOp::Status, 8) if b[57..].iter().all(|&x| x == 0) => {
+                let index = nz(&b, 33)?;
+                let revision = n(&b, 41);
+                let hold = Nz::new(n(&b, 49));
+                if revision > index.get() || hold.is_some_and(|h| h.get() <= revision || h > index) {
+                    return Err(bad());
+                }
+                MaintenanceReply::Status(index, MaintenanceState { revision, hold })
+            }
+            (MaintenanceOp::Enter(revision), 9) if b[41..].iter().all(|&x| x == 0) && n(&b, 33) > revision => {
+                MaintenanceReply::Held(nz(&b, 33)?)
+            }
+            (MaintenanceOp::Resume(hold), 10) if b[41..].iter().all(|&x| x == 0) && n(&b, 33) > hold.get() => {
+                MaintenanceReply::Resumed(nz(&b, 33)?)
+            }
+            (MaintenanceOp::Enter(_), 2) if b[33..].iter().all(|&x| x == 0) => MaintenanceReply::Busy,
+            (MaintenanceOp::Enter(_) | MaintenanceOp::Resume(_), 3) if b[33..].iter().all(|&x| x == 0) => MaintenanceReply::Stale,
+            _ => return Err(bad()),
+        })
     }
     /// Attempt numbers start at one for a fresh incarnation. Retry with exactly
     /// the same operands on transport failure; only an installed offer is usable.
@@ -324,7 +413,7 @@ impl Client {
     async fn acquire_call(&self, id: u64, h: &Holder, op: Op, seq: Nz) -> io::Result<QueueResult> {
         let scope = self.holder_scope(h)?;
         let b = self
-            .acquire_exchange(id, scope, op.byte(), seq, None)
+            .acquire_exchange(id, scope, op.byte(), seq.get(), None)
             .await?;
         match b[32] {
             1 if !matches!(op, Op::Cancel | Op::Withdraw) => {
@@ -363,7 +452,7 @@ impl Client {
         id: u64,
         scope: tidefs_delegation_rpc::Scope,
         opcode: u8,
-        operand: Nz,
+        operand: u64,
         roster: Option<[u8; 32]>,
     ) -> io::Result<Vec<u8>> {
         let p = &self.peers[index(id)?];
@@ -371,7 +460,7 @@ impl Client {
         timeout(LIMIT, async {
             let mut s = Self::connect(p, &self.acquire_tls, ACQUIRE_ALPN).await?;
             let mut b = scope.dataset.to_vec();
-            for num in [id, p.incarnation.get(), operand.get()] {
+            for num in [id, p.incarnation.get(), operand] {
                 b.extend(num.to_le_bytes());
             }
             b.push(opcode);

@@ -52,6 +52,8 @@ enum Action {
     Queue(EnrolledHolder, Nz),
     Withdraw(EnrolledHolder, Nz),
     Retire(EnrolledHolder),
+    EnterMaintenance(u64),
+    ResumeMaintenance(Nz),
     Read(EnrolledHolder),
     Wait(EnrolledHolder),
     Cancel(Nz),
@@ -99,6 +101,8 @@ pub enum Decision {
     Stale,
     /// A queued attempt issued this serial. This is not a grant offer.
     Issued(Nz),
+    MaintenanceHeld(Nz),
+    MaintenanceResumed(Nz),
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ApplyError {
@@ -135,6 +139,13 @@ pub struct WriterWait {
     pub applied_index: Nz,
     pub blockers: Vec<BlockingGrant>,
 }
+/// A compare-and-set revision is the last resume index (zero at genesis).
+/// A hold ID is the index of the transition that closed acquisition.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MaintenanceState {
+    pub revision: u64,
+    pub hold: Option<Nz>,
+}
 pub struct Reservations {
     pool: [u8; 16],
     dataset: [u8; 16],
@@ -145,6 +156,8 @@ pub struct Reservations {
     releases: std::collections::VecDeque<(PendingRecall, Nz)>,
     attempts: Vec<LastAttempt>,
     retired: Vec<(EnrolledHolder, Nz)>,
+    maintenance: MaintenanceState,
+    last_resumed_hold: Option<Nz>,
 }
 impl Reservations {
     pub fn from_genesis(pool: [u8; 16], dataset: [u8; 16]) -> Self {
@@ -158,7 +171,47 @@ impl Reservations {
             releases: Default::default(),
             attempts: Vec::new(),
             retired: Vec::new(),
+            maintenance: MaintenanceState::default(),
+            last_resumed_hold: None,
         }
+    }
+    pub fn applied_index(&self) -> Option<Nz> {
+        self.pos.map(|p| p.index)
+    }
+    pub fn maintenance(&self) -> MaintenanceState {
+        self.maintenance
+    }
+    /// Only the canonical block operator ingress may authorize these
+    /// proposals. Apply compares the operands again under the reservation lock.
+    pub fn hold_volume(&self, revision: u64) -> ReservationCommand {
+        ReservationCommand { pool: self.pool, dataset: self.dataset, base: 0, action: Action::EnterMaintenance(revision) }
+    }
+    pub fn resume_volume(&self, hold: Nz) -> ReservationCommand {
+        ReservationCommand { pool: self.pool, dataset: self.dataset, base: 0, action: Action::ResumeMaintenance(hold) }
+    }
+    fn enter_maintenance(&mut self, expected: u64, index: Nz) -> Decision {
+        if expected != self.maintenance.revision {
+            return Decision::Stale;
+        }
+        if let Some(hold) = self.maintenance.hold {
+            return Decision::MaintenanceHeld(hold);
+        }
+        if !self.rows.is_empty() || self.waiting.is_some() {
+            return Decision::Busy;
+        }
+        self.maintenance.hold = Some(index);
+        Decision::MaintenanceHeld(index)
+    }
+    fn resume_maintenance(&mut self, exact: Nz, index: Nz) -> Decision {
+        if self.maintenance.hold == Some(exact) {
+            self.maintenance = MaintenanceState { revision: index.get(), hold: None };
+            self.last_resumed_hold = Some(exact);
+            return Decision::MaintenanceResumed(index);
+        }
+        if self.maintenance.hold.is_none() && self.last_resumed_hold == Some(exact) {
+            return Decision::MaintenanceResumed(Nz::new(self.maintenance.revision).expect("recorded resume"));
+        }
+        Decision::Stale
     }
     fn cmd(&self, action: Action) -> ReservationCommand {
         ReservationCommand {
@@ -470,6 +523,14 @@ impl Reservations {
         if let Action::Retire(c) = &cmd.action {
             return Ok(self.apply_retirement(c, pos.index));
         }
+        match cmd.action {
+            Action::EnterMaintenance(expected) => return Ok(self.enter_maintenance(expected, pos.index)),
+            Action::ResumeMaintenance(hold) => return Ok(self.resume_maintenance(hold, pos.index)),
+            Action::Read(_) | Action::Wait(_) | Action::Activate(_) if self.maintenance.hold.is_some() => {
+                return Ok(Decision::Busy);
+            }
+            _ => {}
+        }
         // Releases are idempotent on their entire outstanding round, including
         // leaf, term and config. Do not lose one because a different reader
         // returned while this one was in flight. All other commands are CAS.
@@ -477,7 +538,8 @@ impl Reservations {
             return Ok(Decision::Stale);
         }
         let result = match &cmd.action {
-            Action::Try(..) | Action::Queue(..) | Action::Withdraw(..) | Action::Retire(_) => {
+            Action::Try(..) | Action::Queue(..) | Action::Withdraw(..) | Action::Retire(_)
+            | Action::EnterMaintenance(_) | Action::ResumeMaintenance(_) => {
                 unreachable!("handled above")
             }
             Action::Read(c) | Action::Wait(c) => {

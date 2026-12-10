@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use crate::{transport::Peer, write_rpc::Enrollment, Domain};
 use std::{collections::BTreeSet, io};
+use tokio_rustls::rustls::pki_types::CertificateDer;
 use tidefs_delegation_rpc::Access;
 
 /// Initial authority for one canonical block volume. Consensus and holder
@@ -11,6 +12,7 @@ pub struct BlockRoster {
     voters: [Peer; 3],
     services: [Peer; 3],
     holders: Vec<Enrollment>,
+    operator: Option<CertificateDer<'static>>,
     seal: [u8; 32],
 }
 
@@ -20,6 +22,7 @@ impl BlockRoster {
         voters: [Peer; 3],
         services: [Peer; 3],
         mut holders: Vec<Enrollment>,
+        operator: Option<CertificateDer<'static>>,
     ) -> io::Result<Self> {
         if !domain.canonical_volume() || !domain.valid_mode() || holders.len() > 128 {
             return Err(invalid());
@@ -51,7 +54,12 @@ impl BlockRoster {
             h.update(&[match row.maximum { Access::Read => 0, Access::Write => 1 }]);
             h.update(&distinct_leaf(row.holder.leaf.as_ref(), &mut seen)?);
         }
-        Ok(Self { domain, voters, services, holders, seal: *h.finalize().as_bytes() })
+        // A roster without an operator has no management authority. Adding a
+        // pin to its deployment cannot retrofit it into an existing journal.
+        if let Some(leaf) = &operator {
+            h.update(&distinct_leaf(leaf.as_ref(), &mut seen)?);
+        }
+        Ok(Self { domain, voters, services, holders, operator, seal: *h.finalize().as_bytes() })
     }
 
     pub fn seal(&self) -> [u8; 32] { self.seal }
@@ -63,6 +71,8 @@ impl BlockRoster {
     pub(crate) fn services(&self) -> &[Peer; 3] { &self.services }
 
     pub(crate) fn holders(&self) -> &[Enrollment] { &self.holders }
+
+    pub(crate) fn operator(&self) -> Option<&CertificateDer<'static>> { self.operator.as_ref() }
 }
 
 fn distinct_leaf(leaf: &[u8], seen: &mut BTreeSet<[u8; 32]>) -> io::Result<[u8; 32]> {

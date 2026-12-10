@@ -8,10 +8,10 @@ impl ReservationCommand {
     }
     /// Structural check for a pool log append; not evidence of commitment or authentication.
     pub fn valid_payload(pool: [u8; 16], dataset: [u8; 16], canonical_volume: bool, b: &[u8]) -> bool {
-        Self::decode(b).is_some_and(|c| c.belongs_to(pool, dataset) && (!c.is_retirement() || canonical_volume))
+        Self::decode(b).is_some_and(|c| c.belongs_to(pool, dataset) && (!c.requires_block() || canonical_volume))
     }
-    pub fn is_retirement(&self) -> bool {
-        matches!(&self.action, Action::Retire(_))
+    pub fn requires_block(&self) -> bool {
+        matches!(&self.action, Action::Retire(_) | Action::EnterMaintenance(_) | Action::ResumeMaintenance(_))
     }
     pub fn log_payload(&self) -> Vec<u8> {
         let kind = match &self.action {
@@ -20,6 +20,8 @@ impl ReservationCommand {
             Action::Queue(..) => 9,
             Action::Withdraw(..) => 10,
             Action::Retire(_) => 11,
+            Action::EnterMaintenance(_) => 12,
+            Action::ResumeMaintenance(_) => 13,
             Action::Read(_) => 1,
             Action::Wait(_) => 2,
             Action::Cancel(_) => 3,
@@ -46,7 +48,8 @@ impl ReservationCommand {
                 owner(&mut b, c.scope);
                 b.extend(c.leaf.as_ref());
             }
-            Action::Cancel(i) | Action::Activate(i) => b.extend(i.get().to_le_bytes()),
+            Action::Cancel(i) | Action::Activate(i) | Action::ResumeMaintenance(i) => b.extend(i.get().to_le_bytes()),
+            Action::EnterMaintenance(revision) => b.extend(revision.to_le_bytes()),
             Action::Recall { scope, grant } => {
                 owner(&mut b, *scope);
                 b.extend(grant.get().to_le_bytes());
@@ -135,6 +138,8 @@ impl ReservationCommand {
                     seq,
                 )
             }
+            12 if base == 0 => Action::EnterMaintenance(u64::from_le_bytes(take(&mut b)?)),
+            13 if base == 0 => Action::ResumeMaintenance(nz(&mut b)?),
             3 => Action::Cancel(nz(&mut b)?),
             4 => Action::Activate(nz(&mut b)?),
             5 => Action::Recall {

@@ -62,6 +62,7 @@ pub enum Role {
     Consensus,
     Service,
     Holder,
+    Operator,
     FrameSource,
 }
 
@@ -130,12 +131,12 @@ fn issue(
     days: u32,
 ) -> io::Result<()> {
     match (role, name) {
-        (Role::Holder, None) => {}
+        (Role::Holder | Role::Operator, None) => {}
         (Role::Consensus | Role::Service | Role::FrameSource, Some(name)) => {
             ServerName::try_from(name).map_err(io::Error::other)?;
         }
         _ => return Err(bad(
-            "--name is required for consensus, service and frame-source and forbidden for holder",
+            "--name is required for consensus, service and frame-source and forbidden for holder and operator",
         )),
     }
     // Decode and verify the proof of possession, but never copy the request's
@@ -169,7 +170,8 @@ fn issue(
         ));
     }
     let now = OffsetDateTime::now_utc();
-    let mut leaf = params(name.unwrap_or("TideFS block holder"), name, days, now)?;
+    let client_name = if matches!(role, Role::Operator) { "TideFS block operator" } else { "TideFS block holder" };
+    let mut leaf = params(name.unwrap_or(client_name), name, days, now)?;
     if ca_params.not_before > now || ca_params.not_after < leaf.not_after {
         return Err(bad(
             "leaf lifetime does not fit the offline CA; check the clock and --days",
@@ -183,7 +185,7 @@ fn issue(
             ExtendedKeyUsagePurpose::ClientAuth,
         ],
         Role::Service => vec![ExtendedKeyUsagePurpose::ServerAuth],
-        Role::Holder => vec![ExtendedKeyUsagePurpose::ClientAuth],
+        Role::Holder | Role::Operator => vec![ExtendedKeyUsagePurpose::ClientAuth],
     };
     // rcgen needs the issuing subject and key, not another published root.
     let issuer = ca_params.self_signed(&key).map_err(io::Error::other)?;
