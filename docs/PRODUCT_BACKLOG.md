@@ -5532,6 +5532,11 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, hosted singleton owner member sync attribution:**
+classify the sync calls by call site on the existing disposable FUSE
+bracket. Do not change barriers or touch the mounted copy batch or
+native checkpoint work.
+
 **Clean hosted singleton FLUSH, private candidate:** exact clean
 write-through close and POSIX lock release progressed during a held
 receipt; dirty close and provider-loss fencing stayed on their existing
