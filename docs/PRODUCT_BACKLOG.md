@@ -18424,6 +18424,17 @@ or a result from the final public acceptance build. Retest once the owning
 mirrored write path reduces durable write cost. Log SHA-256:
 `a329dc6994c0cb31875bbf13140e4129c6e4d3bb222cd993711bf45691c457ae`.
 
+An independent repeat with the exact public package from
+`tidefs/tidefs@9c7a236f59dc94d02efe43d86534e883949ab04f` used the same consumer,
+media geometry, and alternating order as the check above. All six trials
+reopened the exact 64 MiB image. TideFS reached 65.03 ops/s at 21.17 ms p95,
+versus 426.14 ops/s at 4.84 ms p95 for OpenZFS: 15.26% of its throughput
+and 4.38× its p95 latency. Each TideFS member recorded 960 timed backing
+flushes and 8,848 written sectors, versus 162 flushes and 3,384–3,448
+sectors per OpenZFS member. Compare the timings within this run, not
+across host loads. The matched result still misses both targets.
+Log SHA-256: `6ee91b0d3ca0cc5970e6f2378b5204e68f98d7246f5486fdc316935e7a145f78`.
+
 <a id="shared-prepare-for-mirrored-ublk"></a>
 **Completed — shared prepare for mirrored named ublk (`9c7a236f5`).**
 Each direct member appends and verifies one prefix containing the new
