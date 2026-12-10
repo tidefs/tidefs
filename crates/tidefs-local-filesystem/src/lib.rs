@@ -11459,12 +11459,9 @@ impl PoolDatasetOwner {
             return Ok(None);
         }
         let base = &self.filesystem.buffered_write_base_records[&inode];
-        // Existing files need their old layout at seal even when a
-        // replacement or extension needs no old chunk bytes to encode.
-        if base.size == 0 {
-            return Ok(None);
-        }
         self.ensure_mutation_allowed("flush inode write buffer")?;
+        // A newly created empty file can have no manifest. Only the
+        // guarded reader may turn that absence into an empty layout.
         self.mounted_content_reader().prepare_initial_patch_manifest(base)
     }
 

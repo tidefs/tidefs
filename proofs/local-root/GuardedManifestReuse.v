@@ -81,4 +81,9 @@ Section Write.
   Theorem aligned_growth_cannot_inherit_a_different_base image birth checked loaded fresh :
     seal_predecessor image false birth checked loaded fresh = fresh.
   Proof. destruct image; reflexivity. Qed.
+
+  Theorem missing_empty_manifest_uses_guarded_lookup image version (fresh : Layout) :
+    select_write_base version false None = @None Layout /\
+    seal_predecessor image version false false fresh fresh = fresh.
+  Proof. split; [destruct version; reflexivity | apply retired_write_layout_takes_guarded_read]. Qed.
 End Write.

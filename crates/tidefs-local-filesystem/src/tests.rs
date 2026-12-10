@@ -308,6 +308,37 @@ fn detached_two_materialized_chunks_use_one_lease_and_reject_a_stale_image() {
 
 #[test]
 #[cfg(not(feature = "policy-observation"))]
+fn detached_regrowth_distinguishes_a_stored_empty_manifest_from_absence() {
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member.img");
+    fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let mut fs = LocalFileSystem::open_with_block_devices(
+        dir.path(), &[member], StoreOptions::default(), RootAuthenticationKey::demo_key(),
+    ).unwrap();
+    let inode = fs.create_file("/file", 0o600).unwrap().inode_id;
+    let grain = content_chunk_size() as usize;
+    let bytes = vec![0x31; 2 * grain];
+    fs.write_file_by_inode(inode, 0, &bytes).unwrap();
+    assert!(fs.detached_file_image_size(inode).is_some());
+    assert!(fs.prepare_initial_detached_manifest(inode).unwrap().is_none());
+    fs.sync_inode(inode).unwrap();
+
+    fs.truncate_file_by_inode(inode, 0).unwrap();
+    fs.sync_inode(inode).unwrap();
+    let replacement = vec![0x52; 2 * grain];
+    fs.write_file_by_inode(inode, 0, &replacement).unwrap();
+    let initial = fs.prepare_initial_detached_manifest(inode).unwrap().unwrap().read().unwrap();
+    let mut image = fs.pin_detached_file(inode, initial).unwrap().unwrap();
+    let prepared = image.encode().unwrap().unwrap();
+    assert!(prepared.retained_manifest.is_some());
+    assert!(fs.detached_file_image_is_current(inode, &image));
+    fs.flush_write_buffer_with_prepared(inode, Some(prepared)).unwrap();
+    fs.sync_inode(inode).unwrap();
+    assert_eq!(fs.read_file("/file").unwrap(), replacement);
+}
+
+#[test]
+#[cfg(not(feature = "policy-observation"))]
 fn detached_aligned_overwrite_retains_only_a_current_manifest() {
     let dir = tempfile::tempdir().unwrap();
     let member = dir.path().join("member.img");
