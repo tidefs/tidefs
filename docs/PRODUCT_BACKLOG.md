@@ -1548,12 +1548,29 @@ full-manifest work and serialized create path instead.
 QA log SHA-256:
 `48714e12a347cb94425c186ba7d12ad41f25025420654204e534914b59adb9f1`.
 
-**Taken — session three, wide FUSE directory commit cost.** Measure the
-current installed raw singleton path, then remove the largest avoidable
-filesystem-side work in periodic directory sync. Keep exact successor
-selection and first refusal, and verify predecessor/successor replay and
-snapshot protection. This covers filesystem transaction staging, not Pool
-checkpoint barriers, raw-append inventory geometry, or the FUSE archive path.
+**Not shipped — skip authenticated predecessor page rows at commit.**
+The private `a4fd32c7` build skips per-row validation and retirement
+lookups for byte-identical inherited pages, after the complete manifest
+is decoded and checked. Nine focused persistence tests passed.
+`InheritedManifestPages.v` checks first refusal and obsolete rows under
+exact predecessor equality, not the implementation. Two pairs of fresh
+Linux FUSE runs took 44.152 / 42.438 / 43.893 / 42.576 s for 158,192 creates
+and periodic sync (control / candidate, repeated). All four recovered
+158,193 names and 128 MiB exactly after two owner kills. A gain of about
+3.5% does not justify another validation and retirement branch. Keep
+the patch off `master`. Log SHA-256:
+`61854e5440da79d3820e3e175c39199fd86cf98254b5b9e76d7474eaf41105d2`.
+
+**Taken — session three, wide filesystem inode publication.** A Linux
+profile over 48 directory syncs attributed 566 of 1,466 CPU samples to
+Pool prepublication and 415 to filesystem staging (overlapping call
+stacks). Test whether packing newly created empty file inodes into
+bounded, authenticated immutable records reduces actual placement and
+readback work. Update live publication, cold graph validation, retained
+roots and snapshot transfer together if a prototype proves worthwhile.
+Do not change Pool barriers, the raw append inventory, or the FUSE
+request protocol. Reproduce the timed workload and the predecessor and
+successor cuts before delivery.
 
 **Cold singleton filesystem import reads metadata in bounded windows.**
 After authenticating the manifest, the filesystem reads up to 64 rows at
