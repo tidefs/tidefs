@@ -99,7 +99,7 @@ fn detached_new_file_image_is_rejected_after_an_overlapping_write() {
     fs.write_file_by_inode(inode, 0, &bytes[..first]).unwrap();
     fs.write_file_by_inode(inode, (2 * first) as u64, &bytes[2 * first..prefix]).unwrap();
     fs.write_file_by_inode(inode, start as u64, &bytes[start..]).unwrap();
-    let image = fs.pin_detached_file(inode).unwrap();
+    let mut image = fs.pin_detached_file(inode).unwrap().unwrap();
     assert!(image.encode().unwrap().is_some());
     assert!(fs.detached_file_image_is_current(inode, &image));
 
@@ -145,6 +145,42 @@ fn detached_tail_overwrite_is_rejected_after_an_overlapping_write() {
 fn detached_append_is_rejected_after_an_overlapping_write() {
     let chunk = content_chunk_size() as usize;
     check_detached_overwrite_is_rejected_after_an_overlapping_write(3 * chunk, &[(3 * chunk, chunk / 2)]);
+}
+
+#[test]
+#[cfg(not(feature = "policy-observation"))]
+fn detached_short_tail_append_preserves_prefix_and_rejects_stale_suffix() {
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member.img");
+    fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let mut fs = LocalFileSystem::open_with_block_devices(
+        dir.path(), &[member], StoreOptions::default(), RootAuthenticationKey::demo_key(),
+    ).unwrap();
+    fs.create_file("/file", 0o600).unwrap();
+    let inode = fs.stat("/file").unwrap().inode_id;
+    let grain = content_chunk_size() as usize;
+    let eof = 2 * grain + grain / 2;
+    let mut expected = vec![0x31; eof];
+    fs.write_file_by_inode(inode, 0, &expected).unwrap();
+    fs.sync_inode(inode).unwrap();
+    let suffix = vec![0x52; grain / 4];
+    fs.write_file_by_inode(inode, eof as u64, &suffix).unwrap();
+    assert_eq!(fs.detached_file_image_size(inode), Some((grain * 3 / 4) as u64));
+    let mut stale = fs.pin_detached_file(inode).unwrap().unwrap();
+    assert!(stale.tail.is_some());
+    assert!(stale.encode().unwrap().is_some());
+    fs.write_file_by_inode(inode, eof as u64, &[0x63; 4096]).unwrap();
+    assert!(!fs.detached_file_image_is_current(inode, &stale));
+    let mut current = fs.pin_detached_file(inode).unwrap().unwrap();
+    let prepared = current.encode().unwrap().unwrap();
+    assert!(fs.detached_file_image_is_current(inode, &current));
+    fs.flush_write_buffer_with_prepared(inode, Some(prepared)).unwrap();
+    fs.sync_inode(inode).unwrap();
+    expected.extend_from_slice(&suffix);
+    expected[eof..eof + 4096].fill(0x63);
+    assert_eq!(fs.read_file("/file").unwrap(), expected);
+    assert_eq!(short_tail_append(grain as u32, eof as u64, (3 * grain + 1) as u64,
+        eof as u64, grain / 2 + 1), None);
 }
 
 #[test]
@@ -225,7 +261,7 @@ fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, 
         fs.write_file_by_inode(inode, start as u64, &bytes[start..start + len]).unwrap();
     }
     assert_eq!(fs.detached_file_image_size(inode), Some(extents.iter().map(|&(_, len)| len as u64).sum()));
-    let image = fs.pin_detached_file(inode).unwrap();
+    let mut image = fs.pin_detached_file(inode).unwrap().unwrap();
     assert_eq!(image.base_size, size as u64);
     assert!(image.encode().unwrap().is_some());
     assert!(fs.detached_file_image_is_current(inode, &image));

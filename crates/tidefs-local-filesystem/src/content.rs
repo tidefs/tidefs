@@ -896,6 +896,39 @@ impl<'a> MountedContentReadAuthority<'a> {
         })
     }
 
+    pub(crate) fn capture_append_tail(
+        &self,
+        inode: InodeId,
+        base: &InodeRecord,
+        index: u64,
+    ) -> Result<Option<CapturedAppendTail>> {
+        let ContentLayout::Chunked(layout) = self.read_layout(inode, base)? else {
+            return Ok(None);
+        };
+        let grain = content_chunk_size();
+        if layout.chunk_size != grain {
+            return Ok(None);
+        }
+        let Some(reference) = find_chunk_in_manifest(&layout, index)
+            .filter(|row| !row.is_hole() && u64::from(row.len) == base.size % u64::from(grain)) else {
+            return Ok(None);
+        };
+        let key = content_chunk_object_key_for_version(inode, reference.data_version, index);
+        let Some(birth) = self.pool.raw_receipt_identity(DeviceIoClass::Data, self.keyspace.scope(key)) else {
+            return Ok(None);
+        };
+        let Some((bytes, receipt)) = self.read_current_object(key)? else {
+            return Ok(None);
+        };
+        if receipt.generation != reference.placement_receipt_generation || is_dedup_redirect(&bytes) {
+            return Ok(None);
+        }
+        let Some((chunk, _)) = try_validate_chunk_bytes_with_get(inode, reference, &bytes, |_| Ok(None))? else {
+            return Err(FileSystemError::CorruptState { reason: "invalid predecessor append chunk" });
+        };
+        Ok(Some(CapturedAppendTail { reference: reference.clone(), birth, bytes: chunk.bytes }))
+    }
+
     pub(crate) fn read_all(&self, inode_id: InodeId, record: &InodeRecord) -> Result<Vec<u8>> {
         let layout = self.read_layout(inode_id, record)?;
         self.read_all_from_layout(layout, record.size)
@@ -2565,6 +2598,13 @@ pub(crate) struct PreparedFileChunks {
     batch: Vec<ChunkPayload>,
     descriptors: Vec<ChunkDescriptor>,
     zero_chunks: Vec<u64>,
+    appended_tail: Option<(ContentChunkRef, RawReceiptIdentity)>,
+}
+
+pub(crate) struct CapturedAppendTail {
+    reference: ContentChunkRef,
+    birth: RawReceiptIdentity,
+    bytes: Vec<u8>,
 }
 
 impl PreparedFileChunks {
@@ -2621,7 +2661,24 @@ impl PreparedFileChunks {
             }
             index += 1;
         }
-        Ok(Some(Self { batch, descriptors, zero_chunks }))
+        Ok(Some(Self { batch, descriptors, zero_chunks, appended_tail: None }))
+    }
+
+    pub(crate) fn encode_tail_append(
+        record: &InodeRecord,
+        tail: CapturedAppendTail,
+        suffix: &[u8],
+        policy: &ContentCompressionPolicy,
+    ) -> Result<Self> {
+        let CapturedAppendTail { reference, birth, mut bytes } = tail;
+        bytes.extend_from_slice(suffix);
+        let (payload, descriptor) = prepare_encoded_chunk(record, reference.chunk_index, &bytes, policy)?;
+        Ok(Self {
+            batch: vec![payload],
+            descriptors: vec![descriptor],
+            zero_chunks: Vec::new(),
+            appended_tail: Some((reference, birth)),
+        })
     }
 
     fn omit_zeros_over_holes(&mut self, old: &ContentManifestObject) {
@@ -3365,6 +3422,15 @@ pub(crate) fn detached_replacement_bytes(
     (tail_supplied && reaches_eof && total != 0).then_some(total)
 }
 
+// Only a single extent exactly filling the growth within the old short
+// chunk qualifies. Other partial rewrites can need additional old bytes.
+pub(crate) fn short_tail_append(grain: u32, eof: u64, next: u64, start: u64, len: usize) -> Option<u64> {
+    let grain = u64::from(grain);
+    let prefix = eof % grain;
+    (prefix != 0 && start == eof && len != 0 && len as u64 <= grain - prefix
+        && eof.checked_add(len as u64) == Some(next)).then_some(eof / grain)
+}
+
 pub(crate) fn write_mounted_content_with_patch_batch(
     request: WriteChunkedContentPatchBatch<'_, FilesystemContentWriteStore<PoolStoreMut<'_>>>,
     predecessor: &MountedPatchPredecessor,
@@ -3397,11 +3463,21 @@ pub(crate) fn write_mounted_content_with_patch_batch(
                 covered_end = end;
                 range
             });
-            let complete_chunks = detached_replacement_bytes(
-                grain, predecessor.file_size, size,
-                request.patches.iter().map(|patch| (patch.offset, patch.bytes.len())),
-            ).is_some();
-            if complete_chunks && replaced.eq(prepared.descriptors.iter().map(|row| row.0)) {
+            let exact = match (&prepared.appended_tail, request.patches) {
+                (Some((tail, birth)), [patch]) => {
+                    let key = content_chunk_object_key_for_version(predecessor.inode_id, tail.data_version, tail.chunk_index);
+                    short_tail_append(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
+                        == Some(tail.chunk_index)
+                        && find_chunk_in_manifest(old, tail.chunk_index) == Some(tail)
+                        && request.store.current_raw_birth(key) == Some(*birth)
+                }
+                (Some(_), _) => false,
+                (None, _) => detached_replacement_bytes(
+                    grain, predecessor.file_size, size,
+                    request.patches.iter().map(|patch| (patch.offset, patch.bytes.len())),
+                ).is_some(),
+            };
+            if exact && replaced.eq(prepared.descriptors.iter().map(|row| row.0)) {
                 // Every replaced row is present. Retain the exact old rows
                 // outside that set and let the publisher seal the new ones.
                 Some(old.chunks.iter()

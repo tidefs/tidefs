@@ -417,3 +417,23 @@ Theorem shared_chunk_is_charged_once first previous next :
   first <= previous -> previous <= next ->
   previous - first + (next - previous) = next - first.
 Proof. lia. Qed.
+
+(* An append contained in the last chunk uses a captured prefix up to
+   the old EOF and the exact dirty suffix after it. *)
+Theorem captured_tail_append_matches_guarded
+    chunk_start eof next offset prior captured patch :
+  chunk_start <= offset < next ->
+  (forall i, chunk_start <= i < eof -> captured i = prior i) ->
+  overwrite_range_byte eof next prior patch offset =
+  if offset <? eof then captured offset else patch (offset - eof).
+Proof.
+  intros [Hstart Hnext] Hexact. unfold overwrite_range_byte.
+  assert (B : (offset <? next) = true) by now apply Nat.ltb_lt.
+  rewrite B. destruct (offset <? eof) eqn:E.
+  - apply Nat.ltb_lt in E.
+    assert (A : (eof <=? offset) = false) by now apply Nat.leb_gt.
+    rewrite A. symmetry. apply Hexact. lia.
+  - apply Nat.ltb_ge in E.
+    assert (A : (eof <=? offset) = true) by now apply Nat.leb_le.
+    now rewrite A.
+Qed.

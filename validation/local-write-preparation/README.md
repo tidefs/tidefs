@@ -66,9 +66,11 @@ complete 64 KiB EOF chunk. `serial --extents overwrite-tail-partial` leaves
 part of that chunk untouched and must still wait. Both check exact bytes
 and file size after reopen. `--extents append-aligned` uses `O_APPEND` to
 add 64 KiB after a chunk boundary. Use `serial` on the baseline and
-`overlap` on the candidate. `serial --extents append-unaligned` still waits
-because that append shares the predecessor's final chunk. Reopen checks the
-exact prefix and appended bytes. `--extents extend-sparse` writes 64 KiB at
+`overlap` on the candidate. Use those same modes with `--extents
+append-unaligned` to append 64 KiB within the short final chunk on a raw
+singleton. `serial --extents append-unaligned-crossing` still waits on the
+candidate. Reopen checks the exact prefix and appended bytes.
+`--extents extend-sparse` writes 64 KiB at
 2 MiB after a chunk-aligned EOF. Use `serial` on the baseline and `overlap`
 on the candidate. `serial --extents extend-sparse-unaligned` still waits:
 the old short final chunk changes length. Reopen checks the exact prefix,
