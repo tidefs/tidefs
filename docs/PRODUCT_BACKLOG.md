@@ -6007,11 +6007,14 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, detached singleton body reservation carrier:**
-prove that the current raw inventory can durably hold an independently
-writable body range outside serial append and checkpoint staging. Keep
-raw succession, reclaim policy, and canonical root authority. No default
-capacity partition or new mounted route in this first private slice.
+**Detached singleton body range on the current inventory, private:**
+the existing raw checkpoint installer reserved a range outside serial
+append and staging. A selected body reference survived a later serial
+append, another checkpoint, and a cold reopen. Validly checksummed bad
+geometry refused both open modes without writing. See the [raw carrier
+result](../validation/performance/hosted-singleton/CURRENT-BODY-RANGE.md).
+The next port needs exact body allocation readmission from selected and
+retained roots, not an automatic capacity split.
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
