@@ -21,13 +21,14 @@ static void checkpoint(const char *phase, const char *expected)
 static const char seed[] = "canonical filesystem seed contents";
 static const char change[] = "persisted by virtiofs";
 
-static void contents(int fd)
+static void contents(int fd, char first)
 {
     char want[640] = {0}, actual[641];
     const size_t initial = 13 * (sizeof(seed) - 1);
     for (size_t i = 0; i < 13; ++i)
         memcpy(want + i * (sizeof(seed) - 1), seed, sizeof(seed) - 1);
     memcpy(want, change, sizeof(change) - 1);
+    want[0] = first;
     check(pread(fd, actual, sizeof(actual), 0) == (ssize_t)sizeof(want));
     check(!memcmp(actual, want, initial) && !memcmp(actual + initial, want + initial, sizeof(want) - initial));
 }
@@ -43,7 +44,7 @@ int main(void)
     check(!rename("/mnt/source", "/mnt/renamed") && !fsync(dir));
     check(!fstatat(dir, "renamed", &renamed, 0) && renamed.st_size == 640);
     check(fstatat(dir, "source", &renamed, 0) == -1 && errno == ENOENT);
-    contents(fd);
+    contents(fd, change[0]);
     char action[32];
     puts("clustered-virtiofs:committed");
     check(!fflush(stdout));
@@ -57,6 +58,15 @@ int main(void)
         check(!fflush(stdout));
         while (fgets(action, sizeof(action), stdin)) { }
         return 2;
+    }
+    if (!strcmp(action, "drop-reply-retry\n")) {
+        check(pwrite(fd, "Q", 1, 0) == -1 && errno == EIO);
+        checkpoint("clustered-virtiofs:unknown-edit", "retry\n");
+        check(!fsync(fd));
+        contents(fd, 'Q');
+        checkpoint("clustered-virtiofs:exact-retry", "detach\n");
+        check(!close(fd) && !close(dir));
+        return 0;
     }
     if (!strcmp(action, "drop-reply\n")) {
         check(pwrite(fd, "Q", 1, 0) == -1 && errno == EIO);
@@ -74,7 +84,7 @@ int main(void)
     check(fsync(fd) == -1 && errno == EIO);
     check(fstatat(dir, "never-cached", &renamed, 0) == -1 && errno == EIO);
     checkpoint("clustered-virtiofs:minority-refused", "majority\n");
-    contents(fd);
+    contents(fd, change[0]);
     check(!fsync(fd) && !close(fd) && !close(dir));
     puts("clustered-virtiofs:recovered");
     return 0;

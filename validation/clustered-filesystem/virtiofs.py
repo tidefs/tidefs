@@ -14,7 +14,7 @@ from seed import DATA, require
 HERE = Path(__file__).resolve().parent
 
 
-def run(opts, argv, cut, restore, successor, lost_reply=None, recall=None):
+def run(opts, argv, cut, restore, successor, lost_reply=None, recall=None, retry=None):
     patch = b'persisted by virtiofs'
     expected = (patch + DATA[len(patch):]).ljust(640, b'\0')
     reset = runpy.run_path(str(HERE.parent / 'guest-virtiofs/reset.py'))
@@ -87,6 +87,26 @@ def run(opts, argv, cut, restore, successor, lost_reply=None, recall=None):
                             recall(expected, check_old_guest)
                             print('cluster virtiofs: live recall returned the drained grant; '
                                   'successor retained exact bytes and old guest made no further edit', flush=True)
+                            return
+
+                        if retry is not None:
+                            arm, committed, settled = retry
+                            arm()
+                            send('drop-reply-retry')
+                            wait('unknown-edit', vm, wt)
+                            committed()
+                            send('retry')
+                            wait('exact-retry', vm, wt)
+                            settled()
+                            send('detach')
+                            wait('unmounted', vm)
+                            vm.kill()
+                            vm.wait(timeout=8)
+                            require(wt.wait(timeout=15) == 0 and 'writer returned' in log.read_text(),
+                                    'worker did not return after settling the edit')
+                            successor(b'Q' + expected[1:])
+                            print('cluster virtiofs: guest fsync recovered the exact edit; '
+                                  'no extra commit or publication, successor read exact bytes', flush=True)
                             return
 
                         if lost_reply is not None:

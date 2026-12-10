@@ -34,6 +34,7 @@ def main():
     p.add_argument('cli', type=lambda path: Path(path).resolve(strict=True))
     p.add_argument('work', type=lambda path: Path(path).resolve())
     p.add_argument('--virtiofs-recall', action='store_true', help='recall a live guest for a waiting FUSE writer')
+    p.add_argument('--virtiofs-retry', action='store_true', help='resolve a lost edit reply with guest fsync')
     p.add_argument('--virtiofs-lost-reply', action='store_true', help='lose an edit reply, reset the guest and verify custody')
     p.add_argument('--virtiofs', action='store_true', help='attach a real ARM64 guest and hand back to host FUSE')
     for name in ('guest-kernel', 'guest-busybox', 'guest-module'):
@@ -56,9 +57,9 @@ def main():
     p.add_argument('--reclaim-follower', action='store_true',
                    help='run overwrite, cold catch-up and failover on a smaller reclaimable voter')
     args = p.parse_args()
-    if sum((args.virtiofs, args.virtiofs_lost_reply, args.virtiofs_recall)) > 1:
+    if sum((args.virtiofs, args.virtiofs_lost_reply, args.virtiofs_recall, args.virtiofs_retry)) > 1:
         p.error('select one virtiofs scenario')
-    args.virtiofs |= args.virtiofs_lost_reply or args.virtiofs_recall
+    args.virtiofs |= args.virtiofs_lost_reply or args.virtiofs_recall or args.virtiofs_retry
     if args.virtiofs and (args.mounted or args.reply_cut or args.observe_stream or args.overwrite
                           or args.resize or args.rename_preflight or args.measure_overwrite
                           or args.exhaust_overwrite or args.exhaust_reply_cut or args.reclaim_follower
@@ -230,7 +231,7 @@ def main():
     cutting = Event()
     dropped = Queue()
     streams = ObservationStreams() if args.observe_stream else None
-    port = 17670 if args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or streams is not None else 17660
+    port = 17670 if args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or args.virtiofs_retry or streams is not None else 17660
     def fail_with(err, action, failure):
         try:
             action()
@@ -276,7 +277,7 @@ def main():
     stack = ExitStack()
     directory = ExitStack()
     try:
-        if args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or streams is not None:
+        if args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or args.virtiofs_retry or streams is not None:
             stack.enter_context(relays(SLOTS, helpers['offers_alpn'], cutting, dropped, streams))
         floor = max(boundary(i)['committed']['index'] for i in SLOTS)
         if args.reclaim_follower:
@@ -353,9 +354,9 @@ def main():
                 members.update({i: fingerprint(seeded[i][1][0]) for i in SLOTS})
                 cutting.set()
 
-            def verify_lost_reply():
+            def lost_decision():
                 wait_for(lambda: all(boundary(i)['committed']['index'] == previous + 1 for i in SLOTS),
-                         'expected one edit and no return after guest reset')
+                         'expected one edit and no return after the lost reply')
                 wait_for(lambda: not dropped.empty(), 'no protected reply discarded')
                 with dropped.mutex:
                     exchanges = list(dropped.queue)
@@ -363,6 +364,10 @@ def main():
                 selected = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
                 require(all(selected[i] != members[i] for i in SLOTS), 'edit missing on a member')
                 cutting.clear()
+                return selected, exchanges
+
+            def verify_lost_reply():
+                selected, exchanges = lost_decision()
                 stop()
                 restore()
                 floor = max(boundary(i)['committed']['index'] for i in SLOTS)
@@ -383,7 +388,20 @@ def main():
                 print(f'cluster virtiofs: committed edit reply lost {exchanges}; VM stopped, successor fenced',
                       flush=True)
 
+            retry_members = {}
+
+            def begin_retry():
+                selected, exchanges = lost_decision()
+                retry_members.update(selected)
+                print(f'cluster virtiofs: committed edit reply lost {exchanges}; retrying exact request', flush=True)
+
+            def verify_retry():
+                require(all(boundary(i)['committed']['index'] == previous + 1 and
+                            fingerprint(seeded[i][1][0]) == retry_members[i] for i in SLOTS),
+                        'guest fsync appended or republished the already committed edit')
+
             lost = (arm_lost_reply, verify_lost_reply) if args.virtiofs_lost_reply else None
+            retry = (arm_lost_reply, begin_retry, verify_retry) if args.virtiofs_retry else None
             def recall(expected, stale_probe):
                 mount, client, log = start_mount(2, '--handoff-timeout', '15')
                 mounted.append((mount, client, log))
@@ -402,7 +420,7 @@ def main():
                 require(client.wait(timeout=15) == 0, f'second holder handback failed: {log.read_text()}')
 
             guest(args, ['cluster', 'filesystem-guest', *holder_options(1)], cut, restore, successor,
-                  lost, recall if args.virtiofs_recall else None)
+                  lost, recall if args.virtiofs_recall else None, retry)
             return
         mount, client, log = start_mount(1)
         mounted.append((mount, client, log))

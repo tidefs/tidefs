@@ -14242,12 +14242,22 @@ unmount still retained the unresolved grant across voter restart.
 | Lost reply and refusal log | `6e9d6c62d5eac5554a5e8444b602c25fb3d5b929a3996468c54b3a5e8f650c71` |
 | Fixed development CLI | `a0374e7af93e67ea6772aaa73f85523b4bf0775e035c3ae0511cab63c9299e7d` |
 
-**Taken — release integration (b851), retry a lost virtiofs edit reply.**
-Use an existing installed CLI, the actual ARM64 virtiofs guest, and the
-mounted filesystem voter fixture. After quorum commits an overwrite but
-the guest gets EIO, let guest fsync resolve exactly that request. Check
-that retry does not append or republish the edit and that an authenticated
-successor sees the exact result. Do not change the voter or media format.
+**Mounted guest exact edit retry.** The installed CLI from
+`6bf25d1cad3912bb2cce842c411a926fed735207` passed `--virtiofs-retry`.
+The ARM64 guest's write returned `EIO` after the voters committed the
+overwrite. After transport recovered, `fsync` on the held descriptor
+settled the original request. The guest read the new byte; all three
+voter journals and member images stayed unchanged during retry. The
+worker then returned its grant and a separate FUSE holder read the
+exact namespace and bytes. Clean handback, live recall, and abandoning
+the unresolved edit still passed with the updated fixture. This covers
+retry by a surviving holder, not takeover after its loss.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Exact retry log | `1e6a1fa8bad41ffa07bbb44320e88a888a97c21e997a4b80e6ee2524d8d2a125` |
+| Exact retry input manifest | `2521e2882b51a863442e2d1fc48e48ecf0e3ec11e6c4d65f6b8d8735d34a2e1e` |
+| Exact retry output manifest | `30e23976f4b70af56c6e372892df439425d34f289fae4e6c4f57ba6a42d28722` |
 
 **Installed clustered virtiofs handback.** A sandboxed offline Nix build
 of `.#default` from `6bf25d1cad3912bb2cce842c411a926fed735207` installed

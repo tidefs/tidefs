@@ -138,6 +138,13 @@ QEMU and restarts the voters. It verifies one committed edit, no return,
 and refusal of the successor's mount with the exact old reservation.
 This case does not exercise recovering that unresolved attachment.
 
+Run `--virtiofs-retry` in a fresh private network namespace to keep the
+old guest alive and resolve the lost edit. After the write returns
+`EIO`, the guest calls `fsync` on the same descriptor and reads the
+changed byte. The fixture checks that retry changes no log index or
+member bytes. After clean teardown, a distinct FUSE holder must read
+exactly the same data.
+
 Run with `--virtiofs-recall` to test transfer while the first VM remains
 alive. The successor requests recall with `cluster filesystem-mount
 --handoff-timeout 15`. It may mount only after the old grant returns.
