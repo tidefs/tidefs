@@ -1641,6 +1641,10 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
+**Taken — detached mounted FUSE partial overwrite within one committed chunk (snajpagent):**
+use the bounded predecessor read and detached encoder for a single interior
+range; preserve the untouched bytes, live birth check, and wider fallback.
+
 **Detached FUSE append after a sparse short EOF chunk:** on a raw singleton,
 prepare the zero prefix outside the Pool lock without reading a predecessor
 payload. Recheck the live manifest hole and dirty image before sealing.
