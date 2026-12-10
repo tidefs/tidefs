@@ -11186,6 +11186,10 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, writable EC read/append overlap:** serve exact
+committed shard ranges below a posted append on the same FUSE mount.
+Verify independent physical lanes and exact failure recovery.
+
 **Ordinary hosted EC reads, private candidate:** `7776cef2a` routes
 clean file chunks on healthy, direct 2+1 Pools through the host read lane.
 The Pool checks the exact placement receipt on all three members, pins
