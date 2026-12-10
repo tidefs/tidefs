@@ -13523,6 +13523,10 @@ back to the member and was rebuilt at a fixed 52 KiB limit. The live sibling
 and both read-only reopens returned exact bytes. Mirrored and authoritative
 packs are unchanged. This is not a native quota or a latency result.
 
+**Taken — Pool cache delivery:** retry the individual header and first
+frame on a short combined auxiliary-pack read. Verify the same pinned
+inode and keep member fallback for failed verification on canonical ublk.
+
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
 provides identity, type and length; header and frame verification are
