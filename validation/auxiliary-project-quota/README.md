@@ -59,3 +59,17 @@ without raising the limit or reattaching. Both arms committed the same
 two roots and reopened both authoritative members with exact bytes. This
 checks a specific ownership race under external kernel quotas, not shared
 device throughput or native TideFS accounting.
+
+## Reuse a complete pack on refresh
+
+Append `reuse` to the same command. One volume starts with two 12 KiB
+packs and a 40 KiB project limit. It changes one range on the same live
+ublk device. The worker must keep the original inode for the unchanged
+pack and replace only the changed pack. The test verifies direct reads
+from both packs, a live sibling on the same tier, and exact read-only
+reopens. The old worker ran out of quota trying to rewrite both packs.
+
+Append `reuse-damaged` instead to corrupt a body frame before committing
+the change. At a 52 KiB limit, the read must fall back to the member and
+the next refresh must replace both packs. These are external ext4 limits,
+not native cache accounting or physical NVMe performance results.

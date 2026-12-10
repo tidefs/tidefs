@@ -214,6 +214,7 @@ def pack_at(volume, first_payload):
 
 def follow_reuse(left, right):
     tail = 2 * BLOCK
+    failure = None
     with left.attached('reuse', follow=True) as (a, alog), \
             right.attached('reuse', follow=True) as (b, blog):
         before = pack_at(left, 0x21)
@@ -238,21 +239,22 @@ def follow_reuse(left, right):
             retained = not (packs & old) if DAMAGE else before in packs and packs != old
             return packs if len(packs) == 2 and retained and quota(21) == 7 * BLOCK else None
 
-        new = until(replaced, lambda: f'pack refresh did not select the expected files: {left.packs()}')
-        first = pack_at(left, 0x21)
-        if DAMAGE:
-            assert first != before and first in new and not before.exists()
-        else:
-            assert first == before and before.stat().st_ino == inode
-        assert_pack_reads(first, a, 0x21)
-        assert_pack_reads(next(iter(new - {first})), a, 0x78, tail)
+        try:
+            new = until(replaced, lambda: f'pack refresh did not select the expected files: {left.packs()}')
+            first = pack_at(left, 0x21)
+            if DAMAGE:
+                assert first != before and first in new and not before.exists()
+            else:
+                assert first == before and before.stat().st_ino == inode
+            assert_pack_reads(first, a, 0x21)
+            assert_pack_reads(next(iter(new - {first})), a, 0x78, tail)
+        except AssertionError as error:
+            # Keep the negative control's clean detach and quota report.
+            failure = error
         assert_pack_reads(sibling, b, 0x32)
         assert (left.diskseq, right.diskseq) == seq
-    retired = 4 if DAMAGE else 3
     report = alog.read_text()
-    assert f' retired={retired} ' in report and ' quota_bypasses=0 error=None' in report, report
-    if DAMAGE:
-        assert re.search(r' fallbacks=[1-9]\d* ', report), report
+    print(report, end='', flush=True)
     assert ' quota_bypasses=0 error=None' in blog.read_text(), blog.read_text()
     assert not left.packs() and not right.packs() and (quota(21), quota(22)) == (BLOCK, BLOCK)
     with left.attached('reuse-reopen', readonly=True) as (a, _):
@@ -260,6 +262,12 @@ def follow_reuse(left, right):
         exact(a, 0x78, tail)
     with right.attached('reuse-reopen', readonly=True) as (b, _):
         exact(b, 0x32)
+    if failure:
+        raise failure
+    retired = 4 if DAMAGE else 3
+    assert f' retired={retired} ' in report and ' quota_bypasses=0 error=None' in report, report
+    if DAMAGE:
+        assert re.search(r' fallbacks=[1-9]\d* ', report), report
     outcome = 'damaged pack rebuilt' if DAMAGE else 'unchanged inode kept and only one pack replaced'
     print(f'PASS: {outcome} at the fixed quota; sibling and reopens exact', flush=True)
 
