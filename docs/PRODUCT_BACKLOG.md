@@ -14089,6 +14089,11 @@ fail-closed. Exercise the original attachment, bounded retry, physical
 allocation under ext4 pressure, and independent member recovery. No new
 placement authority, remote deletion, or ordinary named ublk timing work.
 
+**Taken — Pool cache delivery:** verify the aggregate external ext4 project
+limit across two auxiliary directories. Check exact reads through the
+original ublk descriptor when a different Pool holds the project's last
+allocation. No retirement-worker or quota provisioning change.
+
 **Recover auxiliary follow packs after capacity returns.** The worker
 retries anonymous `ENOSPC` or `EDQUOT` for the same committed root with
 monotonic backoff from one to thirty seconds. A new root does not inherit
