@@ -15833,13 +15833,26 @@ Handoff: `~/tidefs-session-handoffs/raw-control-branch-ea99afa88.bundle`
 (base `4df4cbe7d`, SHA-256
 `e12f3202f1591ce6b3bef6a3bd91e9a4e9edfb0137512c2464c0c5af9516da4a`).
 
-Session three is extending the private branch to the ordinary immutable
-Pool Data batch on a healthy raw singleton. Put both payloads and their
-non-selecting placement receipts in the branch; keep generation reservation,
-canonical root, selecting receipt and selector in the established path.
-Require exact credit and a selected released gap before staging. Verify
-this through ordinary batch publication, root selection and cold Pool
-open. Mounted admission and the signed closure remain with session five.
+The private `7a5ac252e` candidate used the ordinary immutable Pool Data
+batch on a healthy 64 MiB Linux loop singleton. With 800 ordinary bytes
+left after the generation marker, normal inline receipts did not fit. The
+batch put the 128 KiB payload, its immutable parent and both placement
+receipts at the released range, spending 384 inline bytes (288 marker,
+96 link). The canonical root and selecting receipt never used the branch.
+An injected `EIO` before or after the durable link fenced the Pool and
+kept the predecessor root on cold open. Dependencies were absent before
+the link and exact after it. Three extent and 31 checkpoint regressions
+passed. The Rocq model checks phase and budget rules, not Rust or I/O.
+
+The protected canonical publication still returned `ENOSPC` without any
+append. The unheld Pool path subsequently selected the test root and
+cold-opened with exact payload, parent and guard; that does not fund a
+mounted publication. Keep the candidate private. The next layout must
+reserve space for the whole protected publication and previously admitted
+work before staging. Session five retains mounted admission and the signed
+closure. Handoff: `~/tidefs-session-handoffs/raw-control-pool-7a5ac252e.bundle`
+(base `4df4cbe7d`, SHA-256
+`6f6da5bda250e8e00606c53992720618321e0be3cb3132526feaee3d063d41f9`).
 
 **Not shipped — raw replay split at ordinary file flush.** The private
 commit hook `d31739e32` reached the Store only at setup and again with
