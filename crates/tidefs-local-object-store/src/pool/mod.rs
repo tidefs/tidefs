@@ -11246,7 +11246,8 @@ impl Pool {
     /// independent cleanup (such as dedup redirects) against the exact
     /// verified bytes used here to prepare the handoff. Only returned keys
     /// are durable completions. A declined key stays pending; this path
-    /// reserves all of its records before appending the first one.
+    /// reserves all of its records before appending the first one. A singleton
+    /// can complete the largest funded prefix of the verified objects.
     /// Once the raw append starts, any error requires reopen, not fallback.
     pub fn try_delete_unreachable_raw_batch(
         &mut self,
@@ -11348,23 +11349,36 @@ impl Pool {
             } else {
                 retire.push(handoff);
             }
-            planned.push((handoff, pending, prepared, committed));
+            planned.push((handoff, pending, prepared, committed, bound));
             admitted.push(key);
         }
         if admitted.len() < minimum {
             return Ok(Vec::new());
         }
 
-        if roster.iter().any(|&idx| {
-            let store = self.devices[idx].store();
-            let fits = store.can_append_raw_deletion_prefix(bound);
-            !fits
-                || store
-                    .raw_member_next_record()
-                    .and_then(|next| next.checked_add(5 * admitted.len() as u64))
-                    .is_none_or(|end| end == u64::MAX)
-        }) {
-            return Ok(Vec::new());
+        let funded = |count: usize| {
+            let bound = planned[count - 1].4;
+            roster.iter().all(|&idx| {
+                let store = self.devices[idx].store();
+                store.can_append_raw_deletion_prefix(bound)
+                    && store.raw_member_next_record()
+                        .and_then(|next| next.checked_add(5 * count as u64))
+                        .is_some_and(|end| end != u64::MAX)
+            })
+        };
+        if mirror {
+            if !funded(admitted.len()) {
+                return Ok(Vec::new());
+            }
+        } else {
+            // Do not infer fit for a shorter prefix from bytes alone: an
+            // ordinary barrier can need to seal at a prefix boundary.
+            let Some(count) = (1..=admitted.len()).rev().find(|&n| funded(n)) else {
+                return Ok(Vec::new());
+            };
+            planned.truncate(count);
+            admitted.truncate(count);
+            retire.truncate(3 * count);
         }
         let result = (|| {
             // Every Prepared prefix crosses a barrier before any Committed
@@ -11376,7 +11390,7 @@ impl Pool {
                     let first = store.raw_member_next_record().expect("direct raw batch");
                     let end = first + admitted.len() as u64;
                     store.begin_prepublication_append_batch();
-                    for (key, _, prepared, committed) in &planned {
+                    for (key, _, prepared, committed, _) in &planned {
                         store.put_prepublication_pool_internal(
                             *key,
                             if committed_phase { committed } else { prepared },
@@ -11384,7 +11398,7 @@ impl Pool {
                     }
                     store.sync_prepublication_batch()?;
                     store.verify_raw_checkpoint_prefix(first, end)?;
-                    for (key, _, prepared, committed) in &planned {
+                    for (key, _, prepared, committed, _) in &planned {
                         if !store.verify_prepublication_batch_payload(
                             *key,
                             if committed_phase { committed } else { prepared },
@@ -11402,7 +11416,7 @@ impl Pool {
                 self.pending_deletions.extend(
                     planned
                         .iter()
-                        .map(|(key, pending, _, _)| (*key, pending.clone())),
+                        .map(|(key, pending, _, _, _)| (*key, pending.clone())),
                 );
             }
             // Only forget a mirror's handoffs after *both* members' payload
@@ -29843,6 +29857,67 @@ mod tests {
         let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
         assert!(cold.get_with_current_receipt(IoClass::Data, dead).unwrap().is_none());
         assert_eq!(cold.get_with_current_receipt(IoClass::Data, guard).unwrap().unwrap().0, b"keep");
+    }
+
+    #[test]
+    fn raw_singleton_deletion_completes_only_the_funded_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = regular_file_pool_config(dir.path(), "partial-retirement", 8 << 20);
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_PARTIAL_RAW_DELETE_MEMBER") {
+            use std::os::unix::fs::FileTypeExt;
+            let path = PathBuf::from(path);
+            assert!(path.metadata().unwrap().file_type().is_block_device());
+            config.devices[0].path = path.clone();
+            config.devices[0].kind = DeviceKind::Block { path };
+            config.devices[0].backing = DeviceBacking::BlockDevice;
+        }
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let first = ObjectKey::from_name(b"one funded deletion");
+        let waiting = ObjectKey::from_name(b"next deletion has no prefix funding");
+        let guard = ObjectKey::from_name(b"unrelated payload guard");
+        for (key, bytes) in [(first, &b"first"[..]), (waiting, &b"waiting"[..]), (guard, &b"keep"[..])] {
+            pool.put(IoClass::Data, key, bytes).unwrap();
+        }
+        let first_receipt = pool.get_with_current_receipt(IoClass::Data, first).unwrap().unwrap().1;
+        let waiting_receipt = pool.get_with_current_receipt(IoClass::Data, waiting).unwrap().unwrap().1;
+        let phase = PoolPendingDeletion {
+            pool_guid: pool.pool_guid,
+            class: IoClass::Data,
+            receipt: first_receipt,
+            receipt_carrier_guids: pool.device_guids.clone(),
+            phase: PendingDeletionPhase::Prepared,
+            retire_raw: true,
+        };
+        let one = 2 * LocalObjectStore::checked_record_total_len_u64(phase.encode().unwrap().len() as u64)
+            + 3 * LocalObjectStore::checked_record_total_len_u64(0);
+        pool.sync_all().unwrap();
+        let frame = LocalObjectStore::checked_record_total_len_u64(0);
+        for ordinal in 0..8_u8 {
+            let store = pool.raw_primary_store_mut();
+            let free = store.pool_member_append_capacity().unwrap().1;
+            if free == one { break; }
+            let len = (free - one - frame).min(2 << 20) as usize;
+            store.put_direct(ObjectKey::from_name([ordinal]), &vec![ordinal; len]).unwrap();
+        }
+        pool.sync_all().unwrap();
+        let store = pool.raw_primary_store();
+        assert_eq!(store.pool_member_append_capacity().unwrap().1, one);
+        assert!(store.can_append_raw_deletion_prefix(one));
+        assert!(!store.can_append_raw_deletion_prefix(2 * one));
+        let frontier = store.raw_member_next_record().unwrap();
+        assert_eq!(pool.try_delete_unreachable_raw_batch(&[first, waiting], |_| true).unwrap(), [first]);
+        assert_eq!(pool.raw_primary_store().raw_member_next_record(), Some(frontier + 5));
+        assert!(pool.try_delete_unreachable_raw_batch(&[waiting], |_| true).unwrap().is_empty());
+        assert_eq!(pool.raw_primary_store().raw_member_next_record(), Some(frontier + 5));
+        drop(pool);
+        let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert!(cold.get_with_current_receipt(IoClass::Data, first).unwrap().is_none());
+        assert_eq!(cold.get_with_current_receipt(IoClass::Data, waiting).unwrap(), Some((b"waiting".to_vec(), waiting_receipt)));
+        assert_eq!(cold.get(IoClass::Data, guard).unwrap().as_deref(), Some(&b"keep"[..]));
+        eprintln!("completed one deletion at an exact {one}-byte remaining prefix");
     }
 
     #[test]
