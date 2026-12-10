@@ -885,9 +885,15 @@ committed spans, with nine leaves, and over the edit budget it waited.
 The block flush did not reply early. Reopen verified the file, volume
 edits, surrounding holes, and untouched fragmented data.
 
-**Taken — mounted ublk discard-only flush preparation (snajpagent):**
-allow a separately bounded batch of tombstones to prepare before Pool entry
-without raising the existing mixed or payload edit limit. Verify on Linux.
+**Discard-only flush preparation on mounted ublk:** up to 64 discard
+markers can pack outside the Pool owner when the batch touches at most
+eight leaves and their committed maps contain at most 64 spans total.
+In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+FUSE synced during the held leaf packing. On `b13349561`, with 65
+markers, and with one pending write in a 64-block batch it waited.
+The block flush did not reply early. Direct reads and reopen verified
+the discarded range and its neighbors. The mixed and payload edit limit
+and ordered publication are unchanged.
 
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
