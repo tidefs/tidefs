@@ -233,6 +233,56 @@ the exact operand or inspect status. Do not treat an unconfirmed reply as
 permission to work on the cluster. A held volume is not a storage fence:
 this command does not stop hosts, release reservations, or change membership.
 
+## Catch up a nonvoting replacement candidate
+
+Use the original deployment with an enrolled operator. On the candidate
+machine, generate a fresh `volume-credentials request`; issue its public
+request with `--role consensus --name "$learner_name"` on the offline signer.
+Keep the private key on the candidate. Install the original verified seed on
+its blank member disk with `volume-install-seed`.
+
+On the operator machine, name the exact candidate using its public leaf and
+consensus address. Install the updated TideFS package on all three original
+voters before admitting it. Do not edit the deployment's voter slots.
+
+```sh
+tidefsctl cluster volume-learner --deployment "$deployment" admit \
+  --address "$learner_address" --name "$learner_name" \
+  --certificate "$learner_certificate" --private-key "$operator_key"
+```
+
+On the candidate, use the same public identity and the new local key:
+
+```sh
+tidefsctl cluster volume-learner --deployment "$deployment" serve \
+  --address "$learner_address" --name "$learner_name" \
+  --certificate "$learner_certificate" --private-key "$learner_key" \
+  --state-dir /private/learner/journal --devices /dev/CANDIDATE --create
+```
+
+On restart, omit `--create` and use the original journal, member and key.
+The candidate serves no holder traffic, cannot vote, and does not change the
+original voter quorum. The first committed admission fixes slot 4; an exact
+retry returns its index. A different identity or route is refused (`3`). If
+the outcome is unconfirmed (`2`), restore the original majority and retry the
+same candidate. Invalid local input exits `1`.
+
+Catch-up can run while the volume is open. To confirm catch-up, first drain
+any grants, withdraw any waiting ticket, and enter a maintenance hold. Then
+run on the operator machine:
+
+```sh
+tidefsctl cluster volume-learner --deployment "$deployment" confirm \
+  --hold "$hold" --private-key "$operator_key"
+```
+
+Exit `0` reports the matching admission, hold, applied term/index and volume
+root. Exit `2` means unconfirmed: check the exact hold, candidate listener and
+original majority, then retry. The report is one observation, not a promotion
+permit or fence. No voter is removed or replaced by these commands. Resume
+with `volume-maintenance resume --hold "$hold"` if no other work needs the
+hold. The Linux qualification scenario is `--block-learner --blocks 2`.
+
 ## Rebuild a stopped voter's member disk
 
 Keep the original exported seed, its verification report, and each slot's
