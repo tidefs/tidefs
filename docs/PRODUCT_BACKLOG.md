@@ -10374,6 +10374,11 @@ a separately enrolled reader took the allowance after a voter change.
 The bypassed reader kept fetching, and the successor's warm read needed
 no RXE payload. This checks a node-local limit, not a cluster-wide limit.
 
+**Taken — Pool cache delivery:** test whether the clustered ublk cache
+can consume an already verified receive without reconstructing and
+hashing the frame a second time. Keep the fresh quorum witness and both
+publication gates. Compare through the real carrier before promotion.
+
 The clustered block reader now captures two consecutive cache hits
 under one cache guard. It releases the guard before a miss fetch and
 checks residency again for the next fragment. On Linux ublk over
