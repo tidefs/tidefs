@@ -14384,10 +14384,29 @@ unmount still retained the unresolved grant across voter restart.
 | Lost reply and refusal log | `6e9d6c62d5eac5554a5e8444b602c25fb3d5b929a3996468c54b3a5e8f650c71` |
 | Fixed development CLI | `a0374e7af93e67ea6772aaa73f85523b4bf0775e035c3ae0511cab63c9299e7d` |
 
-**Taken — release integration (b851), package the FUSE custody fixes.**
-Build one exact `master` revision offline, install it in a fresh profile,
-and rerun queued cancellation, kernel setup refusal and mounted guest
-handoff on that package. Keep existing installed paths untouched.
+**Installed FUSE and virtiofs custody checks.** Built `.#default`
+from exact `master` revision `a64cd422d76f8b029b4ff289131d8986f53aea17` in a
+network-isolated Nix sandbox and installed it in a fresh profile. Six
+mounted cases passed with that one CLI: interrupted FUSE queue withdrawal,
+FUSE setup refusal and grant return, live virtiofs recall, exact edit
+retry after a lost reply, successor refusal without retry, and clean
+handback after minority loss. After recall, the old guest write did not
+complete before VM stop and changed no journal or member.
+
+| Artifact | Digest |
+| --- | --- |
+| Git archive | `c66009223f284d82148cd2bf39a0ec0aef655eb195a7270c2ff5a5eb92cf7b7f` |
+| Package NAR | `sha256-yjrOZ4Dj7iYPa+/8FhfFax+JTkYgQETVicHhfaDvxQw=` |
+| Installed CLI | `379dfe7edbe3236331ae04f16955823bef0048cb270674bc30bdee9133f0a9ed` |
+| Input manifest | `c80d6d4b14350eadcff4676ff9fee5937c63f4722622f3c0508ca7fdc095fe57` |
+| Evidence manifest | `b1645ae3c635c00f591d985ee217cac135f3aecdcfda345a00cc9c758884a54e` |
+| Fresh profile manifest | `8ec8a5a4fec9c81dabcf1dc771e0e56e8d22d32c91970b941dc3d14c88a84d8c` |
+
+The temporary profile was removed after testing. The 27,065,878-byte
+compressed NAR did not fit in the remaining 11,419,648 bytes of staging
+space; no release artifact is retained from this run. This checks the
+mounted filesystem cases, not the full interface, physical recovery,
+FPGA or performance gates.
 
 **Interrupt a queued FUSE successor.** On the previous install,
 `SIGTERM` killed the waiting command and left a ticket that blocked a
