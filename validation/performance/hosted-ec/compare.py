@@ -51,6 +51,20 @@ def zfs(*argv):
     return command(args.zfs_root / 'sbin/zfs', *argv, env=zfs_env)
 
 
+def export_reference(name, point, *, wait_for_cleanup=False):
+    if mounted(point):
+        command('umount', '--no-canonicalize', point)
+    deadline = time.monotonic() + (5 if wait_for_cleanup else 0)
+    while True:
+        try:
+            zpool('export', name)
+            return
+        except RuntimeError as error:
+            if 'pool is busy' not in str(error) or time.monotonic() >= deadline:
+                raise
+            time.sleep(.1)
+
+
 def tide(*argv):
     return command(args.cli, 'pool', *argv, env=tide_env)
 
@@ -167,7 +181,7 @@ try:
     result = {'mode': args.mode, 'clients': args.clients,
               'durable_write': timed(write, rows, lambda: directory_sync(point))}
     if args.mode == 'zfs':
-        zpool('export', name)
+        export_reference(name, point)
         zfs_live = False
         zpool('import', '-d', root, '-o', 'cachefile=none', '-o', 'readonly=on', name)
         zfs_live = True
@@ -185,7 +199,6 @@ try:
     if args.mode != 'zfs':
         tide('export', name)
         assert owner.wait(timeout=20) == 0
-    print(json.dumps(result), flush=True)
 except BaseException:
     log = root / 'owner.log'
     if log.exists():
@@ -193,7 +206,7 @@ except BaseException:
     raise
 finally:
     if zfs_live:
-        zpool('export', name)
+        export_reference(name, point, wait_for_cleanup=True)
     if owner is not None and owner.poll() is None:
         owner.kill()
         owner.wait(timeout=10)
@@ -203,3 +216,5 @@ finally:
         provider.terminate()
         provider.wait(timeout=10)
     shutil.rmtree(root)
+
+print(json.dumps(result), flush=True)
