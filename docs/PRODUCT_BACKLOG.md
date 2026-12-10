@@ -7103,13 +7103,6 @@ evidence manifest SHA-256
 The guest evidence ref `integration/evidence-foreground-loop-overlap` pins
 the test source (`46ae77397`), and b851 `loop-import.cfn1tq` retains both logs.
 
-**Taken — release integration (b851), real-loop replacement with a sibling.**
-Extend the adjacent case in `validation/loop-lifecycle-overlap`: refuse
-replacement of a disjoint member while a distinct filesystem is mounted,
-with no image, roster, or data change. Unmount just that filesystem and
-require the same owner to accept the same candidate. This covers the test,
-not the operator lifecycle implementation or the single-root fix.
-
 **Real-loop lifecycle gate now uses supervised import.** The offline
 package archived at `7413d8465` passed all three rebuild cases on Linux
 `7.0.0-44-generic`: overlap with the survivor refused unchanged; an adjacent
@@ -7129,6 +7122,21 @@ evidence manifest SHA-256
 Guest staging directory `loop-lifecycle-import.yGGXhO` retains the logs and
 member hashes, not the scratch images. The guest ref
 `integration/evidence-loop-lifecycle-import` pins the archived source.
+
+**Adjacent replacement with a mounted sibling.** In the installed package
+from `tidefs/tidefs@00817971e`, a real child FUSE mount blocked replacement
+of a disjoint member. Neither backing image nor the member roster changed,
+and both files returned the exact synced bytes. Unmounting just the child
+kept the same owner, root mount, and roster. Retrying the identical request
+still hit the single-root guard, so this row and the full gate remain open.
+The adjacent case now requires both refusal with the child mounted and
+success after child unmount.
+
+CLI SHA-256 `52eeb3a4e9f032cc2360c53ca10286cee1bab77dda7cd23cff8a35f4c49e7b80`;
+evidence manifest SHA-256
+`d9a400b729c2bb47e53af2d8be0eb1f14a0521f49d8dc9846154d4f162c007b8`.
+Guest staging directory `loop-sibling.neVJLh` retains the log and member
+hashes. The guest ref `integration/evidence-loop-sibling` pins the archive.
 
 **Mirror rebuild through supervised import.** Both whole-VM cuts passed
 with the offline default package from
