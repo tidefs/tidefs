@@ -13296,6 +13296,12 @@ ordinary native Pool import.
 | Native module SHA-256 | `9a3f5bc77b16750c65ad90100d0464b3f2b55b214f6b3a64b098bc962714843d` |
 | Installed zero-write, cut, fault and comparison evidence SHA-256 | `f70ed7b6d898f671f61254feb2c3895a58e61c18cab8d204cc42633b0fbc5d35` |
 
+**Taken — release integration (b851), native replayable indexed height growth.**
+Exercise a valid in-capacity host block write beyond the current canonical
+radix root span on a same-member ublk-to-native handoff. Reproduce any
+false rejection on the installed path before changing product behavior.
+This does not cover ordinary Pool native admission or discard offload.
+
 ### M3: ordinary named Pool native block admission is missing
 
 On the exact default install from `tidefs/tidefs@ae206c384964f5628928132648ef457a3743f711`,
