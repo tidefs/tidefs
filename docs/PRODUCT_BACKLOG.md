@@ -1173,6 +1173,13 @@ This was an owner cut, not physical power loss or a new OpenZFS comparison.
 The manifest is still traversed, encoded and authenticated as a whole;
 this saves media writes, not whole-tree CPU work.
 
+**Taken — session three, wide namespace manifest CPU cost:** measure and
+reduce exact logical manifest decoding and key lookup on ordinary
+`fsyncdir`; keep byte authentication, inherited-role checks, staged-readback
+validation and disk format unchanged. This covers the manifest reducer
+inside local filesystem persistence, not mounted mutation admission,
+content preparation, reclaim handoff, or Pool-root publication.
+
 Cold filesystem recovery now carries the exact inode and directory object
 keys already validated against the selected root. The first mounted sync
 can reuse them only when the current signed predecessor still admits the
