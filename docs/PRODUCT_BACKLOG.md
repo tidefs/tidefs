@@ -5635,6 +5635,11 @@ receipt; dirty close and provider-loss fencing stayed on their existing
 paths. The matched sample reduced close latency but remained well
 behind OpenZFS. See the [clean close controls and timing](../validation/performance/hosted-singleton/CLEAN-FLUSH.md).
 
+**Taken — snajpagent, streaming ingest preparation cost.** Attribute
+16 MiB single-file ingest to encoding, immutable content append and
+readback, and the remaining file `fsync`. No checkpoint continuation,
+scheduler, or runtime changes.
+
 **Direct ingest already writes the final payloads once.** In two traced
 FUSE owner cuts after `fsync`, each of 128 streamed chunks had exactly
 one raw frame in a single append. The Pool read back the same range,
