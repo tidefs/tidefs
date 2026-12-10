@@ -15220,6 +15220,11 @@ log SHA-256 is `de786e5f818ee3f708c024b09900c36f71412c49fa9b14ac89129b09fb99f049
 Rocq checked the pending-sync transition, not the kernel's allocation or power
 loss. This is auxiliary local space reuse; the member remains authoritative.
 
+**Taken — Pool cache delivery:** retry a read-only auxiliary tier only
+after a refused anonymous create in local ublk `--pack-follow`. Check that
+the same attachment restores verified pack use after a writable remount.
+Keep one-shot, mirrored, and authoritative paths unchanged.
+
 The [unnamed pack test](../validation/auxiliary-project-quota/README.md#charge-a-synced-pack-before-it-has-a-name)
 held a synced 12 KiB pack before link. It filled the shared 20 KiB ext4
 project and caused `EDQUOT` on another worker. Both ublk volumes read exact
