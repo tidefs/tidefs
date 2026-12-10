@@ -12561,6 +12561,10 @@ The held-append tests and all three unchanged four-client runs verified
 exact data after reopen. This fixes request admission, not performance;
 see the [rerun](../validation/performance/hosted-ec/RESULT.md#writable-open-follow-up).
 
+**Taken — snajpagent, intent payload admission:** cap live acknowledged
+payload bytes before staging the payload or advancing the log head. Verify
+that pressure refusal preserves the durable prefix and exact Linux recovery.
+
 **Replay extent maps, private candidate:** clone or rebuild only the maps
 touched by replay. A Linux FUSE import changed one map and preserved 48
 untouched maps and their data. Cold replay still scans for the locator floor.
