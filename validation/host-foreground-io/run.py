@@ -3,6 +3,7 @@
 """Exercise the shared host lanes through two disposable mounted Pool owners."""
 
 import errno
+import json
 import mmap
 import os
 from pathlib import Path
@@ -204,6 +205,9 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-mounted-selector-drain-accepted-cut',
                     'detached-file-mounted-selector-drain-first-cut',
                     'detached-file-mounted-selector-drain-second-cut',
+                    'detached-file-mounted-selector-drain-host-final-release',
+                    'detached-file-mounted-selector-drain-host-final-cut',
+                    'detached-file-mounted-selector-drain-host-final-provider-loss',
                     'detached-file-mounted-selector-drain-final-cut',
                     'detached-file-mounted-selector-drain-final-release',
                     'detached-file-mounted-selector-drain-provider-loss',
@@ -223,10 +227,11 @@ detached_file = scenario.startswith('detached-file')
 mounted_selector = scenario.startswith('detached-file-mounted-selector')
 dependency_drain = '-selector-drain-' in scenario
 accepted_cut = scenario.endswith('-drain-accepted-cut')
-final_hold = '-drain-final-' in scenario
-owner_hold = accepted_cut or final_hold
+host_final = '-drain-host-final-' in scenario
+final_hold = '-drain-final-' in scenario or host_final
+owner_hold = accepted_cut or (final_hold and not host_final)
 drain_copy_cut = dependency_drain and scenario.endswith(('-first-cut', '-second-cut'))
-drain_provider_hold = dependency_drain and not (owner_hold or drain_copy_cut)
+drain_provider_hold = dependency_drain and not (final_hold or owner_hold or drain_copy_cut)
 prepare_hold = '-selector-prepare-' in scenario
 checkpoint_prepare = prepare_hold or dependency_drain
 late_open = '-selector-open' in scenario or (checkpoint_prepare and not owner_hold)
@@ -383,7 +388,9 @@ class Pool:
                 mount_env['TIDEFS_TEST_DEFER_DEPENDENCY_DRAIN'] = '1'
             if accepted_cut:
                 mount_env['TIDEFS_TEST_ACCEPTED_DRAIN_GATE'] = str(gate)
-            if final_hold:
+            if host_final:
+                mount_env['TIDEFS_TEST_DEFER_FINAL_MEMBER_SYNC'] = '1'
+            elif final_hold:
                 mount_env.update(TIDEFS_TEST_FINAL_INODE_SYNC_GATE=str(gate),
                                  TIDEFS_TEST_TRACE_FILESYSTEM_TAIL='1')
         if host_selector:
@@ -549,8 +556,10 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
             service_env.pop('TIDEFS_TEST_STALL_SELECTOR_COPY', None)
         if prepare_hold:
             service_env['TIDEFS_TEST_STALL_WRITE_TAG'] = 'TFSPOOL1'
-        if drain_provider_hold:
+        if drain_provider_hold or host_final:
             service_env['TIDEFS_TEST_STALL_MEMBER_SYNC'] = '1'
+        if host_final:
+            service_env['TIDEFS_TEST_STALL_SYNC_AFTER_SELECTOR'] = str(row / 'selector-start')
         if manifest_hold:
             service_env['TIDEFS_TEST_STALL_WRITE_TAG'] = 'VFSCMAN2'
         if receipt_media_cut:
@@ -804,6 +813,15 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         with a.member.open('rb', buffering=0) as member:
                             return [os.pread(member.fileno(), 80, offset) for offset in (282624, 286720)]
 
+                    def exact_usage(expected):
+                        result = sp.run([cli, 'fs', 'get', 'all', a.name], env=env,
+                                        capture_output=True, timeout=10)
+                        assert result.returncode == 0, (result.stdout, result.stderr)
+                        values = {row['property']: row['value'] for row in json.loads(result.stdout)['items']}
+                        keys = ('space.logical_used', 'space.accounted_physical', 'space.reserved')
+                        assert [values[k] for k in keys] == [expected, expected, 0], (expected, {k: values.get(k) for k in keys})
+                        print(f'cold CLI counters match {expected} allocated bytes and zero reservation', flush=True)
+
                     prior = choices()
                     assert prior[0] == prior[1] and any(prior[0])
                     log_start_at = a.log.stat().st_size
@@ -815,7 +833,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     if accepted_cut:
                         until(lambda: 'exact dependency drain accepted before Store tail' in a.log.read_text(), held)
                         offset, width = (0, 0)
-                    elif final_hold:
+                    elif final_hold and not host_final:
                         until(lambda: f'final inode sync held ino={a_inode}' in a.log.read_text(), held)
                         offset, width = (0, 0)
                     else:
@@ -829,7 +847,11 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         assert int.from_bytes(current[0][:8], 'little') == int.from_bytes(prior[0][:8], 'little') + 1
                         phases = a.log.read_bytes()[log_start_at:].decode()
                         assert 'dependency drain member barrier queued' in phases and 'raw checkpoint prepare queued' in phases
-                        assert 'tidefs-tail: selected frontier=' in phases
+                        if host_final:
+                            assert (offset, width) == (0, 0)
+                            until(lambda: 'final inode member barrier queued' in a.log.read_bytes()[log_start_at:].decode(), held)
+                        else:
+                            assert 'tidefs-tail: selected frontier=' in phases
                         print('A has two successor selector copies but no final inode sync or reply', flush=True)
                     elif accepted_cut or drain_provider_hold:
                         assert (offset, width) == (0, 0) and current == prior
@@ -908,7 +930,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     assert choices() == current
                     if prepare_hold or drain_provider_hold or accepted_cut:
                         assert not (row / 'selector-start').exists()
-                    if final_hold:
+                    if final_hold and not host_final:
                         print('\n'.join(line for line in a.log.read_bytes()[log_start_at:].decode().splitlines()
                                         if 'tidefs-tail:' in line), flush=True)
                         # Allow B's eventual sync through the original path.
@@ -920,7 +942,10 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         assert held.stdout.readline() == b'sync error and fenced retry\n'
                         assert held.wait(timeout=5) == 0 and second.wait(timeout=5) != 0
                         check_open(other, 'ordinary', b'open error 5\n')
-                        assert choices() == prior and not (row / 'selector-start').exists()
+                        if host_final:
+                            assert choices() == current and (row / 'selector-start').exists()
+                        else:
+                            assert choices() == prior and not (row / 'selector-start').exists()
                         a.kill()
                         peer.kill()
                         for lane in ('read', 'write'):
@@ -929,13 +954,16 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         until(lambda: all((directory / lane).is_socket() for lane in ('read', 'write')), worker)
                         a.start('--read-only')
                         a.exact()
-                        assert first.read_bytes() == other.read_bytes() == b''
+                        assert first.read_bytes() == (held_payload if host_final else b'') and other.read_bytes() == b''
+                        if host_final:
+                            exact_usage(len(guard) + len(held_payload))
                         a.export()
                         peer.start('--read-only')
                         peer.exact()
                         assert peer_path.read_bytes() == other_payload
                         peer.export()
-                        print(f'{scenario}: provider loss refused fsync and retry; predecessor and peer reopened exactly', flush=True)
+                        recovered = 'successor' if host_final else 'predecessor'
+                        print(f'{scenario}: provider loss refused fsync and retry; {recovered} and peer reopened exactly', flush=True)
                         raise SystemExit(0)
                     if queued_loss:
                         worker.kill()
@@ -1037,7 +1065,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         assert held.returncode == 0 and out == b'sync\n', (out, err)
                         if checkpoint_prepare:
                             assert (row / 'selector-start').exists()
-                        if final_hold:
+                        if final_hold and not host_final:
                             assert arrived(second, 16, b_inode)
                             print(next(line for line in a.log.read_bytes()[log_start_at:].decode().splitlines()
                                        if f'after final inode sync ino={a_inode} ' in line), flush=True)
@@ -1054,6 +1082,8 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         a.start('--read-only')
                         a.exact()
                         assert first.read_bytes() == held_payload and other.read_bytes() == other_payload
+                    if host_final:
+                        exact_usage(len(guard) + len(held_payload) + (0 if scenario.endswith('-cut') else len(other_payload)))
                     a.export()
                     if owner_hold or not (queued_loss or (host_selector and scenario.endswith('-cut'))):
                         peer.export()
@@ -1061,7 +1091,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     peer.exact()
                     assert peer_path.read_bytes() == other_payload
                     peer.export()
-                    actor = 'mount owner before final inode sync' if final_hold else 'mount owner accepted dependency barrier before Store tail' if accepted_cut else ('shared write worker' if host_selector else 'mount owner')
+                    actor = 'shared write worker in final inode sync' if host_final else 'mount owner before final inode sync' if final_hold else 'mount owner accepted dependency barrier before Store tail' if accepted_cut else ('shared write worker' if host_selector else 'mount owner')
                     progress = '' if selector_loss else ('B body stable without B reply; ' if mounted_selector and not owner_hold else
                         'no B FUSE ingress, member write or reply during hold; ')
                     print(f'{scenario}: {actor}, {changed} new selector copies during hold; {progress}'

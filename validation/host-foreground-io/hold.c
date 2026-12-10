@@ -88,7 +88,9 @@ static void stall_member(int fd, off64_t offset, size_t count) {
 int fsync(int fd) {
     int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
     if (!real) _exit(196);
-    if (getenv("TIDEFS_TEST_STALL_MEMBER_SYNC")) stall_member(fd, 0, 0);
+    const char *selected = getenv("TIDEFS_TEST_STALL_SYNC_AFTER_SELECTOR");
+    if (getenv("TIDEFS_TEST_STALL_MEMBER_SYNC") && (!selected || !access(selected, F_OK)))
+        stall_member(fd, 0, 0);
     return real(fd);
 }
 
