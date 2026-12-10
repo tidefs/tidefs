@@ -15055,6 +15055,18 @@ prepriced body and control demands. Keep shared-root and protected-staging
 batch modes on the existing path until verified. This is the branch that
 passed the 64 MiB Pool loop cases, not a mounted or release-qualified build.
 
+**Use the rebased handoff for new work:**
+`~/tidefs-session-handoffs/exact-release-and-batch-2d1f4fa02.bundle`,
+based on `33bca8c2a`, ending at `2d1f4fa02`. It rejects partial staged
+batches before control writes and missing or changed references after
+sync. It also keeps compressed Store writes out of this path and fences
+a staging error without flushing buffered rollback. Two 64 MiB loop cases
+passed: the truncated-reference refusal and ordinary Pool replacement at
+the released address with exact cold receipts. The CLI/FUSE overwrite
+and owner-loss test passed as a regression check; it does not prove that
+mounted refill selected a detached body. Bundle SHA-256:
+`e0913df39decca68df6c12f7e3ce3325632d8cbd7a88ea4ed0b9d41f3bf5e9f0`.
+
 A guarded foreground retry on the existing allocator settled the truncate
 but still refused the first aligned 128 KiB write in both 256 MiB loop-backed
 FUSE profiles. The checkpoint considered all 15 obsolete pairs. Its largest
