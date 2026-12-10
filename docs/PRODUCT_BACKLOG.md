@@ -1486,13 +1486,23 @@ full-manifest work and serialized create path instead.
 QA log SHA-256:
 `48714e12a347cb94425c186ba7d12ad41f25025420654204e534914b59adb9f1`.
 
-**Taken — session three, inode-table evidence at mounted filesystem sync.**
-Make the inode table invalidate its remembered canonical inode checksum
-before every mutable access. Reuse that checksum only to match the exact
-authenticated predecessor row; dirty marks alone cannot authorize reuse.
-Compare periodic directory sync and exact replay on raw FUSE. Own the
-filesystem inode table and inode-row staging, not Pool publication, the
-receipt layout, archive extraction, or the on-disk manifest format.
+**Not shipped — remember canonical inode checksums in the inode table.**
+The private build (`9a0c4ed2`) discards the saved checksum before a mutable
+borrow or replacement. Retention still requires the exact authenticated
+predecessor key, role and checksum; no dirty mark can establish equality.
+`InodeEncodingCustody.v` checks abstract equivalence. The warmed-state
+regression refused an unplaced content change despite an absent dirty
+mark. All 87 focused persistence, namespace, and send/receive tests passed.
+
+Fresh Linux raw-loop FUSE runs took 23.598 / 22.484 / 23.711 s inside
+wide-directory sync, but 50.199 / 49.796 / 51.701 s end to end for 158,192
+creates and periodic directory sync (control / candidate / control).
+All three recovered 158,193 names and 1 GiB exactly after two owner kills.
+The end-to-end gain was smaller than the variation between the controls.
+Do not add per-inode state for this gain: the candidate still visits every
+inode and authenticates the whole manifest. Keep the candidate off `master`
+and address the full traversal. Paired log SHA-256:
+`b624994e1138341c5a3a33dcd1b5f5ad6f54828a3ef6d0708318be7604536a72`.
 
 **Completed — reuse exact root verification for buffered metadata intents.**
 Grouped create and setattr can reuse the verified anchor only with the same
