@@ -53,3 +53,26 @@ Proof. intros -> H. cbn.
   rewrite E. replace (receipt + payload - receipt) with payload by lia.
   rewrite Nat.leb_refl, Nat.sub_diag. destruct tombstone; [lia|auto].
 Qed.
+
+(* One prepare barrier may cover several manifests. They consume only
+   their own ordered leaf generations. Recovering a file still requires
+   the selected root, not merely a durable set of batch objects. *)
+Definition drain_receipts (all : list nat) (start width : nat) :=
+  firstn width (skipn start all).
+
+Theorem drain_receipts_bind_each_chunk all start width i generation :
+  nth_error (drain_receipts all start width) i = Some generation ->
+  i < width /\ nth_error all (start + i) = Some generation.
+Proof.
+  unfold drain_receipts. rewrite nth_error_firstn.
+  destruct (i <? width) eqn:E; try discriminate.
+  rewrite nth_error_skipn. apply Nat.ltb_lt in E. auto.
+Qed.
+
+Definition select_drain (old new : nat) (root_selected prepare_verified : bool) :=
+  if root_selected then (if prepare_verified then Some new else None) else Some old.
+
+Theorem verified_prepare_alone_does_not_select old new :
+  select_drain old new false true = Some old.
+Proof. reflexivity. Qed.
+Print Assumptions drain_receipts_bind_each_chunk.

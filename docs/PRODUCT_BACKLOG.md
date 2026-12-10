@@ -9715,11 +9715,29 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, bounded multi-chunk ready-content prepare:** extend
-the existing drain-only file group to complete new-file images of up to
-two chunks. Preserve strict readback, dirty credit, and root selection.
-This does not change standalone buffered close, startup scans, or the
-raw-singleton receipt readback path.
+**Bounded two-chunk ready-content prepare, private candidate:**
+`fe13f000d` extends the existing drain-only file group to complete
+new-file images of up to two chunks. It keeps the 64-file and 4 MiB
+input limits, exact predecessor and receipt verification, and the same
+root selection. On an eight-file Linux FUSE `2+1` workload, the previous
+build issued 130 member sync calls during the first `fsync`; the
+candidate issued 112 in each of three paired runs. That saves six
+three-member prepare rounds without merging prepare with publication.
+The two process cuts after member sync calls 4 and 6 recovered the
+previous root and exact files. Focused refusal/retry and per-manifest
+receipt tests passed, including a zero chunk followed by a short tail.
+
+With tracing disabled, syncing all eight files and the directory on
+fresh local media took 1.940, 2.497, and 2.101 s on the previous build;
+0.915, 1.318, and 1.821 s on the candidate; and 0.616, 0.427, and
+0.414 s on OpenZFS 2.2.2 RAIDZ1. All nine runs verified 983,137 payload
+bytes after clean read-only reopen. The candidate median still took
+3.08× the OpenZFS median. Guest CPU steal was 31–38%, outside the timing
+noise allowance. The repeatable result is fewer member calls; this does
+not qualify wall-clock performance. Keep the runtime private. Compare
+again on a quieter host against current master and retain the separate
+root barrier. Timing log SHA-256:
+`4f3e01cc5eeacad299829a53b6f86cabd713a3121981ea7a57e3e1007f2c92cb`.
 
 **Taken — snajpagent, mounted read source attribution:** test a private
 single-frame observer using the receipt already verified by ordinary direct
