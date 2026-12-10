@@ -12182,12 +12182,51 @@ VM cut; a boot without either built-in ublk or the module correctly fails
 before exercising the volume. A positive run on the pinned kernel remains
 outstanding.
 
-**Taken — release integration (b851), native VFS zero-chunk digest trial.**
-Test whether 4 KiB canonical VFS hashing can reuse the BLAKE3 chaining
-value of a full zero chunk at its exact index. Require fresh comparison
-of all bytes, exact digest equivalence, unchanged barriers and corruption
-refusal, and matched throughput and drain evidence. Isolate the trial
-from the native block and ordinary Pool paths. No new on-disk encoding.
+### M3/M7: a zero-chunk digest shortcut helps but does not close native VFS parity
+
+The candidate against `tidefs/tidefs@cf37b5b29` computes the four zero
+chaining values at build time with the same scalar compressor and reuses a
+value only after comparing all 1,024 freshly supplied bytes at the exact
+chunk index. It applies only to full, unkeyed sectors in native file edits;
+other lengths, other native VFS calls and the native block path keep their
+existing digest entry points. It does not change the format, reads,
+inspection passes or publication barriers.
+
+| Arm | Acknowledgement cut MiB/s | Acknowledgement cut p95 ms | With final drain MiB/s | File p95 ms in drain runs |
+| --- | ---: | ---: | ---: | ---: |
+| Sparse control | 2.4521 | 1.6218 | 2.2591 | 1.6845 |
+| Sparse candidate | 2.8517 | 1.4551 | 2.5132 | 1.5164 |
+| Prepared control | 3.2663 | 1.2460 | 2.9986 | 1.2577 |
+| Prepared candidate | 3.6759 | 1.0984 | 3.3903 | 1.1144 |
+| OpenZFS | 5.1581 | 0.7555 | 4.3934 | 0.7458 |
+
+All rows are medians of three interleaved runs at each cut point. Sparse
+combined throughput improved by 11% with both sets within 5% spread, but
+remained at 57% of OpenZFS. Some immediate-cut and prepared tail series
+exceeded the spread limit. Each native arm had the same lower sectors and
+flushes as its control. All 30 fresh boots recovered exact contents and
+lengths. The separate live fault fixture changed a reachable file after
+mount; both modules refused the next overwrite, the sync and a retry.
+That injection preceded staging; it does not test damage after the
+primary descriptor sync or during failed recovery.
+
+Coq 8.20.1 and `coqchk` checked exact indexed reuse and ordered parent
+reduction in `ZeroChunkDigest.v`. The model assumes a deterministic chunk
+function. A separate Rust comparison of the actual kernel hash module
+checked all byte positions, mixtures of zero and nonzero chunks, and
+partial lengths against the scalar entry point. This does not certify
+BLAKE3 or its compilation. The candidate is retained as a trial; it has
+not been enabled in the product. Before landing a runtime change, check
+post-publication corruption and performance on a mixed/dense workload;
+reread both retained roots and do not weaken the backup/primary order.
+
+CLI SHA-256 `854ebedc8d0e75f090e62abb7e477afde5e485584f9a7957c9ca6b3313712668`;
+control module `57ee8ccef43a4bcb73bdbace2427a43e0fa2d118a8e03e8bd2a01d5bfea5c385`;
+candidate module `5901f99d7f648c96fee1e1a09a2023abbcc13c4fd6fa51b832c8044fe9b1e1f3`.
+Verified manifest SHA-256
+`6f098aa36e85acfd7fa0600d8082a4a5b1541be645474181f6c920bec3c36212`
+(`native-vfs-zero-digest.bPDtSr`, including the exact trial patch, proof,
+local test and consoles). Not timed xfstests, named Pool or physical loss.
 
 ### M3/M7: native VFS publication latency attribution
 
