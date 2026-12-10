@@ -13385,12 +13385,36 @@ ordinary native Pool import.
 | Native module SHA-256 | `9a3f5bc77b16750c65ad90100d0464b3f2b55b214f6b3a64b098bc962714843d` |
 | Installed zero-write, cut, fault and comparison evidence SHA-256 | `f70ed7b6d898f671f61254feb2c3895a58e61c18cab8d204cc42633b0fbc5d35` |
 
-**Taken — release integration (b851), native replayable indexed height growth.**
-Fix the reproduced in-capacity write refusal in bounded canonical block.
-Reserve the extra index pages before acknowledging the intent. Checkpoint
-and reopen at the grown root; cut after another acknowledged write and
-verify the exact data and holes through ublk. This does not cover ordinary
-Pool native admission or discard offload.
+### M3: grow the native replayable index on an in-capacity write
+
+The native writer reserves the new base-zero index pages before it
+acknowledges an intent. At checkpoint it rekeys the old manifest as a
+child, keeps unchanged subtree references, and adds new paths for the
+write. It changes neither the format nor the pre- and post-seal checks.
+`NativeIndexGrowth.v` models retained rows and coverage of staged pages;
+Coq 8.20.1 compiled and rechecked it. All 12 focused Rust tests passed.
+
+Four independent KVM runs wrote past the old index span. Two also zeroed
+a block in the old subtree in the same intent window. All four checkpointed,
+verified all 2,048 blocks, and reopened the exact grown digest with native
+block. Each then acknowledged another write and lost the VM; a cold ublk
+boot required replay and recovered all bytes and holes. The flat promotion,
+zero-write, ext4 rename recovery, and lower-I/O fencing regressions passed.
+
+All 12 matched OpenZFS clean/cut arms also verified all 2,048 blocks. Cut
+median throughput was 6.870 vs. 9.605 MiB/s and p95 was 0.372 vs. 0.516 ms.
+The combined clean checkpoint was 19.976 vs. 5.757 ms. Performance parity,
+ordinary named Pool admission, and physical power-loss qualification
+remain open. The VM histories exercise a one-level growth; the focused
+reservation test also covers two levels and one-page-short refusal.
+
+| Exact artifact | Identity |
+| --- | --- |
+| Tested source | `tidefs/tidefs@25fa8114d4b16d227d497840e3a54415051503f5` |
+| Workspace NAR | `sha256-DFPhSN7RRyr/oFkCNilgZfYZsOaTUo58MoLUu0bg3+g=` |
+| CLI SHA-256 | `a45e34ad80fd2e959c0eeafbdca613cb006c5c5efe6f91013c4d1979467212a8` |
+| `7.0.0-44-generic` module SHA-256 | `f5938598a5f16f00315f9e7c613f7ede9dbd8601ab123916f6a4d9d79b66819a` |
+| Fixture, checks, comparison and build manifest SHA-256 | `04cb5b1b4b2a345c15039aabb86aac5b704c2599347bb2e31e5cfbbb9521a68a` |
 
 ### M3: native replayable block refuses writes that need a taller index
 
