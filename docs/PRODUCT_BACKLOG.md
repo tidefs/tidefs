@@ -2117,9 +2117,12 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
-**Taken — first detached FUSE overwrite manifest read (snajpagent):**
-move the first small singleton manifest body read outside the Pool owner
-for a bounded two-chunk overwrite, then recheck the image and exact birth.
+**Detached initial FUSE overwrite manifest read:** for bounded two-chunk
+overwrites on one raw member, read the small committed manifest outside the
+Pool owner, then select the current dirty extents and recheck the base and
+exact allocation. On Linux an unrelated root fsync completed during the held
+first manifest read. On `f8c02c563` and in the three-chunk control it waited.
+The second-read overlap and exact reopen checks also passed.
 
 **Detached verification of the FUSE overwrite predecessor manifest:** on a
 raw singleton, the existing two-chunk read lease verifies a small manifest
