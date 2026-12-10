@@ -61,3 +61,6 @@ receive, and the media transition.
 | Candidate CLI | `b76094c56a83c18b8140a5497735ad1c6bf0736cbe6e61874c3c2bdb5824cf1a` |
 | Mounted record | `7a721bd3494e0e62094af12e02618f45d84e691631d26be7c56de41912251ed4` |
 | Ordinary comparison | `e94dea9f3667d93132014214df79462207369268e35c71e5dafbef5a022a3a8b` |
+
+The [payload admission follow-up](INTENT-PAYLOAD-ADMISSION.md) bounds one
+source of replay work before it can enter the durable log.

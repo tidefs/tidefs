@@ -12644,9 +12644,9 @@ The held-append tests and all three unchanged four-client runs verified
 exact data after reopen. This fixes request admission, not performance;
 see the [rerun](../validation/performance/hosted-ec/RESULT.md#writable-open-follow-up).
 
-**Taken — snajpagent, intent payload admission:** cap live acknowledged
-payload bytes before staging the payload or advancing the log head. Verify
-that pressure refusal preserves the durable prefix and exact Linux recovery.
+**Intent payload admission, private candidate:** four 1 MiB data intents
+recover exactly through Linux FUSE import. The next byte is refused before
+staging or changing the durable head. See the [admission and recovery checks](../validation/performance/hosted-ec/INTENT-PAYLOAD-ADMISSION.md).
 
 **Replay extent maps, private candidate:** clone or rebuild only the maps
 touched by replay. A Linux FUSE import changed one map and preserved 48
