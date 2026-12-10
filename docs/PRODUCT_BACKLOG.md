@@ -288,11 +288,29 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
-**Taken — session 926a, authoritative pack-bank stage sync.** Exercise
-failed directory sync after the bank stage is created and advances past
-its original retained cut. A fresh node job must finish on the original
-ublk attachment without adopting deletion rights for inherited stages.
-No mirrored or ordinary named Pool write-path changes.
+**A failed preparation sync no longer strands an authoritative pack stage.**
+The writer retains the exact inode after its successful link even when
+preparation fails before promotion. It does not publish on that error or
+acquire cleanup rights for an inherited stage. A fresh job still checks
+the current retained marks, name absence, exact inode and retirement sync.
+The format and the barriers for selecting a pack are unchanged.
+
+Runtime `c9758fe4fec1` and regression `be61fd8878db` were tested at identical
+build, live-pack proof and carrier sources in `588d0141420d`. The optimized
+old CLI reproduced a stall at generation 9 after both competing names had
+been cleared, with one injected stage-directory `fsync` error before
+promotion. The fixed release CLI passed eleven local authoritative Linux
+ublk tests. The injected arm preserved both conflicting files, overwrote
+member offset 1138688 during 96 more writes on the original descriptor,
+and recovered exact live and snapshot bytes with a separate cold reader
+after killing the owner at generation 106. Six separate QEMU/KVM kill and
+cold boots passed for prepared, renamed and published singleton and
+grouped packs. This does not qualify physical power loss or the named
+Pool, native, S3, or cluster paths. CLI SHA-256
+`858655e3752beea1d0c2c878be8c2b72e0f16b54264f0083d16335922426b8d9`;
+carrier and VM log SHA-256 respectively
+`87e21a9ffe8d61a647c742189ee16e78b1da14a66989d6991d2fc327ac7bb160` and
+`8ca0b514dd8c8baa7e71c6f185cfcabcd3ecfcc09e867310642f39b5d1158773`.
 
 **A failed pack-bank promotion no longer strands its own stale stage.**
 After the selected cut advances, a fresh job may drop the verified stage
