@@ -15535,6 +15535,12 @@ advance one pinned pack per tick; exact remote readback and bounded retry
 remain in force. This does not collect old remote objects, qualify a remote
 authoritative tier, or improve ordinary durable-write performance.
 
+**Taken — session 926a, local auxiliary retiring header read.** Test an
+`EIO` before unlink while checking the header of the held create-time inode.
+Keep the original Linux ublk attachment and ext4 quota fixed, retry exact
+inspection with bounded pacing, and confirm reuse and separate cold recovery.
+No change to completed mismatch, namespace authority, or S3 behavior.
+
 **Live local follow recovers after a failed pack link sync.** A Linux
 `--pack-follow` worker now retires its own unconfirmed inode after a
 post-link directory `EIO`, then retries the current root with backoff.
