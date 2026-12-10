@@ -58,3 +58,6 @@ or attached datasets. Inode and namespace admission still use the owner.
 
 The [layout-only follow-up](READ-LAYOUT-ONLY.md) checks reads that need
 no chunk after the manifest has been verified.
+
+The [writable follow-up](READ-WRITABLE-MANIFEST.md) checks layout reads
+before an unrelated append completes.

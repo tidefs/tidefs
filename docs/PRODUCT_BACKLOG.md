@@ -13109,10 +13109,11 @@ The runtime remains private. This validates overlap for a committed file
 beside a new-file append on direct 2+1 members, not concurrent allocator
 ownership, degraded EC reads or matched OpenZFS performance.
 
-**Taken — snajpagent, writable hosted EC manifest:** fetch the committed
-file layout outside the owner on healthy writable 2+1 imports, including
-an unrelated held append. Recheck the live layout locations and inode
-before using it. This is the foreground read path, not append preparation.
+**Writable hosted EC manifest, private candidate:** while an append was
+held, the shared host read lane fetched a separate file’s committed layout.
+Same-mount and peer-Pool reads completed before release. Damaged layout
+parity returned `EIO` without posting any file chunk. See the
+[writable manifest checks](../validation/performance/hosted-ec/READ-WRITABLE-MANIFEST.md).
 
 **Hosted layout-only reads, private candidate:** return sparse ranges
 without rereading the verified manifest under the owner on clean,
