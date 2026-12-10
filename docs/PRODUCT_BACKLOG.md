@@ -9680,6 +9680,10 @@ two chunks. Preserve strict readback, dirty credit, and root selection.
 This does not change standalone buffered close, startup scans, or the
 raw-singleton receipt readback path.
 
+**Taken — snajpagent, adaptive serving feedback timing:** specify and check
+when fresh measured demand can support a new optional grant or tier move.
+No cache, delegation, rebake, or mounted runtime change.
+
 The mounted `2+1` ready-content trace on `tidefs/tidefs@22b25c5de` found
 seven Pool prepare barriers per eight-file round in both fan-in runs. The
 first file was flushed separately; each of the other files staged two data
