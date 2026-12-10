@@ -9670,6 +9670,12 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, bounded multi-chunk ready-content prepare:** extend
+the existing drain-only file group to complete new-file images of up to
+two chunks. Preserve strict readback, dirty credit, and root selection.
+This does not change standalone buffered close, startup scans, or the
+raw-singleton receipt readback path.
+
 The mounted `2+1` ready-content trace on `tidefs/tidefs@22b25c5de` found
 seven Pool prepare barriers per eight-file round in both fan-in runs. The
 first file was flushed separately; each of the other files staged two data
