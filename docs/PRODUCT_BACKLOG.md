@@ -488,14 +488,37 @@ failed in the pre-change control (`c4f5a5873` plus compile-only `3aec41625`);
 all 43 focused live-owner tests passed. The carrier gates above do not resolve
 or excuse the existing unit-suite failures.
 
-**Taken — session six, scrub the committed root of a named local volume.**
-Expose read-only verification of the currently committed named block volume
-through its existing standalone ublk or local FUSE Pool owner. A scan pins
-one exact generation for its duration while the carrier keeps serving; an
-integrity failure returns a nonzero result and never writes a repair. Keep
-the scope distinct from retained snapshots and whole-Pool scrub. Reuse the
-bounded volume snapshot walker and the installed corruption gate; do not
-claim clustered scrub or verify uncommitted block writes.
+<a id="installed-named-volume-live-scrub"></a>
+**Installed live named-volume scrub distinguishes current from retained data.**
+The default Nix install from `79c9accae909f5b71abad91fbd0ba5e984325053`
+(CLI SHA-256 `e40da1ff8ada0f51db7923efd1bb562ff33c1e4e3b192d21313c91e7e37a3701`)
+passed [the installed scrub gate](../validation/power-cut/README.md#named-volume-snapshot-scrub)
+through the standalone ublk and read-only FUSE Pool owners on Linux
+`7.0.0-44-generic`. Both generations passed intact. A one-byte change in
+retained-only data failed only the snapshot scrub; damage in live-only data
+failed only the live scrub. The damaged live page returned `EIO` through
+aligned `O_DIRECT`, not the earlier candidate's `EINVAL`, and a page in a
+separate checksummed object remained exact. Each scan left the raw member hash
+and the active block device's disk sequence unchanged. The retained filesystem
+snapshot also passed. On the same package `--mixed-export` refused while both
+carriers were open, preserved sync on the held descriptor, and a fresh guest
+verified the exact successor after clean export.
+
+The [scrub model](../proofs/local-root/RetainedSnapshotScrub.v) requires a
+pin on the admitted committed root, with no substitution or repair. The
+Pool Runtime test keeps that pin across dirty writes and a later flush.
+The [completion model](../proofs/host-device/NamedVolumeCompletion.v) maps
+integrity failure to `EIO` without changing range or capacity errors. The
+KVM tests check the installed carrier behavior, not physical media failure
+or performance. The command does not check unsynced data or every replica;
+whole-Pool integrity verification and repair remain open.
+
+Scrub gate log SHA-256:
+`01118d399d14e7f1ebc0aa9874a35101e2d175a0e3797fa42fcb383486421e02`.
+Live-only damaged guest SHA-256:
+`48734382bcc41b4b84ab893749b142720630eab6057cd36b9417738b3d427fc0`.
+Mixed export gate log SHA-256:
+`083cadeb4fc54f744c726e7712a6dc930200cc0a08d37592abb845d100ad9db9`.
 
 **Interrupted standalone ublk startup.** The installed `c961f5854`
 refused a named retry if the owner died after claiming the Pool but before
