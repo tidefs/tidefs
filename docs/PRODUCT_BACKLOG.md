@@ -11528,9 +11528,14 @@ The held-append tests and all three unchanged four-client runs verified
 exact data after reopen. This fixes request admission, not performance;
 see the [rerun](../validation/performance/hosted-ec/RESULT.md#writable-open-follow-up).
 
-**Taken — snajpagent, hosted EC commit batching:** share the hosted
-append and readback for eligible queued file versions before the owner
-selects a root. Keep the FIFO order and do not weaken sync or replay.
+**Hosted EC commit batching, private candidate:** two already-ready
+ordinary `fsync`s shared a physical hosted append and one selected root.
+The real mounted tests recovered both predecessors before selection and
+both exact successors after selection without an early reply. In the
+[alternating four-client run](../validation/performance/hosted-ec/BATCH-RESULT.md)
+OpenZFS was still substantially ahead. Keep the candidate off `master`;
+measure how often ordinary requests can join and how much repeated
+publication work remains.
 
 **Hosted EC sync attribution:** on the byte-exact four-client workload,
 final `fsync` accounted for 7.69–11.52 s; waiting for hosted writes
