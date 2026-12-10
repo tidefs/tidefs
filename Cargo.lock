@@ -3528,6 +3528,7 @@ dependencies = [
  "tidefs-delegation-rpc",
  "tidefs-local-member",
  "tidefs-local-object-store",
+ "tidefs-membership-epoch",
  "tidefs-pool-runtime",
  "tidefs-rdma-stage",
  "tokio",

@@ -10,6 +10,11 @@ impl ReservationCommand {
     pub fn valid_payload(pool: [u8; 16], dataset: [u8; 16], canonical_volume: bool, b: &[u8]) -> bool {
         Self::decode(b).is_some_and(|c| c.belongs_to(pool, dataset) && (!c.requires_block() || canonical_volume))
     }
+    /// Identify the operation without granting any authority to apply it.
+    pub fn is_maintenance_resume_payload(record: &[u8]) -> bool {
+        Self::decode(record).is_some_and(|c| matches!(c.action, Action::ResumeMaintenance(_)))
+    }
+
     pub fn requires_block(&self) -> bool {
         matches!(&self.action, Action::Retire(_) | Action::EnterMaintenance(_) | Action::ResumeMaintenance(_))
     }

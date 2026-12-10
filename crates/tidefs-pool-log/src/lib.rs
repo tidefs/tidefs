@@ -7,6 +7,8 @@ use tidefs_delegation_rpc::authority::{Decision, ReservationCommand};
 mod canonical;
 mod block_learner;
 pub use block_learner::{public_key_pin, BlockLearner, LearnerFrontier, LogNode};
+mod block_replacement;
+pub use block_replacement::Replacement;
 mod block_roster;
 pub use block_roster::BlockRoster;
 mod filesystem_apply;
@@ -74,15 +76,17 @@ impl Domain {
         }
         match &e.payload {
             openraft::EntryPayload::Membership(m) => {
-                if m.get_joint_config() != &[std::collections::BTreeSet::from([1, 2, 3])]
-                    || !(1..=3).all(|slot| m.get_node(&slot) == Some(&LogNode::Genesis))
-                {
+                use tidefs_membership_epoch::block_cutover::BlockVoting;
+                let Some(voting) = block_replacement::voting_of(m) else { return false };
+                let retired = match voting { BlockVoting::Successor(r) => Some(r.retiring().0), _ => None };
+                if !(1..=3).all(|slot| m.get_node(&slot) == (Some(slot) != retired).then_some(&LogNode::Genesis)) {
                     return false;
                 }
+                let original_nodes = if retired.is_some() { 2 } else { 3 };
                 if e.log_id.index == 0 {
-                    e.log_id.leader_id.term == 0 && m.nodes().count() == 3
+                    e.log_id.leader_id.term == 0 && m.nodes().count() == 3 && voting == BlockVoting::Original
                 } else {
-                    self.canonical_volume() && e.log_id.leader_id.term != 0 && m.nodes().count() == 4
+                    self.canonical_volume() && e.log_id.leader_id.term != 0 && m.nodes().count() == original_nodes + 1
                         && matches!(m.get_node(&block_learner::LEARNER), Some(LogNode::Learner(_)))
                 }
             }
@@ -94,6 +98,7 @@ impl Domain {
                     && r.payload.len() <= MAX_PAYLOAD
                     && (ReservationCommand::valid_payload(self.pool, self.dataset, self.canonical_volume(), &r.payload)
                         || volume::Entry::decode(self, &r.payload).is_some()
+                        || (self.canonical_volume() && block_replacement::Replacement::decode(&r.payload).is_ok())
                         || (self.filesystem && filesystem_apply::RecordEdit::decode(self, &r.payload).is_some()))
             }
         }

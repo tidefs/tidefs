@@ -110,24 +110,29 @@ pub struct Peer {
 /// A canonical block transport supplies the exact seal of its admission roster.
 pub trait CanonicalNetwork: RaftNetworkFactory<Types> {
     fn roster_for(&self, domain: &Domain, slot: u64) -> io::Result<[u8; 32]>;
+    fn genesis_seal(&self) -> Option<[u8; 32]> { None }
 
     /// Learner replication may not disclose payload from an effective but
     /// uncommitted membership. No observer means no learner traffic.
-    fn observe_learners(&self, _gate: LearnerGate) -> io::Result<()> { Ok(()) }
+    fn observe_learners(&self, _gate: LearnerGate, _voting: CandidateVoting) -> io::Result<()> { Ok(()) }
 }
 
+pub type CandidateVoting = Arc<dyn Fn() -> bool + Send + Sync>;
 pub type LearnerGate = Arc<dyn Fn(&BlockLearner) -> bool + Send + Sync>;
 
 struct Inner {
     domain: Domain,
     roster: Option<[u8; 32]>,
     wire_root: [u8; 32],
+    genesis_seal: Option<[u8; 32]>,
     me: Sender,
     peers: [Peer; 3],
     accept: TlsAcceptor,
     connect: TlsConnector,
+    service_probe: Option<TlsConnector>,
     round: AtomicU64,
     learner_admitted: OnceLock<LearnerGate>,
+    candidate_voting: OnceLock<CandidateVoting>,
     // An unreachable peer may keep OpenRaft's probe task alive even after
     // a different peer has answered the read. It must not consume the live
     // peer's slots. Reserve elections and catch-up independently, too.
@@ -222,8 +227,12 @@ impl VoterNet {
             incarnation,
         };
         let accept = crate::tls::server(&[ALPN], roots.clone(), chain.clone(), key.clone_key())?;
+        let service_probe = if roster.is_some() && me.id != LEARNER {
+            Some(crate::tls::client(crate::block_replacement::SERVICE_PROBE, roots.clone(), chain.clone(), key.clone_key())?)
+        } else { None };
         let connect = crate::tls::client(ALPN, roots, chain, key)?;
         let wire_root = wire::peer_root(&domain, roster);
+        let genesis_seal = roster;
         let roster = roster.map(|seal| match learner_pin {
             Some(pin) => crate::block_learner::member_seal(seal, pin),
             None => seal,
@@ -232,12 +241,15 @@ impl VoterNet {
             domain,
             roster,
             wire_root,
+            genesis_seal,
             me,
             peers,
             accept,
             connect,
+            service_probe,
             round: AtomicU64::new(1),
             learner_admitted: OnceLock::new(),
+            candidate_voting: OnceLock::new(),
             egress: std::array::from_fn(|_| {
                 [Semaphore::new(HEARTBEAT_FLIGHTS), Semaphore::new(1), Semaphore::new(1)]
             }),
@@ -278,15 +290,12 @@ impl VoterNet {
             .peer_certificates()
             .and_then(|c| c.first())
             .ok_or_else(denied)?;
-        let i = self
-            .0
-            .peers
-            .iter()
-            .position(|p| &p.leaf == leaf)
-            .ok_or_else(denied)?;
-        let from = Sender {
-            id: i as u64 + 1,
-            incarnation: self.0.peers[i].incarnation.get(),
+        let from = if let Some(i) = self.0.peers.iter().position(|p| &p.leaf == leaf) {
+            Sender { id: i as u64 + 1, incarnation: self.0.peers[i].incarnation.get() }
+        } else if v.candidate_pin().is_some_and(|pin| blake3::hash(leaf.as_ref()).as_bytes() == &pin) {
+            Sender { id: LEARNER, incarnation: 1 }
+        } else {
+            return Err(denied());
         };
         if from.id == self.0.me.id {
             return Err(denied());
@@ -338,18 +347,42 @@ impl VoterNet {
 impl VoterNet {
     pub(crate) async fn probe_learner(
         &self, candidate: BlockLearner, expected: LearnerFrontier,
-    ) -> io::Result<LearnerFrontier> {
+    ) -> io::Result<(LearnerFrontier, CertificateDer<'static>)> {
         Link { net: self.clone(), to: LEARNER, learner: Some(candidate) }.call(
             (wire::LEARNER_FRONTIER, expected.term.get()),
             Lane::Heartbeat,
             expected.hold.get().to_le_bytes().to_vec(),
             RPCOption::new(CALL_LIMIT),
-            LearnerFrontier::decode,
+            |body, leaf| Ok((LearnerFrontier::decode(body)?, leaf.clone())),
         ).await
     }
+
+    pub(crate) async fn probe_replacement_service(&self, plan: &crate::Replacement) -> io::Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let connector = self.0.service_probe.as_ref().ok_or_else(denied)?;
+        let peer = plan.service();
+        timeout(CALL_LIMIT, async {
+            let tcp = TcpStream::connect(peer.addr).await?;
+            let mut s = connector.connect(peer.name, tcp).await?;
+            let tls = s.get_ref().1;
+            if tls.alpn_protocol() != Some(crate::block_replacement::SERVICE_PROBE)
+                || tls.peer_certificates().and_then(|c| c.first()) != Some(&peer.leaf)
+            { return Err(denied()); }
+            s.write_all(&self.0.wire_root).await?;
+            s.write_all(&plan.ready.hold.get().to_le_bytes()).await?;
+            s.shutdown().await?;
+            let mut ready = [0; LearnerFrontier::LEN];
+            s.read_exact(&mut ready).await?;
+            if s.read(&mut [0]).await? != 0 || LearnerFrontier::decode(&ready)? != plan.ready { return Err(denied()); }
+            Ok(())
+        }).await.map_err(|_| io::ErrorKind::TimedOut)?
+    }
+
 }
 
 impl CanonicalNetwork for VoterNet {
+    fn genesis_seal(&self) -> Option<[u8; 32]> { self.0.genesis_seal }
+
     fn roster_for(&self, domain: &Domain, slot: u64) -> io::Result<[u8; 32]> {
         let n = &self.0;
         if &n.domain != domain || n.me.id != slot {
@@ -358,7 +391,8 @@ impl CanonicalNetwork for VoterNet {
         n.roster.ok_or_else(denied)
     }
 
-    fn observe_learners(&self, admits: LearnerGate) -> io::Result<()> {
+    fn observe_learners(&self, admits: LearnerGate, voting: CandidateVoting) -> io::Result<()> {
+        self.0.candidate_voting.set(voting).map_err(|_| denied())?;
         self.0.learner_admitted.set(admits).map_err(|_| denied())
     }
 }
@@ -382,20 +416,27 @@ impl RaftNetworkFactory<Types> for VoterNet {
     }
 }
 impl Link {
+    fn check_returned_vote(&self, vote: openraft::Vote<u64>) -> io::Result<()> {
+        if (self.to == LEARNER || vote.leader_id.voted_for() == Some(LEARNER))
+            && !self.net.0.candidate_voting.get().is_some_and(|allows| allows())
+        { return Err(denied()); }
+        Ok(())
+    }
+
     async fn call<T>(
         &self,
         stamp: (u16, u64),
         lane: Lane,
         body: Vec<u8>,
         opt: RPCOption,
-        decode: impl FnOnce(&[u8]) -> io::Result<T>,
+        decode: impl FnOnce(&[u8], &CertificateDer<'static>) -> io::Result<T>,
     ) -> io::Result<T> {
         let (kind, term) = stamp;
         let n = &self.net.0;
-        if self.to == n.me.id || n.me.id == LEARNER {
+        if self.to == n.me.id || (n.me.id == LEARNER && !n.candidate_voting.get().is_some_and(|allows| allows())) {
             return Err(denied());
         }
-        let i = if self.to == LEARNER && n.roster.is_some() && !matches!(lane, Lane::Election) {
+        let i = if self.to == LEARNER && n.roster.is_some() {
             3
         } else {
             peer_index(self.to)?
@@ -449,7 +490,8 @@ impl Link {
                 Some(st),
             )
             .await?;
-            let result = decode(&reply)?;
+            let leaf = tls.get_ref().1.peer_certificates().and_then(|c| c.first()).ok_or_else(denied)?;
+            let result = decode(&reply, leaf)?;
             if let Some(idle) = n.idle.get(i) {
                 idle.put(lane, IdleConnection { tls, returned: Instant::now() });
             }
@@ -502,10 +544,10 @@ impl RaftNetwork<Types> for Link {
             lane,
             b,
             opt,
-            |reply| {
+            |reply, _| {
                 let result = wire::get_app_resp(reply, &msg)?;
-                if self.to == LEARNER && matches!(result, AppendEntriesResponse::HigherVote(_)) {
-                    return Err(denied());
+                if let AppendEntriesResponse::HigherVote(vote) = result {
+                    self.check_returned_vote(vote)?;
                 }
                 Ok(result)
             },
@@ -524,7 +566,11 @@ impl RaftNetwork<Types> for Link {
             Lane::Election,
             wire::vote_req(&msg),
             opt,
-            wire::get_vote_resp,
+            |reply, _| {
+                let reply = wire::get_vote_resp(reply)?;
+                if reply.vote > msg.vote { self.check_returned_vote(reply.vote)?; }
+                Ok(reply)
+            },
         )
         .await
         .map_err(|e| self.call_error(RPCTypes::Vote, budget, e))

@@ -70,6 +70,7 @@ fn launch_writer<S>(
         let signal = install_signal_shutdown_thread(log_prefix, shutdown.clone())
             .map_err(io::Error::other)?;
         let result = (|| {
+            rt.block_on(owner.discover());
             let (client, holder) = owner.start()?;
             let (id, offer) = match handoff {
                 None => rt
@@ -162,6 +163,7 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
     let signal = install_signal_shutdown_thread("cluster block attach-reader", stop.clone())
         .map_err(io::Error::other)?;
     let result = (|| {
+        rt.block_on(owner.discover());
         let (client, holder) = owner.start()?;
         let (first, offer) = rt.block_on(acquire_reader(&client, &holder, &stop))?;
         // The device pin can retire after kernel and provider drain, but a

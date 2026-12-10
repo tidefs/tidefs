@@ -5,7 +5,8 @@ use super::{
     wire::{HEADER, bad, body, header, n, nz, send, server_id},
     *,
 };
-use crate::block_learner::MAX_LEAF;
+use crate::block_learner::{LEARNER, MAX_LEAF};
+use crate::block_replacement::Replacement;
 use tidefs_delegation_rpc::{
     Access, BoundView, GrantOffer, Holder, Scope,
     authority::{Decision, EnrolledHolder, MaintenanceState, QueuePlan},
@@ -25,6 +26,9 @@ const MAINT_ENTER: u8 = 11;
 const MAINT_RESUME: u8 = 12;
 const LEARNER_ADMIT: u8 = 13;
 const LEARNER_CONFIRM: u8 = 14;
+const REPLACEMENT: u8 = 15;
+const PUBLISHED_ROUTE: u8 = 16;
+const MAX_REPLACEMENT: usize = 4 + 1 + LearnerFrontier::LEN + 2 * (2 + MAX_DESCRIPTOR) + MAX_LEAF;
 const LEARNER_REPLY: usize = 32 + LearnerFrontier::LEN;
 const MAX_DESCRIPTOR: usize = 2 + 53 + 253 + 32;
 const MAX_ADMISSION: usize = 2 + MAX_DESCRIPTOR + MAX_LEAF;
@@ -154,7 +158,7 @@ impl Server {
         let round = nz(&h, 60)?;
         let len = u32::from_le_bytes(h[16..20].try_into().unwrap()) as usize;
         if len != REQUEST && len != ROSTER_REQUEST
-            && !(is_operator && (ROSTER_REQUEST + 1..=ROSTER_REQUEST + MAX_ADMISSION).contains(&len))
+            && !(is_operator && (ROSTER_REQUEST + 1..=ROSTER_REQUEST + MAX_REPLACEMENT.max(MAX_ADMISSION)).contains(&len))
         {
             return Err(bad());
         }
@@ -177,6 +181,41 @@ impl Server {
             return Err(bad());
         }
         let hash = digest(&h, &b);
+        if b[40] == PUBLISHED_ROUTE {
+            if len != ROSTER_REQUEST || n(&b, 32) != 0 || v.block_genesis_seal() != Some(b[REQUEST..].try_into().unwrap()) {
+                return Err(denied());
+            }
+            // Discovery is historical, not a read barrier and never a grant.
+            // Even a follower may return its immutable committed successor.
+            let mut reply = hash.to_vec();
+            if let Some((_, plan)) = v.published_replacement() { reply.extend(plan.encode()); }
+            return send(s, &header(scope.pool, server_id(self.id), self.inc, round, REPLY, reply.len()), &reply).await;
+        }
+        if !v.holds_service() && (!is_operator || b[40] != REPLACEMENT) {
+            return Err(denied());
+        }
+        if b[40] == REPLACEMENT {
+            if !is_operator || len <= ROSTER_REQUEST || n(&b, 32) != 0 {
+                return Err(denied());
+            }
+            let membership = self.block_membership.as_ref().ok_or_else(denied)?;
+            let seal = b[REQUEST..ROSTER_REQUEST].try_into().unwrap();
+            if self.roster != Some(seal) { return Err(denied()); }
+            let plan = Replacement::decode(&b[ROSTER_REQUEST..])?;
+            let service = plan.service();
+            let candidate = v.admitted_block_candidate().ok_or_else(denied)?;
+            let verified = BlockLearner::verified_service(service.addr, plan.service_name(), &service.leaf,
+                &membership.roster, membership.roots.clone())?;
+            if !plan.matches_service(&verified) || !plan.matches_candidate(&candidate) {
+                return Err(denied());
+            }
+            // Verify against the actual candidate key before the first append.
+            // A replay of this exact committed intent needs no new probe.
+            let mut reply = hash.to_vec();
+            let index = v.replace_block_voter(seal, candidate, plan, &membership.net).await?;
+            reply.extend(index.map_or(0, Nz::get).to_le_bytes());
+            return send(s, &header(scope.pool, server_id(self.id), self.inc, round, REPLY, reply.len()), &reply).await;
+        }
         if matches!(b[40], LEARNER_ADMIT | LEARNER_CONFIRM) {
             if !is_operator || len < ROSTER_REQUEST {
                 return Err(denied());
@@ -425,7 +464,7 @@ impl Client {
             (MaintenanceOp::Resume(hold), 10) if b[41..].iter().all(|&x| x == 0) && n(&b, 33) > hold.get() => {
                 MaintenanceReply::Resumed(nz(&b, 33)?)
             }
-            (MaintenanceOp::Enter(_), 2) if b[33..].iter().all(|&x| x == 0) => MaintenanceReply::Busy,
+            (MaintenanceOp::Enter(_) | MaintenanceOp::Resume(_), 2) if b[33..].iter().all(|&x| x == 0) => MaintenanceReply::Busy,
             (MaintenanceOp::Enter(_) | MaintenanceOp::Resume(_), 3) if b[33..].iter().all(|&x| x == 0) => MaintenanceReply::Stale,
             _ => return Err(bad()),
         })
@@ -498,6 +537,22 @@ impl Client {
             _ => Err(bad()),
         }
     }
+    pub async fn replace_block_voter(&self, id: u64, seal: [u8; 32], plan: &Replacement) -> io::Result<Option<Nz>> {
+        let reply = self.acquisition(id, operator_scope(&self.domain), REPLACEMENT, 0, Some(seal), &plan.encode()).await?;
+        Ok(Nz::new(n(&reply, 32)))
+    }
+
+    pub async fn discover_block_operator(&self, seal: [u8; 32]) {
+        self.discover_block_service(operator_scope(&self.domain), seal).await;
+    }
+
+    pub(crate) async fn published_block_route(&self, id: u64, scope: Scope, seal: [u8; 32]) -> io::Result<Option<Replacement>> {
+        if id == LEARNER { return Err(bad()); }
+        let reply = self.acquisition(id, scope, PUBLISHED_ROUTE, 0, Some(seal), &[]).await?;
+        if reply.len() == 32 { return Ok(None); }
+        Ok(Some(Replacement::decode(&reply[32..])?))
+    }
+
     pub async fn admit_block_learner(
         &self, id: u64, seal: [u8; 32], candidate: &BlockLearner, leaf: &CertificateDer<'_>,
     ) -> io::Result<LearnerAdmission> {
@@ -545,7 +600,7 @@ impl Client {
     async fn acquisition(
         &self, id: u64, scope: Scope, opcode: u8, operand: u64, roster: Option<[u8; 32]>, extra: &[u8],
     ) -> io::Result<Vec<u8>> {
-        let p = &self.peers[index(id)?];
+        let p = self.peer(id)?;
         let (_credit, round) = self.admission()?;
         timeout(LIMIT, async {
             let mut s = Self::connect(p, &self.acquire_tls, ACQUIRE_ALPN).await?;
@@ -573,8 +628,8 @@ impl Client {
             let status = wait_status::query(opcode);
             let kind = if status && wait_status::valid_len(len) {
                 wait_status::REPLY
-            } else if len == match opcode {
-                LEARNER_ADMIT => 40,
+            } else if (opcode == PUBLISHED_ROUTE && (32..=32 + MAX_REPLACEMENT).contains(&len)) || len == match opcode {
+                LEARNER_ADMIT | REPLACEMENT => 40,
                 LEARNER_CONFIRM => LEARNER_REPLY,
                 _ if !status => RESULT,
                 _ => 0,

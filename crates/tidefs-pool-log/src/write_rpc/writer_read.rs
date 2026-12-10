@@ -112,7 +112,7 @@ impl Client {
             .await
     }
     pub(super) fn writer_read_round(&self, id: u64) -> io::Result<WriterReadRound<'_>> {
-        let peer = &self.peers[index(id)?];
+        let peer = self.peer(id)?;
         let (_credit, round) = self.admission()?;
         Ok(WriterReadRound {
             peer,

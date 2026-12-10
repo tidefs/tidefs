@@ -21,6 +21,7 @@ tidefs-rdma-stage = { path = "../tidefs-rdma-stage", features = ["verbs"], optio
 tidefs-pool-runtime = { workspace = true }
 tidefs-canonical-frame = { path = "../tidefs-canonical-frame" }
 tidefs-local-member = { path = "../tidefs-local-member" }
+tidefs-membership-epoch = { workspace = true }
 tokio = { workspace = true, features = ["net", "io-util", "rt", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 blake3 = { version = "=1.5.5", default-features = false }

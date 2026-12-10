@@ -37,6 +37,7 @@ use tidefs_auth::{
 // ── Sub-modules ────────────────────────────────────────────────────
 
 pub mod agreement;
+pub mod block_cutover;
 pub mod broadcast;
 pub mod checkpoint;
 pub mod committed_chain;

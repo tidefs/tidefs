@@ -31,7 +31,7 @@ use tidefs_delegation_rpc::{authority::EnrolledHolder, Access, Scope, VOLUME_BLO
 use tidefs_pool_log::{
     transport::{Peer, VoterNet},
     write_rpc::{Client, Enrollment, Server},
-    public_key_pin, BlockLearner, BlockRoster, Domain, Voter,
+    public_key_pin, BlockLearner, BlockRoster, Domain, LearnerFrontier, Replacement, Voter,
 };
 use tokio::net::TcpListener;
 
@@ -154,13 +154,15 @@ enum LearnerCommand {
         #[arg(long)]
         private_key: PathBuf,
     },
-    /// Serve only Raft replication on a separately seeded member; never serve holders
+    /// Serve the seeded candidate; the holder service stays disabled until promotion commits
     Serve {
         #[command(flatten)]
         candidate: CandidateArgs,
         /// Owner-only PKCS#8 key matching the learner certificate
         #[arg(long)]
         private_key: PathBuf,
+        #[command(flatten)]
+        service: LocalServiceArgs,
         /// Absolute journal directory under a private operator-owned directory
         #[arg(long)]
         state_dir: PathBuf,
@@ -171,6 +173,28 @@ enum LearnerCommand {
         #[arg(long)]
         create: bool,
     },
+    /// Replace one original voter using the exact saved readiness receipt
+    Replace {
+        #[command(flatten)]
+        candidate: CandidateArgs,
+        #[command(flatten)]
+        service: ServiceArgs,
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=3))]
+        retire_slot: u64,
+        #[arg(long)]
+        hold: NonZeroU64,
+        #[arg(long)]
+        admission: NonZeroU64,
+        #[arg(long)]
+        term: NonZeroU64,
+        #[arg(long)]
+        applied: NonZeroU64,
+        #[arg(long)]
+        root: blake3::Hash,
+        /// Owner-only PKCS#8 key for the enrolled operator
+        #[arg(long)]
+        private_key: PathBuf,
+    },
     /// Check that the learner has applied the quorum's exact held frontier
     Confirm {
         #[arg(long)]
@@ -179,6 +203,28 @@ enum LearnerCommand {
         #[arg(long)]
         private_key: PathBuf,
     },
+}
+
+#[derive(clap::Args, Debug)]
+struct ServiceArgs {
+    #[arg(long)]
+    service_address: SocketAddr,
+    #[arg(long)]
+    service_name: String,
+    #[arg(long)]
+    service_certificate: PathBuf,
+}
+
+#[derive(clap::Args, Debug)]
+struct LocalServiceArgs {
+    #[arg(long, requires_all = ["service_name", "service_certificate", "service_private_key"])]
+    service_address: Option<SocketAddr>,
+    #[arg(long, requires = "service_address")]
+    service_name: Option<String>,
+    #[arg(long, requires = "service_address")]
+    service_certificate: Option<PathBuf>,
+    #[arg(long, requires = "service_address")]
+    service_private_key: Option<PathBuf>,
 }
 
 #[derive(clap::Args, Debug)]
@@ -631,6 +677,7 @@ impl Validated {
     ) -> io::Result<crate::commands::quorum_holder::Owner> {
         crate::commands::quorum_holder::Owner::prepare(
             self.domain.clone(),
+            self.block_roster()?.seal(),
             id.scope,
             self.services.clone(),
             self.roots.clone(),
@@ -691,8 +738,9 @@ pub(in crate::commands::cluster) fn status(args: StatusArgs) -> io::Result<bool>
         .block_on(async {
             // Probe independently so an unreachable route does not delay a healthy
             // response. Never treat a negative transport result as an empty grant set.
+            client.discover_block_service(scope, roster).await;
             let mut probes = tokio::task::JoinSet::new();
-            for slot in 1..=3 {
+            for slot in client.route_slots(1).expect("valid first slot") {
                 let client = Arc::clone(&client);
                 probes.spawn(async move {
                     client
@@ -775,11 +823,15 @@ pub(in crate::commands::cluster) fn recall(args: RecallArgs) -> io::Result<bool>
     let deploy = validate(&args.identity.deployment)?;
     let enrollment = deploy.enrolled(&args.identity.holder)?;
     let HolderIdentity { scope, chain, key } = deploy.holder_identity(enrollment, &args.identity.private_key)?;
+    let roster = deploy.block_roster()?.seal();
     let client = Client::new(deploy.domain, deploy.services, deploy.roots, chain, key)?;
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(route(1, async |slot| client.request_block_recall(slot, scope, args.grant).await));
+        .block_on(async {
+            client.discover_block_service(scope, roster).await;
+            route(&client, 1, async |slot| client.request_block_recall(slot, scope, args.grant).await).await
+        });
     let holder = canonical_hex(scope.holder);
     let inc = scope.incarnation;
     let grant = args.grant;
@@ -809,7 +861,10 @@ pub(in crate::commands::cluster) fn retire_holder(args: RetireHolderArgs) -> io:
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(route(1, async |slot| client.retire_block_holder(slot, scope, roster).await));
+        .block_on(async {
+            client.discover_block_service(scope, roster).await;
+            route(&client, 1, async |slot| client.retire_block_holder(slot, scope, roster).await).await
+        });
     let holder = canonical_hex(scope.holder);
     let inc = scope.incarnation;
     Ok(match result {
@@ -836,11 +891,16 @@ pub(in crate::commands::cluster) fn recover_return(args: RecoverReturnArgs) -> i
     let deploy = validate(&args.identity.deployment)?;
     let enrollment = deploy.enrolled(&args.identity.holder)?;
     let id = deploy.holder_identity(enrollment, &args.identity.private_key)?;
+    let roster = deploy.block_roster()?.seal();
+    let scope = id.scope;
     let (client, permit) = deploy.owner(id, args.state_dir)?.recover_return(args.grant)?;
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(route(1, async |slot| client.finish_return(slot, &permit).await));
+        .block_on(async {
+            client.discover_block_service(scope, roster).await;
+            route(&client, 1, async |slot| client.finish_return(slot, &permit).await).await
+        });
     let recall = permit.binding().0;
     let holder = canonical_hex(recall.scope.holder);
     match result {
@@ -890,7 +950,7 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
             let (candidate, cert) = deploy.learner(&candidate, &roster)?;
             let client = deploy.operator_client(&private_key)?;
             let result = tokio::runtime::Builder::new_current_thread().enable_all().build()?
-                .block_on(route(1, async |slot| client.admit_block_learner(slot, seal, &candidate, &cert).await));
+                .block_on(route(&client, 1, async |slot| client.admit_block_learner(slot, seal, &candidate, &cert).await));
             Ok(match result {
                 Ok((slot, LearnerAdmission::Admitted(index))) => {
                     println!("learner admitted: slot=4 admission={index} voter={slot}; not a vote or readiness confirmation");
@@ -909,7 +969,7 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
         LearnerCommand::Confirm { hold, private_key } => {
             let client = deploy.operator_client(&private_key)?;
             let result = tokio::runtime::Builder::new_current_thread().enable_all().build()?
-                .block_on(route(1, async |slot| client.confirm_block_learner(slot, seal, hold).await));
+                .block_on(route(&client, 1, async |slot| client.confirm_block_learner(slot, seal, hold).await));
             Ok(match result {
                 Ok((slot, Some(view))) => {
                     println!("learner ready: slot=4 hold={} admission={} term={} applied={} root={} voter={slot}; observation only",
@@ -926,10 +986,43 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
                 }
             })
         }
-        LearnerCommand::Serve { candidate, private_key, state_dir, devices, create } => {
+        LearnerCommand::Replace { candidate, service, retire_slot, hold, admission, term, applied, root, private_key } => {
+            let (candidate, cert) = deploy.learner(&candidate, &roster)?;
+            let ready = LearnerFrontier { admission, hold, term, index: applied, root: *root.as_bytes() };
+            let plan = Replacement::new(retire_slot, ready, service.service_address, service.service_name,
+                leaf(&service.service_certificate)?, &candidate, &cert, &roster, Arc::new(deploy.roots.clone()))?;
+            let client = deploy.operator_client(&private_key)?;
+            let result = tokio::runtime::Builder::new_current_thread().enable_all().build()?
+                .block_on(route(&client, 1, async |slot| client.replace_block_voter(slot, seal, &plan).await));
+            Ok(match result {
+                Ok((slot, Some(index))) => {
+                    println!("voter replacement committed: retired={retire_slot} incoming=4 intent={index} reported_by={slot}; hold={hold} requires explicit resume");
+                    0
+                }
+                Ok((_, None)) => {
+                    eprintln!("voter replacement refused: conflicting intent or expired readiness receipt; check the exact hold and saved operands");
+                    3
+                }
+                Err(e) => {
+                    eprintln!("voter replacement unconfirmed: {e}; restore the missing quorum and retry the exact saved operands without resuming");
+                    2
+                }
+            })
+        }
+        LearnerCommand::Serve { candidate, private_key, service, state_dir, devices, create } => {
             let (_, cert) = deploy.learner(&candidate, &roster)?;
-            let net = VoterNet::for_block_learner(&roster, deploy.roots, vec![cert], key(&private_key)?)
+            let net = VoterNet::for_block_learner(&roster, deploy.roots.clone(), vec![cert.clone()], key(&private_key)?)
                 .map_err(|e| configuration_error("local learner identity", e))?;
+            let holders = if let Some(addr) = service.service_address {
+                let svc = leaf(&service.service_certificate.expect("checked certificate argument"))?;
+                if addr == candidate.address || public_key_pin(&svc)? == public_key_pin(&cert)? {
+                    return Err(bad("replacement service needs a separate route and key"));
+                }
+                let server = Server::for_replacement(roster, net.clone(), addr,
+                    service.service_name.expect("checked service name"), deploy.roots,
+                    vec![svc], key(&service.service_private_key.expect("checked service key"))?)?;
+                Some((addr, server))
+            } else { None };
             check_directory(&state_dir, create)?;
             let metadata_dir = state_dir.parent().expect("checked state parent");
             if devices.iter().any(|p| !p.is_absolute()) {
@@ -938,6 +1031,9 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
             tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?
                 .block_on(async {
                     let listener = TcpListener::bind(candidate.address).await?;
+                    let holders = if let Some((addr, server)) = holders {
+                        Some((TcpListener::bind(addr).await?, server))
+                    } else { None };
                     let pool_id = deploy.domain.pool;
                     let mut owner = tidefs_pool_import::pool_import_owned_for_block_service(&devices, Path::new(IMPORT_DIR), pool_id)
                         .map_err(|e| configuration_error("claim learner Pool", e))?;
@@ -949,8 +1045,8 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
                             open_pool(metadata_dir, &devices, pool_id, &owner, read_only)
                         }, deploy.volume, create).await?;
                         let journal = v.volume_journal_id().ok_or_else(|| bad("missing learner journal ID"))?;
-                        eprintln!("cluster learner 4: journal ID {} (not a voter or a holder service)", blake3::Hash::from_bytes(journal));
-                        serve_voter(4, net, listener, None, v, None).await
+                        eprintln!("cluster learner 4: journal ID {}", blake3::Hash::from_bytes(journal));
+                        serve_voter(4, net, listener, holders, v, None).await
                     }.await;
                     let released = export(owner);
                     result.and(released)
@@ -974,7 +1070,10 @@ pub(in crate::commands::cluster) fn maintenance(args: MaintenanceArgs) -> io::Re
         MaintenanceCommand::Resume { hold } => MaintenanceOp::Resume(hold),
     };
     let result = tokio::runtime::Builder::new_current_thread().enable_all().build()?
-        .block_on(route(1, async |slot| client.volume_maintenance(slot, seal, op).await));
+        .block_on(async {
+            client.discover_block_operator(seal).await;
+            route(&client, 1, async |slot| client.volume_maintenance(slot, seal, op).await).await
+        });
     Ok(match result {
         Ok((slot, MaintenanceReply::Status(index, state))) => {
             let hold = state.hold.map_or_else(|| "none".into(), |h| h.to_string());
@@ -990,7 +1089,10 @@ pub(in crate::commands::cluster) fn maintenance(args: MaintenanceArgs) -> io::Re
             0
         }
         Ok((_, MaintenanceReply::Busy)) => {
-            eprintln!("maintenance refused: active grant or queued writer; drain and return or withdraw before entering");
+            match op {
+                MaintenanceOp::Resume(_) => eprintln!("maintenance refused: a committed voter replacement still owns the hold; retry the exact replacement"),
+                _ => eprintln!("maintenance refused: active grant or queued writer; drain and return or withdraw before entering"),
+            }
             3
         }
         Ok((_, MaintenanceReply::Stale)) => {

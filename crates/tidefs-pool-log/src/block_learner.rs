@@ -40,6 +40,19 @@ impl BlockLearner {
         roster: &BlockRoster,
         roots: Arc<RootCertStore>,
     ) -> io::Result<Self> {
+        let candidate = Self::verified_service(addr, name, leaf, roster, roots.clone())?;
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        WebPkiClientVerifier::builder_with_provider(roots, provider)
+            .build().map_err(io::Error::other)?
+            .verify_client_cert(leaf, &[], UnixTime::now())
+            .map_err(io::Error::other)?;
+        Ok(candidate)
+    }
+
+    pub(crate) fn verified_service(
+        addr: SocketAddr, name: String, leaf: &CertificateDer<'_>, roster: &BlockRoster,
+        roots: Arc<RootCertStore>,
+    ) -> io::Result<Self> {
         let invalid = |reason| io::Error::new(io::ErrorKind::InvalidInput, reason);
         if leaf.is_empty() || leaf.len() > MAX_LEAF || roster.operator().is_none() {
             return Err(invalid("missing operator or invalid learner leaf length"));
@@ -64,10 +77,6 @@ impl BlockLearner {
         WebPkiServerVerifier::builder_with_provider(roots.clone(), provider.clone())
             .build().map_err(io::Error::other)?
             .verify_server_cert(leaf, &[], &name, &[], now)
-            .map_err(io::Error::other)?;
-        WebPkiClientVerifier::builder_with_provider(roots, provider)
-            .build().map_err(io::Error::other)?
-            .verify_client_cert(leaf, &[], now)
             .map_err(io::Error::other)?;
         Ok(candidate)
     }

@@ -105,6 +105,7 @@ pub struct Client {
     domain: Domain,
     peers: [Peer; 3],
     recall_peers: Option<[Peer; 3]>,
+    replacement_service: std::sync::OnceLock<Peer>,
     tls: TlsConnector,
     read_tls: TlsConnector,
     pair_tls: TlsConnector,
@@ -159,6 +160,7 @@ impl Client {
             domain,
             peers,
             recall_peers: None,
+            replacement_service: std::sync::OnceLock::new(),
             leaf: chain.first().ok_or_else(denied)?.clone(),
             close_tls: tls::client(CLOSE_ALPN, roots.clone(), chain.clone(), key.clone_key())?,
             receipt_tls: tls::client(
@@ -222,9 +224,43 @@ impl Client {
         }
         Ok(s)
     }
-    fn recall_peer(&self, id: u64) -> io::Result<&Peer> {
-        Ok(&self.recall_peers.as_ref().unwrap_or(&self.peers)[index(id)?])
+    fn peer(&self, id: u64) -> io::Result<&Peer> {
+        if id == crate::block_learner::LEARNER {
+            return self.replacement_service.get().ok_or_else(|| io::ErrorKind::NotConnected.into());
+        }
+        Ok(&self.peers[index(id)?])
     }
+
+    fn recall_peer(&self, id: u64) -> io::Result<&Peer> {
+        if let Some(peers) = &self.recall_peers {
+            return Ok(&peers[index(id)?]);
+        }
+        self.peer(id)
+    }
+
+    /// Read the immutable successor route from a pinned, original endpoint.
+    /// A route enables a TLS dial only; every grant still needs fresh authority.
+    pub async fn discover_block_service(&self, scope: tidefs_delegation_rpc::Scope, seal: [u8; 32]) {
+        if !self.domain.canonical_volume() || self.replacement_service.get().is_some() {
+            return;
+        }
+        for id in 1..=3 {
+            if let Ok(Some(plan)) = self.published_block_route(id, scope, seal).await {
+                let peer = plan.service();
+                if peer.leaf != self.leaf && self.peers.iter().all(|p| p.leaf != peer.leaf && p.addr != peer.addr) {
+                    let _ = self.replacement_service.set(peer);
+                    return;
+                }
+            }
+        }
+    }
+
+    pub fn route_slots(&self, first: u64) -> io::Result<impl Iterator<Item = u64> + Clone + use<>> {
+        let count = if self.replacement_service.get().is_some() { 4 } else { 3 };
+        if !(1..=count).contains(&first) { return Err(denied()); }
+        Ok((0..count).map(move |n| (first - 1 + n) % count + 1))
+    }
+
     fn credit(&self) -> io::Result<tokio::sync::SemaphorePermit<'_>> {
         self.calls
             .try_acquire()
@@ -276,7 +312,7 @@ impl Client {
         if (q.own.scope.pool, q.own.scope.dataset) != (self.domain.pool, self.domain.dataset) {
             return Err(denied());
         }
-        let p = &self.peers[index(id)?];
+        let p = self.peer(id)?;
         let (_credit, round) = self.admission()?;
         timeout(LIMIT, async {
             let mut s = Self::connect(p, &self.pair_tls, pairing::ALPN).await?;
@@ -314,7 +350,7 @@ impl Client {
         preferred: u64,
         mut probe: impl AsyncFnMut(u64) -> io::Result<T>,
     ) -> io::Result<(u64, T)> {
-        let mut slots = voter_slots(preferred)?.into_iter().peekable();
+        let mut slots = self.route_slots(preferred)?.peekable();
         while let Some(slot) = slots.next() {
             match probe(slot).await {
                 Ok(value) => return Ok((slot, value)),
@@ -322,10 +358,10 @@ impl Client {
                 Err(e) => return Err(e),
             }
         }
-        unreachable!("fixed three-voter roster")
+        unreachable!("nonempty roster")
     }
     pub async fn write(&self, id: u64, req: &WriteRequest) -> io::Result<WriteReply> {
-        let p = &self.peers[index(id)?];
+        let p = self.peer(id)?;
         let (_credit, round) = self.admission()?;
         timeout(LIMIT, async {
             let mut s = Self::connect(p, &self.tls, ALPN).await?;
@@ -355,6 +391,8 @@ pub struct Server {
     enrollment: Vec<Enrollment>,
     operator: Option<CertificateDer<'static>>,
     service_leaf: CertificateDer<'static>,
+    replacement_identity: Option<BlockLearner>,
+    replacement_probe_peers: Option<[Peer; 3]>,
     block_membership: Option<BlockMembership>,
     roster: Option<[u8; 32]>,
 }
@@ -400,6 +438,23 @@ impl Server {
         Ok(server)
     }
 
+    pub fn for_replacement(
+        roster: BlockRoster, net: VoterNet, addr: std::net::SocketAddr, name: String,
+        roots: RootCertStore, chain: Vec<CertificateDer<'static>>, key: PrivateKeyDer<'static>,
+    ) -> io::Result<Self> {
+        use crate::transport::CanonicalNetwork;
+        let identity = BlockLearner::verified_service(addr, name, chain.first().ok_or_else(denied)?, &roster, Arc::new(roots.clone()))?;
+        let slot = crate::block_learner::LEARNER;
+        let local = net.roster_for(roster.domain(), slot)?;
+        let mut server = Self::configure(roster.domain().clone(), slot, Nz::MIN, roots, chain, key)?;
+        server.enrollment = roster.holders().to_vec();
+        server.operator = roster.operator().cloned();
+        server.roster = Some(local);
+        server.replacement_identity = Some(identity);
+        server.replacement_probe_peers = Some(roster.voters().clone());
+        Ok(server)
+    }
+
     fn configure(
         domain: Domain,
         id: u64,
@@ -408,11 +463,14 @@ impl Server {
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
     ) -> io::Result<Self> {
-        index(id)?;
+        if !(domain.canonical_volume() && id == crate::block_learner::LEARNER) { index(id)?; }
         if !(domain.canonical_volume() || domain.filesystem) || !domain.valid_mode() {
             return Err(denied());
         }
-        let protocols: &[&[u8]] = if domain.filesystem {
+        let protocols: &[&[u8]] = if id == crate::block_learner::LEARNER {
+            &[ALPN, READ_ALPN, pairing::ALPN, ACQUIRE_ALPN, WRITER_READ_ALPN, WRITE_RECEIPT_ALPN,
+                CLOSE_ALPN, tidefs_delegation_rpc::ALPN, crate::block_replacement::SERVICE_PROBE]
+        } else if domain.filesystem {
             &[filesystem_rename::ALPN, filesystem_read::ALPN, ACQUIRE_ALPN, CLOSE_ALPN, tidefs_delegation_rpc::ALPN]
         } else {
             &[
@@ -435,6 +493,8 @@ impl Server {
             block_membership: None,
             roster: None,
             service_leaf: chain.first().ok_or_else(denied)?.clone(),
+            replacement_identity: None,
+            replacement_probe_peers: None,
             tls: tls::server(protocols, roots, chain, key)?,
         })
     }
@@ -448,6 +508,25 @@ impl Server {
             .and_then(|c| c.first())
             .ok_or_else(denied)?
             .clone();
+        if protocol == crate::block_replacement::SERVICE_PROBE {
+            if !self.replacement_probe_peers.as_ref().is_some_and(|peers| peers.iter().any(|p| p.leaf == leaf)) {
+                return Err(denied());
+            }
+            use tokio::io::AsyncReadExt;
+            let mut query = [0; 40];
+            s.read_exact(&mut query).await?;
+            let seal = v.block_genesis_seal().ok_or_else(denied)?;
+            if s.read(&mut [0]).await? != 0 || query[..32] != crate::transport::wire::peer_root(&self.domain, Some(seal)) {
+                return Err(denied());
+            }
+            let (_, ready) = v.learner_frontier(wire::nz(&query, 32)?).ok_or_else(denied)?;
+            use tokio::io::AsyncWriteExt;
+            s.write_all(&ready.encode()).await?;
+            return s.shutdown().await;
+        }
+        if self.replacement_identity.as_ref().is_some_and(|identity| {
+            !v.published_replacement().is_some_and(|(_, p)| p.matches_service(identity))
+        }) { return Err(denied()); }
         if self.domain.filesystem {
             return match protocol {
                 filesystem_rename::ALPN => self.filesystem_edits(&mut s, &leaf, v).await,
@@ -457,6 +536,9 @@ impl Server {
                 ACQUIRE_ALPN => self.acquire(&mut s, &leaf, v).await,
                 _ => Err(denied()),
             };
+        }
+        if protocol != ACQUIRE_ALPN && !v.holds_service() {
+            return Err(denied());
         }
         if protocol == pairing::ALPN {
             let local = self

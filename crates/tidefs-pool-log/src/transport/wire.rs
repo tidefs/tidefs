@@ -6,6 +6,8 @@ use openraft::{
     CommittedLeaderId, EntryPayload, Membership, Vote,
 };
 use std::{collections::BTreeSet, io};
+use crate::block_replacement;
+use tidefs_membership_epoch::{block_cutover::{BlockReplacement, BlockVoting}, MemberId};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub(super) const VOTE: u16 = 0x0201;
@@ -53,7 +55,7 @@ fn header(d: &Domain, from: Sender, s: Stamp, len: usize) -> io::Result<[u8; HEA
 // close_notify as the authenticated end of this exact length-delimited frame.
 const END: [u8; 4] = *b"TEND";
 
-pub(super) fn peer_root(domain: &Domain, roster: Option<[u8; 32]>) -> [u8; 32] {
+pub(crate) fn peer_root(domain: &Domain, roster: Option<[u8; 32]>) -> [u8; 32] {
     let root = domain.wire_root();
     let Some(roster) = roster else { return root };
     let mut h = blake3::Hasher::new_derive_key("TideFS authenticated fixed block peer domain");
@@ -175,7 +177,7 @@ impl<'a> Body<'a> {
         if n == 0 && t == 0 && !c {
             return Ok(Vote::default());
         }
-        if !(1..=3).contains(&n) || t == 0 {
+        if !(1..=LEARNER).contains(&n) || t == 0 {
             return Err(bad());
         }
         Ok(if c {
@@ -234,7 +236,11 @@ pub(crate) fn put_entry(d: &Domain, e: &E, b: &mut Vec<u8>) -> io::Result<()> {
         EntryPayload::Membership(m) => match m.get_node(&LEARNER) {
             None => b.push(0),
             Some(LogNode::Learner(candidate)) => {
-                b.push(3);
+                match block_replacement::voting_of(m).ok_or_else(bad)? {
+                    BlockVoting::Original => b.push(3),
+                    BlockVoting::Joint(r) => b.extend([4, r.retiring().0 as u8]),
+                    BlockVoting::Successor(r) => b.extend([5, r.retiring().0 as u8]),
+                }
                 let offset = b.len();
                 b.extend([0; 2]);
                 candidate.encode(b);
@@ -268,16 +274,16 @@ fn entry(d: &Domain, b: &mut Body<'_>) -> io::Result<E> {
                 payload: b.take(len)?.to_vec(),
             })
         }
-        3 => {
+        tag @ 3..=5 => {
+            let voting = if tag == 3 {
+                BlockVoting::Original
+            } else {
+                let seat = BlockReplacement::new(MemberId(b.byte()?.into())).ok_or_else(bad)?;
+                if tag == 4 { BlockVoting::Joint(seat) } else { BlockVoting::Successor(seat) }
+            };
             let len = u16::from_le_bytes(b.take(2)?.try_into().unwrap()) as usize;
             let candidate = BlockLearner::decode(b.take(len)?)?;
-            EntryPayload::Membership(Membership::new(
-                vec![BTreeSet::from([1, 2, 3])],
-                std::collections::BTreeMap::from([
-                    (1, LogNode::Genesis), (2, LogNode::Genesis), (3, LogNode::Genesis),
-                    (LEARNER, LogNode::Learner(candidate)),
-                ]),
-            ))
+            EntryPayload::Membership(block_replacement::member_record(voting, candidate))
         }
         _ => return Err(bad()),
     };

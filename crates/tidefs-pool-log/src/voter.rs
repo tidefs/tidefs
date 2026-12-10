@@ -9,6 +9,8 @@ use openraft::{
 use std::num::NonZeroU64 as Nz;
 use std::{collections::BTreeSet, io, path::Path, sync::Arc, time::Duration};
 use tidefs_delegation_rpc::authority::Reservations;
+use tidefs_membership_epoch::block_cutover::BlockVoting;
+use crate::block_replacement::Replacement;
 use tokio::{
     sync::{Mutex, Semaphore},
     time::{timeout_at, Instant},
@@ -54,12 +56,14 @@ pub struct Voter {
     fresh: bool,
     domain: Domain,
     roster: Option<[u8; 32]>,
+    genesis_seal: Option<[u8; 32]>,
     volume_journal_id: Option<[u8; 32]>,
     core: Raft<Types>,
     applied: Machine,
     read_checks: Arc<ReadChecks>,
     witness_io: Arc<Semaphore>,
     filesystem_edit: Arc<Mutex<()>>,
+    block_replacement: Arc<Mutex<()>>,
 }
 impl Voter {
     pub async fn create(
@@ -126,11 +130,16 @@ impl Voter {
             canonical::Canonical::open(open_member, path, &domain, dir, node, roster, mode)?;
         let mut applied = Machine::new(domain.clone(), Some(volume::Volume::canonical(canonical)));
         replay_canonical(&mut store, &mut applied).await?;
-        if node != block_learner::LEARNER {
-            let membership = applied.clone();
-            network.observe_learners(Arc::new(move |candidate| membership.admits_learner(candidate)))?;
-        }
-        Self::start(domain, node, network, store, applied, create).await
+        let membership = applied.clone();
+        let voting = applied.clone();
+        network.observe_learners(
+            Arc::new(move |candidate| membership.admits_learner(candidate)),
+            Arc::new(move || voting.candidate_can_lead()),
+        )?;
+        let genesis_seal = network.genesis_seal();
+        let mut v = Self::start(domain, node, network, store, applied, create).await?;
+        v.genesis_seal = genesis_seal;
+        Ok(v)
     }
     /// Rebuild the member from its verified seed or resume replay after a cut.
     /// Use only the original surviving journal of this stopped slot, not a
@@ -196,7 +205,7 @@ impl Voter {
             // OpenRaft 0.9 also uses this interval as the deadline for a
             // complete TLS AppendEntries, including the follower's durable sync.
             heartbeat_interval: [100, 120, 140, 140][node as usize - 1],
-            enable_elect: node != block_learner::LEARNER,
+            enable_elect: node != block_learner::LEARNER || applied.candidate_can_lead(),
             election_timeout_min: 420,
             election_timeout_max: 720,
             max_payload_entries: crate::MAX_BATCH as u64,
@@ -217,12 +226,14 @@ impl Voter {
             fresh,
             domain,
             roster,
+            genesis_seal: None,
             volume_journal_id,
             core,
             applied,
             read_checks: Arc::new(ReadChecks::new()),
             witness_io: Arc::new(Semaphore::new(WITNESS_IO_SLOTS as usize)),
             filesystem_edit: Arc::new(Mutex::new(())),
+            block_replacement: Arc::new(Mutex::new(())),
         })
     }
     /// Genesis once, from node 1 under operator custody. This is not a recovery path.
@@ -270,7 +281,7 @@ impl Voter {
         }
         self.barrier().await?;
         let Some((candidate, expected)) = self.learner_frontier(hold) else { return Ok(None) };
-        if net.probe_learner(candidate.clone(), expected).await? != expected {
+        if net.probe_learner(candidate.clone(), expected).await?.0 != expected {
             return Ok(None);
         }
         // The probe is neither a quorum vote nor a lock on the hold. Confirm
@@ -283,11 +294,59 @@ impl Voter {
         self.applied.learner_frontier(hold)
     }
 
+    pub(crate) fn admitted_block_candidate(&self) -> Option<BlockLearner> {
+        self.applied.learner_admission().map(|(_, c)| c)
+    }
+
+    pub(crate) fn published_replacement(&self) -> Option<(Nz, Replacement)> {
+        self.applied.published_replacement()
+    }
+
+    pub(crate) async fn replace_block_voter(
+        &self, seal: [u8; 32], candidate: BlockLearner, intent: Replacement, net: &transport::VoterNet,
+    ) -> io::Result<Option<Nz>> {
+        if !self.domain.canonical_volume() || self.node == block_learner::LEARNER
+            || self.roster != Some(seal)
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let _one = self.block_replacement.try_lock().map_err(|_| io::ErrorKind::WouldBlock)?;
+        let (phase, saved) = self.applied.replacement();
+        if let Some((index, old)) = saved {
+            if old != intent { return Ok(None); }
+            // Durable historical receipt. This does not claim a current quorum.
+            if matches!(phase, BlockVoting::Successor(_)) { return Ok(Some(index)); }
+            self.barrier().await?;
+        } else {
+            self.barrier().await?;
+            if self.learner_frontier(intent.ready.hold) != Some((candidate.clone(), intent.ready)) {
+                return Ok(None);
+            }
+            let ((ready, leaf), ()) = tokio::try_join!(
+                net.probe_learner(candidate, intent.ready), net.probe_replacement_service(&intent),
+            )?;
+            if ready != intent.ready || crate::public_key_pin(&leaf)? == crate::public_key_pin(&intent.service().leaf)? {
+                return Ok(None);
+            }
+            let response = self.core.client_write(Record {
+                domain: self.domain.clone(), payload: intent.encode(),
+            }).await.map_err(io::Error::other)?;
+            if !matches!(response.data, Decision::MaintenanceHeld(_)) {
+                return Ok(None);
+            }
+        }
+        // Pass the same explicit set on restart. OpenRaft skips to the uniform
+        // set when the matching joint configuration is already committed.
+        self.core.change_membership(intent.seat.successor().map(|m| m.0), false)
+            .await.map_err(io::Error::other)?;
+        Ok(self.published_replacement().and_then(|(index, saved)| (saved == intent).then_some(index)))
+    }
+
     pub(crate) async fn volume_reservation_status(
         &self,
         roster: [u8; 32],
     ) -> io::Result<tidefs_delegation_rpc::authority::WriterWait> {
-        if !self.domain.canonical_volume() || self.roster != Some(roster) {
+        if !self.domain.canonical_volume() || self.block_genesis_seal() != Some(roster) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         self.barrier().await?;
@@ -297,7 +356,7 @@ impl Voter {
     pub(crate) async fn retire_block_holder(
         &self, holder: &tidefs_delegation_rpc::authority::EnrolledHolder, roster: [u8; 32],
     ) -> io::Result<Decision> {
-        if !self.domain.canonical_volume() || self.roster != Some(roster) {
+        if !self.domain.canonical_volume() || self.block_genesis_seal() != Some(roster) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         self.barrier().await?;
@@ -315,7 +374,7 @@ impl Voter {
         op: crate::write_rpc::MaintenanceOp,
     ) -> io::Result<crate::write_rpc::MaintenanceReply> {
         use crate::write_rpc::{MaintenanceOp, MaintenanceReply};
-        if !self.domain.canonical_volume() || self.roster != Some(roster) {
+        if !self.domain.canonical_volume() || self.block_genesis_seal() != Some(roster) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         self.barrier().await?;
@@ -612,15 +671,40 @@ impl Voter {
     ) -> bool {
         self.matches(id, domain) && self.roster == roster
     }
+    pub(crate) fn block_genesis_seal(&self) -> Option<[u8; 32]> {
+        if self.node == block_learner::LEARNER {
+            // The wire seal and slot-local journal seal are distinct.
+            self.genesis_seal
+        } else {
+            self.roster
+        }
+    }
+
+    pub(crate) fn candidate_pin(&self) -> Option<[u8; 32]> {
+        self.applied.admitted_candidate_pin()
+    }
+
+    pub(crate) fn holds_service(&self) -> bool {
+        self.applied.holds_service(self.node)
+    }
+
     fn peer(&self, id: u64, vote: openraft::Vote<u64>) -> io::Result<()> {
-        if !(1..=3).contains(&id) || id == self.node || vote.leader_id.voted_for() != Some(id) {
+        if id == self.node || vote.leader_id.voted_for() != Some(id)
+            || !(1..=block_learner::LEARNER).contains(&id)
+            || (id == block_learner::LEARNER && self.applied.admitted_candidate_pin().is_none())
+        {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         Ok(())
     }
     /// `from` is authenticated by the transport, never copied from the body.
     pub async fn vote(&self, from: u64, msg: VoteRequest<u64>) -> io::Result<VoteResponse<u64>> {
-        if self.node == block_learner::LEARNER {
+        if (from == block_learner::LEARNER && !self.applied.candidate_can_lead())
+            || (self.node == block_learner::LEARNER && !self.applied.candidate_can_vote())
+            || self.applied.retired_voter(self.node)
+            || self.applied.retired_voter(from)
+            || (self.domain.canonical_volume() && !self.metrics().membership_config.membership().voter_ids().any(|id| id == from))
+        {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         self.peer(from, msg.vote)?;
@@ -637,11 +721,17 @@ impl Voter {
                 return Err(io::ErrorKind::InvalidData.into());
             }
         }
-        self.core
-            .append_entries(msg)
-            .await
-            .map_err(io::Error::other)
+        if self.applied.retired_voter(from) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.core.append_entries(msg).await.map_err(io::Error::other)
     }
+    pub fn enable_replacement_election(&self) {
+        if self.node == block_learner::LEARNER && self.applied.candidate_can_lead() {
+            self.core.runtime_config().elect(true);
+        }
+    }
+
     pub async fn stop(&self) -> io::Result<()> {
         let result = self.core.shutdown().await.map_err(io::Error::other);
         // A closed semaphore means a previous stop already owned all slots.

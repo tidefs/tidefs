@@ -4,7 +4,7 @@
 use super::*;
 impl BlockQueue<'_> {
     async fn find_receipt(&mut self, first: u64) -> io::Result<Option<(u64, WriteOutcome)>> {
-        for id in voter_slots(first)? {
+        for id in self.client.route_slots(first)? {
             match self.reconcile(id).await {
                 Ok(Some(o)) => return Ok(Some((id, o))),
                 Ok(None) => (),
@@ -31,11 +31,11 @@ impl BlockQueue<'_> {
         block: usize,
         bytes: &[u8],
     ) -> io::Result<(u64, WriteOutcome)> {
-        let slots = voter_slots(first)?;
+        let slots = self.client.route_slots(first)?;
         self.stage(block, bytes)?;
         tokio::time::timeout(std::time::Duration::from_secs(22), async {
             loop {
-                match self.route_saved(slots).await {
+                match self.route_saved(slots.clone()).await {
                     Err(e) if self.pending() && interrupted(&e) => {
                         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                     }
@@ -46,7 +46,7 @@ impl BlockQueue<'_> {
         .await
         .map_err(|_| io::ErrorKind::TimedOut)?
     }
-    async fn route_saved(&mut self, slots: [u64; 3]) -> io::Result<(u64, WriteOutcome)> {
+    async fn route_saved(&mut self, slots: impl Iterator<Item = u64>) -> io::Result<(u64, WriteOutcome)> {
         let mut last = io::Error::from(io::ErrorKind::WouldBlock);
         for id in slots {
             match self.submit_saved(id).await {

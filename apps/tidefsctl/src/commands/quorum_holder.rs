@@ -25,6 +25,7 @@ pub(super) struct Owner {
     key: PrivateKeyDer<'static>,
     dir: PathBuf,
     client: Client,
+    seal: [u8; 32],
 }
 
 pub(super) fn bad(why: &'static str) -> io::Error {
@@ -34,6 +35,7 @@ pub(super) fn bad(why: &'static str) -> io::Error {
 impl Owner {
     pub fn prepare(
         domain: Domain,
+        seal: [u8; 32],
         scope: Scope,
         peers: [Peer; 3],
         roots: RootCertStore,
@@ -59,7 +61,12 @@ impl Owner {
             key,
             dir,
             client,
+            seal,
         })
+    }
+
+    pub async fn discover(&self) {
+        self.client.discover_block_service(self.scope, self.seal).await;
     }
 
     pub fn start(self) -> io::Result<(Client, Holder)> {
@@ -99,7 +106,7 @@ pub(super) async fn acquire(
     mode: Access,
     first: u64,
 ) -> io::Result<(u64, GrantOffer)> {
-    let (id, answer) = route(first, async |id| {
+    let (id, answer) = route(client, first, async |id| {
         client.try_acquire(id, holder, mode, Nz::MIN).await
     })
     .await?;
@@ -174,7 +181,7 @@ pub(super) async fn return_serial(
     let mut stage = "prepare exact recall";
     let result = timeout(RETURN_LIMIT, async {
         let mut permit = loop {
-            match route(slot, async |id| client.prepare_return(id, h, grant).await).await {
+            match route(client, slot, async |id| client.prepare_return(id, h, grant).await).await {
                 Ok((id, Some(permit))) => {
                     slot = id;
                     break permit;
@@ -196,14 +203,14 @@ pub(super) async fn return_serial(
                 checkpoint = false;
             }
             stage = "confirm exact return";
-            match route(slot, async |id| client.finish_return(id, &permit).await).await {
+            match route(client, slot, async |id| client.finish_return(id, &permit).await).await {
                 Ok((_, committed)) => return Ok(committed.get()),
                 Err(e) if routing_error(&e) => (),
                 Err(e) => return Err(e),
             }
             // A new leader can require a newer recall round. If the row is
             // already gone, there is no new permit; keep querying its receipt.
-            match route(slot, async |id| client.prepare_return(id, h, grant).await).await {
+            match route(client, slot, async |id| client.prepare_return(id, h, grant).await).await {
                 Ok((id, Some(next))) => {
                     let old = permit.binding().0;
                     let new = next.binding().0;
@@ -247,12 +254,12 @@ pub(super) fn routing_error(e: &io::Error) -> bool {
 // A follower or interrupted connection may not supply a decision. A new
 // route repeats only the same attempt/return; it never infers success.
 pub(super) async fn route<T>(
+    client: &Client,
     first: u64,
     call: impl AsyncFn(u64) -> io::Result<T>,
 ) -> io::Result<(u64, T)> {
     let mut last = io::Error::from(io::ErrorKind::NotConnected);
-    for n in 0..3 {
-        let id = (first - 1 + n) % 3 + 1;
+    for id in client.route_slots(first)? {
         match call(id).await {
             Ok(value) => return Ok((id, value)),
             Err(e) if routing_error(&e) => last = e,
@@ -282,7 +289,7 @@ pub(super) async fn wait_for_handoff(
             }
             // Every retry, including an interrupted attempt, uses the same
             // sequence and enrollment. Only a granted offer admits the new consumer.
-            match route(slot, async |id| {
+            match route(client, slot, async |id| {
                 client.queue_writer(id, holder, Nz::MIN).await
             })
             .await
@@ -337,7 +344,7 @@ pub(super) async fn wait_for_handoff(
         }
         // A final lost reply might have created a ticket or issued this grant.
         // Withdraw the same sequence, never a new attempt or another ticket.
-        let (id, outcome) = route(slot, async |id| {
+        let (id, outcome) = route(client, slot, async |id| {
             client.withdraw_writer(id, holder, Nz::MIN).await
         })
         .await?;

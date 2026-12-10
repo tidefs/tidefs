@@ -269,14 +269,11 @@ impl Client {
             if !voluntary && b[32..].iter().all(|&x| x == 0) {
                 return Ok(None);
             }
-            if nz(&b, 40)? != Nz::MIN {
-                return Err(bad());
-            }
             Ok(Some(Recall {
                 scope,
                 grant,
                 term: nz(&b, 32)?,
-                config: Nz::MIN,
+                config: nz(&b, 40)?,
                 correlation: nz(&b, 48)?,
             }))
         })

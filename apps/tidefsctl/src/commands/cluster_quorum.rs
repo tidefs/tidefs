@@ -653,6 +653,7 @@ async fn serve_voter(
 async fn monitor(v: &Voter, slot: u64) -> io::Result<()> {
     let mut reported = false;
     loop {
+        v.enable_replacement_election();
         let state = v.metrics();
         state.running_state.map_err(io::Error::other)?;
         if !reported

@@ -130,7 +130,7 @@ impl Client {
         offer: GrantOffer,
         block: u64,
     ) -> io::Result<[FrameRef; 2]> {
-        let p = &self.peers[index(id)?];
+        let p = self.peer(id)?;
         self.check_read_offer(h, offer)?;
         offset(&self.domain, block)?;
         let (_credit, round) = self.admission()?;

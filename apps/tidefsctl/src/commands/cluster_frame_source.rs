@@ -102,6 +102,7 @@ impl Prepared {
             gids,
             ..
         } = binding;
+        rt.block_on(owner.discover());
         let (client, holder) = owner.start()?;
         let (mut slot, offer) = rt.block_on(acquire_reader(&client, &holder, stop))?;
         eprintln!(
@@ -128,7 +129,7 @@ impl Prepared {
             if stop.load(Ordering::Acquire) || holder.is_retired(offer.serial).unwrap_or(true) {
                 break None;
             }
-            let recall = rt.block_on(route(slot, async |id| {
+            let recall = rt.block_on(route(&client, slot, async |id| {
                 client.poll_recall(id, &holder, offer.serial).await
             }));
             match recall {
@@ -186,7 +187,7 @@ impl Prepared {
             // Close admission, then wait on the same CQ. Neither elapsed time
             // nor closing ingress can release an unmatched provider post.
             let (_, permit) = rt
-                .block_on(route(slot, async |id| {
+                .block_on(route(&client, slot, async |id| {
                     client.prepare_return(id, &holder, offer.serial).await
                 }))
                 .map_err(retained)?;

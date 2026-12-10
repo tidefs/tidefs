@@ -9,18 +9,41 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tidefs_delegation_rpc::authority::{LogPosition, Reservations};
+use tidefs_membership_epoch::{block_cutover::BlockVoting, MemberId};
+use crate::block_replacement::{self, Replacement};
 type Members = StoredMembership<u64, LogNode>;
 struct Applied {
     domain: Domain,
     last: Option<Id>,
     members: Members,
     learner_admission: Option<Id>,
+    voting: BlockVoting,
+    epoch: Nz,
+    replacement: Option<(Nz, Replacement)>,
     table: Reservations,
     volume: Option<volume::Volume>,
     filesystem: Option<filesystem_apply::Projection>,
     filesystem_member: Option<tidefs_local_member::FilesystemVoterMember>,
 }
 impl Applied {
+    fn held_learner(&self, hold: Nz) -> Option<(BlockLearner, LearnerFrontier)> {
+        if self.table.maintenance().hold != Some(hold) {
+            return None;
+        }
+        let LogNode::Learner(candidate) = self.members.membership().get_node(&block_learner::LEARNER)? else {
+            return None;
+        };
+        let id = self.last?;
+        let index = Nz::new(id.index)?;
+        if self.table.applied_index() != Some(index) {
+            return None;
+        }
+        Some((candidate.clone(), LearnerFrontier {
+            admission: Nz::new(self.learner_admission?.index)?, hold,
+            term: Nz::new(id.leader_id.term)?, index, root: self.volume.as_ref()?.root(),
+        }))
+    }
+
     fn read_grant(
         &self,
         offer: tidefs_delegation_rpc::GrantOffer,
@@ -59,6 +82,9 @@ impl Machine {
             last: None,
             members: Members::default(),
             learner_admission: None,
+            voting: BlockVoting::Original,
+            epoch: Nz::MIN,
+            replacement: None,
             table,
         })))
     }
@@ -79,12 +105,27 @@ impl Machine {
             let rec = match e.payload {
                 EntryPayload::Membership(m) => {
                     let slot = block_learner::LEARNER;
+                    let voting = block_replacement::voting_of(&m)
+                        .ok_or_else(|| failure(ErrorVerb::Write, "invalid voting sets"))?;
                     if let Some(old) = s.members.membership().get_node(&slot) {
                         if m.get_node(&slot) != Some(old) {
                             return Err(failure(ErrorVerb::Write, "learner identity changed"));
                         }
-                    } else if m.get_node(&slot).is_some() {
+                    } else if m.get_node(&slot).is_some() && voting == BlockVoting::Original {
                         s.learner_admission = Some(id);
+                    }
+                    if voting != s.voting {
+                        let allowed = s.replacement.as_ref().is_some_and(|(_, plan)| {
+                            s.voting.permits(voting, plan.seat)
+                                && s.table.maintenance().hold == Some(plan.ready.hold)
+                        });
+                        if !allowed {
+                            return Err(failure(ErrorVerb::Write, "membership change without exact held intent"));
+                        }
+                        s.epoch = Nz::new(id.index).and_then(|i| voting.epoch(i))
+                            .and_then(|e| Nz::new(e.0))
+                            .ok_or_else(|| failure(ErrorVerb::Write, "invalid membership epoch"))?;
+                        s.voting = voting;
                     }
                     s.members = Members::new(Some(id), m);
                     None
@@ -107,7 +148,24 @@ impl Machine {
                     index: Nz::new(id.index).unwrap(),
                     term: Nz::new(id.leader_id.term)
                         .ok_or_else(|| failure(ErrorVerb::Write, "zero term"))?,
-                    config: Nz::MIN,
+                    config: s.epoch,
+                };
+                let lock_hold = s.replacement.is_some() && !matches!(s.voting, BlockVoting::Successor(_));
+                let mut new_intent = None;
+                let replacement = if let Some(r) = rec.as_ref().filter(|r| r.payload.starts_with(block_replacement::MAGIC)) {
+                    let intent = Replacement::decode(&r.payload).map_err(|e| failure(ErrorVerb::Write, e))?;
+                    Some(if let Some((index, old)) = &s.replacement {
+                        if old == &intent { Decision::MaintenanceHeld(*index) } else { Decision::Stale }
+                    } else if s.voting == BlockVoting::Original
+                        && s.held_learner(intent.ready.hold).is_some_and(|(candidate, frontier)| intent.matches_candidate(&candidate) && frontier == intent.ready)
+                    {
+                        new_intent = Some(intent);
+                        Decision::MaintenanceHeld(pos.index)
+                    } else {
+                        Decision::Stale
+                    })
+                } else {
+                    None
                 };
                 let Applied {
                     domain,
@@ -122,7 +180,15 @@ impl Machine {
                 } else {
                     volume.as_ref().map_or(domain.root, volume::Volume::root)
                 };
-                if let Some((fs, record)) =
+                let decision = if let Some(decision) = replacement {
+                    table.apply_committed(pos, root, None)
+                        .map_err(|e| failure(ErrorVerb::Write, format_args!("invalid replacement position: {e:?}")))?;
+                    decision
+                } else if lock_hold && rec.as_ref().is_some_and(|r| ReservationCommand::is_maintenance_resume_payload(&r.payload)) {
+                    table.apply_committed(pos, root, None)
+                        .map_err(|e| failure(ErrorVerb::Write, format_args!("invalid locked hold position: {e:?}")))?;
+                    Decision::Busy
+                } else if let Some((fs, record)) =
                     filesystem.as_mut().zip(rec.as_ref()).filter(|(_, record)| {
                         filesystem_apply::RecordEdit::decode(domain, &record.payload).is_some()
                     })
@@ -165,7 +231,11 @@ impl Machine {
                             format_args!("invalid reservation apply: {e:?}"),
                         )
                     })?
+                };
+                if let Some(plan) = new_intent {
+                    s.replacement = Some((pos.index, plan));
                 }
+                decision
             };
             if let Some(volume) = &s.volume {
                 volume
@@ -192,22 +262,43 @@ impl Machine {
     }
 
     pub(super) fn learner_frontier(&self, hold: Nz) -> Option<(BlockLearner, LearnerFrontier)> {
+        self.0.try_lock().ok()?.held_learner(hold)
+    }
+
+    pub(super) fn replacement(&self) -> (BlockVoting, Option<(Nz, Replacement)>) {
+        let s = self.0.lock().unwrap();
+        (s.voting, s.replacement.clone())
+    }
+
+    pub(super) fn admitted_candidate_pin(&self) -> Option<[u8; 32]> {
         let s = self.0.try_lock().ok()?;
-        if s.table.maintenance().hold != Some(hold) {
-            return None;
-        }
+        s.replacement.as_ref()?;
         let LogNode::Learner(candidate) = s.members.membership().get_node(&block_learner::LEARNER)? else {
             return None;
         };
-        let id = s.last?;
-        let index = Nz::new(id.index)?;
-        if s.table.applied_index() != Some(index) {
-            return None;
-        }
-        Some((candidate.clone(), LearnerFrontier {
-            admission: Nz::new(s.learner_admission?.index)?, hold,
-            term: Nz::new(id.leader_id.term)?, index, root: s.volume.as_ref()?.root(),
-        }))
+        Some(candidate.pin)
+    }
+
+    pub(super) fn candidate_can_lead(&self) -> bool {
+        self.0.try_lock().is_ok_and(|s| matches!(s.voting, BlockVoting::Successor(_)))
+    }
+
+    pub(super) fn candidate_can_vote(&self) -> bool {
+        self.0.try_lock().is_ok_and(|s| s.voting != BlockVoting::Original)
+    }
+
+    pub(super) fn published_replacement(&self) -> Option<(Nz, Replacement)> {
+        let s = self.0.lock().unwrap();
+        matches!(s.voting, BlockVoting::Successor(_)).then(|| s.replacement.clone()).flatten()
+    }
+
+    pub(super) fn retired_voter(&self, slot: u64) -> bool {
+        matches!(self.0.lock().unwrap().voting, BlockVoting::Successor(r) if r.retiring().0 == slot)
+    }
+
+    pub(super) fn holds_service(&self, slot: u64) -> bool {
+        // Static non-block profiles still use the original set.
+        self.0.lock().unwrap().voting.holds_service(MemberId(slot))
     }
 
     pub(super) fn bind_filesystem(&self, member: tidefs_local_member::FilesystemVoterMember) {
