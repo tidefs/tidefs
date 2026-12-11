@@ -2174,6 +2174,17 @@ mod prior_manifest_tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn signed_serial_rebake_reopens_only_the_selected_filesystem_root() {
+        signed_serial_rebake_cold_open(false);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn signed_serial_rebake_cold_open_refuses_late_inherited_damage() {
+        signed_serial_rebake_cold_open(true);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn signed_serial_rebake_cold_open(damage_after_validation: bool) {
         use std::os::unix::fs::FileExt;
 
         use crate::content::MountedContentReadAuthority;
@@ -2227,7 +2238,7 @@ mod prior_manifest_tests {
                 log_device_device_path: None, recovery_policy: RecoveryPolicy::ReadOnly,
                 block_devices: Some(&devices),
             },
-        ).unwrap()
+        )
         };
         let mut primary = open(RecoveryPolicy::default());
         primary
@@ -2430,7 +2441,7 @@ mod prior_manifest_tests {
         primary.into_inner().close_mounted().unwrap();
 
         // Normal read-only recovery ignores the durable but unselected root.
-        let fs = open_child_read_only();
+        let fs = open_child_read_only().unwrap();
         assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
         assert_eq!(
             fs.pool_runtime().load_root_reference(staged).unwrap(),
@@ -2482,7 +2493,7 @@ mod prior_manifest_tests {
                 .any(Option::is_some)
         };
         assert!(has_view());
-        child
+        let late_damage = child
             .scoped_file_change(false, |owner| {
                 assert!(!has_view(), "withdraw before publishing the root");
                 assert_eq!(owner.mounted_mutation_quiescence_failure(), None);
@@ -2602,7 +2613,18 @@ mod prior_manifest_tests {
                 member.sync_data().unwrap();
                 let mut remaining = exact_grant;
                 let validated = Validated::read(runtime, &current, &ready, auth, &mut remaining)?;
+                let late_damage = if damage_after_validation {
+                    let birth = runtime.pool().raw_receipt_identity(DeviceIoClass::Data, inherited_chunk);
+                    assert!(birth.is_some());
+                    member.write_all_at(&[old[0] ^ 1], inherited.payload_offset).unwrap();
+                    member.sync_data().unwrap();
+                    assert_eq!(runtime.pool().raw_receipt_identity(DeviceIoClass::Data, inherited_chunk), birth);
+                    Some((inherited.payload_offset, old))
+                } else {
+                    None
+                };
                 assert!(validated.select(runtime)?);
+                assert_eq!(runtime.dataset_root(id), Some(&staged));
                 // Install only this fixture's inode, generation, and exact new
                 // metadata writes. Leave lifecycle, accounting, and sibling state alone.
                 owner.filesystem.state.generation = next.generation;
@@ -2615,40 +2637,45 @@ mod prior_manifest_tests {
                     &prepared.writes.directories,
                     &prepared.writes.extent_maps,
                 )?;
-                Ok(())
+                Ok(late_damage)
             })
             .unwrap();
         assert!(child
             .read_open_range(inode, 9, 1, offset, len)
             .unwrap()
             .is_none());
-        let plan =
-            MemberReadPlan::prepare_detached(old_read.0, keyspace, inode, &old_read.1, offset, len)
-                .unwrap()
-                .expect("admitted old mapping still readable");
-        assert_eq!(plan.read(None).unwrap().unwrap(), read_expected);
-        assert_eq!(child.borrow().stat("/data").unwrap(), new_inode);
-        assert_eq!(child.borrow().read_file("/data").unwrap(), expected);
-        child.publish_open_read(inode, 9, 1);
-        assert_eq!(
-            child
-                .open_file_reads
-                .lock()
-                .unwrap()
-                .iter()
-                .flatten()
-                .next()
-                .unwrap()
-                .record,
-            new_inode
-        );
-        assert_eq!(
-            child
-                .read_open_range(inode, 9, 1, offset, len)
-                .unwrap()
-                .unwrap(),
-            read_expected
-        );
+        if damage_after_validation {
+            // Do not hand out a live view of the intentionally damaged file.
+            drop(old_read);
+        } else {
+            let plan =
+                MemberReadPlan::prepare_detached(old_read.0, keyspace, inode, &old_read.1, offset, len)
+                    .unwrap()
+                    .expect("admitted old mapping still readable");
+            assert_eq!(plan.read(None).unwrap().unwrap(), read_expected);
+            assert_eq!(child.borrow().stat("/data").unwrap(), new_inode);
+            assert_eq!(child.borrow().read_file("/data").unwrap(), expected);
+            child.publish_open_read(inode, 9, 1);
+            assert_eq!(
+                child
+                    .open_file_reads
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .flatten()
+                    .next()
+                    .unwrap()
+                    .record,
+                new_inode
+            );
+            assert_eq!(
+                child
+                    .read_open_range(inode, 9, 1, offset, len)
+                    .unwrap()
+                    .unwrap(),
+                read_expected
+            );
+        }
         {
             let mut owner = primary.borrow_mut();
             assert_eq!(
@@ -2661,7 +2688,29 @@ mod prior_manifest_tests {
         }
         primary.detach_filesystem(child).unwrap();
         primary.into_inner().close_mounted().unwrap();
-        let fs = open_child_read_only();
+        if let Some((offset, original)) = late_damage {
+            // A fresh Pool import still selects the new typed root, but
+            // named filesystem recovery must reread the inherited chunk.
+            let cold = open(RecoveryPolicy::ReadOnly);
+            let runtime = cold.pool_runtime();
+            assert_eq!(runtime.dataset_root(id), Some(&staged));
+            assert_eq!(runtime.load_root_reference(staged).unwrap(), bytes);
+            let frontier = runtime.pool().raw_member_next_records();
+            drop(cold);
+            let error = open_child_read_only().err().expect("damaged selected filesystem must refuse cold open");
+            assert!(matches!(error, FileSystemError::Store(StoreError::InvalidOptions {
+                reason: "strict read could not read every replicated placement target",
+            })), "unexpected cold open error: {error:?}");
+
+            // Repair only the deliberately flipped byte. The same canonical
+            // root, receipt and frontier must now reopen without republishing.
+            let member = std::fs::OpenOptions::new().write(true).open(&devices[0]).unwrap();
+            member.write_all_at(&original, offset).unwrap();
+            member.sync_data().unwrap();
+            let restored = open_child_read_only().unwrap();
+            assert_eq!(restored.pool_runtime().pool().raw_member_next_records(), frontier);
+        }
+        let fs = open_child_read_only().unwrap();
         let runtime = fs.pool_runtime();
         assert_eq!(runtime.dataset_root(id), Some(&staged));
         assert_eq!(fs.stat("/data").unwrap(), new_inode);
