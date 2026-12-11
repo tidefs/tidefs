@@ -66,3 +66,26 @@ Theorem mirrored_volume_growth_leaves_workspace left right pending edit frames u
   n <= unwritten -> n <= limit ->
   pending + edit + frames + n <= left /\ pending + edit + frames + n <= right.
 Proof. unfold conversion_workspace; lia. Qed.
+
+(* The extent map records a reservation; writeback records pending file data.
+   At any offset, reserving a hole leaves prior dirty data alone, even if a
+   larger fallocate request spans both a hole and a buffered write. *)
+Inductive range_update := reserve_hole | write_data (first last : nat).
+Fixpoint pending_at (p : nat) (updates : list range_update) (dirty : bool) :=
+  match updates with
+  | nil => dirty
+  | cons reserve_hole rest => pending_at p rest dirty
+  | cons (write_data lo hi) rest =>
+      pending_at p rest (orb dirty (andb (lo <=? p) (p <? hi)))
+  end.
+Theorem only_payload_creates_writeback p updates dirty :
+  pending_at p updates dirty =
+  orb dirty (List.existsb (fun u => match u with
+    | reserve_hole => false | write_data lo hi => (lo <=? p) && (p <? hi) end)%bool updates).
+Proof.
+  revert dirty. induction updates as [|[|lo hi] rest IH]; intro dirty; simpl.
+  - now destruct dirty.
+  - apply IH.
+  - rewrite IH. now destruct dirty, (lo <=? p), (p <? hi).
+Qed.
+Print Assumptions only_payload_creates_writeback.

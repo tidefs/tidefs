@@ -13400,18 +13400,7 @@ impl PoolDatasetOwner {
                     self.filesystem.commit_group.current_commit_group().0,
                 );
             }
-            // Capacity reservation was committed inline before fallocate.
-            // Later fallocate errors roll back through the mutation snapshot.
-            {
-                let mut tracker = self
-                    .filesystem
-                    .writeback_range_tracker
-                    .lock()
-                    .expect("locked");
-                for (range_offset, range_length) in &reservation_ranges {
-                    tracker.mark_dirty(inode_id, *range_offset, *range_length);
-                }
-            }
+            // UNWRITTEN changes the extent map, not the set of buffered file bytes.
             self.filesystem.state.dirty_extent_maps.insert(inode_id);
         }
         let committed = self.committed_inode_record(inode_id)?;
@@ -13574,18 +13563,6 @@ impl PoolDatasetOwner {
                 .state
                 .space_accounting
                 .accumulate_delta(SpaceDelta::new_reservation(reserve_bytes));
-            // Capacity reservation was committed inline before the operation.
-            // Statfs derivation reflects the committed bytes.
-            {
-                let mut tracker = self
-                    .filesystem
-                    .writeback_range_tracker
-                    .lock()
-                    .expect("locked");
-                for (range_offset, range_length) in &reservation_ranges {
-                    tracker.mark_dirty(inode_id, *range_offset, *range_length);
-                }
-            }
             self.filesystem.state.dirty_extent_maps.insert(inode_id);
         }
         let result = if reserve_bytes > 0 {
