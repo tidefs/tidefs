@@ -27685,11 +27685,22 @@ look for ways to avoid repeated reads without reading more unneeded sectors
 or changing corruption refusal. Comparison log SHA-256:
 `9ab94c9de0d7dbf360dcf29eeb0f2ee642af4027b0b732c1ce12fa51dc0b56d6`.
 
-**Taken — snajpagent, detach one level-zero standalone volume map read.**
-Use an exact published read pin and verify fresh bytes. Preserve the old
-read on refusal; validate sibling progress for data and holes on Linux.
+**Clean standalone named ublk reads verify a small level-zero map off-owner.**
+The export pins the exact node and receipt for a fresh read. Before using
+its child or returning zeros for an absent leaf, the owner rechecks the
+import and map birth. Any refusal uses the original read path. No decoded
+node survives the request. Leaf I/O still holds the owner; deeper maps,
+mounted reads, and clustered reads are unchanged.
 
-**Standalone named ublk holds the Pool while it reads the volume map.**
+On Linux `7.0.0-44-generic`, a sibling finished during the map hold for
+both a 32 KiB populated read and a 4 KiB hole. The control waited. Both
+builds refused warmed map damage without changing the caller buffer and
+returned exact bytes after restoration and reopen. The traced 32 KiB
+read stayed at seven member reads and 68,415 bytes. The [carrier results](../validation/standalone-volume-read-progress/README.md#hold-the-volume-map)
+show slightly higher median p95 and noisy throughput; this fixes sibling
+progress, not the OpenZFS gap.
+
+**Before the map handoff, the map read held the Pool.**
 On Linux `7.0.0-44-generic`, a sibling read waited while the primary read
 held the exact map node. This happened for a 32 KiB populated read and
 for a 4 KiB hole in an absent leaf. The sibling finished during receipt

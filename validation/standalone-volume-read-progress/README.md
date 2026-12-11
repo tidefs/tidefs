@@ -42,15 +42,32 @@ writes during the hold or mounted and clustered carriers.
 Use `--hold-volume-map --primary-blocks 8` to hold the map for a populated
 32 KiB request. Use `--hold-volume-map --absent-leaf` for a 4 KiB read of
 a hole in the next leaf. The fixture follows the seeded allocation's key
-back through its leaf to the exact primary map. On the integrated CLI
-below, both runs wait for the primary before the sibling can complete;
-run without `--require-overlap`. The receipt and payload controls still
-allow overlap. Each map run also warms both paths, damages the primary
-map, and requires both reads to fail without touching the read buffer.
-Both must return exact bytes or zeros again after restoring the map.
+back through its leaf to the exact primary map. Use `--require-overlap`
+on the fixed build and omit it on the control. The receipt and payload
+controls still allow overlap. Each map run warms both paths, damages the
+primary map, and requires both reads to fail without touching the read
+buffer. Both return exact bytes or zeros again after restoration.
 
-Map-hold log SHA-256:
-`b85c466af249634f8b1777e0dc8dc60a96f139ca16dbb7a63aa2007ba9768b6d`.
+Three rotated timing orders checked 4,096 warm direct reads per size
+and arm on Linux `7.0.0-44-generic`, using the same workload and OpenZFS
+2.4.1 kernel reference as the range comparison below. A separate 32 KiB
+trace counted seven member reads and 68,415 bytes on both builds.
+
+| Arm | 4 KiB IOPS / p95 | 32 KiB IOPS / p95 |
+| --- | ---: | ---: |
+| Range-only control | 1,813 / 0.590 ms | 1,769 / 0.594 ms |
+| Level-zero map handoff | 1,901 / 0.610 ms | 1,757 / 0.606 ms |
+| OpenZFS zvol | 9,545 / 0.112 ms | 7,404 / 0.132 ms |
+
+Throughput variation exceeded the 5% noise allowance. These results
+show sibling progress during the hold, not an uncontended speedup or
+parity. Leaf I/O still holds the owner on populated reads.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Control CLI, `tidefs/tidefs@fbd5c3b58` | `30c7ea64c590798f73a710ada33042aa72fe09c1c25d2e366f60050fe34d4a8e` |
+| Tested CLI, `tidefs/tidefs@d2c217338` | `41c227272776b6ee37502e6741dac852411fce1be692a0c932fea894822e6b99` |
+| Linux carrier and timing log | `1e23d7b1328f81a8f1cd9144bf00681e8ca262618e23ef9d7ec072dfd62117ee` |
 
 ## Matched standalone range read
 
