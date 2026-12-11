@@ -12349,6 +12349,13 @@ VM cut; a boot without either built-in ublk or the module correctly fails
 before exercising the volume. A positive run on the pinned kernel remains
 outstanding.
 
+**Taken — release integration (b851), native VFS contiguous frame write trial.**
+Compare a single bounded lower-file transfer for the five staged edit
+frames against the current per-frame I/O. Preserve whole-run exact
+readback, dependency sync, and ordered descriptor confirmation. Check a
+partial lower write and cold recovery; do not change native block, other
+callers, or the on-media layout.
+
 ### M3/M7: reserving ext4 member space does not remove a flush
 
 Keep sparse creation. The installed comparison at `tidefs/tidefs@1b6d6ce14`
