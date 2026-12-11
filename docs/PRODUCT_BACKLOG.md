@@ -31611,6 +31611,13 @@ member; ublk reopen still verified all 2,048 blocks of the seed.
 127 catalog and 104 Pool runtime unit tests passed. Guest evidence manifest
 SHA-256: `052dc71eada6599f698e77982662dbd832a9397483fdcae329882a78d9c7656b`.
 
+**Taken — session b851, M3 ordinary native singleton write handback:**
+start with one aligned native write and a flush, then reopen the same
+exported Pool through named ublk. Reuse shared volume graph encoding and
+Store receipt publication rules; do not route native I/O to userspace.
+Refuse another writer, insufficient append space, and an unverifiable
+lower commit. Neither clustered writers nor allocator changes are in scope.
+
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader
 checks the selected descriptor and inventory before applying the bounded
@@ -31630,6 +31637,12 @@ model assumes that the decoder supplies exact images and row evidence.
 Guest manifests (SHA-256): baseline
 `f5acc7f7e319a5a8d9cc20535c35fe7e978c004f3db3e067d6190a865e4ac633`,
 candidate `c4b87f5bbf1a9a32a2a4a99fcad128c988ace3fc616e46a3fd87a200a3f6e771`.
+
+The offline install from master at `23ecb78f8` repeated all four checkpoint
+handoff boots, the 12 clean-genesis and refusal boots, and the canonical
+write handback on Linux 7.0 KVM. The native reader and ublk control left
+identical complete member images. Manifest SHA-256:
+`becbafb600ad180fe20facee1822083ab3b0485dbf8ce173a3d8e4bf1101d2d8`.
 
 **Landed — read-only native block export of a clean ordinary named volume.**
 The module follows the selected Pool root and shared sparse radix format on
