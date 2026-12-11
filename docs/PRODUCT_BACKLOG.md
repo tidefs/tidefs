@@ -13900,6 +13900,12 @@ data without retention. After the source returned, quorum still reported
 the exact lost reader grant and refused a distinct writer. The clean-return
 control also passed. No runtime, cluster budget, or fencing policy changed.
 
+**Taken — Pool cache delivery, separate auxiliary NVMe rehearsal:** exercise
+canonical Linux ublk with the auxiliary pack directory on a disposable,
+emulated NVMe namespace and the member on a separate device. Check exact
+fallback after controller loss and a cold reopen without the tier. This
+does not claim physical flash, a performance result, or new placement policy.
+
 **Shipped — recheck the admitted auxiliary quota owner before create and link.**
 On Linux ublk with ext4 quotas, changing the owner marker after anonymous
 sync left the pack unnamed and released its charge. Removing the marker
