@@ -8548,6 +8548,11 @@ conservative binding rule, not a bounded executor or all valid layouts.
 Trace summary SHA-256:
 `8265bef01a87953c5cb7ca5c076c517480d14162edbb7415047c94634da7a343`.
 
+**Taken — snajpagent, signed rebake dependency sync failure:** inject a
+failure at the ordinary publisher's first member barrier after the tail
+write. Check the live result and fresh signed reopen. Do not change the
+detached body provider or bounded executor.
+
 Source audit (`tidefs/tidefs@a4228e881`) found that the ordinary signed
 rebake publisher cannot enforce a full device-work quote. Its two full
 Pool seals can perform pending Store work, its strict predecessor read
