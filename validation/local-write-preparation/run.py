@@ -52,6 +52,7 @@ APPENDS = ("append-aligned", "append-unaligned", "append-unaligned-crossing", "a
 APPEND_BYTES = CHILD[:64 << 10]
 DISJOINT_EXTENSIONS = ("extend-disjoint", "extend-disjoint-partial")
 MIXED_EXTENSIONS = ("extend-mixed", "extend-mixed-partial", "extend-mixed-two-partial")
+ALIGNED_CROSSINGS = ("extend-aligned-crossing", "extend-aligned-crossing-earlier")
 TAIL_EXTENSIONS = ("extend-tail", "extend-tail-partial")
 SHORT_TAIL_GROWTH = ("extend-tail-gap", "extend-tail-gap-next-chunk",
                      "extend-tail-gap-skip-chunk", "extend-tail-gap-skip-two",
@@ -63,7 +64,8 @@ SHORT_TAIL_GROWTH = ("extend-tail-gap", "extend-tail-gap-next-chunk",
                      "extend-tail-earlier-full", "extend-tail-earlier-partial")
 SUFFIX_EXTENSIONS = ("extend-suffix", "extend-suffix-over-limit")
 EXTENSIONS = ("extend-sparse", "extend-sparse-unaligned", *DISJOINT_EXTENSIONS,
-              *MIXED_EXTENSIONS, *TAIL_EXTENSIONS, *SHORT_TAIL_GROWTH, *SUFFIX_EXTENSIONS, "extend-shared-chunk")
+              *MIXED_EXTENSIONS, *ALIGNED_CROSSINGS, *TAIL_EXTENSIONS, *SHORT_TAIL_GROWTH,
+              *SUFFIX_EXTENSIONS, "extend-shared-chunk")
 EXTENSION_START = 2 << 20
 LARGE_OVERWRITES = ("overwrite-large-chunk", "overwrite-large-full", "overwrite-disjoint",
                     "overwrite-disjoint-unaligned")
@@ -187,6 +189,9 @@ def extension(shape):
         start = (128 if shape == "extend-mixed" else 160) << 10
         earlier = [(32 << 10, CHILD[32 << 10:64 << 10])] if shape == "extend-mixed-two-partial" else []
         return [*earlier, (start, CHILD[start:256 << 10]), tail]
+    if shape in ALIGNED_CROSSINGS:
+        start = (352 if shape == "extend-aligned-crossing" else 224) << 10
+        return [(start, CHILD[:(448 << 10) - start])]
     if shape in DISJOINT_EXTENSIONS:
         length = (128 if shape == "extend-disjoint" else 64) << 10
         return [(1 << 20, CHILD[:length]), tail]
@@ -619,14 +624,17 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                     expected[offset:offset + len(data)] = data
                 with child_path.open("rb", buffering=0) as f:
                     assert f.read() == expected
-                    hole_start = 512 << 10
-                    assert os.lseek(f.fileno(), hole_start, os.SEEK_HOLE) == hole_start
-                    first_extension = next(offset for offset, _ in extents if offset >= len(previous))
-                    next_data = os.lseek(f.fileno(), hole_start, os.SEEK_DATA)
-                    if shape in SUFFIX_EXTENSIONS or shape == "extend-shared-chunk":
-                        assert EXTENSION_START <= next_data <= first_extension
+                    if shape in ALIGNED_CROSSINGS:
+                        assert os.lseek(f.fileno(), 0, os.SEEK_HOLE) == len(expected)
                     else:
-                        assert next_data == first_extension
+                        hole_start = 512 << 10
+                        assert os.lseek(f.fileno(), hole_start, os.SEEK_HOLE) == hole_start
+                        first_extension = next(offset for offset, _ in extents if offset >= len(previous))
+                        next_data = os.lseek(f.fileno(), hole_start, os.SEEK_DATA)
+                        if shape in SUFFIX_EXTENSIONS or shape == "extend-shared-chunk":
+                            assert EXTENSION_START <= next_data <= first_extension
+                        else:
+                            assert next_data == first_extension
                     if shape in DISJOINT_EXTENSIONS:
                         hole_start = (1 << 20) + (128 << 10)
                         assert os.lseek(f.fileno(), hole_start, os.SEEK_HOLE) == hole_start
@@ -734,7 +742,8 @@ if __name__ == "__main__":
             if not args.member_read_gate or args.mode not in ("serial", "overlap") or args.extents not in (
                 *INTERIOR_OVERWRITES, *INTERIOR_HOLES, *MANIFEST_OVERWRITES,
                 "overwrite-chunk", "overwrite-disjoint", *REGROWTH,
-                *APPENDS, *SHORT_TAIL_GROWTH, *MIXED_EXTENSIONS, "extend-sparse", "extend-suffix-over-limit",
+                *APPENDS, *SHORT_TAIL_GROWTH, *MIXED_EXTENSIONS, *ALIGNED_CROSSINGS,
+                "extend-sparse", "extend-suffix-over-limit",
             ):
                 parser.error("--manifest-gate requires --member-read-gate, serial or overlap, and a supported write shape")
         elif args.member_read_gate and (args.mode not in ("serial", "overlap")

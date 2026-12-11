@@ -143,6 +143,11 @@ and the sparse gap. With `--member-read-gate` and `--manifest-gate first`,
 partial old chunk plus a sparse extension. Use `serial` on the baseline and
 `overlap` on the candidate. `serial --extents extend-mixed-two-partial`
 adds a second partial old chunk and still waits.
+With the same gate, `extend-aligned-crossing` is one contiguous write
+starting in the last full old chunk and ending past EOF. Use `serial` on
+the baseline and `overlap` on the candidate. `extend-aligned-crossing-earlier`
+starts one chunk earlier and must still wait. Reopen checks exact bytes and
+that neither write creates a hole.
 Use `--extents extend-tail` with `serial` on the baseline and `overlap` on
 the candidate to replace a short predecessor tail with a full chunk and
 add new data beyond a hole. `serial --extents extend-tail-partial` leaves
