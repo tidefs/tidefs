@@ -53,19 +53,32 @@ Theorem chosen_relocation_improves_credit old new copied floor ratio :
   floor <= new /\ old < new /\ ratio * copied < new - old.
 Proof. unfold justified; lia. Qed.
 
-(* Under exhaustion the old layout and a cheaper direct transition offer
-   no ordinary Data credit. A bounded pressure copy can restore a minimum
-   slice without spending reserve or counting the stop as credit. This is
-   a scheduling decision; pack safety and selector durability are unchanged. *)
+(* With exact retirement on the initial exhausted layout, a direct
+   transition below the existing minimum useful Data window is not a
+   reason to suppress a bounded pressure copy. The stop and reserve do
+   not move. This is placement policy, not admission of a request. *)
 Definition data_credit reserve stop window := window - (reserve + stop).
-Definition pressure_repack old direct new copied reserve stop minimum copy_max :=
-  old <= reserve + stop /\ direct <= reserve + stop /\
-  0 < minimum /\ minimum <= data_credit reserve stop new /\ copied <= copy_max.
+Definition pressure_repack initial retired old direct new copied reserve stop minimum copy_max :=
+  initial = true /\ retired = true /\ old <= reserve + stop /\
+  0 < minimum /\ data_credit reserve stop direct < minimum /\
+  minimum <= data_credit reserve stop new /\ copied <= copy_max.
 
-Theorem pressure_repack_restores_credit old direct new copied reserve stop minimum copy_max :
-  pressure_repack old direct new copied reserve stop minimum copy_max ->
-  data_credit reserve stop old = 0 /\ data_credit reserve stop direct = 0 /\
-  reserve + stop + minimum <= new /\ old < new /\ copied <= copy_max.
+Theorem pressure_repack_restores_credit initial retired old direct new copied reserve stop minimum copy_max :
+  pressure_repack initial retired old direct new copied reserve stop minimum copy_max ->
+  data_credit reserve stop old = 0 /\ reserve + stop + minimum <= new /\
+  direct < new /\ old < new /\ copied <= copy_max.
 Proof. unfold pressure_repack, data_credit. lia. Qed.
 
+Theorem pressure_repack_refuses_useful_direct initial retired old direct new copied reserve stop minimum copy_max :
+  minimum <= data_credit reserve stop direct ->
+  ~ pressure_repack initial retired old direct new copied reserve stop minimum copy_max.
+Proof. unfold pressure_repack. lia. Qed.
+
+Theorem pressure_repack_is_initial_and_requires_retirement initial retired old direct new copied reserve stop minimum copy_max :
+  pressure_repack initial retired old direct new copied reserve stop minimum copy_max ->
+  initial = true /\ retired = true.
+Proof. unfold pressure_repack. tauto. Qed.
+
 Print Assumptions pressure_repack_restores_credit.
+Print Assumptions pressure_repack_refuses_useful_direct.
+Print Assumptions pressure_repack_is_initial_and_requires_retirement.
