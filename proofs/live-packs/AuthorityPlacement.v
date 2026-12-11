@@ -169,6 +169,26 @@ Proof. reflexivity. Qed.
 Print Assumptions no_writable_pin_after_stage_link.
 Print Assumptions stage_reopen_failure_gives_no_custody.
 
+(* The same cut can be retried with another group. The create-time header
+   commits to its ordered complete body under the existing digest assumption.
+   A new group bypasses reuse, not the existing custody or reachability checks. *)
+Definition stage_obsolete same_cut same_header unlinked :=
+  negb same_cut || negb same_header || unlinked.
+
+Theorem same_cut_new_group_is_obsolete unlinked :
+  stage_obsolete true false unlinked = true.
+Proof. reflexivity. Qed.
+
+Theorem unchanged_linked_stage_is_retryable :
+  stage_obsolete true true false = false.
+Proof. reflexivity. Qed.
+
+Inductive stage_fact := NewCut | NewHeader | PendingUnlink.
+Definition stage_checks := [NewCut; NewHeader; PendingUnlink].
+Definition stage_fact_name c :=
+  match c with NewCut => "!same_cut" | NewHeader => "!same_header" | PendingUnlink => "unlinked" end.
+Redirect "authority_stage_obsolete" Eval vm_compute in (concat " || " (map stage_fact_name stage_checks)).
+
 (* A stage is not a placement. Failed promotion or preparation retains
    cleanup custody only for an inode created by
    this writer. The stage and final names are
@@ -188,6 +208,13 @@ Theorem failed_stage_sync_retains_custody owned stale_or_pending local unmarked 
   clear_stage owned stale_or_pending local unmarked destination_absent exact false = false.
 Proof. unfold clear_stage; apply andb_false_r. Qed.
 
+Theorem new_group_cannot_clear_a_marked_slot owned same_cut same_header unlinked local absent exact synced :
+  clear_stage owned (stage_obsolete same_cut same_header unlinked) local false absent exact synced = false.
+Proof. unfold clear_stage. destruct (_ && _ && local); reflexivity. Qed.
+
+Print Assumptions same_cut_new_group_is_obsolete.
+Print Assumptions unchanged_linked_stage_is_retryable.
+Print Assumptions new_group_cannot_clear_a_marked_slot.
 Print Assumptions no_inherited_or_substituted_stage_cleanup.
 Print Assumptions failed_stage_sync_retains_custody.
 
