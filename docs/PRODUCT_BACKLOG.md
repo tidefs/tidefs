@@ -348,15 +348,38 @@ clone, mirror, or physical power-loss evidence.
 | Candidate evidence SHA-256 | `2a7a44ebbb15e2a689d473569e4f2ab3903f385894f7c26b21d65c88ce6d1b75` |
 | Negative-control evidence SHA-256 | `c6e9c56f8079dbc752dcde89a5fdc3e7c29de66c4291f17597639b6e1d1ed866` |
 
-**Taken — session six, preserve ordinary ublk `BLKZEROOUT` mappings.**
-On installed `43968d2ac`, a Linux `BLKZEROOUT` with `fdatasync` made a mapped
-volume tail shrinkable after a clean detach and reopen, just as `BLKDISCARD`
-did. Keep holes unallocated and preserve existing mappings when Linux says
-not to unmap. Use the existing Pool dirty admission, flush, and resize
-rules. Exercise the named ublk device under the FUSE Pool owner and the
-standalone owner; distinguish zeroout from a subsequent explicit discard
-and verify exact bytes after cold reopen. Canonical and native modes, the
-media format, and ordinary zero-data write policy are outside this slice.
+**Ordinary named ublk zeroout preserves mapped blocks.**
+`5c1bfc7d1` routes Linux no-unmap zeroout through the common sparse leaf
+planner. The live edit takes precedence over the committed mapping: an
+already-mapped block gets zero bytes, while a hole remains a hole. Explicit
+discard and ordinary zero-data writes retain their prior behavior. The checked
+`NamedZeroout` model covers mapping preservation and refusal before selection;
+the Linux tests exercise the ioctl and existing durability path.
+
+The exact default Nix install from `6931c17317bffcd26d95b3891aedbca6b1a1e037`
+passed on Linux `7.0.0-44-generic`. The standalone
+[`--ordinary-ublk-map` gate](../validation/power-cut/README.md#mixed-low-space-refusal-and-reopen)
+cut QEMU after a synced grow and again after cross-leaf `BLKZEROOUT` plus
+`fdatasync`. A fresh guest recovered the zero bytes, shrank away only the
+adjacent hole, refused shrink over the zeroed mappings without writing to
+the member, and then allowed shrink after explicit discard. Snapshot rollback
+restored the original data. The old installed `43968d2ac` passed both cut
+points but incorrectly allowed shrink over the zeroed mappings after reboot.
+The [mounted fixture](../validation/local-volume-shrink/README.md) passed for
+a partial chunk and across the 256 MiB boundary. A separate FUSE-owned ublk
+run on two virtio block members passed clean detach/reopen and the same
+zeroout refusal without changing either member, then shrank after discard.
+These are Linux shutdown and VM-cut results, not physical power-loss or
+throughput qualification. Clustered and native modes are unchanged.
+
+| Installed evidence | SHA-256 |
+| --- | --- |
+| Source archive | `f4c163a2237d0cbcfc7439f0742b84639ec69efbfdd91e2ad7602d38baca4780` |
+| CLI | `c18459b8b14c1cd0831d1eb49d5bb4cc5beeea95190d43554a88831a44815aa9` |
+| Standalone post-cut console | `e4ad21780f14e6f245d5e534afb29a1b62dcd00b28e01bc7b6fcc29472dec932` |
+| Mounted partial/radix log | `b8c8910e0eac224ed3623f046547a892aedf7465ea442989f5adb1af04017f74` |
+| Mounted mirror console | `c2481d0d0c67fb91fef7e429627544b51ce8a3066031d3cfad837e41b01522cd` |
+| Old post-cut refusal control console | `4b24f2dcf1f0b2b7929011e300fc11fa6c35ee02e288ab4cf7744a4b47613d5f` |
 
 **Local named-volume shrink refuses mapped tail blocks.** Installed
 `tidefs/tidefs@646542a77ea94cfcac8989d39f3d2120f09e0f71` truncated synced
