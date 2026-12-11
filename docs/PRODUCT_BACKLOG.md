@@ -26022,6 +26022,13 @@ comparison. The owner drained and removed the ublk device. No runtime or
 durability contract changed. Evidence SHA-256:
 `0a62f28194dd7ce9b1b2ce0fe403f8ad1f4a75e2c697a2da7c3bfd01705c4efc`.
 
+**Taken — live-packs delivery, canonical replayable ublk intent read failure.**
+After an acknowledged write and guest loss, test a localized media read
+error on one exact-current intent copy. Writable recovery may use the
+matching mate only after a stable, exact repair; no evidence or failed
+repair must refuse before replay. Scope excludes ordinary named Pool
+intent arenas, the held writer, native admission and disk layout.
+
 **Replayable writes and local pack publication passed the same guest cuts.**
 The Linux `7.0.0-44-generic` CLI and test build `12068e62cdc1` (the runtime
 and fixture landed at `1c09cd182`) passed all seven replayable ublk cases
