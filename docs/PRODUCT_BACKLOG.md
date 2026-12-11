@@ -10126,9 +10126,16 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
-**Taken — snajpagent, reuse the fresh selector barrier for serial rebake.**
-Carry the ordinary Pool publisher's result through serial replacement.
-Check cold reopen without a trailing sync and retain the full-sync fallback.
+**Serial rebake reuses the fresh selector barrier on a quiet raw singleton.**
+The Pool must verify that this publication's selector covers the final
+barrier; otherwise the owner still runs the full sync. In two matched
+Linux loop-device pairs, reuse removed one duplicate 288-byte read and
+the trailing member `fsync`. All other observed member calls matched.
+Cold reopen found the exact successor and retained the snapshot. The
+injected completion error still required reopen. This checks member
+submissions, not throughput, power loss, or bounded async publication.
+Trace summary SHA-256:
+`4b5526e4dea0c02d7ef696fb3c93a8f89a546be48a6634ede34ab8fe6529324e`.
 
 **Serial rebake reports why selection stopped.** The same owner's stale
 capture refused before any member read and kept the full final-read reserve.
