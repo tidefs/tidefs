@@ -25761,7 +25761,7 @@ gate remains unmet. The raw-release handoff archive
 all nine latency vectors (SHA-256
 `b5764928e299f48a01d12da2e501943f0133c3f7b2db8edc4e5c547104a7be89`).
 
-**Taken — session three, select raw file retirement before the first large serial drain.**
+**Not shipped — make the first mounted raw file-retirement checkpoint due earlier.**
 The traced `f81ff346b` Strict FUSE build reproduced overwrite 314 on the
 same 512 MiB Linux loop fixture. `fsync` took 625.3 ms: 312.2 ms in the
 foreground drain (100.4 ms walking protected roots, 196.1 ms in 15
@@ -25772,13 +25772,22 @@ phases. An earlier traced `825d9dbed` run spent 258.8 of 536.8 ms in the
 same drain. Both runs recovered exact bytes after clean reopen. This
 isolates work on the request path, not a physical-media or crash result.
 
-Try selecting the existing file-retirement checkpoint with pending debt
-while the initial append tail still has room, before it takes the large
-serial drain to make a checkpoint due. Keep every protection, receipt,
-fit, read-pin and selector check; a declined plan must not erase debt or
-grant append credit. Prove a meaningful reduction in stalls on the same
-carrier, sustained reuse and exact recovery before keeping any runtime
-change. This is separate from shared-read admission or native block work.
+The trial allowed a nominated file batch to attempt the first raw
+checkpoint at half of the append window, even without retired births.
+All 512 writes and exact clean reopen passed. Overwrite 314 fell to
+9.7 ms, and the maximum `fsync` fell from 625.3 to 272.0 ms, but the
+same trace saw 69 checkpoint attempts versus 7, and only 3 installation
+calls versus 6. Throughput fell from 65.146 to 42.388 MiB/s and p95 rose
+from 15.485 to 96.132 ms. These are single traced runs, not a new OpenZFS
+comparison or crash qualification. The runtime change was reverted.
+The handoff `linux-fuse-overwrite-314-traces.tar.gz` includes the runs,
+phase scripts and patch (SHA-256
+`619a5784f681cac1fd5aa79bea67ea377b0854974a6de0b42970f8a81dc881d5`).
+
+Don't move the pressure trigger alone. Reduce repeated work at its
+source: the Store owns checkpoint feasibility and exact replay; the
+filesystem owns file reachability and its durable retirement debt.
+A no-fit projection is not a selected checkpoint or an append grant.
 
 **Taken — session three, mounted overwrite durability without per-sync root folding.**
 The remaining gap is about 20×. Test an authenticated, bounded successor
