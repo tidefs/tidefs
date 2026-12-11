@@ -426,16 +426,17 @@ Proof. intro H. inversion H; discriminate. Qed.
 
 Print Assumptions invalid_queue_has_no_admission_effect.
 
-(* A fresh slot removed before any START submission cannot have served
-   I/O. Only that observation separates startup refusal from failed drain.
-   Successful deletion of the exact slot and the transport's START attempt
-   record are platform premises. A refused caller still observes failure. *)
+(* Refusing before allocation and deleting an exact unstarted slot are
+   distinct positive observations. An absent successful ADD report is not
+   evidence that ADD had no effect. These observations and whether START
+   was attempted are transport premises, not facts about Linux proved here. *)
 Inductive AttachedFinish := AttachedStopped | AttachedStartupRefused | AttachedFailed.
 
-Definition finish_attachment (fresh start_attempted created removed : bool)
-    (clean : bool) : AttachedFinish :=
-  if fresh && negb start_attempted && created && removed then AttachedStartupRefused
-  else if clean then AttachedStopped else AttachedFailed.
+Definition finish_attachment
+    (fresh start_attempted allocation_refused created removed clean : bool)
+    : AttachedFinish :=
+  if fresh && negb start_attempted && (allocation_refused || (created && removed))
+  then AttachedStartupRefused else if clean then AttachedStopped else AttachedFailed.
 
 Definition attach_succeeded (finish : AttachedFinish) : bool :=
   match finish with AttachedStopped => true | _ => false end.
@@ -444,17 +445,25 @@ Definition attach_drain_ok (finish : AttachedFinish) : bool :=
   match finish with AttachedFailed => false | _ => true end.
 
 Theorem removed_unstarted_slot_is_not_failed_drain :
-  let finish := finish_attachment true false true true false in
+  let finish := finish_attachment true false false true true false in
   attach_succeeded finish = false /\ attach_drain_ok finish = true.
 Proof. simpl; auto. Qed.
 
-Theorem uncertain_or_attempted_startup_failure_still_fails_drain fresh attempted created removed :
-  fresh = false \/ attempted = true \/ created = false \/ removed = false ->
-  attach_drain_ok (finish_attachment fresh attempted created removed false) = false.
-Proof. unfold attach_drain_ok, finish_attachment.
-  intros [-> | [-> | [-> | ->]]]; simpl; rewrite ?andb_false_r; reflexivity. Qed.
+Theorem refused_allocation_is_not_failed_drain :
+  let finish := finish_attachment true false true false false false in
+  attach_succeeded finish = false /\ attach_drain_ok finish = true.
+Proof. simpl; auto. Qed.
+
+Theorem uncertain_or_attempted_startup_failure_still_fails_drain fresh attempted refused created removed :
+  fresh = false \/ attempted = true \/ (refused = false /\ (created = false \/ removed = false)) ->
+  attach_drain_ok (finish_attachment fresh attempted refused created removed false) = false.
+Proof.
+  unfold attach_drain_ok, finish_attachment.
+  intros [-> | [-> | [-> [-> | ->]]]]; simpl; rewrite ?andb_false_r; reflexivity.
+Qed.
 
 Print Assumptions removed_unstarted_slot_is_not_failed_drain.
+Print Assumptions refused_allocation_is_not_failed_drain.
 Print Assumptions uncertain_or_attempted_startup_failure_still_fails_drain.
 
 (* The same transport outcome can release a fresh standalone claim, but
@@ -467,7 +476,7 @@ Definition standalone_may_export (fresh unpublished_removed siblings_clean : boo
     (fresh && match finish with AttachedStartupRefused => true | _ => false end)).
 
 Theorem removed_unstarted_slot_releases_fresh_claim :
-  let finish := finish_attachment true false true true false in
+  let finish := finish_attachment true false false true true false in
   attach_succeeded finish = false /\ standalone_may_export true false true finish = true.
 Proof. simpl; auto. Qed.
 
