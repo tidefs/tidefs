@@ -541,6 +541,31 @@ kmod/        Rust-for-Linux bridge substrate
 xtask/       repo checks and developer commands
 ```
 
+## Install the pilot package
+
+Use an x86-64 Linux test host with Nix. The mounted examples above also
+require `/dev/fuse`, `fusermount3`, and permission to manage the disposable
+Pool members. Use only test media; this is a pre-release package.
+
+From a clean checkout of the exact revision you intend to run, build the
+locked default package and install it into a new private profile:
+
+```sh
+export TIDEFS_REVISION=$(git rev-parse HEAD)
+output=$(nix --extra-experimental-features 'nix-command flakes' build \
+  --no-write-lock-file --no-link --print-out-paths \
+  "git+file://$PWD?shallow=1&rev=$TIDEFS_REVISION#default")
+profile_dir=$(mktemp -d "$HOME/tidefs-profile.XXXXXXXX")
+nix-env --profile "$profile_dir/profile" --install "$output"
+"$profile_dir/profile/bin/tidefsctl" --version
+```
+
+Keep the revision with your run records: `--version` alone does not identify
+it. Use that profile's `bin/tidefsctl` for the create, status, export, and
+reimport commands above. To test a different revision, use a separate profile.
+For a disconnected receiver, see the
+[offline transfer gate](validation/offline-transfer/README.md).
+
 ## Build
 
 Keep Cargo output outside the repository:
