@@ -6678,6 +6678,11 @@ selected the same checkpoint geometry; both cold reopens were exact.
 See the [Linux trial](../validation/performance/hosted-singleton/MOUNTED-APPEND-PIN-CHECKPOINT.md).
 No runtime or allocation-policy change.
 
+**Taken — snajpagent, held provider read versus same-file overwrite:**
+exercise the private append-read completion on a disposable Linux
+FUSE mount while an overwrite of the same inode is synced.
+No allocation, format, or product activation change.
+
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
 A pre-opened writer waited in the kernel privilege check and a fresh open
