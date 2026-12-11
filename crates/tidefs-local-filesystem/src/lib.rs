@@ -21804,6 +21804,82 @@ mod orphan_index_integration_tests {
     }
 
     #[test]
+    fn mounted_idle_paged_cleanup_refusal_retains_the_exact_replay_queue() {
+        let root = tempfile::tempdir().unwrap();
+        let member = root.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(16 << 20).unwrap();
+        let open = || {
+            let mut fs = LocalFileSystem::open_with_block_devices(
+                root.path(), std::slice::from_ref(&member), StoreOptions::default(),
+                RootAuthenticationKey::demo_key(),
+            ).unwrap();
+            fs.stop_background_scheduler();
+            fs
+        };
+        let mut fs = open();
+        fs.create_file("/keep", 0o640).unwrap();
+        fs.write_file("/keep", 0, &[0x35; 4096]).unwrap();
+        fs.sync_all().unwrap();
+        let keyspace = fs.object_keyspace();
+        assert!(fs.store.pool().has_single_raw_checkpoint_inventory());
+        let already_absent = ReclaimObjectKey([0xc3; 32]);
+        {
+            let mut queue = fs.filesystem.reclaim_queue.lock().unwrap();
+            // All keys are exact, absent objects. Keep other obligations
+            // pending to give the smaller queue a nontrivial wire size.
+            for i in 0..1536_u32 {
+                let mut key = [0x73; 32];
+                key[..4].copy_from_slice(&i.to_le_bytes());
+                queue.insert(ReclaimQueueEntry::new(ReclaimObjectKey(key), -1, QueueFamily::Extent));
+            }
+            queue.insert(ReclaimQueueEntry::new(already_absent, -1, QueueFamily::Extent));
+        }
+        {
+            let queue = fs.filesystem.reclaim_queue.lock().unwrap();
+            let pending = reclaim_persistence::pending_checkpoint(&fs.store, keyspace, &queue)
+                .unwrap().unwrap();
+            assert!(matches!(pending, reclaim_persistence::PendingQueue::Paged { .. }));
+            pending.persist(&mut fs.store, keyspace).unwrap();
+        }
+        fs.store.pool_mut().sync_all().unwrap();
+        let selected = fs.store.filesystem_reclaim_index(keyspace.dataset_id()).unwrap().unwrap();
+        let done = BTreeSet::from([already_absent]);
+        let exact = reclaim_persistence::load(&fs.store, keyspace).unwrap().entries();
+        assert!(exact.iter().any(|(key, _)| *key == already_absent));
+        let mut i = 0_u32;
+        for size in [1 << 20, 128 << 10, 4 << 10, 256] {
+            let bytes = vec![0x51; size];
+            loop {
+                let mut refused = false;
+                match fs.store.pool_mut().put_metadata_with_preflight(
+                    ObjectKey::from_name(i.to_le_bytes()), &bytes, &mut refused,
+                ) {
+                    Ok(()) => i += 1,
+                    Err(tidefs_local_object_store::StoreError::NoSpace) if refused => break,
+                    result => panic!("cannot set up exact physical append refusal: {result:?}"),
+                }
+                assert!(i < 1024, "append pressure should be bounded by member size");
+            }
+        }
+        let birth = fs.store.pool().raw_member_next_records();
+        let selector = fs.store.generation();
+        assert!(!fs.forget_completed_reclaim_entries(&done, true).unwrap());
+        assert_eq!(fs.store.pool().raw_member_next_records(), birth);
+        assert_eq!(fs.store.generation(), selector);
+        assert_eq!(fs.store.filesystem_reclaim_index(keyspace.dataset_id()).unwrap().as_ref(), Some(&selected));
+        assert_eq!(fs.filesystem.reclaim_queue.lock().unwrap().entries(), exact);
+        assert_eq!(reclaim_persistence::load(&fs.store, keyspace).unwrap().entries(), exact);
+        fs.ensure_mutation_allowed("another mounted mutation").unwrap();
+        assert_eq!(fs.read_file("/keep").unwrap(), &[0x35; 4096]);
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
+        drop(fs);
+        let mut fs = open();
+        assert_eq!(reclaim_persistence::load(&fs.store, keyspace).unwrap().entries(), exact);
+        assert_eq!(fs.read_file("/keep").unwrap(), &[0x35; 4096]);
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
+    }
+
+    #[test]
     fn mounted_idle_reclaim_reports_fault_and_requires_reopen() {
         let root = tempfile::tempdir().unwrap();
         let mut fs = LocalFileSystem::open(root.path()).unwrap();
