@@ -3025,6 +3025,66 @@ with OpenZFS or Ceph at the same failure envelope, including degraded
 serving and restoration cost. File-backed fault fixtures can test the
 receipt and fail-closed paths, not independence of actual racks or feeds.
 
+#### Recover a mounted content body without weakening placement authority
+
+Separate two results: **the selected bytes are readable** and **every
+placement target has a verified body**. The first is not evidence for the
+second. Ordinary `Pool::get` can recover one damaged shard in `2+1`. The
+mounted filesystem instead calls `Pool::get_with_current_receipt` through
+`MountedContentReadAuthority`. In two read-only FUSE trials, one damaged
+body was enough to return `EIO` (`tidefs/tidefs@ccd90089d`).
+
+Use a distinct read mode for serving a committed file range from a settled
+read-only Pool. Start with exactly three online direct raw members whose
+GUIDs and label indices match the durable `2+1` roster. Require converged
+generation authority and no retirement, replacement, rebuild, or reopen
+fence. The mounted owner opts in only for the chunk body under its current
+manifest. Manifest and redirect-target reads, writable mounts, write
+predecessor capture, import and recovery validation, and all publication
+and repair remain on their existing paths. Do not retry a generic strict
+error through `Pool::get`.
+
+1. Use the existing strict receipt observer. Require the exact selected
+   receipt on all three distinct targets, refuse committed deletion, check
+   replay authority and geometry, and bind the receipt to the manifest's
+   chunk key and exact nonzero generation. Bound the encoded length by the
+   selected filesystem grain and frame overhead before allocating shard
+   buffers. Do not use the rebuild generation exception in this mode.
+2. Read the named shard records. Only a payload checksum failure on an
+   otherwise identified current shard may become an erasure. An absent
+   record, stale location, wrong stored digest, inconsistent frame, or I/O
+   failure stays a refusal. Require at least two verified, distinct indices,
+   and check the decoded length and full logical receipt digest.
+3. Use a second strict receipt observation before returning the frame to the
+   mounted owner. It must independently confirm all three copies of the same
+   receipt. The owner verifies the filesystem chunk checksum, identity and
+   frame before returning bytes. Do not export reconstruction as verification
+   of full protection or publish a shard, receipt, root, cache entry, or
+   repair ticket from this path.
+
+Share the receipt checks and decode machinery with the strict path. Keep
+the healthy path to one pair of receipt observations and one body read per
+target; do not read twice by trying strict verification first. When a body
+fails its checksum, reuse the existing bounded parity budget; use the inline
+fallback rather than queueing speculative reads or adding threads. Start
+with one chunk in flight per request on this path. This adds no dedicated
+pool, background scanner or extra ready buffers on small hosts. At larger
+scale the synchronous owner and all-body healthy read still limit throughput;
+this is an availability repair, not the streaming design or a rack-loss
+guarantee. A detached healthy read path needs its own pinned authority and
+bounded byte budget. It must not be justified by this fault result.
+
+[EcReadIntegrityErasure.v](../../proofs/local-root/EcReadIntegrityErasure.v)
+models the two complete receipt observations, verified shard count and final
+checks. It assumes correct target/record classification and does not prove
+the carrier. Before enabling the mode, verify exact mounted bytes with one
+damaged body, refusal with two or with absent or damaged receipt evidence,
+and unchanged member bytes across the reads. Check strict predecessor and
+reopen behavior independently. Compare the healthy direct-read path with its
+parent and matched OpenZFS RAIDZ1, and publish the damaged-body results
+separately. The existing healthy comparisons miss the OpenZFS target; no
+Ceph, multi-rack, or supercomputer parity follows from this design.
+
 #### Fund the whole repair before promising restoration
 
 Surviving a loss does not mean the remaining topology can restore the same
