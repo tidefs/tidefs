@@ -492,13 +492,13 @@ pub struct FilesystemRootReplacement {
     receipt: PlacementReceipt,
 }
 
-/// A durable but unselected typed root, bound to its capture and raw records.
+/// A durable but unselected typed root, bound to its capture and staged batch.
 /// The filesystem still has to verify its signed contents before publication.
 pub struct StagedFilesystemReplacement {
     attempt: Arc<()>,
     reference: DatasetRootRef,
     receipt: PlacementReceipt,
-    birth: RawReceiptIdentity,
+    records: Vec<(ObjectKey, RawReceiptIdentity)>,
 }
 
 impl StagedFilesystemReplacement {
@@ -1293,7 +1293,8 @@ impl PoolRuntime {
 
     /// Seal immutable dependencies using ordinary Data credit, while leaving
     /// foreground claims and selected file reservations untouched. `None`
-    /// means the serial capture no longer names the current owner and root.
+    /// means the capture is stale or publication must wait for metadata or
+    /// deletion authority to settle.
     /// The caller still verifies file semantics and separately publishes.
     pub fn stage_filesystem_replacement_dependencies(
         &mut self,
@@ -1348,17 +1349,23 @@ impl PoolRuntime {
         let receipt = receipts.pop().ok_or(PoolRuntimeError::CorruptRoot(
             "staged filesystem root lacks placement receipt",
         ))?;
-        let birth = self
-            .pool
-            .raw_receipt_identity(DeviceIoClass::Data, reference.object_key)
-            .ok_or(PoolRuntimeError::CorruptRoot(
-                "staged filesystem root lacks exact raw records",
-            ))?;
+        let mut records = Vec::with_capacity(entries.len());
+        if !self.pool.visit_raw_replacement_records(
+            entries.iter().map(|(key, _)| *key),
+            |key, birth| {
+                records.push((key, birth));
+                true
+            },
+        ) {
+            // Strict reads may have reused a historical record. The staging
+            // operation does not confer authority on its unselected shadow.
+            return Ok(None);
+        }
         Ok(Some(StagedFilesystemReplacement {
             attempt: Arc::clone(&captured.attempt),
             reference,
             receipt,
-            birth,
+            records,
         }))
     }
 
@@ -1388,11 +1395,13 @@ impl PoolRuntime {
                 "replacement must advance only the captured filesystem root",
             ));
         }
-        // A logical reread can find a predecessor behind a shadowing append.
-        // That fallback does not authorize this attempt's staged root.
-        if self.pool.raw_receipt_identity(DeviceIoClass::Data, replacement.object_key)
-            != Some(staged.birth)
-        {
+        // Check the whole sealed batch before the strict typed-root reread.
+        // This is not a check of the signed dependency graph or fresh media.
+        let mut expected = staged.records.iter();
+        if !self.pool.visit_raw_replacement_records(
+            staged.records.iter().map(|(key, _)| *key),
+            |key, birth| expected.next() == Some(&(key, birth)),
+        ) {
             return Ok(false);
         }
         let protected =
@@ -8577,6 +8586,48 @@ mod tests {
             assert_eq!(owner.pool.get_with_current_receipt(DeviceIoClass::Data, key).unwrap(),
                 Some((bytes.to_vec(), receipt)));
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn serial_replacement_refuses_shadowed_staged_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = DatasetId::from_bytes([31; 16]);
+        owner.create_dataset_with_root(
+            "filesystem", id, DatasetType::Filesystem, Vec::new(), DatasetFlags::NONE,
+            SyncGuarantee::Local, 1, b"predecessor",
+        ).unwrap();
+        let old = *owner.dataset_root(id).unwrap();
+        let captured = owner.capture_filesystem_root_replacement(id).unwrap();
+        let key = ObjectKey::from_name(b"staged transaction metadata");
+        let metadata = [(key, b"required metadata".as_slice())];
+        let stage = |owner: &mut PoolRuntime| {
+            owner.stage_filesystem_replacement_root(&captured, 2, b"successor", &metadata)
+        };
+        let staged = stage(&mut owner).unwrap().unwrap();
+        let typed_root = staged.reference();
+        let strict = |owner: &PoolRuntime, key| {
+            owner.pool.get_with_current_receipt(DeviceIoClass::Data, key).unwrap().unwrap()
+        };
+        let root_before = strict(&owner, typed_root.object_key);
+        let metadata_before = strict(&owner, key);
+        owner.pool.raw_primary_store_mut().put(key, b"unselected bytes").unwrap();
+        assert_eq!(strict(&owner, typed_root.object_key), root_before);
+        assert_eq!(strict(&owner, key), metadata_before);
+        let frontier = owner.pool.raw_member_next_records();
+        assert!(!owner.publish_filesystem_root_replacement(&captured, &staged).unwrap());
+        assert!(stage(&mut owner).unwrap().is_none());
+        assert_eq!(owner.pool.raw_member_next_records(), frontier);
+        assert_eq!(owner.dataset_root(id), Some(&old));
+        assert!(!owner.publication_requires_reopen());
+        let config = owner.pool.config().clone();
+        drop(owner);
+        let pool = Pool::open_read_only_existing(config, PoolProperties::default(), &StoreOptions::default())
+            .unwrap();
+        let recovered = PoolRuntime::open(pool).unwrap();
+        assert_eq!(recovered.dataset_root(id), Some(&old));
+        assert_eq!(recovered.load_root_reference(old).unwrap(), b"predecessor");
     }
 
     #[cfg(target_os = "linux")]

@@ -9717,7 +9717,8 @@ impl Pool {
 
     /// Seal a bounded serial replacement batch without selecting a root or
     /// spending ordinary Data credit held by foreground writers. Returns the
-    /// exact receipt of each input in order, or `None` for a stale root.
+    /// exact receipt of each input in order, or `None` for a stale root or
+    /// pending deletion authority.
     pub fn stage_canonical_replacement_dependencies(
         &mut self,
         expected: &PlacementReceipt,
@@ -9732,6 +9733,11 @@ impl Pool {
             return Err(StoreError::InvalidOptions {
                 reason: "invalid bounded replacement staging batch",
             });
+        }
+        // The replacement checks a bounded batch of live records. Defer
+        // rather than scan pending deletion authority for each staged row.
+        if !self.pending_deletions.is_empty() {
+            return Ok(None);
         }
         if self.verify_serial_replacement_root(expected)?.is_none() {
             return Ok(None);
@@ -15615,15 +15621,38 @@ impl Pool {
         {
             return None;
         }
-        let store = self.raw_primary_store();
-        let (payload, receipt) =
-            store.raw_evidence_locations(key, placement_receipt_object_key(key))?;
+        self.raw_receipt_identity_at(key)
+    }
+
+    fn raw_receipt_identity_at(&self, key: ObjectKey) -> Option<RawReceiptIdentity> {
+        let (payload, receipt) = self.raw_primary_store()
+            .raw_evidence_locations(key, placement_receipt_object_key(key))?;
         Some(RawReceiptIdentity {
             member: self.device_guids[0],
             topology: self.placement_epoch,
             payload,
             receipt,
         })
+    }
+
+    /// Visit each indexed pair in a bounded serial replacement batch under
+    /// the same owner. No media read. A false result invalidates the entire
+    /// observation; the caller must separately verify signed content.
+    pub fn visit_raw_replacement_records(
+        &self,
+        mut keys: impl ExactSizeIterator<Item = ObjectKey>,
+        mut visit: impl FnMut(ObjectKey, RawReceiptIdentity) -> bool,
+    ) -> bool {
+        self.pending_deletions.is_empty()
+            && (1..=Self::MAX_REPLACEMENT_STAGING_OBJECTS).contains(&keys.len())
+            && self.has_single_raw_checkpoint_inventory()
+            && self.devices[0].status().state == DeviceState::Online
+            && !self.mutation_requires_reopen()
+            && keys.all(|key| {
+                key != Self::canonical_root_key()
+                    && !crate::is_pool_placement_scan_internal_key(key)
+                    && self.raw_receipt_identity_at(key).is_some_and(|birth| visit(key, birth))
+            })
     }
 
     pub fn has_complete_raw_protection_mirror(&self) -> bool {

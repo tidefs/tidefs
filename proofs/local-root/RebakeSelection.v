@@ -1,5 +1,6 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith.PeanoNat Bool.Bool.
+From Stdlib Require Import Arith.PeanoNat Bool.Bool List.
+Import ListNotations.
 
 (* One Pool. Object slots identify dataset/inode/range; content identifies
    exact logical bytes and shape, including EOF and holes. The owner supplies
@@ -168,3 +169,24 @@ Theorem staged_root_requires_attempt_and_both_slots captured staged p r live_p l
 Proof. unfold staged_root_may_select. rewrite !andb_true_iff, !Nat.eqb_eq. intuition. Qed.
 
 Print Assumptions staged_root_requires_attempt_and_both_slots.
+
+(* Checkout covers the root and every staged metadata row in order. The
+   caller still owns signed coverage of dependencies outside this batch. *)
+Fixpoint staged_records_match staged live : bool :=
+  match staged, live with
+  | nil, nil => true
+  | (key, payload, receipt) :: rest, (k, p, r) :: current =>
+      (key =? k) && (payload =? p) && (receipt =? r) && staged_records_match rest current
+  | _, _ => false
+  end.
+
+Theorem matching_staged_records_are_exact staged live :
+  staged_records_match staged live = true -> staged = live.
+Proof.
+  revert live. induction staged as [|[[k p] r] rest IH];
+    intros [|[[k' p'] r'] current]; cbn; try discriminate; auto.
+  rewrite !andb_true_iff, !Nat.eqb_eq. intros [[[-> ->] ->] Match].
+  now rewrite (IH _ Match).
+Qed.
+
+Print Assumptions matching_staged_records_are_exact.
