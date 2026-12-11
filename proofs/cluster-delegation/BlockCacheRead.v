@@ -8,6 +8,21 @@ Definition complete_block h g selected staged (need:option (list nat)) (present:
  match need with None=>None | Some refs=>
  if forallb present refs && publishable h g selected staged then Some refs else None end.
 
+(* Equality means the complete reference of the canonical zero encoding,
+   not a hint about allocation. A missing witness or either mismatch must
+   not synthesize a block. As with a resident hit, delivery checks the gate. *)
+Definition zero_reply h g root view (witness : option (bool * bool)) :=
+  match witness with
+  | Some (true, true) => publishable h g root view
+  | _ => false
+  end.
+
+Theorem zero_reply_requires_both_references_and_gate h g root view witness :
+  zero_reply h g root view witness = true <->
+  witness = Some (true, true) /\ publishable h g root view = true.
+Proof. destruct witness as [[[|] [|]]|]; simpl; intuition congruence. Qed.
+Print Assumptions zero_reply_requires_both_references_and_gate.
+
 (* Successful immutable payload verification is required for delivery even
    when no copy will be built for admission. Retention can only add a private
    candidate; it cannot change the delivery gate. *)

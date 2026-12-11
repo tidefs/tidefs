@@ -201,10 +201,11 @@ impl VolumeCache {
         let mut missing = [false; 2];
         let mut frame = [0; tidefs_canonical_frame::FRAME_BYTES];
         let mut snapshot = None;
-        for ((frame_ref, dst), fill) in refs
+        for (part, ((frame_ref, dst), fill)) in refs
             .into_iter()
             .zip(staged.bytes.chunks_mut(MAX_PAYLOAD))
             .zip(&mut missing)
+            .enumerate()
         {
             let state = match snapshot.take() {
                 Some(state) => state,
@@ -219,6 +220,12 @@ impl VolumeCache {
             // Only consecutive hits share a guard. A peer fetch may wait or
             // change residency; the next fragment takes a fresh snapshot.
             drop(state);
+            if part == 0 && witnessed_zero_block(refs, &mut frame) {
+                // The result is already all zero. Neither a peer receive
+                // nor a cache insertion is needed; publication still uses
+                // the held read pin and rechecks the exact view.
+                return Ok(staged);
+            }
             fetch(frame_ref, dst)?;
             if tidefs_canonical_frame::encode_into(frame_ref.key, dst, &mut frame) != Ok(frame_ref) {
                 return Err(CacheReadError::InvalidFrame.into());
@@ -233,6 +240,18 @@ impl VolumeCache {
         staged.fills = Some(Fills::Witnessed { pool, refs, missing });
         Ok(staged)
     }
+}
+
+fn witnessed_zero_block(
+    refs: [FrameRef; 2],
+    frame: &mut [u8; tidefs_canonical_frame::FRAME_BYTES],
+) -> bool {
+    const ZERO: [u8; MAX_PAYLOAD] = [0; MAX_PAYLOAD];
+    // Test the shorter fragment first. A mismatch is only a failed local
+    // candidate; the ordinary receive must still verify the exact frame.
+    refs.into_iter().rev().all(|r| {
+        tidefs_canonical_frame::encode_into(r.key, &ZERO[..r.payload_len as usize], frame) == Ok(r)
+    })
 }
 
 /// All media I/O has finished. The private bytes have not yet been published.
