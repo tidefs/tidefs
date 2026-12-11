@@ -168,3 +168,19 @@ Example verified_reconstruction_cannot_ack_a_damaged_readback :
 Proof. reflexivity. Qed.
 
 Print Assumptions refill_needs_the_exact_sealed_birth.
+
+(* Active raw replay uses framing to rebuild the index. It does not
+   authenticate the body and integrity trailer before indexing a PUT. *)
+Definition replayed_refill header footer (verified : bool) (birth : nat) :=
+  if header && footer then Some (birth, verified) else None.
+
+Theorem no_torn_refill_ack header footer verified birth :
+  refill_ack true true true birth (replayed_refill header footer verified birth) = true ->
+  header = true /\ footer = true /\ verified = true.
+Proof.
+  unfold replayed_refill.
+  destruct header, footer, verified; simpl; try discriminate.
+  all: rewrite Nat.eqb_refl; simpl; intuition discriminate.
+Qed.
+
+Print Assumptions no_torn_refill_ack.
