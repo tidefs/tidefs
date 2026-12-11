@@ -12105,6 +12105,11 @@ first eviction refill, before the minority test. This is diagnostic
 evidence, not a carrier or performance pass. The instrumentation and
 the ordered RAM cap remain off master.
 
+**Taken — Pool cache delivery:** test local zero-block synthesis from both
+exact fresh block witness references at the managed reader sink. Keep voter
+and source transport, grant checks, and drain unchanged. Compare actual
+direct ublk reads with and without the source and with no fresh quorum.
+
 The warm witness diagnostic (`59b7e6777`) completed 96 exact 4 KiB direct
 reads in three Linux ublk runs. Each run used host RAM without sending RXE
 payload and returned both grants. Per-run medians were 36–40 ms for the
