@@ -1883,13 +1883,23 @@ physical power-loss or OpenZFS-class performance qualification.
 | Standalone ublk handoff and cold reopen | `b99027da4c10545efcd26ef54317a80d4876ff98c8497ae29773e47486b080eb`, `c95a83ad5a80d7867458be578dd74ba06c7488039272c32a5e4035a1206ae806` |
 | Mixed shutdown fault and cold recovery | `c541ffb450151e9375c6a9256b65238898ee8c7acc0d888d274a376c4ca08488`, `e2c3b674f76de9ef7c0a2e128393c9649f3890424175b2eb7a1860d7ea18c4f4` |
 
-**Taken — session six, mounted ublk serving loss during named detach.**
-Check the ordinary fresh mounted slot when the data queue fails while a
-safe stop is already in flight. If a dead slot remains, reuse exact guarded
-retirement without a second stop, a clean-close claim, or a relaxed Linux
-opener check. Exercise the real named detach, Pool export refusal, slot
-custody, and cold readback. This excludes standalone recovery, delegated
-slots, and normal busy detach.
+**A queue failure during named detach retires the dead mounted ublk slot.**
+The installed `d63a3f7a8` control rejected detach and export but left a
+dead slot after its original block descriptor closed. `b27268ad2` joins
+the existing stop worker before inspecting the exact guarded slot. It
+allows up to 250 ms of retry delay while that slot still reports `LIVE`
+and only requests asynchronous retirement after observing `DEAD`. It does
+not issue a second stop or turn a failed close into a clean export. Other
+slot types and normal busy detach are unchanged.
+
+The exact default Nix install from `8d142fe96` passed the [Linux ublk gate](../validation/power-cut/README.md#mounted-ublk-a-serving-queue-fails-with-a-block-descriptor-open)
+both with and without a stop worker in flight. The original descriptor
+could not read payload or accept writes; owner exit and export failed,
+the label stayed `ACTIVE`, and the slot disappeared after the descriptor
+closed. A second boot recovered the exact synced FUSE file and all 8 MiB
+of the volume, then detached and exported cleanly. The checked model
+covers when the observation can authorize retirement, not Linux timing
+or physical persistence. This is not a performance result.
 
 ### A failed serving ublk queue no longer hangs mounted Pool export
 
@@ -8141,7 +8151,11 @@ never authorize fallback past a damaged selected Pool checkpoint. The healthy
 `transaction_manifest_is_written_and_validated_without_repair` test also
 reports `EmptyStore` through the public audit on both `4718071` and `8d286ca`.
 Treat that as a diagnostic authority mismatch, not evidence that the actual
-mounted readback failed.
+mounted readback failed. Both diagnostics still reproduce on `146ce4aaa`
+(log SHA-256 `9bd676621f5417929fdeb600f4e25eea8f16966721445d36dd07b8f5b962cc06`).
+The installed live and offline `pool integrity-check` paths already use
+the selected canonical typed root, not these development diagnostics.
+Keep the development probe and crash-matrix mismatch open separately.
 
 For sequential closes, reuse the exact dataset/inode/version/size predecessor
 layout within one exclusive patch rewrite: planning, replacement accounting,

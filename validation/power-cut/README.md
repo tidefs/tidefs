@@ -137,6 +137,27 @@ to reproduce the synchronous kernel delete wait and named detach timeout.
 Retain both consoles for the fixed run. This tests a fatal userspace
 queue error and cold reopen, not physical power loss or throughput.
 
+Use `stop-check` to hold the safe-stop worker from a real named `volume
+detach` while the data poll fails. After the worker resumes, detach and
+export must fail while the original descriptor stays open. The slot must
+disappear once that descriptor closes. The next boot repeats the exact
+checks on the synced FUSE file and all 8 MiB of the volume. Use `stop-baseline` on the
+installed `d63a3f7a8` control to observe the slot left behind.
+
+Both fault cases and both cold reopens passed on Linux `7.0.0-44-generic`
+with the exact installed `8d142fe96` package.
+
+| Evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Landed source archive | `8e535a28c5187ef51faa0bc4d92c0c71da07df293eadf8b71edf068602d5ed9f` |
+| Landed installed CLI | `30e05c5b50e4bb241d2b602caa0698340b27d4ca00703b623331177eeb8e132d` |
+| Landed package NAR | `sha256-C+WS2ugFFzsvTrtaSDdHTN1JIP0xG7angr+FYBz90+Q=` |
+| Control with detach in progress | `331cd2a793720e1f5f71278cd3b4aada2a80f3d06e4461ec86ed08b89337096f` |
+| Landed with detach in progress | `1c1bcdee603807717d61781a6ded5d6d3efc66bd7ce51fee00a5b6270e7daa1d` |
+| Landed cold recovery after detach failure | `8b4fde1e4f188fa782a3cefbecf236014ebb28a9c85a4905a9a9ea458f8bf513` |
+| Landed queue loss with no detach in progress | `8386d1bece53f7cf9bca3a7d5dfefb8429d1829de7359557a367eb5d67c32854` |
+| Landed cold recovery with no detach in progress | `00f8582e10616c8bad2792f1003f9e26ea9165b00542485b9885a3d7992e1f01` |
+
 ## FUSE and named ublk: sustained space reuse and cold recovery
 
 ```sh
