@@ -2012,7 +2012,16 @@ pub struct PrepublicationParent {
     pub leaves: std::ops::Range<usize>,
 }
 
-type EncodeBatchParent<'a> = dyn FnMut(usize, &[u64]) -> Vec<u8> + 'a;
+/// Placement and payload facts for one immutable input to a dependent parent.
+/// The checksum covers the exact submitted bytes; the generation is the
+/// existing or reserved receipt. Neither grants a durable acknowledgement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrepublicationLeaf {
+    pub generation: u64,
+    pub checksum: IntegrityDigest64,
+}
+
+type EncodeBatchParent<'a> = dyn FnMut(usize, &[PrepublicationLeaf]) -> Vec<u8> + 'a;
 
 enum BatchParent<'a> {
     Immutable(&'a [PrepublicationParent], &'a mut EncodeBatchParent<'a>),
@@ -9296,17 +9305,20 @@ impl Pool {
             for (index, parent) in parents.iter().enumerate() {
                 let dependencies = &entries[parent.leaves.clone()];
                 let mut all_leaves_exist = true;
-                let generations = dependencies
+                let leaves = dependencies
                     .iter()
-                    .map(|(key, _)| match expected_receipts.get(key) {
-                        Some(receipt) => receipt.generation,
-                        None => {
-                            all_leaves_exist = false;
-                            planned_generations[key]
-                        }
+                    .map(|(key, _)| {
+                        let generation = match expected_receipts.get(key) {
+                            Some(receipt) => receipt.generation,
+                            None => {
+                                all_leaves_exist = false;
+                                planned_generations[key]
+                            }
+                        };
+                        PrepublicationLeaf { generation, checksum: expected_payloads[key].1 }
                     })
                     .collect::<Vec<_>>();
-                let payload = encode(index, &generations);
+                let payload = encode(index, &leaves);
                 let checksum = crate::store::checksum64(&payload);
                 let key = parent.key;
                 let existing = match self.get_with_current_receipt(class, key)? {
@@ -17205,33 +17217,33 @@ impl<'a> PoolStoreMut<'a> {
 
     /// Publish immutable data and one dependent parent in a single append,
     /// durability and strict-readback batch. The parent encoder receives the
-    /// exact receipt generations in input order. Neither it nor callers get
+    /// exact leaf checksums and receipt generations in input order. Neither it nor callers get
     /// an early durable acknowledgement; the dataset root is still separate.
     pub fn put_prepublication_data_with_parent(
         &mut self,
         entries: &[(ObjectKey, &[u8])],
         parent: ObjectKey,
-        mut encode_parent: impl FnMut(&[u64]) -> Vec<u8>,
+        mut encode_parent: impl FnMut(&[PrepublicationLeaf]) -> Vec<u8>,
     ) -> Result<PlacementReceipt> {
         let parents = [PrepublicationParent {
             key: parent,
             leaves: 0..entries.len(),
         }];
         let mut published = self.put_prepublication_data_with_parents(
-            entries, &parents, |_, generations| encode_parent(generations),
+            entries, &parents, |_, leaves| encode_parent(leaves),
         )?;
         Ok(published.pop().expect("batch contains its parent"))
     }
 
     /// Place and verify independent immutable parents and leaves in one durable batch.
     /// The encoder is called once per parent in input order with its exact leaf
-    /// receipt generations. Return parent receipts in the same order, only after
+    /// checksums and receipt generations. Return parent receipts in the same order, only after
     /// the complete strict seal. Dataset root publication remains separate.
     pub fn put_prepublication_data_with_parents(
         &mut self,
         entries: &[(ObjectKey, &[u8])],
         parents: &[PrepublicationParent],
-        mut encode_parent: impl FnMut(usize, &[u64]) -> Vec<u8>,
+        mut encode_parent: impl FnMut(usize, &[PrepublicationLeaf]) -> Vec<u8>,
     ) -> Result<Vec<PlacementReceipt>> {
         self.pool
             .put_prepublication_batch_and_dependent(
@@ -30781,9 +30793,9 @@ mod tests {
             parent(key(4), 0..1),
             parent(key(5), 2..2),
         ];
-        let encoding = |slot: usize, generations: &[u64]| {
+        let encoding = |slot: usize, leaves: &[PrepublicationLeaf]| {
             let mut bytes = vec![slot as u8];
-            bytes.extend(generations.iter().flat_map(|id| id.to_le_bytes()));
+            bytes.extend(leaves.iter().flat_map(|leaf| leaf.generation.to_le_bytes()));
             bytes
         };
         let placed = pool
@@ -30811,16 +30823,15 @@ mod tests {
         assert_eq!(pool.next_placement_receipt_generation, reserved);
         drop(pool);
         let pool = Pool::open(config, prop, &opts).unwrap();
-        let generation = |n| {
-            pool.get_with_current_receipt(IoClass::Data, key(n))
+        let observed = |n| {
+            let (bytes, receipt) = pool.get_with_current_receipt(IoClass::Data, key(n))
                 .unwrap()
-                .unwrap()
-                .1
-                .generation
+                .unwrap();
+            PrepublicationLeaf { generation: receipt.generation, checksum: crate::checksum64(&bytes) }
         };
         let expected = [
-            encoding(0, &[generation(1)]),
-            encoding(1, &[generation(2)]),
+            encoding(0, &[observed(1)]),
+            encoding(1, &[observed(2)]),
             encoding(2, &[]),
         ];
         for (receipt, expected) in placed.into_iter().zip(expected) {
@@ -30848,11 +30859,11 @@ mod tests {
             .unwrap()
             .remove(0);
         let inputs = [(new, &b"new"[..]), (old, &b"old"[..]), (new, &b"new"[..])];
-        let encode = |generations: &[u64]| {
-            generations
-                .iter()
-                .flat_map(|id| id.to_le_bytes())
-                .collect::<Vec<_>>()
+        let encode = |leaves: &[PrepublicationLeaf]| {
+            leaves.iter().flat_map(|leaf| {
+                [leaf.generation.to_le_bytes(), leaf.checksum.get().to_le_bytes()]
+                    .into_iter().flatten()
+            }).collect::<Vec<_>>()
         };
         let publication = pool
             .pool_store_mut()
@@ -30863,11 +30874,9 @@ mod tests {
             .unwrap()
             .unwrap()
             .1;
-        let expected = encode(&[
-            new_receipt.generation,
-            guard.generation,
-            new_receipt.generation,
-        ]);
+        let new_leaf = PrepublicationLeaf { generation: new_receipt.generation, checksum: crate::checksum64(b"new") };
+        let old_leaf = PrepublicationLeaf { generation: guard.generation, checksum: crate::checksum64(b"old") };
+        let expected = encode(&[new_leaf, old_leaf, new_leaf]);
         assert_eq!(
             pool.get_with_current_receipt(IoClass::Data, parent)
                 .unwrap(),
@@ -30881,6 +30890,12 @@ mod tests {
         );
         let refused = ObjectKey::from_name(b"unwritten leaf");
         let generation = pool.next_placement_receipt_generation;
+        assert!(matches!(
+            pool.pool_store_mut().put_prepublication_data_with_parent(
+                &[(refused, b"aa"), (refused, b"bb")], parent, |_: &[PrepublicationLeaf]| panic!("conflicting input reached parent encoder"),
+            ),
+            Err(StoreError::InvalidOptions { reason: "prepublication batch repeats a key with different payload" })
+        ));
         assert!(matches!(
             pool.pool_store_mut()
                 .put_prepublication_data_with_parent(&[(refused, b"never stage")], parent, encode),

@@ -10,7 +10,7 @@ use tidefs_dataset_lifecycle::DatasetId;
 #[cfg(feature = "data-policy")]
 use tidefs_dedup::{decide_inline_dedup, InlineDedupDecision};
 use tidefs_local_object_store::pool::{
-    PlacementReceipt, PoolStoreMut, PreparedMemberMetadata, PreparedMemberReads, PrepublicationParent, RawReceiptIdentity,
+    PlacementReceipt, PoolStoreMut, PreparedMemberMetadata, PreparedMemberReads, PrepublicationLeaf, PrepublicationParent, RawReceiptIdentity,
     DETACHED_MEMBER_METADATA_LIMIT,
 };
 use tidefs_local_object_store::worker_budget::{WorkerBudget, WorkerPermit};
@@ -82,7 +82,7 @@ pub(crate) trait ContentWriteStore {
         &mut self,
         entries: &[(ObjectKey, &[u8])],
         parent: ObjectKey,
-        mut encode_parent: impl FnMut(&[u64]) -> Vec<u8>,
+        mut encode_parent: impl FnMut(&[PrepublicationLeaf]) -> Vec<u8>,
     ) -> Result<PlacementReceipt> {
         let receipts = self.put_prepublication_batch_with_receipts(entries)?;
         if receipts.len() != entries.len()
@@ -95,9 +95,11 @@ pub(crate) trait ContentWriteStore {
                 reason: "prepublication content batch returned unexpected receipts",
             });
         }
-        let generations: Vec<_> = receipts.iter().map(|receipt| receipt.generation).collect();
+        let leaves: Vec<_> = receipts.iter().zip(entries).map(|(receipt, (_, bytes))| {
+            PrepublicationLeaf { generation: receipt.generation, checksum: checksum64(bytes) }
+        }).collect();
         let mut parents =
-            self.put_prepublication_batch_with_receipts(&[(parent, &encode_parent(&generations))])?;
+            self.put_prepublication_batch_with_receipts(&[(parent, &encode_parent(&leaves))])?;
         if parents.len() != 1 || parents[0].object_key != self.physical_key(parent) {
             return Err(FileSystemError::CorruptState {
                 reason: "prepublication manifest batch returned an unexpected receipt",
@@ -209,7 +211,7 @@ impl<S: ContentWriteStore> ContentWriteStore for FilesystemContentWriteStore<S> 
         &mut self,
         entries: &[(ObjectKey, &[u8])],
         parent: ObjectKey,
-        encode_parent: impl FnMut(&[u64]) -> Vec<u8>,
+        encode_parent: impl FnMut(&[PrepublicationLeaf]) -> Vec<u8>,
     ) -> Result<PlacementReceipt> {
         let scoped: Vec<_> = entries
             .iter()
@@ -265,7 +267,7 @@ impl<'a> ContentWriteStore for PoolStoreMut<'a> {
         &mut self,
         entries: &[(ObjectKey, &[u8])],
         parent: ObjectKey,
-        encode_parent: impl FnMut(&[u64]) -> Vec<u8>,
+        encode_parent: impl FnMut(&[PrepublicationLeaf]) -> Vec<u8>,
     ) -> Result<PlacementReceipt> {
         Ok(PoolStoreMut::put_prepublication_data_with_parent(
             self,
@@ -2583,7 +2585,6 @@ fn write_sparse_patch_batch<S: ContentWriteStore>(
 
     let mut chunks_by_index = BTreeMap::new();
     let mut chunk_batch = Vec::new();
-    let mut chunk_descriptors = Vec::new();
     for old_ref in &old_manifest.chunks {
         if old_ref.chunk_index >= chunk_count {
             continue;
@@ -2631,9 +2632,7 @@ fn write_sparse_patch_batch<S: ContentWriteStore>(
             compression_policy,
         )?;
 
-        let checksum = checksum64(&encoded);
-        chunk_descriptors.push((old_ref.chunk_index, chunk_bytes.len() as u32, checksum));
-        chunk_batch.push((per_inode_key, encoded));
+        chunk_batch.push(PreparedChunk { key: per_inode_key, encoded, index: old_ref.chunk_index, len: chunk_bytes.len() as u32 });
     }
 
     for (chunk_index, chunk_patches) in patches_by_chunk {
@@ -2687,9 +2686,7 @@ fn write_sparse_patch_batch<S: ContentWriteStore>(
             compression_policy,
         )?;
 
-        let checksum = checksum64(&encoded);
-        chunk_descriptors.push((chunk_index, chunk_bytes.len() as u32, checksum));
-        chunk_batch.push((per_inode_key, encoded));
+        chunk_batch.push(PreparedChunk { key: per_inode_key, encoded, index: chunk_index, len: chunk_bytes.len() as u32 });
     }
 
     publish_sparse_patch_batch(
@@ -2699,7 +2696,6 @@ fn write_sparse_patch_batch<S: ContentWriteStore>(
         new_record,
         chunks_by_index,
         chunk_batch,
-        chunk_descriptors,
         #[cfg(feature = "quorum-write")]
         quorum_store,
     )
@@ -2736,7 +2732,6 @@ fn write_inline_sparse_patch_batch<S: ContentWriteStore>(
     }
 
     let mut chunk_batch = Vec::new();
-    let mut chunk_descriptors = Vec::new();
     {
         let mut stage_chunk =
             |chunk_index: u64, chunk_patches: Vec<ContentOverlayPatch<'_>>| -> Result<()> {
@@ -2773,9 +2768,7 @@ fn write_inline_sparse_patch_batch<S: ContentWriteStore>(
                     compression_policy,
                 )?;
 
-                let checksum = checksum64(&encoded);
-                chunk_descriptors.push((chunk_index, chunk_bytes.len() as u32, checksum));
-                chunk_batch.push((per_inode_key, encoded));
+                chunk_batch.push(PreparedChunk { key: per_inode_key, encoded, index: chunk_index, len: chunk_bytes.len() as u32 });
                 Ok(())
             };
 
@@ -2801,7 +2794,6 @@ fn write_inline_sparse_patch_batch<S: ContentWriteStore>(
         new_record,
         BTreeMap::new(),
         chunk_batch,
-        chunk_descriptors,
         #[cfg(feature = "quorum-write")]
         quorum_store,
     )
@@ -2902,12 +2894,15 @@ impl Drop for WriteChunkWorkers {
     }
 }
 
-type ChunkPayload = (ObjectKey, Vec<u8>);
-type ChunkDescriptor = (u64, u32, IntegrityDigest64);
+struct PreparedChunk {
+    key: ObjectKey,
+    encoded: Vec<u8>,
+    index: u64,
+    len: u32,
+}
 
 pub(crate) struct PreparedFileChunks {
-    batch: Vec<ChunkPayload>,
-    descriptors: Vec<ChunkDescriptor>,
+    batch: Vec<PreparedChunk>,
     zero_chunks: Vec<u64>,
     predecessors: Option<(ChunkPredecessorProof, Option<ChunkPredecessorProof>)>,
     pub(crate) retained_manifest: Option<RetainedPatchManifest>,
@@ -3063,7 +3058,6 @@ impl PreparedFileChunks {
         let grain = content_chunk_size();
         let chunk_size = u64::from(grain);
         let mut batch = Vec::new();
-        let mut descriptors = Vec::new();
         let mut zero_chunks = Vec::new();
         let mut extents = extents.peekable();
         let (predecessor, mut seed) = match tail {
@@ -3112,14 +3106,13 @@ impl PreparedFileChunks {
             let sparse = !is_tail || predecessor.as_ref().is_some_and(|tail| matches!(&tail.source, ChunkPredecessorSource::Hole));
             let zero = sparse && chunk.iter().all(|&byte| byte == 0);
             if !zero || overwrite {
-                let (payload, descriptor) = match prepare_encoded_chunk(record, index, chunk, policy) {
+                let prepared = match prepare_encoded_chunk(record, index, chunk, policy) {
                     // The guarded writer can skip an unallocated zero without
                     // invoking the codec. Leave that decision to it on error.
                     Err(_) if zero => return Ok(None),
                     encoded => encoded?,
                 };
-                batch.push(payload);
-                descriptors.push(descriptor);
+                batch.push(prepared);
                 if zero {
                     zero_chunks.push(index);
                 }
@@ -3128,7 +3121,7 @@ impl PreparedFileChunks {
             }
             index += 1;
         }
-        Ok(Some(Self { batch, descriptors, zero_chunks, predecessors: predecessor.map(|tail| (tail, None)), retained_manifest: None }))
+        Ok(Some(Self { batch, zero_chunks, predecessors: predecessor.map(|tail| (tail, None)), retained_manifest: None }))
     }
 
     pub(crate) fn encode_pair<'a>(
@@ -3139,7 +3132,7 @@ impl PreparedFileChunks {
         policy: &ContentCompressionPolicy,
     ) -> Result<Option<Self>> {
         let mut prepared = Self {
-            batch: Vec::new(), descriptors: Vec::new(), zero_chunks: Vec::new(),
+            batch: Vec::new(), zero_chunks: Vec::new(),
             predecessors: None,
             retained_manifest: None,
         };
@@ -3181,12 +3174,11 @@ impl PreparedFileChunks {
             &image
         };
         let zero = !matches!(source, ChunkPredecessorSource::Materialized(..)) && chunk.iter().all(|&byte| byte == 0);
-        let (payload, descriptor) = match prepare_encoded_chunk(record, index, chunk, policy) {
+        let prepared = match prepare_encoded_chunk(record, index, chunk, policy) {
             Err(_) if zero => return Ok(None),
             encoded => encoded?,
         };
-        self.batch.push(payload);
-        self.descriptors.push(descriptor);
+        self.batch.push(prepared);
         if zero {
             self.zero_chunks.push(index);
         }
@@ -3197,13 +3189,8 @@ impl PreparedFileChunks {
         if self.zero_chunks.is_empty() {
             return;
         }
-        let (batch, descriptors) = std::mem::take(&mut self.batch).into_iter()
-            .zip(std::mem::take(&mut self.descriptors))
-            .filter(|(_, row)| self.zero_chunks.binary_search(&row.0).is_err()
-                || find_chunk_in_manifest(old, row.0).is_some_and(|chunk| !chunk.is_hole()))
-            .unzip();
-        self.batch = batch;
-        self.descriptors = descriptors;
+        self.batch.retain(|row| self.zero_chunks.binary_search(&row.index).is_err()
+            || find_chunk_in_manifest(old, row.index).is_some_and(|chunk| !chunk.is_hole()));
     }
 }
 
@@ -3213,10 +3200,9 @@ fn prepare_complete_sparse_batch(
     record: &InodeRecord,
     bytes: &[u8],
     compression_policy: &ContentCompressionPolicy,
-) -> Result<(Vec<ChunkPayload>, Vec<ChunkDescriptor>)> {
+) -> Result<Vec<PreparedChunk>> {
     let chunk_size = content_chunk_size() as usize;
     let mut batch = Vec::new();
-    let mut descriptors = Vec::new();
     for (group_index, group) in bytes.chunks(WRITE_WORK_ITEMS * chunk_size).enumerate() {
         let prepared: Vec<_> = group
             .par_chunks(chunk_size)
@@ -3230,13 +3216,12 @@ fn prepare_complete_sparse_batch(
         // Indexed collect retains input order even when a later job finishes
         // first. Return the first error before handing anything to placement.
         for chunk in prepared {
-            if let Some((payload, descriptor)) = chunk? {
-                batch.push(payload);
-                descriptors.push(descriptor);
+            if let Some(prepared) = chunk? {
+                batch.push(prepared);
             }
         }
     }
-    Ok((batch, descriptors))
+    Ok(batch)
 }
 
 fn prepare_complete_sparse_chunk(
@@ -3244,7 +3229,7 @@ fn prepare_complete_sparse_chunk(
     index: u64,
     bytes: &[u8],
     compression_policy: &ContentCompressionPolicy,
-) -> Result<Option<(ChunkPayload, ChunkDescriptor)>> {
+) -> Result<Option<PreparedChunk>> {
     if bytes.iter().all(|&byte| byte == 0) {
         return Ok(None);
     }
@@ -3256,33 +3241,30 @@ fn prepare_encoded_chunk(
     index: u64,
     bytes: &[u8],
     compression_policy: &ContentCompressionPolicy,
-) -> Result<(ChunkPayload, ChunkDescriptor)> {
+) -> Result<PreparedChunk> {
     let encoded = encode_content_chunk(record, index, bytes, compression_policy)?;
-    let checksum = checksum64(&encoded);
     let key = content_chunk_object_key_for_version(record.inode_id, record.data_version, index);
-    Ok((
-        (key, encoded),
-        (index, bytes.len() as u32, checksum),
-    ))
+    Ok(PreparedChunk { key, encoded, index, len: bytes.len() as u32 })
 }
 
-fn sparse_manifest_with_generations(
+fn sparse_manifest_with_placement(
     grain: u32,
     record: &InodeRecord,
     mut chunks: BTreeMap<u64, ContentChunkRef>,
-    descriptors: &[ChunkDescriptor],
-    generations: &[u64],
+    prepared: &[PreparedChunk],
+    leaves: &[PrepublicationLeaf],
 ) -> ContentManifestObject {
-    assert_eq!(generations.len(), descriptors.len());
-    for (&(chunk_index, len, checksum), &generation) in descriptors.iter().zip(generations) {
+    assert_eq!(leaves.len(), prepared.len());
+    for (chunk, leaf) in prepared.iter().zip(leaves) {
+        let chunk_index = chunk.index;
         chunks.insert(
             chunk_index,
             ContentChunkRef {
                 chunk_index,
                 data_version: record.data_version,
-                len,
-                checksum,
-                placement_receipt_generation: generation,
+                len: chunk.len,
+                checksum: leaf.checksum,
+                placement_receipt_generation: leaf.generation,
             },
         );
     }
@@ -3299,7 +3281,7 @@ fn sparse_manifest_with_generations(
 /// Keep encoding separate from Pool I/O so the group shares one seal.
 pub(crate) struct PreparedSmallFile {
     pub(crate) record: InodeRecord,
-    chunk: Option<(ChunkPayload, ChunkDescriptor)>,
+    chunk: Option<PreparedChunk>,
 }
 
 impl PreparedSmallFile {
@@ -3328,8 +3310,8 @@ impl FilesystemContentWriteStore<PoolStoreMut<'_>> {
         let mut parents = Vec::with_capacity(files.len());
         for file in files {
             let start = leaves.len();
-            if let Some(((key, bytes), _)) = &file.chunk {
-                leaves.push((self.keyspace.scope(*key), bytes.as_slice()));
+            if let Some(chunk) = &file.chunk {
+                leaves.push((self.keyspace.scope(chunk.key), chunk.encoded.as_slice()));
             }
             parents.push(PrepublicationParent {
                 key: self.keyspace.scope(content_object_key_for_version(
@@ -3343,15 +3325,14 @@ impl FilesystemContentWriteStore<PoolStoreMut<'_>> {
         let receipts = self.inner.put_prepublication_data_with_parents(
             &leaves,
             &parents,
-            |index, generations| {
+            |index, leaves| {
                 let file = &files[index];
-                let descriptor = file.chunk.as_ref().map(|(_, descriptor)| *descriptor);
-                let manifest = sparse_manifest_with_generations(
+                let manifest = sparse_manifest_with_placement(
                     content_chunk_size(),
                     &file.record,
                     BTreeMap::new(),
-                    descriptor.as_slice(),
-                    generations,
+                    file.chunk.as_slice(),
+                    leaves,
                 );
                 let bytes = encode_content_manifest_sparse(&manifest);
                 manifests.push(manifest);
@@ -3385,26 +3366,25 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
     store: &mut S,
     record: &InodeRecord,
     mut chunks: BTreeMap<u64, ContentChunkRef>,
-    chunk_batch: Vec<(ObjectKey, Vec<u8>)>,
-    descriptors: Vec<(u64, u32, IntegrityDigest64)>,
+    chunk_batch: Vec<PreparedChunk>,
     #[cfg(feature = "quorum-write")] quorum_store: Option<
         &mut tidefs_quorum_write_runtime::QuorumObjectStore,
     >,
 ) -> Result<ContentWriteOutcome> {
     let payloads: Vec<_> = chunk_batch
         .iter()
-        .map(|(key, bytes)| (*key, bytes.as_slice()))
+        .map(|chunk| (chunk.key, chunk.encoded.as_slice()))
         .collect();
     let manifest_key = content_object_key_for_version(record.inode_id, record.data_version);
     let mut prepared = None;
     let receipt =
-        store.put_prepublication_data_with_parent(&payloads, manifest_key, |generations| {
-            let manifest = sparse_manifest_with_generations(
+        store.put_prepublication_data_with_parent(&payloads, manifest_key, |leaves| {
+            let manifest = sparse_manifest_with_placement(
                 grain,
                 record,
                 std::mem::take(&mut chunks),
-                &descriptors,
-                generations,
+                &chunk_batch,
+                leaves,
             );
             let bytes = encode_content_manifest_sparse(&manifest);
             prepared = Some(manifest);
@@ -3414,8 +3394,8 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
     let manifest = prepared.expect("publishing content encodes its manifest");
     #[cfg(feature = "quorum-write")]
     if let Some(qs) = quorum_store {
-        for (key, bytes) in &chunk_batch {
-            let _ = qs.quorum_put(store.physical_key(*key), bytes);
+        for chunk in &chunk_batch {
+            let _ = qs.quorum_put(store.physical_key(chunk.key), &chunk.encoded);
         }
         let _ = qs.quorum_put(
             store.physical_key(manifest_key),
@@ -3424,21 +3404,22 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
     }
     let mut outcome = ContentWriteOutcome::chunked(manifest, receipt);
     // Strict Pool batch success means readback verified these exact submitted
-    // bytes. Redirects and compressed frames still get the strict read.
+    // bytes. The parent used the checksum returned for the same input slot,
+    // not a cached value from another birth. Redirects and compressed frames
+    // still get the strict read.
     if let Some(ContentLayout::Chunked(manifest)) = outcome.receipted_layout() {
-        outcome.checked_batch_chunks = chunk_batch.iter().zip(&descriptors).filter_map(|((key, bytes), &(index, _, _))| {
-            let birth = store.current_raw_birth(*key)?;
-            let reference = find_chunk_in_manifest(manifest, index)?;
-            let frame = crate::encoding::decode_content_chunk_frame(bytes).ok()?;
-            (*key == content_chunk_object_key_for_version(record.inode_id, record.data_version, index)
+        outcome.checked_batch_chunks = chunk_batch.iter().filter_map(|chunk| {
+            let birth = store.current_raw_birth(chunk.key)?;
+            let reference = find_chunk_in_manifest(manifest, chunk.index)?;
+            let frame = crate::encoding::decode_content_chunk_frame(&chunk.encoded).ok()?;
+            (chunk.key == content_chunk_object_key_for_version(record.inode_id, record.data_version, chunk.index)
                 && !reference.is_hole()
                 && frame.algorithm == ContentCompressionAlgorithm::None
                 && frame.inode_id == record.inode_id
                 && frame.data_version == reference.data_version
                 && frame.chunk_index == reference.chunk_index
-                && frame.payload.len() == reference.len as usize
-                && checksum64(bytes) == reference.checksum)
-                .then(|| (store.physical_key(*key), reference.clone(), birth))
+                && frame.payload.len() == reference.len as usize)
+                .then(|| (store.physical_key(chunk.key), reference.clone(), birth))
         }).collect();
     }
     Ok(outcome)
@@ -4157,11 +4138,11 @@ pub(crate) fn write_mounted_content_with_patch_batch(
                     request.patches.iter().map(|patch| (patch.offset, patch.bytes.len())),
                 ).is_some(),
             };
-            if exact && replaced.eq(prepared.descriptors.iter().map(|row| row.0)) {
+            if exact && replaced.eq(prepared.batch.iter().map(|row| row.index)) {
                 // Every replaced row is present. Retain the exact old rows
                 // outside that set and let the publisher seal the new ones.
                 Some(old.chunks.iter()
-                    .filter(|chunk| prepared.descriptors.binary_search_by_key(&chunk.chunk_index, |row| row.0).is_err())
+                    .filter(|chunk| prepared.batch.binary_search_by_key(&chunk.chunk_index, |row| row.index).is_err())
                     .map(|chunk| (chunk.chunk_index, chunk.clone()))
                     .collect())
             } else {
@@ -4177,7 +4158,6 @@ pub(crate) fn write_mounted_content_with_patch_batch(
                 request.new_record,
                 inherited,
                 prepared.batch,
-                prepared.descriptors,
                 #[cfg(feature = "quorum-write")]
                 None,
             );
@@ -4224,7 +4204,7 @@ fn write_chunked_content_with_patch_batch_from_layout<S: ContentWriteStore>(
                     pool.install(|| prepare_complete_sparse_batch(new_record, patch.bytes, compression_policy))
                 }));
                 if let Some(prepared) = prepared {
-                    let (batch, descriptors) = prepared?;
+                    let batch = prepared?;
                     return publish_sparse_patch_batch(
                         content_chunk_size(),
                         dedup_index,
@@ -4232,7 +4212,6 @@ fn write_chunked_content_with_patch_batch_from_layout<S: ContentWriteStore>(
                         new_record,
                         BTreeMap::new(),
                         batch,
-                        descriptors,
                         #[cfg(feature = "quorum-write")]
                         None,
                     );
@@ -4826,7 +4805,7 @@ pub(crate) fn try_seal_mirrored_clone(
             chunk_index: reference.chunk_index,
             data_version: dest.data_version,
             len: reference.len,
-            checksum: checksum64(&encoded),
+            checksum: IntegrityDigest64(0),
             placement_receipt_generation: 0,
         });
         leaves[index] = encoded;
@@ -4836,15 +4815,16 @@ pub(crate) fn try_seal_mirrored_clone(
         std::array::from_fn(|i| (keys[i], leaves[i].as_slice()));
     store
         .inner
-        .put_prepublication_data_with_parent(&inputs[..count], parent, |generations| {
-            assert_eq!(generations.len(), count);
-            for (reference, generation) in manifest
+        .put_prepublication_data_with_parent(&inputs[..count], parent, |leaves| {
+            assert_eq!(leaves.len(), count);
+            for (reference, leaf) in manifest
                 .chunks
                 .iter_mut()
                 .filter(|reference| !reference.is_hole())
-                .zip(generations)
+                .zip(leaves)
             {
-                reference.placement_receipt_generation = *generation;
+                reference.placement_receipt_generation = leaf.generation;
+                reference.checksum = leaf.checksum;
             }
             encode_content_manifest(&manifest)
         })?;
@@ -5587,11 +5567,10 @@ mod tests {
         let key = content_chunk_object_key_for_version(record.inode_id, record.data_version, 0);
         let publish = |pool: &mut Pool, record: &InodeRecord, bytes: Vec<u8>, advertised_len| {
             let key = content_chunk_object_key_for_version(record.inode_id, record.data_version, 0);
-            let checksum = checksum64(&bytes);
             publish_sparse_patch_batch(
                 content_chunk_size(),
                 &mut DedupIndex::new(), &mut pool.pool_store_mut(), record, BTreeMap::new(),
-                vec![(key, bytes)], vec![(0, advertised_len, checksum)],
+                vec![PreparedChunk { key, encoded: bytes, index: 0, len: advertised_len }],
                 #[cfg(feature = "quorum-write")]
                 None,
             ).unwrap()
