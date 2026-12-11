@@ -2507,6 +2507,13 @@ This avoids accumulating completed results on small hosts. At larger
 scale, multiplex completion without weakening that bound; do not make
 the per-Pool owner join a worker while it holds the append frontier.
 
+Use the mounted scheduler's request-demand signal before offering a
+maintenance turn. The serial FUSE receiver sets it only during dispatch,
+and the scheduler samples it before each service tick. This is a reason to
+defer, not proof of idle hardware or an empty kernel queue. A tick already
+admitted can finish. Recheck owner quiescence and reserve worker and I/O
+credit separately; never spend mandatory repair credit on optional rebake.
+
 On a small host this avoids a second write buffer and a worker handoff
 for two barriers. At checkpoint scale, spend parallelism on independent
 member reads and staging while keeping the terminal decision with its

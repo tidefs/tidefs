@@ -10801,9 +10801,13 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
-**Taken — snajpagent, connect FUSE request demand to mounted maintenance.**
-Use the existing session loop and scheduler flag. Skip new maintenance
-ticks while a foreground FUSE callback is active; leave rebake disabled.
+**Mounted maintenance observes active FUSE dispatch.** The session now
+sets the existing demand flag around a request callback. On Linux, a real
+directory creation held at the engine boundary deferred maintenance; the
+request completed and the next idle tick ran. Demand arriving during
+scheduler planning also deferred the next tick without a debit. The flag
+does not represent queued kernel requests or stop an admitted tick. This
+fix leaves rebake disabled and makes no foreground latency claim.
 
 **One signed rebake validation holds its worker slot through collection.**
 The acceptance path refuses a second walk while the first is running or
