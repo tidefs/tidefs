@@ -3011,7 +3011,7 @@ impl SharedPoolDatasetOwner {
     ) -> (SharedPoolOwnerGuard<'_>, Option<RetainedPatchManifest>) {
         let owner = self.borrow_mut();
         let prepared = (|| {
-            if !self.supports_open_read() || size == 0 || size % u64::from(content_chunk_size()) != 0 {
+            if !self.supports_open_read() || size == 0 {
                 return None;
             }
             let record = owner.inode(inode).ok()?;
