@@ -25869,18 +25869,36 @@ running code still relies on receipt verification and durable barriers.
 This does not qualify throughput, p95, timed xfstests, or physical power
 loss.
 
-**Taken — session six, ordinary mounted mirror named-volume reuse.**
+**Open — ordinary mounted mirror reuse with FUSE and named ublk.**
 On installed `6931c1731`, two 16 MiB virtio block members ran out of Data
 append space between 960 and 1,024 overwrites of a fixed 32-page named
-volume, interleaved with a synced FUSE page. The old owner sent the mirror
-through the ordinary inventory path without nominating superseded volume
-objects. Keep the mounted filesystem queue separate; try the existing
-verified mirror nomination path for the Pool-owned volume graph, and verify
-live capacity, exact mixed reopen, retained snapshots and clones, and clean
-export. Older detached views must remain protected. Do not remove any
-per-flush reclaim barrier until the replacement retirement path works.
-Control console SHA-256:
-`edbf66c3718c97334eb4327806a0e10c29a9d9ee38239f85d54d80cbfd9b9fca`.
+volume, with a synced FUSE page every eight volume writes. The file and
+volume snapshots and a volume clone stayed retained. The control failed
+again under the preserved runner (`28bf87991`,
+`validation/power-cut/run.py … --mixed-sustained short --mixed-sustained-mirror`);
+console SHA-256 `63225e6b9ecabacf0260ad67ea8e536fc5c7640e67a18564f6809ed29c2c7b56`.
+
+Do not ship the two named-only trials preserved on
+`session6/mounted-named-reuse`. On installed `54c594f3e`, allowing verified
+volume retirement during idle did not move the continuous failure point;
+adding idle pauses moved it to between 5,184 and 5,248 writes. On installed
+`2a117d4ab`, a foreground retirement opportunity before block admission
+moved the continuous failure to between 4,992 and 5,056 writes. Both
+members selected inventory epoch 831. Member A's selected inventory had
+64 volume data records, but also 624 FUSE root records, 503 file chunk
+records and 5,019 placement receipt records. This shows volume-only
+retirement can work while filesystem history still accumulates; it does
+not show that the remaining records are safe to delete. Foreground trial
+console SHA-256 `7c94ce7fc3a2c88c3ffa9f58f4932014f8239c8f80804aa3993803b5715933c0`.
+
+Coordinate with the mounted reclaim protection and raw recovery-space
+owners above. The next candidate must retire exact unprotected FUSE
+history as well as obsolete volume state, without consuming another
+owner's queue, claim, retained snapshot/clone, or detached read. Require
+12,288 synced block overwrites, 1,536 interleaved FUSE syncs, both inventory
+selections, an abrupt cut while all descriptors are open, exact cold
+recovery and clean export. No per-flush barrier was removed. Neither trial
+passed the gate; OpenZFS-class performance remains a separate open gate.
 
 **Ordinary named-volume overwrites and Pool-owned retirement.** Keep the live map, snapshots, clones,
 and outstanding handles readable; bound the work and keep it outside the
