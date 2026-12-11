@@ -1022,3 +1022,16 @@ Proof.
   symmetry.
   now apply (fully_covered_side_uses_only_patch old patch start len begin stop i).
 Qed.
+
+(* Preparing separated full replacements does not materialize an untouched
+   hole between them: each overlay misses every byte in the hole. *)
+Theorem separated_overwrite_preserves_skipped_hole
+    first first_len second second_len i left right :
+  first + first_len <= i < second ->
+  partial_chunk_byte (partial_chunk_byte (fun _ => 0) left first first_len)
+    right second second_len i = 0.
+Proof.
+  intros [Past Before]. unfold partial_chunk_byte.
+  now rewrite (proj2 (Nat.leb_gt _ _) Before),
+    (proj2 (Nat.ltb_ge _ _) Past), andb_false_r.
+Qed.

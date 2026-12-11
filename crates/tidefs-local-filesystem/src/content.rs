@@ -4005,47 +4005,45 @@ pub(crate) fn aligned_growth_with_old_patch(
     (previous_end == next).then_some((seed?, bytes))
 }
 
-// Match separated patches in one chunk, or a contiguous overwrite of three
-// chunks with two full replacements. In either case only one chunk needs a seed.
+// Match one or three touched chunks with exactly one partial chunk.
+// Two touched chunks keep the paired path.
 pub(crate) fn partial_existing_chunk(
-    grain: u32, eof: u64, next: u64, mut extents: impl Iterator<Item = (u64, usize)>,
+    grain: u32, eof: u64, next: u64, extents: impl Iterator<Item = (u64, usize)>,
 ) -> Option<(u64, u64)> {
     if eof != next {
         return None;
     }
     let grain = u64::from(grain);
-    let (start, len) = extents.next()?;
-    let mut end = start.checked_add(len as u64)?;
-    let index = start / grain;
-    let chunk_start = index * grain;
-    let chunk_end = chunk_start.saturating_add(grain).min(eof);
-    if len == 0 || end > eof {
-        return None;
-    }
-    if end > chunk_end {
-        let last = (end - 1) / grain;
-        if last - index != 2 || extents.next().is_some() {
+    let mut previous_end = None;
+    let mut previous_chunk = None;
+    let mut touched = 0;
+    let mut bytes = 0_u64;
+    let mut seed = None;
+    for (start, len) in extents {
+        let end = start.checked_add(len as u64)?;
+        if len == 0 || end > eof || previous_end.is_some_and(|stop| start <= stop) {
             return None;
         }
-        let last_end = (last * grain).saturating_add(grain).min(eof);
-        let seed = match (start > chunk_start, end < last_end) {
-            (true, false) => index,
-            (false, true) => last,
-            _ => return None,
-        };
-        return Some((seed, last_end - chunk_start));
-    }
-    let partial = start > chunk_start || end < chunk_end;
-    for (offset, len) in extents {
-        if offset <= end || len == 0 {
-            return None;
+        for index in start / grain..=(end - 1) / grain {
+            if previous_chunk == Some(index) {
+                continue;
+            }
+            touched += 1;
+            if touched > 3 {
+                return None;
+            }
+            let chunk_start = index * grain;
+            let chunk_end = chunk_start.saturating_add(grain).min(eof);
+            // Strictly separated extents cannot collectively fill a chunk.
+            if (start > chunk_start || end < chunk_end) && seed.replace(index).is_some() {
+                return None;
+            }
+            bytes = bytes.checked_add(chunk_end - chunk_start)?;
+            previous_chunk = Some(index);
         }
-        end = offset.checked_add(len as u64)?;
-        if end > chunk_end {
-            return None;
-        }
+        previous_end = Some(end);
     }
-    partial.then_some((index, chunk_end - chunk_start))
+    (touched != 2).then_some((seed?, bytes))
 }
 
 // Two existing chunks with at least one partial side. A single extent can
