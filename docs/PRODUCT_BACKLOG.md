@@ -20122,6 +20122,33 @@ Session three will combine bounded-width inventory encoding with the
 private refill planner and check real selector cuts. Session five retains
 the mounted publication closure and sustained and pinned-copy trials.
 
+**Mounted refill with authenticated Pool metadata retirement.**
+The file-only funded selector verifies the current Pool root but keeps its
+historical nominations. The private mounted variant also tries the existing
+Pool-owned retirement walk after a file-only refusal. It can project obsolete
+reclaim indexes and pages, not current or snapshot-protected objects. It keeps
+nomination history when the scan is incomplete, a candidate pair fails exact
+verification, or no placement fits. After selection the mounted owner still
+reprices before admitting a write.
+
+On fresh 256 MiB Linux loop members, the first mounted scan nominated 74
+Pool-owned objects. Both Strict and Writeback then sealed the final 256 KiB
+of `blob-002`, which the inventory-only variant left short. A separate owner
+`SIGKILL` after the verified funded selector but before repricing recovered the
+previous 3,932,160-byte prefix in both profiles on real read-only FUSE mounts.
+The test checked all file bytes, inode identities, modes, owners, ACLs and
+xattrs. It was not a power cut or a writable reopen. The Rocq model separately
+checks that refusal keeps nomination history and funded omission requires a
+complete exact selection; it does not prove the Rust implementation.
+
+The unchanged sustained copy test still stopped on pass 2: Strict wrote
+252,182,528 bytes with 21 short files; Writeback wrote 250,871,808 bytes with
+56 short files. The next Strict file had 10 file nominations and 28 Pool-owned
+nominations, but neither selection fit its 36,866-byte append, 70 added rows
+and one 131,340-byte body. Session five will check that combined projection and
+the remaining mounted demand. Session three owns compact inventory geometry.
+No runtime code from this variant landed, and the pinned row is still open.
+
 **Private paired refill — keep exact byte gaps in the initial search.**
 `3d2db7b31` supplies the exact predecessor-free bytes to the copy packer
 at both placements. The append candidates and inventory banks still use
