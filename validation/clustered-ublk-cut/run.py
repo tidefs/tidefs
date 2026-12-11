@@ -270,6 +270,8 @@ def stage(opts, report, tmp):
         if opts.zero_blocks:
             with (role / 'role.env').open('a') as role_env:
                 role_env.write(f'zero_blocks={opts.zero_blocks}\n')
+                if opts.mixed_zero_tail:
+                    role_env.write(f'mixed_zero_tail={opts.mixed_zero_tail}\n')
         overlay = tmp / f'role-{slot}.gz'
         archive(role, overlay)
         with (tmp / f'boot-{slot}.gz').open('xb') as f:
@@ -1548,6 +1550,19 @@ def run(opts, tmp):
                     require(forward > 0 and reverse > 0 and opened >= 16, 'control did not fetch both zero fragments')
                 require(any(lab.traffic[s, 6] > controls[s, 6] for s in votes), 'no voter response to zero batch')
                 print(f'ZERO-BATCH {opts.zero_blocks}: RXE {forward}/{reverse}, opens {opened}, ns {samples}', flush=True)
+            if opts.mixed_zero_tail:
+                lab.wait('cold mixed-tail read armed', lambda: lab.has(6, 'CUT-MIXED-TAIL-ARM'), 30)
+                before, controls, connects = lab.roce.copy(), lab.traffic.copy(), lab.frame_connects
+                lab.vm[6].stdin.write(b'READ-MIXED-TAIL\n')
+                lab.vm[6].stdin.flush()
+                lab.wait('exact cold mixed-tail bytes', lambda: lab.has(6, 'CUT-MIXED-TAIL-EXACT'), 30)
+                forward = lab.roce[source, 6] - before[source, 6]
+                reverse = lab.roce[6, source] - before[6, source]
+                opened = lab.frame_connects - connects
+                require(forward > 0 and reverse > 0 and opened == (1 if opts.mixed_zero_tail == 'local' else 2),
+                        f'unexpected mixed-tail receives: RXE {forward}/{reverse}, opens {opened}')
+                require(any(lab.traffic[s, 6] > controls[s, 6] for s in votes), 'no voter response to mixed-tail read')
+                print(f'MIXED-TAIL {opts.mixed_zero_tail}: RXE {forward}/{reverse}, opens {opened}', flush=True)
             lab.wait('exact warm guard on the direct reader', lambda: lab.has(6, 'CUT-SOURCE-RETURN-ARM'), 60)
             before = lab.roce.copy()
             require(before[source, 6] and before[6, source], 'the warm guard did not use cross-kernel RXE')
@@ -2163,6 +2178,8 @@ def main():
                         help='return the source grant before a cold miss, then hand off the still-attached sink')
     parser.add_argument('--zero-blocks', choices=('local', 'peer'),
                         help='with --source-return, compare exact cold zero blocks and a fresh zero read after source return')
+    parser.add_argument('--mixed-zero-tail', choices=('local', 'peer'),
+                        help='with --zero-blocks local, expect one or two peer receives for a cold mixed block')
     parser.add_argument('--source-connect-cut', action='store_true',
                         help='refuse two cold connects, then restore the peer on the same direct Linux descriptor')
     parser.add_argument('--source-reply-cut', action='store_true',
@@ -2193,6 +2210,7 @@ def main():
                         help='time first and repeat direct reads in the same-dataset RAM scenario')
     opts = parser.parse_args()
     require(not opts.zero_blocks or opts.source_return, '--zero-blocks requires --source-return')
+    require(not opts.mixed_zero_tail or opts.zero_blocks == 'local', '--mixed-zero-tail requires --zero-blocks local')
     require(not opts.peer_ram_timing or opts.same_dataset_peer_ram,
             '--peer-ram-timing requires --same-dataset-peer-ram')
     require(not opts.rebuild_promoted_member or opts.block_replace,

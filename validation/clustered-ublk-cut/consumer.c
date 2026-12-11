@@ -205,7 +205,23 @@ static int source_connect_refused(const char *disk) {
     puts("CUT-CONNECT-EXACT");
     return 0;
 }
-static int source_returned(const char *disk, const char *zero) {
+static void mixed_tail_pattern(void) {
+    pattern(FIRST + 2);
+    // The canonical first frame carries 4032 bytes of the Linux block.
+    memset(expected + BLOCK - 64, 0, 64);
+}
+static int write_mixed_tail(const char *disk) {
+    uint64_t block = FIRST + 2;
+    int fd = open(disk, O_RDWR | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("open mixed-tail writer", block);
+    mixed_tail_pattern();
+    direct_block(fd, block, 1, expected);
+    if (fdatasync(fd)) fail("sync mixed-tail write", block);
+    direct_block(fd, block, 0, expected);
+    if (close(fd)) fail("close mixed-tail writer", block);
+    return 0;
+}
+static int source_returned(const char *disk, const char *zero, int mixed_tail) {
     int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
     if (fd < 0) fail("open direct Linux reader", FIRST);
     const unsigned char hole[BLOCK] = {0};
@@ -227,17 +243,30 @@ static int source_returned(const char *disk, const char *zero) {
         for (unsigned i = 0; i < 8; ++i) printf(" %llu", (unsigned long long)ns[i]);
         puts("");
     }
+    if (mixed_tail) {
+        puts("CUT-MIXED-TAIL-ARM");
+        if (fflush(stdout) || !fgets(command, sizeof(command), stdin) ||
+            strcmp(command, "READ-MIXED-TAIL\n")) return 2;
+        mixed_tail_pattern();
+        direct_block(fd, FIRST + 2, 0, expected);
+        puts("CUT-MIXED-TAIL-EXACT");
+    }
     puts("CUT-SOURCE-RETURN-ARM");
     if (fflush(stdout)) fail("publish source return marker", FIRST);
     if (!fgets(command, sizeof(command), stdin) || strcmp(command, "READ-AFTER-RETURN\n"))
         return 2;
     refuse_direct_read(fd, FIRST + 1);
     refuse_direct_read(fd, FIRST + 1);
+    pattern(FIRST);
     direct_block(fd, FIRST, 0, expected);
     direct_block(fd, CAPACITY - 1, 0, hole);
     if (zero) {
         if (!strcmp(zero, "local")) direct_block(fd, CAPACITY - 32, 0, hole);
         else refuse_direct_read(fd, CAPACITY - 32);
+    }
+    if (mixed_tail) {
+        mixed_tail_pattern();
+        direct_block(fd, FIRST + 2, 0, expected);
     }
     if (close(fd)) fail("close direct Linux reader", FIRST);
     puts("CUT-SOURCE-RETURN-EXACT");
@@ -392,8 +421,9 @@ int main(int argc, char **argv) {
         if (close(fd)) fail("close direct Linux writer", FIRST);
         return 0;
     }
-    if ((argc == 3 || argc == 4) && !strcmp(argv[1], "source-returned"))
-        return source_returned(argv[2], argc == 4 ? argv[3] : NULL);
+    if (argc == 3 && !strcmp(argv[1], "write-mixed-tail")) return write_mixed_tail(argv[2]);
+    if (argc >= 3 && argc <= 5 && !strcmp(argv[1], "source-returned"))
+        return source_returned(argv[2], argc >= 4 ? argv[3] : NULL, argc == 5);
     if (argc == 4 && (!strcmp(argv[1], "time-direct-first") || !strcmp(argv[1], "time-direct-repeat"))) {
         char *end;
         unsigned long blocks = strtoul(argv[3], &end, 10);
