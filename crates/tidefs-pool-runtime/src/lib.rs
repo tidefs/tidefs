@@ -8860,7 +8860,7 @@ mod tests {
         assert!(matches!(
             decode_snapshot_root(&bytes),
             Err(PoolRuntimeError::InvalidSnapshot(
-                "snapshot source root cannot itself be a snapshot"
+                "invalid snapshot-root generation or source type"
             ))
         ));
     }
