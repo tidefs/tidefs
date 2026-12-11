@@ -10999,6 +10999,10 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
+**Taken — snajpagent, account for mounted singleton reclaim barriers.**
+Trace the existing paced overwrite workload without changing any barrier.
+Separate the retirement and reclaim queue costs from the final file sync.
+
 **Inline reclaim validates the predecessor without rebuilding its tree.**
 The queue comparison still reads through the current Pool receipt and
 checks the header, integrity footer, entry families and strict key order.
