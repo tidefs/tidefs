@@ -107,7 +107,7 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
 def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit,
              offset, status_mode, sibling_writer, observe_capacity, second_child, append_writer,
              directory_sync, file_sync, expect_wait, catalog_mode, punch_mode, second_file, placement, sparse,
-             short_read, second_handle, primary_reader, writer_manifest):
+             short_read, second_handle, primary_reader, writer_manifest, reader_manifest):
     clean_env = dict(os.environ)
     clean_env.pop("LD_PRELOAD", None)
     clean_env.pop("TIDEFS_CONTENT_CHUNK_SIZE", None)
@@ -232,7 +232,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                          TIDEFS_TEST_STALL_RELEASE=str(release))
         if placement:
             child_env["TIDEFS_TEST_PLACED_B"] = str(placed_b)
-        if read_first:
+        if reader_manifest:
+            child_env["TIDEFS_TEST_STALL_MANIFEST"] = "first"
+        elif read_first:
             child_env["TIDEFS_TEST_STALL_READ"] = "1"
         if writer_manifest:
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = writer_manifest
@@ -594,6 +596,8 @@ if __name__ == "__main__":
         parser.add_argument("mode", choices=("same", "child"))
         parser.add_argument("--require-overlap", action="store_true")
         parser.add_argument("--read-first", action="store_true", help="stall the payload read, not the write barrier")
+        parser.add_argument("--reader-manifest", action="store_true",
+                            help="hold the writable primary reader's manifest instead of its payload")
         parser.add_argument("--writer-manifest", choices=("first", "second"),
                             help="hold the root writer's predecessor manifest and a sibling's member sync")
         parser.add_argument("--replace-child-before-write", action="store_true", help="rewrite the opened child inode before stalling the writer")
@@ -636,6 +640,8 @@ if __name__ == "__main__":
         parser.add_argument("--primary-reader", action="store_true",
                             help="read the primary mount while an attached sibling writes")
         args = parser.parse_args()
+        if args.reader_manifest and not (args.primary_reader and args.read_first):
+            parser.error("--reader-manifest requires --primary-reader --read-first")
         if args.writer_manifest and (args.mode != "child" or not args.nonzero_offset
                                      or not (args.require_overlap or args.expect_wait) or any((
                 args.read_first, args.replace_child_before_write, args.active_worker_limit is not None,
@@ -716,4 +722,4 @@ if __name__ == "__main__":
                  args.status_during_barrier, args.sibling_writer, args.observe_capacity,
                  args.second_child, args.append_writer, args.directory_sync, args.file_sync, args.expect_wait,
                  args.catalog_during_barrier, args.punch, args.second_file, args.placement, args.sparse,
-                 args.short_read, args.second_handle, args.primary_reader, args.writer_manifest)
+                 args.short_read, args.second_handle, args.primary_reader, args.writer_manifest, args.reader_manifest)

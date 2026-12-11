@@ -356,6 +356,35 @@ fn detached_two_materialized_chunks_use_one_lease_and_reject_a_stale_image() {
 }
 
 #[test]
+fn direct_read_manifest_refuses_a_replaced_birth() {
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member.img");
+    fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let mut fs = LocalFileSystem::open_with_block_devices(
+        dir.path(), &[member], StoreOptions::default(), RootAuthenticationKey::demo_key(),
+    ).unwrap();
+    fs.stop_background_scheduler();
+    let inode = fs.create_file("/file", 0o600).unwrap().inode_id;
+    let bytes = vec![0x31; 512 << 10];
+    fs.write_file_by_inode(inode, 0, &bytes).unwrap();
+    fs.sync_inode(inode).unwrap();
+    let record = fs.inode(inode).unwrap();
+    let reader = fs.mounted_content_reader();
+    let capture = || reader.prepare_initial_patch_manifest(&record).unwrap().unwrap()
+        .read_for_direct_io().unwrap().unwrap();
+    assert!(reader.reuse_patch_predecessor(inode, &record, capture()).is_some());
+    let old = capture();
+    let key = fs.object_keyspace().scope(content_object_key_for_version(inode, record.data_version));
+    let pool = fs.store.pool_mut();
+    let (manifest, _) = pool.get_with_current_receipt(DeviceIoClass::Data, key).unwrap().unwrap();
+    pool.delete(DeviceIoClass::Data, key).unwrap();
+    pool.put_with_receipt(DeviceIoClass::Data, key, &manifest).unwrap();
+    pool.sync_all().unwrap();
+    assert!(fs.mounted_content_reader().reuse_patch_predecessor(inode, &record, old).is_none());
+    assert_eq!(fs.read_file("/file").unwrap(), bytes);
+}
+
+#[test]
 #[cfg(not(feature = "policy-observation"))]
 fn detached_regrowth_distinguishes_a_stored_empty_manifest_from_absence() {
     let dir = tempfile::tempdir().unwrap();
