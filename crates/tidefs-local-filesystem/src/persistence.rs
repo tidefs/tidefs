@@ -2559,7 +2559,7 @@ mod prior_manifest_tests {
                     final_read: exact,
                 };
                 let mut remaining = funded;
-                let validated = Validated::read(runtime, &current, &ready, auth, &mut remaining)?;
+                let mut validated = Validated::read(runtime, &current, &ready, auth, &mut remaining)?;
                 assert_eq!(validated.state.inodes.get(&inode), Some(&new_inode));
                 let spent = |before: ReplacementReadCredit, after: ReplacementReadCredit| ReplacementReadCredit {
                     reads: before.reads - after.reads, bytes: before.bytes - after.bytes,
@@ -2600,30 +2600,55 @@ mod prior_manifest_tests {
                 assert_ne!(old_receipt.generation, new_receipt.generation);
                 let frontier = runtime.pool().raw_member_next_records();
                 let read_ops = runtime.pool().stats().total_read_ops;
-                assert_eq!(validated.select(runtime)?, FilesystemReplacementOutcome::EvidenceChanged);
+                let funded_commit = ReplacementCommitCredit {
+                    read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
+                    writes: 4, write_bytes: 128 << 10, data_barriers: 2,
+                };
+                let mut commit = funded_commit;
+                assert_eq!(validated.select(runtime, &mut commit)?, FilesystemReplacementOutcome::EvidenceChanged);
+                assert_eq!(commit, funded_commit);
                 assert_eq!(runtime.pool().stats().total_read_ops, read_ops);
                 assert_eq!(runtime.pool().raw_member_next_records(), frontier);
                 assert_eq!(runtime.dataset_root(id), Some(&old_reference));
                 assert!(!runtime.publication_requires_reopen());
 
                 let mut remaining = exact_grant;
-                let validated = Validated::read(runtime, &current, &ready, auth, &mut remaining)?;
+                let mut validated = Validated::read(runtime, &current, &ready, auth, &mut remaining)?;
                 for left in [remaining.metadata, remaining.content, remaining.control, remaining.final_read] {
                     assert_eq!(left, ReplacementReadCredit::default());
                 }
+                let mut short_read = ReplacementReadCredit { bytes: exact.bytes - 1, ..exact };
+                let mut short_commit = ReplacementCommitCredit { data_barriers: 1, ..funded_commit };
+                let stats = runtime.pool().stats();
+                eprintln!("signed-funded-rebake: refusals begin");
+                assert_eq!(runtime.publish_filesystem_root_replacement_with_credit(
+                    &current, &ready, &mut short_read, &mut commit,
+                )?, FilesystemReplacementOutcome::FinalReadNotFunded);
+                assert_eq!(short_read, ReplacementReadCredit { bytes: exact.bytes - 1, ..exact });
+                assert_eq!(commit, funded_commit);
+                assert_eq!(validated.select(runtime, &mut short_commit)?, FilesystemReplacementOutcome::CommitNotFunded);
+                eprintln!("signed-funded-rebake: refusals end");
+                assert_eq!(short_commit, ReplacementCommitCredit { data_barriers: 1, ..funded_commit });
+                assert_eq!(runtime.pool().stats().total_read_ops, stats.total_read_ops);
+                assert_eq!(runtime.pool().stats().total_write_ops, stats.total_write_ops);
+                assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
                 member.write_all_at(&[byte[0] ^ 1], location.payload_offset).unwrap();
                 member.sync_data().unwrap();
+                eprintln!("signed-funded-rebake: damaged read begin");
                 assert!(matches!(
-                    validated.select(runtime),
+                    validated.select(runtime, &mut commit),
                     Err(FileSystemError::PoolRuntime(tidefs_pool_runtime::PoolRuntimeError::Store(_))),
                 ));
+                eprintln!("signed-funded-rebake: damaged read end");
+                assert_eq!(commit.data_barriers, 0, "read failure cannot refund commit credit");
                 assert_eq!(runtime.pool().raw_member_next_records(), frontier);
                 assert_eq!(runtime.dataset_root(id), Some(&old_reference));
                 assert!(!runtime.publication_requires_reopen());
                 member.write_all_at(&byte, location.payload_offset).unwrap();
                 member.sync_data().unwrap();
                 let mut remaining = exact_grant;
-                let validated = Validated::read(runtime, &current, &ready, auth, &mut remaining)?;
+                let mut validated = Validated::read(runtime, &current, &ready, auth, &mut remaining)?;
                 let late_damage = if damage_after_validation {
                     let birth = runtime.pool().raw_receipt_identity(DeviceIoClass::Data, inherited_chunk);
                     assert!(birth.is_some());
@@ -2634,7 +2659,13 @@ mod prior_manifest_tests {
                 } else {
                     None
                 };
-                assert_eq!(validated.select(runtime)?, FilesystemReplacementOutcome::Selected);
+                let mut commit = funded_commit;
+                eprintln!("signed-funded-rebake: commit begin");
+                let outcome = validated.select(runtime, &mut commit)?;
+                eprintln!("signed-funded-rebake: commit end {commit:?}");
+                assert_eq!(outcome, FilesystemReplacementOutcome::Selected);
+                assert_eq!(commit.writes, 0);
+                assert_eq!(commit.data_barriers, 0);
                 assert_eq!(runtime.dataset_root(id), Some(&staged));
                 // Install only this fixture's inode, generation, and exact new
                 // metadata writes. Leave lifecycle, accounting, and sibling state alone.
