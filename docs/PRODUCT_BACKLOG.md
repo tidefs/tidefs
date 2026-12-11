@@ -27843,6 +27843,10 @@ look for ways to avoid repeated reads without reading more unneeded sectors
 or changing corruption refusal. Comparison log SHA-256:
 `9ab94c9de0d7dbf360dcf29eeb0f2ee642af4027b0b732c1ce12fa51dc0b56d6`.
 
+**Taken — snajpagent, standalone singleton checkpoint turn.**
+Try bounded read admission and one funded retry on clean standalone ublk
+when a pinned read prevents needed reuse. Exclude native, mounted and mirror work.
+
 **A held standalone leaf read can exhaust reusable append space.**
 On a 16 MiB raw member, the sibling completed 222 synced 64 KiB
 rewrites of the same range, then its next direct write returned
