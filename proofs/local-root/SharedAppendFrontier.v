@@ -176,3 +176,23 @@ Print Assumptions full_successor_slot_preserves_waiter.
 Print Assumptions successor_can_reserve_only_with_idle_frontier_and_live_request.
 Print Assumptions cancelled_successor_never_reserves.
 Print Assumptions no_successor_after_failed_predecessor.
+
+(* Body admission can leave an open ordinary Store transaction alone. The
+   provider result only installs the immutable prefix; the dependencies of
+   a later root selection are still certified by the owner. *)
+Definition body_only_admit f prefix_safe :=
+  match f with Idle => prefix_safe | _ => false end.
+
+Definition certify_store (state : bool) (o : outcome) :=
+  match o with CanonicalAcknowledged => true | _ => state end.
+
+Lemma admitted_body_has_safe_idle_frontier f safe :
+  body_only_admit f safe = true -> f = Idle /\ safe = true.
+Proof. destruct f, safe; simpl; intuition discriminate. Qed.
+
+Lemma stable_body_does_not_certify_an_open_store :
+  certify_store false ReceiptInstalled = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions admitted_body_has_safe_idle_frontier.
+Print Assumptions stable_body_does_not_certify_an_open_store.
