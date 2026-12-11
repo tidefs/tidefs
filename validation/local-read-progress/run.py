@@ -25,6 +25,7 @@ HOLE = bytes(len(UPDATE))
 CHUNK = 128 << 10
 MANIFEST_PATCH = UPDATE[:CHUNK // 4]
 EOF_TAILS = {"eof": CHUNK // 2, "tiny-eof": CHUNK // 4}
+OVERWRITE_ADMISSION = {"overwrite-admission": MANIFEST_PATCH, "overwrite-small": MANIFEST_PATCH[:2048]}
 SPARSE_START = 3 * CHUNK
 SPARSE_PAYLOAD = HOLE[:SPARSE_START] + PAYLOAD[:CHUNK] + HOLE[SPARSE_START + CHUNK:]
 
@@ -93,6 +94,10 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
                 assert os.pwrite(f.fileno(), MANIFEST_PATCH, CHUNK + CHUNK // 4) == len(MANIFEST_PATCH)
                 print("staged", flush=True)
                 assert sys.stdin.buffer.read(1) == b"g"
+            elif kind in OVERWRITE_ADMISSION:
+                payload = OVERWRITE_ADMISSION[kind]
+                assert os.pwrite(f.fileno(), payload, offset) == len(payload)
+                print("written", flush=True)
             else:
                 payload = PLACEMENT.get(kind, UPDATE)
                 if kind in PLACEMENT:
@@ -107,7 +112,7 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
 def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit,
              offset, status_mode, sibling_writer, observe_capacity, second_child, append_writer,
              directory_sync, file_sync, expect_wait, catalog_mode, punch_mode, second_file, placement, sparse,
-             short_read, second_handle, primary_reader, writer_manifest, reader_manifest):
+             short_read, second_handle, primary_reader, writer_manifest, reader_manifest, overwrite_admission):
     clean_env = dict(os.environ)
     clean_env.pop("LD_PRELOAD", None)
     clean_env.pop("TIDEFS_CONTENT_CHUNK_SIZE", None)
@@ -232,7 +237,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                          TIDEFS_TEST_STALL_RELEASE=str(release))
         if placement:
             child_env["TIDEFS_TEST_PLACED_B"] = str(placed_b)
-        if reader_manifest:
+        if reader_manifest or overwrite_admission:
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "first"
         elif read_first:
             child_env["TIDEFS_TEST_STALL_READ"] = "1"
@@ -267,7 +272,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                      else "read-writable" if reader_manifest or (primary_reader and read_first)
                      else short_read if short_read in EOF_TAILS
                      else {"one": "read-sparse", "empty": "read-hole"}.get(sparse, "read"))
-        reader = start("write-B" if placement else read_kind, second_path, keep_open=bool(second_file))
+        reader = start(overwrite_admission or ("write-B" if placement else read_kind), second_path,
+                       keep_open=bool(second_file))
         for process in (writer, reader):
             assert select([process.stdout], [], [], 5)[0]
             assert process.stdout.readline() == b"open\n"
@@ -438,6 +444,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert len(worker_threads("tidefs-read-")) == expected
             assert not worker_threads(("tidefs-write-", "tidefs-csum-"))
         assert first.poll() is None, "held operation returned before release"
+        if overwrite_admission:
+            assert not select([reader.stdout], [], [], 0)[0], "overwrite replied before its admission read"
         if dual_cut:
             assert not select([writer.stdout, reader.stdout], [], [], 0)[0], "a held operation replied early"
         if blocker:
@@ -451,6 +459,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 process.stdin.write(b"x")
                 process.stdin.flush()
         assert writer.wait(timeout=15) == 0 and reader.wait(timeout=15) == 0
+        if overwrite_admission:
+            assert reader.stdout.read() == b"written\nverified\n"
         if blocker:
             assert blocker.wait(timeout=15) == 0 and blocker.stdout.readline() == b"verified\n"
         if punch_mode == "writer":
@@ -534,7 +544,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert not completed, "a punched child must not use its withdrawn view"
         verify_reader = (directory_sync or file_sync or replace_child or catalog_mode or punch_mode
                          or second_file or sparse or short_read or second_handle or primary_reader or writer_manifest
-                         or reader_manifest)
+                         or reader_manifest or overwrite_admission)
         if placement or append_writer or verify_reader:
             owner = mount("verify-reopen", env)
             wait_ready(owner)
@@ -545,6 +555,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 assert second_path.read_bytes() == PLACEMENT["write-B"]
             if verify_reader:
                 expected_read = readable[:offset] + UPDATE if replace_child else readable
+                if overwrite_admission:
+                    patch = OVERWRITE_ADMISSION[overwrite_admission]
+                    expected_read = readable[:offset] + patch + readable[offset + len(patch):]
                 if punch_mode == "reader":
                     expected_read = readable[:offset] + HOLE
                 assert (read_dir / "readable").read_bytes() == expected_read
@@ -599,6 +612,8 @@ if __name__ == "__main__":
         parser.add_argument("--read-first", action="store_true", help="stall the payload read, not the write barrier")
         parser.add_argument("--reader-manifest", action="store_true",
                             help="hold the writable reader's manifest instead of its payload")
+        parser.add_argument("--overwrite-admission", choices=tuple(OVERWRITE_ADMISSION),
+                            help="hold an attached positional overwrite at its admission manifest")
         parser.add_argument("--writer-manifest", choices=("first", "second"),
                             help="hold the root writer's predecessor manifest and a sibling's member sync")
         parser.add_argument("--replace-child-before-write", action="store_true", help="rewrite the opened child inode before stalling the writer")
@@ -641,6 +656,16 @@ if __name__ == "__main__":
         parser.add_argument("--primary-reader", action="store_true",
                             help="read the primary mount while an attached sibling writes")
         args = parser.parse_args()
+        if args.overwrite_admission and (
+            args.mode != "child" or not args.nonzero_offset or not args.read_first
+            or not (args.require_overlap or args.expect_wait)
+            or any((args.reader_manifest, args.writer_manifest, args.replace_child_before_write,
+                    args.active_worker_limit is not None, args.sibling_writer, args.status_during_barrier,
+                    args.catalog_during_barrier, args.observe_capacity, args.second_child, args.second_file,
+                    args.append_writer, args.directory_sync, args.file_sync, args.punch, args.placement,
+                    args.sparse, args.short_read, args.second_handle, args.primary_reader))
+        ):
+            parser.error("--overwrite-admission requires child --nonzero-offset --read-first with one overlap verdict")
         if args.reader_manifest and (args.mode != "child" or not args.nonzero_offset or not args.read_first
                                      or args.second_child or args.sparse or args.active_worker_limit is not None):
             parser.error("--reader-manifest requires a single nonzero-offset child or primary read, read first")
@@ -712,7 +737,7 @@ if __name__ == "__main__":
             parser.error("--primary-reader --read-first requires one writable direct handle without sparse or worker-limit options")
         if args.expect_wait and (not (args.file_sync or args.punch == "writer" or args.sparse or args.short_read
                                      or args.second_handle or args.primary_reader or args.writer_manifest
-                                     or args.reader_manifest)
+                                     or args.reader_manifest or args.overwrite_admission)
                                  or args.require_overlap):
             parser.error("--expect-wait needs a refusal control and cannot be combined with --require-overlap")
         if args.replace_child_before_write and (args.mode != "child" or args.read_first
@@ -725,4 +750,5 @@ if __name__ == "__main__":
                  args.status_during_barrier, args.sibling_writer, args.observe_capacity,
                  args.second_child, args.append_writer, args.directory_sync, args.file_sync, args.expect_wait,
                  args.catalog_during_barrier, args.punch, args.second_file, args.placement, args.sparse,
-                 args.short_read, args.second_handle, args.primary_reader, args.writer_manifest, args.reader_manifest)
+                 args.short_read, args.second_handle, args.primary_reader, args.writer_manifest,
+                 args.reader_manifest, args.overwrite_admission)
