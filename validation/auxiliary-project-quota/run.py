@@ -50,8 +50,9 @@ READONLY_UNLINK_S3 = sys.argv[4:] == ['readonly-unlink-s3']
 READONLY_UNLINK = sys.argv[4:] == ['readonly-unlink'] or READONLY_UNLINK_S3
 INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
+SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, SHARED, BUSY,
-                               ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD))
+                               ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE))
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -1172,6 +1173,46 @@ def versity_gateway(enabled):
             child.wait(timeout=10)
 
 
+def canonical_slot_reuse(left, right):
+    def slots():
+        return {entry.name for entry in Path('/sys/class/ublk-char').glob('ublkc[0-9]*')}
+
+    def char_slot(volume):
+        return volume.sysfs.name.replace('ublkb', 'ublkc', 1)
+
+    assert not slots(), slots()
+    incarnations = set()
+    last = 0x21
+    with right.attached('slot-sibling') as (b, _):
+        sibling = char_slot(right)
+        seq = right.diskseq
+        assert slots() == {sibling}
+        for cut in range(4):
+            with left.attached(f'slot-kill-{cut}', crash=True) as (a, _):
+                slot = char_slot(left)
+                diskseq = left.diskseq
+                assert slot != sibling and diskseq != seq and diskseq not in incarnations
+                assert slots() == {sibling, slot}, slots()
+                incarnations.add(diskseq)
+                exact(a, last)
+                last += 1
+                write(a, last)
+                exact(a, last)
+            assert {sibling} <= slots() <= {sibling, slot}, slots()
+            assert right.diskseq == seq
+            exact(b, 0x32)
+        with left.attached('slot-cold', readonly=True) as (a, _):
+            assert char_slot(left) != sibling
+            assert left.diskseq != seq and left.diskseq not in incarnations
+            assert slots() == {sibling, char_slot(left)}, slots()
+            exact(a, last)
+            exact(b, 0x32)
+        assert slots() == {sibling}, slots()
+        assert right.diskseq == seq
+    assert not slots(), slots()
+    print('PASS: four canonical owner kills reused control capacity and preserved both volumes', flush=True)
+
+
 def retry_retirement_header(left, right):
     snapshot = left.target + '@' + '1a' * 16
     sp.run([CLI, 'snapshot', 'create', snapshot, *left.common], check=True, timeout=30)
@@ -1445,6 +1486,10 @@ if PREFIX:
 
 if READONLY_UNLINK:
     readonly_unlink(left, right)
+    sys.exit(0)
+
+if SLOT_REUSE:
+    canonical_slot_reuse(left, right)
     sys.exit(0)
 
 if READONLY_TIER:

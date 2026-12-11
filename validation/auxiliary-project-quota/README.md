@@ -275,6 +275,16 @@ an actual signed S3 mirror. It checks that both objects remain exact and
 that the same attachment reuses its local quota only after the last open
 inode descriptor closes. The separate member recovery stops the gateway.
 
+## Reuse a control slot after the canonical owner exits
+
+Append `canonical-slot-reuse` on an isolated guest with no existing ublk
+control slots. Keep one canonical attachment live and kill a second owner
+four times with its direct descriptor held open. Each fresh attachment must
+serve a new disk incarnation, preserve the last synced bytes, and leave only
+one control slot per live disk. Read both volumes exactly on the final reopen
+and require no remaining slots after clean close. This checks restart after
+owner loss, not ublk request reissue or an infrastructure power cut.
+
 ## Retry the sync after unlink
 
 Append `retire-sync` to exercise a directory-sync failure after the follow

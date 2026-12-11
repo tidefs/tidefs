@@ -4,14 +4,18 @@ set -eu
 umask 077
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 case ${1-}:${2-}:${3-} in
-    /*:/*:|/*:/*:race|/*:/*:growth-refusal|/*:/*:reuse|/*:/*:reuse-short|/*:/*:reuse-boundary|/*:/*:selective-pressure|/*:/*:selective-pressure-s3|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync|/*:/*:retire-header|/*:/*:retire-header-refusal|/*:/*:retire-header-s3|/*:/*:link-sync|/*:/*:link-sync-s3|/*:/*:shared-project|/*:/*:busy-directory|/*:/*:anonymous-stage|/*:/*:readonly-tier|/*:/*:readonly-tier-s3|/*:/*:wait-interrupt|/*:/*:wait-interrupt-s3|/*:/*:readonly-unlink|/*:/*:readonly-unlink-s3|/*:/*:readonly-prefix|/*:/*:readonly-prefix-s3|/*:/*:readonly-prefix-stale-s3|/*:/*:verified-payload-s3) ;;
-    *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|growth-refusal|reuse|reuse-short|reuse-boundary|selective-pressure|selective-pressure-s3|reuse-damaged|full|link-space|mirror-capacity|retire-sync|retire-header|retire-header-refusal|retire-header-s3|link-sync|link-sync-s3|shared-project|busy-directory|anonymous-stage|readonly-tier|readonly-tier-s3|wait-interrupt|wait-interrupt-s3|readonly-unlink|readonly-unlink-s3|readonly-prefix|readonly-prefix-s3|readonly-prefix-stale-s3|verified-payload-s3]' >&2; exit 2;;
+    /*:/*:|/*:/*:race|/*:/*:growth-refusal|/*:/*:reuse|/*:/*:reuse-short|/*:/*:reuse-boundary|/*:/*:selective-pressure|/*:/*:selective-pressure-s3|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync|/*:/*:retire-header|/*:/*:retire-header-refusal|/*:/*:retire-header-s3|/*:/*:link-sync|/*:/*:link-sync-s3|/*:/*:shared-project|/*:/*:busy-directory|/*:/*:anonymous-stage|/*:/*:readonly-tier|/*:/*:readonly-tier-s3|/*:/*:wait-interrupt|/*:/*:wait-interrupt-s3|/*:/*:readonly-unlink|/*:/*:readonly-unlink-s3|/*:/*:readonly-prefix|/*:/*:readonly-prefix-s3|/*:/*:readonly-prefix-stale-s3|/*:/*:verified-payload-s3|/*:/*:canonical-slot-reuse) ;;
+    *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|growth-refusal|reuse|reuse-short|reuse-boundary|selective-pressure|selective-pressure-s3|reuse-damaged|full|link-space|mirror-capacity|retire-sync|retire-header|retire-header-refusal|retire-header-s3|link-sync|link-sync-s3|shared-project|busy-directory|anonymous-stage|readonly-tier|readonly-tier-s3|wait-interrupt|wait-interrupt-s3|readonly-unlink|readonly-unlink-s3|readonly-prefix|readonly-prefix-s3|readonly-prefix-stale-s3|verified-payload-s3|canonical-slot-reuse]' >&2; exit 2;;
 esac
 test "${TIDEFS_TEST_ISOLATED_UBLK-}" = 1
 test "$(id -u)" = 0
 test "$(readlink /proc/self/ns/mnt)" != "$(readlink /proc/1/ns/mnt)"
 test -c /dev/ublk-control
 test -z "$(find /sys/class/block -maxdepth 1 -name 'ublkb*')"
+if [ "${3-}" = canonical-slot-reuse ]; then
+    test -d /sys/class/ublk-char
+    test -z "$(ls -A /sys/class/ublk-char)"
+fi
 test -x "$1"
 case ${3-} in
     *-s3) case ${TIDEFS_TEST_VERSITYGW-} in /*) test -x "$TIDEFS_TEST_VERSITYGW";; *) exit 2;; esac;;
