@@ -164,3 +164,25 @@ Proof. apply Nat.leb_le. Qed.
 Theorem expired_seal_loss_is_outside_recovery lost complete_tip :
   lost < Nat.pred complete_tip -> lost_retained_seal lost complete_tip = false.
 Proof. apply Nat.leb_gt. Qed.
+
+(* Only an exact matched header pair binds a localized I/O error to a
+   generation. A caller may use the remaining pair only after checking its
+   link; the ordered scan does not manufacture a blank slot or a repair. *)
+Definition may_ignore_body_error matching_headers fault tip linked :=
+  matching_headers && linked && negb (lost_retained_seal fault tip).
+
+Theorem ignore_body_error_requires_expired_linked_pair matching fault tip linked :
+  may_ignore_body_error matching fault tip linked = true <->
+    matching = true /\ linked = true /\ fault < Nat.pred tip.
+Proof.
+  unfold may_ignore_body_error, lost_retained_seal.
+  rewrite !andb_true_iff, negb_true_iff, Nat.leb_gt. tauto.
+Qed.
+
+Theorem highest_body_error_checks_every_earlier fault highest tip :
+  fault <= highest -> lost_retained_seal highest tip = false ->
+  lost_retained_seal fault tip = false.
+Proof. unfold lost_retained_seal. rewrite !Nat.leb_gt. lia. Qed.
+
+Redirect "redo-retained-loss" Eval vm_compute in
+  ("fault.get() >= tip.get().saturating_sub(1)"%string).

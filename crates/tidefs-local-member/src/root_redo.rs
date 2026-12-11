@@ -240,6 +240,10 @@ impl Scan {
     }
 }
 
+fn retained_loss(fault: NonZeroU64, tip: NonZeroU64) -> bool {
+    include!("redo_retained_loss.inc")
+}
+
 pub(super) fn scan(
     reader: &MemberReader,
     floor: u64,
@@ -249,6 +253,7 @@ pub(super) fn scan(
     let backup = reader.layout.backup();
     let mut unreadable_header = None;
     let mut lost_seal = None;
+    let mut body_error: Option<(NonZeroU64, io::Error)> = None;
     for slot in 0..SLOTS {
         let rel = slot_start(slot);
         let offsets = [rel, backup + rel];
@@ -280,9 +285,8 @@ pub(super) fn scan(
                 match payload(&reader.file, &image, offsets[1]) {
                     Ok(bytes) => bytes.is_some(),
                     Err(Error::Io(error)) if same && error.raw_os_error() == Some(libc::EIO) => {
-                        // Both headers name the same exact batch. If neither
-                        // body can verify, the observation is uncertain, not
-                        // an absent candidate or permission to fall back.
+                        // The matching headers bind this fault to one exact
+                        // generation. Try the arena before ranking the loss.
                         unreadable = Some(error);
                         false
                     }
@@ -299,7 +303,19 @@ pub(super) fn scan(
             }
         }
         if let Some((record, image)) = primary {
-            if !reader.replay_frames || arena(&reader.file, &image)?.is_some() {
+            let complete = if reader.replay_frames {
+                match arena(&reader.file, &image) {
+                    Ok(bytes) => bytes.is_some(),
+                    Err(Error::Io(error)) if same && error.raw_os_error() == Some(libc::EIO) => {
+                        unreadable = Some(error);
+                        false
+                    }
+                    Err(error) => return Err(error),
+                }
+            } else {
+                true
+            };
+            if complete {
                 copies.push(Copy {
                     record,
                     image,
@@ -311,14 +327,21 @@ pub(super) fn scan(
             // A complete matching backup already continued above. The
             // primary header is attempted only after the backup package;
             // even alone it may be evidence of an acknowledged write.
-            lost_seal = lost_seal.max(Some(record.generation()));
-        }
-        if let Some(error) = unreadable {
-            return Err(error.into());
+            let fault = record.generation();
+            if let Some(error) = unreadable {
+                if body_error.as_ref().is_none_or(|(earlier, _)| fault > *earlier) {
+                    body_error = Some((fault, error));
+                }
+            } else {
+                lost_seal = lost_seal.max(Some(fault));
+            }
         }
     }
     copies.sort_unstable_by_key(|c| c.record.root.stamp.generation);
     let Some(top) = copies.pop() else {
+        if let Some((_, error)) = body_error {
+            return Err(error.into());
+        }
         return Err(if lost_seal.is_some() {
             Error::InvalidRoot
         } else {
@@ -330,7 +353,12 @@ pub(super) fn scan(
     // Unlike a torn backup-only candidate, we cannot discard a primary seal
     // without risking rollback. Only the expired slot can be ignored; the
     // two recovered roots must still link below.
-    if lost_seal.is_some_and(|lost| lost.get() >= generation.get().saturating_sub(1)) {
+    if let Some((fault, error)) = body_error {
+        if retained_loss(fault, generation) {
+            return Err(error.into());
+        }
+    }
+    if lost_seal.is_some_and(|lost| retained_loss(lost, generation)) {
         return Err(Error::InvalidRoot);
     }
     if let Some((rel, error)) = unreadable_header {
