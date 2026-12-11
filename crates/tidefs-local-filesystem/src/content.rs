@@ -3138,43 +3138,30 @@ impl PreparedFileChunks {
             retained_manifest: None,
         };
         let grain = content_chunk_size();
-        // An overwrite can include one full replacement outside the pair.
+        // Merge fully supplied overwrite rows with the two captured rows.
         // Growth handles its new chunks separately, in dirty extent order.
         let pair = [left.index(), right.index()];
         let growing = record.size > base_size;
-        let mut replacement = if growing {
-            None
-        } else {
-            extents.clone().find_map(|(start, bytes)| {
-                let mut index = start.div_ceil(u64::from(grain));
-                for captured in pair {
-                    if index == captured {
-                        index += 1;
-                    }
-                }
-                patch_covers_chunk(grain, record.size, index, start, bytes.len()).then_some(index)
-            })
-        };
+        let stride = u64::from(grain);
+        let mut replacements = extents.clone().filter(|_| !growing).flat_map(|(start, bytes)| {
+            let end = start + bytes.len() as u64;
+            let full_end = if end == record.size { end.div_ceil(stride) } else { end / stride };
+            start.div_ceil(stride)..full_end
+        }).filter(|index| !pair.contains(index)).peekable();
         let mut encode = |chunk| prepared.push_partial_chunk(record, chunk, extents.clone(), policy);
         let mut proofs = [None, None];
         for (proof, captured) in proofs.iter_mut().zip([left, right]) {
-            if let Some(index) = replacement.filter(|&index| index < captured.index()) {
+            while let Some(index) = replacements.next_if(|&index| index < captured.index()) {
                 if encode(CapturedChunkPredecessor::Replaced { index })?.is_none() {
                     return Ok(None);
                 }
-                replacement = None;
             }
             *proof = encode(captured)?;
             if proof.is_none() {
                 return Ok(None);
             }
         }
-        if let Some(index) = replacement {
-            if encode(CapturedChunkPredecessor::Replaced { index })?.is_none() {
-                return Ok(None);
-            }
-        } else if growing {
-            let stride = u64::from(grain);
+        if growing {
             let mut first_new = base_size.div_ceil(stride);
             for (start, bytes) in extents.clone() {
                 let end = (start + bytes.len() as u64).div_ceil(stride);
@@ -3190,6 +3177,12 @@ impl PreparedFileChunks {
                     }
                 }
                 first_new = first_new.max(end);
+            }
+        } else {
+            for index in replacements {
+                if encode(CapturedChunkPredecessor::Replaced { index })?.is_none() {
+                    return Ok(None);
+                }
             }
         }
         let [Some(left), Some(right)] = proofs else { return Ok(None); };
@@ -4104,8 +4097,8 @@ pub(crate) fn partial_existing_chunk(
     (touched != 2).then_some((seed?, bytes))
 }
 
-// Two touched chunks with at least one partial side, or three touched
-// chunks with exactly one full replacement. Growth permits two partial
+// Overwrite can add up to two full replacements to a pair of partial
+// chunks, provided the fourth chunk is short. Growth permits two partial
 // old chunks and at most two new chunks. With two new chunks the final
 // chunk must be short. A growing short tail counts as one captured
 // chunk even if no extent touches it.
@@ -4180,6 +4173,11 @@ pub(crate) fn partial_chunk_pair(
         | &[(left, false), (full, true), (right, false)]
         | &[(left, false), (right, false), (full, true)] => {
             Some((left, right, chunk_bytes(left) + chunk_bytes(full) + chunk_bytes(right)))
+        }
+        [_, _, _, (last, _)] if chunk_bytes(*last) < stride => {
+            let mut partial = chunks.iter().filter_map(|&(index, full)| (!full).then_some(index));
+            let (left, right) = (partial.next()?, partial.next()?);
+            partial.next().is_none().then_some((left, right, 3 * stride + chunk_bytes(*last)))
         }
         _ => None,
     }

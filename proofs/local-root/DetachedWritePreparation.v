@@ -1208,3 +1208,17 @@ Theorem short_tail_pair_two_new_charge grain tail_start eof last :
   tail_start < eof < tail_start + grain -> last < grain ->
   grain + ((tail_start + grain) - tail_start) + grain + last < 4 * grain.
 Proof. lia. Qed.
+
+(* One fully supplied row is independent of both captured predecessors
+   and the second disjoint replacement, regardless of their ordering. *)
+Theorem four_chunk_overwrite_full_row_needs_no_seed
+    i full len other other_len prior new other_bytes :
+  full <= i < full + len ->
+  (other + other_len <= full \/ full + len <= other) ->
+  partial_chunk_byte (partial_chunk_byte prior new full len)
+    other_bytes other other_len i = new (i - full).
+Proof.
+  intros Inside Disjoint.
+  rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by (destruct Disjoint; [right | left]; lia).
+  now apply (fully_covered_side_uses_only_patch prior new full len full (full + len) i).
+Qed.
