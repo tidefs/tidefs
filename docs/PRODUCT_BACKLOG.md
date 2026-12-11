@@ -1521,6 +1521,13 @@ A valid retry recovered the same disk and all 64 MiB, then exported cleanly.
 | Writable startup recovery | `ef7022497dd178ec241b3ab7fc5e4c3bc60e5554e27bc45d540a73fdf7ebec0b` |
 | Exact-disk mirror retry | `263f79d2c86a7ffd43db69e2f2db6a6cd7400ec542d5f875dc1cf434b8adf4b7` |
 
+**Taken — session six, ordinary named ublk allocation refusal:** keep a
+refusal before fresh slot allocation, or a confirmed deletion after a slot
+pin failure, out of the Pool's failed drain result. Exercise real contention
+on the allocation lock with a live FUSE owner, a successful retry, and exact
+reopen after export. An uncertain ADD or deletion still fails closed. This
+is not standalone takeover, redo replay, or physical reclaim.
+
 ### A removed unstarted ublk slot does not fail Pool export
 
 Installed `247f58b4f` reported a failed carrier drain at export even after
