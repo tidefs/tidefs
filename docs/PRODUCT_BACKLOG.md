@@ -1017,6 +1017,14 @@ clustered fencing, or physical power loss. See the
 [joined-root carrier test](../validation/power-cut/README.md#joined-root-close-fence-the-attached-volume-after-a-failed-final-barrier).
 Run log SHA-256: `6f8b3478a4c2c3c9e3c585e7c49185576eb0e6032284aa0b6983feb333950f97`.
 
+**Taken — session four, local underwidth mounted barrier:** exercise the
+administratively degraded two-member mirror with a mounted root and named
+ublk. Check that the ordinary width refusal leaves reads and readmission
+available, while an attempted final member barrier that returns `EIO`
+requires reopening the shared owner before readmission. Verify previously
+acknowledged bytes after a VM cut. This does not change placement width,
+member-rebuild policy, or clustered admission.
+
 <a id="four-carrier-checks-and-failed-limits-on-c8232d20"></a>
 **Same installed build, four carrier checks.** In addition to the local
 FUSE and ublk cases above, clustered FUSE refused reads, writes and both
