@@ -52,7 +52,7 @@ APPENDS = ("append-aligned", "append-unaligned", "append-unaligned-crossing", "a
 APPEND_BYTES = CHILD[:64 << 10]
 DISJOINT_EXTENSIONS = ("extend-disjoint", "extend-disjoint-partial")
 MIXED_EXTENSIONS = ("extend-mixed", "extend-mixed-partial", "extend-mixed-two-partial",
-                    "extend-mixed-same-chunk")
+                    "extend-mixed-same-chunk", "extend-mixed-three-patches", "extend-mixed-three-split")
 MIXED_NEW_EXTENTS = ("extend-mixed-new-shared", "extend-mixed-new-separated", "extend-mixed-new-wide")
 ALIGNED_CROSSINGS = ("extend-aligned-crossing", "extend-aligned-crossing-earlier",
                      "extend-aligned-crossing-with-patch", "extend-aligned-crossing-with-prior-chunk")
@@ -191,6 +191,10 @@ def extension(shape):
         start = (256 if shape == "extend-tail" else 288) << 10
         return [(start, CHILD[start:]), tail]
     if shape in MIXED_EXTENSIONS:
+        if shape.startswith("extend-mixed-three-"):
+            start = (144 if shape.endswith("-patches") else 16) << 10
+            return [(start, CHILD[:16 << 10]), (176 << 10, CHILD[16 << 10:32 << 10]),
+                    (224 << 10, CHILD[32 << 10:48 << 10]), tail]
         if shape == "extend-mixed-same-chunk":
             return [(160 << 10, CHILD[160 << 10:176 << 10]),
                     (224 << 10, CHILD[224 << 10:256 << 10]), tail]

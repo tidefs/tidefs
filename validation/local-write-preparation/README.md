@@ -147,6 +147,11 @@ adds a second partial old chunk and still waits.
 before extending the file. With the same gate, use `serial` on the baseline
 and `overlap` on the candidate. Reopen checks the bytes between the patches
 as well as the sparse gap before the extension.
+`extend-mixed-three-patches` uses all four extent slots: three patches in
+one old chunk and one sparse extension. Use `serial` on the baseline and
+`overlap` on the candidate. `extend-mixed-three-split` moves the first patch
+to a different old chunk and must still wait. Both check exact bytes and
+hole placement on reopen.
 `extend-mixed-new-shared` and `extend-mixed-new-separated` add two new
 extents in one or two new chunks. Use `serial` on the baseline and `overlap`
 on the candidate with the same gate. `extend-mixed-new-wide` touches three
