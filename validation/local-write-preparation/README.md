@@ -164,8 +164,9 @@ separate chunks.
 With the same gate, `extend-aligned-crossing` is one contiguous write
 starting in the last full old chunk and ending past EOF. Use `serial` on
 the baseline and `overlap` on the candidate. `extend-aligned-crossing-earlier`
-starts one chunk earlier and must still wait. Reopen checks exact bytes and
-that neither write creates a hole.
+starts one chunk earlier and fully replaces the last old chunk. It now also
+overlaps; use `serial` with a baseline predating that change. Reopen checks
+exact bytes and that neither write creates a hole.
 `extend-aligned-crossing-with-patch` adds an earlier patch in the same old
 chunk. Use `serial` on the baseline and `overlap` on the candidate.
 `extend-aligned-crossing-with-prior-chunk` puts that earlier patch in a

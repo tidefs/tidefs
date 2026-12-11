@@ -711,8 +711,12 @@ fn detached_aligned_crossing_refuses_a_stale_image() {
     assert_eq!(aligned_growth_with_old_patch(g as u32, eof as u64, end as u64,
         [(start as u64, end - start)].into_iter()), Some((2, (g + g / 2) as u64)));
     let earlier = start - g;
+    check_detached_overwrite_is_rejected_after_an_overlapping_write(eof, &[(earlier, end - earlier)]);
+    assert_eq!(aligned_growth_with_old_patch(g as u32, eof as u64, end as u64,
+        [(earlier as u64, end - earlier)].into_iter()), Some((1, (2 * g + g / 2) as u64)));
+    let too_early = earlier - g;
     assert!(aligned_growth_with_old_patch(g as u32, eof as u64, end as u64,
-        [(earlier as u64, end - earlier)].into_iter()).is_none());
+        [(too_early as u64, end - too_early)].into_iter()).is_none());
 }
 
 #[test]
