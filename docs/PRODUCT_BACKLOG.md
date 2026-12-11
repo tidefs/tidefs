@@ -24213,6 +24213,20 @@ Rust, media durability, or range availability on a saturated member.
 Handoff: `linux-protected-maintenance-admission.tar.gz`, SHA-256
 `1003b23b2e3d27388833f36e05b7bf328918be2ab6cedf8688b768686aa2ee67`.
 
+On disposable copies of both 256 MiB epoch-35 retry members, a private
+fixture installed the same inventory under a new selector, with no frame
+moves. It placed the 413,696-byte ordinary window and 8,372,224-byte
+recovery range next to one another but accounted for them separately.
+Strict and Writeback both synced three further 128 KiB writes, one more
+than the matched retry without the separate range, and refused the next
+at 2,228,224. After owner kill, read-only FUSE recovered the exact prefix,
+metadata, siblings and guard. A whole-range digest before and after the
+mounts confirmed that neither profile wrote the recovery range. This
+was an offline, fixture-selected layout on already repacked media, not
+an online allocator, recovery-range consumption, or sustained reuse.
+Handoff: `linux-protected-maintenance-mounted.tar.gz`, SHA-256
+`d8a274d95fe796f0900ebb40a6835e7518ecb2ad545b0d5399bdea4c2d57a595`.
+
 **Not shipped — reconstruct inventory rows from retained record headers.**
 The private `53b8ddf6d` trial stores each retained address and row flags,
 plus a digest of the complete ordered inventory rows. The reader fills in
