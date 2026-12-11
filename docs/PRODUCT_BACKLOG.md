@@ -12084,6 +12084,13 @@ establish power-loss durability. Integrated CLI SHA-256:
 Evidence archive `linux-fuse-retained-open.tar.gz` SHA-256:
 `bdf3b977d43c029e1e49950f2c8a39a714453c8a694522b20cd52a86af1727e2`.
 
+**Taken — session three, explicit mounted timestamp mutation errors.**
+Use a one-shot final member sync fault on Linux FUSE, then check whether
+path- and descriptor-based timestamp updates report the fenced writer's
+error without changing acknowledged inode attributes. Verify the clean
+update and exact timestamps, inode and bytes after cold import. This does
+not change read-induced atime or directory rename durability.
+
 ### Raw mirror checkpoint preparation
 
 `7da8e0706` stages the new canonical
