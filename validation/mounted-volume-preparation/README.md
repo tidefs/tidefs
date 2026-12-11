@@ -83,6 +83,45 @@ the actual I/O and errors.
 | Landed dirty-read log | `1e42adb93cd3c5256748e94cda9c0e2aa01dcc6e26d9cb61705e3b44820c6453` |
 | Landed pending-read log | `098eeb82bb87f184427fe5d4f3cd55279e72b002e93038fd598ceb3892b257bc` |
 
+### Matched allocation receipt reads
+
+The exact default Nix installs from parent `83f78fe53` and landed
+`7a499b901` used the same warm direct-read workload as the map and leaf
+run below. Three rounds rotated both TideFS arms and OpenZFS 2.4.1 on
+Linux `7.0.0-44-generic`. All nine runs reopened and compared all 64 MiB;
+both TideFS arms also checked the mounted FUSE guard in each round.
+
+| Round | Arm | 4 KiB IOPS / p95 | 32 KiB IOPS / p95 |
+| ---: | --- | ---: | ---: |
+| 1 | Parent | 1,825.063 / 0.760 ms | 1,742.719 / 0.783 ms |
+| 1 | Landed | 1,895.357 / 0.675 ms | 1,681.449 / 0.845 ms |
+| 1 | OpenZFS | 8,245.902 / 0.187 ms | 7,208.271 / 0.215 ms |
+| 2 | OpenZFS | 7,790.725 / 0.187 ms | 7,324.263 / 0.197 ms |
+| 2 | Landed | 1,870.663 / 0.629 ms | 1,753.773 / 0.705 ms |
+| 2 | Parent | 1,753.800 / 0.823 ms | 1,546.505 / 0.939 ms |
+| 3 | Landed | 1,926.937 / 0.633 ms | 1,777.394 / 0.706 ms |
+| 3 | Parent | 1,813.721 / 0.681 ms | 1,791.706 / 0.647 ms |
+| 3 | OpenZFS | 8,128.382 / 0.224 ms | 7,954.996 / 0.218 ms |
+| Median | Parent | 1,813.721 / 0.760 ms | 1,742.719 / 0.783 ms |
+| Median | Landed | 1,895.357 / 0.633 ms | 1,753.773 / 0.706 ms |
+| Median | OpenZFS | 8,128.382 / 0.187 ms | 7,324.263 / 0.215 ms |
+
+The landed 4 KiB median was 4.5% higher in throughput and 16.7% lower
+in p95, with the same direction in every pair. The 32 KiB pairs were
+mixed. Variation exceeded 5%, including in the reference, so the
+comparison does not qualify a performance gain or parity. The fixture
+observed no lower-member block read commands during the warm timed
+interval; it did not measure raw member read calls or their CPU cost.
+The landed arm still reached only 23–24% of OpenZFS throughput with
+3.3–3.4× its p95 latency.
+
+| Evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Exact parent source archive | `19f7571f46cb90ce926381165dc1dfe175902afb24db3a73c219ea14eb63ef14` |
+| Exact parent installed CLI | `2b5ba8bf027cbeeef5fbacdfe34cb1765a5ddfd6e4b77890d6ffff6b67a9e250` |
+| Exact parent package NAR | `sha256-89dq8hjMhBRKParJAVNOzzrkfXTCsMKUDmnRCOt2Cc0=` |
+| Three-round timing log | `386a45a88ad0be6651700a36e8e5f171bd70b5e2d5969728dc4b1cb004f2714d` |
+
 ### Matched mounted map and leaf reads
 
 On Linux `7.0.0-44-generic`, the installed `1ecea5f9b` control waited

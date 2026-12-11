@@ -5049,7 +5049,11 @@ but inside its allocation failed without changing the user buffer. After
 restoration, clean export and reopen returned exact FUSE and ublk bytes.
 Dirty and pending-read controls also passed. See the [carrier gate and
 package evidence](../validation/mounted-volume-preparation/README.md#hold-the-allocation-receipt).
-This establishes progress under contention, not OpenZFS-class speed.
+The [matched exact-build comparison](../validation/mounted-volume-preparation/README.md#matched-allocation-receipt-reads)
+observed a higher 4 KiB rate and lower p95 in all three pairs, but some
+measurements exceeded 5% variation. The landed build still reached only
+23–24% of OpenZFS throughput at 3.3–3.4× its p95 latency. The OpenZFS-class
+performance gate remains open.
 
 **Mounted ublk map and leaf reads no longer hold up unrelated FUSE sync.**
 For up to 16 clean blocks within one leaf of a level-zero raw singleton
