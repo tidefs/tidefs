@@ -6,6 +6,7 @@ import argparse
 import errno
 from pathlib import Path
 import os
+import re
 import subprocess as sp
 import tempfile
 import time
@@ -18,16 +19,56 @@ args = parser.parse_args()
 ctl = args.binary.resolve(strict=True)
 assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 
-# Use the shipped binary, without a test feature or any Rust changes. Refuse an
-# ambiguous or stripped symbol table rather than guessing a sync call number.
-patterns = ('VfsLocalFileSystem$u20$as$u20$tidefs_vfs_engine..VfsEngine$GT$6rename17h',
-            '4pool4Pool8sync_all17h', 'PoolDatasetOwner15do_commit_inner17h',
-            'PoolDatasetOwner33renameat2_with_retained_overwrite17h')
-symbols = [line.split() for line in sp.check_output(['nm', '-S', '-n', ctl], text=True, timeout=10).splitlines()]
-ranges = []
-for pat in patterns:
-    (match,) = [row for row in symbols if len(row) == 4 and row[2] in ('T', 't') and pat in row[3]]
-    ranges.append(':'.join(match[:2]))
+# LTO can inline the commit and scoped sync. Identify the final call by its
+# target and position in the acknowledgement helper, not by an absent frame.
+def probe_ranges(ctl):
+    def binutils(tool, *flags):
+        return sp.check_output([tool, *flags, ctl], env=dict(os.environ, LC_ALL='C'),
+                               text=True, timeout=15)
+
+    symbols = [row for line in binutils('nm', '-S', '-n').splitlines()
+               if len(row := line.split()) == 4 and row[2] in ('T', 't')]
+
+    def symbol(pattern):
+        (row,) = [row for row in symbols if pattern in row[3]]
+        return row
+
+    rename = symbol('VfsLocalFileSystem$u20$as$u20$tidefs_vfs_engine..VfsEngine$GT$6rename17h')
+    pool = symbol('4pool4Pool8sync_all17h')
+    ack = symbol('PoolDatasetOwner37commit_mounted_rename_acknowledgement17h')
+    listing = binutils('objdump', '-d', '--no-show-raw-insn', f'--disassemble={ack[3]}')
+    assert 'file format elf64-x86-64' in listing, 'rename fault probe requires x86-64 ELF'
+    insns = [(int(pc, 16), op, arg) for pc, op, arg in re.findall(
+        r'^\s*([0-9a-f]+):[ \t]+(\S+)[ \t]+([^\n]*)$', listing, re.M)]
+
+    # A default PIE may call through the GOT. Accept only the loader's exact
+    # relative relocation to a known function entry.
+    relocations = {int(offset, 16): int(target, 16) for offset, target in re.findall(
+        r'^([0-9a-f]+)\s+[0-9a-f]+\s+R_X86_64_RELATIVE[ \t]+([0-9a-f]+)[ \t]*$',
+        binutils('readelf', '-rW'), re.M)}
+
+    def called_entry(arg):
+        direct = re.match(r'^([0-9a-f]+)\s+<', arg)
+        if direct:
+            return int(direct[1], 16)
+        got = re.match(r'^\*[^\s]+\(%rip\)\s+#\s+([0-9a-f]+)\s+<', arg)
+        if got:
+            return relocations.get(int(got[1], 16))
+        return None
+
+    calls = [(pc, insns[i+1][0], called_entry(arg))
+             for i, (pc, op, arg) in enumerate(insns[:-1]) if op == 'call']
+    commit_entries = {int(row[0], 16) for row in symbols
+                      if 'PoolDatasetOwner12force_commit17h' in row[3]
+                      or 'PoolDatasetOwner19commit_with_cleanup17h' in row[3]}
+    (commit,) = [pc for pc, _, entry in calls if entry in commit_entries]
+    (sync, returned_at), = [(pc, ret) for pc, ret, entry in calls if entry == int(pool[0], 16)]
+    assert int(ack[0], 16) <= commit < sync < returned_at < int(ack[0], 16) + int(ack[1], 16)
+    print(f'final sync call {sync:x}; return PC {returned_at:x}', flush=True)
+    return [':'.join(row[:2]) for row in (rename, pool)] + [f'{returned_at:x}:1']
+
+
+ranges = probe_ranges(ctl)
 
 work = Path(tempfile.mkdtemp(prefix='tidefs-rename-sync.', dir=args.scratch.resolve(strict=True)))
 print('fixture:', work, flush=True)

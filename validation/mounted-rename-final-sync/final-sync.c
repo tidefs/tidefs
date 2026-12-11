@@ -13,7 +13,7 @@
 #include <unistd.h>
 
 struct span { uintptr_t start, size; };
-enum { RENAME, POOL_SYNC, COMMIT, PREPARE, SPANS };
+enum { RENAME, POOL_SYNC, FINAL_RETURN, SPANS };
 static struct span span[SPANS];
 static uintptr_t bias;
 static dev_t member;
@@ -68,9 +68,10 @@ static int fail_final(int fd)
         for (int j = 0; j < SPANS; ++j)
             if (pc - span[j].start < span[j].size) seen |= 1U << j;
     }
-    /* Both the earlier commit and the final wait can reach Pool::sync_all.
-       Inject only outside the commit, during the actual VFS rename. */
-    if (seen != ((1U << RENAME) | (1U << POOL_SYNC)) || atomic_exchange(&injected, 1)) return 0;
+    /* The earlier commit can also reach Pool::sync_all. Match the return
+       PC of the final call inside the actual VFS rename instead. */
+    if (seen != ((1U << RENAME) | (1U << POOL_SYNC) | (1U << FINAL_RETURN)) ||
+        atomic_exchange(&injected, 1)) return 0;
     static const char note[] = "INJECTED-RENAME-FINAL-MEMBER-EIO\n";
     if (write(marker, note, sizeof note - 1) != sizeof note - 1) _exit(84);
     errno = EIO;

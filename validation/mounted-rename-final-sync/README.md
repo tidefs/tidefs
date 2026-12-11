@@ -1,8 +1,10 @@
 # Mounted rename after a final member sync error
 
 Run this test in a disposable Linux FUSE guest with an installed `tidefsctl`
-that retains ELF symbols. The test needs root, `/dev/fuse`, loop devices,
-Python 3, a C compiler, `nm`, and at least 2 GiB of private scratch space.
+that retains x86-64 ELF symbols. The test needs root, `/dev/fuse`, loop
+devices, Python 3, a C compiler, GNU `nm`, `objdump` and `readelf`, and at
+least 2 GiB of private scratch space. It refuses to run if it cannot identify
+the final call to `Pool::sync_all` after the rename commit.
 Use a separate mount namespace. Do not run it alongside another loop test.
 
 ```sh
