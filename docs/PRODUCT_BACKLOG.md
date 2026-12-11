@@ -26086,6 +26086,14 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
+**Taken — session six, mounted mirror selection:** reuse the prepared
+receipt witness for bounded shared checkpoints with the existing durable
+predecessor handoff. Keep the prepare barrier, exact prefix and handoff
+readback, and final drain; only test combining the two normal selector
+writes behind their already durable witness. Cover ordinary named ublk
+under a FUSE owner and mixed-carrier recovery. Standalone inventory,
+rebake, admission, and physical reuse are unchanged.
+
 **Mounted named ublk reads the prepared singleton root once.** The installed
 `e9a9f9581` control read the new root frame twice before the first receipt
 selector write. `786305c55` reuses the existing authenticated prefix
