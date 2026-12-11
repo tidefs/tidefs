@@ -3721,10 +3721,12 @@ existing limits. On Linux, root fsync finished during the held second
 manifest receipt read. The `d3843834e` baseline and a write skipping an
 entire chunk waited. Reopen verified exact bytes and the skipped hole.
 
-**Taken — short-tail FUSE growth with a contiguous full replacement (snajpagent):**
-use one predecessor when a patch fully replaces earlier chunks and ends
-inside the short tail. Check the actual manifest hold, exact sparse reopen,
-and guarded fallback for a partial earlier chunk.
+**Short-tail FUSE growth with a contiguous full replacement:** a write
+that fully supplies an earlier chunk and ends inside the short tail can
+prepare using only the tail predecessor. On Linux, root fsync finished
+during the held predecessor read. The `1bba0c252` baseline and a write
+that also needed old bytes from the earlier chunk waited. Both files and
+the sparse gap matched after reopen. Preparation limits are unchanged.
 
 **Detached FUSE overwrite through short EOF:** a bounded extent can start
 inside the old short final chunk, preserve the authenticated prefix, and
