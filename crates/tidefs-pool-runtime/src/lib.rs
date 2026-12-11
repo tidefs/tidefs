@@ -1329,7 +1329,7 @@ impl PoolRuntime {
         id: DatasetId,
     ) -> Result<FilesystemRootReplacement> {
         self.ensure_publishable()?;
-        if self.pool.is_read_only() || !self.can_protect_ordinary_root() {
+        if self.pool.is_read_only() || self.external_mutation_deadline.is_some() {
             return Err(PoolRuntimeError::InvalidFilesystem(
                 "serial replacement requires a local writable raw singleton",
             ));
