@@ -10545,6 +10545,10 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
+**Taken — snajpagent, fund one quiet singleton rebake commit under the Pool owner.**
+Reserve canonical publication I/O and protected append capacity before
+issue. Do not repair, drain dirty state, or fall back on this path.
+
 **The prepared-witness seal stops on a short append or tail read.**
 Before writing the witness, the Store checks that the staged prefix ends
 with the expected receipt birth and a zero tail within the settled raw
