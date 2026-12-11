@@ -31453,6 +31453,13 @@ member; ublk reopen still verified all 2,048 blocks of the seed.
 127 catalog and 104 Pool runtime unit tests passed. Guest evidence manifest
 SHA-256: `052dc71eada6599f698e77982662dbd832a9397483fdcae329882a78d9c7656b`.
 
+**Taken — session b851, M3 native read after an ordinary checkpoint:**
+exercise a clean handoff from named ublk after Store inventory selection.
+The native reader must use the existing checkpoint and append authority,
+read the exact selected volume, and refuse damaged selected inventory
+without registering a disk. This slice does not change checkpoint
+publication, space allocation, ublk recovery, or native writes.
+
 **Landed — read-only native block export of a clean ordinary named volume.**
 The module follows the selected Pool root and shared sparse radix format on
 one held member. It verifies reachable data before registering the disk,
