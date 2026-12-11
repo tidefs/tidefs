@@ -101,7 +101,10 @@ With the same member read gate, `--extents overwrite-interior-chunk` patches
 64 KiB in the middle of a committed 128 KiB chunk. Compare `serial` on the
 baseline and `overlap` on the candidate. `overwrite-interior-crossing`
 does the same for two materialized chunks. Use `serial --extents
-overwrite-interior-wide` for the guarded rewrite spanning three chunks.
+overwrite-interior-wide` for the guarded three-chunk rewrite with two partial ends.
+With `--manifest-gate first`, `overwrite-three-full-left` and
+`overwrite-three-full-right` each fully supply two chunks and leave one
+partial. Use `serial` on the baseline and `overlap` on the candidate.
 With `overwrite-interior-chunk` or `overwrite-interior-crossing`, add
 `--manifest-gate` to pause the second read of the predecessor manifest.
 Use `--manifest-gate first` to pause the initial manifest read instead,

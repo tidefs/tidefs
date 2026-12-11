@@ -828,8 +828,8 @@ fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, 
         charge
     } else if let Some((left, right)) = partial_chunk_pair(grain, size as u64, size as u64, patches()) {
         chunk_bytes(left) + chunk_bytes(right)
-    } else if let Some(index) = partial_existing_chunk(grain, size as u64, size as u64, patches()) {
-        chunk_bytes(index)
+    } else if let Some((_, charge)) = partial_existing_chunk(grain, size as u64, size as u64, patches()) {
+        charge
     } else {
         patches().map(|(_, len)| len as u64).sum()
     };
@@ -860,6 +860,22 @@ fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, 
     assert!(!fs.detached_file_image_is_current(inode, &image));
     fs.sync_inode(inode).unwrap();
     assert_eq!(fs.read_file("/file").unwrap(), bytes);
+}
+
+#[test]
+#[cfg(not(feature = "policy-observation"))]
+fn detached_three_chunk_overwrite_with_one_partial_end_refuses_stale_image() {
+    let g = content_chunk_size() as usize;
+    let size = 3 * g;
+    let select = |start: usize, len: usize| partial_existing_chunk(
+        g as u32, size as u64, size as u64, std::iter::once((start as u64, len)),
+    );
+    for (start, len, seed) in [(0, 2 * g + g / 4, 2), (g / 4, size - g / 4, 0)] {
+        assert_eq!(select(start, len), Some((seed, size as u64)));
+        check_detached_overwrite_is_rejected_after_an_overlapping_write(size, &[(start, len)]);
+    }
+    assert_eq!(select(g / 4, 2 * g), None);
+    assert_eq!(select(0, size), None);
 }
 
 #[test]

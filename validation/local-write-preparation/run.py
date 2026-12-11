@@ -36,12 +36,13 @@ TAIL_SIZE = 320 << 10
 TAIL_OVERWRITES = ("overwrite-tail", "overwrite-tail-partial")
 CHUNK_EDGES = ("overwrite-chunk-prefix", "overwrite-chunk-suffix")
 FULL_SIDE_CROSSINGS = ("overwrite-crossing-full-left", "overwrite-crossing-full-right")
+FULL_TWO_CROSSINGS = ("overwrite-three-full-left", "overwrite-three-full-right")
 MIXED_CHUNK_OVERWRITES = ("overwrite-mixed-full-left", "overwrite-mixed-full-right")
 INTERIOR_OVERWRITES = ("overwrite-interior-chunk", "overwrite-interior-crossing", "overwrite-interior-wide",
                        "overwrite-same-chunk", "overwrite-separate-chunks", "overwrite-skipped-chunk",
                        "overwrite-three-partials", "overwrite-four-on-two",
                        "overwrite-crossing-with-patches", "overwrite-crossing-with-third",
-                       *CHUNK_EDGES, *FULL_SIDE_CROSSINGS, *MIXED_CHUNK_OVERWRITES)
+                       *CHUNK_EDGES, *FULL_SIDE_CROSSINGS, *FULL_TWO_CROSSINGS, *MIXED_CHUNK_OVERWRITES)
 DATA_TO_HOLE = ("overwrite-data-to-hole", "overwrite-data-to-hole-zero")
 TWO_HOLES = ("overwrite-two-holes", "overwrite-two-holes-zero", "overwrite-two-holes-zero-left")
 INTERIOR_HOLES = ("overwrite-interior-hole", "overwrite-interior-hole-zero", "overwrite-interior-hole-crossing", *DATA_TO_HOLE, *TWO_HOLES)
@@ -124,6 +125,9 @@ def overwrite(shape):
         return [(start << 10, CHILD[start << 10:end << 10])]
     if shape in FULL_SIDE_CROSSINGS:
         start, end = ((128, 288) if shape == "overwrite-crossing-full-left" else (96, 256))
+        return [(start << 10, CHILD[start << 10:end << 10])]
+    if shape in FULL_TWO_CROSSINGS:
+        start, end = ((0, 288) if shape.endswith("-left") else (32, 384))
         return [(start << 10, CHILD[start << 10:end << 10])]
     if shape in (*INTERIOR_OVERWRITES, *INTERIOR_HOLES):
         start = 160 << 10
