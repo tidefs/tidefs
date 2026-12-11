@@ -27962,6 +27962,13 @@ checks the refusal and the retained-window bound, not physical persistence.
 CLI SHA-256 `2df0605df1663b88f13a7e31458e976163465b3f4a277b1e03f46d936540b7c2`;
 console SHA-256 `6612c252152ebed62f0c469e7fbe2608e5ac20f66cf03a2f125710658a8d38e8`.
 
+**Taken — live-packs delivery agent, replayable redo writeback order.**
+Test whether a cut can preserve the primary header of an unacknowledged
+replayable checkpoint before either exact body reaches stable storage.
+Keep the acknowledged primary loss refusal, the existing wire format,
+and the single Pool owner. Covers the common redo publisher and Linux
+ublk cut; validate native separately if the publisher changes.
+
 **Cold replayable ublk recovers past an unreadable expired redo body.**
 `0016232b2` defers a body `EIO` only when both authenticated headers name
 the same generation and batch. It can ignore the error only outside the
