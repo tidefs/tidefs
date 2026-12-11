@@ -34217,6 +34217,14 @@ exceeds the qualification cap. The test did not remove physical power.
 | Instrumented lower I/O | `988fda97833432321ee3168b48ad494f6d568e2cb0d3dd842f514117e8192960` |
 | Repeated OpenZFS comparison | `b1ea7aa71f969316d00ea43b2efaf6377ffd0ae18897a30ad688e626725fa735` |
 
+**Taken — session b851, M3 ordinary native block checkpoint stalls.**
+The six rollover windows in the installed native readback candidate
+added 1.83 seconds over the median 256-write window. Some stalled
+without reads to the lower device. Measure inventory reconstruction,
+live-root projection, reuse placement and selector activation separately
+before changing them. Scope: checkpoint inside the native block owner,
+not userspace raw append, mixed catalog support or selector semantics.
+
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader
 checks the selected descriptor and inventory before applying the bounded
