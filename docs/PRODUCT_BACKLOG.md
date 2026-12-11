@@ -29474,6 +29474,13 @@ The checked `IntentWindow` model covers the live read ordering and range
 intersection, assuming exact media observations. This is not a native
 carrier or performance result.
 
+**Taken — snajpagent, native replayable reads of acknowledged intents.**
+On the real writable native block device, confirm the whole held intent
+prefix before returning any bytes from it. Check the original direct
+handle after either copy fails, then cut the guest and verify cold ublk
+recovery. Ordinary native checkpoint attribution and userspace writes
+are outside this scope.
+
 **Fresh retained-sector checks dominate replayable ext4 churn.**
 Three approximately one-second trace windows on the installed replayable
 ublk writer each ran during the unmodified `generic/263` workload. Probes
