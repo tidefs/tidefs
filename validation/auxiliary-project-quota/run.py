@@ -5,6 +5,7 @@ import ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import errno
 import fcntl
+import hashlib
 import json
 import mmap
 import os
@@ -34,6 +35,8 @@ SHORT_REUSE = sys.argv[4:] == ['reuse-short'] or REUSE_BOUNDARY
 FULL = sys.argv[4:] == ['full']
 LINK_SPACE = sys.argv[4:] == ['link-space']
 MIRROR = sys.argv[4:] == ['mirror-capacity']
+MIRROR_STOP_PUT = sys.argv[4:] == ['mirror-stop-put']
+MIRROR_STOP = MIRROR_STOP_PUT or sys.argv[4:] == ['mirror-stop-get']
 MIRROR_OVERFLOW = sys.argv[4:] == ['mirror-overflow-s3']
 MIRROR_PAYLOAD = sys.argv[4:] == ['verified-payload-s3']
 RETIRE_SYNC = sys.argv[4:] == ['retire-sync']
@@ -57,7 +60,7 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, SHARED, BUSY,
-                               ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, MIRROR_OVERFLOW))
+                               ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, MIRROR_OVERFLOW, MIRROR_STOP))
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -108,7 +111,7 @@ class Volume:
     @contextlib.contextmanager
     def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None,
                  mirror=(), retire_gate=None, pack_dir=None, stage_gate=None, create_trace=None,
-                 link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False, keep_link_sync=False, mirror_read_gate=None, link_readback=False):
+                 link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False, keep_link_sync=False, mirror_read_gate=None, link_readback=False, stop_timeout=20):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -183,7 +186,7 @@ class Volume:
                 os.close(direct)
             if not crash:
                 child.send_signal(signal.SIGTERM)
-                assert child.wait(timeout=20) == 0, log.read_text()
+                assert child.wait(timeout=stop_timeout) == 0, log.read_text()
             until(lambda: not self.sysfs.exists(), log.read_text)
         finally:
             if child.poll() is None:
@@ -1239,6 +1242,90 @@ def versity_gateway(enabled, *, deferred=False):
                 child.wait(timeout=10)
 
 
+def mirror_stop(left, right):
+    phase = 'PUT' if MIRROR_STOP_PUT else 'GET'
+    held = threading.Event()
+    release = threading.Event()
+    put, get = [], []
+
+    class Gateway(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_PUT(self):
+            assert self.headers['Authorization'].startswith('AWS4-HMAC-SHA256 ')
+            assert self.headers['If-None-Match'] == '*'
+            assert int(self.headers['Content-Length']) == 3 * BLOCK
+            body = self.rfile.read(3 * BLOCK)
+            assert self.headers['x-amz-content-sha256'] == hashlib.sha256(body).hexdigest()
+            put.append((self.path, body))
+            if phase == 'PUT':
+                held.set()
+                release.wait(32)
+                return
+            self.send_response(200)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+
+        def do_GET(self):
+            assert self.headers['Authorization'].startswith('AWS4-HMAC-SHA256 ')
+            get.append(self.path)
+            if phase == 'GET':
+                held.set()
+            release.wait(32)
+
+    snapshot = left.target + '@' + '1a' * 16
+    sp.run([CLI, 'snapshot', 'create', snapshot, *left.common], check=True, timeout=30)
+    with right.attached('stop-sibling', follow=True) as (b, _):
+        sibling = installed(right, b, 0x32)
+        seq_b = right.diskseq
+        with tempfile.TemporaryDirectory(prefix='tidefs-mirror-stop-') as credentials, \
+                ThreadingHTTPServer(('127.0.0.1', 0), Gateway) as server:
+            netrc = Path(credentials) / 'netrc'
+            netrc.write_text(f'machine 127.0.0.1 login {secrets.token_hex(16)} password {secrets.token_hex(16)}\n')
+            t = threading.Thread(target=server.serve_forever)
+            t.start()
+            try:
+                port = server.server_address[1]
+                mirror = ['--s3-region', 'us-east-1', '--s3-mirror', f'http://127.0.0.1:{port}/bucket',
+                          '--s3-netrc', netrc]
+                with left.attached('mirror-stop', follow=True, mirror=mirror, stop_timeout=32) as (a, log):
+                    seq_a = left.diskseq
+                    assert held.wait(8), log.read_text()
+                    (path, body), = put
+                    (local,) = left.packs()
+                    assert body == local.read_bytes() and path == f'/bucket/{local.name}'
+                    curl, = {int(pid) for task in Path(f'/proc/{left.pid}/task').iterdir()
+                             for pid in (task / 'children').read_text().split()}
+                    assert Path(f'/proc/{curl}/exe').resolve() == Path('/usr/bin/curl').resolve()
+                    write(a, 0x63, 2 * BLOCK)
+                    exact(a, 0x21)
+                    exact(a, 0x63, 2 * BLOCK)
+                    assert (left.diskseq, right.diskseq) == (seq_a, seq_b)
+                    began = time.monotonic()
+                elapsed = time.monotonic() - began
+                print(f'clean stop during held {phase}: {elapsed:.3f}s; PUTs={len(put)} GETs={len(get)}', flush=True)
+                assert elapsed < 3, 'local shutdown waited for optional mirror network I/O'
+                assert not Path(f'/proc/{curl}').exists(), 'stopped mirror curl was not reaped'
+                assert get == ([path] if phase == 'GET' else []), get
+                assert ' remote_verified_bytes=0 B remote_failures=0 ' in log.read_text(), log.read_text()
+                assert not left.packs() and quota(left.project) == BLOCK
+            finally:
+                release.set()
+                server.shutdown()
+                t.join()
+        with left.attached('mirror-stop-cold', readonly=True) as (a, _):
+            exact(a, 0x21)
+            exact(a, 0x63, 2 * BLOCK)
+        sp.run([CLI, 'snapshot', 'rollback', snapshot, *left.common], check=True, timeout=30)
+        with left.attached('mirror-stop-snapshot', readonly=True) as (a, _):
+            exact(a, 0x21)
+            exact(a, 0, 2 * BLOCK)
+        assert right.diskseq == seq_b
+        assert_pack_reads(sibling, b, 0x32)
+    print(f'PASS: held {phase} abandoned; local shutdown and cold live and snapshot exact', flush=True)
+
+
 def mirror_overflow(left, right):
     # 11 4 KiB sectors cover 12 canonical 4032-byte chunks. One chunk per pack.
     values = range(0x21, 0x21 + 11)
@@ -1592,6 +1679,10 @@ for v, value in ((left, 0x21), (right, 0x32)):
 
 if INTERRUPT:
     interrupted_wait(left, right)
+    sys.exit(0)
+
+if MIRROR_STOP:
+    mirror_stop(left, right)
     sys.exit(0)
 
 if MIRROR_OVERFLOW:
