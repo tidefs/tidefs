@@ -333,6 +333,7 @@ pub fn run_canonical_ublk_device(
     shutdown: Arc<AtomicBool>,
     queue_depth: u16,
     drain_deadline_secs: u64,
+    serving: Option<&mut dyn FnMut(u32)>,
 ) -> Result<UblkDataQueueIoLoopReport, AppError> {
     run_serving_ublk_device(
         None,
@@ -342,7 +343,7 @@ pub fn run_canonical_ublk_device(
         None,
         None,
         false,
-        None,
+        serving,
         false,
         1,
         queue_depth,

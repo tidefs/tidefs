@@ -51,6 +51,7 @@ pub struct PackProgress {
     pub error: Option<String>,
 }
 pub struct PackWorker {
+    started: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     progress: Arc<Mutex<PackProgress>>,
     thread: Option<JoinHandle<()>>,
@@ -58,6 +59,15 @@ pub struct PackWorker {
     pid: u32,
 }
 impl PackWorker {
+    pub fn activate(&self) {
+        if self.pid == std::process::id() {
+            self.started.store(true, Ordering::Release);
+            if let Some(thread) = &self.thread {
+                thread.thread().unpark();
+            }
+        }
+    }
+
     pub fn finish(mut self) -> Result<PackProgress, Error> {
         self.join()?;
         self.progress()
@@ -583,6 +593,20 @@ impl PackWorker {
         follow: bool,
         mirror: Option<Arc<crate::S3Mirror>>,
     ) -> Result<Self, Error> {
+        let worker = Self::prepare_mirrored(owner, store, target, follow, mirror)?;
+        worker.activate();
+        Ok(worker)
+    }
+
+    /// Check the cut and spawn the worker, but do not touch the tier until
+    /// the launcher confirms that its carrier is serving.
+    pub fn prepare_mirrored(
+        owner: &Arc<Mutex<AttachedVolume>>,
+        store: Arc<PackDirectory>,
+        target: PackTarget,
+        follow: bool,
+        mirror: Option<Arc<crate::S3Mirror>>,
+    ) -> Result<Self, Error> {
         let (per, overhead) = transfer_budget(mirror.is_some());
         let plan = owner
             .lock()
@@ -605,10 +629,18 @@ impl PackWorker {
             progress: progress.clone(),
         };
         let end = stop.clone();
+        let started = Arc::new(AtomicBool::new(false));
+        let ready = started.clone();
         let frames = target.frames() as u64;
         let h = thread::Builder::new()
             .name("tidefs-pack-copy".into())
             .spawn(move || {
+                while !ready.load(Ordering::Acquire) {
+                    if end.load(Ordering::Acquire) {
+                        return;
+                    }
+                    thread::park();
+                }
                 // Change only this thread, before it creates any pack files.
                 // Direct writes to the member and the carrier keep their
                 // credentials. A failed restriction disables optional copying.
@@ -639,6 +671,7 @@ impl PackWorker {
                 }
             })?;
         Ok(PackWorker {
+            started,
             stop,
             progress,
             thread: Some(h),

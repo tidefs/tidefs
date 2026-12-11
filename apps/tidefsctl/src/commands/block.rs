@@ -561,7 +561,7 @@ fn attach_canonical(
         }
     }
     let worker = match pack
-        .map(|(dir, target)| backend.start_pack_service(dir, target, canonical.pack_follow, mirror))
+        .map(|(dir, target)| backend.prepare_pack_service(dir, target, canonical.pack_follow, mirror))
         .transpose()
     {
         Ok(worker) => worker,
@@ -570,11 +570,17 @@ fn attach_canonical(
             return Err(e.to_string());
         }
     };
+    let mut activate_pack = |_| {
+        if let Some(worker) = &worker {
+            worker.activate();
+        }
+    };
     let res = daemon::ublk_control_open::run_canonical_ublk_device(
         &mut backend,
         shutdown,
         queue_depth,
         drain_deadline_secs,
+        worker.as_ref().map(|_| &mut activate_pack as &mut dyn FnMut(u32)),
     );
     #[cfg(target_os = "linux")]
     drop(jobs);

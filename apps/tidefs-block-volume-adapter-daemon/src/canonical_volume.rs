@@ -98,7 +98,7 @@ impl CanonicalVolumeBackend {
             Volume::Reader(_) => Err(BackendError::ReadOnly),
         }
     }
-    pub fn start_pack_service(
+    pub fn prepare_pack_service(
         &self,
         dir: Arc<tidefs_local_member::PackDirectory>,
         target: tidefs_local_member::PackTarget,
@@ -108,7 +108,7 @@ impl CanonicalVolumeBackend {
         let Volume::Writer(owner) = &self.volume else {
             return Err(BackendError::ReadOnly);
         };
-        tidefs_local_member::PackWorker::start_mirrored(owner, dir, target, follow, mirror)
+        tidefs_local_member::PackWorker::prepare_mirrored(owner, dir, target, follow, mirror)
             .map_err(map)
     }
     pub fn pack_read_counts(&self) -> Result<(u64, u64), BackendError> {
