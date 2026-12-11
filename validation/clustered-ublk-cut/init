@@ -67,6 +67,7 @@ for word in $(cat /proc/cmdline); do
 done
 . /role.env
 reader() {
+    if [ "$sink_phases" = 1 ]; then export TIDEFS_TEST_SINK_PHASES=1; fi
     exec tidefsctl block attach-reader --deployment /deployment.toml --holder "$1" \
         --private-key "/cert/r$2.key" --state-dir "$3" --socket "$3/block.sock" --rdma-route "/reader-$4.json"
 }
@@ -943,6 +944,17 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         esac
         echo 'CUT-CACHE-PRIMED'
         IFS= read -r action </dev/ttyS0 || fail 'missing warm read command'
+        while [ "$action" = time-hot ] || [ "$action" = time-miss ]; do
+            if [ "$sink_phases" = 1 ]; then
+                first_phase_line=$(( $(busybox wc -l </holder.log) + 1 ))
+            fi
+            consumer "$action" /dev/ublkb0 "$count" || { cat /holder.log; fail 'exact timed direct read'; }
+            if [ "$sink_phases" = 1 ]; then
+                busybox tail -n "+$first_phase_line" /holder.log | grep '^CUT-SINK-PHASE ' || fail 'missing sink phases'
+                echo "CUT-SINK-PHASE-BATCH $action"
+            fi
+            IFS= read -r action </dev/ttyS0 || fail 'missing post-timing command'
+        done
         if [ "$action" = PROBE-ONE-FRAME ]; then
             for probe in 1 2 3; do
                 if [ "$probe" != 1 ]; then

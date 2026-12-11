@@ -34,6 +34,7 @@ pub struct FrameSink<'a> {
     name: ServerName<'static>,
     slot: u64,
     pending: Option<ReceiveDrain<'a>>,
+    trace_phases: bool,
 }
 impl Client {
     /// For an acquired canonical read grant; never imports a fixture map.
@@ -74,6 +75,7 @@ impl Client {
             name,
             slot: first,
             pending: None,
+            trace_phases: std::env::var_os("TIDEFS_TEST_SINK_PHASES").is_some(),
         })
     }
 }
@@ -109,9 +111,14 @@ impl<'a> FrameSink<'a> {
         let client = self.client;
         let holder = self.holder;
         let offer = self.lookup.own;
+        let trace = self.trace_phases;
+        let started = trace.then(Instant::now);
+        let mut phases = [[0; 4]; 2];
+        let mut fills = 0;
         let witness = rt.block_on(client.probe_read_roster(self.slot, |id| {
             client.canonical_block_witness(id, holder, offer, block)
         }));
+        let witness_ns = started.map_or(0, |at| at.elapsed().as_nanos());
         let (slot, refs) = match witness {
             Ok(witness) => witness,
             Err(e) if interrupted(&e) => return Ok(None),
@@ -122,6 +129,7 @@ impl<'a> FrameSink<'a> {
             .prepare_witnessed_block(holder, offer, refs, |reference, dst| {
                 // Every earlier callback returned only after a verified
                 // receive completed. This lookup is before the next post.
+                let pair_start = trace.then(Instant::now);
                 let (slot, pair) = match rt
                     .block_on(client.locate_read_pair_outcome(self.slot, self.lookup))
                 {
@@ -135,6 +143,9 @@ impl<'a> FrameSink<'a> {
                 let Some(pair) = pair else {
                     return Err(FillError::Unavailable);
                 };
+                let receive_start = trace.then(Instant::now);
+                let mut before_dial = 0;
+                let mut dial = 0;
                 let received = DemandEndpoint {
                     holder,
                     pair: &pair,
@@ -142,7 +153,17 @@ impl<'a> FrameSink<'a> {
                     gids: self.source.gids,
                 }
                 .try_receive_witnessed(
-                    || TcpStream::connect_timeout(&self.source.addr, WAIT),
+                    || {
+                        if let Some(at) = receive_start {
+                            before_dial = at.elapsed().as_nanos();
+                            let at = Instant::now();
+                            let connection = TcpStream::connect_timeout(&self.source.addr, WAIT);
+                            dial = at.elapsed().as_nanos();
+                            connection
+                        } else {
+                            TcpStream::connect_timeout(&self.source.addr, WAIT)
+                        }
+                    },
                     self.name.clone(),
                     reference,
                     dst,
@@ -153,12 +174,23 @@ impl<'a> FrameSink<'a> {
                     FillError::Stop(cause)
                 })?;
                 if received {
+                    if let (Some(pair), Some(receive)) = (pair_start, receive_start) {
+                        phases[fills] = [(receive - pair).as_nanos(), receive.elapsed().as_nanos(), before_dial, dial];
+                        fills += 1;
+                    }
                     Ok(())
                 } else {
                     Err(FillError::Unavailable)
                 }
             }) {
-            Ok(block) => Ok(Some(block)),
+            Ok(prepared) => {
+                if let Some(at) = started {
+                    let [a, b] = phases;
+                    eprintln!("CUT-SINK-PHASE {block} {fills} {witness_ns} {} {} {} {} {} {} {} {} {}",
+                        at.elapsed().as_nanos(), a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]);
+                }
+                Ok(Some(prepared))
+            }
             Err(FillError::Unavailable) => Ok(None),
             Err(FillError::Stop(e)) => Err(e),
         }

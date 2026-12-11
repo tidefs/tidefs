@@ -117,6 +117,53 @@ static uint64_t monotonic_ns(void) {
     if (clock_gettime(CLOCK_MONOTONIC, &ts)) fail("clock_gettime", FIRST);
     return (uint64_t)ts.tv_sec * 1000000000 + (uint64_t)ts.tv_nsec;
 }
+static void cpu_times(unsigned long long ticks[8]) {
+    FILE *f = fopen("/proc/stat", "r");
+    if (!f || fscanf(f, "cpu %llu %llu %llu %llu %llu %llu %llu %llu",
+                     &ticks[0], &ticks[1], &ticks[2], &ticks[3], &ticks[4],
+                     &ticks[5], &ticks[6], &ticks[7]) != 8) fail("cpu times", 0);
+    fclose(f);
+}
+static int by_time(const void *a, const void *b) {
+    uint64_t l = *(const uint64_t *)a, r = *(const uint64_t *)b;
+    return (l > r) - (l < r);
+}
+static uint64_t direct_read(int fd, uint64_t block) {
+    _Alignas(BLOCK) unsigned char page[BLOCK];
+    pattern(block);
+    uint64_t start = monotonic_ns();
+    if (pread(fd, page, sizeof(page), (off_t)(block * BLOCK)) != BLOCK)
+        fail("direct read", block);
+    uint64_t elapsed = monotonic_ns() - start;
+    if (memcmp(page, expected, BLOCK)) { errno = EILSEQ; fail("direct bytes differ", block); }
+    return elapsed;
+}
+/* Measure one block. The preceding untimed read either warms its two frames
+ * or displaces them; verify the bytes for both reads. */
+static int time_read(const char *disk, uint64_t block, int hot) {
+    enum { SAMPLES = 32 };
+    uint64_t ns[SAMPLES];
+    unsigned long long before[8], after[8], ticks = 0;
+    int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("open direct Linux disk", block);
+    cpu_times(before);
+    uint64_t start = monotonic_ns(), read_ns = 0;
+    for (size_t i = 0; i < SAMPLES; ++i) {
+        direct_read(fd, hot ? block : FIRST);
+        ns[i] = direct_read(fd, block);
+        read_ns += ns[i];
+    }
+    uint64_t elapsed_ns = monotonic_ns() - start;
+    cpu_times(after);
+    if (close(fd)) fail("close direct Linux disk", block);
+    for (size_t i = 0; i < 8; ++i) ticks += after[i] - before[i];
+    qsort(ns, SAMPLES, sizeof(ns[0]), by_time);
+    printf("CUT-TIMING %s %d %.3f %.3f %.3f %.3f %.3f\n", hot ? "hot" : "miss", SAMPLES,
+           (ns[SAMPLES/2-1] + ns[SAMPLES/2]) / 2e6, ns[(SAMPLES*95+99)/100-1] / 1e6,
+           ticks ? 100.0 * (after[7] - before[7]) / ticks : 0.0,
+           SAMPLES * 1e9 / read_ns, SAMPLES * 1e9 / elapsed_ns);
+    return 0;
+}
 static int time_direct_reads(const char *disk, unsigned long blocks, unsigned samples) {
     uint64_t block = FIRST + blocks - 1;
     int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
@@ -468,6 +515,12 @@ int main(int argc, char **argv) {
         return minority_reader(argv[2], 2, 1);
     if (argc >= 3 && argc <= 5 && !strcmp(argv[1], "source-returned"))
         return source_returned(argv[2], argc >= 4 ? argv[3] : NULL, argc == 5 ? argv[4] : NULL);
+    if (argc == 4 && (!strcmp(argv[1], "time-hot") || !strcmp(argv[1], "time-miss"))) {
+        char *end;
+        unsigned long blocks = strtoul(argv[3], &end, 10);
+        if (*end || blocks < 2 || blocks > 1024) return 2;
+        return time_read(argv[2], FIRST + blocks - 1, !strcmp(argv[1], "time-hot"));
+    }
     if (argc == 4 && (!strcmp(argv[1], "time-direct-first") || !strcmp(argv[1], "time-direct-repeat"))) {
         char *end;
         unsigned long blocks = strtoul(argv[3], &end, 10);
