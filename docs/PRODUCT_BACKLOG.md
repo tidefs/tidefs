@@ -21757,6 +21757,14 @@ mounted pricing, admission and retry. Linux patches, proofs and logs:
 `~/tidefs-session-handoffs/raw-protected-detached-20261211/linux-protected-detached.tar.gz`
 (SHA-256 `fbc70f540c997124e0672912eac54d98ddbf976ea72ebbbe68dc659a40d77f07`).
 
+**Taken — session three, select a bounded replay window before body
+placement.** Test an initial replay window with the existing full Data
+reserve and exact detached bodies. Keep the rest of the admissible address
+space in the Store's free complement, not in two fixed banks. Measure the
+first fill, subsequent ordinary copy, and both recovery profiles; do not
+claim the mounted admission or publication policy. Decline delivery if the
+layout only trades away capacity or moves the same stall.
+
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
 window and ignored conflicts with copy staging. With the current copy
