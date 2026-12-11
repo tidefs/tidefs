@@ -12424,6 +12424,12 @@ VM cut; a boot without either built-in ublk or the module correctly fails
 before exercising the volume. A positive run on the pinned kernel remains
 outstanding.
 
+**Taken — release integration (b851), signed offline installation.**
+Check the M7 offline default package, both native modules and pinned
+kernel handoff with an independently supplied trust root, reject before
+import, then run the installed recovery consumers. Test-only signer; no
+production signing or publication.
+
 ### M3/M7: do not coalesce the five native VFS staging writes
 
 The candidate on `tidefs/tidefs@62776b78d` built the same five frames
