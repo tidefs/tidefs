@@ -4106,11 +4106,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — detached bounded FUSE flush after aligned buffered shrink (snajpagent):**
-prepare a bounded set of full replacement chunks outside the Pool owner
-when a buffered truncate ends on a chunk boundary. Revalidate the live
-image, drop the removed suffix at selection, and keep partial-tail shrink,
-member placement and publication ordering unchanged.
+**Taken — detached manifest fetch at buffered FUSE truncate admission (snajpagent):**
+The mounted baseline reads the manifest inside `ftruncate`, before the
+later `fsync`. Move the first verified manifest fetch for an aligned shrink
+outside the Pool owner. Reprice the live dirty ranges under the owner and
+keep partial-tail shrink, removal of old rows, and publication unchanged.
 
 **Bounded positioned FUSE write crossing clean EOF:** on Linux, an
 unrelated writer synced while a 32 KiB positioned write's manifest read
