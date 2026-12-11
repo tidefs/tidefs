@@ -26573,12 +26573,25 @@ not physical media. Neither the format nor the performance gates changed.
 Console archive SHA-256:
 `bae113c60a8ae62ade8b5ee1d06af263ae853e4d6c25048e0054fac9d2bbe902`.
 
-**Taken — live-packs delivery, replayable ublk intent prefix admission.**
-Check whether an ordinary 4 KiB write can acknowledge on the original
-ublk device after an earlier acknowledged intent lost a mirror. Require
-refusal and fencing before any new slot changes, and use a real guest cut
-to verify the original intent from the exact surviving copy. Scope is
-software-owned canonical replayable ublk, not ordinary Pool or native I/O.
+**Replayable ublk refuses to extend a damaged pending intent window.**
+The old build acknowledged a second 4 KiB direct write after the first
+acknowledged intent lost its primary copy. `9416acc8` rechecks both copies
+of every held intent before writing a new pair. Linux ublk returned `EIO`
+for the next write and a retry, with the entire member unchanged after
+the injected loss. A separate boot after a QEMU SIGKILL replayed the first
+write from the surviving copy, preserved the snapshot, and wrote to the
+previously unchanged range. The seven earlier replayable cuts also passed.
+`IntentWindow` checks the prefix admission rule, not Linux persistence.
+
+Tested optimized source `4f5a5c9bfe68` on Linux `7.0.0-44-generic`; the
+final rebase added unrelated ordinary rebake changes, not changes to this
+canonical path. CLI SHA-256
+`bc73ccbeb2a2fb8633f8a0440bc66407cbf7ee508dca2d0299b1a6f03337973a`;
+console archive SHA-256
+`830598e7ae401e73b06cb327ce094db7d8ac26a47d173b5a075ece3569d3a2f9`.
+The extra reads are bounded by the existing intent window. No format
+change or throughput claim; ordinary Pool and native writes are outside
+this case.
 
 **Fresh retained-sector checks dominate replayable ext4 churn.**
 Three approximately one-second trace windows on the installed replayable

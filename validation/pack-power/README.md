@@ -51,6 +51,12 @@ acknowledged prefix without serving the boundary write. Each cold boot checks
 the exact pre-cut root and live and snapshot bytes, then performs another ublk
 write. Separate member tests cover partial persistence and a lost intent copy.
 
+Pass `--replayable-prefix` to remove one copy of an acknowledged intent
+while the original ublk device is still open. The next write must return
+`EIO` and fence that owner without modifying the member. After the guest
+cut, a new owner must recover the first write from its surviving copy,
+verify the snapshot and untouched range, and complete another write.
+
 Pass `--replayable-native` instead to cut a snapshot-free replayable member
 immediately after a real ublk write is acknowledged. Pass the matching
 `tidefs_block_kmod.ko` as the sixth argument to `mkinitrd.sh`. The same cold
