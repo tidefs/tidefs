@@ -29683,6 +29683,10 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — Pool cache delivery:** attribute warm clustered FUSE directory
+latency to fresh observation, page barrier, or local reply work. Use
+experimental holder-only timing; leave shared quorum code untouched.
+
 **Clustered directory timing against a local reference.** In three
 rotated rounds with `tidefs/tidefs@489eca4ac` on
 `experiment/quorum-fuse-directory-timing`, the median was 212.254
