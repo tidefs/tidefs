@@ -9951,6 +9951,11 @@ replica-copy executor also refused before fetching source bytes or writing
 the target, even when the source held the exact logical payload. This does
 not implement distributed shard reconstruction.
 
+**Taken — snajpagent, recover ordinary EC reads after an unwritten trailer.**
+Use the real refill prefix fixture. Admit parity only for an exact indexed
+raw shard with a checked header and footer and an unwritten trailer.
+Keep strict reads and repair closed; do not change raw replay.
+
 **Raw erasure refill replay distinguishes an indexed shard from a verified shard.**
 On Linux, replay of a real `2+1` refill frame stopped at a short footer.
 An ordinary degraded read still returned the exact payload. With a complete
