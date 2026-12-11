@@ -153,6 +153,16 @@ enum RawPositionedIo {
 }
 
 impl RawPositionedIo {
+    fn sync_data(self, file: &File) -> io::Result<()> {
+        // std can retry an interrupted sync. The funded Linux path spends
+        // one barrier even when that submission returns EINTR.
+        #[cfg(target_os = "linux")]
+        if matches!(self, Self::SingleAttempt) {
+            return rustix::fs::fdatasync(file).map_err(Into::into);
+        }
+        file.sync_data()
+    }
+
     fn read_at(self, file: &File, dest: &mut [u8], offset: u64) -> io::Result<()> {
         match self {
             Self::Recovery => file.read_exact_at(dest, offset),
@@ -8433,7 +8443,9 @@ impl LocalObjectStore {
             self.flush_prepublication_append_bytes(once)?;
             self.verify_block_device_tail_terminator_with_read(tail, once)?;
             self.prepublication_tail_verification_deferred = false;
-            self.sync_raw_records(&self.root, true, "sync prepared raw receipt and witness")?;
+            once.sync_data(&self.current_file).map_err(|source| {
+                io_error("sync prepared raw receipt and witness", &self.root, source)
+            })?;
             self.verify_block_device_tail_terminator_with_read(tail, once)?;
             self.prepublication_checksums_dirty = false;
             activation.verify_witness(&self.current_file, &self.root)?;

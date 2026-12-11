@@ -57,7 +57,8 @@ impl PreparedActivation {
             self.verify_witness(file, path)?;
             Selection::write_choice(file, path, first, &bytes, RawPositionedIo::SingleAttempt)?;
             Selection::write_choice(file, path, first ^ 1, &bytes, RawPositionedIo::SingleAttempt)?;
-            Selection::sync_choices(file, path)?;
+            RawPositionedIo::SingleAttempt.sync_data(file)
+                .map_err(|source| io_error("publish raw receipt selector", path, source))?;
         } else {
             // A general caller already sealed the receipt, but this witness
             // has not crossed a barrier. Keep the two ordered writes here.

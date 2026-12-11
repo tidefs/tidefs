@@ -10377,6 +10377,7 @@ impl Pool {
     /// Attempt one quiet singleton commit under this Pool borrow. A refusal
     /// never calls the serial publisher, drains Store work or extends the
     /// generation reservation. Once debited, no part of the grant is refunded.
+    /// Only Linux admits this path; the grant requires single-attempt barriers.
     /// A caller must have already checked the source and staged dependencies.
     pub fn replace_canonical_root_with_credit(
         &mut self,
@@ -10389,7 +10390,8 @@ impl Pool {
     ) -> Result<CanonicalRootReplacement> {
         use CanonicalRootReplacement::*;
         self.check_serial_replacement_root(expected)?;
-        if !self.pending_deletions.is_empty()
+        if !cfg!(target_os = "linux")
+            || !self.pending_deletions.is_empty()
             || self.persisted_label_epoch != Some(self.placement_epoch)
             || self.properties.low_watermark_bytes != 0
             || len > 64 * 1024
@@ -32830,11 +32832,11 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[cfg(target_os = "linux")]
     #[test]
     fn funded_replacement_refuses_one_short_and_reopens_exact_successor() {
         let dir = tempfile::tempdir().unwrap();
         let config = match std::env::var_os("TIDEFS_TEST_FUNDED_REBAKE_MEMBER") {
-            #[cfg(target_os = "linux")]
             Some(path) => {
                 let path = PathBuf::from(path);
                 assert!(path.metadata().unwrap().file_type().is_block_device());
