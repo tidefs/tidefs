@@ -3075,7 +3075,7 @@ impl SharedPoolDatasetOwner {
         offset: u64,
         len: usize,
     ) -> Result<Vec<u8>> {
-        if !self.attached || !(256 * 1024..=1024 * 1024).contains(&len) {
+        if !self.supports_open_read() || !(256 * 1024..=1024 * 1024).contains(&len) {
             return self.borrow().read_file_range_by_inode(inode_id, offset, len);
         }
         let prepared = {
