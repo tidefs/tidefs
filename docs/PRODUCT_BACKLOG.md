@@ -1916,12 +1916,28 @@ verified the explicit member read-only. A wrong authentication key still
 refuses, and both inspections leave the entire member byte-identical. An
 uninitialized member with no published filesystem root is still refused.
 
-**Taken — session three, offline Pool integrity-check exclusion.** The
-ordinary explicit-device verifier must hold existing local Pool import
-exclusion from admission through its read-only check. Test a read-only
-FUSE snapshot with no administration endpoint, clean offline verification,
-and failure cleanup. Keep live routing, authentication, member bytes,
-and the operator's separate canonical-member verifier unchanged.
+**Shipped — offline Pool integrity-check honors local import exclusion.**
+`82c5efddb` acquires the same exact claim as offline label administration,
+reselects the exported Pool under it, and holds it through read-only close.
+In the Linux FUSE control, hiding only the live routing directory left the
+read-only mount and import claim visible, but explicit-device verification
+reported a clean offline check. The fixed CLI refused with `already
+imported` on regular-file and loop members, preserving the claim inode and
+contents. Unhidden live routing still passed. After unmount, a wrong key
+failed and a correct one passed; neither left a claim or changed the member.
+A fresh read-only mount returned all 135,179 witness bytes. Both FUSE tests
+(`f3353f4a1`) and the release CLI all-targets check passed. Rocq rechecked
+`OfflineExportOwnership.v` for cooperating owners in one lock namespace;
+it does not prove the Rust implementation or cross-host exclusion. Scope:
+ordinary explicit-device filesystem verification, not the separate
+canonical-member verifier or whole-Pool scrub.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Release `tidefsctl` | `7f6758c8c23d771296e2332b62d6a0c9c11ed616f0292569159c3d0b87aa4792` |
+| Candidate Linux log | `cc003c791ec90187d842c572140c582368b044b58ae0c54861f9e7b3e0f7aadd` |
+| Control carrier log | `f7152ed63bbad2f7094b1881548273fd57181f40008e9c5e0e2e7e73a654f95b` |
+| Rocq recheck log | `696ea74fb086848b222392ca206b8617a16c7ad1ad32390901c80608c00ddb03` |
 
 At `d1bc40f6d`, the installed default Nix `tidefsctl` (SHA-256
 `c42b5b77e01339e3e1d688708441d81465aa29e706e256c32b7ce6a1803a5f2a`)
