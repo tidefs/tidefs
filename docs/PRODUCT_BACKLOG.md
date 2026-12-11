@@ -13123,6 +13123,11 @@ p95, with deviations of 9.8% and 8.2%. Guest CPU steal was 5.9–10.1%.
 The reference did not meet the 5% allowance, so no paired TideFS timings
 were taken. This does not qualify new cache policy or change the runtime.
 
+**Taken — Pool cache delivery:** remove the duplicate receipt read on an
+eligible clean 4 KiB standalone named ublk read. Pin the published raw
+positions under the owner, check the exact receipt and payload off-owner,
+and preserve strict fallback and the existing mounted and clustered paths.
+
 An eligible 4 KiB standalone named ublk read now releases the shared Pool
 owner after selecting and pinning the authenticated allocation. On Linux
 7.0.0-44, a sibling direct read returned exact bytes while the primary
