@@ -3590,6 +3590,18 @@ storage. It closes the 2 GiB crash-comparison run, not the throughput gate
 or the physical power-loss check. Run log SHA-256:
 `35814c1c1516f742a4886bcbf8a365c91d0649cc332c670ac6de36218ddc117e`.
 
+**Taken — session three, replace the shared serial payload checksum.**
+Test replacing the per-byte payload checksum with a domain-separated
+64-bit projection of BLAKE3 using the existing shared checksum entry
+point. Do not change object keys, raw header/footer markers, record or
+receipt digests, selector barriers, or error/admission handling. This
+changes TideFS-owned development checksums in place, including the
+TideFS send/receive record checksums; use fresh media and matching sender
+and receiver, with no older-format fallback. Confirm all active writers
+and readers share the helper, verify corruption refusal and exact reopen,
+and measure matched Linux FUSE recovery/readback. This owns the shared
+checksum algorithm, not allocation, root publication or EC dispatch.
+
 **Shipped — share unchanged directory rows across rollback views.**
 `9d6fcbc8e` retains immutable rows when copying an edited leaf. Replacing
 or removing a row cannot change a retained view. The page bytes, capacity
