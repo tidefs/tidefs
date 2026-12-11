@@ -127,6 +127,50 @@ impl AuthorityPack {
         self.dir.sync_all()?;
         Ok(())
     }
+    #[cfg(target_os = "linux")]
+    fn vacant_slot(
+        &self,
+        slots: &[Slot],
+        count: u8,
+        header: &[u8; FRAME_BYTES],
+        bytes: u64,
+    ) -> Result<Option<usize>, Error> {
+        let mut obstructed = false;
+        for (i, slot) in slots.iter().enumerate().filter(|(_, s)| s.published.is_none()) {
+            let owned = slot.staged.is_some();
+            // Owned stages must use their exact-inode retry path, even if an
+            // unexpected name would make a different slot look easier.
+            let (absent, exact_header) = if owned {
+                (false, false)
+            } else {
+                match Self::named(&self.dir, &stage_name(count, i as u8)) {
+                    Ok(file) => {
+                        let meta = file.metadata()?;
+                        let mut observed = [0; FRAME_BYTES];
+                        let exact = if meta.is_file() && meta.nlink() == 1 && meta.len() == bytes {
+                            file.read_exact_at(&mut observed, 0)?;
+                            observed == *header
+                        } else {
+                            false
+                        };
+                        (false, exact)
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => (true, false),
+                    Err(e) => return Err(e.into()),
+                }
+            };
+            if include!("authority_stage_candidate.in") {
+                return Ok(Some(i));
+            }
+            obstructed = true;
+        }
+        // Do not turn a name conflict into authority to retire an otherwise
+        // published pack. Only continue through genuinely vacant slots.
+        if obstructed {
+            return Err(Error::InvalidPack);
+        }
+        Ok(None)
+    }
     fn inspect_pages(inode: &File, id: MemberIdentity, slots: u8) -> Result<Vec<[u8; 32]>, Error> {
         let m = inode.metadata()?;
         if !m.is_file() || m.nlink() != 1 || !enforced(inode)? {
@@ -212,18 +256,26 @@ impl AuthorityPack {
         if count == 1 && frames.len() != 1 {
             return Err(Error::InvalidPackTarget);
         }
-        let chosen = slots
-            .iter()
-            .position(|s| {
-                s.published.as_ref().is_some_and(|e| !e.unlinked && e.pages.contains(&r.digest))
+        let matching = slots.iter().position(|s| {
+            s.published.as_ref().is_some_and(|e| !e.unlinked && e.pages.contains(&r.digest))
+        });
+        #[cfg(target_os = "linux")]
+        let header = matching.is_none().then(|| {
+            crate::pack_header::encode(self.id.pool, self.id.member, frames)
+        }).transpose()?;
+        #[cfg(target_os = "linux")]
+        let vacant = match header.as_ref() {
+            Some(header) => self.vacant_slot(&slots, count, header, (frames.len() as u64 + 1) * BLOCK)?,
+            None => None,
+        };
+        #[cfg(not(target_os = "linux"))]
+        let vacant = slots.iter().position(|s| s.published.is_none());
+        let chosen = matching.or(vacant).or_else(|| {
+            slots.iter().enumerate().position(|(i, s)| {
+                recycle && unmarked(marks, i as u8)
+                    && s.published.as_ref().is_some_and(|e| e.may_retire)
             })
-            .or_else(|| slots.iter().position(|s| s.published.is_none()))
-            .or_else(|| {
-                slots.iter().enumerate().position(|(i, s)| {
-                    recycle && unmarked(marks, i as u8)
-                        && s.published.as_ref().is_some_and(|e| e.may_retire)
-                })
-            });
+        });
         let Some(i) = chosen else { return Ok(None) };
         let ordinal = i as u8;
         let name = name(count, ordinal);
@@ -267,8 +319,8 @@ impl AuthorityPack {
             #[cfg(target_os = "linux")]
             {
                 let stage = stage_name(count, ordinal);
-                let header = crate::pack_header::encode(self.id.pool, self.id.member, frames)?;
-                let header_digest = blake3::hash(&header);
+                let header = header.as_ref().expect("vacant or recycled slot has a proposal");
+                let header_digest = blake3::hash(header);
                 if let Some(owned) = slot.staged.as_mut() {
                     // A retry can request a different group without publishing
                     // a new root. Compare the create-time plan, not bytes read
@@ -287,7 +339,7 @@ impl AuthorityPack {
                 let inode = match Self::named(&self.dir, &stage) {
                     Ok(inode) => inode,
                     Err(error) if error.kind() == io::ErrorKind::NotFound && slot.staged.is_none() => {
-                        let inode = crate::pack_prepare::create_stage(&self.dir, &stage, &header, frames)?;
+                        let inode = crate::pack_prepare::create_stage(&self.dir, &stage, header, frames)?;
                         slot.staged = Some(OwnedStage { inode, cut, header_digest, unlinked: false });
                         Self::named(&self.dir, &stage)?
                     }
@@ -305,7 +357,7 @@ impl AuthorityPack {
                     false
                 };
                 let promoted = (|| -> Result<_, Error> {
-                    crate::pack_prepare::seal_stage(&self.dir, &inode, &header, frames)?;
+                    crate::pack_prepare::seal_stage(&self.dir, &inode, header, frames)?;
                     let pages = Self::inspect_pages(&inode, self.id, count)?;
                     // The directory must stay under exclusive operator custody.
                     if !same_inode(&inode, &Self::named(&self.dir, &stage)?)? {
