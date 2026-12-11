@@ -61,6 +61,11 @@ two roots and reopened both authoritative members with exact bytes. This
 checks a specific ownership race under external kernel quotas, not shared
 device throughput or native TideFS accounting.
 
+The worker now requires the refusal to match the current root before it
+withdraws a placement. In this overwrite case, the next attempt also
+receives `EDQUOT`, this time on the current root, before retiring the
+changed pack and installing its replacement under the same limit.
+
 ## Keep a verified pack when growth reaches quota
 
 Append `growth-refusal` to run the append test. A 16 KiB project limit
@@ -78,6 +83,13 @@ worker must not reopen it while retrying the same root. Run
 allocation. The worker must reopen the pack to verify it for the new root,
 then cache the new bytes after the limit increases. Both variants check
 the project charge, the live sibling, and exact cold reopens.
+
+Run `growth-refusal-new-root` to hold the first actual `EDQUOT` while the
+same ublk descriptor syncs another write to the appended range. Unlike
+`growth-retry-stale`, the newer root is already committed when the worker
+receives that first error. The unchanged prefix must keep its exact inode
+and remain readable from the pack. The worker reevaluates growth on the
+new root and installs the tail after the test raises the project limit.
 
 ## Reuse a complete pack on refresh
 

@@ -408,7 +408,10 @@ def quota_publication_race(left, right):
             exact(disk, value)
     if failure:
         raise failure
-    assert ' retired=2 ' in report and ' quota_bypasses=1 error=None' in report, report
+    # The obsolete refusal does not authorize retirement. The current
+    # cut must refuse its own allocation before it can replace the pack.
+    assert (gate / 'retry-refused').exists()
+    assert ' retired=2 ' in report and ' quota_bypasses=2 error=None' in report, report
     assert re.search(r'auxiliary pack reads=[1-9]\d* fallbacks=0 retired=1 ', sibling), sibling
     assert ' quota_bypasses=0 error=None' in sibling, sibling
     print('PASS: successor installed at unchanged quota; sibling stayed cached and both reopened exact', flush=True)
