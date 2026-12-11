@@ -9481,9 +9481,13 @@ The trial passed on a regular-file member and a loop device. No runtime
 or mounted dispatcher changed. See the [validation and selection
 boundary](design/foreground-storage-redesign.md#recheck-prepared-semantic-evidence-at-the-pool-owner).
 
-**Taken — snajpagent, cold recovery after a rebake freshness loss.**
-Damage an inherited body after validation without changing its pair.
-Check serial selection and fresh read-only recovery; do not enable rebake.
+**Cold recovery rejects an inherited chunk damaged after validation.**
+On Linux file-backed and loop members, the unchanged receipt and payload
+locations allowed the serial publisher to select the successor. A fresh
+read-only Pool import found that successor, but opening the filesystem
+failed on the damaged chunk. Restoring just the flipped byte let the
+same root and retained snapshot reopen without advancing the append
+frontier. This test is not a pre-selection scrub or a rebake release gate.
 
 **Bounded signed dependency handoff through the serial publisher.** The
 Linux acceptance test uses the same exact member reader for signed
