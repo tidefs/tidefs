@@ -13923,6 +13923,11 @@ the control without the last check linked it. Both live devices served
 exact bytes, and both members reopened exactly in the checked run.
 The identity option alone does not verify active limits.
 
+**Taken — Pool cache delivery:** independently fault one published local
+pack payload extent through a disposable Linux block mapping. Check
+fallback to the canonical member, an unaffected sibling pack, and
+same-device recovery after the tier returns. Validation only.
+
 **Dataset binding for local auxiliary quotas.** Linux canonical ublk
 checks the [owner marker on the locked pack directory](../validation/auxiliary-project-quota/#bind-a-pack-directory-to-one-volume)
 before opening the member. A different Pool, volume, or quota identity
