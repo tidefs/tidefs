@@ -457,7 +457,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         writer >/holder.log 2>&1 &
     else
         case "$host_ram" in
-            fuse-first|fuse-second|fuse-bound-policy|fuse-bound-runtime)
+            fuse-first|fuse-second|fuse-bound-policy|fuse-bound-runtime|fuse-reader-loss)
                 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=3737373737373737373737373737373737373737373737373737373737373737
                 mkdir /state/ramfuse
                 busybox truncate -s 256M /state/fuse.member || fail 'create scratch FUSE member'
@@ -929,7 +929,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                 exec 3<&-
                 consumer check-cache-slot-held || fail 'original FUSE slot not locked'
                 echo 'CUT-HOST-FUSE-EXACT reserved';;
-            fuse-second) mount_host_fuse; check_host_fuse bypassed;;
+            fuse-second|fuse-reader-loss) mount_host_fuse; check_host_fuse bypassed;;
         esac
         echo 'CUT-CACHE-PRIMED'
         IFS= read -r action </dev/ttyS0 || fail 'missing warm read command'
@@ -973,6 +973,37 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                 consumer last-peer-cell-free "$slot_file" || fail 'fixture left the final cell locked'
                 (exec 4<>"$slot_file"; consumer hold-cache-slot) || fail 'fixture left the outer slot locked'
                 echo 'CUT-HOST-PEER-READER-RETURNED'
+                poweroff -f;;
+            fuse-reader-loss)
+                IFS= read -r action </dev/ttyS0 && [ "$action" = KILL-MIXED-READER ] || fail 'missing mixed kill command'
+                # The FUSE mount is currently bypassed while this exact
+                # reader has the only slot. Observe authority before loss.
+                grant_view
+                kill -KILL "$pid" || fail 'kill mixed reader'
+                status=0
+                wait "$pid" || status=$?
+                [ "$status" = 137 ] || fail 'mixed reader did not die from SIGKILL'
+                cat /holder.log
+                ! grep -Fq 'reader grant returned' /holder.log || fail 'killed mixed reader returned its grant'
+                for checkpoint in /state/private/*.returned; do
+                    [ ! -e "$checkpoint" ] || fail 'killed mixed reader left a return checkpoint'
+                done
+                i=0
+                while [ -e /sys/class/block/ublkb0 ]; do
+                    [ "$i" -lt 100 ] || fail 'kernel kept the dead mixed reader disk'
+                    i=$((i+1))
+                    sleep 0.1
+                done
+                slot_file=/run/tidefs/cache-ram/slot-0
+                (exec 4<>"$slot_file"; consumer hold-cache-slot) || fail 'dead mixed reader retained host RAM'
+                check_host_fuse bypassed
+                export_host_fuse
+                echo 'CUT-HOST-READER-KILLED'
+                mount_host_fuse
+                check_host_fuse reserved
+                (exec 4<>"$slot_file"; consumer check-cache-slot-held) || fail 'FUSE did not lock the released slot'
+                export_host_fuse
+                echo 'CUT-HOST-FUSE-REOPENED'
                 poweroff -f;;
             fuse-first|fuse-second)
                 if [ "$host_ram" = fuse-first ]; then

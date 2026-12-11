@@ -1837,6 +1837,40 @@ def run(opts, tmp):
                 require(len(lab.boot_ids) == opts.guests + 3, 'missing independent Linux boots')
                 print(f'PASS: host RAM {opts.reader_host_ram} exact Linux ublk reads and committed returns', flush=True)
                 return
+            if opts.reader_host_ram == 'fuse-reader-loss':
+                with commands:
+                    commands.write(b'KILL-MIXED-READER\n')
+                lab.wait('FUSE recovered the dead reader host RAM slot',
+                         lambda: 6 not in lab.vm, 120, holders=(6,))
+                require(lab.has(6, 'CUT-HOST-READER-KILLED') and lab.has(6, 'CUT-HOST-FUSE-REOPENED'),
+                        'missing abrupt reader loss or FUSE reuse')
+
+                def grants(slot):
+                    marker = 'CUT-CACHE-GRANTS '
+                    observations = [json.loads(line[len(marker):]) for line in lab.lines[slot]
+                                    if line.startswith(marker)]
+                    require(len(observations) == 1 and observations[0]['status'] == 'confirmed' and
+                            observations[0]['source'] == 'quorum', f'no exact quorum view from guest {slot}')
+                    return observations[0]['grants']
+
+                lost = [row for row in grants(6) if row['holder'] == READERS[1]]
+                require(len(lost) == 1 and lost[0]['mode'] == 'read' and not lost[0]['recall_requested'],
+                        f'expected the live cached read grant, got {lost}')
+                with lab.vm[source].stdin as stop:
+                    stop.write(b'STOP-SOURCE\n')
+                lab.wait('frame source committed return', lambda: source not in lab.vm, 90, holders=(source,))
+                require(lab.has(source, 'CUT-SOURCE-DONE') and
+                        lab.has(source, 'cluster frame source: grant returned at committed index'),
+                        'missing committed source return')
+                lab.spawn(7, 'probe-lost-reader')
+                lab.wait('distinct writer refused by lost read grant alone',
+                         lambda: 7 not in lab.vm, 90, holders=(7,))
+                require(lab.has(7, 'CUT-LOST-READER-BLOCKS-WRITER') and grants(7) == lost,
+                        'quorum did not retain exactly the lost reader grant')
+                require(len(lab.boot_ids) == opts.guests + 3, 'missing independent Linux boots')
+                print('PASS: FUSE reused node RAM after SIGKILL; the exact lost block grant still excludes a writer',
+                      flush=True)
+                return
             if opts.reader_host_ram in ('fuse-first', 'fuse-second'):
                 if opts.reader_host_ram == 'fuse-first':
                     before, controls = lab.roce.copy(), lab.traffic.copy()
@@ -2238,7 +2272,7 @@ def main():
                         help='probe exact reads with a zero-, one-, or two-frame cache')
     parser.add_argument('--reader-host-ram',
                         choices=['none', 'free', 'full', 'peer-last', 'peer-full', 'fuse-first', 'fuse-second', 'fuse-bound-policy',
-                                 'fuse-bound-runtime', 'bind-slot'],
+                                 'fuse-bound-runtime', 'fuse-reader-loss', 'bind-slot'],
                         default='none',
                         help='probe a host slot, optionally with a collocated ordinary FUSE owner')
     parser.add_argument('--write-cut', action='store_true', help='lose the second 4 KiB write reply and recover its exact receipt')
@@ -2432,6 +2466,10 @@ def main():
             opts.minority_write or opts.writer_leader_cut or opts.write_cut or opts.return_cut or
             opts.issue_cut or opts.reader_control_cut or opts.read_probe_cut or opts.source_connect_cut),
             'mixed host RAM requires the unmodified reader and writer routes')
+    if opts.reader_host_ram == 'fuse-reader-loss':
+        require(opts.warm_minority_read and opts.reader_cache_frames == 2 and opts.blocks == 3 and
+                not any(value is True and name != 'warm_minority_read' for name, value in vars(opts).items()),
+                'mixed reader loss requires --warm-minority-read --reader-cache-frames 2 --blocks 3 without other scenarios')
     if opts.reader_host_ram in ('peer-last', 'peer-full'):
         require(opts.warm_minority_read and opts.reader_cache_frames == 2 and opts.blocks == 2 and
                 not any(value is True and name != 'warm_minority_read' for name, value in vars(opts).items()),
@@ -2474,7 +2512,7 @@ def main():
                 f'--{selected.replace("_", "-")} requires --blocks 2 without other scenarios or RXE')
     opts.guests = (1 if opts.seed_install_interrupt else 6 if opts.writer_machine_cut or opts.maintenance_hold or opts.block_learner or opts.block_replace else
                    5 if opts.minority_write or opts.writer_handoff or opts.planned_recall or offline_check else 8 if opts.issue_cut else
-                   7 if opts.same_dataset_peer_ram or opts.idle_reader_return or opts.reader_start_stop or opts.reader_host_refusal or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
+                   7 if opts.reader_host_ram == 'fuse-reader-loss' or opts.same_dataset_peer_ram or opts.idle_reader_return or opts.reader_start_stop or opts.reader_host_refusal or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
     # Account for guest state, retained trial members and staging.

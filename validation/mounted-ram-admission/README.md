@@ -322,3 +322,13 @@ and verifies voter responses. It then verifies clean grant returns and a
 FUSE reopen with retention. The mixed modes stop before the minority cut;
 `--reader-host-ram free` and `full` still run that cut. The mixed modes do
 not measure latency or demonstrate a distributed memory limit.
+
+Replace `fuse-first` with `fuse-reader-loss` to test process loss. The
+managed reader serves an exact warm read, and the ordinary FUSE mount
+serves exact data without retention while the reader holds the only slot.
+The runner kills the reader with `SIGKILL` and verifies that it left no
+return checkpoint. The existing FUSE mount stays uncached; a fresh import
+takes the released slot and retains 64 KiB of exact file data. After the
+frame source returns, quorum still reports the exact lost reader grant
+and refuses a distinct writer. This checks node-local RAM reuse, not
+reclamation of the lost grant or a cluster-wide budget.

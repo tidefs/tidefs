@@ -13889,10 +13889,12 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
-**Taken — Pool cache delivery, shared RAM after reader loss:** test whether
-ordinary FUSE can take the host slot after a managed block reader dies,
-while the exact unreturned block grant still excludes a new writer. No
-change to cluster reservations or fencing.
+The [mixed-carrier loss test](../validation/mounted-ram-admission/#verify-shared-admission-with-a-managed-block-reader)
+verified that a fresh ordinary FUSE import took the node RAM slot after a
+managed block reader was killed. The existing FUSE mount still read exact
+data without retention. After the source returned, quorum still reported
+the exact lost reader grant and refused a distinct writer. The clean-return
+control also passed. No runtime, cluster budget, or fencing policy changed.
 
 **Shipped — recheck the admitted auxiliary quota owner before create and link.**
 On Linux ublk with ext4 quotas, changing the owner marker after anonymous
