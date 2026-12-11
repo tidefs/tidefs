@@ -29318,6 +29318,13 @@ The extra reads are bounded by the existing intent window. No format
 change or throughput claim; ordinary Pool and native writes are outside
 this case.
 
+**Taken — snajpagent, replayable ublk reads of acknowledged intents.**
+Check the exact held intent prefix before a read uses its bytes, rather
+than using the RAM overlay as independent authority. Prove refusal before
+returning bytes through the original ublk descriptor when a required copy
+is damaged, then recover the live volume and snapshot in a fresh guest.
+Leave reads outside the pending ranges, ordinary Pool and cold policy alone.
+
 **Fresh retained-sector checks dominate replayable ext4 churn.**
 Three approximately one-second trace windows on the installed replayable
 ublk writer each ran during the unmodified `generic/263` workload. Probes
