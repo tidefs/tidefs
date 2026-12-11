@@ -46,7 +46,7 @@ def auxiliary_nvme(kernel, initrd, out, accel):
                 print(line, flush=True)
 
 
-def run(kernel, initrd, scratch, accel, replayable, replayable_primary_order, replayable_native, native_budget, native_replay_write, native_replay_prefix, replayable_media, replayable_redo, replayable_redo_flush, replayable_redo_fold, replayable_prefix, replayable_intent_read, replayable_full_tail, reuse, nvme):
+def run(kernel, initrd, scratch, accel, replayable, replayable_primary_order, replayable_native, native_budget, native_replay_write, native_replay_prefix, native_replay_read, replayable_media, replayable_redo, replayable_redo_flush, replayable_redo_fold, replayable_prefix, replayable_intent_read, replayable_full_tail, reuse, nvme):
     out = Path(tempfile.mkdtemp(prefix="pack-power-", dir=scratch)).resolve()
     print(f"Private disk images and console logs: {out}", flush=True)
     if nvme:
@@ -89,6 +89,8 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_primary_order, re
         points = ("native-replay-intent", "native-replay-rotate")
     if native_replay_prefix:
         points = ("native-replay-prefix",)
+    if native_replay_read:
+        points = tuple(f"native-replay-read-{side}" for side in ("primary", "backup", "healthy"))
     for point in points:
         disks = [out / f"{point}.{role}" for role in ("member", "tier")]
         for disk in disks:
@@ -203,4 +205,5 @@ if __name__ == "__main__":
     profiles.add_argument("--native-budget", action="store_true", help="verify exact native indexed reservation, then cut and cold-reopen")
     profiles.add_argument("--native-replay-write", action="store_true", help="cut after native intent and one full native rotation, then verify exact cold ublk recovery")
     profiles.add_argument("--native-replay-prefix", action="store_true", help="lose a live native intent mirror, then cut and cold-recover through ublk")
+    profiles.add_argument("--native-replay-read", action="store_true", help="check native reads with a healthy or damaged intent prefix, then cut and cold-recover")
     run(**vars(p.parse_args()))

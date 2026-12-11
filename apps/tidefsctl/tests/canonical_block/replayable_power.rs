@@ -1274,9 +1274,10 @@ fn native_replayable_write_handoff() {
     let point = std::env::var("TIDEFS_TEST_PACK_POWER").unwrap();
     let rotate = point == "native-replay-rotate";
     let prefix = point == "native-replay-prefix";
-    assert!(rotate || prefix || point == "native-replay-intent");
+    let intent_read = point.strip_prefix("native-replay-read-");
+    assert!(rotate || prefix || intent_read.is_some() || point == "native-replay-intent");
     let sealed_writes = if rotate { intent_wire::LIMIT } else { 0 };
-    let ops = sealed_writes + 1;
+    let ops = sealed_writes + 1 + usize::from(intent_read.is_some());
     let member = Path::new("/member/native-replayable");
     let write = |n: usize| {
         let at = if n % 2 == 0 { 31 * BLOCK } else { BLOCK };
@@ -1433,6 +1434,72 @@ fn native_replayable_write_handoff() {
         if n + 1 == intent_wire::LIMIT {
             assert_eq!(exact(base, &mut header, &mut body), initial);
         }
+    }
+    if let Some(side) = intent_read {
+        use std::os::unix::fs::MetadataExt;
+
+        let rdev = io.metadata().unwrap().rdev();
+        let seq = format!(
+            "/sys/dev/block/{}:{}/diskseq",
+            libc::major(rdev),
+            libc::minor(rdev)
+        );
+        let diskseq = fs::read_to_string(&seq).unwrap();
+        let mut expected = fs::read(member).unwrap();
+        let backup = (MEMBER_BYTES - LABEL_AREA_BYTES) as usize;
+        let slot_bytes = std::mem::size_of::<intent_wire::Image>();
+        for n in 0..ops {
+            let at = intent_wire::position(expected_g.get(), n) as usize;
+            assert_eq!(&expected[at..at + 8], b"TIDEVINT");
+            assert_eq!(
+                expected[at..at + slot_bytes],
+                expected[backup + at..backup + at + slot_bytes]
+            );
+        }
+        let first = intent_wire::position(expected_g.get(), 0) as usize;
+        let damage = match side {
+            "primary" => Some(first),
+            "backup" => Some(first + backup),
+            "healthy" => None,
+            _ => panic!("unknown native intent read fixture: {side}"),
+        };
+        if let Some(at) = damage {
+            // Leave both selectors and the requested later intent intact.
+            let at = at + BLOCK as usize;
+            expected[at] ^= 0x80;
+            let raw = OpenOptions::new().write(true).open(member).unwrap();
+            raw.write_all_at(&expected[at..at + 1], at as u64).unwrap();
+            raw.sync_all().unwrap();
+        }
+        io.read_exact_at(&mut page.0, SEEDED).unwrap();
+        assert_eq!(page.0, [0; 4096]);
+        let (at, byte) = write(1);
+        let result = io.read_exact_at(&mut page.0, at);
+        println!(
+            "\nLIVE-NATIVE-INTENT-READ {side} result={result:?} pending={}",
+            page.0 == [byte; 4096]
+        );
+        if damage.is_some() {
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EIO));
+            assert_eq!(page.0, [0; 4096]);
+            assert_eq!(
+                io.read_exact_at(&mut page.0, SEEDED)
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(libc::EIO)
+            );
+            assert_eq!(
+                io.write_at(&Page([0xef; 4096]).0, SEEDED)
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(libc::EIO)
+            );
+        } else {
+            result.unwrap();
+            assert_eq!(page.0, [byte; 4096]);
+        }
+        assert_eq!(fs::read_to_string(&seq).unwrap(), diskseq);
+        assert_eq!(fs::read(member).unwrap(), expected);
     }
     if prefix {
         let at = intent_wire::position(expected_g.get(), 0);
