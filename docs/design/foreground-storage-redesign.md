@@ -1176,6 +1176,28 @@ must be published with it. These runs don't establish an optimal record size
 or isolate the cause of `ENOSPC`. Keep dense writes in large frames and test
 a mapping that can publish a changed range without re-encoding unrelated rows.
 
+#### Omitting the duplicate extent ID table did not fund the grant
+
+On `0a13365ee`, create the 64 MiB sibling, reserve 16 MiB for the target
+and export the member before writing the target. Spend the grant on two
+byte-identical copies, syncing every 4 KiB write. The trial omitted the
+allocator's ID table only when every ID, logical range and reference count
+could be reconstructed from the ordered extents and no free was pending.
+It did not change the file content map, admission threshold or Pool allocator.
+
+| Writer | Bytes synced | Bytes still reserved at `ENOSPC` |
+| --- | ---: | ---: |
+| Unchanged | 11,812,864 | 4,964,352 |
+| Derived ID table | 12,075,008 | 4,702,208 |
+
+After killing each owner, a fresh read-only mount verified the written
+prefix, zero suffix, remaining reservation and all 64 MiB of the sibling.
+Both writers also spent the full grant in separate 1 MiB controls. The
+compact representation was present in the trial image; saving the table
+alone did not let the 4 KiB writer finish. This pair does not establish a
+general capacity gain. Keep the existing format and test an update that
+publishes only the changed file-mapping range and its path to the root.
+
 ### Select a bounded mapping update, not a new member inventory
 
 The first [raw-member test](../PRODUCT_BACKLOG.md) holds A before its
