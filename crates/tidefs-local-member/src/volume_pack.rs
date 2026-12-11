@@ -48,6 +48,12 @@ pub struct PackReceipt {
     places: Vec<PackedFrame>,
 }
 pub(crate) struct PackReuse(PackReceipt);
+
+pub(crate) enum InstalledPrefix {
+    None,
+    WithNewPacks,
+    OnlyInstalled,
+}
 impl PackReuse {
     pub(crate) fn frames(&self) -> usize {
         self.0.frames()
@@ -244,20 +250,27 @@ impl VolumePackPlan {
     /// Keep a verified installed prefix when a new range cannot be cached.
     /// Each row must have been accepted against this plan's exact cut and
     /// refer to the same pinned pack slot, not just the same frame hash.
-    pub(crate) fn keeps_installed_prefix(&self, v: &AttachedVolume) -> Result<bool, Error> {
+    pub(crate) fn installed_prefix(&self, v: &AttachedVolume) -> Result<InstalledPrefix, Error> {
         if self.cut.root != v.pack_current_root()? {
-            return Ok(false);
+            return Ok(InstalledPrefix::None);
         }
         let Some(old) = self.reuse_source(v) else {
-            return Ok(false);
+            return Ok(InstalledPrefix::None);
         };
         let count = old.rows.len();
-        Ok(count != 0 && count <= self.done.len() && count < self.rows.len()
+        let matches = count != 0 && count <= self.done.len() && count < self.rows.len()
             && old.rows.iter().zip(self.rows.iter().zip(&self.done)).all(
                 |((old_ord, old_place), ((ord, _), accepted))| {
                     old_ord == ord && old_place.adjacent_at(accepted, 0)
                 },
-            ))
+            );
+        Ok(if !matches {
+            InstalledPrefix::None
+        } else if count == self.done.len() {
+            InstalledPrefix::OnlyInstalled
+        } else {
+            InstalledPrefix::WithNewPacks
+        })
     }
 
     /// Withdraw one obsolete pack after a capacity refusal on this exact
