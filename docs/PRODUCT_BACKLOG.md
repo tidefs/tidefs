@@ -12935,6 +12935,10 @@ without publishing bytes, recovered on the same device, and drained before
 handoff. These short software RoCE runs isolate peer work; they do not
 establish general clustered latency or parity.
 
+**Taken — Pool cache delivery:** omit the peer fetch for an exactly witnessed
+zero head with a nonzero tail. Keep both publication gates and the existing
+pair and receive checks for the nonzero fragment.
+
 **Clustered ublk can synthesize a verified zero tail in a mixed block.**
 The sink compares the full reference of the 64-byte zero encoding with the
 fresh witness. It still verifies the nonzero head and checks the live
