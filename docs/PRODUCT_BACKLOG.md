@@ -2043,6 +2043,49 @@ Neither result qualifies local FUSE or closes the copy and rename work.
 Series log SHA-256:
 `584cfb05a934413811f613e94712db2d173771c22c3326fa707023834da44efc`.
 
+### Filesystem chunk framing on the mounted copy path
+
+The filesystem encoder appends plaintext directly to one pre-sized frame.
+This leaves the wire format, compression choices, and durability barriers
+unchanged. Rocq checked the frame and refusal results for the same header,
+codec result, and policy. It did not check Rust, allocation or media I/O.
+Against `tidefs/tidefs@439d1bcd`, the default install from
+`tidefs/tidefs@02660690` passed 19 full-feature and 11 no-default encoding
+tests, including compression fallback and refusal when codecs are absent.
+
+Two 128 KiB data chunks in a sparse FUSE Writeback `copy_file_range`
+needed four payload-size allocation requests (524,376 bytes) and four
+payload copies (524,288 bytes) in the control. The candidate needed two
+requests (262,232 bytes) and two copies (262,144 bytes). The probe counts
+`malloc`/`calloc`/`realloc` requests of at least 64 KiB with the encoder on
+the stack and payload `memcpy` calls from the encoder during the copy. It
+does not count other layers, small metadata work, or elapsed time. Both
+builds recovered the exact sparse file on fresh import after owner loss.
+
+On Linux `7.0.0-44-generic`, all six interleaved `generic/001` arms on
+fresh two-member loop mirrors passed the row, the independent copy check,
+and clean export. Row seconds were 35.888/35.929/36.330 for the control
+and 36.325/35.547/35.509 for the candidate (medians 35.929/35.547).
+Clean export medians were 9.150/9.383 s. This does not show a repeatable
+row speedup. The stock kernel does not forward FUSE `syncfs`; the timed
+syscall does not verify a drain. The previous matched reference and
+[release blocker](#timed-generic001-on-the-shipped-lookup-build) remain.
+
+On `tidefs/tidefs@432b5f61`, which also includes Pool leaf checksum reuse,
+the installed mirror refused a member sync error without changing the
+destination. A fresh owner retried successfully and recovered the exact
+sparse image. Separate Strict mounts wrote 64 Zstd or LZ4 frames each,
+synced the file and directory, then verified exact bytes and a clean scrub
+on a fresh read-only mount after owner loss. The default mirror fixture
+checks the copy and allocation counts as well as recovery. The control
+failed the count bound after passing recovery; the integrated build passed
+both. These tests cut the owner, not the machine.
+
+Cost trace SHA-256: `3b0dd497ff08b68db96d9cd1b2be2e37cd831ebcbea08e359272ec00edf5935d`.
+Timing log SHA-256: `8e0412ae0a519960e65691302e02e8f18b405cd2e03fa4cc03237aaef9b5b147`.
+Combined recovery SHA-256: `53fc0fabd3795d1a614a5597ce177f7275d11860a53add8d982b36f8cdb34f2d`.
+Default fixture SHA-256: `ffc28cae0112a30adc739cc62483b9bd06c6739627bad8cf354292fb794b8e14`.
+
 ### Mirrored copy and rename fault recovery on the shipped lookup build
 
 The installed `tidefs/tidefs@bb681ef02926c76809ad8ce0a185a4dc40b6be2e`
@@ -11221,11 +11264,11 @@ copy's failure behavior. Keep the current serial Store barriers: a worker
 per batch did not produce a repeatable gain. This is separate from reclaim,
 strict checkpoint prepare, and the multi-parent buffered close path.
 
-**Taken — session four, filesystem chunk framing:** remove the temporary
-plaintext copy before encoding a filesystem data chunk. Preserve the exact
-wire bytes, compression choices, and refusal behavior; verify the installed
-mirrored FUSE copy and sync path. This does not change the Store framing
-digest, deduplication, reclaim, or any publication barrier.
+**Shipped — filesystem chunk framing:** [remove the temporary plaintext
+allocation and copy](#filesystem-chunk-framing-on-the-mounted-copy-path).
+The installed mount kept wire bytes, compression choices, and copy recovery.
+The matched row did not show a repeatable speedup; copy dependency barriers
+remain open.
 
 The default install from `tidefs/tidefs@cfa6b9f0` completed the pinned
 `generic/001` row, its independent copy witness, and clean export. On two
