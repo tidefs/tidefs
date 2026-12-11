@@ -13181,19 +13181,22 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
-**Taken — session two, simultaneous parent and child file reservations:**
-spend one synced file grant in each mounted filesystem on the same local
-Pool, then verify both files and both reservation balances after owner loss.
-This covers shared grant admission, not ordinary fill or volume placement.
+**Parent and child file reservations on one raw member.** A parent filesystem
+and a mounted child can each spend an 8 MiB reservation after a 64 MiB sibling
+is durable on a 96 MiB member. In the [mounted comparison](../validation/fuse-reservation-spend/README.md),
+each file alternated 4 and 8 KiB writes, syncing every write. On identical
+starting images the previous writer synced 1,867,776 bytes before `ENOSPC`;
+the new writer synced all 16,777,216. Read-only import after owner loss with
+both writers open verified both files, the original sibling, and zero
+remaining reservation in each filesystem.
 
-With 1 MiB writes, both files spent their full 8 MiB. With alternating 4 and
-8 KiB writes, the parent synced 933,888 bytes and the child 925,696 before
-`ENOSPC`. Read-only import after owner loss recovered exactly those bytes,
-their zero tails, the original 64 MiB sibling, and the respective 7,454,720
-and 7,462,912 bytes still reserved. Allowing a different dataset to hold the
-other reservation did not change either prefix on identical member copies.
-Use [`--child --vary`](../validation/fuse-reservation-spend/README.md) to
-check the repair; recovering the ledger alone does not make it spendable.
+The shared allocator keeps the other dataset's grant funded and may move
+whole records into separate free intervals when one contiguous staging area
+cannot pay the write. It leaves space for the checkpoint descriptor and
+excludes pinned records. Only the installed successor can fund a retry.
+The search is bounded; this does not prove that every fragmented layout can
+make progress. It does not qualify mirrored members, competing volume grants,
+or physical power loss.
 
 **Competing file reservations on one member.** Two files in the same
 filesystem can each spend an 8 MiB reservation after a 64 MiB sibling is
