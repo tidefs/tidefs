@@ -152,10 +152,11 @@ and passed the reopen check. This does not measure latency.
 
 ## First auxiliary frame
 
-Add `--expect-combined` to `--trace-reads` to require combined 8 KiB
-reads for opens at pack slot zero. The test also damages the header and
-the first body frame separately and verifies exact member fallback.
-The trace reports each combined call as `pack_first`.
+Add `--expect-combined` to `--trace-reads` to check that one transfer
+includes the header and the first body frame when a read starts at slot
+zero. The test also damages the header and first body frame separately
+and verifies exact member fallback. The trace reports an 8 KiB pair as
+`pack_first` and a wider opening read as `opening_span`.
 
 On Linux `7.0.0-44-generic`, the append-only candidate `b659cb609`
 used two pack calls instead of three at 4 KiB offset zero; the other two
@@ -242,6 +243,19 @@ wide request, including warm-up. All exact sector retries succeeded from
 the pack, with zero member fallbacks. The short backup-root read case also
 passed. This does not measure throughput, p95, or physical media reads,
 and does not qualify the OpenZFS performance gate.
+
+## Read the opening span with its header
+
+Add `--opening-spans on` to `--trace-reads --expect-root-pairs
+--expect-spans`. The trace must show a wider opening transfer for each
+sampled 128 KiB request and only the existing reads for 4 KiB requests.
+Use `--opening-spans off` for the older build. Both runs verify exact
+bytes, including a request with one damaged frame inside a span.
+
+To shorten the first wide transfer to one sector, compile `short-root.c`
+as for the other fault checks and add `--short-pack-opening /absolute/path/to/short-root.so`
+to the `on` run. The trace must show that the reader discarded the short
+transfer and retried through the checked pack.
 
 ## Adjacent catalog and map-root reads
 

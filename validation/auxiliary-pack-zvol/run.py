@@ -566,7 +566,9 @@ def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_roo
                         assert not counts['opening_span'] and not counts['opening_short'], counts
                     elif short_opening:
                         assert counts['opening_short'] == 1 and not counts['opening_span'], counts
-                        assert not counts['pack_span'] and counts['pack_first'] > 0, counts
+                        assert counts['pack_first'] > 0 and counts['pack_body'] > 0, counts
+                        if at == 0:
+                            assert not counts['pack_span'], counts
                     else:
                         assert counts['opening_span'] > 0 and not counts['opening_short'], counts
                 if fail_span:
