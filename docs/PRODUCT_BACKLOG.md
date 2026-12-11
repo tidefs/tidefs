@@ -9138,7 +9138,9 @@ separated owner verification from a reclaim-triggered 4 KiB retry train.
 A [protected reclaim trial](../validation/performance/hosted-singleton/HOSTED-READ-RECLAIM-JOIN.md)
 removed those retries in the traced workload without disabling the
 service, but did not prove positive retirement under a pin or beat native
-TideFS. Keep the candidate private.
+TideFS. A separate [in-place verifier trial](../validation/performance/hosted-singleton/HOSTED-READ-IN-PLACE.md)
+removed a duplicate checksum pass and refused corrupt worker results, but
+remained slower than native. Keep both candidates private.
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
