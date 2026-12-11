@@ -83,7 +83,9 @@ terminal custody, and maintenance must still make bounded progress. On
 the verified-success path, reduce or move verification work off dispatch
 without dropping any frame, receipt or chunk check. Re-test the two read
 widths, stale reply and shutdown gates, and the matched native and
-OpenZFS arms. The current runtime remains private.
+OpenZFS arms. The [follow-up reclaim trial](HOSTED-READ-RECLAIM-JOIN.md)
+removed the observed retry train but did not beat native TideFS. The
+runtime remains private.
 
 | Item | Revision or SHA-256 |
 | --- | --- |

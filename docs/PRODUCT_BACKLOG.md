@@ -9126,8 +9126,10 @@ read withheld export until takeover was safe. The
 regressed against native at both widths. No runtime promotion. The
 [read phase trace](../validation/performance/hosted-singleton/HOSTED-READ-ATTRIBUTION.md)
 separated owner verification from a reclaim-triggered 4 KiB retry train.
-Keep reclaim enabled and separate logical reply authority from physical
-address custody before revisiting promotion.
+A [protected reclaim trial](../validation/performance/hosted-singleton/HOSTED-READ-RECLAIM-JOIN.md)
+removed those retries in the traced workload without disabling the
+service, but did not prove positive retirement under a pin or beat native
+TideFS. Keep the candidate private.
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
