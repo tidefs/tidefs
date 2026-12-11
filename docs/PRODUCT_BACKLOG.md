@@ -10982,6 +10982,10 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
+**Taken — snajpagent, validate inline reclaim debt without rebuilding its tree.**
+Keep the existing Pool read, queue integrity checks and sync ordering on
+ordinary FUSE; avoid materializing the predecessor only to compare bytes.
+
 **Raw idle reclaim protects the signed graph and its selected root records.**
 The two failing assertions compared the idle plan to the signed graph
 alone. On a raw singleton, the idle plan also protects the Pool-selected
