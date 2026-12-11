@@ -22222,6 +22222,14 @@ individual timings, binaries' hashes and test logs:
 `~/tidefs-session-handoffs/clean-page-eviction-20261211/linux-clean-page-eviction.tar.gz`
 (SHA-256 `ddab68efdf26778bc9986111686c4fdee4a77b61ea2ad70ad6e23f08082cbaa9`).
 
+**Taken — session three, dirty-extent scheduling on ordinary FUSE
+writes.** The adapter hashes every accepted write for a bounded
+staging scheduler even after the scheduler stops accepting entries.
+Make the scheduler refuse before computing a staging fingerprint.
+Keep admitted work items identical, retain writeback tracking, and
+verify ordinary Strict and Writeback mounts. This does not change
+Store integrity or payload admission.
+
 **Not shipped — coalescing detached readback did not speed up the first
 copy.** A separate syscall trace on the 104 MiB Strict loop workload
 counted 832 detached frames written and two reads of each body before
