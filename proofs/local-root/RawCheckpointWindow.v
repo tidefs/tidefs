@@ -40,3 +40,26 @@ Proof.
   - now apply (reserve_preserves_predecessor held destination x).
   - unfold overwrite_enabled in Both. subst c. contradiction.
 Qed.
+
+(* During recovery each accepted link must name the preceding physical span.
+   Authentication and the mapping from bytes to these observations are the
+   codec's obligations. Only after reaching genesis can the carrier expose
+   records from the serial chain. *)
+Definition serial_link (older next newer : nat) := older < next /\ next = newer.
+
+Theorem next_older_span_strictly_precedes newer next older :
+  serial_link older next newer -> older < newer.
+Proof. unfold serial_link; lia. Qed.
+
+Definition select_split_tip (old chosen parent : nat) :=
+  andb (Nat.eqb (S old) chosen) (Nat.eqb parent old).
+
+Theorem cannot_cross_a_gap_or_other_parent old chosen parent :
+  select_split_tip old chosen parent = true -> chosen = S old /\ parent = old.
+Proof.
+  unfold select_split_tip. intros H. apply Bool.andb_true_iff in H as [A B].
+  apply Nat.eqb_eq in A. apply Nat.eqb_eq in B. auto.
+Qed.
+
+Print Assumptions next_older_span_strictly_precedes.
+Print Assumptions cannot_cross_a_gap_or_other_parent.

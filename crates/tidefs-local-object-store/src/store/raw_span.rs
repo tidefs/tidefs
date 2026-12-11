@@ -14,105 +14,16 @@ pub(super) use super::raw_receipt_wire::{ALIGN, DATA_START, SPAN_SELECTOR as SEL
 // A seal leaves a terminal header, aligns the descriptor, then starts the
 // next span one sector after it. Use this bound before a separate barrier.
 pub(super) const MAX_SEAL_GAP: u64 = RECORD_HEADER_LEN_U64 + 2 * ALIGN - 1;
-pub(super) const TARGET: u64 = 8 * 1024 * 1024;
 // Do not pay for a pressure copy unless it reopens a useful data window.
 // This is a placement floor, not a quote or promise for the next write.
 pub(super) const ACTIVATION_DATA_FLOOR: u64 = 1024 * 1024;
-const POINTER_LEN: usize = 40;
-const SELECTOR_MAGIC: &[u8; 8] = b"TFRAWSEL";
-const DESCRIPTOR_MAGIC: &[u8; 8] = b"TFRAWDES";
-const DIGEST_LEN: usize = 32;
-const SELECTOR_LEN: usize = 8 + 8 + POINTER_LEN + DIGEST_LEN;
-pub(super) const MAX_CHECKPOINT_BYTES: usize = 32 * 1024 * 1024;
 pub(super) const CHECKPOINT_PREDECESSOR_CHANGED: &str = "raw checkpoint predecessor selection changed";
-const DESCRIPTOR_BODY_LEN: usize = 8 + 8 + 8 + 8 + POINTER_LEN + 8 + DIGEST_LEN;
-const DESCRIPTOR_LEN: usize = DESCRIPTOR_BODY_LEN + DIGEST_LEN;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Pointer {
-    offset: u64,
-    digest: [u8; DIGEST_LEN],
-}
-
-impl Pointer {
-    fn decode(bytes: &[u8]) -> Self {
-        Self {
-            offset: number(&bytes[..8]),
-            digest: bytes[8..].try_into().unwrap(),
-        }
-    }
-
-    fn write(self, bytes: &mut [u8]) {
-        bytes[..8].copy_from_slice(&self.offset.to_le_bytes());
-        bytes[8..].copy_from_slice(&self.digest);
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Selector {
-    generation: u64,
-    tip: Pointer,
-}
-
-impl Selector {
-    const GENESIS: Self = Self {
-        generation: 1,
-        tip: Pointer {
-            offset: 0,
-            digest: [0; DIGEST_LEN],
-        },
-    };
-
-    fn first_copy_offset(self) -> u64 {
-        SELECTOR + (self.generation % 2) * ALIGN
-    }
-
-    fn encode(self, id: BlockStoreIdentity) -> [u8; SELECTOR_LEN] {
-        let mut bytes = [0; SELECTOR_LEN];
-        bytes[..8].copy_from_slice(SELECTOR_MAGIC);
-        bytes[8..16].copy_from_slice(&self.generation.to_le_bytes());
-        self.tip.write(&mut bytes[16..56]);
-        seal(id, &mut bytes);
-        bytes
-    }
-
-    fn decode(bytes: &[u8; SELECTOR_LEN], id: BlockStoreIdentity) -> Option<Self> {
-        if &bytes[..8] != SELECTOR_MAGIC || !valid_digest(id, bytes) {
-            return None;
-        }
-        let selection = Self {
-            generation: number(&bytes[8..16]),
-            tip: Pointer::decode(&bytes[16..56]),
-        };
-        if selection == Self::GENESIS || (selection.generation > 1 && selection.tip.offset != 0) {
-            Some(selection)
-        } else {
-            None
-        }
-    }
-}
-
-fn number(bytes: &[u8]) -> u64 {
-    u64::from_le_bytes(bytes.try_into().unwrap())
-}
-
-fn digest(id: BlockStoreIdentity, bytes: &[u8]) -> [u8; DIGEST_LEN] {
-    let mut hash = blake3::Hasher::new();
-    hash.update(&id.pool_guid);
-    hash.update(&id.device_guid);
-    hash.update(bytes);
-    *hash.finalize().as_bytes()
-}
-
-fn seal(id: BlockStoreIdentity, bytes: &mut [u8]) {
-    let (body, stored) = bytes.split_at_mut(bytes.len() - DIGEST_LEN);
-    stored.copy_from_slice(&digest(id, body));
-}
-
-fn valid_digest(id: BlockStoreIdentity, bytes: &[u8]) -> bool {
-    let (body, stored) = bytes.split_at(bytes.len() - DIGEST_LEN);
-    stored == digest(id, body)
-}
+pub(super) use super::raw_span_wire::{MAX_CHECKPOINT_BYTES, TARGET};
+use super::raw_span_wire::{
+    inventory_end, seal, select_pair, successor, valid_window, Chain, Pointer, Selector, Step,
+    DESCRIPTOR_BODY_LEN, DESCRIPTOR_LEN, DESCRIPTOR_MAGIC, SELECTOR_LEN,
+};
 
 fn invalid(reason: &'static str) -> StoreError {
     StoreError::InvalidOptions { reason }
@@ -192,116 +103,47 @@ impl Active {
                 return Err(io_error("read raw span selector", path, source));
             }
         }
-        let (selection, predecessor) = match copies {
-            [None, None] => {
-                return Err(match read_error {
-                    Some(source) => io_error("read raw span selector", path, source),
-                    None => invalid("no valid raw span selector"),
-                });
+        let (selection, predecessor) = select_pair(copies).map_err(invalid)?.ok_or_else(|| {
+            match read_error {
+                Some(source) => io_error("read raw span selector", path, source),
+                None => invalid("no valid raw span selector"),
             }
-            [Some(a), None] | [None, Some(a)] => (a, None),
-            [Some(a), Some(b)] if a == b => (a, None),
-            [Some(a), Some(b)] => {
-                let (older, newer) = if a.generation < b.generation {
-                    (a, b)
-                } else {
-                    (b, a)
-                };
-                if older.generation.checked_add(1) != Some(newer.generation) {
-                    return Err(invalid("raw span selector generations disagree"));
-                }
-                (newer, Some(older))
-            }
-        };
+        })?;
         let mut active_start = DATA_START;
         let mut ranges = Vec::new();
-        let mut tip = selection.tip;
-        let mut generation = selection.generation;
+        let mut chain = Chain::new(id, selection, predecessor, limit);
         let mut checkpoint = None;
         let mut checkpoint_metadata_end = None;
         let mut active_end = limit;
-        let mut newer_start = None;
-        while generation > 1 {
-            if tip.offset < DATA_START
-                || tip.offset % ALIGN != 0
-                || tip.offset.checked_add(ALIGN).is_none_or(|end| end > limit)
-            {
-                return Err(invalid("raw span descriptor leaves member geometry"));
-            }
+        while let Some(offset) = chain.descriptor_offset().map_err(invalid)? {
             let mut bytes = [0; DESCRIPTOR_LEN];
-            read.read_at(file, &mut bytes, tip.offset)
+            read.read_at(file, &mut bytes, offset)
                 .map_err(|source| io_error("read raw span descriptor", path, source))?;
-            if &bytes[..8] != DESCRIPTOR_MAGIC
-                || !valid_digest(id, &bytes)
-                || bytes[DESCRIPTOR_BODY_LEN..] != tip.digest
-                || number(&bytes[8..16]) != generation
-            {
-                return Err(invalid("invalid selected raw span descriptor"));
-            }
-            let start = number(&bytes[16..24]);
-            let end = number(&bytes[24..32]);
-            let previous = Pointer::decode(&bytes[32..72]);
-            let checkpoint_len = number(&bytes[72..80]);
-            let checkpoint_digest = &bytes[80..DESCRIPTOR_BODY_LEN];
-            if generation == selection.generation && predecessor.is_some_and(|p| p.tip != previous)
-            {
-                return Err(invalid(
-                    "raw span selector predecessor disagrees with descriptor",
-                ));
-            }
-            if checkpoint_len != 0 {
-                // A checkpoint ends the chain. Its descriptor owns both the
-                // inventory extent and the only writable interval, not a
-                // physical end inherited from the predecessor's append log.
-                let metadata_end = inventory_end(tip.offset, checkpoint_len)
-                    .filter(|&address| address <= limit)
-                    .ok_or_else(|| invalid("selected raw checkpoint metadata leaves member"))?;
-                if generation != selection.generation
-                    || checkpoint_len > MAX_CHECKPOINT_BYTES as u64
-                    || (tip.offset < end && start < metadata_end)
-                    || !valid_window(start, end, limit)
-                {
-                    return Err(invalid("selected raw checkpoint window has invalid bounds"));
+            match chain.step(&bytes).map_err(invalid)? {
+                Step::Sealed { start, end, next } => {
+                    if ranges.is_empty() {
+                        active_start = next;
+                    }
+                    ranges.push(start..end);
                 }
-                let mut payload = vec![0; checkpoint_len as usize];
-                read.read_at(file, &mut payload, tip.offset + ALIGN)
-                    .map_err(|source| io_error("read selected raw checkpoint", path, source))?;
-                if blake3::hash(&payload).as_bytes() != checkpoint_digest {
-                    return Err(invalid("selected raw checkpoint digest differs"));
+                Step::Inventory { start, end, metadata_end, len, digest } => {
+                    let mut payload = vec![0; len];
+                    read.read_at(file, &mut payload, offset + ALIGN)
+                        .map_err(|source| io_error("read selected raw checkpoint", path, source))?;
+                    if blake3::hash(&payload).as_bytes() != &digest {
+                        return Err(invalid("selected raw checkpoint digest differs"));
+                    }
+                    active_start = start;
+                    active_end = end;
+                    checkpoint_metadata_end = Some(metadata_end);
+                    checkpoint = Some(Checkpoint {
+                        device_end: limit,
+                        metadata: offset..metadata_end,
+                        window: start..end,
+                        payload,
+                    });
                 }
-                active_start = start;
-                active_end = end;
-                checkpoint_metadata_end = Some(metadata_end);
-                checkpoint = Some(Checkpoint {
-                    device_end: limit,
-                    metadata: tip.offset..metadata_end,
-                    window: start..end,
-                    payload,
-                });
-                break;
             }
-            let Some((descriptor, next)) = successor(start, end, limit) else {
-                return Err(invalid("raw span descriptor has invalid bounds"));
-            };
-            if descriptor != tip.offset {
-                return Err(invalid("raw span descriptor is not after its records"));
-            }
-            if generation == selection.generation {
-                active_start = next;
-            }
-            if newer_start.is_some_and(|newer| newer != next)
-                || (generation == 2 && (previous != Pointer::default() || start != DATA_START))
-                || (generation > 2 && previous.offset >= start)
-            {
-                return Err(invalid("raw span descriptors overlap or leave a gap"));
-            }
-            if checkpoint_digest.iter().any(|byte| *byte != 0) {
-                return Err(invalid("noncanonical raw span descriptor"));
-            }
-            newer_start = Some(start);
-            ranges.push(start..end);
-            tip = previous;
-            generation -= 1;
         }
         if active_start > limit.saturating_sub(RECORD_HEADER_LEN_U64) {
             return Err(invalid("raw span selector leaves member geometry"));
@@ -533,31 +375,6 @@ impl Active {
             bytes,
         })
     }
-}
-
-fn successor(start: u64, end: u64, limit: u64) -> Option<(u64, u64)> {
-    if start < DATA_START || end.checked_sub(start)? < TARGET {
-        return None;
-    }
-    let descriptor = end
-        .checked_add(RECORD_HEADER_LEN_U64)?
-        .checked_next_multiple_of(ALIGN)?;
-    let next = descriptor.checked_add(ALIGN)?;
-    (next.checked_add(ALIGN)? <= limit).then_some((descriptor, next))
-}
-
-fn inventory_end(descriptor: u64, len: u64) -> Option<u64> {
-    descriptor
-        .checked_add(ALIGN)?
-        .checked_add(len)?
-        .checked_next_multiple_of(ALIGN)
-}
-
-fn valid_window(start: u64, end: u64, limit: u64) -> bool {
-    start % ALIGN == 0
-        && end % ALIGN == 0
-        && end <= limit
-        && end.checked_sub(start).is_some_and(|len| len >= ALIGN)
 }
 
 fn free_gaps(limit: u64, mut held: Vec<Range<u64>>) -> Vec<Range<u64>> {
@@ -997,6 +814,40 @@ mod checkpoint_activation_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn cold_span_split_checks_exact_parent_before_reading_older_spans() {
+        let file = tempfile::tempfile().unwrap();
+        let path = Path::new("serial member");
+        let limit = DATA_START + 4 * TARGET;
+        file.set_len(limit).unwrap();
+        let id = BlockStoreIdentity { pool_guid: [1; 16], device_guid: [2; 16] };
+        Active::initialize(&file, path, id).unwrap();
+        let (old, _, _) = Active::recover(&file, path, id, limit).unwrap();
+        let first = old.prepare_seal(old.start + TARGET).unwrap().unwrap();
+        first.stage(&file, path, RawPositionedIo::Recovery).unwrap();
+        let first = first.publish(&file, path, RawPositionedIo::Recovery).unwrap();
+        let new = first.prepare_seal(first.start + TARGET).unwrap().unwrap();
+        new.stage(&file, path, RawPositionedIo::Recovery).unwrap();
+        let at = new.next.selection.first_copy_offset();
+        let mate = SELECTOR + ((at - SELECTOR) ^ ALIGN);
+        file.write_all_at(&new.next.selection.encode(id), at).unwrap();
+        let (selected, ranges, inventory) = Active::recover(&file, path, id, limit).unwrap();
+        assert_eq!(selected.start, new.next.start);
+        assert_eq!(ranges, [old.start..old.start + TARGET, first.start..first.start + TARGET]);
+        assert!(inventory.is_none());
+
+        let mut other = first.selection;
+        other.tip.digest[0] ^= 1;
+        file.write_all_at(&other.encode(id), mate).unwrap();
+        assert!(matches!(Active::recover(&file, path, id, limit),
+            Err(StoreError::InvalidOptions { reason: "raw span selector predecessor disagrees with descriptor" })));
+
+        let nonadjacent = Selector { generation: new.next.selection.generation + 2, ..first.selection };
+        file.write_all_at(&nonadjacent.encode(id), mate).unwrap();
+        assert!(matches!(Active::recover(&file, path, id, limit),
+            Err(StoreError::InvalidOptions { reason: "raw span selector generations disagree" })));
     }
 
     #[test]

@@ -283,6 +283,7 @@ mod raw_receipt_selection;
 use blake3;
 mod raw_receipt_wire;
 mod raw_span;
+mod raw_span_wire;
 #[cfg(all(test, target_os = "linux"))]
 mod selected_partial_reply_tests;
 
