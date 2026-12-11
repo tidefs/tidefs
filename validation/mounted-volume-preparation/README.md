@@ -55,6 +55,39 @@ the absent leaf still returns zeros. The runner restores the damaged
 byte, checks readback again, and verifies both carriers after export
 and reopen. The hold measures progress, not uncontended performance.
 
+### FUSE connection abort
+
+Run `fuse-abort-root` and `fuse-abort-child` on a disposable Linux host in
+its own mount namespace, with fusectl mounted. Each arm syncs a file and
+a direct ublk write before aborting only its own FUSE connection. The root
+arm expects the owner to exit without a signal or `--exit-on-unmount`.
+The child arm expects the owner's explicit `pool export` to fail after
+block detach. Both require the aborted mount, FUSE connection and ublk nodes
+to disappear and the device label to remain `ACTIVE`. Reimport must recover
+the exact acknowledged data and then export cleanly. The `plain` arm checks
+normal mixed export and reopen without an abort.
+
+The exact default Nix install from `cbf740f1e6dca90770b1bf3eae99c89f073c48a9`
+passed both abort arms, `plain`, and `block-read-allocation-receipt-overlap`
+on Linux `7.0.0-44-generic`. The installed `a9de69000` control logged an
+abort as normal `ENODEV`, stayed alive until signalled, then logged clean
+export. The fixed path uses the negotiated Linux abort error and checks
+the joined FUSE result before marking the Pool clean. The
+[`MixedCarrierExport` model](../../proofs/mount-admission/MixedCarrierExport.v)
+checks the shutdown and label rules; it assumes that the negotiated carrier
+reports the abort and that the mount inventory identifies the attached mount.
+These are not physical power-cut or performance results.
+
+| Evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Landed source archive | `58f80c36ea97f29c58ee1534bf262b1278cec946cae0dc2080124dd459eab335` |
+| Installed CLI | `cc17d40c4ceaa38ed3e2b02b621dbc62fc817163530757f3baa31f84cd687f48` |
+| Installed package NAR | `sha256-jX79aE1quqbxlDC0MmGaeGnA76N+7GTz2eddLuMEY+w=` |
+| Root abort and reopen | `b5dfffdf46e7c9599ba6eb31a885ba67389efeffe58497e72bdaa55d0257342d` |
+| Child abort and reopen | `609d59d28cc9655d1aea573e75e528395f24ac4e300a7686d3fcc88ff6b99ea1` |
+| Normal mixed export and reopen | `6dff94ee3105843382ae4ff1f135aac45522b368fb40bff792727a005cd7a9bb` |
+| Allocation-receipt overlap | `a8ad16f7f712345eabdc5ee5895b2e5718ba1a0b0c5572fe5c7e780b387f5cda` |
+
 ### Hold the allocation receipt
 
 Run `block-read-allocation-receipt-serial` on the `d63a3f7a8` control and

@@ -2535,12 +2535,14 @@ qualify mirrored reuse, sustained refill, performance, or physical power loss.
 | Queue refusal and exact retry | `c6aa1a4b16a17cefb24fc4f6f6b8539a8a0256bd1fbba432e02743a1cac62ee5` |
 | Fresh inventory cut rerun | `0df632b5f41d434b374bd1ba173a3c5d5411418c855e2b570d08764ef2ce4f97` |
 
-**Taken — session six, preserve a terminal local FUSE carrier error.**
-An ordinary foreground mount lost its kernel FUSE connection and stopped
-serving, but the owner stayed alive and treated the session as clean on
-shutdown. Distinguish an abort from normal unmount, retain the joined error
-through mounted carrier cleanup, and refuse a clean Pool label advance.
-This slice does not change write admission or clustered authority policy.
+**A terminal local FUSE error no longer permits a clean Pool export.**
+The installed `cbf740f1e` build detected a kernel abort of the root FUSE
+connection even without `--exit-on-unmount`. A child carrier abort instead
+failed the subsequent explicit export. Both cases retired the failed FUSE
+mount and the ublk device, preserved the `ACTIVE` label, and recovered the
+acknowledged FUSE and ublk bytes on reimport before a clean export. See the
+[installed shutdown gate](../validation/mounted-volume-preparation/README.md#fuse-connection-abort).
+This does not qualify older kernels' abort reporting or physical power loss.
 
 ### Installed queue cleanup, mounted reclaim, and sparse reads
 
