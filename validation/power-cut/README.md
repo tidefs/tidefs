@@ -119,11 +119,13 @@ python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ART
 
 A single 16 MiB raw member serves 65,536 synced 4 KiB overwrites through the
 original ublk attachment and 8,192 through the original FUSE file descriptor.
-Use `short` for 12,288 block and 1,536 file overwrites. At block write 8,192,
+Use `--mixed-sustained short` for 12,288 block and 1,536 file overwrites.
+Add `--mixed-sustained-mirror` to run the short gate on two 16 MiB raw
+members; this mode does not take the singleton scrub option. At block write 8,192,
 the consumer also allocates a previously empty block and checks that the
 original clone still reads zero there. QEMU is killed after the final
 acknowledgement with the file, volume and clone descriptors still open.
-The host checks that both raw selectors advanced and agree. A fresh guest
+The host checks that the two selector copies on each member advanced and agree. A fresh guest
 verifies live bytes, the clone, and the saved file, then exports, rolls
 back the volume snapshot and verifies its bytes and hole. This checks
 reuse for a fixed working set under guest loss, not near-full replacement,
