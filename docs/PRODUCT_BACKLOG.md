@@ -19546,6 +19546,34 @@ Do not treat one fit as capacity for the rest of the copy. Keep the 8 MiB
 control reserve and both search limits unchanged. Session five owns the
 mounted trial; session three owns the exact raw placement and cut checks.
 
+**Private single-selection refill — fund the current write only.**
+`eb5762bcb` implements the one-write route in the raw Store. Before
+selecting, it checks append space at the ordinary reserve and runs the
+live detached-body allocator against the successor inventory's exact free
+ranges, excluding the full selected append and inventory. The Pool entry
+point checks the current canonical receipt and uses the existing checked
+retirement/install path. It selects no standby, leases no space, and
+requires recounting and pricing at the new frontier. Paired and ordinary
+checkpoint behavior and the on-disk format are unchanged.
+
+On separate 32 MiB Linux loop members, the new Store test refused an
+unfunded body without changing the member; it then selected a funded
+append, wrote a 131,340-byte framed detached body, and recovered exact
+bytes and births on read-only reopen. The Pool test rejected a stale
+canonical digest with identical media and recovered exact new receipts
+and the unchanged object. Eight paired tests, the standby selector cut,
+32 raw checkpoint tests, release all-targets checking, and Rocq passed.
+The model checks range separation, not the Rust or device I/O.
+
+Session five can import
+`~/tidefs-session-handoffs/refill-single-publication-4c768e5ba.bundle`
+(base `0007e45b0`, SHA-256
+`e7d3914e436204ebbae02197124bb1a60e7f763a22c59d2821478524d1f2ca1d`).
+Use the already verified ordered append and framed detached body prices.
+Retry the real current write after selection; continue to the next quote
+only with a fresh price. The 256 MiB Strict and Writeback repeated-copy
+and two-copy pinned gates remain open; the loop tests do not pass them.
+
 **Private paired refill — keep exact byte gaps in the initial search.**
 `3d2db7b31` supplies the exact predecessor-free bytes to the copy packer
 at both placements. The append candidates and inventory banks still use
