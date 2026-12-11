@@ -70,9 +70,9 @@ publication, but did not remove the owner barrier. Four-client throughput
 was effectively flat in this short run. OpenZFS still delivered about
 4.5 times the candidate's four-client throughput.
 
-The next performance gate is to group host bodies or carry their exact
-terminal evidence into the normal ordered dependency drain without
-paying a separate worker barrier per body. Any such route must still
+The [owner-drain trial](HOSTED-OWNER-DRAIN.md) carried exact terminal
+evidence into the normal ordered dependency drain without a separate
+worker barrier per body; the implementation remains private. Any such route must still
 prove that the acknowledged bytes, Pool receipt and selected filesystem
 root have the required durability. Keep the native path as the same-binary
 control; test actual same-mount progress and independent host read routing
