@@ -2267,6 +2267,42 @@ power-loss recovery or independent media failure domains.
 Rename log SHA-256: `13d05f5e90855d8ebeed352893f9132351ca3cd9a7804bb420b2c1561ed7a0bc`.
 Cluster log SHA-256: `05efda54f764500d69284218c824a25eb47414539815910d515bd35ba08ff0f9`.
 
+### Refill, rename, and clustered reads on `tidefs/tidefs@166d2120`
+
+The independently installed default package from
+`tidefs/tidefs@166d2120926bcec05f1ed74f0f16ac6f82f50926` verified the following
+on Linux `7.0.0-44-generic`. These are focused results, not release acceptance.
+
+- **Near-full FUSE still fails.** On separate 256 MiB loop members, Strict
+  and Writeback each copied 257,687,552 bytes and 61 full files on the first
+  pass. Both second passes wrote just 3,145,728 bytes and left 62 files
+  short. The fixture verified unchanged file metadata and guard before
+  failing the size assertion. It did not reach cold recovery. The extent
+  merge fix does not close this release blocker.
+- **Mounted rename passed.** The shipped fixture located the actual final
+  sync call in the optimized binary. One member `EIO` refused subsequent
+  directory sync and rename. Reopen recovered the first name, original
+  inode, and exact bytes. The separate acknowledged case survived owner
+  loss without a later sync. The same fixture failed the later directory
+  sync assertion on the historical unfenced build.
+- **Clustered ublk passed the minority and zero-fragment checks.** The same
+  reader refused warm and cold I/O without quorum, then recovered exact
+  bytes. In two zero-head runs and a zero-tail control, eight zero blocks
+  opened no peer route and sent no RoCEv2 packets; each mixed block opened
+  one route and used 16 forward and one reverse packet. Each run also
+  checked cold refusal after source retirement, then drained and returned
+  the reader grant before a fresh writer appended.
+- **Cold clustered reads remain intermittent.** An earlier run of the same
+  package returned `EIO` at sector 16392 (block 2049), before the zero-read
+  or retirement checks. The source reported a TLS end-of-stream before
+  `SEND`; this run did not capture the connection trace. The later traced
+  passes neither establish a cause nor close the
+  [existing transport blocker](#integrated-recovery-pass-and-open-transport-cases).
+
+CLI SHA-256: `9d024ae16ae0d7c34e0ffb85fff58809fd5cb2f36871cf94d7dc965941e8b191`.
+Combined log SHA-256: `b19eac3298bd730a74cf6c6e1470c7d1d97f1d3ee63a5db45a1c96a32015c02d`.
+Traced runs SHA-256: `0a41b63822bf041ce0472082aee65f2b0aee902bdd88e6e524244f01f8706899`.
+
 ### Mirrored copy and rename fault recovery on the shipped lookup build
 
 The installed `tidefs/tidefs@bb681ef02926c76809ad8ce0a185a4dc40b6be2e`
