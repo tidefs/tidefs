@@ -1435,7 +1435,7 @@ def main():
                 image.truncate(128 << 20)
             if fault:
                 boot(opts, 'mixed-root-close-fail:volume-first', disk,
-                     expect=('M2:secondary-close-member-sync-injected ', 'M2:root-close-original-error',
+                     expect=('M2:root-close-member-sync-injected ', 'M2:root-close-original-error',
                              'M2:root-close-sibling-refused'),
                      cut_when=('M2:root-close-ready-for-cut',),
                      forbid=('M2:root-close-sibling-acked',))

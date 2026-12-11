@@ -460,7 +460,7 @@ elif [ "$mode" = shutdown-fail ] || [ "$mode" = shutdown-recover ] ||
         : > /fail-secondary-close-sync
         rc=0; tidefsctl pool export "$pool" >/first-close.log 2>&1 || rc=$?
         [ "$rc" = 1 ]; $bb cat /first-close.log
-        $bb grep -Fq 'sync_all /dev/vda: Input/output error' /first-close.log
+        $bb grep -Fq "close secondary filesystem 'secondary': local object-store error: sync_all /dev/vda: Input/output error" /first-close.log
         [ ! -e /fail-secondary-close-sync ]; kill -0 "$owner"
         echo 'M2:secondary-close-first-error'
         exec 9<&-
@@ -604,12 +604,12 @@ elif [ "$mode" = root-close-clean ] || [ "$mode" = root-close-fail ]; then
         $bb grep -Eq '"mountpoint" *: *null' /root-status.log; do
         kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 200 ]; $bb sleep .025
     done
-    if [ "$mode" = root-close-fail ]; then : > /fail-secondary-close-sync; fi
+    if [ "$mode" = root-close-fail ]; then : > /fail-root-close-sync; fi
     rc=0; tidefsctl filesystem umount "$pool/root" > /root-close.log 2>&1 || rc=$?
     $bb cat /root-close.log
     [ "$($bb cat "$diskseq")" = "$before" ]; kill -0 "$owner"; kill -0 "$client"
     if [ "$mode" = root-close-fail ]; then
-        [ "$rc" = 1 ]; [ ! -e /fail-secondary-close-sync ]
+        [ "$rc" = 1 ]; [ ! -e /fail-root-close-sync ]
         $bb grep -Fq 'sync_all /dev/vda: Input/output error' /root-close.log
         echo M2:root-close-original-error
         m2-consumer root-close-failed "$order"

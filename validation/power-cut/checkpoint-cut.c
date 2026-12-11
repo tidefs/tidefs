@@ -88,6 +88,10 @@ static void mark(const char *which, off_t offset, uint64_t generation)
 // releases the owner lock. The test never changes the read or the pin.
 static _Thread_local int release_scrub_request, release_scrub_map;
 
+/* Each admin connection is served by one worker. Match its request before
+ * allowing the target member sync to consume the one-shot close fault. */
+static _Thread_local const char *close_sync_fault;
+
 ssize_t recv(int fd, void *buf, size_t count, int flags)
 {
     ssize_t (*real)(int, void *, size_t, int) = dlsym(RTLD_NEXT, "recv");
@@ -97,6 +101,14 @@ ssize_t recv(int fd, void *buf, size_t count, int flags)
         memmem(buf, n, "\"command\":\"volume_scrub\"", sizeof("\"command\":\"volume_scrub\"") - 1)) {
         const char *target = access("/sustained-pinned", F_OK) == 0 ? "\"v\"" : "\"pinned\"";
         release_scrub_request = memmem(buf, n, target, strlen(target)) != NULL;
+    }
+    if (n > 0) {
+        if (!access("/fail-secondary-close-sync", F_OK) &&
+            memmem(buf, n, "\"command\":\"pool_export\"", sizeof("\"command\":\"pool_export\"") - 1))
+            close_sync_fault = "/fail-secondary-close-sync";
+        if (!access("/fail-root-close-sync", F_OK) &&
+            memmem(buf, n, "\"command\":\"filesystem_unmount\"", sizeof("\"command\":\"filesystem_unmount\"") - 1))
+            close_sync_fault = "/fail-root-close-sync";
     }
     return n;
 }
@@ -388,14 +400,18 @@ int fsync(int fd)
          * the shutdown fault. The shell checks the actual final-flush error. */
         fault = "/fail-mixed-shutdown-sync";
     }
-    if (access(fault, F_OK) != 0) fault = "/fail-secondary-close-sync";
-    if (access(fault, F_OK) == 0) {
+    if (access(fault, F_OK) != 0) fault = close_sync_fault;
+    if (fault && access(fault, F_OK) == 0) {
         struct stat target, opened;
         if (stat("/dev/vda", &target) == 0 && fstat(fd, &opened) == 0 &&
             S_ISBLK(opened.st_mode) && opened.st_rdev == target.st_rdev &&
             unlink(fault) == 0) {
-            mark(!strcmp(fault, "/fail-secondary-close-sync") ?
-                 "secondary-close-member-sync-injected" : "mixed-drain-member-sync-injected", 0, 0);
+            const char *phase = "mixed-drain-member-sync-injected";
+            if (!strcmp(fault, "/fail-secondary-close-sync"))
+                phase = "secondary-close-member-sync-injected";
+            else if (!strcmp(fault, "/fail-root-close-sync"))
+                phase = "root-close-member-sync-injected";
+            mark(phase, 0, 0);
             errno = EIO;
             return -1;
         }
