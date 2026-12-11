@@ -2078,6 +2078,7 @@ impl LocalObjectStore {
             location.record_offset,
             device_end,
             header,
+            None,
         )?;
         let (payload, _) = validate_location_record(location, decoded)?;
         if payload.len() != 8 {
@@ -2281,6 +2282,7 @@ impl LocalObjectStore {
             data_start,
             marker_end,
             header,
+            None,
         )?;
         let record = decoded.header;
         if record.format_version != RECORD_FORMAT_VERSION
@@ -12064,6 +12066,7 @@ impl LocalObjectStore {
             location.record_offset,
             data_end,
             header,
+            None,
         )?;
         validate_location_record(location, decoded)
     }
@@ -12125,6 +12128,7 @@ impl LocalObjectStore {
                 location.record_offset,
                 data_end,
                 header,
+                Some(location),
             )?;
             validate_location_record(location, decoded)
         })())
@@ -13290,6 +13294,7 @@ impl RawRecordTail {
             &self.header_bytes,
             self.range,
             payload,
+            Some(location),
         )?;
         validate_location_header(location, self.header)?;
         Ok((payload, digest))
@@ -13376,6 +13381,7 @@ fn decode_stored_record_after_header(
     record_offset: u64,
     data_end: u64,
     header_bytes: [u8; RECORD_HEADER_LEN],
+    raw_location: Option<ObjectLocation>,
 ) -> Result<DecodedStoredRecord> {
     let header = decode_header(&header_bytes, segment_id, record_offset)?;
     let range = checked_record_range(header, segment_id, record_offset)?;
@@ -13395,7 +13401,9 @@ fn decode_stored_record_after_header(
     let mut payload = vec![0_u8; payload_len];
     file.read_exact(&mut payload)
         .map_err(|source| io_error("read_exact payload", path, source))?;
-    verify_stored_record_tail(file, path, segment_id, header, &header_bytes, range, &payload)?;
+    verify_stored_record_tail(
+        file, path, segment_id, header, &header_bytes, range, &payload, raw_location,
+    )?;
     Ok(DecodedStoredRecord {
         header,
         range,
@@ -13403,6 +13411,7 @@ fn decode_stored_record_after_header(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn verify_stored_record_tail(
     file: &mut impl Read,
     path: &Path,
@@ -13411,6 +13420,7 @@ fn verify_stored_record_tail(
     header_bytes: &[u8; RECORD_HEADER_LEN],
     range: CheckedRecordRange,
     payload: &[u8],
+    raw_location: Option<ObjectLocation>,
 ) -> Result<Option<ProductionIntegrityDigest>> {
     let actual = checksum64(payload);
     if actual != header.payload_checksum {
@@ -13441,7 +13451,22 @@ fn verify_stored_record_tail(
             offset: record_offset,
             reason: "integrity trailer V2 requires a footer-bearing record",
         })?;
-        let decoded_trailer = decode_integrity_trailer_v2(&trailer)?;
+        let decoded_trailer = match decode_integrity_trailer_v2(&trailer) {
+            Ok(trailer) => trailer,
+            Err(error) => {
+                // The footer and payload checksum passed. Only an exact
+                // indexed raw PUT can report an unwritten trailer.
+                if let Some(location) = raw_location.filter(|location| {
+                    header.compression_algorithm == 0
+                        && location.payload_offset == range.payload_offset
+                        && trailer.iter().all(|byte| *byte == 0)
+                }) {
+                    validate_location_header(location, header)?;
+                    return Err(StoreError::UnwrittenIntegrityTrailer { location });
+                }
+                return Err(error);
+            }
+        };
         let actual = verify_integrity_trailer_v2(
             &decoded_trailer,
             header,

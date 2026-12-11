@@ -144,3 +144,21 @@ Example logical_payload_match_does_not_authorize_divergent_parity :
 Proof. split; reflexivity. Qed.
 
 Print Assumptions repair_requires_each_rebuilt_shard_match.
+
+(* The raw observer has verified the indexed header, footer, and payload
+   checksum before it recognizes the all-zero trailer. Malformed nonzero
+   trailers and bad framing keep their original fatal disposition. *)
+Definition classify_raw_trailer indexed_header footer unwritten :=
+  if indexed_header && footer && unwritten then BodyChecksumError else Fatal.
+
+Theorem an_unwritten_trailer_can_only_be_ignored_with_exact_framing header footer zero :
+  classify_raw_trailer header footer zero = BodyChecksumError ->
+  header = true /\ footer = true /\ zero = true.
+Proof. unfold classify_raw_trailer. now destruct header, footer, zero. Qed.
+
+Example ordinary_reconstruction_does_not_authorize_repair_of_torn_trailer :
+  let stripe := [classify_raw_trailer true true true; Verified; Verified] in
+  permits_read true 2 stripe true = true /\ permits_repair 2 stripe true [true] = false.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions an_unwritten_trailer_can_only_be_ignored_with_exact_framing.
