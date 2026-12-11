@@ -106,6 +106,41 @@ def block_io(fd, offset, data, write=False):
             assert buf[:] == data
 
 
+def check_volume_node(member, disk, at, node):
+    checks = ((3 * BLOCK, SPAN[BLOCK:2 * BLOCK]), (BLOCK, bytes(BLOCK)), (BOUNDARY, bytes(BLOCK)))
+    with open(member, 'r+b', buffering=0) as backing, mmap.mmap(-1, BLOCK) as page:
+        fd = os.open(disk, os.O_RDONLY | os.O_DIRECT)
+        try:
+            for offset, expected in checks:
+                block_io(fd, offset, expected)
+            child = at + (18 if node == 'leaf' else 14)
+            old = os.pread(backing.fileno(), 1, child)
+            assert len(old) == 1
+            try:
+                assert os.pwrite(backing.fileno(), bytes([old[0] ^ 1]), child) == 1
+                os.fsync(backing.fileno())
+                for offset, expected in checks:
+                    if node == 'leaf' and offset == BOUNDARY:
+                        block_io(fd, offset, expected)
+                        continue
+                    sentinel = b'\xa7' * BLOCK
+                    page[:] = sentinel
+                    try:
+                        os.preadv(fd, [page], offset)
+                    except OSError as error:
+                        assert error.errno in (errno.EIO, errno.EINVAL) and page[:] == sentinel, error
+                    else:
+                        raise AssertionError(f'warm read returned bytes under damaged volume {node}')
+            finally:
+                assert os.pwrite(backing.fileno(), old, child) == 1
+                os.fsync(backing.fileno())
+            for offset, expected in checks:
+                block_io(fd, offset, expected)
+        finally:
+            os.close(fd)
+    print(f'warm reads rejected damage to the volume {node}; restored bytes exact', flush=True)
+
+
 def actor(kind, path):
     if kind in ('read-pending-cross', 'read-pending-cross-partial'):
         fd = os.open(path, os.O_RDWR | os.O_DIRECT)
@@ -333,6 +368,7 @@ def scenario(cli, work, mode):
     clean_error = mode == 'cold-clean-error-overlap'
     fallback = mode == 'cold-fallback'
     block_read = mode.startswith('block-read-') or mixed_read
+    node_hold = mode.split('-')[3] if mode.startswith('block-read-node-') else None
     pending_read = mode.startswith('block-read-pending-')
     pending_cross = mode.startswith('block-read-pending-cross-')
     dirty_read = mode.startswith('block-read-dirty')
@@ -452,8 +488,8 @@ def scenario(cli, work, mode):
                                    TIDEFS_TEST_STALL_RELEASE=str(row / 'release'))
                 if block_read and not pending_read:
                     mounted_env.update(TIDEFS_TEST_STALL_READ='1', TIDEFS_TEST_STALL_READ_MIN=str(len(SPAN)))
-                if map_wait:
-                    mounted_env.update(TIDEFS_TEST_STALL_MANIFEST='volume-map',
+                if map_wait or node_hold:
+                    mounted_env.update(TIDEFS_TEST_STALL_MANIFEST=f'volume-{node_hold or "map"}',
                                        TIDEFS_TEST_STALL_MAP_OFFSET=str(row / 'map-offset'))
                 if clean_error:
                     mounted_env['TIDEFS_TEST_STALL_FAIL_SYNC'] = '1'
@@ -594,11 +630,12 @@ def scenario(cli, work, mode):
                     os.fsync(fd)
                 finally:
                     os.close(fd)
-            if map_wait:
-                # The seed created one flat map containing exactly two leaves.
+            if map_wait or node_hold:
+                # The seed created one map; the node-hold fixture has one leaf.
                 # Target the frame payload, not a time delay or any member read.
                 with image.open('rb') as member_file, mmap.mmap(member_file.fileno(), 0, access=mmap.ACCESS_READ) as media:
-                    prefix = b'TFSVMAP1\x01\0\0\x02\0\0'
+                    prefix = (b'TFSVSP01' if node_hold == 'leaf' else
+                              b'TFSVMAP1\x01\0\0' + bytes([1 if node_hold else 2, 0, 0]))
                     at = media.find(prefix)
                     assert at >= 96 and media[at - 96:at - 88] == b'VLOSREC1'
                     assert media.find(prefix, at + 1) == -1
@@ -766,6 +803,8 @@ def scenario(cli, work, mode):
                 done(block)
             if not dual:
                 done(fuse)
+            if node_hold:
+                check_volume_node(member, disks['volume'], at, node_hold)
             export()
             mount('reopen')
             for volume, disk in disks.items():
@@ -810,6 +849,9 @@ def scenario(cli, work, mode):
                         block_io(fd, BOUNDARY - len(PAIR_PREFIX) - BLOCK,
                                  bytes(BLOCK) + PAIR_PREFIX[:-BLOCK] + DIRTY_BLOCK
                                  + bytes(BLOCK) + SPAN[BLOCK:] + bytes(BLOCK))
+                    elif node_hold:
+                        block_io(fd, 0, PREFIX + bytes(BLOCK) + SPAN + bytes(BLOCK))
+                        block_io(fd, BOUNDARY, bytes(BLOCK))
                     elif leaf_read:
                         block_io(fd, 0, PREFIX + bytes(BLOCK))
                         right = DIRTY_BLOCK + SPAN[BLOCK:] if leaf_dirty else SPAN
@@ -910,6 +952,8 @@ if __name__ == '__main__':
                                              'cold-clean-serial', 'cold-clean-overlap',
                                              'cold-clean-error-overlap',
                                              'block-read-serial', 'block-read-overlap', 'block-read-dirty',
+                                             'block-read-node-map-serial', 'block-read-node-map-overlap',
+                                             'block-read-node-leaf-serial', 'block-read-node-leaf-overlap',
                                              'block-read-zero', 'block-read-disjoint-serial',
                                              'block-read-dirty-overlap', 'block-read-zero-overlap',
                                              'block-read-interior', 'block-read-dirty-plain',
