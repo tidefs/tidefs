@@ -925,3 +925,19 @@ Qed.
 Theorem aligned_growth_new_chunk_gap_is_uncharged previous_end first stop :
   previous_end <= first -> additional_chunk_bytes previous_end first stop = stop - first.
 Proof. intros Ordered. unfold additional_chunk_bytes. now rewrite Nat.max_r. Qed.
+
+(* A later extent does not turn the gap after an aligned crossing into
+   old data. Neither patch touches the gap, which is already beyond EOF. *)
+Theorem aligned_crossing_with_later_extent_keeps_hole
+    eof i start len later later_len old crossing suffix :
+  eof <= start + len -> start + len <= i < later ->
+  partial_chunk_byte
+    (partial_chunk_byte (mixed_growth_base eof old) crossing start len)
+    suffix later later_len i = 0.
+Proof.
+  intros Eof [Past Before]. unfold partial_chunk_byte.
+  rewrite (proj2 (Nat.leb_gt _ _) Before),
+    (proj2 (Nat.ltb_ge _ _) Past), andb_false_r.
+  unfold mixed_growth_base. rewrite (proj2 (Nat.ltb_ge i eof)) by lia.
+  reflexivity.
+Qed.

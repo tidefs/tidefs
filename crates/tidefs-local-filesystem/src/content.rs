@@ -3973,37 +3973,41 @@ pub(crate) fn aligned_growth_with_old_patch(
         return None;
     }
     let (old_start, old_len) = extents.next()?;
-    let index = old_start / stride;
-    let old_end = old_start.checked_add(old_len as u64)?;
-    let mut extents = extents.peekable();
-    if let Some(&(second_start, second_len)) = extents.peek() {
-        if old_start >= eof || old_len == 0 || old_len as u64 >= stride || old_end > (index + 1) * stride {
-            return None;
-        }
-        if second_start < eof {
-            // A second old patch may share this seed but not need another.
-            if second_start <= old_end || second_len == 0
-                || second_start.checked_add(second_len as u64)? > (index + 1) * stride
-            {
-                return None;
-            }
-            extents.next();
-        }
-        if extents.peek()?.0 < eof {
-            return None;
-        }
-        // Charge touched chunks, not the sparse gap.
-        let new_bytes = detached_replacement_bytes(grain, 0, next, extents)?;
-        let bytes = stride.checked_add(new_bytes)?;
-        return (bytes <= 3 * stride).then_some((index, bytes));
-    }
-    // A single crossing must start inside the last full old chunk and
-    // supply everything through the new EOF. Its chunk-aligned prefix is
-    // the only part that comes from the predecessor.
-    if old_start >= eof || old_start % stride == 0 || eof - old_start >= stride || old_end != next {
+    if old_start >= eof || old_len == 0 {
         return None;
     }
-    let bytes = next - index * stride;
+    let index = old_start / stride;
+    let old_end = old_start.checked_add(old_len as u64)?;
+    if old_end > eof {
+        // Only the prefix of the last full old chunk needs a seed. The
+        // union charge also checks that later extents do not overlap it.
+        if old_start % stride == 0 || eof - old_start >= stride {
+            return None;
+        }
+        let bytes = detached_replacement_bytes(grain, 0, next,
+            std::iter::once((old_start, old_len)).chain(extents))?;
+        return (bytes <= 3 * stride).then_some((index, bytes));
+    }
+    let mut extents = extents.peekable();
+    let &(second_start, second_len) = extents.peek()?;
+    let old_chunk_end = (index + 1) * stride;
+    if old_len as u64 >= stride || old_end > old_chunk_end {
+        return None;
+    }
+    if second_start < eof {
+        // A second old patch may share this seed but not need another.
+        if second_start <= old_end || second_len == 0
+            || second_start.checked_add(second_len as u64)? > old_chunk_end
+        {
+            return None;
+        }
+        extents.next();
+    }
+    if extents.peek()?.0 < eof {
+        return None;
+    }
+    let new_bytes = detached_replacement_bytes(grain, 0, next, extents)?;
+    let bytes = stride.checked_add(new_bytes)?;
     (bytes <= 3 * stride).then_some((index, bytes))
 }
 
