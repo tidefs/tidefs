@@ -151,6 +151,24 @@ Print Assumptions failed_stage_identity_keeps_original_custody.
 Print Assumptions failed_prepare_sync_keeps_exact_own_custody.
 Print Assumptions failed_preparation_has_no_inherited_custody.
 
+(* The create descriptor's proc link opens the same inode read-only. This
+   kernel identity assumption does not extend to an arbitrary stage name.
+   The caller keeps that read-only pin even if its first named check fails. *)
+Definition stage_link_custody opened_readonly linked :=
+  if andb opened_readonly linked then Some false else None.
+
+Theorem no_writable_pin_after_stage_link opened_readonly linked writable :
+  stage_link_custody opened_readonly linked = Some writable ->
+  opened_readonly = true /\ linked = true /\ writable = false.
+Proof. destruct opened_readonly, linked; cbn; intuition congruence. Qed.
+
+Theorem stage_reopen_failure_gives_no_custody linked :
+  stage_link_custody false linked = None.
+Proof. reflexivity. Qed.
+
+Print Assumptions no_writable_pin_after_stage_link.
+Print Assumptions stage_reopen_failure_gives_no_custody.
+
 (* A stage is not a placement. Failed promotion or preparation retains
    cleanup custody only for an inode created by
    this writer. The stage and final names are
