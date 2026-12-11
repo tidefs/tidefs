@@ -27,7 +27,8 @@ use tidefs_dataset_catalog::{
 use tidefs_dataset_properties::{resolve_access_readonly_for_mount_authority, PropertySet};
 use tidefs_local_object_store::pool::{
     CanonicalRootReplacement, Pool, PoolConfig, PoolProperties, PoolRedundancyPolicy,
-    PreparedMemberReads, RawReceiptIdentity, ReplacementCommitAdmission, ReplacementReread,
+    ObservedMemberNode, PreparedMemberNodeWalk, PreparedMemberReads, RawReceiptIdentity,
+    ReplacementCommitAdmission, ReplacementReread,
 };
 pub use tidefs_local_object_store::pool::{ReplacementCommitCredit, ReplacementReadCredit};
 use tidefs_local_object_store::{
@@ -3810,51 +3811,50 @@ pub enum LocalExportBlockRead<'a> {
 #[must_use]
 pub struct PreparedLevelZeroVolumeMap<'a> {
     volume: &'a PoolVolume,
-    key: ObjectKey,
-    birth: RawReceiptIdentity,
     digit: u8,
     within: usize,
     len: usize,
-    read: PreparedMemberReads,
+    read: PreparedMemberNodeWalk,
 }
 
 #[must_use]
 pub struct ResolvedLevelZeroVolumeMap<'a> {
     volume: &'a PoolVolume,
-    key: ObjectKey,
-    birth: RawReceiptIdentity,
+    map: ObservedMemberNode,
     within: usize,
     len: usize,
-    leaf: Option<ImmutableObjectRef>,
+    leaf: Option<(ObservedMemberNode, Vec<volume_ranges::Span>)>,
 }
 
 impl<'a> PreparedLevelZeroVolumeMap<'a> {
     pub fn read(self) -> Option<ResolvedLevelZeroVolumeMap<'a>> {
-        let [row]: [_; 1] = self.read.read(None)?.try_into().ok()?;
-        let bytes = row.ok()?;
-        let leaf = select_volume_map_child(&bytes, 0, self.digit).ok()?;
-        Some(ResolvedLevelZeroVolumeMap {
-            volume: self.volume, key: self.key, birth: self.birth,
-            within: self.within, len: self.len, leaf,
-        })
+        let (map, child) = self.read.read(|bytes| {
+            let leaf = select_volume_map_child(bytes, 0, self.digit).ok()?;
+            Some(leaf.map(|leaf| (leaf.object_key, leaf.digest)))
+        })?;
+        let leaf = match child {
+            Some((birth, bytes)) => Some((birth, volume_ranges::decode(&bytes).ok()?)),
+            None => None,
+        };
+        Some(ResolvedLevelZeroVolumeMap { volume: self.volume, map, within: self.within, len: self.len, leaf })
     }
 }
 
 impl<'a> ResolvedLevelZeroVolumeMap<'a> {
-    /// A refusal is not a hole. Recheck the same import and exact current
-    /// frame identities before using the leaf or absence from the read.
+    /// No pin remains. Recheck the same import and exact current frame
+    /// identities before using verified spans or verified absence.
     pub fn finish(self, runtime: &PoolRuntime) -> Result<Option<LocalExportBlockRead<'a>>> {
         self.volume.claim.check_owner(runtime, self.volume.dataset_id)?;
         let pool = runtime.pool();
-        if pool.mutation_requires_reopen()
-            || pool.raw_receipt_identity(DeviceIoClass::Data, self.key) != Some(self.birth)
-        {
+        if pool.mutation_requires_reopen() || !self.map.is_current(pool) {
             return Ok(None);
         }
-        let Some(leaf) = self.leaf else {
+        let Some((leaf, spans)) = self.leaf else {
             return Ok(Some(LocalExportBlockRead::Complete(vec![0; self.len])));
         };
-        let spans = volume_leaf_spans(pool, leaf)?;
+        if !leaf.is_current(pool) {
+            return Ok(None);
+        }
         self.volume.select_clean_export_spans(pool, &spans, self.within, self.len, true).map(Some)
     }
 }
@@ -4129,12 +4129,10 @@ impl PoolVolume {
             return Ok(None);
         }
         let Some(map) = self.root.map_root else { return Ok(None); };
-        let Some((birth, read)) = pool.prepare_published_member_node(map.object_key, map.digest)? else {
+        let Some(read) = pool.prepare_published_member_node_walk(map.object_key, map.digest)? else {
             return Ok(None);
         };
-        Ok(Some(PreparedLevelZeroVolumeMap {
-            volume: self, key: map.object_key, birth, digit: chunk as u8, within, len, read,
-        }))
+        Ok(Some(PreparedLevelZeroVolumeMap { volume: self, digit: chunk as u8, within, len, read }))
     }
 
     /// Select one standalone export block under the owner. If a member pin

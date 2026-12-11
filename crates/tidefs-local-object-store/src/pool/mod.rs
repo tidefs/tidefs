@@ -2266,6 +2266,79 @@ fn verify_detached_payload(payload: &[u8], receipt: &PlacementReceipt) -> Result
 /// The receipt cap and the combined member-read budget are separate.
 pub const DETACHED_MEMBER_METADATA_LIMIT: u64 = 8 * 1024;
 
+/// One pin for the published root node and at most one authenticated child.
+/// Neither the raw index nor the read result grants visibility authority.
+pub struct PreparedMemberNodeWalk {
+    raw: crate::store::RawReadSource,
+    lease: crate::store::RawReadLease,
+    accounting: Arc<crate::device::SingleReadAccounting>,
+    root: RawReceiptIdentity,
+    digest: [u8; 32],
+    read_checksum: bool,
+}
+
+pub struct ObservedMemberNode {
+    birth: RawReceiptIdentity,
+    checksum: Option<tidefs_checksum_tree::ObjectDigest>,
+}
+
+impl ObservedMemberNode {
+    /// Call under the same imported owner, even when reusing only decoded spans.
+    pub fn is_current(&self, pool: &Pool) -> bool {
+        let key = self.birth.payload.key;
+        pool.raw_receipt_identity(IoClass::Data, key) == Some(self.birth)
+            && pool.raw_primary_store().expected_read_checksum(key)
+                .is_none_or(|expected| self.checksum == Some(expected))
+    }
+}
+
+impl PreparedMemberNodeWalk {
+    fn read_node(&self, birth: RawReceiptIdentity, digest: [u8; 32]) -> Result<Option<(ObservedMemberNode, Vec<u8>)>> {
+        if birth.payload.payload_len > DETACHED_MEMBER_METADATA_LIMIT || birth.receipt.payload_len > 4096 {
+            return Ok(None);
+        }
+        // Each frame uses at most two single-attempt positioned reads.
+        let Some(copy) = self.accounting.observe(self.lease.read_plain_frame_once(birth.receipt))? else {
+            return Ok(None);
+        };
+        let receipt = decode_strict_receipt(&copy, birth.payload.key)?;
+        let [target] = receipt.targets.as_slice() else { return Ok(None); };
+        if receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+            || receipt.epoch != birth.topology || target.device_guid != birth.member
+            || receipt.payload_len != birth.payload.payload_len || receipt.payload_digest != digest
+        {
+            return Ok(None);
+        }
+        let Some(bytes) = self.accounting.observe(self.lease.read_plain_frame_once(birth.payload))? else {
+            return Ok(None);
+        };
+        verify_detached_payload(&bytes, &receipt)?;
+        let checksum = self.read_checksum.then(|| tidefs_checksum_tree::ObjectDigest::compute(
+            &bytes, &tidefs_checksum_tree::DomainTag::ReadVerify.derive_key(),
+        ));
+        Ok(Some((ObservedMemberNode { birth, checksum }, bytes)))
+    }
+
+    /// Select a child only from verified root bytes. An absent edge performs
+    /// no child I/O. Both observations require owner revalidation on return.
+    pub fn read(
+        self,
+        select_child: impl FnOnce(&[u8]) -> Option<Option<(ObjectKey, [u8; 32])>>,
+    ) -> Option<(ObservedMemberNode, Option<(ObservedMemberNode, Vec<u8>)>)> {
+        let (root, bytes) = self.read_node(self.root, self.digest).ok()??;
+        let Some((key, digest)) = select_child(&bytes)? else { return Some((root, None)); };
+        if key == Pool::canonical_root_key() || crate::is_pool_placement_scan_internal_key(key)
+            || crate::store::is_strict_pool_authority_key(key) || key == self.root.payload.key
+        {
+            return None;
+        }
+        let (payload, receipt) = self.raw.receipt_pair(key, placement_receipt_object_key(key))?;
+        let birth = RawReceiptIdentity { payload, receipt, ..self.root };
+        let child = self.read_node(birth, digest).ok()??;
+        Some((root, Some(child)))
+    }
+}
+
 /// A bounded singleton manifest and its sole receipt location. Neither
 /// indexed location authorizes use until the leased reads verify both.
 pub struct PreparedMemberMetadata {
@@ -11339,34 +11412,14 @@ impl Pool {
         digest: [u8; 32],
         len: u64,
     ) -> Result<Option<PreparedMemberReads>> {
-        Ok(self.prepare_published_member_frame(key, digest, |stored| stored == len)?
-            .map(|(_, plan)| plan))
-    }
-
-    /// Pin a small immutable node whose parent supplies a digest but not
-    /// a length. The caller must check its shape and revalidate the birth.
-    pub fn prepare_published_member_node(
-        &self,
-        key: ObjectKey,
-        digest: [u8; 32],
-    ) -> Result<Option<(RawReceiptIdentity, PreparedMemberReads)>> {
-        self.prepare_published_member_frame(key, digest, |stored| stored <= DETACHED_MEMBER_METADATA_LIMIT)
-    }
-
-    fn prepare_published_member_frame(
-        &self,
-        key: ObjectKey,
-        digest: [u8; 32],
-        admits_length: impl FnOnce(u64) -> bool,
-    ) -> Result<Option<(RawReceiptIdentity, PreparedMemberReads)>> {
+        // A selected allocation also has a known whole plaintext length.
         let Some(birth) = self.raw_receipt_identity(IoClass::Data, key) else { return Ok(None); };
         let [device @ Device::Single(single)] = self.devices.as_slice() else { return Ok(None); };
         let member = device.store();
         let Some(payload) = member.leased_raw_record(key) else { return Ok(None); };
         let Some(copy) = member.leased_raw_record(placement_receipt_object_key(key)) else { return Ok(None); };
-        let len = payload.stored_len();
         if !payload.is_at(birth.payload) || !copy.is_at(birth.receipt)
-            || !admits_length(len) || copy.stored_len() > 4096
+            || payload.stored_len() != len || copy.stored_len() > 4096
             || len.saturating_add(copy.stored_len()) > 2 * 1024 * 1024
         {
             return Ok(None);
@@ -11374,7 +11427,7 @@ impl Pool {
         // raw_receipt_identity rejects unpublished positions, pending deletion,
         // and a receipt older than the payload. Pin before releasing the owner.
         let Some(lease) = member.raw_read_source()?.and_then(|source| source.pin_shared()) else { return Ok(None); };
-        Ok(Some((birth, PreparedMemberReads {
+        Ok(Some(PreparedMemberReads {
             lease,
             accounting: single.read_accounting(),
             plans: vec![PreparedMemberRead {
@@ -11382,7 +11435,26 @@ impl Pool {
                     key, digest, member: birth.member, epoch: birth.topology,
                 },
             }],
-        })))
+        }))
+    }
+
+    /// Pin an exact published map for a bounded, single-child read. The
+    /// immutable parent supplies its digest; lengths come from the index.
+    pub fn prepare_published_member_node_walk(
+        &self, key: ObjectKey, digest: [u8; 32],
+    ) -> Result<Option<PreparedMemberNodeWalk>> {
+        let Some(root) = self.raw_receipt_identity(IoClass::Data, key) else { return Ok(None); };
+        if root.payload.payload_len > DETACHED_MEMBER_METADATA_LIMIT || root.receipt.payload_len > 4096 {
+            return Ok(None);
+        }
+        let [Device::Single(device)] = self.devices.as_slice() else { return Ok(None); };
+        let member = self.raw_primary_store();
+        let Some(raw) = member.raw_read_source()? else { return Ok(None); };
+        let Some(lease) = raw.pin_shared() else { return Ok(None); };
+        Ok(Some(PreparedMemberNodeWalk {
+            raw, lease, accounting: device.read_accounting(), root, digest,
+            read_checksum: member.read_checksum_enabled(),
+        }))
     }
 
     /// Pin the current payload and receipt positions without reading them.

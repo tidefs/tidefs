@@ -10056,14 +10056,18 @@ impl LocalObjectStore {
         Ok(self.raw_read_source()?.and_then(|source| source.pin_exclusive()))
     }
 
+    pub(crate) fn read_checksum_enabled(&self) -> bool {
+        self.options.verify_read_checksums
+    }
+
+    pub(crate) fn expected_read_checksum(&self, key: ObjectKey) -> Option<ObjectDigest> {
+        self.read_checksum_enabled().then(|| self.checksums.get(&key).copied()).flatten()
+    }
+
     pub(crate) fn leased_raw_record(&self, key: ObjectKey) -> Option<LeasedRawRecord> {
         Some(LeasedRawRecord {
             location: self.index_location(&key)?,
-            checksum: self
-                .options
-                .verify_read_checksums
-                .then(|| self.checksums.get(&key).copied())
-                .flatten(),
+            checksum: self.expected_read_checksum(key),
         })
     }
 

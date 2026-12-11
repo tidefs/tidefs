@@ -573,3 +573,43 @@ Proof.
 Qed.
 
 Print Assumptions level_zero_map_requires_fresh_live_authority.
+
+(* The verified map alone can establish that no child is needed. A named
+   child needs a fresh verified leaf with a live birth and the same optional
+   checksum evidence used by the guarded reader. Verification, pin custody,
+   and the atomic paired lookup are premises supplied by the raw member. *)
+Definition accept_map_leaf view map_birth map_fresh map_shape
+    (child : option nat) leaf_fresh leaf_birth checksum_ok :=
+  match accept_level_zero_map view map_birth map_fresh map_shape child with
+  | Some None => Some None
+  | Some (Some key) =>
+      if leaf_fresh && leaf_birth && checksum_ok then Some (Some key) else None
+  | None => None
+  end.
+
+Theorem named_leaf_needs_current_checked_bytes
+    view map_birth map_fresh map_shape child fresh birth checksum key :
+  accept_map_leaf view map_birth map_fresh map_shape child fresh birth checksum = Some (Some key) ->
+  view = true /\ map_birth = true /\ map_fresh = true /\ map_shape = true /\
+  child = Some key /\ fresh = true /\ birth = true /\ checksum = true.
+Proof.
+  unfold accept_map_leaf.
+  destruct (accept_level_zero_map _ _ _ _ _) as [[k|]|] eqn:M; try discriminate.
+  destruct (_ && _) eqn:E; [|discriminate]. intros H. inversion H; subst k.
+  apply level_zero_map_requires_fresh_live_authority in M.
+  rewrite !andb_true_iff in E. intuition congruence.
+Qed.
+
+Theorem a_missing_or_bad_leaf_cannot_answer_absence
+    view map_birth map_fresh map_shape child fresh birth checksum :
+  accept_map_leaf view map_birth map_fresh map_shape child fresh birth checksum = Some None ->
+  child = None.
+Proof.
+  unfold accept_map_leaf.
+  destruct (accept_level_zero_map _ _ _ _ _) as [[k|]|] eqn:M; try discriminate.
+  - destruct (_ && _); discriminate.
+  - intros _. apply level_zero_map_requires_fresh_live_authority in M. intuition.
+Qed.
+
+Print Assumptions named_leaf_needs_current_checked_bytes.
+Print Assumptions a_missing_or_bad_leaf_cannot_answer_absence.
