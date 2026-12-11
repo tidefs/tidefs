@@ -4387,6 +4387,27 @@ These timings qualify only the pinned revisions, not later checksum
 changes. Matched log SHA-256:
 `33f9969983c60bb1e4a61dd689a5aa4218e3655672d9e88bb6ed22f4cfc8f944`.
 
+**Matched guest cuts after the checksum and inventory changes.** The installed
+`tidefs/tidefs@a6aac6ce` repeated the same six arms against OpenZFS 2.2.2 on
+fresh members on December 11, 2026 UTC. Every writer acknowledged 1,024 file
+and 40 directory `fsync`s before the immediate QEMU kill. On a fresh guest,
+all six mounts verified all 1,064 paths, attributes, 6,195,882 bytes and the
+symlink target twice. The exact serial marker preceded process reap by
+22.7–92.3 ms. This is a guest cut, not a physical power-loss test.
+
+| Median phase | TideFS | OpenZFS |
+| --- | ---: | ---: |
+| Extract through the last sync | 113.119 s | 11.342 s |
+| First byte pass after the fresh mount | 1.177 s | 0.981 s |
+| Repeat byte pass | 1.207 s | 0.176 s |
+
+Write times were 113.119/103.046/310.786 s for TideFS and
+11.342/8.822/18.467 s for OpenZFS. CPU steal in the assigned outer guest
+rose to 24.2% on the slowest TideFS write and 12.5% on the slowest OpenZFS
+write. The run confirms a large remaining gap; it does not isolate a
+runtime change or qualify the full source archive. Matched log SHA-256:
+`ca33919eb5e2ba5ad0f8f1bb0d41342f7f5e80c173fa5190555ae74f71580580`.
+
 **Taken — session eight, compare the already-selected reclaim queue without
 rebuilding it.** The post-commit drain must still check every selected page
 against fresh member bytes and keep its Store barrier. Compare the ordered
