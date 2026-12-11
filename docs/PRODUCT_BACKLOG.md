@@ -9155,6 +9155,10 @@ read-only reopen recovers the exact predecessor. Keep the publication-time
 payload check: staging readback proves what survived the staging barrier,
 not what is readable when the publisher selects it. No runtime change.
 
+**Taken — snajpagent, candidate-only signed metadata recovery.** Remove
+the Store handle from signed metadata projection when checked candidate
+bytes are already available. Keep acquisition and content checks unchanged.
+
 **Bounded signed rebake selection, private Linux trial.** The signed
 validator carried 11 checked payload and receipt pairs into the current
 serial publisher. A grant one content byte short refused validation.
