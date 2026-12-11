@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 enum { PAGE = 4096, FILE_PAGES = 80, VOLUME_PAGES = 2048 };
+static int prefix_warmed;
 static unsigned char got[PAGE] __attribute__((aligned(PAGE)));
 static unsigned char expected[PAGE] __attribute__((aligned(PAGE)));
 static void fail(const char *s) { perror(s); exit(1); }
@@ -28,7 +29,7 @@ static void put(int fd, int page, unsigned key) {
 static void barrier(int fd) { if (fsync(fd) < 0) fail("fsync"); }
 static void verify_page(int fd, int volume, int later, int p) {
     unsigned key = 0;
-    if (volume && p == 3) key = 31;
+    if (volume && p == 3) key = prefix_warmed ? 1337 : 31;
     if (volume && p == 257) key = 32;
     if (!volume && p == 0) key = 11;
     if (!volume && p == FILE_PAGES-1) key = 12;
@@ -427,6 +428,9 @@ int main(int argc, char **argv) {
         puts("M2:mixed-file-volume-acked"); fflush(stdout);
         for (;;) pause(); /* no close, export, or unmount before the cut */
     }
+    const int prefix_gate = !access("/ordinary-ublk-prefix", F_OK);
+    // These boots follow a cut taken only after the warm write completed.
+    prefix_warmed = prefix_gate && !interrupt;
     if (fstat(f, &st) || st.st_size != FILE_PAGES*PAGE) fail("file geometry");
     if (selected) {
         verify(f, 0, volume_first ? 0 : 2);
@@ -438,6 +442,17 @@ int main(int argc, char **argv) {
         verify(f,0,!advance && !interrupt && !verify_seed); verify(v,1,!advance && !interrupt && !verify_seed);
     }
     if (interrupt) {
+        if (prefix_gate) {
+            // Cold import burns the remainder of the prior owner's receipt
+            // reservation. Let this owner reserve a fresh range before the
+            // shared-prepare cut, on the very same volume descriptor.
+            put(v, 3, 1337);
+            barrier(v);
+            prefix_warmed = 1;
+            verify_page(v, 1, 0, 3);
+            puts("M2:ublk-shared-prefix-warm-acked");
+            fflush(stdout);
+        }
         int fd = volume_first ? v : f;
         put(fd, 47, volume_first ? 83 : 81);
         int arm = open("/arm", O_CREAT | O_EXCL | O_WRONLY, 0600);

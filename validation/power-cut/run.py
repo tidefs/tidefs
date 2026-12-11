@@ -62,6 +62,8 @@ def stage(opts, dst):
         if opts.external_boot:
             (out / 'external-boot').touch()
         if mixed_guest(opts):
+            if opts.ordinary_ublk_prefix:
+                (out / 'ordinary-ublk-prefix').touch()
             if not (opts.mixed_mirror or opts.mixed_pressure_mirror):
                 (out / 'mixed-single-prefix').touch()
             files.append((here / 'mixed-mirror', 'mixed-mirror'))
@@ -460,12 +462,13 @@ def ordinary_ublk_prefix(opts):
     split = opts.artifacts / 'first-selector.raw'
     shutil.copyfile(disk, split)
     no_ack = ('M2:mixed-unexpected-ack',)
+    warm = 'M2:ublk-shared-prefix-warm-acked'
     boot(opts, 'mixed-interrupt:volume-first', disk,
-         cut_when=('M2:mixed-sync-issued', 'M2:ublk-shared-dependencies-durable '),
+         cut_when=(warm, 'M2:mixed-sync-issued', 'M2:ublk-shared-dependencies-durable '),
          forbid=no_ack)
     boot(opts, 'mixed-interrupt:volume-first', split,
          extra_cmdline='tidefs_count_prepared_root=1', console='mixed-first-selector',
-         cut_when=('M2:mixed-sync-issued', 'M2:mixed-first-member-selected '),
+         cut_when=(warm, 'M2:mixed-sync-issued', 'M2:mixed-first-member-selected '),
          expect=('M2:ublk-prepared-root-read-once ',),
          forbid=no_ack + ('M2:ublk-prepared-root-reread ',))
     boot(opts, 'mixed-advance:volume-first', disk,
