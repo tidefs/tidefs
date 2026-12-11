@@ -210,6 +210,33 @@ Theorem selective_withdraw_needs_exact_failed_batch current failed owned changed
 Proof. unfold selective_withdraw. rewrite !andb_true_iff, Nat.eqb_eq. tauto. Qed.
 Print Assumptions selective_withdraw_needs_exact_failed_batch.
 
+(* A removed range cannot appear in the failed new batch. Use a neighboring
+   installed run only if it is complete and every ordinal is absent from
+   the exact new view. Selection does not authorize unlink or release credit. *)
+Definition withdraw_removed (current failed : nat) owned complete
+    (present : nat -> bool) (run : list nat) :=
+  (current =? failed) && owned && complete && forallb (fun q => negb (present q)) run.
+
+Theorem removed_withdraw_requires_exact_absent_run current failed owned complete present run :
+  withdraw_removed current failed owned complete present run = true ->
+  current = failed /\ owned = true /\ complete = true /\
+  (forall q, In q run -> present q = false).
+Proof.
+  unfold withdraw_removed. rewrite !andb_true_iff, Nat.eqb_eq, forallb_forall.
+  intros (((E & O) & C) & A). repeat split; auto.
+  intros q I. specialize (A q I). now apply negb_true_iff in A.
+Qed.
+Print Assumptions removed_withdraw_requires_exact_absent_run.
+
+Definition withdraw_remaining owns current installed removed_at :=
+  quota_withdraw owns current installed &&
+  match removed_at with Some failed => negb (current =? failed) | None => true end.
+
+Theorem removed_run_retry_keeps_remaining owns current installed :
+  withdraw_remaining owns current installed (Some current) = false.
+Proof. unfold withdraw_remaining. now rewrite Nat.eqb_refl, andb_false_r. Qed.
+Print Assumptions removed_run_retry_keeps_remaining.
+
 (* The accepted prefix contains verified placements, not just logical row
    numbers or frame hashes. A growth refusal neither installs a partial view
    nor relinquishes pins on the already installed prefix. *)

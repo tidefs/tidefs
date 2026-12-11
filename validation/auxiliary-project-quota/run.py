@@ -30,6 +30,7 @@ DAMAGE = sys.argv[4:] == ['reuse-damaged']
 REUSE = sys.argv[4:] == ['reuse'] or DAMAGE
 SELECTIVE_S3 = sys.argv[4:] == ['selective-pressure-s3']
 SELECTIVE = sys.argv[4:] == ['selective-pressure'] or SELECTIVE_S3
+REMOVED_PACK = sys.argv[4:] == ['removed-pack']
 REUSE_BOUNDARY = sys.argv[4:] == ['reuse-boundary'] or SELECTIVE
 SHORT_REUSE = sys.argv[4:] == ['reuse-short'] or REUSE_BOUNDARY
 FULL = sys.argv[4:] == ['full']
@@ -63,7 +64,7 @@ READONLY_UNLINK = sys.argv[4:] == ['readonly-unlink'] or READONLY_UNLINK_S3
 INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
-assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, SHARED, CONTRACT, BUSY,
+assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, SHARED, CONTRACT, BUSY,
                                ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, MIRROR_OVERFLOW, MIRROR_STOP))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -108,6 +109,8 @@ class Volume:
         self.common = ['--canonical-member', '08' * 16, '--devices', self.image]
         self.offline('pool', 'create', self.pool, '--file-devices', '--member-bytes', '16777216')
         size = '45056' if MIRROR_OVERFLOW and dataset == 'a' else '16384'
+        if REMOVED_PACK and dataset == 'a':
+            size = '24576'
         self.floor = self.offline('volume', 'create', self.target, '--size', size)['generation']
 
     def offline(self, *args):
@@ -1085,6 +1088,65 @@ def follow_reuse(left, right):
     print(f'PASS: {outcome} at the fixed quota; sibling and reopens exact', flush=True)
 
 
+def follow_removed_pack(left, right):
+    new_at, keep_at = 2 * BLOCK, 4 * BLOCK
+    gate = ROOT / 'edquot'
+    gate.mkdir()
+    with left.attached('removed', follow=True, gate=gate) as (a, alog), \
+            right.attached('removed', follow=True) as (b, blog):
+        old = pack_at(left, 0x21)
+        kept = until(lambda: next(iter(left.packs() - {old}), None), alog.read_text)
+        assert_pack_reads(old, a, 0x21)
+        assert_pack_reads(kept, a, 0x42, keep_at)
+        sibling = installed(right, b, 0x32)
+        identity = kept.stat().st_ino
+        seq = left.diskseq, right.diskseq
+        assert left.packs() == {old, kept} and quota(21) == 7 * BLOCK
+        with old.open('rb') as pin:
+            try:
+                # One committed write removes both old placements and adds
+                # two disjoint placements. It does not update the kept pack.
+                with mmap.mmap(-1, 3 * BLOCK) as data:
+                    data[new_at:] = bytes([0x78]) * BLOCK
+                    assert os.pwritev(a, [data], 0) == len(data)
+                os.fsync(a)
+                until((gate / 'refused').exists, alog.read_text)
+            finally:
+                (gate / 'release').touch()
+            until(lambda: not old.exists(), alog.read_text)
+            until((gate / 'retry-refused').exists, alog.read_text)
+            assert os.fstat(pin.fileno()).st_nlink == 0
+            assert left.packs() == {kept}, 'withdrew the unchanged pack after quota refusal'
+            assert quota(21) == 7 * BLOCK, 'unlinked open inode lost its project charge'
+            exact(a, 0)
+            exact(a, 0x78, new_at)
+            assert_pack_reads(kept, a, 0x42, keep_at)
+            assert_pack_reads(sibling, b, 0x32)
+
+        def replaced():
+            packs = left.packs()
+            assert kept in packs and kept.stat().st_ino == identity
+            return packs - {kept} if len(packs) == 2 and quota(21) == 7 * BLOCK else None
+
+        (new,) = until(replaced, alog.read_text)
+        assert_pack_reads(new, a, 0x78, new_at)
+        assert_pack_reads(kept, a, 0x42, keep_at)
+        assert_pack_reads(sibling, b, 0x32)
+        assert (left.diskseq, right.diskseq) == seq
+    report = alog.read_text()
+    print(report, end='', flush=True)
+    assert re.search(r' quota_bypasses=(?:[2-9]|[1-9]\d+) error=None', report), report
+    assert ' quota_bypasses=0 error=None' in blog.read_text()
+    assert not left.packs() and not right.packs() and (quota(21), quota(22)) == (BLOCK, BLOCK)
+    with left.attached('removed-reopen', readonly=True) as (a, _):
+        exact(a, 0)
+        exact(a, 0x78, new_at)
+        exact(a, 0x42, keep_at)
+    with right.attached('removed-reopen', readonly=True) as (b, _):
+        exact(b, 0x32)
+    print('PASS: wholly removed pack retired; open inode stayed charged, unchanged pack and reopens exact', flush=True)
+
+
 def follow_reuse_short(left, right):
     tail = 2 * BLOCK
     head_value = 0x21
@@ -1827,6 +1889,9 @@ for v, value in ((left, 0x21), (right, 0x32)):
         if (REUSE or PREFIX or DETACH_REFUSE or LIVE_REFUSAL_DETACH) and v is left:
             write(disk, 0x42, 2 * BLOCK)
             exact(disk, 0x42, 2 * BLOCK)
+        if REMOVED_PACK and v is left:
+            write(disk, 0x42, 4 * BLOCK)
+            exact(disk, 0x42, 4 * BLOCK)
 
 if INTERRUPT:
     interrupted_wait(left, right)
@@ -1906,6 +1971,10 @@ if FULL:
 
 if LINK_SPACE:
     link_space(left, right)
+    sys.exit(0)
+
+if REMOVED_PACK:
+    follow_removed_pack(left, right)
     sys.exit(0)
 
 if SHORT_REUSE:
