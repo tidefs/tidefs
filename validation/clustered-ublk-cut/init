@@ -594,7 +594,9 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
     if [ "$mode" = read-cluster-ram ]; then
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
         ram=/run/tidefs/cache-ram/slot-0
-        if [ "$peer_cache_slots" = 1 ] && [ "$slot" = 7 ]; then
+        if [ "$peer_cache_slots" = 1 ] && {
+            [ "$slot" = 7 ] || { [ "$cluster_ram_owner_loss" = 1 ] && [ "$slot" = 8 ]; }
+        }; then
             disposition=bypassed
             grep -Fxq 'cluster block attach-reader: cache cluster admission bypassed' /holder.log || fail 'missing cluster budget refusal'
             ! grep -Fq 'cache host admission' /holder.log || fail 'contender used host admission'
@@ -617,6 +619,21 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                     kill -0 "$pid" && [ "$(busybox stat -Lc '%d:%i:%t:%T' /dev/ublkb0)" = "$disk" ] &&
                         [ "$(busybox stat -Lc '%d:%i' "$socket")" = "$endpoint" ] || fail 'attachment changed'
                     echo "CUT-CLUSTER-EXACT $action";;
+                LOSE-READER)
+                    [ "$cluster_ram_owner_loss" = 1 ] && [ "$slot" = 6 ] || fail 'unexpected reader kill'
+                    grant_view
+                    kill -KILL "$pid" || fail 'kill cluster cache owner'
+                    status=0
+                    wait "$pid" || status=$?
+                    cat /holder.log
+                    [ "$status" = 137 ] || fail 'owner did not die from SIGKILL'
+                    ! grep -Fq 'reader grant returned' /holder.log || fail 'killed owner returned its grant'
+                    for checkpoint in /state/private/*.returned; do
+                        [ ! -e "$checkpoint" ] || fail 'killed owner left a return checkpoint'
+                    done
+                    (exec 4<>"$ram"; consumer hold-cache-slot) || fail 'dead owner still held local RAM'
+                    echo 'CUT-CLUSTER-OWNER-LOST'
+                    poweroff -f;;
                 RETURN-READER)
                     kill -TERM "$pid" || fail 'signal cluster reader'
                     wait "$pid" || { cat /holder.log; fail 'cluster reader did not drain'; }

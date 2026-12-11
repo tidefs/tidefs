@@ -636,6 +636,28 @@ comparison, a physical-network test, or a voter replacement test.
 | One-slot run | `0711a955541d6bc318ab23057948ffa981e04121bc57009f82c36dfba815e093` |
 | Uncapped control | `7809d832ed115b24726df4679c7eb6f362bfa0fb8cc8194cf6597472ea704a95` |
 
+### Check cluster peer RAM after reader loss and voter replay
+
+On the `experiment/ordered-peer-ram-replay-loss` branch, add
+`--cluster-ram-owner-loss` to each arm of the cross-node test. After an
+exact warm hit, the fixture kills the reader with `SIGKILL`. It verifies
+that the host slot is free and the reader left no return checkpoint. The
+fixture returns the other grants, then kills and restarts all three voter
+guests on their original journals.
+
+The new reader starts with a free local slot in both arms. With a one-slot
+cluster budget, its first and repeated reads each fetched the exact block
+over RXE. Without a cluster budget, the new reader served its repeated
+read without RoCEv2 traffic. After the new reader and source returned,
+quorum still reported the exact lost reader grant in both arms and
+refused a distinct writer. The test does not reclaim the lost grant or
+test an administrative fence.
+
+| Linux `7.0.0-44-generic` replay log (same CLI as above) | SHA-256 |
+| --- | --- |
+| One slot | `70209440e67ee009cda79d21ac052a1b40225b08de75293be37a15aa64060874` |
+| Uncapped control | `32c38525ef2ddb9f6cae0e75753827a4ef7a1297c7710cd4ba5b45e0194fcc5a` |
+
 ### Check the host peer RAM slot ceiling
 
 Run the RXE fixture with `--blocks 2 --warm-minority-read

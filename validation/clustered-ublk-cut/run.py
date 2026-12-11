@@ -271,6 +271,7 @@ def stage(opts, report, tmp):
                                       f'return_renewal={int(opts.return_renewal)}\n'
                                       f'second_source={SECOND_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'successor_source={SUCCESSOR_SOURCE if opts.same_dataset_peer_ram else 0}\n'
+                                      f'cluster_ram_owner_loss={int(opts.cluster_ram_owner_loss)}\n'
                                       f'peer_cache_slots={"none" if opts.peer_cache_slots is None else opts.peer_cache_slots}\n'
                                       f'host_ram={opts.reader_host_ram if slot == 6 or (opts.cluster_ram_contention and slot in (7, 8)) else "none"}\n'
                                       f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.reader_start_stop or opts.same_dataset_peer_ram or opts.cluster_ram_contention or opts.reader_host_ram.startswith(("fuse-", "peer-")))}\n'
@@ -1266,8 +1267,60 @@ def cluster_ram_contention(lab):
         require(lab.has(dst, 'CUT-READER-CACHE-DRAINED') and lab.has(dst, 'CUT-CLUSTER-RETURNED'),
                 f'reader {dst} did not drain before its exact return')
 
+    def stop_source(src, reopen):
+        send(src, 'STOP-SOURCE')
+        lab.wait(f'source {src} committed return', lambda: src not in lab.vm, 90, holders=(src,))
+        require(lab.has(src, 'cluster frame source: grant returned at committed index') and
+                lab.has(src, 'CUT-SOURCE-DONE'), f'source {src} did not return')
+        if reopen:
+            lab.spawn(src, 'reopen', log_label='reopen-after-source')
+            lab.wait(f'reopened voter {src}', lambda: lab.has(src, 'holder service on'), 90)
+            lab.wait('majority before stopping the next source',
+                     lambda: any(s in lab.vm and heard(s) for s in votes), 90)
+
+    def grant_view(slot):
+        prefix = 'CUT-CACHE-GRANTS '
+        snapshots = [json.loads(line[len(prefix):]) for line in lab.lines[slot] if line.startswith(prefix)]
+        require(len(snapshots) == 1 and snapshots[0]['status'] == 'confirmed' and
+                snapshots[0]['source'] == 'quorum', f'guest {slot}: no quorum-confirmed grant view')
+        return snapshots[0]['grants']
+
     start(SOURCE_SLOT, owner, True)
     probe(SOURCE_SLOT, owner, 'COLD', False)
+    if lab.opts.cluster_ram_owner_loss:
+        probe(SOURCE_SLOT, owner, 'WARM', True)
+        send(owner, 'LOSE-READER')
+        lab.wait('cache owner killed and its host slot released',
+                 lambda: owner not in lab.vm, 90, holders=(owner,))
+        require(lab.has(owner, 'CUT-CLUSTER-OWNER-LOST'), 'no local proof of abrupt cache loss')
+        grants = [row for row in grant_view(owner) if row['holder'] == READERS[1]]
+        require(len(grants) == 1 and grants[0]['mode'] == 'read' and not grants[0]['recall_requested'],
+                f'original reader grant not active before crash: {grants}')
+        # Return the two sources before killing the voters. The lost reader
+        # should be the only pre-cut grant still represented after recovery.
+        for src in (SOURCE_SLOT, SECOND_SOURCE):
+            stop_source(src, True)
+        for src in votes:
+            lab.take_down(src, cut=True)
+        require(not lab.vm, 'a guest survived the replay cut')
+        print('HOST: all three voter kernels cut with the lost reader unreturned', flush=True)
+        for src in (SOURCE_SLOT, SECOND_SOURCE):
+            lab.spawn(src, 'reopen', log_label='after-owner-loss-replay')
+        lab.wait('replayed majority before source startup',
+                 lambda: any(heard(s) for s in (SOURCE_SLOT, SECOND_SOURCE)), 120)
+        lab.spawn(SUCCESSOR_SOURCE, 'source', log_label='source-after-owner-loss')
+        start(SUCCESSOR_SOURCE, successor, not capped)
+        probe(SUCCESSOR_SOURCE, successor, 'COLD', False)
+        probe(SUCCESSOR_SOURCE, successor, 'WARM', not capped)
+        finish(successor)
+        stop_source(SUCCESSOR_SOURCE, False)
+        lab.spawn(contender, 'probe-lost-reader')
+        lab.wait('distinct writer refused while the lost grant remains',
+                 lambda: contender not in lab.vm, 90, holders=(contender,))
+        require(lab.has(contender, 'CUT-LOST-READER-BLOCKS-WRITER') and
+                grant_view(contender) == grants, 'replayed authority did not keep exactly the lost grant')
+        print(f'PASS: {"one-slot" if capped else "uncapped"} cluster RAM after owner loss and all-voter replay', flush=True)
+        return
     start(SECOND_SOURCE, contender, not capped)
     probe(SECOND_SOURCE, contender, 'COLD', False)
     probe(SOURCE_SLOT, owner, 'WARM', True)
@@ -1288,16 +1341,7 @@ def cluster_ram_contention(lab):
     finish(successor)
     finish(contender)
     for i, src in enumerate((SUCCESSOR_SOURCE, SOURCE_SLOT, SECOND_SOURCE)):
-        send(src, 'STOP-SOURCE')
-        lab.wait(f'source {src} committed return', lambda: src not in lab.vm, 90, holders=(src,))
-        require(lab.has(src, 'cluster frame source: grant returned at committed index') and
-                lab.has(src, 'CUT-SOURCE-DONE'), f'source {src} did not return')
-        if i < 2:
-            lab.lines[src] = []
-            lab.spawn(src, 'reopen', log_label='reopen-after-source')
-            lab.wait(f'reopened voter {src}', lambda: lab.has(src, 'holder service on'), 90)
-            lab.wait('majority before stopping the next source',
-                     lambda: any(s in lab.vm and heard(s) for s in votes), 90)
+        stop_source(src, i < 2)
     print(f'PASS: {"one-slot" if capped else "uncapped"} cluster RAM, three independent readers, election and exact returns', flush=True)
 
 
@@ -2326,6 +2370,8 @@ def main():
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
     parser.add_argument('--reader-cache-frames', type=int, choices=[0, 1, 2],
                         help='probe exact reads with a zero-, one-, or two-frame cache')
+    parser.add_argument('--cluster-ram-owner-loss', action='store_true',
+                        help='lose the admitted reader before replaying all voter journals')
     parser.add_argument('--cluster-ram-contention', action='store_true',
                         help='exercise independent Linux readers through cache contention, election and reuse')
     parser.add_argument('--peer-cache-slots', type=int, choices=(0, 1),
@@ -2487,9 +2533,11 @@ def main():
     require(not opts.warm_minority_read or (opts.rxe_root and opts.blocks <= 16 and
                                            not (opts.rxe_cut or opts.leader_cut or opts.handoff or opts.failed_drain)),
             '--warm-minority-read requires RXE, at most 16 blocks and no other fault or handoff option')
+    require(not opts.cluster_ram_owner_loss or opts.cluster_ram_contention,
+            '--cluster-ram-owner-loss requires --cluster-ram-contention')
     if opts.cluster_ram_contention:
         conflicts = {name for name, value in vars(opts).items()
-                     if type(value) is bool and value and name != "cluster_ram_contention"}
+                     if type(value) is bool and value and name not in ('cluster_ram_contention', 'cluster_ram_owner_loss')}
         require(opts.rxe_root and opts.blocks == 3 and not conflicts and
                 opts.peer_cache_slots != 0 and opts.reader_host_ram == "none" and opts.reader_cache_frames is None,
                 "--cluster-ram-contention requires RXE and --blocks 3, optionally with --peer-cache-slots 1")
