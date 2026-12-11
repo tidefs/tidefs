@@ -9138,6 +9138,10 @@ read-only reopen recovers the exact predecessor. Keep the publication-time
 payload check: staging readback proves what survived the staging barrier,
 not what is readable when the publisher selects it. No runtime change.
 
+**Taken — snajpagent, bounded signed rebake selection handoff.** Exercise
+the signed filesystem validator and current serial Pool publisher together.
+Keep the mounted dispatcher and release policy unchanged.
+
 **Serial rebake also checks every record in the sealed typed-root batch.**
 On a Linux raw singleton, a later unselected append shadowed one staged
 metadata record. Strict logical reads still returned the original metadata
