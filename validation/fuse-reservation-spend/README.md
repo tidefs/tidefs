@@ -23,3 +23,9 @@ on read-only import. Passing requires the **entire grant** and exact cold
 readback. `FUSE-RESERVATION-SPEND-PASS` identifies the passing write size.
 This tests FUSE owner loss on a singleton file-backed member, not hardware
 power loss or throughput.
+
+To compare two binaries, append `--compare-cli "$CANDIDATE_CLI"` to the
+Python invocation. The first binary creates and exports the grant once.
+Each binary then imports a separate, SHA-256-checked copy of that member.
+Allow space for three 96 MiB members. The test reports both synced prefixes
+before failing if either writer hit `ENOSPC`; a longer prefix is not a pass.
