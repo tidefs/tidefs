@@ -662,6 +662,14 @@ the sink to drain and return its grant, and verifies the old data before
 writing and verifying a new block. This checks an orderly source return,
 not recovery of a lost source or an unsettled SEND.
 
+Add `--zero-blocks local` on a build that can produce zeros from a fresh
+block witness, or `--zero-blocks peer` on the control build. The runner
+checks eight distinct cold zero blocks and counts peer traffic and
+connections. After the source returns its grant, a fresh zero block
+must succeed on the candidate and return `EIO` on the control. Both
+builds must refuse cold nonzero data. The separate `--minority-read`
+scenario checks that the reader refuses zero data without quorum.
+
 ## Request an orderly writer handoff
 
 ```sh

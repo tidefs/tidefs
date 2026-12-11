@@ -960,7 +960,11 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             [ "$result" = 0 ] || { cat /holder.log; fail 'minority refusal or exact recovery'; }
         elif [ "$mode" = read-source-return ]; then
             [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
-            consumer source-returned /dev/ublkb0 </dev/ttyS0 || { cat /holder.log; fail 'read after committed source return'; }
+            if [ -n "${zero_blocks:-}" ]; then
+                consumer source-returned /dev/ublkb0 "$zero_blocks" </dev/ttyS0 || { cat /holder.log; fail 'zero reads before or after source return'; }
+            else
+                consumer source-returned /dev/ublkb0 </dev/ttyS0 || { cat /holder.log; fail 'read after committed source return'; }
+            fi
         else
             consumer read "$socket" "$count" || { cat /holder.log; fail 'pre-handoff exact read'; }
             if [ "$mode" = read-issue-cut ]; then

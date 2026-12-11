@@ -320,6 +320,41 @@ fn witnessed_block_is_atomic_across_mismatch_and_recall() {
     );
     assert_eq!(dst, block);
 
+    let zero = refs.map(|r| {
+        encode_into(r.key, &vec![0; r.payload_len as usize], &mut [0; FRAME_BYTES]).unwrap()
+    });
+    let never_fetch = |_, _: &mut [u8]| -> Result<(), CacheReadError> {
+        panic!("a verified zero block needs no fetch")
+    };
+    PAYLOAD.set(Some((0, 0)));
+    let synthesized = cache
+        .prepare_witnessed_block(&h, o, zero, never_fetch)
+        .unwrap()
+        .publish_owned()
+        .unwrap();
+    assert_eq!(PAYLOAD.replace(None), Some((0, 0)));
+    assert_eq!(synthesized, [0; 4096]);
+
+    // A zero tail does not authorize synthesizing a nonzero head.
+    let mixed = [refs[0], zero[1]];
+    let mut fetched = Vec::new();
+    let mixed_reply = VolumeCache::default()
+        .prepare_witnessed_block(&h, o, mixed, |r, dst| {
+            fetched.push(r);
+            if r == zero[1] {
+                dst.fill(0);
+                Ok(())
+            } else {
+                fill(r, dst)
+            }
+        })
+        .unwrap()
+        .publish_owned()
+        .unwrap();
+    assert_eq!(fetched, mixed);
+    assert_eq!(mixed_reply[..MAX_PAYLOAD], block[..MAX_PAYLOAD]);
+    assert_eq!(mixed_reply[MAX_PAYLOAD..], [0; 4096 - MAX_PAYLOAD]);
+
     // At two slots the full block is resident. Shrink to one so only the
     // tail remains, then remove it while the head is fetched. The head's
     // miss must release the cache guard and the tail must be checked anew.
@@ -427,6 +462,8 @@ fn witnessed_block_is_atomic_across_mismatch_and_recall() {
     assert_eq!(during_fetch, Some((0, 0)));
     assert_eq!(after_publish, Some((1, 1)));
 
+    let zero_pending = cache.prepare_witnessed_block(&h, o, zero, never_fetch).unwrap();
+
     PAYLOAD.set(Some((0, 0)));
     let prepared = cache
         .prepare_witnessed_block(&h, o, refs, |r, dst| {
@@ -444,6 +481,7 @@ fn witnessed_block_is_atomic_across_mismatch_and_recall() {
     ));
     assert_eq!(PAYLOAD.replace(None), Some((0, 0)));
     assert_eq!(dst, [0x11; 4096]);
+    assert!(matches!(zero_pending.publish_owned(), Err(CacheReadError::Gate(GateError::Retired))));
     assert!(
         h.recall(&recall).unwrap().is_some(),
         "no work remains after attempted publication"
