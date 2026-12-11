@@ -26,6 +26,24 @@ static int replayable_member(int fd)
 
 static ssize_t read_at(int fd, void *buf, size_t count, off64_t offset)
 {
+    const char *arena = getenv("TIDEFS_TEST_REDO_ARENA_EIO");
+    const char *backup = getenv("TIDEFS_TEST_REDO_BACKUP_EIO");
+    static int arena_injected, backup_injected;
+    int *fault = NULL;
+    if (arena && !arena_injected && count == 4096 && offset == strtoll(arena, NULL, 10))
+        fault = &arena_injected;
+    if (backup && !backup_injected && count >= 4096 && offset == strtoll(backup, NULL, 10))
+        fault = &backup_injected;
+    if (fault && replayable_member(fd)) {
+        *fault = 1;
+        int console = open("/dev/console", O_WRONLY | O_CLOEXEC);
+        if (console < 0)
+            _exit(88);
+        dprintf(console, "\nINJECTED-REDO-READ-EIO %lld\n", (long long)offset);
+        close(console);
+        errno = EIO;
+        return -1;
+    }
     const char *target = getenv("TIDEFS_TEST_INTENT_READ_EIO");
     const char *second = getenv("TIDEFS_TEST_SECOND_READ_EIO");
     static int injected;

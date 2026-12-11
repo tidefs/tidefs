@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 
-def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_budget, native_replay_write, native_replay_prefix, replayable_media, replayable_prefix, reuse):
+def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_budget, native_replay_write, native_replay_prefix, replayable_media, replayable_redo, replayable_prefix, reuse):
     out = Path(tempfile.mkdtemp(prefix="pack-power-", dir=scratch)).resolve()
     print(f"Private disk images and console logs: {out}", flush=True)
     points = (
@@ -22,6 +22,8 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_bu
     if replayable_media:
         points = tuple(f"replayable-media-{side}" for side in (
             "primary", "backup", "both", "permanent", "vacant"))
+    if replayable_redo:
+        points = tuple(f"replayable-redo-{side}" for side in ("arena", "backup", "both"))
     if replayable_prefix:
         points = ("replayable-prefix",)
     if replayable_native:
@@ -99,6 +101,11 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_bu
                     marker = next((s for s in lines if s.startswith(f"COLD-CHECKED {point} ")), None)
                     if rc or not marker or "TEST-OK" not in lines:
                         raise RuntimeError("\n".join(lines[-30:]))
+                    if replayable_redo:
+                        injected = [line for line in lines if line.startswith("INJECTED-REDO-READ-EIO ")]
+                        count = 2 if point.endswith("-both") else 1
+                        if len(set(injected)) != count or len(injected) != count:
+                            raise RuntimeError(f"{point}: expected {count} exact fault locations, got {injected}")
                     if replayable_native:
                         if f"NATIVE-REFUSED-PENDING {digest}" not in lines:
                             raise RuntimeError("no native refusal for the exact pending base")
@@ -120,6 +127,7 @@ if __name__ == "__main__":
     profiles = p.add_mutually_exclusive_group()
     profiles.add_argument("--reuse", action="store_true", help="cut after a write allocates a root frame in a former pack source slot")
     profiles.add_argument("--replayable-media", action="store_true", help="cut after acknowledged intent, then inject cold intent read errors")
+    profiles.add_argument("--replayable-redo", action="store_true", help="cut after a sealed checkpoint, then inject cold redo payload read errors")
     profiles.add_argument("--replayable-prefix", action="store_true", help="lose a live intent mirror before another write, then cut and cold-recover")
     profiles.add_argument("--replayable-native", action="store_true", help="native refusal, ublk replay, then exact native read on the same member")
     profiles.add_argument("--replayable", action="store_true", help="cut before and during intent publication, after acknowledgment, and during checkpoint")

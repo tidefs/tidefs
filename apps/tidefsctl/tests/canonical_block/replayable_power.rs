@@ -57,7 +57,8 @@ fn assert_native_refusal(member: &File, digest: &str, writable: bool, errno: i32
 fn acknowledged_block_write() {
     let point = std::env::var("TIDEFS_TEST_PACK_POWER").unwrap();
     let media = point.strip_prefix("replayable-media-");
-    assert!(media.is_some() || matches!(
+    let redo = point.strip_prefix("replayable-redo-");
+    assert!(media.is_some() || redo.is_some() || matches!(
         point.as_str(),
         "replayable"
             | "replayable-native"
@@ -96,7 +97,7 @@ fn acknowledged_block_write() {
             println!("\nNATIVE-REFUSED-PENDING {digest}");
         }
         let reader = MemberReader::open(member, ID).unwrap();
-        let expected = if preack || seal_error {
+        let expected = if preack || seal_error || redo.is_some() {
             let view = reader.recover_pool(0).unwrap();
             assert_eq!(
                 blake3::Hash::from_bytes(view.stamp().digest)
@@ -122,6 +123,50 @@ fn acknowledged_block_write() {
         drop(reader);
         let mut export = export_command(member, VOL, expected, None);
         export.args(["--expected-root-digest", &digest]);
+        let mut redo_repair = None;
+        if let Some(side) = redo {
+            let rel = tidefs_canonical_frame::redo_layout::relative(base.generation);
+            let backup = MEMBER_BYTES - LABEL_AREA_BYTES + rel;
+            let raw = OpenOptions::new().read(true).write(true).open(member).unwrap();
+            let mut first = [0; 4096];
+            let mut second = [0; 4096];
+            raw.read_exact_at(&mut first, rel).unwrap();
+            raw.read_exact_at(&mut second, backup).unwrap();
+            assert_eq!(first, second);
+            let (desc, exact) = tidefs_canonical_frame::redo_wire::decode(
+                &first, &mut second, ID, MEMBER_BYTES - LABEL_AREA_BYTES, rel,
+                &|bytes: &[u8]| *blake3::hash(bytes).as_bytes(),
+            ).unwrap().unwrap();
+            assert_eq!(desc.generation, base.generation);
+            assert_eq!(exact, base.digest);
+            let row = tidefs_canonical_frame::redo_wire::rows(&first).unwrap()
+                .position(|(at, digest)| at == desc.refs[0].offset && digest == desc.refs[0].digest)
+                .expect("the checkpoint sealed the new catalog");
+            let arena = desc.refs[0].offset;
+            let body = backup + 4096;
+            let mirror_row = body + row as u64 * 4096;
+            let mut kept = [0; 4096];
+            raw.read_exact_at(&mut kept, mirror_row).unwrap();
+            assert_eq!(blake3::hash(&kept).as_bytes(), &desc.refs[0].digest);
+            export.env("LD_PRELOAD", "/cut-before-seal.so");
+            if matches!(side, "arena" | "both") {
+                export.env("TIDEFS_TEST_REDO_ARENA_EIO", arena.to_string());
+            }
+            if matches!(side, "backup" | "both") {
+                export.env("TIDEFS_TEST_REDO_BACKUP_EIO", body.to_string());
+            }
+            if side == "both" {
+                let before = fs::read(member).unwrap();
+                expect_refused(export, "Input/output error");
+                assert_eq!(fs::read(member).unwrap(), before);
+                println!("\nCOLD-CHECKED {point} refused generation={}", base.generation);
+                return;
+            }
+            let damaged = if side == "arena" { arena } else { mirror_row };
+            raw.write_all_at(&[0; 4096], damaged).unwrap();
+            raw.sync_all().unwrap();
+            redo_repair = Some((raw, damaged, kept));
+        }
         let mut repaired = None;
         if let Some(side) = media {
             let rel = tidefs_canonical_frame::intent_wire::position(
@@ -170,6 +215,12 @@ fn acknowledged_block_write() {
             }
         }
         let (server, dev, _) = ublk::wait_for_export(Server(export.spawn().unwrap()));
+        if let Some((raw, at, exact)) = redo_repair {
+            let mut observed = [0; 4096];
+            raw.read_exact_at(&mut observed, at).unwrap();
+            assert_eq!(observed, exact);
+            println!("COLD-REPAIRED-REDO {at}");
+        }
         if let Some((raw, at, mate)) = repaired {
             let mut observed = [0; 8192];
             raw.read_exact_at(&mut observed, at).unwrap();
@@ -180,7 +231,7 @@ fn acknowledged_block_write() {
         let mut output = Page([0; 4096]);
         io.read_exact_at(&mut output.0, 0).unwrap();
         assert_eq!(output.0, want);
-        if seal_error {
+        if seal_error || redo.is_some() {
             io.read_exact_at(&mut output.0, 4096).unwrap();
             assert_eq!(output.0, want);
             io.read_exact_at(&mut output.0, 8192).unwrap();
@@ -402,6 +453,22 @@ fn acknowledged_block_write() {
     );
     let counter = flushes(&sys);
     let dev = direct(&dev);
+    if redo.is_some() {
+        #[repr(align(4096))]
+        struct TwoPages([u8; 8192]);
+        // A wide write uses the sealed redo path, not the intent window.
+        let data = TwoPages([new[0]; 8192]);
+        assert_eq!(dev.write_at(&data.0, 0).unwrap(), data.0.len());
+        dev.sync_all().unwrap();
+        let mut check = TwoPages([0; 8192]);
+        dev.read_exact_at(&mut check.0, 0).unwrap();
+        assert_eq!(check.0, data.0);
+        assert_eq!(exact(generation + 1, 0), exact(generation + 1, MEMBER_BYTES - LABEL_AREA_BYTES));
+        println!("POWER-CUT {point} {}", exact(generation + 1, 0));
+        loop {
+            thread::park();
+        }
+    }
     let base = exact(generation, 0);
     assert_eq!(dev.write_at(&Page(new).0, 0).unwrap(), new.len());
     if prefix {
