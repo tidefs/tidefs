@@ -26474,12 +26474,8 @@ verified remote rescue on the same open device. Exact bytes survived
 detach and reopen. This checks request routing, not S3 throughput or
 cluster failover.
 
-**Taken — Pool cache delivery:** check whether a two-entry missing-pack
-hint avoids repeated range requests when two auxiliary packs return 404.
-Keep member verification, remote rescue, and mirror publication unchanged.
-
-**Shipped — prefer verified member data after a failed S3 connection.**
-An optional S3 range GET that returns HTTP 404 now prefers verified member
+**Shipped — prefer verified member data after a missing S3 pack.**
+An optional S3 range GET that returns HTTP 404 prefers verified member
 data for that exact pack, read view, and endpoint for up to five seconds.
 In the matched Linux ublk loopback test, four exact reads made one range
 request instead of four. Both builds still fetched a different pack from
@@ -26487,6 +26483,14 @@ the same endpoint and used the restored pack to rescue a damaged member
 frame. The hint supplies no bytes and does not change mirror publication or
 recovery. The test counts requests, not a latency or throughput gain.
 
+Each attachment now remembers up to two such pack hints. On the same
+Linux ublk fixture and signed loopback endpoint, eight exact alternating
+4 KiB reads across two missing packs made two range requests instead of
+eight. Both builds rescued a damaged member frame from a verified remote
+copy and reopened with exact data. This measures fault-path requests,
+not representative latency or throughput.
+
+**Shipped — prefer verified member data after a failed S3 connection.**
 A failed TCP connection to the optional range endpoint now starts the same
 five-second preference as a timeout or HTTP 503. If the member cannot verify
 the requested frame, the read can still probe the endpoint. Object checks,

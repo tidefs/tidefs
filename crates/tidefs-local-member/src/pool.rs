@@ -2080,7 +2080,7 @@ impl ReadOnlyVolume {
 pub struct AttachedVolume {
     remote_busy: std::sync::Weak<()>,
     remote_unavailable: Option<(std::sync::Weak<crate::S3Mirror>, std::time::Instant)>,
-    remote_missing: Option<volume_pack::MissingPack>,
+    remote_missing: [Option<volume_pack::MissingPack>; 2],
     remote_reads: (u64, u64),
     owner: LocalPool,
     packed: Option<PackedVolume>,
@@ -2223,7 +2223,7 @@ impl AttachedVolume {
                 pack_reads: (0, 0),
                 remote_busy: Default::default(),
                 remote_unavailable: None,
-                remote_missing: None,
+                remote_missing: Default::default(),
                 remote_reads: (0, 0),
             },
             geometry,

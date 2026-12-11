@@ -81,3 +81,15 @@ Definition wire t:=match t with Success=>"ok"|Partial=>"code == 206"|ExactSize=>
 Set Printing Width 1000000.
 Redirect "read_cut_guard" Eval vm_compute in (concat " && " (map cut required)).
 Redirect "read_get_guard" Eval vm_compute in (concat " && " (map wire checks)).
+
+(* Either of two recent 404 hints may change the ordering of candidates;
+   neither can make an unverified member frame eligible for publication. *)
+Definition recent_pair first second := first || second.
+Theorem either_recent_pack_prefers_a_verified_member first second :
+  first = true \/ second = true -> choose true true (recent_pair first second) true = Member.
+Proof. intros [-> | ->]; [reflexivity | destruct first; reflexivity]. Qed.
+Theorem neither_hint_disables_rescue first second :
+  choose true true (recent_pair first second) false = Probe.
+Proof. destruct first, second; reflexivity. Qed.
+Print Assumptions either_recent_pack_prefers_a_verified_member.
+Print Assumptions neither_hint_disables_rescue.

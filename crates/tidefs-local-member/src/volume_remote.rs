@@ -16,7 +16,7 @@ struct Probe {
     row: PackedFrame,
     remote: Arc<crate::S3Mirror>,
 }
-// Keep one hint, not an inventory. It cannot grant access or satisfy a read.
+// A hint cannot grant access or satisfy a read.
 #[derive(Clone)]
 pub(in super::super) struct MissingPack {
     cut: Weak<Cut>,
@@ -27,9 +27,13 @@ pub(in super::super) struct MissingPack {
 impl MissingPack {
     fn matches(&self, copy: &PackedVolume, remote: &Arc<crate::S3Mirror>, row: &PackedFrame) -> bool {
         Instant::now() < self.until
-            && self.cut.as_ptr() == Arc::as_ptr(&copy.cut)
+            && self.same(&copy.cut, remote, row.pack())
+    }
+
+    fn same(&self, cut: &Arc<Cut>, remote: &Arc<crate::S3Mirror>, pack: PackId) -> bool {
+        self.cut.as_ptr() == Arc::as_ptr(cut)
             && self.remote.as_ptr() == Arc::as_ptr(remote)
-            && self.pack == row.pack()
+            && self.pack == pack
     }
 }
 
@@ -50,7 +54,7 @@ impl AttachedVolume {
         });
         let missing = v.remote_missing.clone();
         let prefer_member = |copy: &PackedVolume, row: &PackedFrame| {
-            endpoint_unavailable || missing.as_ref().is_some_and(|hint| {
+            endpoint_unavailable || missing.iter().flatten().any(|hint| {
                 copy.remote.as_ref().is_some_and(|remote| hint.matches(copy, remote, row))
             })
         };
@@ -86,12 +90,19 @@ impl AttachedVolume {
                 None
             }
             Ok(RangeReply::Missing) => {
-                v.remote_missing = Some(MissingPack {
+                let pack = probe.row.pack();
+                // Move a repeated 404 to the front without displacing its
+                // neighbor. A new hint replaces only the older one.
+                let slot = v.remote_missing.iter().position(|hint| {
+                    hint.as_ref().is_some_and(|hint| hint.same(&probe.cut, &probe.remote, pack))
+                }).unwrap_or(1);
+                v.remote_missing[slot] = Some(MissingPack {
                     cut: Arc::downgrade(&probe.cut),
                     remote: Arc::downgrade(&probe.remote),
-                    pack: probe.row.pack(),
+                    pack,
                     until: Instant::now() + UNAVAILABLE_PREFERENCE,
                 });
+                v.remote_missing.swap(0, slot);
                 None
             }
             Err(_) => None,
