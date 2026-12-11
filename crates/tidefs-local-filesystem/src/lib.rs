@@ -1145,6 +1145,10 @@ const ROOT_DATASET_ID: [u8; 16] = [0u8; 16];
 const LOCAL_RECLAIM_BATCH: usize = 1024;
 const MOUNTED_RECLAIM_DEBT_THRESHOLD: usize = 1024;
 const MOUNTED_RECLAIM_COMMIT_SLICE: usize = 32;
+// Bound cold checks separately from the number of eligible retirement keys.
+const SOFT_RECLAIM_STRICT_CHECKS: usize = 16;
+const SOFT_RECLAIM_MANIFEST_ENTRIES: u64 = 4096;
+const SOFT_RECLAIM_CATALOG_ENTRIES: usize = 16;
 const DEFAULT_DEVELOPMENT_DEVICE_DIR: &str = ".tidefs-devices";
 const DEFAULT_DEVELOPMENT_DEVICE_IMAGE: &str = "data0.img";
 pub const DEFAULT_LOCAL_FILESYSTEM_DEVELOPMENT_DEVICE_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
@@ -7638,14 +7642,35 @@ impl PoolDatasetOwner {
     }
 
     fn collect_canonical_reclaim_protected_keys(&mut self) -> Result<HashSet<ObjectKey>> {
+        self.collect_canonical_reclaim_with_limit(false)?.ok_or(FileSystemError::CorruptState {
+            reason: "unbounded reclaim protection exhausted its checks",
+        })
+    }
+
+    fn collect_canonical_reclaim_with_limit(
+        &mut self,
+        bounded: bool,
+    ) -> Result<Option<HashSet<ObjectKey>>> {
+        if bounded && (self.dataset_catalog().len() > SOFT_RECLAIM_CATALOG_ENTRIES
+            || self.filesystem.state.snapshots.len() > SOFT_RECLAIM_CATALOG_ENTRIES)
+        {
+            return Ok(None);
+        }
         let keyspace = self.object_keyspace();
         let result = self.canonical_reclaim_roots().and_then(|roots| {
+            // All manifests below this aggregate row bound fit inline.
+            if bounded && roots.iter().fold(0_u64, |sum, root|
+                sum.saturating_add(root.manifest_entry_count)) > SOFT_RECLAIM_MANIFEST_ENTRIES
+            {
+                return Ok(None);
+            }
             recovery::collect_canonical_reclaim_keys(
                 self.store.pool(),
                 keyspace,
                 &roots,
                 self.filesystem.root_authentication_key,
                 &mut self.filesystem.idle_reclaim_evidence,
+                if bounded { SOFT_RECLAIM_STRICT_CHECKS } else { usize::MAX },
             )
         });
         if result.is_err() {
@@ -7724,9 +7749,9 @@ impl PoolDatasetOwner {
         }
         let start = Instant::now();
         let walk = plan.current_walk.as_mut().expect("opened above");
-        let mut checked = 0;
+        let mut strict_checks = max_checks;
         let mut visits = 0;
-        while checked < max_checks
+        while strict_checks != 0
             && visits < max_visits
             && start.elapsed() < max_check_time
         {
@@ -7734,15 +7759,14 @@ impl PoolDatasetOwner {
                 self.store.pool(),
                 &mut plan.keys,
                 &mut self.filesystem.idle_reclaim_evidence,
+                &mut strict_checks,
             )? {
-                None => {
+                recovery::ReclaimEdge::Deferred => break,
+                recovery::ReclaimEdge::End => {
                     plan.current_walk = None;
                     break;
                 }
-                Some(read) => {
-                    checked += usize::from(read);
-                    visits += 1;
-                }
+                recovery::ReclaimEdge::Visited => visits += 1,
             }
         }
         Ok(visits)
@@ -8740,16 +8764,33 @@ impl PoolDatasetOwner {
     /// (e.g. after commits, on a timer, or from the embedding application)
     /// to keep background work progressing.
     pub fn tick_background_services(&mut self) -> Result<()> {
-        self.tick_background_services_with_reclaim(LOCAL_RECLAIM_BATCH)
+        self.tick_background_services_with_reclaim(LOCAL_RECLAIM_BATCH, false)
     }
 
-    fn tick_background_services_with_reclaim(&mut self, reclaim_limit: usize) -> Result<()> {
+    fn tick_background_services_with_reclaim(
+        &mut self,
+        mut reclaim_limit: usize,
+        bounded: bool,
+    ) -> Result<()> {
         self.ensure_mutation_allowed("run background mutation services")?;
         // Process deferred rewrite extent trims: promote old extent keys to
         // the reclaim queue once their replacement receipt is durable.
         // INTENT: rewrite-path extent trimming with receipt durability gating (issue #377)
         let deferred_before = self.filesystem.deferred_rewrite_trims.len();
         self.process_deferred_rewrite_trims()?;
+        let mut protection = None;
+        if bounded {
+            protection = match self.collect_canonical_reclaim_with_limit(true) {
+                Ok(protection) => protection,
+                Err(error) => {
+                    eprintln!("background-services: root reclaim protection is uncertain; keeping local entries pending: {error}");
+                    None
+                }
+            };
+            if protection.is_none() {
+                reclaim_limit = 0;
+            }
+        }
         if reclaim_limit == 0 && self.filesystem.deferred_rewrite_trims.len() < deferred_before {
             // Promotion happens after publication. Do not lose the promoted
             // obligations if the owner dies before the idle consumer runs.
@@ -8763,7 +8804,9 @@ impl PoolDatasetOwner {
         // authenticated filesystem root, which the current queue does not
         // persist.
         if reclaim_limit != 0 {
-            self.drain_local_reclaim_queue_with_limit(reclaim_limit, self.idle_reclaim, None, false)?;
+            self.drain_local_reclaim_queue_with_limit(
+                reclaim_limit, self.idle_reclaim, protection.as_ref(), false,
+            )?;
         }
 
         // --- Duty 3: dispatch pending scrub-triggered repairs ---
@@ -17701,7 +17744,15 @@ impl PoolDatasetOwner {
         } else {
             LOCAL_RECLAIM_BATCH
         };
-        self.tick_background_services_with_reclaim(reclaim_limit)?;
+        let bounded = reclaim_limit == MOUNTED_RECLAIM_COMMIT_SLICE
+            && checkpoint_retirement_enabled(self.store.pool())
+            && !self.store.pool().has_raw_checkpoint_work_for_files()
+            && self.store.pool().raw_data_append_credit().ok().flatten().is_some_and(|credit| {
+                // Advisory scheduling threshold, not a quote or admission
+                // to append. Keep the existing path near tail exhaustion.
+                credit > 16 * 1024 * 1024
+            });
+        self.tick_background_services_with_reclaim(reclaim_limit, bounded)?;
 
         // ── Intent log trimming after commit ───────────────────────────
         // Trim flushed entries from the intent log: after a successful
@@ -21389,6 +21440,50 @@ mod orphan_index_integration_tests {
     #[test]
     fn rotating_mirror_handoff_checks_held_roots_after_a_receipt_changes() {
         rotating_raw_handoff_checks_held_roots(2);
+    }
+
+    #[test]
+    fn soft_reclaim_budget_exhaustion_keeps_durable_debt() {
+        let root = tempfile::tempdir().unwrap();
+        let member = root.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(512 << 20).unwrap();
+        let mut fs = LocalFileSystem::open_with_block_devices(
+            root.path(), &[member], StoreOptions::default(), RootAuthenticationKey::demo_key(),
+        ).unwrap();
+        fs.stop_background_scheduler();
+        fs.enable_idle_reclaim();
+        let size = content_chunk_size() as usize * (SOFT_RECLAIM_STRICT_CHECKS + 2);
+        let original = vec![0x51; size];
+        fs.create_file("/keep", 0o644).unwrap();
+        fs.replace_file("/keep", &original).unwrap();
+        fs.sync_all().unwrap();
+        fs.create_snapshot("hold").unwrap();
+
+        let candidate = ObjectKey::from_name(b"soft-reclaim-budget-candidate");
+        let key = ReclaimObjectKey(*candidate.as_bytes());
+        fs.store.pool_mut().put(DeviceIoClass::Data, candidate, b"retire").unwrap();
+        fs.filesystem.reclaim_queue.lock().unwrap().insert(ReclaimQueueEntry::new(
+            key, -1, ReclaimQueueFamily::Extent,
+        ));
+        fs.persist_local_reclaim_queue(true).unwrap();
+        fs.filesystem.idle_reclaim_evidence.clear();
+        fs.tick_background_services_with_reclaim(MOUNTED_RECLAIM_COMMIT_SLICE, true).unwrap();
+
+        assert!(fs.store.pool().get_with_current_receipt(DeviceIoClass::Data, candidate).unwrap().is_some());
+        let debt = reclaim_persistence::load(&fs.store, fs.object_keyspace()).unwrap();
+        assert!(debt.entries().iter().any(|(queued, _)| *queued == key));
+
+        // Check the remaining graph in the idle lane, then let its existing
+        // handoff consume the same durable entry.
+        prepared_idle_reclaim_keys(&mut fs);
+        for _ in 0..8 {
+            fs.drain_idle_reclaim(16).unwrap();
+            if fs.store.pool().get_with_current_receipt(DeviceIoClass::Data, candidate).unwrap().is_none() {
+                break;
+            }
+        }
+        assert!(fs.store.pool().get_with_current_receipt(DeviceIoClass::Data, candidate).unwrap().is_none());
+        assert_eq!(fs.read_file("/keep").unwrap(), original);
     }
 
     fn rotating_raw_handoff_checks_held_roots(copies: u8) {

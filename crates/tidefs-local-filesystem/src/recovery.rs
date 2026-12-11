@@ -1790,7 +1790,8 @@ impl ReclaimEntryEvidence {
         entry: &TransactionManifestEntry,
         root: &RootCommitRecord,
         keyspace: FilesystemObjectKeyspace,
-    ) -> Result<(Option<[ObjectKey; 2]>, bool)> {
+        strict_checks: &mut usize,
+    ) -> Result<Option<Option<[ObjectKey; 2]>>> {
         let identity = Self::entry_class(entry.role)
             .filter(|_| entry.object_key != keyspace.transaction_superblock(root.transaction_id))
             .and_then(|class| pool.raw_protection_identity(class, entry.object_key));
@@ -1804,10 +1805,15 @@ impl ReclaimEntryEvidence {
                         pool.raw_protection_identity(DeviceIoClass::Data, keys[0]).as_ref() == Some(canonical)
                     })
                 {
-                    return Ok((prior.dedup.as_ref().map(|(keys, _)| *keys), false));
+                    return Ok(Some(prior.dedup.as_ref().map(|(keys, _)| *keys)));
                 }
             }
         }
+        let Some(remaining) = strict_checks.checked_sub(1) else {
+            return Ok(None);
+        };
+        // Debit before the first receipt read, not after it returns.
+        *strict_checks = remaining;
         validate_pool_transaction_metadata_entry_with(entry, root, keyspace, |key, reason| {
             if pool.has_complete_raw_protection_mirror() {
                 // Reclaim's reusable evidence covers both target slots.
@@ -1828,8 +1834,7 @@ impl ReclaimEntryEvidence {
                 self.remember(keyspace, entry, identity, dedup);
             }
         }
-        // Conservatively charge all uncached work, including structural checks.
-        Ok((dependencies, true))
+        Ok(Some(dependencies))
     }
 }
 
@@ -1840,6 +1845,12 @@ pub(crate) struct CanonicalReclaimWalk {
     root: RootCommitRecord,
     keyspace: FilesystemObjectKeyspace,
     entries: std::vec::IntoIter<TransactionManifestEntry>,
+}
+
+pub(crate) enum ReclaimEdge {
+    End,
+    Deferred,
+    Visited,
 }
 
 impl CanonicalReclaimWalk {
@@ -1868,22 +1879,29 @@ impl CanonicalReclaimWalk {
     }
 
     /// Check one edge. A cache miss consumes the strict-check budget;
-    /// every edge consumes the visit budget. `None` means the manifest ended.
+    /// every edge consumes the caller's visit budget. Deferral does not
+    /// consume the unchecked edge or make a partial walk usable.
     pub(crate) fn advance(
         &mut self,
         pool: &Pool,
         keys: &mut HashSet<ObjectKey>,
         evidence: &mut ReclaimEntryEvidence,
-    ) -> Result<Option<bool>> {
-        let Some(entry) = self.entries.next() else {
-            return Ok(None);
+        strict_checks: &mut usize,
+    ) -> Result<ReclaimEdge> {
+        let Some(entry) = self.entries.as_slice().first() else {
+            return Ok(ReclaimEdge::End);
         };
-        let (dependencies, read) = evidence.observe(pool, &entry, &self.root, self.keyspace)?;
+        let Some(dependencies) =
+            evidence.observe(pool, entry, &self.root, self.keyspace, strict_checks)?
+        else {
+            return Ok(ReclaimEdge::Deferred);
+        };
         if let Some(dependencies) = dependencies {
             keys.extend(dependencies);
         }
         keys.insert(entry.object_key);
-        Ok(Some(read))
+        self.entries.next();
+        Ok(ReclaimEdge::Visited)
     }
 }
 
@@ -1893,7 +1911,8 @@ pub(crate) fn collect_canonical_reclaim_keys(
     roots: &[CommittedRootSummary],
     authentication_key: RootAuthenticationKey,
     evidence: &mut ReclaimEntryEvidence,
-) -> Result<HashSet<ObjectKey>> {
+    mut strict_checks: usize,
+) -> Result<Option<HashSet<ObjectKey>>> {
     let mut keys = HashSet::new();
     for root in roots {
         let mut walk = CanonicalReclaimWalk::begin(
@@ -1903,9 +1922,15 @@ pub(crate) fn collect_canonical_reclaim_keys(
             authentication_key,
             &mut keys,
         )?;
-        while walk.advance(pool, &mut keys, evidence)?.is_some() {}
+        loop {
+            match walk.advance(pool, &mut keys, evidence, &mut strict_checks)? {
+                ReclaimEdge::End => break,
+                ReclaimEdge::Deferred => return Ok(None),
+                ReclaimEdge::Visited => {}
+            }
+        }
     }
-    Ok(keys)
+    Ok(Some(keys))
 }
 
 fn plan_root_retention_source<S: CommittedRootRecoverySource>(
@@ -6988,19 +7013,20 @@ mod receipt_validation_tests {
             root_authentication: None,
         };
         let dependencies = Some([canonical, refcount]);
-        assert_eq!(evidence.observe(&pool, &entry, &root, keyspace).unwrap(), (dependencies, true));
+        assert_eq!(evidence.observe(&pool, &entry, &root, keyspace, &mut 1).unwrap(), Some(dependencies));
         root.transaction_id += 1;
-        assert_eq!(evidence.observe(&pool, &entry, &root, keyspace).unwrap(), (dependencies, false));
+        assert_eq!(evidence.observe(&pool, &entry, &root, keyspace, &mut 0).unwrap(), Some(dependencies));
 
         // The redirect is still exact, but a durably receipted replacement at
         // its canonical key is not the fingerprint named by that redirect.
         pool.put(DeviceIoClass::Data, canonical, &encode(b"unrelated payload")).unwrap();
+        assert_eq!(evidence.observe(&pool, &entry, &root, keyspace, &mut 0).unwrap(), None);
         assert!(matches!(
-            evidence.observe(&pool, &entry, &root, keyspace),
+            evidence.observe(&pool, &entry, &root, keyspace, &mut 1),
             Err(FileSystemError::CorruptState { reason: "canonical retention dedup object identity mismatch" })
         ));
         pool.put(DeviceIoClass::Data, canonical, &chunk).unwrap();
-        assert_eq!(evidence.observe(&pool, &entry, &root, keyspace).unwrap(), (dependencies, true));
+        assert_eq!(evidence.observe(&pool, &entry, &root, keyspace, &mut 1).unwrap(), Some(dependencies));
     }
 
     #[test]
@@ -7145,17 +7171,17 @@ mod receipt_validation_tests {
                 && fs.filesystem.idle_reclaim_evidence.entries.contains_key(&entry.object_key)
         }).expect("publication provides exact reclaim evidence without a prior walk").clone();
         let evidence = &mut fs.filesystem.idle_reclaim_evidence;
-        assert_eq!(evidence.observe(fs.store.pool(), &entry, &root, keyspace).unwrap(), (None, false));
+        assert_eq!(evidence.observe(fs.store.pool(), &entry, &root, keyspace, &mut 0).unwrap(), Some(None));
         let valid = fs.store.pool().get_requiring_placement_receipt(DeviceIoClass::Metadata, entry.object_key)
             .unwrap().unwrap();
         fs.store.pool_mut().put(DeviceIoClass::Metadata, entry.object_key, b"different sealed metadata").unwrap();
         assert!(matches!(
-            evidence.observe(fs.store.pool(), &entry, &root, keyspace),
+            evidence.observe(fs.store.pool(), &entry, &root, keyspace, &mut 1),
             Err(FileSystemError::CorruptState { reason: "canonical manifest metadata object checksum mismatch" })
         ));
         fs.store.pool_mut().put(DeviceIoClass::Metadata, entry.object_key, &valid).unwrap();
-        assert_eq!(evidence.observe(fs.store.pool(), &entry, &root, keyspace).unwrap(), (None, true));
-        assert_eq!(evidence.observe(fs.store.pool(), &entry, &root, keyspace).unwrap(), (None, false));
+        assert_eq!(evidence.observe(fs.store.pool(), &entry, &root, keyspace, &mut 1).unwrap(), Some(None));
+        assert_eq!(evidence.observe(fs.store.pool(), &entry, &root, keyspace, &mut 0).unwrap(), Some(None));
     }
 
     #[test]
