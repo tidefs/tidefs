@@ -20998,6 +20998,12 @@ verified remote rescue on the same open device. Exact bytes survived
 detach and reopen. This checks request routing, not S3 throughput or
 cluster failover.
 
+**Taken — live-packs delivery agent, bounded mirror overflow recovery.**
+Retry packs omitted from the eight-receipt queue after a gateway outage
+without adding retained receipts or waiting to install the local map.
+Use only the original installed cut. Test more than eight packs over
+real ublk and signed S3, with no new write to trigger remote repair.
+
 The optional canonical pack mirror retains at most eight failed receipts
 for retry per worker. The initial uploads and local pack installation still
 run when the queue is full. Detach diagnostics report omitted retries. In
