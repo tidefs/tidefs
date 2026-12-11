@@ -11456,6 +11456,10 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
+**Taken — snajpagent, prepare the live install before signed rebake selection.**
+Use the signed filesystem acceptance path to separate fallible install
+admission from the durable selector. Keep mounted dispatch disabled.
+
 **Signed rebake cancellation keeps the live pin through member read completion.**
 In two Linux loop-device runs, the signed validation worker held the
 exact staged-root read at the positioned I/O boundary. Cancellation did
