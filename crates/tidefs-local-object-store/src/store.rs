@@ -273,6 +273,10 @@ mod raw_member_wire;
 mod raw_receipt_selection;
 use blake3;
 mod raw_receipt_wire;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use raw_receipt_wire::{
+    LEN as RAW_RECEIPT_SELECTOR_LEN, OFFSETS as RAW_RECEIPT_SELECTOR_OFFSETS,
+};
 mod raw_span;
 mod raw_span_wire;
 #[cfg(all(test, target_os = "linux"))]

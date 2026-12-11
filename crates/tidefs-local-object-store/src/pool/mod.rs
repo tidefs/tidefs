@@ -2035,6 +2035,8 @@ enum CanonicalWriteStart<'a> {
     SerialMember(&'a mut bool),
 }
 
+const MAX_SHARED_PREPARE_BYTES: u64 = 256 * 1024;
+
 struct SharedCheckpoint<'a> {
     root: RootAppendPlan,
     inventory_owns_mirror_predecessor: bool,
@@ -7632,12 +7634,18 @@ impl Pool {
         payload: &[u8],
         receipt: &mut PlacementReceipt,
         predecessor: Option<&PlacementReceipt>,
+        seal_witness_with_prepare: bool,
     ) -> Result<StoredObject> {
         let encoded = self.prepare_single_raw_checkpoint(receipt, predecessor)?;
         self.devices[0].begin_prepublication_append_batch();
         let result = (|| {
             let (object, birth) = self.append_raw_checkpoint(0, payload, receipt, &encoded)?;
-            self.devices[0].store_mut().sync_raw_checkpoint_prepare()?;
+            let store = self.devices[0].store_mut();
+            if seal_witness_with_prepare {
+                store.sync_raw_checkpoint_with_receipt_witness(birth, &encoded)?;
+            } else {
+                store.sync_raw_checkpoint_prepare()?;
+            }
             self.select_single_raw_checkpoint(payload, receipt, &encoded, birth)?;
             Ok(object)
         })();
@@ -7842,7 +7850,7 @@ impl Pool {
             && self.devices[0].store().can_batch_raw_checkpoint_prepare()
             && (checkpoint.is_some() || self.has_unselected_canonical_genesis(IoClass::Data, key, indices))
         {
-            return self.publish_single_raw_checkpoint(payload, receipt, checkpoint);
+            return self.publish_single_raw_checkpoint(payload, receipt, checkpoint, false);
         }
         let mut previous_payloads = Vec::with_capacity(target_indices.len());
         let virgin = checkpoint.is_none()
@@ -10305,13 +10313,25 @@ impl Pool {
                 reason: "encoded canonical root size differs from its append plan",
             });
         }
-        let placement = plan.placement.ok_or(StoreError::InvalidOptions {
+        let mut placement = plan.placement.ok_or(StoreError::InvalidOptions {
             reason: "canonical root append plan lost its placement",
         })?;
         let first_birth = self.direct_raw_dependency_frontier();
         match write_start {
             CanonicalWriteStart::RootAppend(started) => *started = true,
-            CanonicalWriteStart::SerialMember(started) => debug_assert!(*started),
+            CanonicalWriteStart::SerialMember(started) => {
+                debug_assert!(*started);
+                // The dependency seal may have drained ordinary Store work.
+                // Check the resulting range before spending the generation.
+                if self.can_seal_serial_replacement_witness(&placement, len)? {
+                    placement.generation = self.allocate_placement_receipt_generation()?;
+                    placement.payload_digest = digest32(&bytes);
+                    self.publish_single_raw_checkpoint(
+                        &bytes, &mut placement, plan.predecessor.as_ref(), true,
+                    )?;
+                    return Ok(first_birth);
+                }
+            }
         }
         self.put_planned_pool_wide(
             IoClass::Data,
@@ -10325,13 +10345,34 @@ impl Pool {
         Ok(first_birth)
     }
 
+    fn can_seal_serial_replacement_witness(
+        &self, receipt: &PlacementReceipt, len: usize,
+    ) -> Result<bool> {
+        // The singleton inventory owns retirement here; there is no label,
+        // deletion, or other member work for the ordinary publisher to do.
+        if self.persisted_label_epoch != Some(self.placement_epoch)
+            || !self.pending_deletions.is_empty()
+            || !self.has_reserved_replacement_generation()
+            || !self.has_single_raw_checkpoint_inventory()
+            || !self.has_complete_raw_canonical_roster(IoClass::Data, receipt.object_key, &[0])
+            || !matches!(receipt.targets.as_slice(), [target] if self.resolve_receipt_target(target) == Some(0))
+        {
+            return Ok(false);
+        }
+        let store = self.devices[0].store();
+        let bytes = store.payload_append_cost(len as u64)
+            .saturating_add(self.placement_receipt_record_bytes()?);
+        Ok(bytes <= MAX_SHARED_PREPARE_BYTES && store.can_share_raw_checkpoint_prefix(bytes))
+    }
+
     /// Publish a replacement on a healthy raw singleton only if the exact
     /// captured canonical receipt is still selected. A stale result runs no
     /// encoder, append, or barrier. On selection, the caller must finish
     /// the Pool barrier unless the fresh selector already covered it.
     /// Selection never extends the durable receipt-generation reservation.
     /// The first authority check admits only a bounded live raw pair.
-    /// Later publication checks and ordinary recovery are unchanged.
+    /// An eligible prepare seals its witness with the records. The serial
+    /// path otherwise keeps the ordinary publisher and recovery rules.
     /// `member_write_started` marks the first possible member write, including
     /// the dependency tail. Errors after that point require reopen.
     ///
@@ -10484,7 +10525,6 @@ impl Pool {
         // Bound both the positioned append and its post-barrier readback,
         // including framing and ordinary placement receipts. Larger requests
         // must not force a new split or change ordinary write admission.
-        const MAX_SHARED_PREPARE_BYTES: u64 = 256 * 1024;
         let key = Self::canonical_root_key();
         let mirror = self.has_complete_raw_protection_mirror();
         let indices: &[usize] = if mirror { &[0, 1] } else { &[0] };
@@ -32710,6 +32750,65 @@ mod tests {
 
         let recovered = Pool::open_read_only_existing(config, properties, &options).unwrap();
         assert_eq!(recovered.get_with_current_receipt(IoClass::Data, root).unwrap(), Some(prior));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn serial_replacement_seals_witness_before_activating_normal_selectors() {
+        use crate::store::{RAW_RECEIPT_SELECTOR_LEN as LEN, RAW_RECEIPT_SELECTOR_OFFSETS as SLOTS};
+        use std::os::unix::fs::FileExt;
+
+        for stop_before_activation in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = single_regular_file_pool_config(dir.path());
+            let properties = PoolProperties::default();
+            let options = StoreOptions::default();
+            let root = Pool::canonical_root_key();
+            let file = fs::OpenOptions::new().read(true).write(true)
+                .open(&config.devices[0].path).unwrap();
+            let read_slots = || SLOTS.map(|at| {
+                let mut bytes = [0; LEN];
+                file.read_exact_at(&mut bytes, at).unwrap();
+                bytes
+            });
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            pool.put(IoClass::Data, root, b"predecessor").unwrap();
+            pool.sync_all().unwrap();
+            let prior = pool.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap();
+            let before = read_slots();
+            assert_eq!(before, [before[0]; 3]);
+
+            pool.fail_placement_receipt_verification_once = stop_before_activation;
+            let mut started = false;
+            let result = pool.replace_canonical_root_if_current(&prior.1, 9, 0, &mut started,
+                |_| b"successor".to_vec());
+            assert!(started);
+            let after = read_slots();
+            assert_ne!(after[2], before[2]);
+            let expected = if stop_before_activation {
+                assert_invalid_options_reason_contains(result, "test fault: placement receipt verification failed");
+                assert!(pool.mutation_requires_reopen());
+                assert_eq!(after[..2], before[..2]);
+                prior
+            } else {
+                assert_eq!(result.unwrap(), CanonicalRootReplacement::Selected { pool_barrier_complete: true });
+                assert_eq!(after, [after[2]; 3]);
+                let selected = pool.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap();
+                assert_eq!(selected.0, b"successor");
+                selected
+            };
+            drop(pool);
+
+            if !stop_before_activation {
+                // Simulate joint loss of the normal slots; this is not a power cut.
+                for slot in &SLOTS[..2] {
+                    file.write_all_at(&[0; LEN], *slot).unwrap();
+                }
+                file.sync_data().unwrap();
+            }
+            let recovered = Pool::open_read_only_existing(config, properties, &options).unwrap();
+            assert_eq!(recovered.get_with_current_receipt(IoClass::Data, root).unwrap(), Some(expected));
+        }
     }
 
     #[test]

@@ -6,14 +6,14 @@ Import ListNotations.
    parent and successor bytes. The executor supplies verified completions;
    this model does not authenticate bytes or model the medium. The entire
    dependency seal is one phase here, not one submission. *)
-Inductive step := DependencySeal | PrepareWrite | PrepareBarrier | VerifyPreparedPair
-  | VerifyPriorSelectors | WitnessWrite | FirstWrite | FirstBarrier | FirstReadback
-  | WitnessReadback | SecondWrite | SecondBarrier | VerifyAllSelectors | VerifySelectedReceipt
+Inductive step := DependencySeal | VerifyPriorSelectors | WitnessWrite | PrepareWrite
+  | PrepareBarrier | WitnessReadback | VerifyPreparedPair | ReverifyActivationAuthority
+  | FirstWrite | SecondWrite | ActivationBarrier | VerifyAllSelectors | VerifySelectedReceipt
   | FinalSeal.
 
-Definition order := [DependencySeal; PrepareWrite; PrepareBarrier; VerifyPreparedPair;
-  VerifyPriorSelectors; WitnessWrite; FirstWrite; FirstBarrier; FirstReadback;
-  WitnessReadback; SecondWrite; SecondBarrier; VerifyAllSelectors; VerifySelectedReceipt; FinalSeal].
+Definition order := [DependencySeal; VerifyPriorSelectors; WitnessWrite; PrepareWrite;
+  PrepareBarrier; WitnessReadback; VerifyPreparedPair; ReverifyActivationAuthority;
+  FirstWrite; SecondWrite; ActivationBarrier; VerifyAllSelectors; VerifySelectedReceipt; FinalSeal].
 
 Definition step_eq (a b : step) : {a = b} + {a <> b}.
 Proof. decide equality. Defined.
@@ -89,19 +89,18 @@ Definition succeed s :=
   | x => x
   end.
 
-Example no_ack_after_first_copy_readback :
-  let state := Nat.iter 9 succeed (start true) in
-  ack true state = Ready [DependencySeal; PrepareWrite; PrepareBarrier; VerifyPreparedPair;
-                     VerifyPriorSelectors; WitnessWrite; FirstWrite; FirstBarrier; FirstReadback].
+Example no_ack_after_both_normal_writes :
+  let state := Nat.iter 10 succeed (start true) in
+  ack true state = Ready (firstn 10 order).
 Proof. reflexivity. Qed.
 
 Example second_copy_cannot_replace_witness_readback :
-  let pending := issue (Nat.iter 9 succeed (start true)) in
+  let pending := issue (Nat.iter 5 succeed (start true)) in
   collect pending true SecondWrite true = pending.
 Proof. reflexivity. Qed.
 
 Example second_copy_failure_requires_recovery :
-  collect (issue (Nat.iter 10 succeed (start true))) true SecondWrite false = Uncertain.
+  collect (issue (Nat.iter 9 succeed (start true))) true SecondWrite false = Uncertain.
 Proof. reflexivity. Qed.
 
 Example full_control_acknowledges :
