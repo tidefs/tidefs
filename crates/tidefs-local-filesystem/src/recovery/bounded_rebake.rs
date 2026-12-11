@@ -22,7 +22,16 @@ pub(crate) struct Grant {
     pub final_read: ReplacementReadCredit,
 }
 
+/// Assigned once at source capture. The signed path moves these balances
+/// between phases; the accepting owner cannot add or replace them.
+pub(crate) struct MoveCredit {
+    pub reads: Grant,
+    pub staging: ReplacementCommitCredit,
+    pub commit: ReplacementCommitCredit,
+}
+
 pub(crate) struct StagedChunkMove {
+    credit: MoveCredit,
     captured: Arc<FilesystemRootReplacement>,
     source: DatasetRootRef,
     predecessor: PredecessorRows,
@@ -48,6 +57,7 @@ struct PredecessorRows {
 /// A read-only view of the selected source. The transport takes a pin for
 /// each pair; no owner guard or append authority crosses the handoff.
 pub(crate) struct ExactChunkSource {
+    credit: MoveCredit,
     captured: Arc<FilesystemRootReplacement>,
     source: DatasetRootRef,
     transport: ReplacementReadSource,
@@ -56,6 +66,7 @@ pub(crate) struct ExactChunkSource {
 /// One copy derived from the exact capture and the worker's observed births.
 /// The result is not publication authority and cannot be rebound to a retry.
 pub(crate) struct PreparedChunkMove {
+    credit: MoveCredit,
     captured: Arc<FilesystemRootReplacement>,
     source: DatasetRootRef,
     evidence: Vec<(ObjectKey, RawReceiptIdentity)>,
@@ -69,12 +80,12 @@ pub(crate) struct PreparedChunkMove {
 }
 
 impl ExactChunkSource {
-    pub(crate) fn capture(runtime: &PoolRuntime, captured: &Arc<FilesystemRootReplacement>) -> Result<Self> {
+    pub(crate) fn capture(runtime: &PoolRuntime, captured: &Arc<FilesystemRootReplacement>, credit: MoveCredit) -> Result<Self> {
         let source = runtime.filesystem_replacement_source(captured)
             .ok_or_else(|| refuse("rebake source capture is stale or foreign"))?;
         let transport = runtime.pool().replacement_read_source()?
             .ok_or_else(|| refuse("detached rebake source unavailable"))?;
-        Ok(Self { captured: Arc::clone(captured), source, transport })
+        Ok(Self { credit, captured: Arc::clone(captured), source, transport })
     }
 
     pub(crate) fn prepare(
@@ -82,12 +93,12 @@ impl ExactChunkSource {
         auth: RootAuthenticationKey,
         source_inode: (&InodeRecord, ObjectKey),
         chunk_index: u64,
-        grant: &mut Grant,
         cancelled: &AtomicBool,
     ) -> Result<PreparedChunkMove> {
         use TransactionManifestObjectRole::*;
 
-        let Self { captured, source, transport } = self;
+        let Self { captured, source, transport, mut credit } = self;
+        let grant = &mut credit.reads;
         let (inode, inode_key) = source_inode;
         if inode.kind() != NodeKind::File {
             return Err(refuse("rebake source is not a regular file"));
@@ -199,15 +210,19 @@ impl ExactChunkSource {
             .ok_or_else(|| refuse("rebake data version exhausted"))?;
         let encoded = encode_content_chunk(&next, chunk_index, &decoded.bytes, &ContentCompressionPolicy::off())?;
         Ok(PreparedChunkMove {
-            captured, source, evidence, predecessor, layout, old_key, old_receipt: receipt, encoded,
+            credit, captured, source, evidence, predecessor, layout, old_key, old_receipt: receipt, encoded,
             inode: next, chunk_index,
         })
     }
 }
 
 impl PreparedChunkMove {
-    pub(crate) fn seal(self, runtime: &mut PoolRuntime, staging_credit: &mut ReplacementCommitCredit) -> Result<StagedChunkMove> {
-        let Self { captured, source, evidence, mut predecessor, mut layout, old_key, old_receipt, encoded,
+    pub(crate) fn remaining_reads(&self) -> Grant {
+        self.credit.reads
+    }
+
+    pub(crate) fn seal(self, runtime: &mut PoolRuntime) -> Result<StagedChunkMove> {
+        let Self { mut credit, captured, source, evidence, mut predecessor, mut layout, old_key, old_receipt, encoded,
             inode, chunk_index } = self;
         if runtime.filesystem_replacement_source(&captured) != Some(source) {
             return Err(refuse("rebake source capture is stale or foreign"));
@@ -222,7 +237,7 @@ impl PreparedChunkMove {
         let layout_key = keyspace.content(inode.inode_id, inode.data_version);
         let mut layout_checksum = None;
         let receipts = runtime.stage_filesystem_replacement_with_parent(
-            &captured, (new_key, &encoded), layout_key, staging_credit, |leaf| {
+            &captured, (new_key, &encoded), layout_key, &mut credit.staging, |leaf| {
                 let row = &mut layout.chunks[row_index];
                 row.data_version = inode.data_version;
                 row.checksum = leaf.checksum;
@@ -242,7 +257,7 @@ impl PreparedChunkMove {
         let moved = entries[1..].iter_mut().find(|row| row.object_key == old_key).expect("signed moved chunk");
         moved.object_key = new_key;
         moved.checksum = layout.chunks[row_index].checksum;
-        Ok(StagedChunkMove { captured, source, predecessor, evidence, inode, old_key, old_receipt, new_key, new_receipt })
+        Ok(StagedChunkMove { credit, captured, source, predecessor, evidence, inode, old_key, old_receipt, new_key, new_receipt })
     }
 }
 
@@ -309,6 +324,17 @@ impl StagedChunkMove {
         pending.push((keyspace.transaction_manifest(transaction_id), manifest));
         Ok((root, pending))
     }
+
+    pub(crate) fn stage_successor(self, runtime: &mut PoolRuntime, transaction_id: u64) -> Result<StagedRootMove> {
+        let (root, pending) = self.encode_successor(runtime, transaction_id)?;
+        let entries: Vec<_> = pending.iter().map(|(key, bytes)| (*key, bytes.as_slice())).collect();
+        let Self { captured, source, predecessor, mut credit, .. } = self;
+        let staged = runtime.stage_filesystem_replacement_root(
+            &captured, root.generation, &encode_root_commit(&root), &entries, &mut credit.staging,
+        )?.ok_or_else(|| refuse("rebake successor could not be staged"))?;
+        Ok(StagedRootMove { captured, source, staged: Arc::new(staged), credit, auth: predecessor.auth })
+    }
+
 }
 
 fn exact_births_current(pool: &Pool, evidence: &[(ObjectKey, RawReceiptIdentity)]) -> bool {
@@ -320,12 +346,73 @@ fn exact_births_current(pool: &Pool, evidence: &[(ObjectKey, RawReceiptIdentity)
     })
 }
 
+pub(crate) struct StagedRootMove {
+    captured: Arc<FilesystemRootReplacement>,
+    source: DatasetRootRef,
+    staged: Arc<StagedFilesystemReplacement>,
+    credit: MoveCredit,
+    auth: RootAuthenticationKey,
+}
+
+impl StagedRootMove {
+    pub(crate) fn staged(&self) -> &Arc<StagedFilesystemReplacement> {
+        &self.staged
+    }
+
+    pub(crate) fn prepare_validation(mut self, runtime: &PoolRuntime) -> Result<ValidationJob> {
+        if runtime.filesystem_replacement_source(&self.captured) != Some(self.source) {
+            return Err(refuse("rebake source capture is stale or foreign"));
+        }
+        let final_read = Validated::reserve_final_read(runtime, &self.captured, &self.staged, &mut self.credit.reads)?;
+        let transport = runtime.pool().replacement_read_source()?
+            .ok_or_else(|| refuse("detached rebake validation unavailable"))?;
+        Ok(ValidationJob { staged: self, transport, final_read })
+    }
+}
+
+pub(crate) struct ValidationJob {
+    staged: StagedRootMove,
+    transport: ReplacementReadSource,
+    final_read: ReplacementReadCredit,
+}
+
+impl ValidationJob {
+    pub(crate) fn remaining_reads(&self) -> Grant {
+        self.staged.credit.reads
+    }
+
+    pub(crate) fn final_read(&self) -> ReplacementReadCredit {
+        self.final_read
+    }
+
+    pub(crate) fn run(self, cancelled: &AtomicBool, after_first_pair: impl FnOnce()) -> (Result<Validated>, Grant) {
+        let Self { staged, transport, final_read } = self;
+        let StagedRootMove { captured, staged, mut credit, auth, .. } = staged;
+        let mut after_first_pair = Some(after_first_pair);
+        let result = Validated::walk(captured, staged, auth, &mut credit.reads, final_read, credit.commit, |key, body, control| {
+            if cancelled.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+            let pair = transport.read_dependency(key, body, control)?;
+            if pair.is_some() {
+                if let Some(after_first_pair) = after_first_pair.take() {
+                    after_first_pair();
+                }
+            }
+            Ok(pair)
+        });
+        (result, credit.reads)
+    }
+}
+
 /// The exact staged attempt and checked graph. No caller supplies the rows.
 pub(crate) struct Validated {
     captured: Arc<FilesystemRootReplacement>,
     staged: Arc<StagedFilesystemReplacement>,
     evidence: Vec<(ObjectKey, RawReceiptIdentity)>,
     final_read: ReplacementReadCredit,
+    commit: ReplacementCommitCredit,
+    selection_started: bool,
     pub state: FileSystemState,
 }
 
@@ -441,20 +528,22 @@ fn refuse(reason: &'static str) -> FileSystemError {
 }
 
 impl Validated {
-    pub(crate) fn read(
+    /// Independent serial diagnostic; never supplies the live worker result.
+    pub(crate) fn read_for_diagnosis(
         runtime: &PoolRuntime,
         captured: &Arc<FilesystemRootReplacement>,
         staged: &Arc<StagedFilesystemReplacement>,
         auth: RootAuthenticationKey,
         grant: &mut Grant,
+        commit: ReplacementCommitCredit,
     ) -> Result<Self> {
         let final_read = Self::reserve_final_read(runtime, captured, staged, grant)?;
-        Self::walk(Arc::clone(captured), Arc::clone(staged), auth, grant, final_read, |key, body, control| {
+        Self::walk(Arc::clone(captured), Arc::clone(staged), auth, grant, final_read, commit, |key, body, control| {
             runtime.pool().read_raw_replacement_dependency(key, body, control)
         })
     }
 
-    pub(crate) fn reserve_final_read(
+    fn reserve_final_read(
         runtime: &PoolRuntime,
         captured: &FilesystemRootReplacement,
         staged: &StagedFilesystemReplacement,
@@ -473,37 +562,13 @@ impl Validated {
         Ok(final_read)
     }
 
-    pub(crate) fn read_off_owner(
-        source: ReplacementReadSource,
-        captured: Arc<FilesystemRootReplacement>,
-        staged: Arc<StagedFilesystemReplacement>,
-        auth: RootAuthenticationKey,
-        grant: &mut Grant,
-        final_read: ReplacementReadCredit,
-        cancelled: &AtomicBool,
-        after_first_pair: impl FnOnce(),
-    ) -> Result<Self> {
-        let mut after_first_pair = Some(after_first_pair);
-        Self::walk(captured, staged, auth, grant, final_read, |key, body, control| {
-            if cancelled.load(Ordering::Acquire) {
-                return Ok(None);
-            }
-            let pair = source.read_dependency(key, body, control)?;
-            if pair.is_some() {
-                if let Some(after_first_pair) = after_first_pair.take() {
-                    after_first_pair();
-                }
-            }
-            Ok(pair)
-        })
-    }
-
     fn walk(
         captured: Arc<FilesystemRootReplacement>,
         staged: Arc<StagedFilesystemReplacement>,
         auth: RootAuthenticationKey,
         grant: &mut Grant,
         final_read: ReplacementReadCredit,
+        commit: ReplacementCommitCredit,
         mut read_pair: impl FnMut(ObjectKey, &mut ReplacementReadCredit, &mut ReplacementReadCredit)
             -> tidefs_local_object_store::Result<Option<(Vec<u8>, PlacementReceipt, RawReceiptIdentity)>>,
     ) -> Result<Self> {
@@ -588,6 +653,8 @@ impl Validated {
             staged,
             evidence,
             final_read,
+            commit,
+            selection_started: false,
             state,
         })
     }
@@ -596,11 +663,14 @@ impl Validated {
         self.final_read
     }
 
-    pub(crate) fn select(
-        &mut self,
-        runtime: &mut PoolRuntime,
-        commit: &mut ReplacementCommitCredit,
-    ) -> Result<FilesystemReplacementOutcome> {
+    pub(crate) fn remaining_commit(&self) -> ReplacementCommitCredit {
+        self.commit
+    }
+
+    pub(crate) fn select(&mut self, runtime: &mut PoolRuntime) -> Result<FilesystemReplacementOutcome> {
+        if std::mem::replace(&mut self.selection_started, true) {
+            return Err(refuse("rebake selection already attempted"));
+        }
         if !exact_births_current(runtime.pool(), &self.evidence) {
             return Ok(FilesystemReplacementOutcome::EvidenceChanged);
         }
@@ -608,7 +678,7 @@ impl Validated {
             &self.captured,
             &self.staged,
             &mut self.final_read,
-            commit,
+            &mut self.commit,
         )?)
     }
 }
@@ -621,7 +691,6 @@ pub(crate) fn select_and_install_file(
     validated: &mut Validated,
     predecessor: tidefs_pool_runtime::DatasetRootRef,
     inode: InodeId,
-    commit: &mut ReplacementCommitCredit,
 ) -> Result<FilesystemReplacementOutcome> {
     let mut guard = shared.lock_selected();
     let owner = &mut *guard;
@@ -695,7 +764,7 @@ pub(crate) fn select_and_install_file(
             }
         }
     }
-    let outcome = validated.select(&mut owner.store, commit)?;
+    let outcome = validated.select(&mut owner.store)?;
     if outcome == FilesystemReplacementOutcome::Selected {
         *record = replacement;
         *committed_key = key;

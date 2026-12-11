@@ -2216,6 +2216,12 @@ mod prior_manifest_tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[test]
+    fn signed_serial_rebake_successor_cannot_replenish_staging_credit() {
+        signed_serial_rebake_cold_open(RebakeCase::SuccessorStageShort);
+    }
+
+    #[cfg(target_os = "linux")]
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum RebakeCase {
         Select,
@@ -2226,6 +2232,7 @@ mod prior_manifest_tests {
         DependencyBarrier,
         CanonicalDamage,
         ValidationReadShort,
+        SuccessorStageShort,
     }
 
     #[cfg(target_os = "linux")]
@@ -2236,7 +2243,7 @@ mod prior_manifest_tests {
 
         use crate::content::MountedContentReadAuthority;
         use crate::recovery::bounded_rebake::{
-            select_and_install_file, ExactChunkSource, Grant, PreparationLane, PreparationResult,
+            select_and_install_file, ExactChunkSource, Grant, MoveCredit, PreparationLane, PreparationResult,
             PreparedChunkMove, Validated,
         };
         use tidefs_local_object_store::worker_budget::WorkerBudget;
@@ -2311,6 +2318,11 @@ mod prior_manifest_tests {
             )
             .unwrap();
         let primary = SharedPoolDatasetOwner::new(primary);
+        if case == RebakeCase::ForegroundFsync {
+            let mut owner = primary.borrow_mut();
+            owner.create_file("/guard", 0o600).unwrap();
+            owner.sync_all().unwrap();
+        }
         let child = primary.attach_filesystem("child", false).unwrap();
         let mut fs = child.borrow_mut();
         let chunk_size = content_chunk_size() as usize;
@@ -2339,6 +2351,18 @@ mod prior_manifest_tests {
         let mut expected = vec![0; chunk_size];
         expected.extend_from_slice(&payload);
         assert_eq!(fs.read_file("/data").unwrap(), expected);
+        // The setup can reserve an inode and change the canonical Pool
+        // root. Finish it before admitting the move on this live owner.
+        drop(fs);
+        let sibling_root = {
+            let mut owner = primary.borrow_mut();
+            if case != RebakeCase::ForegroundFsync {
+                owner.begin_transaction().unwrap();
+                owner.create_file("/pending", 0o600).unwrap();
+            }
+            *owner.pool_runtime().dataset_root(ROOT_DATASET_ID).unwrap()
+        };
+        let mut fs = child.borrow_mut();
         let capture_reads = fs.pool_runtime().pool().stats().total_read_ops;
         eprintln!("signed-rebake-source: capture begin");
         let before = Arc::new(fs.pool_runtime().capture_filesystem_root_replacement(id).unwrap());
@@ -2384,16 +2408,16 @@ mod prior_manifest_tests {
             let mut short = copy_only;
             short.content.bytes -= 1;
             eprintln!("signed-rebake-source: clean refusals begin");
-            for (record, index, mut grant, reason) in [
+            let diagnostic = |reads| MoveCredit { reads, staging: Default::default(), commit: Default::default() };
+            for (record, index, reads, reason) in [
                 (&changed_inode, source.chunk_index, copy_only, "live inode differs from signed rebake source"),
                 (&old_inode, 0, copy_only, "rebake source is a hole"),
                 (&old_inode, source.chunk_index, short, "source read unavailable within rebake grant"),
             ] {
-                let error = ExactChunkSource::capture(runtime, &before).unwrap()
-                    .prepare(auth, (record, inode_key), index, &mut grant, &std::sync::atomic::AtomicBool::new(false))
+                let error = ExactChunkSource::capture(runtime, &before, diagnostic(reads)).unwrap()
+                    .prepare(auth, (record, inode_key), index, &std::sync::atomic::AtomicBool::new(false))
                     .err().expect("unfit source must not stage");
                 assert!(matches!(error, FileSystemError::CorruptState { reason: actual } if actual == reason), "{error:?}");
-                assert_eq!(grant.content, if reason.starts_with("source read") { short.content } else { copy_only.content });
                 assert_eq!(runtime.pool().raw_member_next_records(), frontier);
                 assert_eq!(runtime.dataset_root(id), Some(&old_reference));
             }
@@ -2404,22 +2428,34 @@ mod prior_manifest_tests {
             member.read_exact_at(&mut saved, position).unwrap();
             member.write_all_at(&[saved[0] ^ 1], position).unwrap();
             member.sync_data().unwrap();
-            let mut damaged = copy_only;
             eprintln!("signed-rebake-source: damaged frame refusal begin");
-            let refusal = ExactChunkSource::capture(runtime, &before).unwrap().prepare(
-                auth, (&old_inode, inode_key), source.chunk_index, &mut damaged,
+            let refusal = ExactChunkSource::capture(runtime, &before, diagnostic(copy_only)).unwrap().prepare(
+                auth, (&old_inode, inode_key), source.chunk_index,
                 &std::sync::atomic::AtomicBool::new(false),
             );
             eprintln!("signed-rebake-source: damaged frame refusal end");
             member.write_all_at(&saved, position).unwrap();
             member.sync_data().unwrap();
             assert!(matches!(refusal, Err(FileSystemError::Store(_))), "damaged source did not return a Store error");
-            assert_eq!(damaged.content, ReplacementReadCredit::default(), "an issued read is charged even when corrupt");
             assert_eq!(runtime.pool().raw_member_next_records(), frontier);
             assert_eq!(runtime.dataset_root(id), Some(&old_reference));
         }
-        let mut grant = move_credit;
-        let read_source = ExactChunkSource::capture(runtime, &before).unwrap();
+        let staging_grant = ReplacementCommitCredit {
+            read: ReplacementReadCredit { reads: 512, bytes: 16 << 20 },
+            writes: 4, write_bytes: 8 << 20, data_barriers: 4,
+        };
+        let funded_commit = ReplacementCommitCredit {
+            read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
+            writes: 4, write_bytes: 128 << 10, data_barriers: 2,
+        };
+        let staging = if case == RebakeCase::SuccessorStageShort {
+            ReplacementCommitCredit { data_barriers: 1, ..staging_grant }
+        } else {
+            staging_grant
+        };
+        let read_source = ExactChunkSource::capture(runtime, &before, MoveCredit {
+            reads: move_credit, staging, commit: funded_commit,
+        }).unwrap();
         let budget = runtime.pool().worker_budget().clone();
         let hold = if matches!(case, RebakeCase::Select | RebakeCase::SourceReborn) {
             std::env::var_os("TIDEFS_TEST_STALL_EXACT_READ_OFFSET").map(|offset| {
@@ -2437,7 +2473,7 @@ mod prior_manifest_tests {
         drop(fs);
         let guard_key = ObjectKey::from_name(b"foreground append during signed source copy");
         enum Prepared {
-            Copy(PreparedChunkMove, Grant),
+            Copy(PreparedChunkMove),
             Checked(Result<Validated>, Grant),
         }
         fn await_result(lane: &mut PreparationLane<Prepared>) -> PreparationResult<Prepared> {
@@ -2455,9 +2491,9 @@ mod prior_manifest_tests {
         assert!(slot.start(|| reserve(&budget), move |cancelled| {
             worker_id.send(std::thread::current().id()).unwrap();
             eprintln!("signed-rebake-source: worker begin");
-            let result = read_source.prepare(auth, (&source_inode, inode_key), chunk_index, &mut grant, cancelled);
+            let result = read_source.prepare(auth, (&source_inode, inode_key), chunk_index, cancelled);
             eprintln!("signed-rebake-source: worker end");
-            Ok(Prepared::Copy(result?, grant))
+            Ok(Prepared::Copy(result?))
         }));
         if let Some((gate, held)) = &hold {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -2481,20 +2517,16 @@ mod prior_manifest_tests {
             }
             std::io::Write::write_all(&mut &*gate, b"g").unwrap();
         }
-        let PreparationResult::Finished(Ok(Prepared::Copy(prepared, grant))) = await_result(&mut slot) else {
+        let PreparationResult::Finished(Ok(Prepared::Copy(prepared))) = await_result(&mut slot) else {
             panic!("expected a completed source copy");
         };
         let source_worker = source_worker.try_recv().unwrap();
         assert!(reserve(&budget).is_some());
+        let grant = prepared.remaining_reads();
         assert_eq!(move_credit.content.reads - grant.content.reads, 1);
         assert_eq!(move_credit.content.bytes - grant.content.bytes, source_location.payload_len);
         assert_eq!(move_credit.metadata.reads - grant.metadata.reads, 6);
         assert_eq!(grant.final_read, move_credit.final_read);
-        let staging_grant = ReplacementCommitCredit {
-            read: ReplacementReadCredit { reads: 512, bytes: 16 << 20 },
-            writes: 4, write_bytes: 8 << 20, data_barriers: 4,
-        };
-        let mut staging_credit = staging_grant;
         let mut fs = child.borrow_mut();
         let runtime = fs.pool_runtime_mut("seal serial rebake fixture").unwrap();
         if case == RebakeCase::SourceReborn {
@@ -2510,7 +2542,7 @@ mod prior_manifest_tests {
             let frontier = runtime.pool().raw_member_next_records();
             let before = runtime.pool().stats();
             eprintln!("signed-rebake-source: birth refusal begin");
-            assert!(matches!(prepared.seal(runtime, &mut staging_credit), Err(FileSystemError::CorruptState {
+            assert!(matches!(prepared.seal(runtime), Err(FileSystemError::CorruptState {
                 reason: "rebake source records changed before seal",
             })));
             eprintln!("signed-rebake-source: birth refusal end");
@@ -2545,7 +2577,7 @@ mod prior_manifest_tests {
             // have changed. The stage must still read the selected member.
             assert_eq!(runtime.filesystem_replacement_source(&before), Some(old_reference));
             eprintln!("signed-rebake-source: canonical refusal begin");
-            let result = prepared.seal(runtime, &mut staging_credit);
+            let result = prepared.seal(runtime);
             eprintln!("signed-rebake-source: canonical refusal end");
             member.write_all_at(&saved, position).unwrap();
             member.sync_data().unwrap();
@@ -2564,7 +2596,7 @@ mod prior_manifest_tests {
         }
         if case == RebakeCase::DependencyBarrier {
             eprintln!("signed-rebake-source: failed batch begin");
-            let result = prepared.seal(runtime, &mut staging_credit);
+            let result = prepared.seal(runtime);
             eprintln!("signed-rebake-source: failed batch end");
             let Err(FileSystemError::PoolRuntime(tidefs_pool_runtime::PoolRuntimeError::Store(StoreError::Io { source: error, .. }))) = result else {
                 panic!("the batch must report the member I/O error");
@@ -2576,7 +2608,7 @@ mod prior_manifest_tests {
             let leaf = keyspace.content_chunk(inode, new_version, source.chunk_index);
             let parent = keyspace.content(inode, new_version);
             let frontier = runtime.pool().raw_member_next_records();
-            assert!(matches!(runtime.stage_filesystem_replacement_with_parent(&before, (leaf, b""), parent, &mut staging_credit, |_| {
+            assert!(matches!(runtime.stage_filesystem_replacement_with_parent(&before, (leaf, b""), parent, &mut { staging_grant }, |_| {
                 panic!("fenced retry encoded a parent")
             }), Err(tidefs_pool_runtime::PoolRuntimeError::PublicationRequiresReopen)));
             assert_eq!(runtime.pool().raw_member_next_records(), frontier);
@@ -2591,7 +2623,7 @@ mod prior_manifest_tests {
             return;
         }
         eprintln!("signed-rebake-source: stage begin");
-        let moved_chunk = prepared.seal(runtime, &mut staging_credit).unwrap();
+        let moved_chunk = prepared.seal(runtime).unwrap();
         let new_inode = moved_chunk.inode().clone();
         let (old_key, old_receipt) = (moved_chunk.old_key, moved_chunk.old_receipt.clone());
         let (new_key, new_receipt) = (moved_chunk.new_key, moved_chunk.new_receipt.clone());
@@ -2677,7 +2709,7 @@ mod prior_manifest_tests {
                     next.generation,
                     &bytes,
                     oversized,
-                    &mut staging_credit,
+                    &mut diagnostic_staging,
                 ),
                 Err(tidefs_pool_runtime::PoolRuntimeError::InvalidFilesystem(
                     "replacement transaction metadata does not fit one batch"
@@ -2685,50 +2717,37 @@ mod prior_manifest_tests {
             ));
             assert_eq!(runtime.pool().raw_member_next_records(), frontier);
         }
-        let old_stage = runtime
-            .stage_filesystem_replacement_root(&before, next.generation, &bytes, &metadata, &mut staging_credit)
-            .unwrap()
-            .unwrap();
-        let staged = old_stage.reference();
+        if case == RebakeCase::SuccessorStageShort {
+            eprintln!("signed-rebake-move: short successor begin");
+        }
+        let stage = moved_chunk.stage_successor(runtime, tx);
+        if case == RebakeCase::SuccessorStageShort {
+            eprintln!("signed-rebake-move: short successor end");
+            assert!(matches!(stage, Err(FileSystemError::CorruptState {
+                reason: "rebake successor could not be staged",
+            })));
+            assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+            assert!(!runtime.publication_requires_reopen());
+            for (key, _) in &metadata {
+                assert!(runtime.pool().raw_primary_store().location_of(*key).is_none());
+            }
+            drop(fs);
+            primary.detach_filesystem(child).unwrap();
+            primary.into_inner().close_mounted().unwrap();
+            let fs = open_child_read_only().unwrap();
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
+            assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
+            assert_eq!(fs.read_file("/data").unwrap(), expected);
+            assert_eq!(fs.pool_runtime().pool().placement_receipt_for_key(DeviceIoClass::Data, new_key).unwrap(), Some(new_receipt));
+            return;
+        }
+        let staged_move = stage.unwrap();
+        let ready = Arc::clone(staged_move.staged());
+        let staged = ready.reference();
         assert_eq!(runtime.dataset_root(id), Some(&old_reference));
         assert_eq!(fs.stat("/data").unwrap(), old_inode);
         drop(fs);
-        primary.detach_filesystem(child).unwrap();
-        primary.into_inner().close_mounted().unwrap();
-
-        // Normal read-only recovery ignores the durable but unselected root.
-        let fs = open_child_read_only().unwrap();
-        assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
-        assert_eq!(
-            fs.pool_runtime().load_root_reference(staged).unwrap(),
-            encode_root_commit(&next)
-        );
-        assert_eq!(fs.stat("/data").unwrap(), old_inode);
-        assert_eq!(fs.read_file("/data").unwrap(), expected);
-        drop(fs);
-
-        let primary = SharedPoolDatasetOwner::new(open(RecoveryPolicy::default()));
-        let child = primary.attach_filesystem("child", false).unwrap();
-        let sibling_root = {
-            let mut owner = primary.borrow_mut();
-            if case == RebakeCase::ForegroundFsync {
-                owner.create_file("/guard", 0o600).unwrap();
-                owner.sync_all().unwrap();
-            } else {
-                owner.begin_transaction().unwrap();
-                owner.create_file("/pending", 0o600).unwrap();
-            }
-            *owner.pool_runtime().dataset_root(ROOT_DATASET_ID).unwrap()
-        };
-        let current = {
-            let owner = child.borrow();
-            assert_eq!(owner.mounted_mutation_quiescence_failure(), None);
-            let current = owner
-                .pool_runtime()
-                .capture_filesystem_root_replacement(id)
-                .unwrap();
-            Arc::new(current)
-        };
         child.publish_open_read(inode, 9, 1);
         let old_read = {
             let views = child.open_file_reads.lock().unwrap();
@@ -2754,26 +2773,13 @@ mod prior_manifest_tests {
                 .any(Option::is_some)
         };
         assert!(has_view());
-        let (ready, source, budget, mut remaining, final_read, inherited, mut commit, validation_cost) = child
+        let (validation, budget, inherited, validation_cost) = child
             .scoped_file_change(false, |owner| {
                 assert!(!has_view(), "withdraw before publishing the root");
                 assert_eq!(owner.mounted_mutation_quiescence_failure(), None);
                 let runtime = owner.pool_runtime_mut("select serial rebake fixture")?;
-                let frontiers = runtime.pool().raw_member_next_records();
-                let mut stale_reserve = Default::default();
-                assert_eq!(runtime.publish_filesystem_root_replacement(&current, &old_stage, &mut stale_reserve)?,
-                    FilesystemReplacementOutcome::WrongOwnerOrAttempt);
-                let ready = Arc::new(runtime
-                    .stage_filesystem_replacement_root(&current, next.generation, &bytes, &metadata, &mut staging_credit)?
-                    .expect("new attempt verifies existing staged records"));
-                assert_eq!(ready.reference(), staged);
-                assert_eq!(runtime.pool().raw_member_next_records(), frontiers);
-                // The exact restage need not allocate any new generations.
-                // Use ordinary Data allocation to fund the selection arms.
-                if !runtime.pool().has_reserved_replacement_generation() {
-                    runtime.pool_mut().put(DeviceIoClass::Data,
-                        ObjectKey::from_name(b"foreground generation reservation"), b"ordinary data")?;
-                }
+                let current = &before;
+                let foreign = runtime.capture_filesystem_root_replacement(id)?;
                 let frontiers = runtime.pool().raw_member_next_records();
                 let location = runtime
                     .pool()
@@ -2792,16 +2798,16 @@ mod prior_manifest_tests {
                     .unwrap();
                 member.sync_data().unwrap();
 
-                // A capture from the previous owner cannot spend credit,
+                // A different attempt cannot spend this stage's credit,
                 // even if its staged payload was damaged after staging.
-                let exact = runtime.quote_filesystem_replacement_read(&current, &ready).expect("staged root read bound");
+                let exact = runtime.quote_filesystem_replacement_read(current, &ready).expect("staged root read bound");
                 assert_eq!(exact.reads, 3, "small receipt/body/receipt frames");
                 let mut reserve = exact;
-                assert_eq!(runtime.publish_filesystem_root_replacement(&before, &old_stage, &mut reserve)?,
+                assert_eq!(runtime.publish_filesystem_root_replacement(&foreign, &ready, &mut reserve)?,
                     FilesystemReplacementOutcome::WrongOwnerOrAttempt);
                 assert_eq!(reserve, exact);
                 assert!(matches!(
-                    runtime.publish_filesystem_root_replacement(&current, &ready, &mut reserve),
+                    runtime.publish_filesystem_root_replacement(current, &ready, &mut reserve),
                     Err(tidefs_pool_runtime::PoolRuntimeError::Store(_)),
                 ));
                 assert_eq!(runtime.pool().raw_member_next_records(), frontiers);
@@ -2818,7 +2824,7 @@ mod prior_manifest_tests {
                     final_read: exact,
                 };
                 let mut remaining = funded;
-                let mut validated = Validated::read(runtime, &current, &ready, auth, &mut remaining)?;
+                let mut validated = Validated::read_for_diagnosis(runtime, current, &ready, auth, &mut remaining, funded_commit)?;
                 assert_eq!(validated.state.inodes.get(&inode), Some(&new_inode));
                 let spent = |before: ReplacementReadCredit, after: ReplacementReadCredit| ReplacementReadCredit {
                     reads: before.reads - after.reads, bytes: before.bytes - after.bytes,
@@ -2831,7 +2837,7 @@ mod prior_manifest_tests {
                 };
                 let mut short = exact_grant;
                 short.content.bytes -= 1;
-                assert!(matches!(Validated::read(runtime, &current, &ready, auth, &mut short),
+                assert!(matches!(Validated::read_for_diagnosis(runtime, current, &ready, auth, &mut short, funded_commit),
                     Err(FileSystemError::CorruptState { reason: "dependency unavailable within rebake grant" })));
 
                 // Damage a dependency outside staging. Its birth is still
@@ -2841,7 +2847,7 @@ mod prior_manifest_tests {
                 member.read_exact_at(&mut old, inherited.payload_offset).unwrap();
                 member.write_all_at(&[old[0] ^ 1], inherited.payload_offset).unwrap();
                 member.sync_data().unwrap();
-                let damaged = Validated::read(runtime, &current, &ready, auth, &mut { exact_grant });
+                let damaged = Validated::read_for_diagnosis(runtime, current, &ready, auth, &mut { exact_grant }, funded_commit);
                 assert!(matches!(damaged, Err(FileSystemError::Store(_))));
                 member.write_all_at(&old, inherited.payload_offset).unwrap();
                 member.sync_data().unwrap();
@@ -2859,13 +2865,8 @@ mod prior_manifest_tests {
                 assert_ne!(old_receipt.generation, new_receipt.generation);
                 let frontier = runtime.pool().raw_member_next_records();
                 let read_ops = runtime.pool().stats().total_read_ops;
-                let funded_commit = ReplacementCommitCredit {
-                    read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
-                    writes: 4, write_bytes: 128 << 10, data_barriers: 2,
-                };
-                let mut commit = funded_commit;
-                assert_eq!(validated.select(runtime, &mut commit)?, FilesystemReplacementOutcome::EvidenceChanged);
-                assert_eq!(commit, funded_commit);
+                assert_eq!(validated.select(runtime)?, FilesystemReplacementOutcome::EvidenceChanged);
+                assert_eq!(validated.remaining_commit(), funded_commit);
                 assert_eq!(runtime.pool().stats().total_read_ops, read_ops);
                 assert_eq!(runtime.pool().raw_member_next_records(), frontier);
                 assert_eq!(runtime.dataset_root(id), Some(&old_reference));
@@ -2876,22 +2877,24 @@ mod prior_manifest_tests {
                 runtime.pool_mut().sync_all()?;
                 let frontier = runtime.pool().raw_member_next_records();
                 let mut remaining = exact_grant;
-                let mut validated = Validated::read(runtime, &current, &ready, auth, &mut remaining)?;
+                let mut validated = Validated::read_for_diagnosis(runtime, current, &ready, auth, &mut remaining, funded_commit)?;
                 for left in [remaining.metadata, remaining.content, remaining.control, remaining.final_read] {
                     assert_eq!(left, ReplacementReadCredit::default());
                 }
                 let mut short_read = ReplacementReadCredit { bytes: exact.bytes - 1, ..exact };
-                let mut short_commit = ReplacementCommitCredit { data_barriers: 1, ..funded_commit };
+                let short_commit = ReplacementCommitCredit { data_barriers: 1, ..funded_commit };
+                let mut short = Validated::read_for_diagnosis(runtime, current, &ready, auth, &mut { exact_grant }, short_commit)?;
+                let mut commit = funded_commit;
                 let stats = runtime.pool().stats();
                 eprintln!("signed-funded-rebake: refusals begin");
                 assert_eq!(runtime.publish_filesystem_root_replacement_with_credit(
-                    &current, &ready, &mut short_read, &mut commit,
+                    current, &ready, &mut short_read, &mut commit,
                 )?, FilesystemReplacementOutcome::FinalReadNotFunded);
                 assert_eq!(short_read, ReplacementReadCredit { bytes: exact.bytes - 1, ..exact });
                 assert_eq!(commit, funded_commit);
-                assert_eq!(validated.select(runtime, &mut short_commit)?, FilesystemReplacementOutcome::CommitNotFunded);
+                assert_eq!(short.select(runtime)?, FilesystemReplacementOutcome::CommitNotFunded);
                 eprintln!("signed-funded-rebake: refusals end");
-                assert_eq!(short_commit, ReplacementCommitCredit { data_barriers: 1, ..funded_commit });
+                assert_eq!(short.remaining_commit(), short_commit);
                 assert_eq!(runtime.pool().stats().total_read_ops, stats.total_read_ops);
                 assert_eq!(runtime.pool().stats().total_write_ops, stats.total_write_ops);
                 assert_eq!(runtime.pool().raw_member_next_records(), frontier);
@@ -2900,24 +2903,24 @@ mod prior_manifest_tests {
                 member.sync_data().unwrap();
                 eprintln!("signed-funded-rebake: damaged read begin");
                 assert!(matches!(
-                    validated.select(runtime, &mut commit),
+                    validated.select(runtime),
                     Err(FileSystemError::PoolRuntime(tidefs_pool_runtime::PoolRuntimeError::Store(_))),
                 ));
                 eprintln!("signed-funded-rebake: damaged read end");
-                assert_eq!(commit.data_barriers, 0, "read failure cannot refund commit credit");
+                assert_eq!(validated.remaining_commit().data_barriers, 0, "read failure cannot refund commit credit");
+                let after = runtime.pool().stats();
+                assert!(matches!(validated.select(runtime), Err(FileSystemError::CorruptState {
+                    reason: "rebake selection already attempted",
+                })));
+                assert_eq!(runtime.pool().stats().total_read_ops, after.total_read_ops);
+                assert_eq!(runtime.pool().stats().total_write_ops, after.total_write_ops);
                 assert_eq!(runtime.pool().raw_member_next_records(), frontier);
                 assert_eq!(runtime.dataset_root(id), Some(&old_reference));
                 assert!(!runtime.publication_requires_reopen());
                 member.write_all_at(&byte, location.payload_offset).unwrap();
                 member.sync_data().unwrap();
-                let source = runtime.pool().replacement_read_source()?.expect("bounded raw source");
                 let budget = runtime.pool().worker_budget().clone();
-                // Diagnostics above use independent controls. The real worker
-                // receives only the ledger returned by source copy, even
-                // though this fixture reopens between staging and selection.
-                let mut remaining = grant;
-                let final_read = Validated::reserve_final_read(runtime, &current, &ready, &mut remaining)?;
-                Ok((ready, source, budget, remaining, final_read, (inherited, old), funded_commit, exact_grant))
+                Ok((staged_move.prepare_validation(runtime)?, budget, (inherited, old), exact_grant))
             })
             .unwrap();
         // The opt-in Linux runner holds the worker just before the positioned
@@ -2939,10 +2942,9 @@ mod prior_manifest_tests {
             assert!(probe.pin().is_some());
             (gate, held, pool.stats(), probe)
         });
-        let staged_candidate = Arc::clone(&ready);
-        let capture = Arc::clone(&current);
         let foreground_key = ObjectKey::from_name(b"foreground append during signed-only validation");
-        let validation_start = remaining;
+        let validation_start = validation.remaining_reads();
+        let final_read = validation.final_read();
         let short_start = (case == RebakeCase::ValidationReadShort).then(|| {
             let owner = child.borrow();
             let pool = owner.pool_runtime().pool();
@@ -2957,7 +2959,7 @@ mod prior_manifest_tests {
             assert!(slot.start(|| reserve(&budget), move |cancelled| {
                 assert_eq!(std::thread::current().id(), source_worker);
                 eprintln!("off-owner-rebake: validation begin");
-                let checked = Validated::read_off_owner(source, capture, staged_candidate, auth, &mut remaining, final_read, cancelled, move || {
+                let (checked, remaining) = validation.run(cancelled, move || {
                     eprintln!("off-owner-rebake: first pair checked");
                     started.send(()).unwrap();
                     proceed.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
@@ -3044,14 +3046,14 @@ mod prior_manifest_tests {
             let runtime = owner.pool_runtime_mut("refuse completed optional validation").unwrap();
             let before = runtime.pool().stats();
             let frontier = runtime.pool().raw_member_next_records();
-            let commit_before = commit;
             eprintln!("supervised-rebake: refusal begin");
             if case == RebakeCase::ForegroundFsync {
                 let (result, _) = checked.expect("live worker result");
                 let mut validated = result.unwrap();
                 let final_before = validated.remaining_final_read();
                 assert_eq!(final_before, final_read);
-                assert_eq!(validated.select(runtime, &mut commit).unwrap(), FilesystemReplacementOutcome::StaleCapture);
+                assert_eq!(validated.select(runtime).unwrap(), FilesystemReplacementOutcome::StaleCapture);
+                assert_eq!(validated.remaining_commit(), funded_commit);
                 assert_eq!(validated.remaining_final_read(), final_before);
             } else if let Some((before_validation, writes)) = short_start {
                 let (result, left) = checked.expect("terminal short validation");
@@ -3068,7 +3070,6 @@ mod prior_manifest_tests {
                 assert!(checked.is_none(), "cancelled worker must not return evidence");
             }
             eprintln!("supervised-rebake: refusal end");
-            assert_eq!(commit, commit_before);
             assert_eq!(runtime.pool().stats().total_read_ops, before.total_read_ops);
             assert_eq!(runtime.pool().stats().total_write_ops, before.total_write_ops);
             assert_eq!(runtime.pool().raw_member_next_records(), frontier);
@@ -3112,10 +3113,10 @@ mod prior_manifest_tests {
         assert!(has_view());
         let shared_inodes = std::sync::Arc::clone(&child.borrow().filesystem.state.inodes);
         let before = child.borrow().pool_runtime().pool().stats();
-        let commit_before = commit;
+        let commit_before = validated.remaining_commit();
         let final_before = validated.remaining_final_read();
         eprintln!("signed-rebake-install: shared map refusal begin");
-        let refusal = select_and_install_file(&child, &mut validated, old_reference, inode, &mut commit);
+        let refusal = select_and_install_file(&child, &mut validated, old_reference, inode);
         assert!(matches!(refusal, Err(FileSystemError::CorruptState { reason: "rebake inode map is shared" })), "{refusal:?}");
         eprintln!("signed-rebake-install: shared map refusal end");
         {
@@ -3126,7 +3127,7 @@ mod prior_manifest_tests {
             assert_eq!(runtime.pool().stats().total_write_ops, before.total_write_ops);
         }
         assert!(has_view());
-        assert_eq!(commit, commit_before);
+        assert_eq!(validated.remaining_commit(), commit_before);
         assert_eq!(validated.remaining_final_read(), final_before);
         drop(shared_inodes);
 
@@ -3144,7 +3145,8 @@ mod prior_manifest_tests {
             None
         };
         eprintln!("signed-funded-rebake: commit begin");
-        let outcome = select_and_install_file(&child, &mut validated, old_reference, inode, &mut commit).unwrap();
+        let outcome = select_and_install_file(&child, &mut validated, old_reference, inode).unwrap();
+        let commit = validated.remaining_commit();
         eprintln!("signed-funded-rebake: commit end {commit:?}");
         assert_eq!(outcome, FilesystemReplacementOutcome::Selected);
         assert_eq!(commit.writes, 0);
