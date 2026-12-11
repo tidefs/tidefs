@@ -3083,7 +3083,7 @@ impl SharedPoolDatasetOwner {
             let Some(mut record) = Self::member_read_record(&owner, inode_id)? else {
                 return owner.read_file_range_by_inode(inode_id, offset, len);
             };
-            let retained = if !self.attached && record.size.saturating_sub(offset) >= 256 * 1024
+            let retained = if record.size.saturating_sub(offset) >= 256 * 1024
                 && !owner.inode_has_pending_sync_work(inode_id)
             {
                 if let Ok(Some(read)) = owner.mounted_content_reader().prepare_initial_patch_manifest(&record) {
