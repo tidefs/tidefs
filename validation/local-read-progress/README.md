@@ -61,8 +61,9 @@ guarded 2 KiB case. Both files are checked after reopen.
 Add `--primary-reader --sibling-writer` to hold the primary overwrite and
 check progress of an attached writer instead.
 
-Use `--overwrite-admission append-admission` in the same attached-file
-scenario to hold a 32 KiB `O_APPEND` write at an aligned EOF. The handle
+Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
+write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
+the primary append and check the attached writer's progress. The handle
 seeks to zero before the write; reopen checks that the bytes were appended.
 Use `--overwrite-admission append-unaligned --expect-wait` to check the
 unaligned-EOF fallback.
