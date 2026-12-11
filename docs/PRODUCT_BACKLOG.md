@@ -3724,9 +3724,10 @@ lease and exact seal. On Linux root fsync finished during the held second
 manifest receipt read. The `deb9e444c` baseline and skipped-chunk control
 waited. Reopen verified exact bytes; durability ordering is unchanged.
 
-**Taken — sparse FUSE overwrite with two partial ends and a full middle (snajpagent):**
-prepare three touched chunks with the paired lease even when a hole separates
-them. Check a held predecessor receipt and preserve the hole on reopen.
+**Sparse FUSE overwrite with two partial ends and a full middle:** the
+paired lease lets an unrelated root fsync finish during the held left
+receipt read. The `1fed85774` baseline and three-partial control waited.
+Reopen verified exact contents and that the untouched hole stayed unmapped.
 
 **Separated FUSE overwrite with two partial ends and a full middle:**
 three separate writes can use the paired lease when the middle is fully
