@@ -9,7 +9,7 @@ use std::thread::{Scope, ScopedJoinHandle};
 use tidefs_local_object_store::worker_budget::{WorkerBudget, WorkerPermit};
 use tidefs_local_object_store::pool::{RawReceiptIdentity, ReplacementReadSource};
 use tidefs_pool_runtime::{
-    FilesystemReplacementOutcome, FilesystemRootReplacement, ReplacementCommitCredit, ReplacementReadCredit,
+    DatasetRootRef, FilesystemReplacementOutcome, FilesystemRootReplacement, ReplacementCommitCredit, ReplacementReadCredit,
     StagedFilesystemReplacement,
 };
 
@@ -29,33 +29,63 @@ pub(crate) struct StagedChunkMove {
     pub new_receipt: PlacementReceipt,
 }
 
-/// The signed singleton fixture's staging boundary. Copy one exact materialized
-/// row; the caller supplies no bytes, layout, or successor version. The owner
-/// remains borrowed across these bounded reads and immutable staging writes.
-pub(crate) fn stage_exact_chunk_move(
-    runtime: &mut PoolRuntime,
-    captured: &FilesystemRootReplacement,
-    auth: RootAuthenticationKey,
-    source_inode: (&InodeRecord, ObjectKey),
-    chunk_index: u64,
-    grant: &mut Grant,
-) -> Result<StagedChunkMove> {
-    use TransactionManifestObjectRole::{TransactionInode, VersionedContent, VersionedContentChunk};
+/// A read-only view of the selected source. The transport takes a pin for
+/// each pair; no owner guard or append authority crosses the handoff.
+pub(crate) struct ExactChunkSource<'a> {
+    captured: &'a FilesystemRootReplacement,
+    source: DatasetRootRef,
+    transport: ReplacementReadSource,
+}
 
-    let source = runtime.filesystem_replacement_source(captured)
-        .ok_or_else(|| refuse("rebake source capture is stale or foreign"))?;
-    let (inode, inode_key) = source_inode;
-    if inode.kind() != NodeKind::File {
-        return Err(refuse("rebake source is not a regular file"));
+/// One copy derived from the exact capture and the worker's observed births.
+/// The result is not publication authority and cannot be rebound to a retry.
+pub(crate) struct PreparedChunkMove<'a> {
+    captured: &'a FilesystemRootReplacement,
+    source: DatasetRootRef,
+    evidence: Vec<(ObjectKey, RawReceiptIdentity)>,
+    layout: ContentManifestObject,
+    old_key: ObjectKey,
+    old_receipt: PlacementReceipt,
+    encoded: Vec<u8>,
+    inode: InodeRecord,
+    chunk_index: u64,
+}
+
+impl<'a> ExactChunkSource<'a> {
+    pub(crate) fn capture(runtime: &PoolRuntime, captured: &'a FilesystemRootReplacement) -> Result<Self> {
+        let source = runtime.filesystem_replacement_source(captured)
+            .ok_or_else(|| refuse("rebake source capture is stale or foreign"))?;
+        let transport = runtime.pool().replacement_read_source()?
+            .ok_or_else(|| refuse("detached rebake source unavailable"))?;
+        Ok(Self { captured, source, transport })
     }
-    let keyspace = FilesystemObjectKeyspace::new(source.dataset_id);
-    let (mut layout, old_key, old_receipt, encoded, new_inode) = {
-        let pool = runtime.pool();
+
+    pub(crate) fn prepare(
+        self,
+        auth: RootAuthenticationKey,
+        source_inode: (&InodeRecord, ObjectKey),
+        chunk_index: u64,
+        grant: &mut Grant,
+        cancelled: &AtomicBool,
+    ) -> Result<PreparedChunkMove<'a>> {
+        use TransactionManifestObjectRole::{TransactionInode, VersionedContent, VersionedContentChunk};
+
+        let Self { captured, source, transport } = self;
+        let (inode, inode_key) = source_inode;
+        if inode.kind() != NodeKind::File {
+            return Err(refuse("rebake source is not a regular file"));
+        }
+        let keyspace = FilesystemObjectKeyspace::new(source.dataset_id);
+        let mut evidence = Vec::new();
         let mut read = |key, metadata| {
+            if cancelled.load(Ordering::Acquire) {
+                return Err(refuse("rebake source copy cancelled"));
+            }
             let body = if metadata { &mut grant.metadata } else { &mut grant.content };
-            pool.read_raw_replacement_dependency(key, body, &mut grant.control)?
-                .map(|(bytes, receipt, _)| (bytes, receipt))
-                .ok_or_else(|| refuse("source read unavailable within rebake grant"))
+            let (bytes, receipt, birth) = transport.read_dependency(key, body, &mut grant.control)?
+                .ok_or_else(|| refuse("source read unavailable within rebake grant"))?;
+            evidence.push((key, birth));
+            Ok((bytes, receipt))
         };
         let (bytes, _) = read(source.object_key, true)?;
         let root = decode_root_commit(&bytes)?;
@@ -109,22 +139,48 @@ pub(crate) fn stage_exact_chunk_move(
         next.data_version = next.data_version.checked_add(1)
             .ok_or_else(|| refuse("rebake data version exhausted"))?;
         let encoded = encode_content_chunk(&next, chunk_index, &decoded.bytes, &ContentCompressionPolicy::off())?;
-        (layout, old_key, receipt, encoded, next)
-    };
-    let new_key = keyspace.content_chunk(inode.inode_id, new_inode.data_version, chunk_index);
-    let new_receipt = runtime.stage_filesystem_replacement_dependencies(captured, &[(new_key, &encoded)])?
-        .and_then(|mut receipts| receipts.pop())
-        .ok_or_else(|| refuse("rebake chunk could not be staged"))?;
-    let row = layout.chunks.iter_mut().find(|row| row.chunk_index == chunk_index).expect("verified source row");
-    row.data_version = new_inode.data_version;
-    row.checksum = checksum64(&encoded);
-    row.placement_receipt_generation = new_receipt.generation;
-    layout.data_version = new_inode.data_version;
-    let manifest = encode_content_manifest_sparse(&layout);
-    let layout_key = keyspace.content(inode.inode_id, new_inode.data_version);
-    runtime.stage_filesystem_replacement_dependencies(captured, &[(layout_key, &manifest)])?
-        .ok_or_else(|| refuse("rebake layout could not be staged"))?;
-    Ok(StagedChunkMove { inode: new_inode, old_key, old_receipt, new_key, new_receipt })
+        Ok(PreparedChunkMove {
+            captured, source, evidence, layout, old_key, old_receipt: receipt, encoded,
+            inode: next, chunk_index,
+        })
+    }
+}
+
+impl PreparedChunkMove<'_> {
+    pub(crate) fn seal(self, runtime: &mut PoolRuntime) -> Result<StagedChunkMove> {
+        let Self { captured, source, evidence, mut layout, old_key, old_receipt, encoded,
+            inode, chunk_index } = self;
+        if runtime.filesystem_replacement_source(captured) != Some(source) {
+            return Err(refuse("rebake source capture is stale or foreign"));
+        }
+        if !exact_births_current(runtime.pool(), &evidence) {
+            return Err(refuse("rebake source records changed before seal"));
+        }
+        let keyspace = FilesystemObjectKeyspace::new(source.dataset_id);
+        let new_key = keyspace.content_chunk(inode.inode_id, inode.data_version, chunk_index);
+        let new_receipt = runtime.stage_filesystem_replacement_dependencies(captured, &[(new_key, &encoded)])?
+            .and_then(|mut receipts| receipts.pop())
+            .ok_or_else(|| refuse("rebake chunk could not be staged"))?;
+        let row = layout.chunks.iter_mut().find(|row| row.chunk_index == chunk_index).expect("verified source row");
+        row.data_version = inode.data_version;
+        row.checksum = checksum64(&encoded);
+        row.placement_receipt_generation = new_receipt.generation;
+        layout.data_version = inode.data_version;
+        let manifest = encode_content_manifest_sparse(&layout);
+        let layout_key = keyspace.content(inode.inode_id, inode.data_version);
+        runtime.stage_filesystem_replacement_dependencies(captured, &[(layout_key, &manifest)])?
+            .ok_or_else(|| refuse("rebake layout could not be staged"))?;
+        Ok(StagedChunkMove { inode, old_key, old_receipt, new_key, new_receipt })
+    }
+}
+
+fn exact_births_current(pool: &Pool, evidence: &[(ObjectKey, RawReceiptIdentity)]) -> bool {
+    evidence.chunks(Pool::MAX_REPLACEMENT_STAGING_OBJECTS).all(|batch| {
+        let mut rows = batch.iter();
+        pool.visit_raw_replacement_records(batch.iter().map(|(key, _)| *key), |key, birth| {
+            rows.next() == Some(&(key, birth))
+        })
+    })
 }
 
 /// The exact staged attempt and checked graph. No caller supplies the rows.
@@ -138,19 +194,17 @@ pub(crate) struct Validated<'a> {
 
 /// An in-flight walk or a result awaiting collection. Drive and drop outside
 /// the Pool owner; cancelling a request does not detach its worker.
-pub(crate) struct ValidationSlot<'scope, 'a> {
-    pending: Option<PendingValidation<'scope, 'a>>,
+pub(crate) struct ValidationSlot<'scope, T> {
+    pending: Option<PendingValidation<'scope, T>>,
 }
 
-type ValidationResult<'a> = Result<(Validated<'a>, Grant)>;
-
-struct PendingValidation<'scope, 'a> {
-    worker: ScopedJoinHandle<'scope, ValidationResult<'a>>,
+struct PendingValidation<'scope, T> {
+    worker: ScopedJoinHandle<'scope, Result<T>>,
     cancelled: Arc<AtomicBool>,
     permit: WorkerPermit,
 }
 
-impl<'scope, 'a: 'scope> ValidationSlot<'scope, 'a> {
+impl<'scope, T: Send + 'scope> ValidationSlot<'scope, T> {
     pub(crate) fn new() -> Self {
         Self { pending: None }
     }
@@ -159,7 +213,7 @@ impl<'scope, 'a: 'scope> ValidationSlot<'scope, 'a> {
         &mut self,
         scope: &'scope Scope<'scope, 'env>,
         budget: &WorkerBudget,
-        walk: impl FnOnce(&AtomicBool) -> ValidationResult<'a> + Send + 'scope,
+        walk: impl FnOnce(&AtomicBool) -> Result<T> + Send + 'scope,
     ) -> bool {
         if self.pending.is_some() {
             return false;
@@ -182,7 +236,7 @@ impl<'scope, 'a: 'scope> ValidationSlot<'scope, 'a> {
         self.pending.as_ref().is_some_and(|pending| pending.worker.is_finished())
     }
 
-    pub(crate) fn collect(&mut self) -> Option<ValidationResult<'a>> {
+    pub(crate) fn collect(&mut self) -> Option<Result<T>> {
         let PendingValidation { worker, cancelled, permit } = self.pending.take()?;
         let result = worker.join();
         drop(permit);
@@ -193,7 +247,7 @@ impl<'scope, 'a: 'scope> ValidationSlot<'scope, 'a> {
     }
 }
 
-impl Drop for ValidationSlot<'_, '_> {
+impl<T> Drop for ValidationSlot<'_, T> {
     fn drop(&mut self) {
         if let Some(PendingValidation { worker, cancelled, permit }) = self.pending.take() {
             cancelled.store(true, Ordering::Release);
@@ -368,16 +422,8 @@ impl<'a> Validated<'a> {
         runtime: &mut PoolRuntime,
         commit: &mut ReplacementCommitCredit,
     ) -> Result<FilesystemReplacementOutcome> {
-        for batch in self.evidence.chunks(Pool::MAX_REPLACEMENT_STAGING_OBJECTS) {
-            let mut rows = batch.iter();
-            if !runtime
-                .pool()
-                .visit_raw_replacement_records(batch.iter().map(|(key, _)| *key), |key, birth| {
-                    rows.next() == Some(&(key, birth))
-                })
-            {
-                return Ok(FilesystemReplacementOutcome::EvidenceChanged);
-            }
+        if !exact_births_current(runtime.pool(), &self.evidence) {
+            return Ok(FilesystemReplacementOutcome::EvidenceChanged);
         }
         Ok(runtime.publish_filesystem_root_replacement_with_credit(
             self.captured,

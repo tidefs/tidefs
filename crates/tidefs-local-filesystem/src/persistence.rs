@@ -2200,12 +2200,19 @@ mod prior_manifest_tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[test]
+    fn signed_serial_rebake_refuses_a_reborn_source_after_copy() {
+        signed_serial_rebake_cold_open(RebakeCase::SourceReborn);
+    }
+
+    #[cfg(target_os = "linux")]
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum RebakeCase {
         Select,
         LateDamage,
         ForegroundFsync,
         Cancel,
+        SourceReborn,
     }
 
     #[cfg(target_os = "linux")]
@@ -2215,7 +2222,7 @@ mod prior_manifest_tests {
 
         use crate::content::MountedContentReadAuthority;
         use crate::recovery::bounded_rebake::{
-            select_and_install_file, stage_exact_chunk_move, Grant, StagedChunkMove, Validated,
+            select_and_install_file, ExactChunkSource, Grant, StagedChunkMove, Validated,
             ValidationSlot,
         };
         use tidefs_local_object_store::worker_budget::WorkerBudget;
@@ -2349,7 +2356,8 @@ mod prior_manifest_tests {
                 (&old_inode, 0, credit, "rebake source is a hole"),
                 (&old_inode, source.chunk_index, short, "source read unavailable within rebake grant"),
             ] {
-                let error = stage_exact_chunk_move(runtime, &before, auth, (record, inode_key), index, &mut grant)
+                let error = ExactChunkSource::capture(runtime, &before).unwrap()
+                    .prepare(auth, (record, inode_key), index, &mut grant, &std::sync::atomic::AtomicBool::new(false))
                     .err().expect("unfit source must not stage");
                 assert!(matches!(error, FileSystemError::CorruptState { reason: actual } if actual == reason), "{error:?}");
                 assert_eq!(grant.content, if reason.starts_with("source read") { short.content } else { credit.content });
@@ -2365,7 +2373,10 @@ mod prior_manifest_tests {
             member.sync_data().unwrap();
             let mut damaged = credit;
             eprintln!("signed-rebake-source: damaged frame refusal begin");
-            let refusal = stage_exact_chunk_move(runtime, &before, auth, (&old_inode, inode_key), source.chunk_index, &mut damaged);
+            let refusal = ExactChunkSource::capture(runtime, &before).unwrap().prepare(
+                auth, (&old_inode, inode_key), source.chunk_index, &mut damaged,
+                &std::sync::atomic::AtomicBool::new(false),
+            );
             eprintln!("signed-rebake-source: damaged frame refusal end");
             member.write_all_at(&saved, position).unwrap();
             member.sync_data().unwrap();
@@ -2375,10 +2386,93 @@ mod prior_manifest_tests {
             assert_eq!(runtime.dataset_root(id), Some(&old_reference));
         }
         let mut grant = credit;
+        let read_source = ExactChunkSource::capture(runtime, &before).unwrap();
+        let budget = runtime.pool().worker_budget().clone();
+        let hold = if matches!(case, RebakeCase::Select | RebakeCase::SourceReborn) {
+            std::env::var_os("TIDEFS_TEST_STALL_EXACT_READ_OFFSET").map(|offset| {
+                std::fs::write(offset, source_location.record_offset.to_string()).unwrap();
+                let gate = std::fs::OpenOptions::new().read(true).write(true)
+                    .open(std::env::var_os("TIDEFS_TEST_STALL_RELEASE").unwrap()).unwrap();
+                let held = std::path::PathBuf::from(std::env::var_os("TIDEFS_TEST_STALL_READY").unwrap());
+                assert!(!held.exists());
+                std::fs::File::create_new(std::env::var_os("TIDEFS_TEST_STALL_ARM").unwrap()).unwrap();
+                (gate, held)
+            })
+        } else {
+            None
+        };
+        drop(fs);
+        let guard_key = ObjectKey::from_name(b"foreground append during signed source copy");
+        let prepared = std::thread::scope(|scope| {
+            let mut slot = ValidationSlot::new();
+            assert!(slot.start(scope, &budget, |cancelled| {
+                eprintln!("signed-rebake-source: worker begin");
+                let result = read_source.prepare(auth, (&old_inode, inode_key), source.chunk_index, &mut grant, cancelled);
+                eprintln!("signed-rebake-source: worker end");
+                result
+            }));
+            if let Some((gate, held)) = &hold {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !held.exists() {
+                    assert!(!slot.is_finished() && std::time::Instant::now() < deadline,
+                            "source copy did not enter the exact member read");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert!(budget.try_reserve(1).is_none());
+                {
+                    let mut owner = child.borrow_mut();
+                    let runtime = owner.pool_runtime_mut("foreground while the source read is held").unwrap();
+                    assert!(runtime.pool().raw_singleton_read_pins_active());
+                    eprintln!("signed-rebake-source: foreground begin");
+                    runtime.pool_mut().put(DeviceIoClass::Data, guard_key, b"source copy guard").unwrap();
+                    runtime.pool_mut().sync_all().unwrap();
+                    assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                    assert!(!slot.is_finished());
+                    eprintln!("signed-rebake-source: foreground end");
+                }
+                std::io::Write::write_all(&mut &*gate, b"g").unwrap();
+            }
+            slot.collect().expect("admitted source copy").unwrap()
+        });
+        assert!(budget.try_reserve(1).is_some());
+        let mut fs = child.borrow_mut();
+        let runtime = fs.pool_runtime_mut("seal serial rebake fixture").unwrap();
+        if case == RebakeCase::SourceReborn {
+            // Reissue the exact signed layout bytes, but change the raw birth
+            // without changing the selected filesystem root or source chunk.
+            let key = keyspace.content(inode, old_inode.data_version);
+            let birth = runtime.pool().raw_receipt_identity(DeviceIoClass::Data, key).unwrap();
+            let (bytes, _) = runtime.pool().get_with_current_receipt(DeviceIoClass::Data, key).unwrap().unwrap();
+            runtime.pool_mut().put_with_receipt(DeviceIoClass::Data, key, &bytes).unwrap();
+            runtime.pool_mut().sync_all().unwrap();
+            assert_ne!(runtime.pool().raw_receipt_identity(DeviceIoClass::Data, key), Some(birth));
+            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+            let frontier = runtime.pool().raw_member_next_records();
+            let before = runtime.pool().stats();
+            eprintln!("signed-rebake-source: birth refusal begin");
+            assert!(matches!(prepared.seal(runtime), Err(FileSystemError::CorruptState {
+                reason: "rebake source records changed before seal",
+            })));
+            eprintln!("signed-rebake-source: birth refusal end");
+            assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+            assert_eq!(runtime.pool().stats().total_read_ops, before.total_read_ops);
+            assert_eq!(runtime.pool().stats().total_write_ops, before.total_write_ops);
+            assert_eq!(grant.content, ReplacementReadCredit::default());
+            drop(fs);
+            primary.detach_filesystem(child).unwrap();
+            primary.into_inner().close_mounted().unwrap();
+            let fs = open_child_read_only().unwrap();
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
+            assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
+            assert_eq!(fs.read_file("/data").unwrap(), expected);
+            if hold.is_some() {
+                assert_eq!(fs.pool_runtime().pool().get(DeviceIoClass::Data, guard_key).unwrap().as_deref(), Some(&b"source copy guard"[..]));
+            }
+            return;
+        }
         eprintln!("signed-rebake-source: stage begin");
         let StagedChunkMove { inode: new_inode, old_key, old_receipt, new_key, new_receipt } =
-            stage_exact_chunk_move(runtime, &before, auth, (&old_inode, inode_key), source.chunk_index, &mut grant)
-                .unwrap();
+            prepared.seal(runtime).unwrap();
         eprintln!("signed-rebake-source: stage end");
         assert_eq!(grant.content, ReplacementReadCredit::default());
         assert_eq!(grant.metadata.reads, 0);
@@ -2728,8 +2822,9 @@ mod prior_manifest_tests {
             .unwrap();
         // The opt-in Linux runner holds the worker just before the positioned
         // read of this exact staged root. No production read hook is needed.
-        let member_hold = std::env::var_os("TIDEFS_TEST_STALL_EXACT_READ_OFFSET").map(|offset| {
-            assert!(case == RebakeCase::Cancel);
+        let member_hold = (case == RebakeCase::Cancel)
+            .then(|| std::env::var_os("TIDEFS_TEST_STALL_EXACT_READ_OFFSET"))
+            .flatten().map(|offset| {
             let owner = child.borrow_mut();
             let pool = owner.pool_runtime().pool();
             let location = pool.raw_primary_store().location_of(ready.reference().object_key).unwrap();
@@ -2993,6 +3088,9 @@ mod prior_manifest_tests {
         }
         let fs = open_child_read_only().unwrap();
         let runtime = fs.pool_runtime();
+        if hold.is_some() {
+            assert_eq!(runtime.pool().get(DeviceIoClass::Data, guard_key).unwrap().as_deref(), Some(&b"source copy guard"[..]));
+        }
         assert_eq!(runtime.pool().get(DeviceIoClass::Data, foreground_key).unwrap().as_deref(), Some(&b"foreground guard"[..]));
         assert_eq!(runtime.dataset_root(id), Some(&staged));
         assert_eq!(fs.stat("/data").unwrap(), new_inode);

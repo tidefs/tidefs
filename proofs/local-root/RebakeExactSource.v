@@ -38,3 +38,24 @@ Qed.
 
 Print Assumptions remap_preserves_data_and_holes.
 Print Assumptions missing_or_hole_cannot_be_remapped.
+
+(* The worker does not spend append credit. The owner's check covers the
+   exact attempt and every observed birth, under one borrow through seal. *)
+Definition seal_copy (current same_births : bool) rows index destination :=
+  if andb current same_births then remap rows index destination else None.
+
+Theorem displaced_copy_cannot_stage rows index dest current same_births :
+  current = false \/ same_births = false ->
+  seal_copy current same_births rows index dest = None.
+Proof. destruct current, same_births; simpl; intuition discriminate. Qed.
+
+Theorem sealed_copy_preserves_data_and_holes rows index dest current same_births next :
+  seal_copy current same_births rows index dest = Some next ->
+  current = true /\ same_births = true /\ logical rows = logical next.
+Proof.
+  destruct current, same_births; simpl; try discriminate.
+  intro H. repeat split. eapply remap_preserves_data_and_holes; exact H.
+Qed.
+
+Print Assumptions displaced_copy_cannot_stage.
+Print Assumptions sealed_copy_preserves_data_and_holes.
