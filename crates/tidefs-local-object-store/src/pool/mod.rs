@@ -6124,8 +6124,9 @@ impl Pool {
     }
 
     /// Returns true when the live instance cannot safely authorize mutations.
-    /// A failed prepublication barrier can leave apparently current receipts
-    /// in memory; no subsequent mutation may rely on those receipts.
+    /// A failed prepublication barrier or readback can leave apparently
+    /// current receipts in memory. Reopen before using them to authorize
+    /// another mutation.
     pub fn requires_receipt_authority_recovery(&self) -> bool {
         self.receipt_generation_authority_state == ReceiptGenerationAuthorityState::RecoveryRequired
     }
@@ -9528,9 +9529,7 @@ impl Pool {
                 }
             }
             if let Some(error) = readback_error {
-                for &idx in &authority_indices {
-                    self.devices[idx].clear_prepublication_batch_readback();
-                }
+                self.fail_staged_batch_readback(&authority_indices);
                 return Err(error);
             }
         }
@@ -9586,9 +9585,13 @@ impl Pool {
                 })
                 .collect()
         })();
-        if !newly_staged.is_empty() && (shared_root.is_none() || readback_result.is_err()) {
-            for &idx in &authority_indices {
-                self.devices[idx].clear_prepublication_batch_readback();
+        if !newly_staged.is_empty() {
+            if readback_result.is_err() {
+                self.fail_staged_batch_readback(&authority_indices);
+            } else if shared_root.is_none() {
+                for &idx in &authority_indices {
+                    self.devices[idx].clear_prepublication_batch_readback();
+                }
             }
         }
         let placements = readback_result?;
@@ -9599,6 +9602,17 @@ impl Pool {
             placements,
             direct_member_frontier,
         })
+    }
+
+    fn fail_staged_batch_readback(&mut self, authority_indices: &[usize]) {
+        // Staging advanced the member indexes before exact verification. An
+        // exact-key retry could take the reuse path instead of closing that
+        // batch again. Require replay rather than using those live indexes
+        // to accept subsequent mutations.
+        self.set_receipt_generation_authority_state(ReceiptGenerationAuthorityState::RecoveryRequired);
+        for &idx in authority_indices {
+            self.devices[idx].clear_prepublication_batch_readback();
+        }
     }
 
     fn prepare_shared_checkpoint<'a>(
