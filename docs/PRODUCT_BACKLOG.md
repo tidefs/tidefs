@@ -18215,9 +18215,12 @@ At 128 KiB the verifier cost was larger (163–231 µs), but the corresponding
 gap was 289 µs. Do not treat these separate measurements as additive or
 use them to qualify admission. No verifier or cache policy changed.
 
-**Taken — Pool cache delivery:** separate backend, dispatch, and completion
-time in exact canonical ublk reads, including carrier scheduling. This
-does not claim the named Pool read path or change any verification.
+The [canonical ublk phase probe](../validation/auxiliary-pack-zvol/README.md#separate-backend-time-from-the-rest-of-the-ublk-read)
+placed 44–57% of traced 4 KiB request time outside the backend. At
+128 KiB, packs reduced backing preads from about 38.5 to 13.5 per
+request without lowering median backend time. The probes reduced
+throughput by 5–24%; use the split to locate more work, not to qualify
+latency or a new cache tier. No runtime change.
 
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check

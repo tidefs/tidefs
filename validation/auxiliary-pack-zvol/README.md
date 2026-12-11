@@ -222,6 +222,55 @@ These are different measurements, not an additive latency model or a
 bound on a future tier that might also remove I/O. No checks, cache
 admission, or residency changed in the carrier.
 
+### Separate backend time from the rest of the ublk read
+
+Run the phase probe on isolated Linux ublk QA with `bpftrace`, `nm`, and
+the unstripped CLI from `tidefs/tidefs@98825692b`:
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -B -u validation/auxiliary-pack-zvol/phases.py \
+  /absolute/path/to/tidefsctl \
+  d67f1e890cb6425a536f2515f5a8b770c28d625c1855cfe72ceeb8604f39b05a \
+  /absolute/path/to/new-scratch --samples 2048 --trials 3
+```
+
+The probe brackets the canonical backend calls inside each serial client
+`preadv`. It accounts separately for time before, within, between, and
+after backend calls, so a client request split into several backend calls
+does not get counted as several client requests. Backing `pread64` time
+and logged switch-out time overlap the backend interval; do not add them
+to it. The runner compares exact bytes and brackets every traced batch
+with the same requests untraced.
+
+On Linux `7.0.0-44-generic` and `bpftrace` 0.20.2, all 73,728 measured
+requests returned exact bytes, including 24,576 traced requests. Each
+traced request in this run made one backend call. All packed trials
+reported 218,552 frame hits including warmup, with zero fallbacks. The
+table gives medians of the three traced batch means in microseconds per
+client request. Independently computed medians need not sum to the
+median total.
+
+| Request | Arm | Client total | Before backend | In backend | After backend | Backing preads within backend |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 4 KiB | Member | 263 | 62 | 128 | 68 | 22 |
+| 4 KiB | Pack | 330 | 81 | 170 | 75 | 25 |
+| 128 KiB | Member | 623 | 77 | 437 | 109 | 99 |
+| 128 KiB | Pack | 641 | 85 | 450 | 111 | 70 |
+
+Across the trials, 44–57% of traced 4 KiB request time and 28–32% of
+traced 128 KiB time fell outside the backend. At 128 KiB, packs lowered
+backing preads from about 38.5 to 13.5 per request, but did not lower
+median backend time. Backend-thread switch-out time averaged less than
+0.1 µs per request in every batch. That does not measure guest steal or
+the time spent waiting for dispatch or completion outside the backend.
+
+Tracing reduced batch throughput by 5–24% against the average of its
+untraced neighbors. Use these intervals to select the next measurement,
+not as uninstrumented latency or as a breakdown of the gap to OpenZFS.
+The before and after intervals still combine kernel work, queuing, and
+wakeups. No runtime or cache policy changed.
+
 ## First measurement
 
 Linux `7.0.0-44-generic`, six vCPUs, OpenZFS userspace `2.2.2` and kernel
