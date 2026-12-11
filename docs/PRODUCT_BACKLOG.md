@@ -941,6 +941,9 @@ The [installed `ef076eef` comparison](#four-carriers-on-the-shipped-chunk-framin
 links one build's recovery checks and remaining blockers across all four modes.
 A [later exact install](#verified-fuse-drain-and-standalone-ublk-on-ed9dc5b4)
 passed standalone ublk recovery but missed the FUSE elapsed-time limit.
+The [installed durability repeat](#installed-syncfs-replay-and-rxe)
+passed the final-barrier refusal and clustered ublk controls; near-full
+refill still failed on the preceding install.
 
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
@@ -2329,6 +2332,45 @@ on Linux `7.0.0-44-generic`. These are focused results, not release acceptance.
 CLI SHA-256: `9d024ae16ae0d7c34e0ffb85fff58809fd5cb2f36871cf94d7dc965941e8b191`.
 Combined log SHA-256: `b19eac3298bd730a74cf6c6e1470c7d1d97f1d3ee63a5db45a1c96a32015c02d`.
 Traced runs SHA-256: `0a41b63822bf041ce0472082aee65f2b0aee902bdd88e6e524244f01f8706899`.
+
+<a id="installed-syncfs-replay-and-rxe"></a>
+
+### Installed FUSE and ublk durability checks
+
+The default package from `tidefs/tidefs@fced3b4ca759af25292f5c6b22461f7dc88c8e20`
+passed the mounted `syncfs` and rename regressions. On the forwarding
+Linux `7.4.0-070400rc6-generic` kernel, one post-commit member error
+returned `EIO` and the same owner refused file and directory `fsync`,
+file creation, and another `syncfs`. Fresh read-only mirrors after both
+the refused and successful arms recovered all 393,235 bytes and the
+original inode, without the extra name. On Linux `7.0.0-44-generic`,
+the rename controls passed after owner loss. CLI SHA-256:
+`a3214606006591906022b5b9d3c4fa263c6e914cba68ed3550b47e29e5395c12`.
+Mount log SHA-256:
+`dae18e25fb4c2f61c0a3947e335ed12cce4635e3d2aedc53873c41d829d0d0aa`.
+
+The same package passed four Linux `7.0.0-44-generic` clustered ublk cases
+on software RXE. Two zero-head arms and a zero-tail arm each saw eight
+zero reads open no route and send no RoCEv2 packets; each mixed block
+opened one route and used 16 forward and one reverse packet. Each read
+carrier drained and returned its grant before the successor wrote. A
+separate arm refused warm and cold reads in minority and recovered exact
+bytes when quorum returned. These short runs do not explain the earlier
+intermittent cold `EIO` or qualify sustained or hardware-RNIC behavior.
+RXE log SHA-256:
+`2b43d35684a6dbf6636f423b33dcde0b12cdd6b6d7e325e1e2feb86f0be85108`.
+
+On the preceding installed `tidefs/tidefs@81b9f7b1` package and Linux
+`7.0.0-44-generic`, two-member FUSE/ublk recovery passed the selected
+receipt witness and the cut before either mirror member selected the
+preparation. Canonical ublk passed the damaged live intent prefix refusal,
+two cold read-only pack reuse cuts, and all seven replayable cuts. The
+same near-full FUSE test still failed on its second pass in both Strict
+and Writeback: the second copies reached only 3,145,728 bytes, down from
+257,687,552 on the first pass. The run did not reach cold recovery for
+refill. These are recovery checks at the named software boundaries, not
+physical power-loss or performance qualification. Combined log SHA-256:
+`a468c9afca8dc7bc70087ddcd528c1376b4d57c1ffe43e16b3b2e41eb6de83b2`.
 
 ### Mirrored copy and rename fault recovery on the shipped lookup build
 
