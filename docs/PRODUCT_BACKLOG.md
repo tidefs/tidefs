@@ -4031,11 +4031,12 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — bounded attached FUSE overwrite admission manifest (snajpagent):**
-move the existing committed manifest fetch before dirty-space admission for
-a clean positional overwrite on an attached single-member filesystem. Keep
-the live accounting, refusal and publication guarded. Hold that fetch and
-check an unrelated root writer's sync and exact reopen.
+**Bounded attached FUSE overwrite admission manifest:** on Linux, a root
+writer synced while a 32 KiB positional overwrite on an attached filesystem
+held its committed manifest read, before the overwrite replied. The
+`1ecea5f9b` baseline and the 2 KiB control waited. All three reopened exactly.
+The guarded write still checks the current inode and manifest birth, prices
+the live dirty ranges, and makes the capacity and publication decisions.
 
 **Bounded attached FUSE direct-read manifest fetch:** on Linux, the root
 writer synced while the attached file's nonzero-offset `O_RDWR | O_DIRECT`

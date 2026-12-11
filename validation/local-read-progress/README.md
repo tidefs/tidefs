@@ -52,6 +52,13 @@ These mounted rows use an unpressured member; the focused Pool test
 checks that the later verification still takes an exclusive pin when an
 online checkpoint is due. All three files are checked after reopen.
 
+Run `child --nonzero-offset --read-first --overwrite-admission
+overwrite-admission --require-overlap` to hold the 32 KiB attached
+overwrite at its admission manifest. The root writer must sync before
+the attached write replies. For the baseline use `--expect-wait`; on the
+candidate, `--overwrite-admission overwrite-small --expect-wait` checks the
+guarded 2 KiB case. Both files are checked after reopen.
+
 Run `child --nonzero-offset` to read 1 MiB starting at 1 MiB, from a file
 with different bytes at offset zero. This excludes the old offset-zero plan
 prepared at open. Add `--require-overlap` to require this selection to return
