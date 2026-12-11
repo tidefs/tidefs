@@ -10130,6 +10130,10 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
+**Taken — snajpagent, keep receipt-generation rollover out of serial rebake selection.**
+Defer when the next generation is not already reserved. Check the real
+raw Pool across writable reopen, without changing ordinary allocation.
+
 **Serial rebake reuses the fresh selector barrier on a quiet raw singleton.**
 The Pool must verify that this publication's selector covers the final
 barrier; otherwise the owner still runs the full sync. In two matched
