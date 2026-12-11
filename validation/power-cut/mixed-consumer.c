@@ -310,6 +310,7 @@ static int sustained(int argc, char **argv) {
         const int pinned_to_cut = getenv("M2_PINNED_TO_CUT") != NULL;
         sustained_check_saved_disk(clone);
         for (unsigned i = 0; i < count; ++i) {
+            if (i % 64 == 0) fprintf(stderr, "M2:sustained-attempt %u\n", i);
             sustained_put(v, i % 32, 0x10000 + i);
             if (i % 8 == 7) sustained_put(f, 0, 0x20000 + i / 8);
             if (i + 1 == 8192) {

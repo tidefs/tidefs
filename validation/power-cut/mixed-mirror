@@ -206,7 +206,7 @@ if [ "$mode" = handoff-fuse ] || [ "$mode" = handoff-ublk ]; then
 fi
 if [ "$mode" = sustained-write ] || [ "$mode" = sustained-cold ]; then
     if [ "$mode" = sustained-write ]; then
-        tidefsctl pool create "$pool" --no-mount --redundancy single --devices "$@"
+        tidefsctl pool create "$pool" --no-mount --redundancy "$redundancy" --devices "$@"
         tidefsctl volume create "$pool/v" --size 1048576 --devices "$@"
     fi
     if [ "$mode" = sustained-write ] && [ -f /sustained-pinned ]; then

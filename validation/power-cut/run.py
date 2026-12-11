@@ -65,7 +65,7 @@ def stage(opts, dst):
         if mixed_guest(opts):
             if opts.ordinary_ublk_prefix:
                 (out / 'ordinary-ublk-prefix').touch()
-            if not (opts.mixed_mirror or opts.mixed_pressure_mirror):
+            if not (opts.mixed_mirror or opts.mixed_pressure_mirror or opts.mixed_sustained_mirror):
                 (out / 'mixed-single-prefix').touch()
             files.append((here / 'mixed-mirror', 'mixed-mirror'))
             if opts.mixed_release_cursor or opts.mixed_release_reuse or opts.mixed_sustained_pinned:
@@ -549,22 +549,25 @@ def mixed_release_reuse(opts):
 
 
 def mixed_sustained(opts):
-    disk = opts.artifacts / 'singleton.raw'
-    with disk.open('xb') as image:
-        image.truncate(16 << 20)
+    names = ('mirror-a.raw', 'mirror-b.raw') if opts.mixed_sustained_mirror else ('singleton.raw',)
+    disk, *peers = (opts.artifacts / name for name in names)
+    for member in (disk, *peers):
+        with member.open('xb') as image:
+            image.truncate(16 << 20)
     profile = opts.mixed_sustained
     counts = '65536 8192' if profile == 'long' else '12288 1536'
     pinned = ('M2:mixed-release-scrub-paused ', 'M2:sustained-pinned-allocated ') if opts.mixed_sustained_pinned else ()
     scrub = ('M2:mixed-release-scrub-exact',)
     hold_to_cut = opts.mixed_sustained_pinned == 'cut'
-    boot(opts, f'mixed-sustained-write:{profile}', disk,
+    boot(opts, f'mixed-sustained-write:{profile}', disk, members=peers,
          cut_when=(f'M2:mixed-sustained-ack {counts}',),
          expect=pinned + (scrub if opts.mixed_sustained_pinned == 'resume' else ()),
          forbid=scrub if hold_to_cut else (),
          extra_cmdline='tidefs_pinned_to_cut=1' if hold_to_cut else '')
-    epoch, _ = verify_inventory_selectors(disk)
-    print(f'M2:mixed-sustained-selector {epoch}', flush=True)
-    boot(opts, f'mixed-sustained-cold:{profile}', disk,
+    for member in (disk, *peers):
+        epoch, _ = verify_inventory_selectors(member)
+        print(f'M2:mixed-sustained-selector {epoch}', flush=True)
+    boot(opts, f'mixed-sustained-cold:{profile}', disk, members=peers,
          expect=('M2:mixed-sustained-cold-exact',))
 
 
@@ -1028,6 +1031,8 @@ def main():
                    help='with --mixed-release-cursor, hold a scrub pin on the earlier release')
     p.add_argument('--mixed-release-inventory-cut', action='store_true',
                    help='with --mixed-release-reuse, cut before selection and after one selector')
+    p.add_argument('--mixed-sustained-mirror', action='store_true',
+                   help='run the mixed sustained short gate on two direct raw members')
     p.add_argument('--mixed-sustained-pinned', choices=('resume', 'cut'),
                    help='with --mixed-sustained short, resume a held scrub after allocation or keep it held until the guest cut')
     modes.add_argument('--external-boot', choices=('stage', 'rehearse'),
@@ -1151,6 +1156,8 @@ def main():
         p.error('--mixed-release-scrub requires --mixed-release-cursor without --mixed-release-oversized')
     if opts.mixed_release_inventory_cut and not opts.mixed_release_reuse:
         p.error('--mixed-release-inventory-cut requires --mixed-release-reuse')
+    if opts.mixed_sustained_mirror and (opts.mixed_sustained != 'short' or opts.mixed_sustained_pinned):
+        p.error('--mixed-sustained-mirror requires --mixed-sustained short without the singleton scrub arm')
     if opts.mixed_sustained_pinned and opts.mixed_sustained != 'short':
         p.error('--mixed-sustained-pinned requires --mixed-sustained short')
     # Both modes share the same guest and snapshot corruption regression.
