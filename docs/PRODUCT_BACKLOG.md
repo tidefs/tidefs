@@ -28823,3 +28823,12 @@ that test fail on Store identity. Coq 8.20.1 checked the three new
 `OpenedMountRoster` properties with no open assumptions after adapting the
 standard-library import prefix. Evidence manifest SHA-256:
 `7b0401e170013b6c489929276cde63ea4c5ec233e3e854f32591bcb032fd57f2`.
+
+**Taken — session b851, M3 ordinary native block read authority:** share
+ordinary raw member receipt and root selection with the kernel before
+admitting a named native block read. First target is the same clean,
+single-member ordinary Pool created by the installed CLI, with persisted
+ublk patterns and holes. Use the existing format and exact member custody;
+refuse unsupported recovery or membership states before registering a disk.
+Do not change mounted Pool ownership, the write publication protocol, or
+claim native writes or complete M3 on a read-only result.
