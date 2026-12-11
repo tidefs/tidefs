@@ -100,3 +100,11 @@ backup, this leaves a durable allocator reservation and its backup. Starting
 from a cut before the original primary, it leaves the exact original backup
 and no new frames. In both cases FUSE reopens the exact digest read-only
 before a native retry writes, syncs and survives another VM cut.
+
+Use `--native-syncfs-fence` to check the bounded native writer's mount-wide
+sync result. The fixture requires a clean file `fsync` and `syncfs` first.
+It then changes one byte of a selected data frame on its disposable virtual
+disk, below the mounted writer. The read, file `fsync`, and `syncfs` must all
+return `EIO`. The fixture restores that byte and opens the original root
+digest through a fresh read-only FUSE mount to check bytes and hard-link
+identity. This tests fence reporting, not media repair or power loss.
