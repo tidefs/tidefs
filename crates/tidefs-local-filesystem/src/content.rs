@@ -4147,6 +4147,12 @@ pub(crate) fn partial_chunk_pair(
             {
                 Some((left, right, stride + chunk_bytes(right)))
             }
+            &[(_, true), (left, false), (right, false)]
+            | &[(left, false), (_, true), (right, false)]
+                if short_tail && right == tail && (next - 1) / stride == tail =>
+            {
+                Some((left, right, 2 * stride + chunk_bytes(right)))
+            }
             &[(left, false), (new, _)] if short_tail && left < tail && tail < new => {
                 Some((left, tail, 2 * stride + chunk_bytes(new)))
             }

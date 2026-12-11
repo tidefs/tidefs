@@ -1253,3 +1253,27 @@ Proof.
   destruct (i <? eof) eqn:Before; [| reflexivity].
   now apply Exact, Nat.ltb_lt.
 Qed.
+
+(* Growth ending within the old short tail needs no new row. The two
+   earlier outputs occupy full rows; the enlarged tail occupies only
+   the prefix through new EOF, even if EOF reaches its right boundary. *)
+Theorem within_old_tail_full_replacement_charge grain tail_start eof next :
+  0 < grain -> tail_start < eof < tail_start + grain ->
+  eof < next <= tail_start + grain ->
+  (next - 1) / grain = tail_start / grain ->
+  2 * grain + (next - tail_start) <= 3 * grain.
+Proof. lia. Qed.
+
+Theorem within_old_tail_gap_survives_full_replacement
+    i eof tail_start full len start patch_len captured old replacement patch :
+  full + len <= tail_start -> tail_start <= eof -> eof <= i < start ->
+  (forall j, j < eof -> captured j = old j) ->
+  partial_chunk_byte (partial_chunk_byte (mixed_growth_base eof captured)
+    replacement full len) patch start patch_len i = 0.
+Proof.
+  intros Full Eof Gap Exact.
+  rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by (left; lia).
+  rewrite (earlier_full_row_leaves_short_tail_base i eof tail_start full len
+    captured old replacement) by (try lia; apply Exact).
+  unfold mixed_growth_base. now rewrite (proj2 (Nat.ltb_ge i eof)) by lia.
+Qed.
