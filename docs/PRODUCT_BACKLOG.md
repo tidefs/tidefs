@@ -6474,6 +6474,11 @@ before release. The earlier rename `EIO` came after the test watchdog
 killed the provider, not during a rename commit. See the [paired Linux
 trials](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#namespace-control).
 
+**Taken — snajpagent, write capacity across mounted Pools:** compare
+one and two provider write workers with the same held body and two
+ordinary Linux mounts in separate Pool processes. Verify selection and
+reopen on disposable singletons. No shared mounted reads or runtime changes.
+
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
 A pre-opened writer waited in the kernel privilege check and a fresh open
