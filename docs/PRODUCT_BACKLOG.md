@@ -11533,6 +11533,11 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
+**Taken — snajpagent, stage a rebake chunk from the exact selected source.**
+Use a bounded signed predecessor read and derive the successor dependency
+from verified source bytes, keeping holes and unrelated rows unchanged.
+Do not enable mounted dispatch.
+
 **The signed rebake fixture prepares the live inode slots before selection.**
 On a Linux loop member, an extra reference to the live inode map caused
 refusal with no member I/O, no publication debit, and no read-view
