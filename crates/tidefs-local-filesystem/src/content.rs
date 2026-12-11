@@ -1390,9 +1390,8 @@ pub(crate) struct MemberReadPlan {
 impl MemberReadPlan {
     pub(crate) const MIN_DETACHED_BYTES: usize = 128 * 1024;
 
-    pub(crate) fn detached_request_shape(offset: u64, len: usize) -> bool {
-        (256 * 1024..=1024 * 1024).contains(&len)
-            || (len == Self::MIN_DETACHED_BYTES && offset % len as u64 == 0)
+    pub(crate) fn detached_request_size(len: usize) -> bool {
+        len == Self::MIN_DETACHED_BYTES || (256 * 1024..=1024 * 1024).contains(&len)
     }
 
     pub(crate) fn prepare(
@@ -1427,7 +1426,7 @@ impl MemberReadPlan {
     ) -> Result<Option<Self>> {
         let clipped = record.size.saturating_sub(offset).min(len as u64) as usize;
         let short = len == Self::MIN_DETACHED_BYTES;
-        if !Self::detached_request_shape(offset, len)
+        if !Self::detached_request_size(len)
             || (short && clipped != len)
             || (!short && clipped < 256 * 1024)
         {
@@ -1441,6 +1440,7 @@ impl MemberReadPlan {
         let Some(manifest) = decode_detached_manifest_window(inode_id, record, &bytes, offset, len)? else {
             return Ok(None);
         };
+        // A short request reads at most two payload rows, regardless of alignment.
         if short && manifest.chunk_size as usize != len {
             return Ok(None);
         }

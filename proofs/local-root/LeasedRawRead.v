@@ -92,6 +92,21 @@ Proof.
   intros G -> H. symmetry. apply Nat.div_unique with (r := offset - index * grain); nia.
 Qed.
 
+(* An unaligned request no wider than one grain can use at most two rows. *)
+Theorem short_read_touches_at_most_two_chunks grain start width offset :
+  0 < grain -> width <= grain ->
+  start <= offset < start + width ->
+  start / grain <= offset / grain <= S (start / grain).
+Proof.
+  intros G W [L R]. split.
+  - pose proof (Nat.div_mod start grain ltac:(lia)).
+    pose proof (Nat.div_mod offset grain ltac:(lia)).
+    pose proof (Nat.mod_upper_bound offset grain ltac:(lia)). nia.
+  - pose proof (Nat.div_mod start grain ltac:(lia)).
+    pose proof (Nat.mod_upper_bound start grain ltac:(lia)).
+    pose proof (Nat.div_mod offset grain ltac:(lia)). nia.
+Qed.
+
 (* One atomic word selects the pin state and the physical generation. An
    owner-selected lease is exclusive; detached readers share at most two
    slots. A reuse step requires an empty pin state. *)
