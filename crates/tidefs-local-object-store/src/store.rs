@@ -8485,8 +8485,8 @@ impl LocalObjectStore {
         result
     }
 
-    /// The mounted mirror must still publish and verify its reclaim row.
-    /// Keep the strict barrier and withhold the activation token until it
+    /// This mirror publication still needs a reclaim row. Keep the
+    /// strict barrier and withhold the activation token until it
     /// finishes and the exact witness is read back.
     pub(crate) fn sync_raw_checkpoint_with_reclaim_and_receipt_witness(
         &mut self, birth: u64, payload: &[u8],

@@ -1574,7 +1574,7 @@ impl PoolRuntime {
         reference: DatasetRootRef,
         dependencies: &[(ObjectKey, &[u8])],
         protected_data: u64,
-        standalone: bool,
+        inventory_retirement_active: bool,
         before_unscoped: &mut dyn FnMut(),
     ) -> Result<()> {
         let mut next = self.next_dataset_root(reference)?;
@@ -1582,7 +1582,8 @@ impl PoolRuntime {
         let len = self.quote_dataset_root_replacement(&mut next);
         // A local sibling of a quorum-bound volume can write without a
         // per-volume quorum, but named retirement is disabled Pool-wide.
-        let inventory_owns_mirror_predecessor = standalone && self.root.replicated_volume.is_none();
+        let inventory_owns_mirror_predecessor = inventory_retirement_active
+            && self.root.replicated_volume.is_none() && self.external_mutation_deadline.is_none();
         let mut started = false;
         match self.pool.try_put_canonical_root_with_shared_dependencies(
             dependencies, len, protected_data, inventory_owns_mirror_predecessor, &mut started, before_unscoped, |frontiers| {
@@ -3980,17 +3981,20 @@ struct PreparedVolumeObjects {
 
 impl PreparedLocalVolumeFlush<'_> {
     pub fn flush(self, runtime: &mut PoolRuntime) -> Result<()> {
-        self.flush_with_withdrawal(runtime, &mut || {})
+        self.flush_with_withdrawal(runtime, false, &mut || {})
     }
 
     /// The caller can keep unrelated reads admitted until this flush would
     /// leave the verified append-only path. Errors must stop new admission.
+    /// A caller with an active named retirement path can leave exact old
+    /// mirror births with the inventories instead of writing reclaim rows.
     pub fn flush_with_withdrawal(
         self,
         runtime: &mut PoolRuntime,
+        inventory_retirement_active: bool,
         withdraw: &mut dyn FnMut(),
     ) -> Result<()> {
-        let result = self.volume.flush_inner(runtime, None, Some(self.prepared), false, withdraw);
+        let result = self.volume.flush_inner(runtime, None, Some(self.prepared), inventory_retirement_active, withdraw);
         if result.is_err() {
             withdraw();
         }
@@ -4750,10 +4754,12 @@ impl PoolVolume {
     }
 
     /// Keep disjoint mounted read views only during a clean raw barrier.
-    /// This does not skip sync, change authority checks, or retry a mutation.
+    /// Errors withdraw admission; the Pool decides whether the verified
+    /// selector pair covers the final barrier.
     pub fn flush_local_with_withdrawal(
         &mut self,
         runtime: &mut PoolRuntime,
+        inventory_retirement_active: bool,
         withdraw: &mut dyn FnMut(),
     ) -> Result<()> {
         if self.export_pin.is_none()
@@ -4762,7 +4768,7 @@ impl PoolVolume {
         {
             withdraw();
         }
-        self.flush_inner(runtime, None, None, false, &mut || {}).inspect_err(|_| withdraw())
+        self.flush_inner(runtime, None, None, inventory_retirement_active, &mut || {}).inspect_err(|_| withdraw())
     }
 
     /// Whether this handle can prepare its current image without the Pool.
@@ -4902,7 +4908,7 @@ impl PoolVolume {
         runtime: &mut PoolRuntime,
         replicated: Option<CommittedVolumeWrite>,
         prepared: Option<PreparedVolumeObjects>,
-        standalone: bool,
+        inventory_retirement_active: bool,
         before_unscoped: &mut dyn FnMut(),
     ) -> Result<()> {
         self.check_flush_predecessor(runtime, replicated.is_some())?;
@@ -4962,7 +4968,7 @@ impl PoolVolume {
                 .collect();
             dependencies.push((reference.object_key, bytes.as_slice()));
             let protected_data = runtime.pending_payload.total() - self.claim.reserved_bytes();
-            runtime.publish_volume_writeback(reference, &dependencies, protected_data, standalone, before_unscoped)?;
+            runtime.publish_volume_writeback(reference, &dependencies, protected_data, inventory_retirement_active, before_unscoped)?;
         } else {
             before_unscoped();
             append_volume_dependencies(&mut runtime.pool, &objects)?;

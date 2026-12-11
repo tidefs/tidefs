@@ -3120,14 +3120,18 @@ impl SharedPoolDatasetOwner {
                 volume.prepare_local_flush().expect("unchanged flush image")
             };
             let mut owner = self.lock_selected();
+            let inventory_retirement_active = owner.mounted_mirror_owns_predecessors();
             let runtime = owner.pool_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
             // A verified singleton append changes only this volume's binding.
             // The read generation still fences physical reuse independently.
-            return prepared.flush_with_withdrawal(runtime, &mut withdraw).map_err(FileSystemError::PoolRuntime);
+            return prepared.flush_with_withdrawal(runtime, inventory_retirement_active, &mut withdraw)
+                .map_err(FileSystemError::PoolRuntime);
         }
         let mut owner = self.lock_selected();
+        let inventory_retirement_active = owner.mounted_mirror_owns_predecessors();
         let runtime = owner.pool_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
-        volume.flush_local_with_withdrawal(runtime, &mut withdraw).map_err(FileSystemError::PoolRuntime)
+        volume.flush_local_with_withdrawal(runtime, inventory_retirement_active, &mut withdraw)
+            .map_err(FileSystemError::PoolRuntime)
     }
 
     /// Idle services must yield rather than queue behind foreground I/O.
@@ -7425,6 +7429,17 @@ impl PoolDatasetOwner {
     /// keep the synchronous maintenance path.
     pub fn enable_idle_reclaim(&mut self) {
         self.idle_reclaim = true;
+    }
+
+    /// The mixed owner already drives this retirement before accepting new
+    /// named writes and while idle. The compatibility root ring has separate
+    /// recovery authority and must keep the original per-write handoff.
+    fn mounted_mirror_owns_predecessors(&self) -> bool {
+        self.idle_reclaim
+            && self.filesystem.idle_reclaim_error.is_none()
+            && self.store.pool().has_complete_raw_protection_mirror()
+            && self.mounted_mutation_quiescence_failure().is_none()
+            && !has_raw_reclaim_fallback_roots(self.store.pool())
     }
 
     pub fn has_idle_reclaim_work(&self) -> bool {
