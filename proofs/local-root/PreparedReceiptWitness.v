@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool.
+From Stdlib Require Import Bool Lia ZArith.
 
 (* Authenticated choices for two adjacent generations in one member. The
    witness occupies a third disjoint sector. Observations cannot manufacture
@@ -171,3 +171,52 @@ Print Assumptions torn_activation_with_exact_peer_parent_recovers.
 Print Assumptions old_witness_cannot_be_reused_after_ack.
 Print Assumptions interrupted_repair_from_exact_witness.
 Print Assumptions ack_needs_the_new_witness_and_both_selectors.
+
+(* The unit touched by a smaller aligned write must fit inside the slot
+   already reserved for this copy. These are byte intervals, not a claim
+   about the medium's physical sector, synchronization or cache behavior. *)
+Local Open Scope Z_scope.
+
+Definition choice_offset (slot : Z) := 282624 + slot * 4096.
+Definition covers slot bytes address :=
+  choice_offset slot <= address < choice_offset slot + bytes.
+
+Theorem smaller_choice_write_stays_in_reserved_slot slot bytes address :
+  bytes <= 4096 -> covers slot bytes address -> covers slot 4096 address.
+Proof. unfold covers; lia. Qed.
+
+Theorem smaller_choice_write_cannot_touch_another_slot slot other bytes address :
+  slot <> other -> bytes <= 4096 -> covers slot bytes address ->
+  ~ covers other 4096 address.
+Proof. unfold covers, choice_offset; lia. Qed.
+
+Theorem smaller_choice_write_cannot_touch_append slot bytes address :
+  slot < 3 -> bytes <= 4096 -> covers slot bytes address -> address < 294912.
+Proof. unfold covers, choice_offset; lia. Qed.
+
+Local Close Scope Z_scope.
+
+(* A padded device write projects to an exact choice only when the whole
+   write succeeds and the ordinary post-sync read matches its wire bytes.
+   After any submitted failure (including a short write) the live owner does
+   not retry with another I/O path. Reopen applies [recover] instead. *)
+Definition padded_copy_complete whole read_exact := whole && read_exact.
+
+Theorem smaller_choice_ack_requires_complete_writes p sync wa wb ww ra rb rw :
+  may_ack p sync (padded_copy_complete wa ra) (padded_copy_complete wb rb)
+    (padded_copy_complete ww rw) = true ->
+  (wa && wb && ww) = true /\ (ra && rb && rw) = true.
+Proof.
+  intro H. apply ack_needs_the_new_witness_and_both_selectors in H
+    as [_ [_ [A [B W]]]].
+  unfold padded_copy_complete in A, B, W.
+  apply andb_true_iff in A as [Wa Ra].
+  apply andb_true_iff in B as [Wb Rb].
+  apply andb_true_iff in W as [Ww Rw].
+  now subst.
+Qed.
+
+Print Assumptions smaller_choice_write_stays_in_reserved_slot.
+Print Assumptions smaller_choice_write_cannot_touch_another_slot.
+Print Assumptions smaller_choice_write_cannot_touch_append.
+Print Assumptions smaller_choice_ack_requires_complete_writes.
