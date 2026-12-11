@@ -213,19 +213,26 @@ inventory-verify)
     echo M2:raw-inventory-fence-reopened
     exit 0
     ;;
-span-seed|witness-seed)
+span-seed|witness-seed|witness-mirror-seed)
     [ "$($bb cat /sys/block/vda/serial)" = tidefs-m2-test ]
-    [ ! -e /dev/vdb ]
+    scrub_peer=; redundancy=single
+    if [ "$phase" = witness-mirror-seed ]; then
+        [ "$($bb cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
+        [ "$($bb cat /sys/block/vdb/size)" = 32768 ]
+        scrub_peer=/dev/vdb; redundancy=replicated=2
+    else
+        [ ! -e /dev/vdb ]
+    fi
     case "$($bb cat /sys/block/vda/size):$phase" in
         32768:*|262144:span-seed) ;;
         *) exit 1 ;;
     esac
-    tidefsctl pool create "$pool" --no-mount --devices /dev/vda
-    tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
+    tidefsctl pool create "$pool" --no-mount --redundancy "$redundancy" --devices /dev/vda ${scrub_peer:+"$scrub_peer"}
+    tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda ${scrub_peer:+"$scrub_peer"}
     attach
     m2-consumer volume-sibling-write /dev/ublkb0 G
     close_disk
-    tidefsctl snapshot create "$volume@before" --devices /dev/vda
+    tidefsctl snapshot create "$volume@before" --devices /dev/vda ${scrub_peer:+"$scrub_peer"}
     echo M2:ublk-receipt-witness-seed
     exit 0
     ;;
@@ -253,7 +260,18 @@ span-live-*)
     echo M2:ublk-span-live-mate-fenced
     while :; do $bb sleep 60; done
     ;;
-witness-live-mate|witness-clean-lost|witness-clean-healthy)
+witness-live-mate|witness-clean-lost|witness-clean-healthy|witness-clean-mirror-*)
+    member=/dev/vda; peer=
+    case "$phase" in
+        witness-clean-mirror-*)
+            [ "$($bb cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
+            scrub_peer=/dev/vdb
+            case "$phase" in
+                witness-clean-mirror-lost-b) member=/dev/vdb; peer=/dev/vda;;
+                *) peer=/dev/vdb;;
+            esac
+            ;;
+    esac
     attach
     sequence=$($bb cat /sys/class/block/ublkb0/diskseq)
     # Keep expected block EIO messages in the kernel log, not interleaved
@@ -261,15 +279,17 @@ witness-live-mate|witness-clean-lost|witness-clean-healthy)
     $bb dmesg -n 3
     case "$phase" in
         witness-live-mate) operation=volume-receipt-mate-lost;;
+        witness-clean-mirror-lost-*) operation=volume-receipt-clean-lost;;
+        witness-clean-mirror-healthy) operation=volume-receipt-clean-healthy;;
         *) operation="volume-receipt-${phase#witness-}";;
     esac
-    if ! m2-consumer "$operation" /dev/ublkb0 /dev/vda; then
+    if ! m2-consumer "$operation" /dev/ublkb0 "$member" ${peer:+"$peer"}; then
         $bb dmesg | $bb tail -30
         exit 1
     fi
     [ "$($bb cat /sys/class/block/ublkb0/diskseq)" = "$sequence" ]
     case "$phase" in
-        witness-clean-healthy) check_pool_access ReadWrite;;
+        *-healthy) check_pool_access ReadWrite;;
         *) check_pool_access ReopenRequired;;
     esac
     $bb dmesg | $bb grep -E "WARNING:|Kernel panic|BUG:|rcu: stall" && exit 1
@@ -327,6 +347,9 @@ span-repair-refuse)
     exit 0
     ;;
 witness-cold-after-witness-clean-*)
+    case "$phase" in
+        witness-cold-after-witness-clean-mirror-*) scrub_peer=/dev/vdb;;
+    esac
     attach
     m2-consumer volume-receipt-check /dev/ublkb0 M
     echo M2:ublk-receipt-witness-live-exact
@@ -334,7 +357,7 @@ witness-cold-after-witness-clean-*)
     m2-consumer volume-receipt-check /dev/ublkb0 T
     echo M2:ublk-receipt-clean-advanced
     close_disk
-    tidefsctl snapshot rollback "$volume@before" --devices /dev/vda
+    tidefsctl snapshot rollback "$volume@before" --devices /dev/vda ${scrub_peer:+"$scrub_peer"}
     attach
     m2-consumer volume-receipt-check /dev/ublkb0 G
     echo M2:ublk-receipt-witness-snapshot-exact

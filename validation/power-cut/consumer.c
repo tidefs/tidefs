@@ -540,10 +540,30 @@ static void volume_receipt_check(const char *path, const char *value)
 // Lose the current mate while the owner is live. Neither a clean barrier
 // nor a dirty publication may overwrite the surviving choice or repair the
 // erased copy behind the owner's back.
-static void volume_receipt_mate(const char *volume, const char *member, int dirty, int damage)
+static void volume_receipt_peer(const char *path, unsigned char choices[3][80], int verify)
+{
+    int fd = open(path, O_RDONLY | O_NOFOLLOW);
+    unsigned char observed[80], zero[80] = {0};
+    CHECK(fd >= 0);
+    for (off_t slot = 0; slot < 3; slot++) {
+        CHECK(pread(fd, observed, sizeof observed, 282624 + slot * 4096) == sizeof observed);
+        if (verify) {
+            CHECK(memcmp(choices[slot], observed, sizeof observed) == 0);
+        } else {
+            memcpy(choices[slot], observed, sizeof observed);
+            CHECK(memcmp(choices[0], observed, sizeof observed) == 0);
+        }
+    }
+    CHECK(memcmp(choices[0], zero, 8) != 0 && memcmp(choices[0] + 8, zero, 8) != 0);
+    CHECK(close(fd) == 0);
+}
+
+static void volume_receipt_mate(const char *volume, const char *member, const char *peer,
+                                int dirty, int damage)
 {
     const off_t first = 282624, stride = 4096;
     unsigned char current[80], mate[80], check[80], erased[80] = {0};
+    unsigned char peer_choices[3][80];
     _Alignas(FRAME) unsigned char page[FRAME];
     int fd = open(volume, O_RDWR | O_DIRECT | O_NOFOLLOW);
     int raw = open(member, O_RDWR | O_NOFOLLOW);
@@ -561,6 +581,7 @@ static void volume_receipt_mate(const char *volume, const char *member, int dirt
     off_t surviving = first + ((current[0] & 1) ^ 1) * stride;
     CHECK(pread(raw, check, sizeof check, first + 2 * stride) == sizeof check);
     CHECK(memcmp(check, current, sizeof check) == 0);
+    if (peer) volume_receipt_peer(peer, peer_choices, 0);
     if (damage) {
         CHECK(pwrite(raw, erased, sizeof erased, damaged) == sizeof erased);
         CHECK(fdatasync(raw) == 0);
@@ -582,6 +603,7 @@ static void volume_receipt_mate(const char *volume, const char *member, int dirt
     CHECK(memcmp(check, damage ? erased : current, sizeof check) == 0);
     CHECK(pread(raw, check, sizeof check, first + 2 * stride) == sizeof check);
     CHECK(memcmp(check, current, sizeof check) == 0);
+    if (peer) volume_receipt_peer(peer, peer_choices, 1);
     if (damage) {
         CHECK(pwrite(fd, page, FRAME, FRAME) == -1 && errno == EIO);
         CHECK(fdatasync(fd) == -1 && errno == EIO);
@@ -1055,11 +1077,11 @@ int main(int argc, char **argv)
     else if (strcmp(argv[1], "volume-sparse-batch-check") == 0 && argc == 4)
         volume_sparse_batch(argv[2], argv[3], 0);
     else if (strcmp(argv[1], "volume-receipt-mate-lost") == 0 && argc == 4)
-        volume_receipt_mate(argv[2], argv[3], 1, 1);
-    else if (strcmp(argv[1], "volume-receipt-clean-lost") == 0 && argc == 4)
-        volume_receipt_mate(argv[2], argv[3], 0, 1);
-    else if (strcmp(argv[1], "volume-receipt-clean-healthy") == 0 && argc == 4)
-        volume_receipt_mate(argv[2], argv[3], 0, 0);
+        volume_receipt_mate(argv[2], argv[3], NULL, 1, 1);
+    else if ((strcmp(argv[1], "volume-receipt-clean-lost") == 0 ||
+              strcmp(argv[1], "volume-receipt-clean-healthy") == 0) && (argc == 4 || argc == 5))
+        volume_receipt_mate(argv[2], argv[3], argc == 5 ? argv[4] : NULL, 0,
+                            strcmp(argv[1], "volume-receipt-clean-lost") == 0);
     else if (strcmp(argv[1], "volume-receipt-check") == 0 && argc == 4)
         volume_receipt_check(argv[2], argv[3]);
     else if (strcmp(argv[1], "volume-receipt-first-lost") == 0 && argc == 3)

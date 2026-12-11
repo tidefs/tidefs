@@ -99,7 +99,7 @@ def stage(opts, dst):
                     raise RuntimeError('expected one bounded PoolVolume::flush_inner symbol in the installed CLI')
                 (out / 'clean-ublk-flush-symbol').write_text(' '.join(spans[0]) + '\n')
             injector = 'checkpoint-cut'
-        elif opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or opts.ordinary_native_checkpoint:
+        elif opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or opts.clean_mirror_receipt or opts.ordinary_native_checkpoint:
             files.append((here / 'volume-fence', 'volume-fence'))
             injector = 'checkpoint-cut' if (opts.reuse_mirror_cut or opts.ordinary_ublk_receipt_witness or
                                               opts.raw_retirement_read_retry or
@@ -234,6 +234,27 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_
     if cut_when:
         print(f'{mode}: cut the whole VM', flush=True)
     return seen
+
+
+def clean_mirror_receipt(opts):
+    seed = tuple(opts.artifacts / f'mirror-seed-{member}.raw' for member in 'ab')
+    for disk in seed:
+        with disk.open('xb') as image:
+            image.truncate(16 << 20)
+    boot(opts, 'volume-fence-witness-mirror-seed', seed[0], members=seed[1:],
+         expect=('M2:ublk-receipt-witness-seed',))
+    for arm in ('lost-b', 'lost-a', 'healthy'):
+        disks = tuple(opts.artifacts / f'mirror-{arm}-{member}.raw' for member in 'ab')
+        for source, disk in zip(seed, disks):
+            shutil.copyfile(source, disk)
+        phase = f'witness-clean-mirror-{arm}'
+        expected = ('M2:ublk-receipt-live-mate-healthy',) if arm == 'healthy' else (
+            'M2:ublk-receipt-live-mate-erased', 'M2:ublk-receipt-live-mate-refused')
+        boot(opts, f'volume-fence-{phase}', disks[0], members=disks[1:],
+             cut_when=(f'M2:ublk-receipt-{phase}-checked',), expect=expected)
+        boot(opts, f'volume-fence-witness-cold-after-{phase}', disks[0], members=disks[1:], expect=(
+            'M2:ublk-receipt-witness-live-exact', 'M2:ublk-receipt-witness-snapshot-exact',
+            'M2:ublk-receipt-clean-advanced'))
 
 
 def ordinary_ublk_receipt_witness(opts):
@@ -1121,6 +1142,8 @@ def main():
                        help='with --ordinary-ublk-reuse, fail one exact raw omission payload read')
     modes.add_argument('--ordinary-ublk-receipt-witness', action='store_true',
                        help='test exact recovery or refusal after loss of standalone receipt selectors')
+    modes.add_argument('--clean-mirror-receipt', action='store_true',
+                       help='test a clean standalone mirror flush after one member loses a receipt selector')
     modes.add_argument('--ordinary-ublk-prefix', action='store_true',
                        help='cut named singleton ublk after its shared dependency prepare')
     modes.add_argument('--mixed-release-cursor', action='store_true',
@@ -1328,6 +1351,9 @@ def main():
         return
     if opts.ordinary_ublk_receipt_witness:
         ordinary_ublk_receipt_witness(opts)
+        return
+    if opts.clean_mirror_receipt:
+        clean_mirror_receipt(opts)
         return
     if opts.reuse_mirror:
         disks = [dst / f'mirror-{name}.raw' for name in ('a', 'b')]
