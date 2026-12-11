@@ -1478,13 +1478,17 @@ impl MemberReadPlan {
                 (keyspace.scope(key), chunk.placement_receipt_generation, plain_content_frame_len(chunk))
             })
             .collect();
-        if keys.len() < 2 {
+        if keys.is_empty() {
             return Ok(None);
         }
         let Some(read) = prepare(&keys)? else {
             return Ok(None);
         };
         Ok(Some(Self { manifest, read, offset, len }))
+    }
+
+    pub(crate) fn has_parallel_payloads(&self) -> bool {
+        self.manifest.chunks.iter().filter(|row| !row.is_hole()).nth(1).is_some()
     }
 
     pub(crate) fn read(self, workers: Option<&rayon::ThreadPool>) -> Result<Option<Vec<u8>>> {
