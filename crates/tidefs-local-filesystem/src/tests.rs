@@ -507,8 +507,8 @@ fn detached_short_tail_append_keeps_new_hole_and_rejects_stale_suffix() {
         panic!("expected chunked file layout");
     };
     assert!(find_chunk_in_manifest(&layout, 3).is_none());
-    assert_eq!(short_tail_append(grain as u32, eof as u64, (4 * grain + 1) as u64,
-        eof as u64, 3 * grain / 2 + 1), None);
+    assert_eq!(short_tail_append(grain as u32, eof as u64, (5 * grain + 1) as u64,
+        eof as u64, 5 * grain / 2 + 1), None);
 }
 
 #[test]

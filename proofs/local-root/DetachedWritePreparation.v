@@ -452,6 +452,17 @@ Proof.
   rewrite A, B. cbn. f_equal. lia.
 Qed.
 
+Theorem captured_tail_append_third_chunk_matches_guarded
+    eof boundary grain next row_offset prior patch :
+  eof <= boundary -> boundary + grain + row_offset < next ->
+  overwrite_range_byte eof next prior patch (boundary + grain + row_offset) =
+    patch ((boundary - eof) + grain + row_offset).
+Proof.
+  intros E N.
+  rewrite captured_tail_append_next_chunk_matches_guarded by lia.
+  f_equal. lia.
+Qed.
+
 (* Moving a pure decoder over owner release cannot change its result for
    the same receipt-bound bytes. Failure produces nothing to seal. *)
 Section CapturedTailDecode.
