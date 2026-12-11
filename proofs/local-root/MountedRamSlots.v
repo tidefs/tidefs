@@ -158,6 +158,27 @@ Proof. apply attribute_admission_preserves_dataset_cap. Qed.
 Print Assumptions name_invalidation_preserves_other_charges.
 Print Assumptions name_admission_preserves_dataset_cap.
 
+(* Sweep the cache's own expired names before requesting a fresh charge.
+   This model assumes one captured clock value, also used to set expiry. *)
+Definition live_names now (rows : list (nat * nat)) :=
+  filter (fun row => now <? fst row) rows.
+
+Theorem name_sweep_keeps_exact_live_entries now rows row :
+  In row (live_names now rows) <-> In row rows /\ now < fst row.
+Proof. unfold live_names. rewrite filter_In, Nat.ltb_lt. reflexivity. Qed.
+
+Theorem name_sweep_releases_only_expired_weight now rows other :
+  other + total rows = other + total (live_names now rows) +
+    total (filter (fun row => fst row <=? now) rows).
+Proof.
+  induction rows as [|[expiry weight] rows IH]; simpl; [lia|].
+  unfold live_names in *; simpl in *. destruct (now <? expiry) eqn:E.
+  - apply Nat.ltb_lt in E. rewrite (proj2 (Nat.leb_gt _ _) E). simpl. lia.
+  - apply Nat.ltb_ge in E. rewrite (proj2 (Nat.leb_le _ _) E). simpl. lia.
+Qed.
+Print Assumptions name_sweep_keeps_exact_live_entries.
+Print Assumptions name_sweep_releases_only_expired_weight.
+
 (* Replacement spends only space guaranteed by the exact resident victims
    of this cache. Shared credit must be acquired before changing the set. *)
 Definition refill_weight room before victims incoming :=

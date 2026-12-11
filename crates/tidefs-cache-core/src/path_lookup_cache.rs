@@ -65,11 +65,15 @@ impl<V: Clone> PathLookupEntry<V> {
     /// Create a new path lookup entry with the given TTL.
     #[must_use]
     pub fn new(ino: u64, generation: u64, value: V, ttl: Duration) -> Self {
+        Self::expiring_at(ino, generation, value, Instant::now() + ttl)
+    }
+
+    fn expiring_at(ino: u64, generation: u64, value: V, expiry: Instant) -> Self {
         Self {
             ino,
             generation,
             value,
-            expiry: Instant::now() + ttl,
+            expiry,
         }
     }
 
@@ -151,6 +155,8 @@ pub struct PathLookupCache<V: Clone> {
     max_entries: usize,
     /// Default TTL for newly inserted positive entries.
     default_ttl: Duration,
+    /// Earliest time to sweep expired positive entries on a fill.
+    next_positive_prune: Option<Instant>,
     /// Negative cache: map from key to absolute expiry time.
     negative_entries: HashMap<PathLookupKey, Instant>,
     /// Default TTL for negative entries (default 5 s).
@@ -177,6 +183,7 @@ impl<V: Clone> PathLookupCache<V> {
             lru_order: VecDeque::with_capacity(max_entries.min(256)),
             max_entries: max_entries.max(1),
             default_ttl,
+            next_positive_prune: None,
             negative_entries: HashMap::new(),
             negative_ttl: Duration::from_secs(5),
             stats: PathLookupCacheStats::default(),
@@ -356,6 +363,30 @@ impl<V: Clone> PathLookupCache<V> {
         if self.bypass {
             return;
         }
+        self.insert_at(parent_ino, name, ino, generation, value, Instant::now());
+    }
+
+    fn insert_at(
+        &mut self, parent_ino: u64, name: &[u8], ino: u64, generation: u64, value: V, now: Instant,
+    ) {
+        let expiry = now + self.default_ttl;
+        if self.next_positive_prune.is_some_and(|at| at <= now) {
+            let mut released = 0;
+            self.entries.retain(|key, entry| {
+                if entry.expiry > now {
+                    true
+                } else {
+                    released += Self::positive_budget_bytes(key);
+                    false
+                }
+            });
+            if released != 0 {
+                self.lru_order.retain(|key| self.entries.contains_key(key));
+                self.release_budget(released);
+            }
+            // Bound scans to one per TTL on fills, with no added work on hits.
+            self.next_positive_prune = Some(expiry);
+        }
         let key = PathLookupKey::new(parent_ino, name);
 
         // Clear any negative entry for this key — the file now exists.
@@ -365,7 +396,7 @@ impl<V: Clone> PathLookupCache<V> {
         if self.entries.contains_key(&key) {
             self.entries.insert(
                 key.clone(),
-                PathLookupEntry::new(ino, generation, value, self.default_ttl),
+                PathLookupEntry::expiring_at(ino, generation, value, expiry),
             );
             self.touch_lru(&key);
             return;
@@ -399,9 +430,10 @@ impl<V: Clone> PathLookupCache<V> {
         }
         self.entries.insert(
             key.clone(),
-            PathLookupEntry::new(ino, generation, value, self.default_ttl),
+            PathLookupEntry::expiring_at(ino, generation, value, expiry),
         );
         self.lru_order.push_back(key);
+        self.next_positive_prune.get_or_insert(expiry);
     }
 
     /// Insert a negative (ENOENT) entry for `(parent_ino, name)`.
@@ -504,6 +536,7 @@ impl<V: Clone> PathLookupCache<V> {
             )
             .sum();
         self.entries = HashMap::new();
+        self.next_positive_prune = None;
         self.lru_order = VecDeque::new();
         self.negative_entries = HashMap::new();
         self.release_budget(released);
@@ -644,6 +677,33 @@ mod tests {
     use super::*;
 
     type TestCache = PathLookupCache<String>;
+
+    #[test]
+    fn mounted_fill_reclaims_expired_name_credit_before_admission() {
+        let governor = Governor::mounted_read_cache();
+        let dataset = [1; 16].into();
+        let sibling = [2; 16].into();
+        let category = BudgetCategory::InodeState;
+        let weight = TestCache::positive_budget_bytes(&PathLookupKey::new(1, b"old"));
+        let limit = governor.partition_limit(dataset, category);
+        governor.admit_for_partition(dataset, category, limit - 2 * weight).unwrap();
+        governor.admit_for_partition(sibling, category, weight).unwrap();
+        let ttl = Duration::from_secs(60);
+        let now = Instant::now();
+        let mut cache = TestCache::new(8, ttl);
+        cache.set_inode_budget(governor.clone(), dataset);
+        cache.insert_at(1, b"old", 2, 1, "old".into(), now);
+        cache.insert_at(1, b"hot", 3, 1, "hot".into(), now + ttl / 2);
+        assert_eq!(governor.partition_pressure_state(dataset, category).used, limit);
+        cache.insert_at(1, b"new", 4, 1, "new".into(), now + ttl);
+        assert!(!cache.entries.contains_key(&PathLookupKey::new(1, b"old")));
+        assert_eq!(cache.lru_order.iter().map(|key| key.name.as_slice()).collect::<Vec<_>>(),
+                   [b"hot".as_slice(), b"new".as_slice()]);
+        assert_eq!(governor.partition_pressure_state(dataset, category).used, limit);
+        assert_eq!(governor.partition_pressure_state(sibling, category).used, weight);
+        drop(cache);
+        assert_eq!(governor.partition_pressure_state(dataset, category).used, limit - 2 * weight);
+    }
 
     fn new_cache(capacity: usize) -> TestCache {
         PathLookupCache::new(capacity, Duration::from_secs(60))
