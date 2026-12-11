@@ -119,6 +119,17 @@ ublk device uses the replacement without another write. The test checks
 all remote objects and restarts the member separately with the gateway
 stopped to check live and snapshot bytes.
 
+## Keep unchanged packs when a write removes a cached range
+
+Run with `removed-pack` to fill a 28 KiB ext4 project with two packs and
+the directory. One synced direct write removes the first pack's ranges
+and adds data in a new range without changing the second pack. The test
+holds the removed pack open through unlink and a second real `EDQUOT`.
+The second pack must keep serving exact reads from the same inode while
+the unlinked pack still counts against quota. Closing the held descriptor
+must let the same ublk device cache the new range without another write.
+The sibling volume and separate reopens must also return exact data.
+
 ## Share one project limit across two Pools
 
 Append `shared-project` to give both auxiliary directories the same ext4
