@@ -253,7 +253,10 @@ Use `pool import --no-mount` and `vol attach` for a userspace pool with no
 mounted filesystems. In the separate standalone block-owner mode, start
 `tidefsctl block attach <pool>/<volume> --devices <device>...` in the foreground.
 While it serves the Pool, use `tidefsctl vol attach <pool>/<other-volume>` for
-additional volumes.
+additional volumes. If the original volume is read-only, the standalone owner
+opens the Pool read-only: it does not repair the members, and additional
+attachments are also read-only. For writable sibling volumes, start with a
+writable original volume or use a writable imported Pool.
 `tidefsctl pool status <pool>` shows the Linux device path for each attached
 volume. Before exporting the Pool, close block users and detach the additional
 volumes. The original disk can recover in place
