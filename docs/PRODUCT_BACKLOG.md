@@ -24019,11 +24019,18 @@ verified remote rescue on the same open device. Exact bytes survived
 detach and reopen. This checks request routing, not S3 throughput or
 cluster failover.
 
-**Taken — Pool cache delivery:** check whether a refused connection from
-the optional S3 range endpoint can use the existing short preference for
-verified member data. Count actual attempts on direct ublk reads, and
-require verified remote rescue after the same endpoint returns. No change
-to mirror construction, the cut check, or storage authority.
+**Shipped — prefer verified member data after a failed S3 connection.**
+A failed TCP connection to the optional range endpoint now starts the same
+five-second preference as a timeout or HTTP 503. If the member cannot verify
+the requested frame, the read can still probe the endpoint. Object checks,
+the selected-view check, and mirror construction are unchanged.
+
+On Linux `7.0.0-44-generic`, four exact 4 KiB direct ublk reads caused one
+failed probe instead of four on the same-source control. After the same
+endpoint resumed listening, both builds recovered a damaged member frame
+from a verified range reply on the original device. Both reopened with
+exact bytes after the damage was restored. The count measures fault-path
+routing, not a representative latency or throughput gain.
 
 **Shipped — stop the optional S3 transfer when the ublk owner drains.**
 After the local carrier drains, the auxiliary worker stops and reaps its
