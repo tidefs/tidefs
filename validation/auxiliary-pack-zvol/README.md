@@ -418,6 +418,48 @@ repeatable writer benefit from pack hits, establish parity, or qualify a
 cache policy change. Log SHA-256:
 `7c64dce14f0b36d8b8645feee550520596597c5d37602229fa624586aac738bd`.
 
+### Compare the replayable writer under packed read load
+
+Add `--replayable-writer` to the durable writer command above. This
+replaces the unpacked reader case with a replayable writer beside the
+same append-only packed reader. The append-only writer syncs its staged
+frames, then syncs and reads back the backup and primary root descriptors
+in order. The replayable writer can acknowledge an aligned 4 KiB write
+after it syncs and verifies both intent copies. It folds the bounded
+intent window into a checkpoint at rotation or clean close.
+
+The client still calls `fdatasync` after every write. In this Linux run,
+the append-only device reported `write back` and completed 128 kernel
+`FLUSH` requests per batch. The replayable device reported `write through`
+and received none during the batch. Both completed the final backend
+flush and reopened with exact bytes. This is a comparison of the existing
+profiles, including their different Linux cache modes, not a test of
+removing a sync from the append-only protocol.
+
+On Linux `7.0.0-44-generic`, using `tidefs/tidefs@2e3e437df` and the
+OpenZFS versions above, 2,304 synced writes and 5,739 measured peer reads
+completed. Both packed arms matched their exact expected frame-hit counts
+with zero fallbacks. Each cell shows the three results in rotation order,
+then the median in parentheses.
+
+| Writer | Reader | Writes/s | p95 (ms) |
+| --- | --- | --- | --- |
+| Append-only | Idle | 38.3 / 116.0 / 124.8 (116.0) | 60.73 / 10.15 / 9.62 (10.15) |
+| Append-only | Busy | 71.6 / 68.0 / 124.3 (71.6) | 22.73 / 24.88 / 9.68 (22.73) |
+| Replayable | Idle | 262.0 / 529.9 / 468.4 (468.4) | 14.04 / 2.33 / 2.89 (2.89) |
+| Replayable | Busy | 339.8 / 481.9 / 527.9 (481.9) | 7.26 / 2.63 / 2.55 (2.63) |
+| OpenZFS zvol | Idle | 156.6 / 512.7 / 454.2 (454.2) | 14.03 / 2.40 / 2.51 (2.51) |
+| OpenZFS zvol | Busy | 253.0 / 524.3 / 534.8 (524.3) | 7.05 / 2.12 / 2.15 (2.15) |
+
+Replayable was faster than append-only in every rotation, but its busy
+median still trailed OpenZFS in throughput and p95. Guest CPU steal ranged
+from 0% to 22.8%. OpenZFS run-to-run spread exceeded the 5% allowance, and
+the readers achieved different rates at the same offered rate. This did
+not pass the performance gate. Clean reopen does not replace the existing
+[replayable power-cut tests](../pack-power/README.md). No runtime or
+default changed. Log SHA-256:
+`d44ce2d698bbe009b13a4d293290b426a96faca87b6ea4507acdc6bbcb080634`.
+
 ### Attribute time inside the canonical write backend
 
 Run the write phase probe with `bpftrace`, `nm`, and the same unstripped
