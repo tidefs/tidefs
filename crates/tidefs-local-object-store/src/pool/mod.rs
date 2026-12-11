@@ -1046,7 +1046,7 @@ enum ErasureReadMode {
 const PLACEMENT_RECEIPT_MAGIC_V1: &[u8; 8] = b"TFSPRC1\0";
 const PLACEMENT_RECEIPT_MAGIC_V2: &[u8; 8] = b"TFSPRC2\0";
 const PLACEMENT_RECEIPT_MAGIC_V3: &[u8; 8] = b"TFSPRC3\0";
-const PLACEMENT_RECEIPT_CONTEXT: &str = "TideFS pool placement receipt object key v1";
+use crate::pool_keys_wire::{self, PLACEMENT_RECEIPT_CONTEXT};
 const PLACEMENT_HASH_RING_VNODES_PER_GB: u64 = 16;
 
 impl PlacementReceipt {
@@ -10113,7 +10113,7 @@ impl Pool {
     /// to this authority object.
     #[must_use]
     pub fn canonical_root_key() -> ObjectKey {
-        ObjectKey::from_name(b"tidefs:canonical-pool-root:v1")
+        ObjectKey::from_bytes32(pool_keys_wire::canonical_root_key())
     }
 
     /// Conservatively price a bounded filesystem checkpoint on the existing
@@ -18442,12 +18442,7 @@ pub(crate) fn canonical_root_receipt_key() -> ObjectKey {
 }
 
 pub(crate) fn placement_receipt_object_key(key: ObjectKey) -> ObjectKey {
-    let mut hasher = blake3::Hasher::new_derive_key(PLACEMENT_RECEIPT_CONTEXT);
-    hasher.update(b"receipt");
-    hasher.update(&key.as_bytes32());
-    let mut bytes = *hasher.finalize().as_bytes();
-    bytes[..8].copy_from_slice(&crate::POOL_PLACEMENT_RECEIPT_KEY_PREFIX);
-    ObjectKey::from_bytes32(bytes)
+    ObjectKey::from_bytes32(pool_keys_wire::placement_receipt_key(key.as_bytes32()))
 }
 
 fn placement_shard_object_key(key: ObjectKey, shard_index: u16) -> ObjectKey {

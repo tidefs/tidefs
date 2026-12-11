@@ -3488,9 +3488,15 @@ pub mod blake3 {
         Hash(hash_with_key(data, IV, 0))
     }
 
+    /// Compute BLAKE3 key material from a context and the exact message.
+    pub fn derive_key(context: &str, data: &[u8]) -> [u8; 32] {
+        hash_with_key(data, derive_key_context_key(context.as_bytes()), DERIVE_KEY_MATERIAL)
+    }
+
     /// Infallible streaming state. No allocation can silently omit a suffix
     /// of an authenticated message. Keep the final block pending until we
     /// know whether it needs CHUNK_END/ROOT, even at an exact chunk boundary.
+    #[derive(Clone)]
     pub struct Hasher {
         key_words: [u32; 8],
         flags: u32,

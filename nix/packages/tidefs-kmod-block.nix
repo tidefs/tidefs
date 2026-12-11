@@ -43,6 +43,9 @@ kernel.stdenv.mkDerivation rec {
       || rel == "crates/tidefs-local-object-store/src/store"
       || rel == "crates/tidefs-local-object-store/src/store/raw_member_wire.rs"
       || rel == "crates/tidefs-local-object-store/src/store/raw_receipt_wire.rs"
+      || rel == "crates/tidefs-local-object-store/src/store/raw_span_wire.rs"
+      || rel == "crates/tidefs-local-object-store/src/record_wire.rs"
+      || rel == "crates/tidefs-local-object-store/src/pool_keys_wire.rs"
       || rel == "crates/tidefs-block-kmod"
       || lib.hasPrefix "crates/tidefs-block-kmod/" rel;
   };

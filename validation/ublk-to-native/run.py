@@ -11,6 +11,7 @@ import runpy
 import selectors
 import signal
 import statistics
+import struct
 import shutil
 import subprocess as sp
 import tempfile
@@ -256,6 +257,60 @@ PENDING_HEIGHT_CUTS = ('native-height-pending-cut', 'native-height-mixed-pending
 PENDING_HEIGHT_REOPENS = tuple(p.removesuffix('cut') + 'recovery' for p in PENDING_HEIGHT_CUTS)
 
 
+def ordinary_receipt_arms(opts, dst, disk):
+    # The clean exported member was seeded by installed ublk. Alter only
+    # selector copy bytes or the selected record's full digest, restoring the
+    # exact predecessor bytes between arms. No writer executes in these boots.
+    offsets = (282624, 286720, 290816)
+    with disk.open('rb', buffering=0) as raw:
+        raw.seek(offsets[0])
+        choice = raw.read(80)
+        for offset in offsets[1:]:
+            raw.seek(offset)
+            if raw.read(80) != choice:
+                raise SystemExit('ordinary exported media has no unanimous receipt selector')
+        generation, birth = struct.unpack_from('<QQ', choice)
+        if generation < 2 or not birth:
+            raise SystemExit('ordinary fixture must retain an older receipt in the log')
+        raw.seek(294912)
+        span = raw.read(16 * 1024 * 1024)
+    positions = [m.start() for m in re.finditer(b'VLOSREC1', span)
+                 if struct.unpack_from('<Q', span, m.start() + 16)[0] == birth
+                 and span[m.start() + 56:m.start() + 64] == b'TFSPRCPT'
+                 and span[m.start() + 96:m.start() + 104] == b'TFSPRC3\0']
+    if len(positions) != 1:
+        raise SystemExit('cannot find the exact selected receipt record to damage')
+    (pos,) = positions
+    payload_len = struct.unpack_from('<Q', span, pos + 24)[0]
+    trailer = pos + 96 + payload_len + 16
+    if span[trailer:trailer + 8] != b'VLOSINT4':
+        raise SystemExit('missing selected receipt production-integrity trailer')
+    digest = 294912 + trailer + 48
+    bad_byte = bytes([span[trailer + 48] ^ 0x80])
+    for suffix, changes in (
+        ('witness', [(offset, bytes(80)) for offset in offsets[:2]]),
+        ('bad-digest', [(digest, bad_byte)]),
+        ('no-choice', [(offset, bytes(80)) for offset in offsets]),
+    ):
+        originals = []
+        try:
+            with disk.open('r+b', buffering=0) as raw:
+                for offset, replacement in changes:
+                    raw.seek(offset)
+                    original = raw.read(len(replacement))
+                    if len(original) != len(replacement):
+                        raise SystemExit('short read while staging a fixture arm')
+                    originals.append((offset, original))
+                    raw.seek(offset)
+                    raw.write(replacement)
+            boot(opts, dst, disk, f'ordinary-receipt-{suffix}', receipt_fault_offset=digest)
+        finally:
+            with disk.open('r+b', buffering=0) as raw:
+                for offset, original in originals:
+                    raw.seek(offset)
+                    raw.write(original)
+
+
 def exercise(opts, dst, profile):
     disk = dst / f'{profile}.raw'
     disk_mib = 128 if profile.startswith('compare-') or profile in ('native-flush-trace', 'native-replay-trace', 'native-checkpoint-error-cut') else 96 if profile.startswith('cost-') else 64
@@ -271,6 +326,7 @@ def exercise(opts, dst, profile):
     root = boot(opts, dst, disk, profile)
     if profile == 'ordinary-native-refusal':
         boot(opts, dst, disk, 'ordinary-custody-unfenced')
+        ordinary_receipt_arms(opts, dst, disk)
     if profile in PENDING_HEIGHT_CUTS:
         recovery = profile.removesuffix('cut') + 'recovery'
         seed_generation = None
@@ -306,7 +362,7 @@ def exercise(opts, dst, profile):
         boot(opts, dst, disk, profile.removesuffix('cut') + 'recovery')
 
 
-def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None):
+def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, receipt_fault_offset=None):
     console = dst / f'{profile}.console'
     start = time.monotonic()
     argv = ['qemu-system-x86_64', '-machine', f'q35,accel={opts.accel}',
@@ -314,7 +370,8 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None):
             '-no-user-config', '-nodefaults', '-display', 'none', '-nic', 'none',
             '-monitor', 'none', '-serial', 'stdio', '-no-reboot', '-kernel', opts.kernel,
             '-initrd', opts.boot_image, '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 tidefs_m3b={profile}'
-            + (' bdev_allow_write_mounted=0' if profile == 'ordinary-native-refusal' else '')
+            + (' bdev_allow_write_mounted=0' if profile == 'ordinary-native-refusal' or profile.startswith('ordinary-receipt-') else '')
+            + (f' tidefs_m3b_receipt_fault_offset={receipt_fault_offset}' if receipt_fault_offset is not None else '')
             + (' bdev_allow_write_mounted=1' if profile == 'ordinary-custody-unfenced' else '')
             + (' tidefs_m3b_replayable=1' if opts.replayable else '')
             + (' tidefs_m3b_zero_refusal=1' if opts.expect_native_zero_refusal and profile == 'native-zero-cut' else '')
@@ -357,7 +414,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None):
     if profile == 'ordinary-native-refusal':
         markers = ['M3B:ordinary-ublk-seed-exported', 'M3B:ordinary-ublk-reopen-exported',
                    'M3B:ordinary-native-cli-unavailable',
-                   'M3B:ordinary-held-writer-refused', 'M3B:ordinary-clean-held-identity-verified',
+                   'M3B:ordinary-held-writer-refused', 'M3B:ordinary-clean-held-receipt-verified',
                    'M3B:ordinary-custody-released-after-refusal',
                    'M3B:blank-raw-export-control', 'M3B:ordinary-raw-refused-live',
                    'M3B:ordinary-raw-refused-primary', 'M3B:ordinary-raw-refused-backup',
@@ -365,6 +422,8 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None):
                    'M3B:ordinary-native-not-registered-member-still-exported', 'M3B:exit=0']
         if lines.count('M3B:promotion-exact rows=20 blocks=2048') != 2:
             raise SystemExit(f'ordinary ublk did not verify both generations; see {console}')
+    if profile.startswith('ordinary-receipt-'):
+        markers = [f'M3B:{profile}', 'M3B:exit=0']
     if profile == 'ordinary-custody-unfenced':
         markers = ['M3B:ordinary-custody-unfenced-refused', 'M3B:exit=0']
     if profile == 'native-rw':
@@ -521,7 +580,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None):
                 inputs.append(opts.dm_flakey)
         if opts.height_recut:
             inputs.extend((HERE / 'height-recut.c', opts.boot_image))
-        if profile in ('ordinary-native-refusal', 'ordinary-custody-unfenced'):
+        if profile.startswith('ordinary-'):
             inputs.extend((HERE / 'init', HERE / 'indexed-cost.c', opts.boot_image))
         if profile in ('native-ext4-cut', 'native-ext4-recovery'):
             inputs.extend((*opts.ext4_tools, HERE / 'ext4-files.c', opts.boot_image))

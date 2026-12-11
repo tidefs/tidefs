@@ -148,6 +148,7 @@ pub mod block_device_store;
 pub mod constants;
 use blake3;
 mod record_wire;
+mod pool_keys_wire;
 pub mod device_layout;
 pub mod fault_catalog;
 pub mod fault_injection;
@@ -183,7 +184,7 @@ impl ObjectKey {
     }
 }
 
-pub(crate) const POOL_PLACEMENT_RECEIPT_KEY_PREFIX: [u8; 8] = *b"TFSPRCPT";
+pub(crate) use pool_keys_wire::POOL_PLACEMENT_RECEIPT_KEY_PREFIX;
 pub(crate) const POOL_PLACEMENT_SHARD_KEY_PREFIX: [u8; 8] = *b"TFSPSHRD";
 pub(crate) const POOL_RECEIPT_GENERATION_HIGH_WATER_KEY_PREFIX: [u8; 8] = *b"TFSPRGHW";
 

@@ -20,6 +20,18 @@ mod raw_member_wire;
 #[path = "../../tidefs-local-object-store/src/store/raw_receipt_wire.rs"]
 mod raw_receipt_wire;
 
+#[path = "ordinary_receipt.rs"]
+mod ordinary_receipt;
+#[path = "../../tidefs-local-object-store/src/pool_keys_wire.rs"]
+mod pool_keys_wire;
+#[allow(dead_code)] // Writers and checkpoint admission are outside this reader.
+#[path = "../../tidefs-local-object-store/src/store/raw_span_wire.rs"]
+mod raw_span_wire;
+#[allow(dead_code)] // Headers, footers and digests are also emitted and decoded by Store.
+#[path = "../../tidefs-local-object-store/src/record_wire.rs"]
+mod record_wire;
+use record_wire::RECORD_HEADER_LEN_U64;
+
 use label_wire::{features, PoolLabelV1, PoolRedundancyPolicy, PoolState, POOL_LABEL_SIZE};
 use raw_receipt_wire::BlockStoreIdentity;
 
@@ -133,12 +145,11 @@ pub(super) fn check(fd: u32) -> Result<()> {
     let label = clean_label(a, member.bytes)?;
     let mut header = [0; raw_receipt_wire::FORMAT_HEADER_LEN as usize];
     member.read_exact(raw_receipt_wire::FORMAT_OFFSET, &mut header)?;
-    if raw_member_wire::decode(&header).map_err(|_| dirty())?
-        != Some(BlockStoreIdentity {
-            pool_guid: label.pool_guid,
-            device_guid: label.device_guid,
-        })
-    {
+    let id = BlockStoreIdentity {
+        pool_guid: label.pool_guid,
+        device_guid: label.device_guid,
+    };
+    if raw_member_wire::decode(&header).map_err(|_| dirty())? != Some(id) {
         return Err(dirty());
     }
     let mut destroy = [0; 32];
@@ -146,5 +157,6 @@ pub(super) fn check(fd: u32) -> Result<()> {
     if destroy != [0; 32] {
         return Err(dirty());
     }
-    Ok(())
+    drop(scratch);
+    ordinary_receipt::check(&member, data_limit, id)
 }

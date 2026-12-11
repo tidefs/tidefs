@@ -343,7 +343,7 @@ impl kernel::Module for TidefsBlockModule {
             // Until the named volume map is verified, never fall back to the
             // unnamed raw adapter or register a disk from this path.
             ordinary_member::check(ordinary_fd as u32)?;
-            pr_info!("ordinary member custody and identity verified; named root recovery unavailable\n");
+            pr_info!("ordinary selected receipt verified; named root recovery unavailable\n");
             return Err(ordinary_member::unsupported());
         }
         if canonical_volume::writable::requested() {

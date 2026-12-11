@@ -240,3 +240,37 @@ Qed.
 Print Assumptions witness_cannot_select_over_an_intact_normal.
 Print Assumptions conflicting_same_generation_refuses.
 Print Assumptions witness_can_recover_when_both_normals_missing.
+
+(* The framing scan locates the selected birth; the exact reader compares
+   both the complete record and the selected birth digest. These predicates
+   include the position and identity checks. An alternate record is not an
+   input to this step, even if it is independently valid. *)
+Definition admit_exact_birth {A : Type} (wanted : exact_choice)
+    (record : option (exact_choice * A)) (verified : bool) : option A :=
+  match record with
+  | Some (observed, payload) =>
+      if same_choice wanted observed && verified then Some payload else None
+  | None => None
+  end.
+
+Theorem unverified_selected_birth_cannot_admit {A : Type} wanted
+    (record : option (exact_choice * A)) :
+  admit_exact_birth wanted record false = None.
+Proof.
+  destruct record as [[observed payload]|]; [ | reflexivity ].
+  unfold admit_exact_birth. now destruct (same_choice wanted observed).
+Qed.
+
+Theorem admission_requires_the_selected_birth {A : Type} wanted record verified (payload : A) :
+  admit_exact_birth wanted record verified = Some payload ->
+  exists observed, record = Some (observed, payload) /\
+      same_choice wanted observed = true /\ verified = true.
+Proof.
+  destruct record as [[observed bytes]|]; [ | discriminate ].
+  unfold admit_exact_birth.
+  destruct (same_choice wanted observed) eqn:E, verified; try discriminate.
+  intros H; inversion H; subst. now exists observed.
+Qed.
+
+Print Assumptions unverified_selected_birth_cannot_admit.
+Print Assumptions admission_requires_the_selected_birth.

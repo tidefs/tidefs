@@ -26,12 +26,14 @@ checkpoint_digest=
 height_recut=
 height_base=
 submit=measure
+receipt_fault_offset=
 shape_refusal=
 without_tail=
 flat_refusal=
 zero_refusal=
 for arg in $($bb cat /proc/cmdline); do case "$arg" in
     tidefs_m3b=*) mode=${arg#*=};;
+    tidefs_m3b_receipt_fault_offset=*) receipt_fault_offset=${arg#*=};;
     tidefs_m3b_replayable=1) replayable=--replayable;;
     tidefs_m3b_without_tail=1) without_tail=1;;
     tidefs_m3b_zero_refusal=1) zero_refusal=1;;
@@ -56,6 +58,32 @@ if [ "$mode" = ordinary-custody-unfenced ]; then
     echo M3B:ordinary-custody-unfenced-refused
     exit 0
 fi
+case "$mode" in
+ordinary-receipt-*)
+    before=$($bb sha256sum /dev/vda)
+    exec 9</dev/vda
+    if $bb insmod /block.ko ordinary_member_fd=9 > /refusal 2>&1; then exit 45; fi
+    case "$mode" in
+        ordinary-receipt-witness)
+            $bb grep -F 'Operation not supported' /refusal
+            expected='ordinary selected receipt verified; named root recovery unavailable';;
+        ordinary-receipt-bad-digest)
+            $bb grep -F 'Structure needs cleaning' /refusal
+            expected="ordinary member: record digest mismatch at $receipt_fault_offset";;
+        ordinary-receipt-no-choice)
+            $bb grep -F 'Structure needs cleaning' /refusal
+            expected='ordinary member: no consistent receipt choice at 282624';;
+        *) exit 47;;
+    esac
+    $bb dmesg | $bb grep -F "$expected"
+    [ ! -e /sys/class/block/tidefs ] && [ ! -e /sys/module/tidefs_block_kmod ]
+    exec 9<&-
+    exec 8<>/dev/vda
+    exec 8<&-
+    [ "$($bb sha256sum /dev/vda)" = "$before" ]
+    echo "M3B:$mode"
+    exit 0;;
+esac
 if [ "$mode" = ordinary-native-refusal ]; then
     export HOME=/root
     # The disposable virtio disk is the ordinary raw Pool member, not the
@@ -135,8 +163,8 @@ if [ "$mode" = ordinary-native-refusal ]; then
     exec 8<&-
     echo M3B:ordinary-held-writer-refused
     ordinary_refused 'Operation not supported'
-    $bb dmesg | $bb grep -F 'ordinary member custody and identity verified; named root recovery unavailable'
-    echo M3B:ordinary-clean-held-identity-verified
+    $bb dmesg | $bb grep -F 'ordinary selected receipt verified; named root recovery unavailable'
+    echo M3B:ordinary-clean-held-receipt-verified
     exec 9<&-
     exec 8<>/dev/vda
     exec 8<&-
