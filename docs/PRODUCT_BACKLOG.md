@@ -22953,10 +22953,37 @@ but wrote more backing sectors. The OpenZFS gate stays open.
 
 Preview SHA-256: selector cuts `0549c52341d7a4aeac18d69789d63e52c587d99fa346d346ea2a26508e299000`,
 paired timing `cac8f6fe3fbee510b157eb4af4ea832b1049cac3d6ceb6a6867b84f0cd8185df`.
-The exact landed `0668cbfe5` install and rerun are in progress. Neither VM
-cuts nor injected writes qualify physical power loss or a device returning
-stale authenticated sectors. The witness test does not qualify missing-member
-or distributed recovery.
+The fresh default Nix install from exact landed `0668cbfe5` passed the same
+KVM cuts, FUSE readmission and clean export, compact omission retry, and cold
+ublk live and snapshot checks. The landed run also checked the complete volume
+after clean reopen in all nine timing arms:
+
+| Installed arm | Writes/s, three rounds | p95 ms, three rounds | Median writes/s / p95 ms | Backing flushes |
+| --- | --- | --- | --- | ---: |
+| TideFS control `acade8f3a` | 81.804; 70.844; 76.110 | 18.062; 19.661; 17.282 | 76.110 / 18.062 | 960 |
+| TideFS landed `0668cbfe5` | 143.798; 80.775; 82.818 | 9.912; 17.175; 16.462 | 82.818 / 16.462 | 640 |
+| OpenZFS 2.4.1-1 | 178.478; 243.649; 173.509 | 8.531; 7.458; 9.444 | 178.478 / 8.531 | 324 |
+
+The landed build cut backing flushes by a third, but used 17,072 written
+sectors versus 14,512 for the TideFS control and 6,848 for OpenZFS. It reached
+46% of OpenZFS median throughput. Both the control and the candidate varied
+between rounds; the preview's absolute throughput is not a release claim.
+Landed source SHA-256 `d8b597a8df94a47c38d1af0ca1af0aae8cab8743985c84113cd401148b27a57f`;
+`tidefsctl` `c8d83a27fafe14da2546028cafb37185372e8fdc125276f91038e0cc3dab1614`;
+acceptance `a8e5e2068da4cf7bb296e3d50e5ea0ed3d39c2e97ac9af774ee36ad5e2929a1d`;
+selector cuts `0549c52341d7a4aeac18d69789d63e52c587d99fa346d346ea2a26508e299000`;
+paired timing `c59f09ad765d1588de9a1d17235679f2775a1b811d082fc800fc8ab31bc45979`.
+Neither VM cuts nor injected writes qualify physical power loss or a device
+returning stale authenticated sectors. The witness test does not qualify
+missing-member or distributed recovery.
+
+The earlier integration build's full Store suite had three failures that
+also reproduced individually on its unmodified parent `ba0ab1967`:
+`multi_device_delete_removes_all_class_copies` bypasses Pool receipt creation,
+`segment_store_free_segment` expects a capacity increment on an absent segment,
+and `range_get_at_location_reports_short_payload_eof` expects a different I/O
+error label. Keep these full-suite failures open; the targeted receipt,
+raw checkpoint, mirror prepare and compact inventory tests passed.
 
 **Landed — inventory-owned canonical predecessor on bounded direct mirrors.**
 Use the existing checked inventory to retire old canonical Pool root and
