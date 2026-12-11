@@ -33,7 +33,10 @@ may use non-secret repository variables for scheduling gates, such as
   self-hosted TideFS runner VMs. Do not add `ubuntu-latest`, other
   GitHub-hosted runner labels, or hosted-runner package-manager assumptions to
   TideFS workflows. The workflow YAML remains the exact trigger/input source;
-  this document is the discoverable CI authority entry point.
+  this document describes what each lane tests. Use the
+  [product backlog](PRODUCT_BACKLOG.md) to coordinate work and follow the
+  [direct integration procedure](../CONTRIBUTING.md). Use manual dispatch
+  for focused Actions checks, not a pull request.
 - `Actionlint` runs `actionlint` against `.github/workflows/*.yml` with
   `.github/actionlint.yaml` as the runner-label configuration source. It runs
   on workflow/actionlint configuration changes and manual dispatch, records its
@@ -52,8 +55,8 @@ may use non-secret repository variables for scheduling gates, such as
   `rust-toolchain.toml` channel matches `rustc -Vv`, records `cargo`,
   `clippy`, `rustfmt`, and `rust-src` availability in the job summary, and
   fails closed on missing components. It is a fast toolchain-coherence gate
-  only: toolchain version changes require their own issue and validation
-  through the build/test lanes that consume the updated pin.
+  only. Track toolchain pin changes in the backlog and test the build and
+  runtime lanes that consume the pin.
 - `Clippy` runs on the TideFS self-hosted runner VMs through the same repo
   `.#ci` Nix development shell. On pull requests it selects changed workspace
   crates from locked Cargo metadata and the merge-base diff, then runs direct
@@ -78,10 +81,10 @@ may use non-secret repository variables for scheduling gates, such as
   SHA, command, and pass/fail outcome. License allowlist changes must edit
   `deny.toml`, follow the ADR-0006 revision boundary, and pass this gate on
   the update branch.
-- `Focused Rust` is a manual self-hosted workflow for issue-specific PR
-  validation. Dispatch it against the feature branch with a comma-separated
-  crate list and optional extra `cargo test` arguments when the acceptance
-  criteria require touched-package Rust tests outside the standing smoke set.
+- `Focused Rust` is a manual self-hosted workflow for focused package tests.
+  When a change needs Rust tests outside the smoke set, dispatch the workflow
+  against the development branch with a comma-separated crate list and
+  optional extra `cargo test` arguments.
   The `crates` input must name workspace packages, not paths, and the workflow
   rejects duplicate names, control characters, path-like entries, and shell
   metacharacters before running Cargo. Optional `cargo_test_args` are bounded
@@ -119,7 +122,7 @@ may use non-secret repository variables for scheduling gates, such as
   and `Cargo.lock` for dependency-policy and lockfile changes. It is
   validation-only: the workflow reports RustSec/yanked dependency drift,
   uploads `dependency-advisory-report`, and leaves remediation to a separate
-  issue/PR. Its job summary links `docs/DEPENDENCY_ADVISORY_CI.md`, which is
+  focused change. Its job summary links `docs/DEPENDENCY_ADVISORY_CI.md`, which is
   retained as the narrow remediation guide for this workflow.
 - Standing PR checks use explicit risk paths. `Rust Fast` runs only for its
   selected crates, transport smoke, and shared build inputs. `Nix Checks` runs
@@ -128,7 +131,7 @@ may use non-secret repository variables for scheduling gates, such as
   checks do not rerun automatically after the identical tree reaches `master`;
   manual dispatch remains available when a merge or milestone invalidates the
   existing result. If another change needs runtime or build coverage, name the
-  risk in the issue and dispatch the focused workflow explicitly.
+  risk in the backlog and dispatch the focused workflow explicitly.
 - `Nix Checks` runs on self-hosted TideFS runners and builds core Nix packages
   for Nix, Cargo, and toolchain input changes, or by manual dispatch. It is a
   compile/build gate only: a green run
@@ -153,8 +156,8 @@ may use non-secret repository variables for scheduling gates, such as
   workflow constructs its matrix from the selected target before KVM runner
   allocation: one specific target creates one runtime job, while `all` creates
   the complete set. Except for the standing `master` smoke target, non-default
-  targets and `all` are manual validation tiers; dispatch them only when the
-  issue or pull request validation tier names the row set. QEMU Smoke
+  targets and `all` are manual. Dispatch only the rows needed to test the
+  affected carrier behavior. QEMU Smoke
   `pool-remount-lifecycle-validation` exercises `tidefsctl` pool create,
   import, and mount; mounted write plus fsync; clean export, reimport, and
   remount; startup-unwind retry; and crash/stale-lock recovery. It is focused
@@ -166,7 +169,7 @@ may use non-secret repository variables for scheduling gates, such as
   dedicated evidence authority say so. The QEMU Smoke
   `kernel-fsync-validation` and `kernel-mmap-validation` rows are focused
   runtime evidence surfaces. Dedicated workflows with the same flake refs remain
-  separate validation lanes when an issue tier requires standalone fsync/mmap
+  separate validation lanes when the change requires standalone fsync/mmap
   evidence, serial concurrency, or richer manifests.
 - `Two-node carrier validation` is a manual `QEMU Smoke` target for
   `tidefs-two-node-harness`. It runs `.#two-node-carrier-validation`, boots a
@@ -286,15 +289,11 @@ kernel validation lanes add `kvm`; xfstests adds `xfstests`; and RDMA adds
 The path-gated QEMU push jobs stay skipped until the repository variable
 `TIDEFS_SELF_HOSTED_READY` is set to `1`. Manual dispatch ignores that gate so
 a specific lane can be run during bring-up. The longer xfstests and RDMA lanes
-run only when explicitly dispatched for an issue or milestone.
+run only by manual dispatch for the affected carrier or milestone.
 
-Draft pull requests are not integration candidates, so required self-hosted PR
-checks skip them until the PR is marked ready for review. The `ready_for_review`
-event reruns the standing checks on the current head before integration.
-Manual workflow dispatch remains available for draft branches that need early
-evidence. Live GitHub state is authoritative for automation; issue, pull-request,
-and push events do not allocate a self-hosted runner merely to wake a local
-controller.
+Dispatch the relevant workflows against the revision under test. Existing PR
+triggers may skip drafts; that behavior does not select or block TideFS work.
+Inspect the workflow YAML for exact trigger and runner allocation rules.
 
 Runner host configuration and bring-up notes live in
 `tidefs/tidefs-infra-configuration`.

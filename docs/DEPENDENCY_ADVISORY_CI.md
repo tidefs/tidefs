@@ -32,8 +32,7 @@ section:
 
 Any change to the `[advisories]` policy is a dependency-governance decision.
 Dependency remediation (version bumps, replacement crates, lockfile updates)
-must be done in a separate, focused pull request; this workflow does not
-remediate.
+belongs in a separate, focused change; this workflow does not remediate.
 
 ## Output
 
@@ -61,12 +60,11 @@ cargo-deny versions may write JSON diagnostics to either stream.
 - **Rust Fast / Focused Rust**: Build and test lanes; they use the existing
   `Cargo.lock` and do not evaluate advisory state.
 
-## Remediation Workflow
+## Remediate a finding
 
-1. The advisory gate flags a finding in a PR or manual dispatch.
-2. An operator or Codex worker creates a separate GitHub issue scoped to the
-   specific advisory (e.g., "bump `crate-x` for RUSTSEC-YYYY-XXXX").
-3. That issue follows the normal TideFS PR workflow, including its own
-   validation and review.
-4. After the remediation PR lands, the advisory gate re-runs clean on the
-   updated branch.
+1. Record the affected dependency and advisory in the [product backlog](PRODUCT_BACKLOG.md).
+2. Validate the focused change on a development branch. Dispatch the advisory
+   workflow to verify the updated policy and lockfile, and test the affected
+   packages and product paths.
+3. Follow the [direct integration procedure](../CONTRIBUTING.md) once the
+   change passes. Verify the advisory result on the landed revision.

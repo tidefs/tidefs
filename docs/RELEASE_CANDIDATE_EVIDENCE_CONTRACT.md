@@ -8,7 +8,7 @@
 
 **Purpose**: This document records how the Release Candidate workflow produces
 and indexes evidence across its `smoke` and `full` profiles so that workers,
-PR authors, and gate auditors can interpret a `release-candidate-evidence-index`
+contributors, and gate auditors can interpret a `release-candidate-evidence-index`
 artifact without tracing through YAML. It does not change any workflow,
 source, flake, claim-registry, or runtime behavior.
 
@@ -50,7 +50,7 @@ Always runs for both profiles. No dependency.
 | Uploaded artifact | `release-candidate-rust-summary` |
 | Artifact path | `ci-test-summary.json` |
 | Retention | 14 days |
-| Lane-local manifest owner | Issue 645 (Focused Rust lane-local evidence manifest) |
+| Historical manifest producer | Issue 645 (Focused Rust lane-local evidence manifest) |
 
 ### nix
 
@@ -65,7 +65,7 @@ Always runs for both profiles. Depends on `rust-smoke`.
 |  | `nix build -L .#packages.x86_64-linux.tidefsUblkRuntime` |
 |  | `nix build -L .#packages.x86_64-linux.tidefsPosixVfsKmod` |
 | Uploaded artifact | *none* (evidence is pass/fail by exit code) |
-| Lane-local manifest | `not_applicable` (no owner issue; the nix job result itself is the evidence) |
+| Lane-local manifest | `not_applicable` (the Nix job result itself is the evidence) |
 
 ### qemu
 
@@ -80,7 +80,7 @@ Always runs for both profiles. Depends on `nix`. Single matrix entry.
 | Uploaded artifact | `release-candidate-qemu-kmod-xfstests-smoke` |
 | Artifact path glob | `/tmp/tidefs-validation/**` |
 | Retention | 14 days |
-| Lane-local manifest owner | Issue 644 (Kernel fsync lane-local evidence manifest) |
+| Historical manifest producer | Issue 644 (Kernel fsync lane-local evidence manifest) |
 
 ### xfstests
 
@@ -101,7 +101,7 @@ Full profile only. Depends on `qemu`. Matrix of three targets.
 | Attribute | Value |
 |---|---|
 | Retention | 14 days |
-| Lane-local manifest owner | Issue 643 (xfstests lane-local evidence manifest) |
+| Historical manifest producer | Issue 643 (xfstests lane-local evidence manifest) |
 
 ### rdma
 
@@ -121,7 +121,7 @@ Full profile only. Depends on `qemu`. Matrix of two targets.
 | Attribute | Value |
 |---|---|
 | Retention | 14 days |
-| Lane-local manifest owner | Issue 646 (RDMA lane-local evidence manifest) |
+| Historical manifest producer | Issue 646 (RDMA lane-local evidence manifest) |
 
 ### candidate-evidence-index
 
@@ -376,9 +376,8 @@ standalone lane workflows.
   candidate.
 - That the candidate is product-ready. The `claim_boundary.product_readiness`
   field is always `not_claimed`.
-- That issue/PR-specific acceptance criteria are satisfied. Those criteria
-  belong to issue validation tiers and focused workflows, not to the
-  release-candidate gate.
+- That the changed carrier meets its focused acceptance checks. Use the
+  product backlog and the relevant runtime evidence for that decision.
 
 ### Reading a skipped lane
 
@@ -404,11 +403,10 @@ It may inform an explicit operator-owned publication review, which must assess
 the Product Contract and current carrier behavior rather than treating this
 index as product admission. Relevant review inputs include:
 
-- Lane-local manifest review through current workflow/source state or live
-  issue state. Historical completed issues 643-646 are provenance only, not
-  current missing-input owners.
-- Issue/PR-specific validation evidence (focused Rust, focused claim
-  validation, targeted xfstests rows, etc.).
+- Lane-local manifest review through the workflow, source, and product
+  backlog. Completed issues 643-646 are historical provenance only.
+- Focused validation of the change, such as Rust tests and timed xfstests
+  rows on the affected carrier.
 - Standing CI gate status (Rust Fast, Nix Checks, Clippy, Secret Policy).
 - Other release-candidate runs against ancestor commits for trend comparison.
 
@@ -424,8 +422,8 @@ workflows. Key differences:
 | **Rust Fast** (`rust-fast.yml`) | Uploads `rust-fast-summary` (7 day retention). PR-triggered; path-filtered to skip `docs/**`. | Uploads `release-candidate-rust-summary` (14 day retention). Same crates and transport test. Manual only. |
 | **Nix Checks** (`nix-checks.yml`) | Builds `tidefsBlockKmod` in addition to the core packages. PR-triggered; path-filtered. | Does **not** build `tidefsBlockKmod`. Manual only. |
 | **QEMU Smoke** (`qemu-smoke.yml`) | 7 matrix targets including `kernel-teardown-validation`, `kernel-no-daemon-teardown-validation`, `kernel-fsync-validation`, `kernel-mmap-validation`, `fuse-vm-test`, `qemu-ublk-smoke`. | 1 target: `kmod-xfstests-smoke`. |
-| **xfstests** (`xfstests.yml`) | 3 targets (same). Scheduled daily + manual dispatch. 7 day retention. | 3 targets (same). Manual only, as part of `full` profile. 14 day retention. |
-| **RDMA** (`rdma.yml`) | 2 targets (same). Scheduled daily + manual dispatch. 7 day retention. | 2 targets (same). Manual only, as part of `full` profile. 14 day retention. |
+| **xfstests** (`xfstests.yml`) | 3 targets (same). Manual dispatch. 7 day retention. | 3 targets (same). Manual only, as part of `full` profile. 14 day retention. |
+| **RDMA** (`rdma.yml`) | 2 targets (same). Manual dispatch. 7 day retention. | 2 targets (same). Manual only, as part of `full` profile. 14 day retention. |
 
 The RC workflow intentionally runs a narrower QEMU smoke surface than the
 standalone workflow and omits `tidefsBlockKmod` from the Nix build. These are
