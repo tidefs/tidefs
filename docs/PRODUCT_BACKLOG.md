@@ -3925,6 +3925,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — two primary-root FUSE read views (snajpagent):** let a second
+clean root inode read during a held attached writer's barrier. Preserve the
+attached view budget, the physical pin cap, and exact inode withdrawal;
+check both cold reads and the rewrite control on Linux.
+
 **Primary-root cold reads during attached FUSE writes:** reserve one view
 for the primary Pool root without consuming attached slots. On Linux the
 cold primary read returned exact bytes during the attached writer's member
