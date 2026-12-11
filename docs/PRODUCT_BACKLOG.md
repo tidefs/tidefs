@@ -13724,11 +13724,20 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
-**Taken — session two, recover and finish mirrored file reservations after guest loss.**
-Cut the whole VM after the volume fills and both FUSE files sync part of their
-grants. On the same two members, verify the volume and both files and balances,
-spend the remaining grants, then check the completed state after another cut.
-This covers the local FUSE/ublk carriers, not degraded or physical-device loss.
+**Mirrored reservations survive guest loss without a preparatory reimport.**
+On two 96 MiB raw devices, a sibling volume could sync 63 MiB before a file
+hit `ENOSPC` less than 1.4 MiB into its 8 MiB reservation (`9475229d0`).
+Reserving a hole incorrectly marked its unwritten bytes as dirty payload.
+The reclaim worker then waited for writeback that could never happen. Both
+allocation modes now mark the changed extent map, not fictitious file data.
+
+The [guest-cut test](../validation/power-cut/README.md#partly-spent-file-reservations-on-a-healthy-mirror)
+cuts with both files and the volume open. On the first reboot each file has
+4 MiB of synced data, a zero tail and 4 MiB still reserved. Both files spend
+the remainder. After the second cut all 16 MiB and the 63 MiB volume prefix
+read back exactly, the refused volume block reads as zero, and both balances
+are zero. This covers a healthy local mirror, not degraded service, physical
+power loss, or a throughput comparison.
 
 **Spending parent and child file reservations on a healthy mirror.** On two
 96 MiB members, a sibling ublk volume used to sync 71 MiB before refusal.

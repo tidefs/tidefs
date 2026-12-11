@@ -856,6 +856,22 @@ checks all bytes again. This tests guest loss on a healthy mirror, not loss
 of a member or a physical power failure. The cut hook requires a dynamically
 linked CLI.
 
+### Partly spent file reservations on a healthy mirror
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --mirror-grant-cut
+```
+
+This mode uses KVM and two fresh 96 MiB raw members. Reserve 8 MiB each on
+parent and child FUSE mounts and fill the named ublk volume to `ENOSPC`.
+Without exporting the pool, sync the volume and spend half of each reservation
+in alternating, individually synced direct writes. The host records the volume
+prefix and kills QEMU with all three descriptors open. A fresh kernel checks
+both balances, every file byte (including zero tails), the volume prefix, and
+the first refused block. It spends the remaining grants before the host cuts
+the VM again. The final boot checks the completed files and zero balances and
+exports the pool. Neither cut models a torn device write or a physical outage.
+
 ### Refused filesystem destroy with a held sibling write
 
 Run `--mixed-hold-pressure destroy` on one raw member, then add
