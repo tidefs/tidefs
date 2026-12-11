@@ -4098,6 +4098,13 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — mounted singleton append admission under space pressure (snajpagent):**
+hold the attached file's unaligned append manifest while the primary mount
+uses the remaining append credit. Require write-time `ENOSPC`, unchanged
+append target, and preservation of the accepted sibling write. This is the
+refusal check for the off-owner FUSE admission path, not mirror reservation
+work or an allocator-policy change.
+
 **Bounded FUSE append admission at an unaligned EOF:** on Linux, an
 unrelated writer synced while a 32 KiB append's manifest read was held,
 on both the primary and attached mounts. Both `8d142fe96` baselines and
