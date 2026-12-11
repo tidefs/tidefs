@@ -914,11 +914,35 @@ fn with_offline_pool_authority(
     with_offline_pool_claim(lock_dir, pool_uuid, || operation(pool_uuid))
 }
 
-fn with_offline_pool_claim(
+/// Inspect the exact exported Pool under local import exclusion, without
+/// activating labels or taking a mounted runtime's place. The inspection must
+/// finish all member activity before returning (including on failure).
+pub fn with_exported_pool_inspection<T>(
+    device_paths: &[PathBuf],
+    lock_dir: &Path,
+    expected_pool: [u8; 16],
+    inspect: impl FnOnce(&PoolConfig) -> T,
+) -> Result<T, ImportError> {
+    with_offline_pool_claim(lock_dir, expected_pool, || {
+        let entries = tidefs_pool_scan::scan_labels(device_paths)
+            .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
+        let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
+            .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
+        require_pool_identity(&config, expected_pool)?;
+        if config.state != tidefs_types_pool_label_core::PoolState::Exported {
+            return Err(ImportError::BadPoolState {
+                state: config.state.to_string(),
+            });
+        }
+        Ok(inspect(&config))
+    })
+}
+
+fn with_offline_pool_claim<T>(
     lock_dir: &Path,
     pool_uuid: [u8; 16],
-    operation: impl FnOnce() -> Result<(), ImportError>,
-) -> Result<(), ImportError> {
+    operation: impl FnOnce() -> Result<T, ImportError>,
+) -> Result<T, ImportError> {
     let _record = acquire_import_lock(
         &lock_dir.join(hex_uuid(&pool_uuid)),
         pool_uuid,
@@ -926,7 +950,7 @@ fn with_offline_pool_claim(
     )?;
     let result = operation();
     let release = release_import_lock(lock_dir, &pool_uuid);
-    result.and(release)
+    result.and_then(|value| release.map(|()| value))
 }
 
 fn require_pool_identity(config: &PoolConfig, expected: [u8; 16]) -> Result<(), ImportError> {
