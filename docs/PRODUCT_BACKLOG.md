@@ -17995,10 +17995,13 @@ packed arm, excluding time sampled in their callees. Attribute hashing
 to the checks that require it before changing the read path. These samples
 do not measure queue wait or physical I/O. No runtime change.
 
-**Taken — Pool cache delivery:** count the hash calls made by each
-verification path during exact canonical ublk reads, with and without
-auxiliary packs. This does not change checksum implementations or
-relax any root, frame, or pack check.
+The [canonical ublk hash count](../validation/auxiliary-pack-zvol/README.md#count-hashes-by-input-on-warm-reads)
+separated roots, bindings, data frames, and pack headers. At 128 KiB, both
+arms verified 33–34 data frames and four fresh root sectors per request;
+the packed arm also hashed three pack headers. Both recomputed the same
+65-byte topology digest four times per request. Reusing that digest is a
+separate candidate from changing how fresh sectors or frames are verified.
+No runtime change or timing claim.
 
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check

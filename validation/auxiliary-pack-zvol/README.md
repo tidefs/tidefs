@@ -99,6 +99,45 @@ appear there. It does not measure off-CPU wait or physical I/O. CPU steal
 varied from 3% to 27%, so use the samples to choose where to investigate,
 not to compare throughput or claim OpenZFS parity.
 
+## Count hashes by input on warm reads
+
+Run the diagnostic below on isolated x86-64 Linux ublk QA with `bpftrace`,
+`nm` and the unstripped CLI from `tidefs/tidefs@7a0f41c75`. The probe uses
+the Rust calling convention of that ELF. Before using a different build,
+check that the input slice still arrives in the same registers.
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -B -u validation/auxiliary-pack-zvol/hash-calls.py \
+  /absolute/path/to/tidefsctl \
+  32ea3ab349c59c85b5d4a0644b2cd6395ff51d74f523e64769e8ad2e48ebaa1c \
+  /absolute/path/to/new-scratch
+```
+
+The probe counts calls to `blake3::hash` on the carrier's main thread. It
+classifies each input by size and wire tag, not by where a sample lands
+inside BLAKE3. It also checks for calls to `Hasher::finalize`, which would
+indicate separate streaming work that these counts don't cover. The runner
+verifies every reply and checks that each expected packed frame was a hit.
+
+On Linux `7.0.0-44-generic` and `bpftrace` 0.20.2, all 192 measured reads
+returned exact bytes. No unclassified inputs or streaming finalizations
+were observed. Counts are per request over the three sampled offsets:
+
+| Request | Arm | Root sectors | Topology | Catalog | Volume index and map | Data frames | Pack headers |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 KiB | Member only | 4 | 4 | 1 | 2 | 2 | 0 |
+| 4 KiB | Packed | 4 | 4 | 1 | 2 | 2 | 1 |
+| 128 KiB | Member only | 4 | 4 | 1 | 3 | 33–34 | 0 |
+| 128 KiB | Packed | 4 | 4 | 1 | 3 | 33–34 | 3 |
+
+The four topology hashes each cover 65 bytes derived from the same held
+member identity. They are separate from the four 4,064-byte root-sector
+hashes. The frame counts explain why fewer member reads do not imply less
+hashing: packed data still has to match its authenticated frame reference.
+This diagnostic counts hash inputs, not time spent hashing. It does not
+measure latency or qualify cache policy.
+
 ## First measurement
 
 Linux `7.0.0-44-generic`, six vCPUs, OpenZFS userspace `2.2.2` and kernel
