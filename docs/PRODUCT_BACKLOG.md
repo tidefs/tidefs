@@ -3106,6 +3106,10 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — two direct readers of one attached FUSE inode (snajpagent):**
+bind two live handles to one bounded inode read view. Preserve each handle's
+identity, close and withdrawal semantics, and existing inode-slot limits.
+
 **Clipped cold reads at EOF on attached FUSE:** a 128 KiB request can return
 at least 64 KiB from the existing verified chunk window. On Linux the exact
 64 KiB reply arrived during the member barrier; `61b0e8780` and the 32 KiB
