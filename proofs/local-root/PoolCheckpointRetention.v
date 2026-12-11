@@ -476,3 +476,26 @@ Print Assumptions mounted_mirror_never_acknowledges_file_queue.
 Print Assumptions mounted_mirror_defers_detached_reader.
 Print Assumptions mounted_mirror_releases_only_unheld_named_ancestor.
 End MountedMirrorNamedCheckpoint.
+
+(* Foreground service is an opportunity, not append credit. It neither
+   settles dirty FUSE state nor spends a sibling's claim; after service the
+   new write still has to pass its ordinary admission check. *)
+Definition mounted_mirror_may_checkpoint due owner_clean unclaimed :=
+  due && owner_clean && unclaimed.
+
+Inductive mounted_admission := CheckpointError | NoAppendCredit | AdmittedWrite.
+Definition mounted_admit (checkpoint_ok funded : bool) :=
+  if checkpoint_ok then if funded then AdmittedWrite else NoAppendCredit
+  else CheckpointError.
+
+Theorem mounted_mirror_checkpoint_requires_quiescent_owner due clean unclaimed :
+  mounted_mirror_may_checkpoint due clean unclaimed = true ->
+  due = true /\ clean = true /\ unclaimed = true.
+Proof. unfold mounted_mirror_may_checkpoint. now rewrite !andb_true_iff. Qed.
+
+Theorem mounted_mirror_checkpoint_never_grants_write_credit ok funded :
+  mounted_admit ok funded = AdmittedWrite -> ok = true /\ funded = true.
+Proof. now destruct ok, funded. Qed.
+
+Print Assumptions mounted_mirror_checkpoint_requires_quiescent_owner.
+Print Assumptions mounted_mirror_checkpoint_never_grants_write_credit.
