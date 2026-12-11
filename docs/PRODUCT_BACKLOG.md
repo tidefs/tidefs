@@ -21931,13 +21931,33 @@ or device. Reproducible VM patches and logs:
 `~/tidefs-session-handoffs/raw-initial-replay-20261211/linux-initial-replay.tar.gz`
 (SHA-256 `aa92835b8d88d07b7823bad1b6a4794aa733aa4496e886527c3ea2fa20d2f665`).
 
-**Taken — session three, bounded control successor after durable body
-release.** Exercise the existing raw inventory selector as a replay-window
-turnover after the exact detached release has verified and left the
-predecessor intact. Bound the successor so the rest remains usable for
-bodies. Install no new record kind or reserve waiver for turnover. Compare
-ordinary mounted refill and owner-loss recovery against the existing layout;
-session five retains mounted admission, demand construction and retry.
+**Session three — bounded replay turnover works at 104 MiB, not yet at
+full load.** The private `4fa55c62f` trial used the existing inventory
+installer after verified body release and capped the new append window at
+16 MiB. No new turnover record and no reduction to the ordinary reserve.
+On 256 MiB Linux loops, six alternating 104 MiB copies and full cold
+recovery passed in both profiles with three tested trigger/floor pairs.
+The 1 MiB pair also passed the first direct write after donor truncate
+and retained the guard, metadata and data through owner loss.
+
+The stock near-full workload filled 257,556,480 bytes before the first
+refill, but pass two left short files for every pair. The best common
+result, with the 4 MiB trigger and floor, was 52 complete files in each
+profile (238,944,256 Strict bytes; 238,813,184 Writeback bytes). Ten files
+were still shorter than on pass one. At the first turnover candidate in
+that run, a verified 11,681,792-byte contiguous window was shorter than
+the fixed 12,565,600-byte floor; after more release, 15,691,776 bytes fit.
+A larger trigger alone does not ensure the next exact publication fits.
+Keep the layout private. Preserve the verified-release handoff and replace
+its fixed floor by the price of the next actual operation, including held
+work and a separate following turnover. Session five retains construction
+and retry of that mounted demand; neither a planned window nor ingress
+credit grants an append.
+
+Rocq checked truncating a verified window and preserving reserve with an
+explicit demand, not Rust or I/O. Patches, proof and Linux logs:
+`~/tidefs-session-handoffs/raw-replay-turnover-20261211/linux-replay-turnover.tar.gz`
+(SHA-256 `8c0f128d5d9625895bf0ead96f34682bceed68bd5d29c4834cbbab606eea0760`).
 
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
