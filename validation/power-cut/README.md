@@ -59,10 +59,14 @@ python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ART
    ublk attachments. Check the absent staged name, the exact replacement
    bytes, both volume blocks and a previously unwritten range. Drain both
    attachments normally.
-4. Copy the file member. Mount the copy, prime an open descriptor, and flip
-   exactly one byte of its live data frame out of band. The second read must
-   fail with `EIO` without returning a byte. A fresh mount of the copy must
-   also fail with `DigestMismatch`.
+4. Copy the recovered file and volume members. Mount the file copy and
+   attach the volume copy to a real read-only ublk device. For each, read the expected
+   data, persist a single changed byte in its live frame, and read again on
+   the same descriptor (using `O_DIRECT` for ublk). The second read must
+   fail with `EIO` and leave the destination buffer unchanged. A fresh mount
+   or writable attach must fail with `DigestMismatch`. The ublk check also requires
+   that the refusal expose no block device and that neither the damaged
+   copy nor the original volume changes during refusal.
 
 Retain console logs, both post-cut raw images and the SHA-256 list. The run
 on `8b0560b` in the Proxmox Linux development guest retained them under

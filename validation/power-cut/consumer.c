@@ -112,14 +112,22 @@ static void ordinary_file_case(const char *point, const char *phase)
     CHECK(close(dir) == 0);
 }
 
+static const char volume_marker[] = "M2 acknowledged volume c10e92b7: exact bytes";
+#define VOLUME_MARKER_OFFSET 128
+static void block_pattern(char expected[2*FRAME])
+{
+    for (size_t i = 0; i < 2*FRAME; ++i)
+        expected[i] = (char)((i*13+i/FRAME)%239);
+    memcpy(expected + VOLUME_MARKER_OFFSET, volume_marker, sizeof(volume_marker));
+}
+
 static void block_case(const char *dev, const char *stats, int write_mode)
 {
     _Alignas(FRAME) char expected[2*FRAME], data[2*FRAME];
     int fd = open(dev, (write_mode ? O_RDWR : O_RDONLY)|O_DIRECT);
     struct stat mode;
     CHECK(fd >= 0 && fstat(fd, &mode) == 0 && S_ISBLK(mode.st_mode));
-    for (size_t i = 0; i < sizeof(expected); ++i)
-        expected[i] = (char)((i*13+i/FRAME)%239);
+    block_pattern(expected);
     if (write_mode) {
         unsigned long long before = 0, after = 0;
         FILE *in = fopen(stats, "r");
@@ -142,7 +150,7 @@ static void block_case(const char *dev, const char *stats, int write_mode)
     CHECK(close(fd) == 0);
 }
 
-static void corrupt(const char *member)
+static long long corrupt(const char *member, const char *marker, size_t len)
 {
     char page[FRAME];
     int fd = open(member, O_RDWR|O_NOFOLLOW);
@@ -151,17 +159,20 @@ static void corrupt(const char *member)
     CHECK(fd >= 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode));
     for (off_t pos = 1<<20; pos < st.st_size-(1<<20); pos += FRAME) {
         CHECK(pread(fd, page, FRAME, pos) == FRAME);
-        char *hit = memmem(page, FRAME, new, strlen(new));
+        char *hit = memmem(page, FRAME, marker, len);
         if (hit != NULL) {
             CHECK(match == -1);
+            size_t next = (size_t)(hit - page) + 1;
+            CHECK(memmem(page + next, FRAME - next, marker, len) == NULL);
             match = pos + (hit-page);
         }
     }
     CHECK(match >= 0);
-    char damaged = new[0] ^ 1;
-    CHECK(pwrite(fd, &damaged, 1, match) == 1);
-    CHECK(fsync(fd) == 0 && close(fd) == 0);
-    printf("M2:corrupted-byte=%lld\n", (long long)match);
+    char damaged = marker[0] ^ 1, readback;
+    CHECK(pwrite(fd, &damaged, 1, match) == 1 && fsync(fd) == 0);
+    CHECK(pread(fd, &readback, 1, match) == 1 && readback == damaged);
+    CHECK(close(fd) == 0);
+    return (long long)match;
 }
 
 static void deny_corruption(const char *point, const char *member)
@@ -171,11 +182,31 @@ static void deny_corruption(const char *point, const char *member)
     int fd = openat(dir, "live", O_RDONLY);
     content(fd, new);
     /* The fixture mutates its own private image out of band after admission. */
-    corrupt(member);
+    printf("M2:corrupted-byte=%lld\n", corrupt(member, new, sizeof(new)-1));
     char byte = 0;
     CHECK(pread(fd, &byte, 1, 0) == -1 && errno == EIO && byte == 0);
     CHECK(close(fd) == 0 && close(dir) == 0);
     puts("M2:corrupt-read-eio");
+}
+
+static void deny_volume_corruption(const char *dev, const char *member)
+{
+    char expected[2*FRAME];
+    _Alignas(FRAME) char data[FRAME];
+    struct stat mode;
+    int fd = open(dev, O_RDONLY|O_DIRECT);
+    CHECK(fd >= 0 && fstat(fd, &mode) == 0 && S_ISBLK(mode.st_mode));
+    block_pattern(expected);
+    CHECK(pread(fd, data, FRAME, 3*FRAME) == FRAME);
+    CHECK(memcmp(data, expected, FRAME) == 0);
+    printf("M2:volume-corrupted-byte=%lld\n",
+           corrupt(member, volume_marker, sizeof(volume_marker)-1));
+    memset(data, 0x5a, sizeof(data));
+    CHECK(pread(fd, data, FRAME, 3*FRAME) == -1 && errno == EIO);
+    for (size_t i = 0; i < sizeof(data); ++i)
+        CHECK(data[i] == 0x5a);
+    CHECK(close(fd) == 0);
+    puts("M2:volume-corrupt-read-eio");
 }
 
 /* Hold a real carrier descriptor before telling init to pause the owner.
@@ -1028,6 +1059,8 @@ int main(int argc, char **argv)
         ordinary_file_case(argv[2], argv[1]);
     else if (strcmp(argv[1], "corrupt") == 0 && argc == 4)
         deny_corruption(argv[2], argv[3]);
+    else if (strcmp(argv[1], "corrupt-volume") == 0 && argc == 4)
+        deny_volume_corruption(argv[2], argv[3]);
     else {
         CHECK(record || strcmp(argv[1], "verify") == 0);
         if (argc == 3)
