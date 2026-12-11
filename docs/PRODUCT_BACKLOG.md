@@ -13367,21 +13367,24 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
-**Taken — session two, file reservations under sibling volume pressure.**
-On one imported singleton, reserve space in the mounted parent and child,
-fill a named ublk volume to refusal, then spend both grants in small synced
-writes. Check the acknowledged volume prefix, both files and both reservation
-balances after owner loss. This does not claim mirror or cluster placement.
+**Spending two file reservations after a sibling volume fills a singleton.**
+On a 96 MiB raw member, the mounted parent and child each reserved and
+synced 8 MiB. Previously the named ublk volume could sync 71 MiB, but
+alternating 4 and 8 KiB synced file writes stopped at 765,952 bytes per
+file. Preserving the file record bytes alone left no room to move retained
+records for the next checkpoint. No additional objects are safe to delete
+merely because a file holds a grant.
 
-On `92c94c2a2`, a 96 MiB member accepted 8 MiB reservations in both
-filesystems. The named volume synced 71 MiB before its first refused write.
-Alternating 4 and 8 KiB direct writes, syncing each one, then stopped at
-765,952 bytes per file with `ENOSPC`. Reimport after killing the owner with
-all three writers open verified both file prefixes and zero tails, the two
-7,622,656-byte balances, the volume prefix, and zeros at the refused volume
-write. The single 16 MiB file control with 1 MiB writes passed. The failing
-`parent_and_child_grants_survive_a_sibling_volume_fill` test uses real FUSE
-and ublk on Linux 7.0. The allocator still owes the rest of both grants.
+A competing volume now leaves the framed file bytes plus working space for
+one bounded relocation: the smaller of the remaining logical grant total and
+the allocator's copy limit. With no grant it withholds nothing extra. On
+Linux 7.0 the same volume synced 63 MiB before refusal; both files then
+spent the full 8 MiB. Killing the owner with all three writers open and
+reimporting verified both files, zero outstanding balances, every acknowledged
+volume block, and zeros at the first refused block. The independent single-file
+and filesystem-only controls also passed. The [byte-bound proof](../proofs/local-root/NativeGrant.v)
+does not prove a window exists for every layout. This test covers a single
+local raw member, not mirrors, clusters, or power loss.
 
 **Parent and child file reservations on one raw member.** A parent filesystem
 and a mounted child can each spend an 8 MiB reservation after a 64 MiB sibling
