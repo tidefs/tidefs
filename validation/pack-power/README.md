@@ -57,6 +57,16 @@ while the original ublk device is still open. The next write must return
 cut, a new owner must recover the first write from its surviving copy,
 verify the snapshot and untouched range, and complete another write.
 
+Pass `--replayable-intent-read` to acknowledge two 4 KiB writes on the
+same direct descriptor. Corrupt just the first intent's body in either
+copy on the member, or leave both intact for the control. A read of an
+unrelated hole must still return zeros. A read of the second write must return `EIO`
+and fence the attachment if the earlier pair is damaged; otherwise it
+must return the exact second write. The disk sequence and member image
+must not change across the reads and refused write. After the guest cut,
+verify the full 64 KiB live volume and snapshot, including holes, after
+replay and a new durable write.
+
 Pass `--replayable-redo` to cut after an acknowledged 8 KiB write seals a
 checkpoint. Then inject cold read errors at the arena catalog, the backup
 payload, or either redo header. With one surviving copy, the cold ublk
