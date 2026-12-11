@@ -24400,13 +24400,21 @@ Linux `7.0.0-44-generic` optimized CLI `e9e3967c2f08a03de0a07b2d3f6800bda69f623d
 from `5c9fe5cc5`: mounted log `aa5d7f00d74bad3986888326d5d97895c927b8ae264151b5953d93a13f50c6fa`,
 standalone log `8bc7a9558481240f570ed69c14915c21d9acc73a7eb89a32fa86f24a958c6b18`.
 
-**Taken — live-packs delivery, cut the mixed named-release inventory selection.**
-Exercise the existing full local-member witness before either selectable copy
-changes and after the first copy syncs, while the original ublk and FUSE
-handles wait for refill. A new boot must keep the acknowledged live and saved
-bytes, repair the selected pair as needed, and finish a new allocation.
-Scope: this mixed carrier and its existing idle-release transition; not a new
-inventory format or allocator, mounted refill policy, or commit fast path.
+**Mixed named release recovers across inventory selection.** On installed
+`68adb10cd39e` in Linux `7.0.0-44-generic` KVM, the full 16 MiB release fixture
+lost its VM just before the first selector write and after that selector's
+real `fdatasync`, with its original primary ublk and FUSE handles still open.
+The killed images held generations `2/2` and `2/3` respectively. Separate
+boots verified the acknowledged primary prefix and holes, the live file and
+its snapshot. The mounts completed inventory selection and a new 64 KiB
+allocation, then exported. A third boot verified all bytes again. The uncut
+same-handle test also passed and overwrote 25,151 bytes from an observed
+victim payload. This is a guest crash regression for the existing runtime,
+not physical-power or performance qualification.
+
+CLI SHA-256: `7ce413a2f555b8af3ec23cb0f7fc06d5a1600e00b6facd23d07416b2a7013c7c`.
+Inventory-cut log: `a0d2416d50be27ec3165dbc0468fe20f219d2d42a6b4e9611800b9e7e5942750`.
+Live-reuse log: `ae49edca1ca656c6d1104f6e5c09a13542d6b35fcc707e7497232571d7f371c3`.
 
 **A mounted named-volume release funds a new allocation on a full member.**
 On installed `75880e274702` in Linux `7.0.0-44-generic` KVM, a 16 MiB singleton
