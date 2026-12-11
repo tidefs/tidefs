@@ -383,6 +383,17 @@ without crediting an unverified object. Stopping during PUT must not
 start a GET. With the endpoint stopped, separate cold attaches verify
 the live and snapshot bytes while the sibling remains open.
 
+## Replace a local pack while its obsolete mirror is stalled
+
+Run `mirror-stale-put` and `mirror-stale-get`. Keep the initial signed
+request held while overwriting and syncing through the original ublk
+descriptor. The worker must reap the obsolete curl, replace the old inode
+within the unchanged 16 KiB ext4 project quota, and verify the replacement
+through both signed readback and original-descriptor reads. A stale PUT
+must not start a readback. The server may already have received the old
+conditional PUT; the worker does not try to undo it. Separate cold attaches
+check live and snapshot bytes while a sibling keeps serving.
+
 ## Recover all failed packs after a signed gateway outage
 
 Run `mirror-overflow-s3` with `TIDEFS_TEST_VERSITYGW`. With no listener at

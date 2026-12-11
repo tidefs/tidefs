@@ -36,8 +36,9 @@ SHORT_REUSE = sys.argv[4:] == ['reuse-short'] or REUSE_BOUNDARY
 FULL = sys.argv[4:] == ['full']
 LINK_SPACE = sys.argv[4:] == ['link-space']
 MIRROR = sys.argv[4:] == ['mirror-capacity']
-MIRROR_STOP_PUT = sys.argv[4:] == ['mirror-stop-put']
-MIRROR_STOP = MIRROR_STOP_PUT or sys.argv[4:] == ['mirror-stop-get']
+MIRROR_STOP_PUT = sys.argv[4:] in (['mirror-stop-put'], ['mirror-stale-put'])
+MIRROR_STALE = sys.argv[4:] in (['mirror-stale-put'], ['mirror-stale-get'])
+MIRROR_STOP = MIRROR_STOP_PUT or MIRROR_STALE or sys.argv[4:] == ['mirror-stop-get']
 MIRROR_OVERFLOW = sys.argv[4:] == ['mirror-overflow-s3']
 MIRROR_PAYLOAD = sys.argv[4:] == ['verified-payload-s3']
 RETIRE_SYNC = sys.argv[4:] == ['retire-sync']
@@ -1509,6 +1510,7 @@ def mirror_stop(left, right):
     held = threading.Event()
     release = threading.Event()
     put, get = [], []
+    replacement_readback = threading.Event()
 
     class Gateway(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -1521,7 +1523,7 @@ def mirror_stop(left, right):
             body = self.rfile.read(3 * BLOCK)
             assert self.headers['x-amz-content-sha256'] == hashlib.sha256(body).hexdigest()
             put.append((self.path, body))
-            if phase == 'PUT':
+            if phase == 'PUT' and len(put) == 1:
                 held.set()
                 release.wait(32)
                 return
@@ -1532,9 +1534,17 @@ def mirror_stop(left, right):
         def do_GET(self):
             assert self.headers['Authorization'].startswith('AWS4-HMAC-SHA256 ')
             get.append(self.path)
-            if phase == 'GET':
-                held.set()
-            release.wait(32)
+            if self.path == put[0][0]:
+                if phase == 'GET':
+                    held.set()
+                release.wait(32)
+                return
+            body, = [body for path, body in put if path == self.path]
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            replacement_readback.set()
 
     snapshot = left.target + '@' + '1a' * 16
     sp.run([CLI, 'snapshot', 'create', snapshot, *left.common], check=True, timeout=30)
@@ -1563,25 +1573,43 @@ def mirror_stop(left, right):
                     assert_pack_reads(local, a, 0x21, seconds=3)
                     assert Path(f'/proc/{curl}').exists(), 'curl left before the local read'
                     print(f'original ublk descriptor reads installed local pack during held {phase}', flush=True)
-                    write(a, 0x63, 2 * BLOCK)
-                    exact(a, 0x21)
-                    exact(a, 0x63, 2 * BLOCK)
+                    if MIRROR_STALE:
+                        assert quota(left.project) == 4 * BLOCK
+                        started = time.monotonic()
+                        write(a, 0x63)
+                        exact(a, 0x63)
+                        until(lambda: not Path(f'/proc/{curl}').exists(),
+                              lambda: f'obsolete {phase} still holds curl and its old pack after sync', 3)
+                        assert replacement_readback.wait(4), log.read_text()
+                        (new,) = left.packs()
+                        assert new != local and not local.exists() and quota(left.project) == 4 * BLOCK
+                        assert put[1:] == [(f'/bucket/{new.name}', new.read_bytes())], put
+                        assert_pack_reads(new, a, 0x63, seconds=3)
+                        print(f'cancelled obsolete {phase}; replaced charged inode and verified new signed pack in {time.monotonic()-started:.3f}s', flush=True)
+                    else:
+                        write(a, 0x63, 2 * BLOCK)
+                        exact(a, 0x21)
+                        exact(a, 0x63, 2 * BLOCK)
                     assert (left.diskseq, right.diskseq) == (seq_a, seq_b)
                     began = time.monotonic()
                 elapsed = time.monotonic() - began
                 print(f'clean stop during held {phase}: {elapsed:.3f}s; PUTs={len(put)} GETs={len(get)}', flush=True)
                 assert elapsed < 3, 'local shutdown waited for optional mirror network I/O'
                 assert not Path(f'/proc/{curl}').exists(), 'stopped mirror curl was not reaped'
-                assert get == ([path] if phase == 'GET' else []), get
-                assert ' remote_verified_bytes=0 B remote_failures=0 ' in log.read_text(), log.read_text()
+                assert get == (([path] if phase == 'GET' else []) +
+                               ([put[1][0]] if MIRROR_STALE else [])), get
+                if MIRROR_STALE:
+                    assert ' remote_verified_bytes=12 KiB remote_failures=0 ' in log.read_text(), log.read_text()
+                else:
+                    assert ' remote_verified_bytes=0 B remote_failures=0 ' in log.read_text(), log.read_text()
                 assert not left.packs() and quota(left.project) == BLOCK
             finally:
                 release.set()
                 server.shutdown()
                 t.join()
         with left.attached('mirror-stop-cold', readonly=True) as (a, _):
-            exact(a, 0x21)
-            exact(a, 0x63, 2 * BLOCK)
+            exact(a, 0x63 if MIRROR_STALE else 0x21)
+            exact(a, 0 if MIRROR_STALE else 0x63, 2 * BLOCK)
         sp.run([CLI, 'snapshot', 'rollback', snapshot, *left.common], check=True, timeout=30)
         with left.attached('mirror-stop-snapshot', readonly=True) as (a, _):
             exact(a, 0x21)

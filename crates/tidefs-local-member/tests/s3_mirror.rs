@@ -240,7 +240,6 @@ fn changed_root_with_a_retry_in_flight_discards_old_work() {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
     let (here, waiting) = std::sync::mpsc::sync_channel(0);
-    let (release, gate) = std::sync::mpsc::sync_channel(0);
     let proxy = thread::spawn(move || {
         let mut old = Vec::new();
         for i in 0..5 {
@@ -258,9 +257,12 @@ fn changed_root_with_a_retry_in_flight_discards_old_work() {
             assert_eq!(get.strip_prefix("GET "), put.strip_prefix("PUT "));
             if i == 2 {
                 here.send(()).unwrap();
-                gate.recv_timeout(Duration::from_secs(8)).unwrap()
+                s.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+                let mut byte = [0];
+                assert_eq!(s.read(&mut byte).unwrap(), 0, "obsolete curl did not close the socket");
+                continue;
             }
-            if i < 3 {
+            if i < 2 {
                 body[64] ^= 1
             }
             write!(
@@ -291,14 +293,13 @@ fn changed_root_with_a_retry_in_flight_discards_old_work() {
     let updated = v.lock().unwrap().flush().unwrap();
     assert_ne!(old, updated);
     assert_eq!(v.lock().unwrap().read(0, 12288).unwrap(), [0x38; 12288]);
-    release.send(()).unwrap();
     let st = wait(&w, |p| {
         p.remote_verified_bytes == 24576 && p.retired_packs == 2
     });
     proxy.join().unwrap();
     assert_eq!(
         (st.sealed_packs, st.remote_retries, st.remote_failures),
-        (4, 1, 3)
+        (4, 1, 2)
     );
     assert_eq!(fs::read_dir(local).unwrap().count(), 2);
     assert_eq!(v.lock().unwrap().flush().unwrap(), updated);
