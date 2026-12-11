@@ -2944,8 +2944,7 @@ impl SharedPoolDatasetOwner {
             Self::member_read_record(&owner, inode).ok().flatten()
                 .filter(|record| {
                     if append {
-                        let grain = u64::from(content_chunk_size());
-                        record.size != 0 && record.size % grain == 0
+                        record.size >= u64::from(content_chunk_size())
                     } else {
                         offset.checked_add(bytes.len() as u64).is_some_and(|end| end <= record.size)
                     }
@@ -12727,11 +12726,10 @@ impl PoolDatasetOwner {
                 }
                 let layout = self.mounted_content_reader()
                     .current_patch_layout(inode_id, &committed_record, manifest)?;
-                // Only aligned EOF growth can reuse the retained layout.
-                // The live manifest's grain can differ from the current default.
+                // EOF growth can reuse a chunked layout. Reservation still
+                // prices the touched tail using this layout's own grain.
                 (new_size == record.size || (offset == record.size
-                    && matches!(layout, ContentLayout::Chunked(_))
-                    && record.size % u64::from(layout.write_chunk_size()) == 0))
+                    && matches!(layout, ContentLayout::Chunked(_))))
                     .then_some(layout)
             });
             let replacement_credit_bytes = self.capacity_replacement_credit_bytes_in_ranges(
