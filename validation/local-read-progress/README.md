@@ -66,6 +66,10 @@ Run `child --nonzero-offset --sparse-all-hole --require-overlap` to check a
 window containing no data chunks. It must return exact zeros while the
 writer's barrier is held. The same baseline and rewrite controls apply.
 
+Run `child --nonzero-offset --short-read aligned --require-overlap` for a
+128 KiB direct read of one aligned chunk. Use `--short-read crossing
+--expect-wait` to verify that the same length across two chunks still waits.
+
 Run `child --nonzero-offset --append-writer --require-overlap` for a held
 `O_APPEND` writer. The child read must finish during the barrier, and the
 writer's original prefix and appended bytes must match after reopen. Add
