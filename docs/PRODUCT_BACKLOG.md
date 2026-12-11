@@ -23253,19 +23253,36 @@ improvement. It verifies recovery, not parity or a stable speedup.
 Integrated paired log SHA-256:
 `1818bad0d05327c07317a68d69c9eb28e680c3d69e44661963326402de3b0c8c`.
 
-**Taken — session six, sector-sized updates to bounded standalone mirror selectors.**
+**Not landed — direct sector-sized writes to the three bounded mirror choices.**
 An installed `c435bf889` Linux KVM trace of 160 synced QD1 4 KiB ublk
 writes closed and reopened the entire volume exactly. Each member wrote
 one contiguous prepared prefix and three 80-byte updates in separate 4 KiB
 pages per commit. The trace's page rounding accounts for all 17,072 sectors:
-9,392 for the prefixes and 7,680 for the witness and two selectors. Neither
-trial timing nor an IOPS claim follows from the instrumented run. Trace
-SHA-256 `0c28668d61699f53e08a6d06975322072a5d2a44d555c6f1df19c94ee5943bd3`.
-Test aligned writes at the member's admitted direct-I/O geometry to those
-same three slots, with the same predecessor, barriers, readbacks and recovery
-rules. A failed submitted write must not retry buffered. Do not pack the live
-selectors into a shared failure unit. This does not claim changes to media
-layout, regular-file I/O, mounted publication, or singleton admission.
+9,392 for the prefixes and 7,680 for the witness and two selectors. Each
+member's prefix contained one 4,320-byte Data frame, five 569-byte receipt
+frames, the typed and Pool roots, the map node and span leaf, and the
+96-byte stop. The leaf grew from 338 to 2,570 framed bytes as the 32 offsets
+were populated. Trace SHA-256:
+`0c28668d61699f53e08a6d06975322072a5d2a44d555c6f1df19c94ee5943bd3`.
+
+A diagnostic interposer on the same installed CLI issued checked 512-byte
+`O_DIRECT` writes to the same three disjoint slots, with the old buffered
+readback and both existing flushes. Nine alternating arms each used 160
+synced QD1 writes and reopened the full volume byte-exact. The diagnostic
+reduced writes but incurred almost one additional backing read per choice
+write. It lost throughput and p95 in every pair. Do not land this split
+I/O path or infer physical power-loss safety from the clean reopen.
+
+| Arm | Writes/s, three rounds | p95 ms, three rounds | Median backing read requests | Written sectors / flushes |
+| --- | --- | --- | ---: | ---: |
+| Installed TideFS | 89.361; 131.939; 109.996 | 15.922; 10.968; 13.453 | 4 | 17,072 / 640 |
+| 512-byte diagnostic | 65.980; 71.316; 73.218 | 19.966; 19.038; 18.586 | 969 | 10,352 / 640 |
+| OpenZFS 2.4.1-1 | 202.966; 199.584; 289.176 | 8.516; 8.447; 5.933 | 0 | 6,800 / 324 |
+
+The checked slot-disjointness model remains on `session6/mirror-sector-write`
+(`44717be77`); no TideFS runtime code changed. Paired log SHA-256
+`e1198a859d15e4322bc3ddce6ac5c2a2e339e29c544ef25d6008828ba8b89392`.
+The OpenZFS gate remains open.
 
 **Not landed — reuse the bounded mirror prefix for prepared receipt readback.**
 On default Nix installs in Linux `7.0.0-44-generic` KVM, `23b2a0889` removed
