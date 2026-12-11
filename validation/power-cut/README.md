@@ -207,18 +207,20 @@ before cutting a later write.
 python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --ordinary-ublk-prefix
 ```
 
-A second boot from the seed cuts after the first selector sync. It requires
-one read of the complete prepared prefix and no separate read of the root
-frame before selection. The fresh owner must recover the exact selected
-successor and export cleanly.
+A KVM guest seeds and acknowledges both an ordinary FUSE file and a named
+ublk volume under one Pool owner. Each cut boot from that seed first
+changes and syncs an existing guard page on the same ublk descriptor.
+This gives the cold owner a receipt-generation reservation before the next
+write is armed. Both recovery arms must retain that exact guard change.
 
-In a KVM guest, a named Pool owner hosts both an ordinary FUSE mount and a named ublk
-volume. Seed and acknowledge both, then cut a second VM before the
-consumer's `fsync` returns. The cut requires a completed member barrier
-for one positioned append containing new dependency/receipt pairs, the
-Pool root and its unselected receipt. Verify the prior data, perform a
-new acknowledged write, and check both surfaces after a clean reopen.
-This gate exercises guest interruption; it is not a physical power cut.
+The first cut requires a completed member barrier for one positioned append
+containing new dependency/receipt pairs, the Pool root and its unselected
+receipt. A fresh owner must see the acknowledged data, not the interrupted
+write. The other cut requires the first selector sync, one read of the
+complete prepared prefix and no separate read of the prepared root frame.
+A fresh owner must see the exact selected successor. Both recovery arms
+advance the file and volume and export cleanly; a subsequent reopen checks
+the final bytes. This is a guest interruption, not a physical power cut.
 
 ## Named ublk: read a fragmented range
 
