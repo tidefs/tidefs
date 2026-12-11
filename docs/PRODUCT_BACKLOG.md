@@ -13227,6 +13227,16 @@ fill a named ublk volume to refusal, then spend both grants in small synced
 writes. Check the acknowledged volume prefix, both files and both reservation
 balances after owner loss. This does not claim mirror or cluster placement.
 
+On `92c94c2a2`, a 96 MiB member accepted 8 MiB reservations in both
+filesystems. The named volume synced 71 MiB before its first refused write.
+Alternating 4 and 8 KiB direct writes, syncing each one, then stopped at
+765,952 bytes per file with `ENOSPC`. Reimport after killing the owner with
+all three writers open verified both file prefixes and zero tails, the two
+7,622,656-byte balances, the volume prefix, and zeros at the refused volume
+write. The single 16 MiB file control with 1 MiB writes passed. The failing
+`parent_and_child_grants_survive_a_sibling_volume_fill` test uses real FUSE
+and ublk on Linux 7.0. The allocator still owes the rest of both grants.
+
 **Parent and child file reservations on one raw member.** A parent filesystem
 and a mounted child can each spend an 8 MiB reservation after a 64 MiB sibling
 is durable on a 96 MiB member. In the [mounted comparison](../validation/fuse-reservation-spend/README.md),

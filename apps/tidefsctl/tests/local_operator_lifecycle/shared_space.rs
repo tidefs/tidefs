@@ -216,11 +216,17 @@ fn exercise_shared_space(mixed: bool) {
     fs::remove_dir_all(work).unwrap();
 }
 
-#[test]
-#[ignore = "requires isolated Linux FUSE, ublk, and writable Pool runtime directories"]
-fn synced_preallocation_survives_a_sibling_volume_fill() {
-    let work = tempfile::tempdir().unwrap().keep();
-    let mut pool = Pool::new(&work, "preallocation");
+fn detach_volume(pool: &Pool<'_>, mut client: AttachClient, name: &str) {
+    success(
+        ctl()
+            .args(["volume", "detach", &format!("{}/{name}", pool.name)])
+            .output()
+            .unwrap(),
+    );
+    assert!(client.0.wait().unwrap().success());
+}
+
+fn create_volume_pressure_pool(pool: &Pool<'_>) {
     File::options()
         .write(true)
         .open(&pool.member)
@@ -240,6 +246,32 @@ fn synced_preallocation_survives_a_sibling_volume_fill() {
             ])
             .arg(&pool.member),
     );
+}
+
+fn fill_volume(vol: &File, buf: &mut [u8]) -> usize {
+    let mut count = 0;
+    for i in 0..112 {
+        content(1, i, buf);
+        match vol.write_at(buf, (i * MIB) as u64) {
+            Ok(n) => {
+                assert_eq!(n, MIB);
+                count += 1;
+            }
+            Err(e) if e.raw_os_error() == Some(libc::ENOSPC) => break,
+            Err(e) => panic!("volume write {i}: {e}"),
+        }
+    }
+    assert!((1..112).contains(&count));
+    vol.sync_all().unwrap();
+    count
+}
+
+#[test]
+#[ignore = "requires isolated Linux FUSE, ublk, and writable Pool runtime directories"]
+fn synced_preallocation_survives_a_sibling_volume_fill() {
+    let work = tempfile::tempdir().unwrap().keep();
+    let mut pool = Pool::new(&work, "preallocation");
+    create_volume_pressure_pool(&pool);
     pool.mount_again(&[]);
     let file = pool.mount.join("reserved");
     let promised = File::create(&file).unwrap();
@@ -260,20 +292,7 @@ fn synced_preallocation_survives_a_sibling_volume_fill() {
     let mut storage = vec![0_u8; MIB + 4095];
     let start = storage.as_ptr().align_offset(4096);
     let buf = &mut storage[start..start + MIB];
-    let mut count = 0;
-    for i in 0..112 {
-        content(1, i, buf);
-        match vol.write_at(buf, (i * MIB) as u64) {
-            Ok(n) => {
-                assert_eq!(n, MIB);
-                count += 1;
-            }
-            Err(e) if e.raw_os_error() == Some(libc::ENOSPC) => break,
-            Err(e) => panic!("volume write {i}: {e}"),
-        }
-    }
-    assert!((1..112).contains(&count));
-    vol.sync_all().unwrap();
+    let count = fill_volume(&vol, buf);
     for i in 0..16 {
         content(2, i, buf);
         promised.write_all_at(buf, (i * MIB) as u64).unwrap();
@@ -300,9 +319,142 @@ fn synced_preallocation_survives_a_sibling_volume_fill() {
     vol.read_exact_at(buf, (count * MIB) as u64).unwrap();
     assert!(buf.iter().all(|&b| b == 0));
     drop((vol, promised));
+    detach_volume(&pool, client, "a");
     pool.export();
-    drop((client, pool));
+    drop(pool);
     fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
+#[ignore = "requires isolated Linux FUSE, ublk, and writable Pool runtime directories"]
+fn parent_and_child_grants_survive_a_sibling_volume_fill() {
+    const GRANT: usize = 8 * MIB;
+    let work = tempfile::tempdir().unwrap().keep();
+    let mut pool = Pool::new(&work, "twogrants");
+    create_volume_pressure_pool(&pool);
+    pool.mount_again(&[]);
+    let child = format!("{}/child", pool.name);
+    json(ctl().args(["fs", "mk", &child]));
+    let dirs = [pool.mount.clone(), pool.mount.join("child")];
+    let paths = dirs.each_ref().map(|dir| dir.join("reserved"));
+    let check = |pool: &Pool<'_>, spent: [usize; 2]| {
+        for (i, dataset) in [&pool.name, &child].into_iter().enumerate() {
+            assert_eq!(
+                success(
+                    Command::new("findmnt")
+                        .args(["-rn", "-o", "FSTYPE", "-M"])
+                        .arg(&dirs[i])
+                        .output()
+                        .unwrap()
+                ),
+                b"fuse\n"
+            );
+            assert_eq!(
+                json(ctl().args(["fs", "get", dataset, "space.reserved"]))["value"].as_u64(),
+                Some((GRANT - spent[i]) as u64)
+            );
+        }
+    };
+    for (path, dir) in paths.iter().zip(&dirs) {
+        let f = File::create(path).unwrap();
+        rustix::fs::fallocate(&f, rustix::fs::FallocateFlags::empty(), 0, GRANT as u64).unwrap();
+        f.sync_all().unwrap();
+        File::open(dir).unwrap().sync_all().unwrap();
+    }
+    pool.export();
+    pool.mount_again(&[]);
+    check(&pool, [0; 2]);
+    let (client, vol) = attach(&pool, "a", 0);
+    let mut storage = vec![0_u8; MIB + 4095];
+    let start = storage.as_ptr().align_offset(4096);
+    let buf = &mut storage[start..start + MIB];
+    let blocks = fill_volume(&vol, buf);
+    let files = paths.each_ref().map(|p| {
+        OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_DIRECT)
+            .open(p)
+            .unwrap()
+    });
+    let mut spent = [0; 2];
+    let mut round = 0usize;
+    // Distinct, incompressible bytes per file and offset. Read the entire grant
+    // after the kill even if a direct write was refused partway through it.
+    let payload = |slot: usize, offset: usize, data: &mut [u8]| {
+        let mut h = blake3::Hasher::new();
+        h.update(&[slot as u8]);
+        h.update(&(offset as u64).to_le_bytes());
+        h.finalize_xof().fill(data);
+    };
+    'spend: while spent[1] < GRANT {
+        for (i, file) in files.iter().enumerate() {
+            let len = (4096usize << (round % 2)).min(GRANT - spent[i]);
+            payload(i, spent[i], &mut buf[..len]);
+            match file.write_at(&buf[..len], spent[i] as u64) {
+                Ok(n) => assert_eq!(n, len),
+                Err(e) if e.raw_os_error() == Some(libc::ENOSPC) => break 'spend,
+                Err(e) => panic!("file {i} offset {}: {e}", spent[i]),
+            }
+            file.sync_all().unwrap();
+            spent[i] += len;
+        }
+        round += 1;
+    }
+    eprintln!("volume synced {blocks} MiB, file prefixes {spent:?}");
+    let mut owner = pool.child.take().unwrap();
+    owner.kill().unwrap();
+    assert_eq!(owner.wait().unwrap().signal(), Some(libc::SIGKILL));
+    drop((files, vol, client));
+    // The FUSE trees are disconnected. Detach the root and its child without
+    // traversing either of them; reimport and authenticate the new block owner.
+    success(
+        Command::new("umount")
+            .args(["--lazy", "--no-canonicalize"])
+            .arg(&pool.mount)
+            .output()
+            .unwrap(),
+    );
+    pool.mount_again(&[]);
+    let (client, vol) = attach(&pool, "a", 0);
+    check(&pool, spent);
+    let mut expected = vec![0; MIB];
+    for i in 0..=blocks {
+        if i < blocks {
+            content(1, i, &mut expected);
+        } else {
+            expected.fill(0);
+        }
+        vol.read_exact_at(buf, (i * MIB) as u64).unwrap();
+        assert!(buf == expected.as_slice(), "volume at MiB {i}");
+    }
+    for (i, path) in paths.iter().enumerate() {
+        let file = File::open(path).unwrap();
+        assert_eq!(file.metadata().unwrap().len(), GRANT as u64);
+        let mut offset = 0;
+        for round in 0usize.. {
+            let len = (4096usize << (round % 2)).min(GRANT - offset);
+            if offset < spent[i] {
+                payload(i, offset, &mut expected[..len]);
+            } else {
+                expected[..len].fill(0);
+            }
+            file.read_exact_at(&mut buf[..len], offset as u64).unwrap();
+            assert!(buf[..len] == expected[..len], "file {i} at {offset}");
+            offset += len;
+            if offset == GRANT {
+                break;
+            }
+        }
+    }
+    drop(vol);
+    detach_volume(&pool, client, "a");
+    pool.export();
+    drop(pool);
+    fs::remove_dir_all(work).unwrap();
+    assert_eq!(
+        spent, [GRANT; 2],
+        "grants not payable after {blocks} synced volume MiB"
+    );
 }
 
 #[path = "erasure_shared_space.rs"]
