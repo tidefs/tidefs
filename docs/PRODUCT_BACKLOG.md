@@ -3532,12 +3532,25 @@ leave archive extraction, mounted mutation admission, body allocation and
 Pool-root publication with their current owners. Beating OpenZFS on the
 same guarantees is the target, not a result.
 
-**Taken — session three, plain FUSE directory reply:** pack the captured
-immutable directory rows directly into the reply instead of allocating and
-copying the names of an entire page. Keep the existing rank, dot entries,
-reply limit, worker lane, and error semantics; leave `READDIRPLUS` and
-kernel cache policy unchanged. Compare exact listing and concurrent lookup
-on a wide Linux mount, with exact resume and reopen after owner loss.
+**Not shipped — direct packing of plain FUSE directory replies.** The
+private `1ad61a821` trial walked borrowed rows only until the wire reply
+was full. Three alternating parent/candidate runs on fresh 1 GiB Linux
+loop members each verified 16,384 names, exact dot inodes, numeric
+cookies, tiny-buffer continuation, seek and EOF, and a 131,315-byte
+witness file after owner loss. The harness forced plain `READDIR` only
+on the timed TideFS mounts. `READDIRPLUS` was not measured. Three
+OpenZFS 2.4.1 controls used the same fixture and clean export/import,
+not an equivalent crash cut.
+
+| Median live metric | Parent | Candidate | OpenZFS |
+| --- | ---: | ---: | ---: |
+| Time in `getdents64` per listing (ms) | 11.302 | 11.123 | 6.348 |
+| Unrelated stat p95 during listing (µs) | 108.941 | 107.350 | 8.340 |
+
+One pair regressed. The allocation removal did not produce a repeatable
+mounted gain; keep the existing reply path. Rocq checked bounded-prefix
+packing and resume for an immutable list, not Rust or I/O. Matrix SHA-256:
+`c3ddc9f241bcd277f74a7099a0e0d6d3dfb321001c9e4a613712f4f5680e0377`.
 
 **Mounted `stat` counts whole-file allocation without copying rows —
 `84f38e488`.** Use the active extent map's existing allocated-byte
