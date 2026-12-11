@@ -745,8 +745,6 @@ if __name__ == "__main__":
         parser.add_argument("--primary-reader", action="store_true",
                             help="read the primary mount while an attached sibling writes")
         args = parser.parse_args()
-        if args.overwrite_admission in BUFFERED_APPEND and args.primary_reader:
-            parser.error("buffered append admission requires an attached file")
         if args.overwrite_admission == "append-enospc" and (args.primary_reader or not args.require_overlap):
             parser.error("append-enospc requires an attached append with --require-overlap")
         if args.overwrite_admission and (
