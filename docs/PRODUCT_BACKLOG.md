@@ -6961,11 +6961,14 @@ behind OpenZFS. See the [matched results and routing census](../validation/perfo
 Keep the runtime private. Separate body admission from final publication
 without weakening either before spending more work on provider copies.
 
-**Taken — snajpagent, ordinary hosted body admission versus Store commit:**
-measure the reasons the private unmarked singleton route falls back. If
-body-only safe geometry is being confused with dependency-barrier reuse,
-try the distinct admission rule and test exact recovery. No product runtime
-or raw format change.
+**Ordinary hosted body admission versus Store commit, private:** the
+old rule refused all 48 writes in the initial census because the Store
+commit group and intent transaction were open. The body-only rule routed
+16/16 writes in both single-client trials, and all four recovery cuts
+reopened exactly. Both four-client trials failed at file `fsync` while the
+append route was active. Keep the runtime private; file durability must
+wait for the reserved frontier rather than pass through the busy FLUSH
+path. See the [admission census and recovery cuts](../validation/performance/hosted-singleton/MOUNTED-ORDINARY-APPEND-WRITE.md#body-admission-with-an-open-store-transaction).
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
