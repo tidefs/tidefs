@@ -12429,11 +12429,28 @@ VM cut; a boot without either built-in ublk or the module correctly fails
 before exercising the volume. A positive run on the pinned kernel remains
 outstanding.
 
-**Taken — release integration (b851), signed offline installation.**
-Check the M7 offline default package, both native modules and pinned
-kernel handoff with an independently supplied trust root, reject before
-import, then run the installed recovery consumers. Test-only signer; no
-production signing or publication.
+### M7: authenticate the offline package before importing it
+
+On `tidefs/tidefs@8471ed4c9`, an empty-store receiver verified a detached
+Ed25519 signature against a separately enrolled test key. The signature
+bound the selected Git revision, compressed archive, output path list,
+and complete closure metadata. An unsigned bundle, wrong-signer
+signature, different selected revision, and changes to the archive, paths,
+or closure were each refused before the first Nix store entry appeared.
+
+The receiver installed all 28 signed paths from the 69,688,157-byte
+bundle with no network or access to the producer store. The installed
+profile passed the FUSE rename and ublk flush with a second cut in
+recovery, FUSE-to-native VFS with a descriptor cut, and native block
+height growth replay through ublk. Coq checked the five prerequisites
+for authorizing import in `proofs/package-closure/SignedTransfer.v`;
+OpenSSH, SHA-256, receiver-side staging and Nix are the trusted boundary.
+
+Evidence: `signed-offline.ey3LBc`, manifest SHA-256
+`516d61f3df927109a22ec708b5252b4681c50c71c9b35a56e04f0335850058c3`.
+This was a same-host isolation test with a disposable key. An official
+publisher key, independent operator, and exact final release evidence
+(including the guest, clustered and physical board paths) remain open.
 
 ### M3/M7: do not coalesce the five native VFS staging writes
 
