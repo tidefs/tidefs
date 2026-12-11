@@ -17133,12 +17133,22 @@ mod block_device_open_tests {
 
     #[test]
     fn raw_checkpoint_packs_an_untouched_fragmented_window_and_reopens() {
-        raw_checkpoint_untouched_window_case(false);
+        raw_checkpoint_untouched_window_case(UntouchedWindow::Clean);
     }
 
     #[test]
     fn raw_checkpoint_fences_a_changed_predecessor_before_following_it() {
-        raw_checkpoint_untouched_window_case(true);
+        raw_checkpoint_untouched_window_case(UntouchedWindow::ChangedSelector);
+    }
+
+    #[test]
+    fn raw_checkpoint_fences_a_complete_first_append_in_an_empty_window() {
+        raw_checkpoint_untouched_window_case(UntouchedWindow::FirstFrame { current_epoch: true });
+    }
+
+    #[test]
+    fn raw_checkpoint_ignores_a_stale_first_append_in_an_empty_window() {
+        raw_checkpoint_untouched_window_case(UntouchedWindow::FirstFrame { current_epoch: false });
     }
 
     #[test]
@@ -17607,7 +17617,72 @@ mod block_device_open_tests {
         assert_eq!(cold.get(guard).unwrap().as_deref(), Some(&b"retained bytes"[..]));
     }
 
-    fn raw_checkpoint_untouched_window_case(change_predecessor: bool) {
+    fn check_empty_window_first_frame(
+        mut owner: LocalObjectStore,
+        image: &Path,
+        id: BlockStoreIdentity,
+        guards: &[ObjectKey],
+        current_epoch: bool,
+    ) {
+        let active = owner.raw_span.unwrap();
+        let frontier = (owner.current_offset, owner.next_sequence);
+        let gate = Arc::new(RawMutationGate::new(true));
+        owner.install_pool_raw_mutation_guard(Arc::clone(&gate));
+        let disk = owner.current_file.try_clone().unwrap();
+        let key = ObjectKey::from_name(b"unexpected first append");
+        let payload = b"exact cold-replayed bytes";
+        let header = RecordHeader {
+            format_version: RECORD_FORMAT_VERSION,
+            raw_window_epoch: if current_epoch { active.epoch() } else { active.epoch() - 1 },
+            raw_receipt_parent: None,
+            raw_receipt_prepared: false,
+            kind: RecordKind::Put,
+            sequence: frontier.1,
+            key,
+            payload_len: payload.len() as u64,
+            payload_checksum: checksum64(payload),
+            compression_algorithm: 0,
+        };
+        encode_record_frame(header, payload).write_once_at(&disk, frontier.0).unwrap();
+        let span_after_frame = checked_record_range(header, 0, frontier.0).unwrap().end_offset;
+        disk.write_all_at(&[0; RECORD_HEADER_LEN], span_after_frame).unwrap();
+        disk.sync_data().unwrap();
+        let open_cold = || LocalObjectStore::open_block_device_read_only_existing(
+            image, block_options(raw_span::TARGET), id.pool_guid, id.device_guid,
+        ).unwrap();
+        let expected = current_epoch.then_some(&payload[..]);
+        assert_eq!(open_cold().get(key).unwrap().as_deref(), expected);
+        let installed = owner.checkpoint_raw_online();
+        if current_epoch {
+            assert!(matches!(installed, Err(StoreError::InvalidOptions {
+                reason: "durable raw prefix does not match checkpoint inventory",
+            })), "{installed:?}");
+            assert_eq!((owner.current_offset, owner.next_sequence), frontier);
+            assert!(gate.transition_requires_reopen());
+            for offset in [raw_span::SELECTOR, raw_span::SELECTOR + raw_span::ALIGN] {
+                let mut observed = active.selector_bytes();
+                disk.read_exact_at(&mut observed, offset).unwrap();
+                assert_eq!(observed, active.selector_bytes());
+            }
+        } else {
+            assert!(installed.unwrap() > 0);
+            assert!(gate.allows_mutation());
+        }
+        drop(owner);
+        let cold = open_cold();
+        assert_eq!(cold.get(key).unwrap().as_deref(), expected);
+        for (i, &guard) in guards.iter().enumerate() {
+            assert_eq!(cold.get(guard).unwrap().unwrap(), [i as u8; 321]);
+        }
+    }
+
+    enum UntouchedWindow {
+        Clean,
+        ChangedSelector,
+        FirstFrame { current_epoch: bool },
+    }
+
+    fn raw_checkpoint_untouched_window_case(case: UntouchedWindow) {
         const MIB: usize = 1 << 20;
         let dir = tempdir().unwrap();
         let mut image = dir.path().join("member.img");
@@ -17647,7 +17722,11 @@ mod block_device_open_tests {
         let selected = store.raw_span.unwrap();
         assert!(selected.has_empty_checkpoint(store.current_offset));
         assert!(selected.end - selected.start < 32 * MIB as u64);
-        if change_predecessor {
+        if let UntouchedWindow::FirstFrame { current_epoch } = case {
+            check_empty_window_first_frame(store, &image, id, &guard_keys, current_epoch);
+            return;
+        }
+        if matches!(case, UntouchedWindow::ChangedSelector) {
             let gate = Arc::new(RawMutationGate::new(true));
             store.install_pool_raw_mutation_guard(Arc::clone(&gate));
             let frontier = (store.current_offset, store.next_sequence);

@@ -22468,13 +22468,19 @@ controls and 35 focused Store checks. This is not a material gain; leave
 online read-ahead off. The cold path is unchanged. Matched log SHA-256:
 `c1d5afe7a0f776194636d7d8f79f28fdfc64068545a38e57f16f917365e082cd`.
 
-**Taken — session three, replay the first birth before turnover of an empty
-raw window.** A live Store must not replace the selected inventory if cold
-replay can see a complete first append that the current owner did not
-observe. Keep stale prior-epoch bytes admissible in an untouched window and
-preserve the distinction between incomplete I/O and completed divergence.
-Exercise the existing Store installer on a Linux loop member; do not
-change admitted capacity, Pool receipt selection, or native allocation.
+**Completed — replay an empty raw append window before inventory turnover.**
+On a fresh 64 MiB Linux loop member the original Store (`e7ea1f8f7`)
+published a 473-byte successor inventory although a cold open could
+read an unobserved, complete first record in the selected window.
+`f0e6b217f` checks that window with the existing cold replay rules. The
+same case now refuses turnover and fences that writer without changing
+either selector or the cached frontier. Cold open still reads the record
+and all eight guards. A complete record from a prior epoch is still ignored,
+and that window can turn over. Both loop checks and all 41 focused raw
+checkpoint tests passed. Rocq checked the replay-decision rules, not Rust
+or device I/O. This is not a mounted refill or power-cut result. Linux QA
+archive SHA-256:
+`14365ccd75e97279c6b5e6689798c603ea4e8b7fa5ee44c287bc55ac84b50d5c`.
 
 **Completed — funded partial raw deletion (`3f2de55ae`).** A plain raw
 singleton now completes the longest verified prefix that fits its existing
