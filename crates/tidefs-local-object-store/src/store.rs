@@ -967,6 +967,57 @@ impl RawReadLease {
         Ok((record.header.compression_algorithm == 0).then_some(record.payload))
     }
 
+    /// One speculative read of two independently selected, adjacent v3
+    /// records. Admission uses only the indexed positions and lengths.
+    pub(crate) fn read_adjacent_pair(
+        &self, payload: &LeasedRawRecord, copy: &LeasedRawRecord,
+    ) -> Option<(Vec<u8>, Vec<u8>)> {
+        assert!(self.held, "raw member read requires a held generation");
+        let first = payload.location;
+        let second = copy.location;
+        let a = LocalObjectStore::checked_record_total_len_u64(first.payload_len);
+        let b = LocalObjectStore::checked_record_total_len_u64(second.payload_len);
+        let len = a.checked_add(b)?;
+        if first.segment_id != second.segment_id
+            || first.sequence.checked_add(1) != Some(second.sequence)
+            || first.record_offset.checked_add(a) != Some(second.record_offset)
+            || second.record_offset.checked_add(b)? > self.data_end
+            || first.payload_len > 65536 || second.payload_len > 4096
+        {
+            return None;
+        }
+        let mut bytes = vec![0; usize::try_from(len).ok()?];
+        RawPositionedIo::SingleAttempt.read_at(&self.current_file, &mut bytes, first.record_offset).ok()?;
+        let checked = |record: &LeasedRawRecord, framed: &[u8]| {
+            let loc = record.location;
+            let (header_bytes, tail) = framed.split_at(RECORD_HEADER_LEN);
+            let header_bytes = header_bytes.try_into().ok()?;
+            let header = decode_header(&header_bytes, loc.segment_id, loc.record_offset).ok()?;
+            validate_location_header(loc, header).ok()?;
+            LocalObjectStore::validate_indexed_payload_offset(loc).ok()?;
+            if header.format_version != RECORD_FORMAT_VERSION || header.compression_algorithm != 0 {
+                return None;
+            }
+            let range = checked_record_range(header, loc.segment_id, loc.record_offset).ok()?;
+            let (body, mut framing) = tail.split_at(usize::try_from(loc.payload_len).ok()?);
+            verify_stored_record_tail(&mut framing, &self.path, loc.segment_id, header,
+                                      &header_bytes, range, body, Some(loc)).ok()?;
+            record.check_payload(body).ok()?;
+            Some(())
+        };
+        let split = usize::try_from(a).ok()?;
+        let (first_bytes, second_bytes) = bytes.split_at(split);
+        checked(payload, first_bytes)?;
+        checked(copy, second_bytes)?;
+        let receipt = second_bytes[RECORD_HEADER_LEN..][..usize::try_from(second.payload_len).ok()?].to_vec();
+        // Reuse the read allocation for the payload rather than retaining
+        // the adjacent receipt or allocating a second full payload buffer.
+        let end = RECORD_HEADER_LEN + usize::try_from(first.payload_len).ok()?;
+        bytes.truncate(end);
+        bytes.drain(..RECORD_HEADER_LEN);
+        Some((bytes, receipt))
+    }
+
     pub(crate) fn read(&self, record: &LeasedRawRecord) -> Result<Option<Vec<u8>>> {
         assert!(self.held, "raw member read requires a held generation");
         let location = record.location;
@@ -976,22 +1027,27 @@ impl RawReadLease {
             self.data_end,
             location,
         )?;
-        // Historical data can use a transform even after policy changes.
-        // Do not run that decompressor within the plain-record budget.
         if compression != 0 {
             return Ok(None);
         }
-        if let Some(expected) = &record.checksum {
+        record.check_payload(&payload)?;
+        Ok(Some(payload))
+    }
+}
+
+impl LeasedRawRecord {
+    fn check_payload(&self, payload: &[u8]) -> Result<()> {
+        if let Some(expected) = &self.checksum {
             let domain = DomainTag::ReadVerify.derive_key();
-            if !expected.verify(&payload, &domain) {
+            if !expected.verify(payload, &domain) {
                 return Err(StoreError::ObjectChecksumMismatch {
-                    key: record.location.key,
+                    key: self.location.key,
                     expected: *expected,
-                    actual: ObjectDigest::compute(&payload, &domain),
+                    actual: ObjectDigest::compute(payload, &domain),
                 });
             }
         }
-        Ok(Some(payload))
+        Ok(())
     }
 }
 

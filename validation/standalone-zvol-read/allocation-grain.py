@@ -33,7 +33,7 @@ def seed(disk, data, grain):
     return (time.monotonic_ns() - start) / 1e6
 
 
-def trace(attach, device, work, data, grain):
+def trace(attach, device, work, data, grain, expect_pairs):
     path = work / f'{grain}.trace'
     positions = {}
     with block.attach(attach, work / f'{grain}-trace.log', trace=path) as disk, \
@@ -47,11 +47,19 @@ def trace(attach, device, work, data, grain):
                     end = time.time_ns()
                     assert got == size and page[:] == data[at:at + size], (size, at, got)
                     reads = list(named.member_reads(path, device, [(at, start, end)]))
-                    # Large plain raw records are read as a header and a tail.
-                    # Check the matching record header and exact payload length,
-                    # not just the occurrence of a syscall with a given size.
+                    # Check the payload header in either a split record read
+                    # or a read that also covers its adjacent receipt.
                     with Path(device).open('rb', buffering=0) as backing:
-                        tails = [off for _, n, off in reads if n == grain + 128]
+                        tails = []
+                        pairs = 0
+                        for _, n, off in reads:
+                            if n == grain + 128:
+                                tails.append(off)
+                            elif n == grain + 224 + 493:
+                                receipt = os.pread(backing.fileno(), 104, off + grain + 224)
+                                assert receipt[:8] == b'VLOSREC1' and receipt[96:] == b'TFSPRC3\0'
+                                tails.append(off + 96)
+                                pairs += 1
                         assert len(set(tails)) == max(size // grain, 1), (grain, size, reads)
                         for off in set(tails):
                             header = os.pread(backing.fileno(), 96, off - 96)
@@ -60,8 +68,14 @@ def trace(attach, device, work, data, grain):
                     if size == BLOCK and at in (0, BLOCK):
                         positions[at], = set(tails)
                     counts = Counter(n for _, n, _ in reads)
+                    if expect_pairs:
+                        shape = (grain, size)
+                        assert (len(reads), pairs) == {
+                            (BLOCK, BLOCK): (6, 1), (BLOCK, 2 * PACK): (101, 0),
+                            (PACK, BLOCK): (5, 1), (PACK, 2 * PACK): (6, 2),
+                        }[shape], (shape, counts)
                     print(json.dumps(dict(grain=grain, size=size, offset=at,
-                                          allocations=len(set(tails)), member_calls=len(reads),
+                                          allocations=len(set(tails)), pairs=pairs, member_calls=len(reads),
                                           member_bytes=sum(n for _, n, _ in reads), read_sizes=counts)), flush=True)
         check_damage(fd, device, data, grain, positions)
     with block.attach(attach, work / f'{grain}-restored.log') as disk, \
@@ -99,7 +113,7 @@ def check_damage(fd, device, data, grain, positions):
                           adjacent_block_refused=shared, restored=True)), flush=True)
 
 
-def run(cli, root, samples, trace_only):
+def run(cli, root, samples, trace_only, expect_pairs):
     tag = hashlib.sha256(os.fsencode(root)).hexdigest()[:12]
     data = random.Random(20261210).randbytes(named.PAYLOAD)
     rng = random.Random(301)
@@ -119,7 +133,7 @@ def run(cli, root, samples, trace_only):
                 elapsed = seed(disk, data, grain)
             print(json.dumps(dict(arm=arm, seed_ms=elapsed, syncs=len(data) // grain,
                                   allocated_image_bytes=512 * (root / f'{arm}.img').stat().st_blocks)), flush=True)
-            trace(attaches[arm], member, root, data, grain)
+            trace(attaches[arm], member, root, data, grain, expect_pairs)
 
         if trace_only:
             return
@@ -170,6 +184,7 @@ def main():
     parser.add_argument('scratch', type=Path)
     parser.add_argument('--samples', type=int, default=8192)
     parser.add_argument('--trace-only', action='store_true', help='check read counts and integrity without timing')
+    parser.add_argument('--expect-pairs', action='store_true', help='require the coalesced standalone read counts')
     opts = parser.parse_args()
     if not 256 <= opts.samples <= 65536:
         parser.error('--samples must be between 256 and 65536')
@@ -188,7 +203,7 @@ def main():
     if not opts.trace_only:
         print(command('zfs', 'version'), flush=True)
     os.environ['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '53' * 32
-    run(cli, root, opts.samples, opts.trace_only)
+    run(cli, root, opts.samples, opts.trace_only, opts.expect_pairs)
     assert not block.ublk_present() and not list(Path('/sys/class/ublk-char').iterdir())
     for image in root.glob('*.img'):
         assert not command('losetup', '-j', image)

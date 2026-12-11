@@ -851,26 +851,31 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                 }
             }
             PoolVolumeOwner::Standalone(runtime) => {
+                use tidefs_pool_runtime::LocalExportBlockRead;
                 let guard = lock_pool_runtime(runtime)?;
-                let plan = if self.clustered_authority.is_none() && block_count > 1 {
-                    self.volume.prepare_local_export_read(&guard, start_block, block_count)
-                } else {
-                    Ok(None)
-                };
-                if let Ok(Some(plan)) = plan {
-                    drop(guard);
-                    if let Ok(Some(payload)) = plan.read() {
-                        payload
-                    } else {
-                        let guard = lock_pool_runtime(runtime)?;
-                        self.volume
-                            .read_blocks(&guard, start_block, block_count)
-                            .map_err(map_pool_runtime_error)?
-                    }
-                } else {
-                    self.volume
-                        .read_blocks(&guard, start_block, block_count)
+                let plan = if self.clustered_authority.is_some() || block_count <= 1 {
+                    None
+                } else if block_count == 32 && block_size_bytes == 4096 {
+                    self.volume.prepare_standalone_wide_read(&guard, start_block, block_count)
                         .map_err(map_pool_runtime_error)?
+                } else {
+                    self.volume.prepare_local_export_read(&guard, start_block, block_count)
+                        .ok().flatten().map(LocalExportBlockRead::Detached)
+                };
+                match plan {
+                    Some(LocalExportBlockRead::Complete(payload)) => payload,
+                    Some(LocalExportBlockRead::Detached(plan)) => {
+                        drop(guard);
+                        if let Ok(Some(payload)) = plan.read() {
+                            payload
+                        } else {
+                            let guard = lock_pool_runtime(runtime)?;
+                            self.volume.read_blocks(&guard, start_block, block_count)
+                                .map_err(map_pool_runtime_error)?
+                        }
+                    }
+                    None => self.volume.read_blocks(&guard, start_block, block_count)
+                        .map_err(map_pool_runtime_error)?,
                 }
             }
             PoolVolumeOwner::Mounted(owner) => {

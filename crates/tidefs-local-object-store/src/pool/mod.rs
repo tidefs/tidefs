@@ -2334,11 +2334,26 @@ impl PreparedMemberReads {
                 PreparedReadReceipt::Observed(receipt) => Some(receipt),
                 _ => None,
             };
+            let mut paired_payload = None;
             let decoded;
             let receipt = if let Some(receipt) = observed {
                 receipt
             } else {
-                let Some(copy) = self.accounting.observe(self.lease.read(&plan.copy))? else { return Ok(None); };
+                let copy = if matches!(plan.receipt, PreparedReadReceipt::PublishedDigest { .. }) {
+                    self.lease.read_adjacent_pair(&plan.payload, &plan.copy).map(|(payload, copy)| {
+                        paired_payload = Some(payload);
+                        copy
+                    })
+                } else {
+                    None
+                };
+                let copy = match copy {
+                    Some(copy) => self.accounting.observe(Ok(copy))?,
+                    None => {
+                        let Some(copy) = self.accounting.observe(self.lease.read(&plan.copy))? else { return Ok(None); };
+                        copy
+                    }
+                };
                 decoded = match &plan.receipt {
                     PreparedReadReceipt::Expected(receipt) => {
                         let current = decode_strict_receipt(&copy, receipt.object_key)?;
@@ -2374,8 +2389,12 @@ impl PreparedMemberReads {
                 };
                 &decoded
             };
-            let Some(payload) = self.accounting.observe(self.lease.read(&plan.payload))? else {
-                return Ok(None);
+            let payload = match paired_payload {
+                Some(payload) => self.accounting.observe(Ok(payload))?,
+                None => {
+                    let Some(payload) = self.accounting.observe(self.lease.read(&plan.payload))? else { return Ok(None); };
+                    payload
+                }
             };
             verify_detached_payload(&payload, receipt)?;
             if observed.is_some() {
@@ -11341,39 +11360,37 @@ impl Pool {
         )
     }
 
-    /// Select a single published raw allocation whose immutable parent
-    /// authenticates its digest and full length. No record bytes are read
-    /// during selection. The caller must use the strict owner path if this
-    /// plan refuses or its positioned reads cannot establish authority.
-    pub fn prepare_published_member_read_by_digest(
+    /// Pin up to two independently authenticated, published allocations.
+    /// A refusal must take the caller's existing checked read path.
+    pub fn prepare_published_member_reads_by_digest(
         &self,
-        key: ObjectKey,
-        digest: [u8; 32],
-        len: u64,
+        rows: &[(ObjectKey, [u8; 32], u64)],
     ) -> Result<Option<PreparedMemberReads>> {
-        let Some(birth) = self.raw_receipt_identity(IoClass::Data, key) else { return Ok(None); };
-        let [device @ Device::Single(single)] = self.devices.as_slice() else { return Ok(None); };
-        let member = device.store();
-        let Some(payload) = member.leased_raw_record(key) else { return Ok(None); };
-        let Some(copy) = member.leased_raw_record(placement_receipt_object_key(key)) else { return Ok(None); };
-        if !payload.is_at(birth.payload) || !copy.is_at(birth.receipt)
-            || payload.stored_len() != len || copy.stored_len() > 4096
-            || len.saturating_add(copy.stored_len()) > 2 * 1024 * 1024
-        {
+        if !(1..=2).contains(&rows.len()) {
             return Ok(None);
         }
-        // raw_receipt_identity rejects unpublished positions, pending deletion,
-        // and a receipt older than the payload. Pin before releasing the owner.
-        let Some(lease) = member.raw_read_source()?.and_then(|source| source.pin_shared()) else { return Ok(None); };
-        Ok(Some(PreparedMemberReads {
-            lease,
-            accounting: single.read_accounting(),
-            plans: vec![PreparedMemberRead {
+        let [device @ Device::Single(single)] = self.devices.as_slice() else { return Ok(None); };
+        let member = device.store();
+        let mut plans = Vec::with_capacity(rows.len());
+        for &(key, digest, len) in rows {
+            let Some(birth) = self.raw_receipt_identity(IoClass::Data, key) else { return Ok(None); };
+            let Some(payload) = member.leased_raw_record(key) else { return Ok(None); };
+            let Some(copy) = member.leased_raw_record(placement_receipt_object_key(key)) else { return Ok(None); };
+            if !payload.is_at(birth.payload) || !copy.is_at(birth.receipt)
+                || payload.stored_len() != len || len > 65536 || copy.stored_len() > 4096
+            {
+                return Ok(None);
+            }
+            plans.push(PreparedMemberRead {
                 payload, copy, receipt: PreparedReadReceipt::PublishedDigest {
                     key, digest, member: birth.member, epoch: birth.topology,
                 },
-            }],
-        }))
+            });
+        }
+        // The birth check rejects unpublished positions and pending deletion.
+        // Pin both records for every row before releasing the owner.
+        let Some(lease) = member.raw_read_source()?.and_then(|source| source.pin_shared()) else { return Ok(None); };
+        Ok(Some(PreparedMemberReads { lease, accounting: single.read_accounting(), plans }))
     }
 
     /// Pin the current payload and receipt positions without reading them.
@@ -33482,7 +33499,7 @@ mod tests {
         drop(exclusive);
         assert!(pool.prepare_member_reads_by_digest(&[first]).unwrap().is_some());
 
-        let published = |digest, len| pool.prepare_published_member_read_by_digest(key, digest, len).unwrap();
+        let published = |digest, len| pool.prepare_published_member_reads_by_digest(&[(key, digest, len)]).unwrap();
         assert!(published(digest, 4095).is_none());
         assert!(published([0; 32], 4096).unwrap().read(None).is_none());
         assert_eq!(published(digest, 4096).unwrap().read(None).unwrap().remove(0).unwrap(), bytes);

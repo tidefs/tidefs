@@ -204,6 +204,33 @@ Proof. unfold deferred_receipt_read. rewrite !andb_true_iff. tauto. Qed.
 
 Print Assumptions deferred_read_requires_exact_receipt_and_payload.
 
+(* The I/O boundary is not the verification boundary. Both records are
+   checked against independently selected positions in the pinned view. *)
+Section AdjacentRecords.
+  Context {Byte A B : Type}.
+  Variable payload : list Byte -> option A.
+  Variable receipt : list Byte -> option B.
+
+  Definition adjacent n observed :=
+    match payload (firstn n observed), receipt (skipn n observed) with
+    | Some a, Some b => Some (a, b)
+    | _, _ => None
+    end.
+
+  Theorem adjacent_uses_the_two_exact_records left right :
+    adjacent (length left) (left ++ right) =
+      match payload left, receipt right with
+      | Some a, Some b => Some (a, b)
+      | _, _ => None
+      end.
+  Proof.
+    unfold adjacent. rewrite firstn_app, firstn_all, skipn_app, skipn_all,
+      Nat.sub_diag. now rewrite app_nil_r.
+  Qed.
+End AdjacentRecords.
+
+Print Assumptions adjacent_uses_the_two_exact_records.
+
 (* Dropping the payload read lease does not grant authority to seal the
    append. Its prepared bytes can be used only with the same live image
    and the same birth, including after an intervening reuse. *)

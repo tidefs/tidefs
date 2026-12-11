@@ -119,7 +119,8 @@ def trace_reads(attach, device, work, data, probe, receipt_reads):
         if receipt_reads is not None:
             observations = list(member_reads(trace, device, intervals[:1]))
             receipt_at = allocation_receipt(device, observations)
-            observed = sum(off == receipt_at for _, _, off in observations)
+            observed = sum(off <= receipt_at and receipt_at + 493 <= off + n
+                           for _, n, off in observations)
             assert observed == receipt_reads, (observed, receipt_reads, receipt_at, observations)
             print(json.dumps(dict(allocation_receipt_reads=observed, allocation_receipt_at=receipt_at)), flush=True)
             check_receipt_damage(device, fd, page, data, receipt_at + 96)
@@ -131,6 +132,8 @@ def trace_reads(attach, device, work, data, probe, receipt_reads):
         counts[at][size] += 1
         if at == 0 and size == (64 << 10) + 128:
             first_tail.append(offset)
+        elif at == 0 and size == (64 << 10) + 224 + 493:
+            first_tail.append(offset + 96)
     stamps = [stamp for (stamp,) in struct.iter_unpack('=Q', alloc_log.read_bytes())] if probe else []
     if probe or receipt_reads is not None:
         assert len(first_tail) == 1, first_tail
@@ -148,13 +151,15 @@ def trace_reads(attach, device, work, data, probe, receipt_reads):
 
 def allocation_receipt(device, observations):
     tails = [off for _, size, off in observations if size == (64 << 10) + 128]
-    first_tail, = tails
+    pairs = [off for _, size, off in observations if size == (64 << 10) + 224 + 493]
+    first_tail, = tails + [off + 96 for off in pairs]
     # The receipt matches the allocation's exact key, not its size or order.
     with Path(device).open('rb', buffering=0) as backing:
         header = os.pread(backing.fileno(), 96, first_tail - 96)
         assert header.startswith(b'VLOSREC1'), header[:8]
         key = header[56:88]
         offsets = {off for _, size, off in observations if 160 <= size <= 1024}
+        offsets.update(off + (64 << 10) + 224 for off in pairs)
         receipts = []
         for off in offsets:
             wire = os.pread(backing.fileno(), 68, off + 96)
@@ -246,7 +251,10 @@ def sparse_trace(attach, device, work, data, receipt_reads):
     }
     for arm, base in SPARSE_START.items():
         observed = [count for at, count in counts.items() if base <= at < base + PAYLOAD]
-        assert len(observed) == 3 and all(row == expected[arm] for row in observed), (arm, observed)
+        allowed = [expected[arm]]
+        if arm == 'populated' and receipt_reads == 1:
+            allowed.append(Counter({493: 2, 334: 1, 842: 1, 66253: 1}))
+        assert len(observed) == 3 and observed[0] in allowed and all(row == observed[0] for row in observed), (arm, observed)
         counter = observed[0]
         print(json.dumps(dict(arm=arm, traced=len(observed), member_calls=sum(counter.values()),
                               member_bytes=sum(n * count for n, count in counter.items()),

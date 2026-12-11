@@ -4077,10 +4077,8 @@ impl PoolVolume {
         let spans = volume_leaf_spans(pool, leaf)?;
         if let Some(read) = Self::prepare_read_spans(&spans, within, BLOCK, false, |keys| {
             if defer_receipt {
-                if let &[(key, digest, len)] = keys {
-                    if let Some(plan) = pool.prepare_published_member_read_by_digest(key, digest, len)? {
-                        return Ok(Some(plan));
-                    }
+                if let Some(plan) = pool.prepare_published_member_reads_by_digest(keys)? {
+                    return Ok(Some(plan));
                 }
             }
             pool.prepare_member_reads_by_digest(keys)
@@ -4225,6 +4223,45 @@ impl PoolVolume {
         let mut bytes = vec![0; len];
         read_volume_spans(pool, spans, within, &mut bytes)?;
         Ok(CommittedVolumeBlockRead::Complete(bytes))
+    }
+
+    /// Try exactly two clean adjacent-in-the-map allocations on a standalone
+    /// export. Finish unsupported shapes from the same authenticated leaf
+    /// so a fragmented range does not repeat the map walk.
+    pub fn prepare_standalone_wide_read(
+        &self, runtime: &PoolRuntime, start: u64, count: u64,
+    ) -> Result<Option<LocalExportBlockRead<'_>>> {
+        use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
+        let size = PAYLOAD_BLOCKS * BLOCK;
+        if count != (2 * PAYLOAD_BLOCKS) as u64 || self.export_pin.is_none() {
+            return Ok(None);
+        }
+        self.claim.check_owner(runtime, self.dataset_id)?;
+        let (offset, len) = self.read_bounds(start, count)?;
+        let within = offset % VOLUME_CHUNK_SIZE;
+        let chunk = (offset / VOLUME_CHUNK_SIZE) as u64;
+        if len != 2 * size || within % size != 0 || within + len > VOLUME_CHUNK_SIZE
+            || self.dirty_ranges.contains_key(&chunk)
+        {
+            return Ok(None);
+        }
+        let pool = runtime.pool();
+        let Some(spans) = self.export_read_spans(pool, chunk)? else {
+            return Ok(Some(LocalExportBlockRead::Complete(vec![0; len])));
+        };
+        if let Some(read) = Self::prepare_read_spans(&spans, within, len, true, |keys| {
+            if keys.len() != 2 || keys.iter().any(|row| row.2 != size as u64) {
+                return Ok(None);
+            }
+            pool.prepare_published_member_reads_by_digest(keys)
+        })? {
+            return Ok(Some(LocalExportBlockRead::Detached(PreparedLocalVolumeRead {
+                _volume: self, edit: None, read,
+            })));
+        }
+        let mut bytes = vec![0; len];
+        read_volume_spans(pool, &spans, within, &mut bytes)?;
+        Ok(Some(LocalExportBlockRead::Complete(bytes)))
     }
 
     fn prepare_read_plan(
