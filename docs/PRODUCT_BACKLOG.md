@@ -23045,10 +23045,29 @@ checks the capacity implication; it does not prove a range transition.
 
 In private Linux loop tests, killing the owner after this read-only quote
 still recovered the exact 3,932,160-byte prefix and the other files and
-metadata on writable and read-only mounts in both profiles. Some longer
-copy runs also violated the file metadata check, including a Strict run
-with the quote disabled. Keep that check on the sustained gate; neither
-the quote nor the owner-kill test fixes the copy.
+metadata on writable and read-only mounts in both profiles. Neither the
+quote nor the owner-kill test fixes the copy.
+
+**A buffered write can leave the next truncate unfunded.** The inode
+changes in the private trial came from the copy process. In both profiles,
+`open(O_TRUNC)` returned `ENOSPC` while draining buffered writes already
+accepted for the preceding file. The target still had its original 4 MiB
+at the refusal. `cp -f` then unlinked that path and created a new inode.
+Stock `bdfeb043` preserved inode identities in both profiles but stopped
+at 3,145,728 bytes on copy two, with no complete file.
+
+In the Writeback trace, the Pool reported 1,182,060 bytes of Data credit
+from detached body gaps, but only 1,567 bytes remained in the ordered
+append range above reserve. The outstanding file's trial closure quote
+alone was 114,991 bytes. Adding that quote to a scalar admission check
+against the larger credit did not secure the ordered publication.
+[MountedBufferedSealCredit.v](../proofs/local-root/MountedBufferedSealCredit.v)
+checks the distinction. Charging the full buffered write and closure
+against serial space prevented the observed truncate refusals in two real
+loop trials, but copy two still left 21 Strict and 27 Writeback files
+shorter than on copy one. Keep this trial off `master`. A mounted claim
+needs separately funded body placement and ordered publication before it
+acknowledges bytes. Keep exact inode, ACL and xattr checks on the copy gate.
 
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
