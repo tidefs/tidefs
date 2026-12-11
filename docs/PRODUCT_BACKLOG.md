@@ -27873,6 +27873,12 @@ checks the refusal and the retained-window bound, not physical persistence.
 CLI SHA-256 `2df0605df1663b88f13a7e31458e976163465b3f4a277b1e03f46d936540b7c2`;
 console SHA-256 `6612c252152ebed62f0c469e7fbe2608e5ac20f66cf03a2f125710658a8d38e8`.
 
+**Taken — live-packs delivery agent, cold replayable ublk and expired redo body reads.**
+Check that a localized body `EIO` tied to an authenticated expired third
+redo slot does not deny recovery of a complete, linked retained pair.
+Keep errors in the retained window and unresolved header errors fail-closed.
+Scope: userspace cold redo selection and its Linux crash/fault lane.
+
 **Replayable ublk can recover a full append tail with one missing redo header.**
 A Linux `7.0.0-44-generic` guest kill left 24 KiB of unsealed staging and
 no append room. With the primary redo header removed, the old CLI refused
