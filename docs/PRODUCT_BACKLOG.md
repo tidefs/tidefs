@@ -27794,11 +27794,22 @@ look for ways to avoid repeated reads without reading more unneeded sectors
 or changing corruption refusal. Comparison log SHA-256:
 `9ab94c9de0d7dbf360dcf29eeb0f2ee642af4027b0b732c1ce12fa51dc0b56d6`.
 
-**Taken — snajpagent, one shared pin for the standalone map and leaf.**
-Try a bounded map-plus-leaf read under one pin, compare live births on
-return, and check sibling and reclaim progress on Linux.
+**Clean standalone named ublk reads the map and its span leaf under one pin.**
+The reader verifies at most two small nodes outside the owner. It then
+checks both frame pairs and any configured read checksums under the same
+export owner. A verified absent child needs no leaf read; a failed check
+uses the original guarded path. There is no decoder cache or new worker.
 
-**Standalone named ublk still holds the Pool while it reads the span leaf.**
+On Linux `7.0.0-44-generic`, a sibling read and a separate synced 4 KiB
+append could finish before releasing the held leaf; the map-only control
+waited. Both builds preserved the distinction between holes inside a
+damaged leaf and holes that do not touch it. A pressured raw Pool fixture
+skipped its due checkpoint while the pin lived and installed it after
+release. The [carrier comparison](../validation/standalone-volume-read-progress/README.md#hold-the-span-leaf)
+found no reliable uncontended speedup. Sustained reclaim with overlapping
+slow reads is not qualified.
+
+**Before the shared map and leaf read, the span leaf held the Pool.**
 On Linux `7.0.0-44-generic`, a sibling waited during the exact leaf hold
 for both a 32 KiB data read and a 4 KiB hole in that leaf. In the same
 build, holds on the map, allocation receipt, and allocation payload let

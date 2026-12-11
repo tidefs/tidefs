@@ -73,17 +73,36 @@ parity. Leaf I/O still holds the owner on populated reads.
 
 Use `--hold-volume-leaf --primary-blocks 8` for a 32 KiB data read, or
 `--hold-volume-leaf --mapped-hole` for a 4 KiB hole in the existing leaf.
-On `tidefs/tidefs@d2c217338`, both leaf holds block the sibling; omit
-`--require-overlap`. With the map, allocation receipt, or allocation payload
-held instead, the sibling can finish. The fixture warms populated and
+Use `--require-overlap` on the shared map and leaf build and omit it on
+`tidefs/tidefs@d2c217338`. Add `--write-sibling` to append and `fsync` a
+4 KiB block instead of reading. The sibling's append must survive reopen.
+The map, allocation receipt, and allocation payload controls still allow
+overlap. The fixture warms populated and
 sparse paths before damaging the leaf. The populated read and the hole
 within that leaf must refuse without changing the caller buffer. A hole
 in a different, absent leaf must still return zeros. After restoration,
 the same descriptor returns exact data or zeros and both volumes reopen
 with exact allocations. These holds test progress, not speed.
 
-Leaf-hold log SHA-256:
-`cd5444a2bc74044eca9e24f95d099f24692da238a04b870f0a6d9bc1f3460a73`.
+A separate 64 MiB raw Pool test held the shared pin with a due checkpoint.
+The checkpoint advanced neither the append frontier nor the usage
+history while pinned. It reclaimed the history after release. The ublk
+write check does not fill the member or establish sustained reclaim.
+
+The 32 KiB trace stayed at seven reads and 68,415 member bytes. Three
+rotated timing orders checked 4,096 warm direct reads per arm and size.
+At 32 KiB the map-only control, shared map and leaf build, and OpenZFS
+2.4.1 kernel reference measured 2,468, 2,533, and 11,022 median IOPS and
+0.456, 0.455, and 0.085 ms median p95, respectively. Timing variation
+exceeded the 5% allowance. This is a progress improvement, not a speedup
+or parity result.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Shared walk timing build, `tidefs/tidefs@ea7082386` | `cd1663bf903b0d95561d9754ad7d51e796d95d631ecd747e83b9a5043c986edc` |
+| Integrated carrier build, `tidefs/tidefs@13f200d4b` | `a8a3c701b84cfc736c6513787dddad10b20dbc78cd950bcee8602fa764102b72` |
+| Timing and paired holds | `149c32a4aee3fae96208132c04ee9a88d232badf3b7d99427c966bdb612aa710` |
+| Integrated carrier log | `ee1992ce2f8e806fcdca0d5e45319c2167f3703f76abefc238bef4ce74a0ea28` |
 
 ## Matched standalone range read
 
