@@ -275,14 +275,25 @@ enforced ceilings as well, pass `--pack-quota-max-kib`.
 TideFS reads the marker from the locked directory inode before it opens
 the member. A marked directory requires matching IDs even if you omit
 `--require-pack-quota-owner`. An unmarked directory remains compatible
-unless you require the marker. Renaming a directory preserves its marker;
-a replacement directory does not inherit it. Allow for the marker's disk
-charge when provisioning quotas. It used 4 KiB in the ext4 test.
+unless you require the marker. For a marked directory, TideFS rechecks
+the admitted marker on the same descriptor before creating an anonymous
+pack and before linking it. If the marker is absent, changed, or unreadable,
+the copy worker stops and the volume stays online. Renaming a directory
+preserves its marker; a replacement directory does not inherit it. Allow
+for the marker's disk charge when provisioning quotas. It used 4 KiB in
+the ext4 test.
 
 Keep the directory and marker under operator custody. This check prevents
 accidental reuse by another volume. It does not protect against a user who
 can replace the marker, reserve a project ID exclusively on the whole
 filesystem, or restrict older TideFS binaries that do not check the marker.
+Stop the copy worker before changing the marker. The checks are not atomic
+with allocation or linking.
+
+Append `live-quota-owner` to replace the marker after an anonymous pack
+has synced, then test removing the marker before a new staging attempt.
+The original volume must keep serving exact data in both cases. After you
+restore the marker, a fresh attachment can build a verified pack.
 
 Append `quota-owner` to run the Linux ublk test. An unmarked directory
 first accepted another Pool using the same quota IDs. After marking,

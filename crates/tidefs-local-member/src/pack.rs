@@ -76,6 +76,8 @@ pub struct PackDirectory {
     quota: Option<PackQuotaIdentity>,
     #[cfg(target_os = "linux")]
     quota_ceilings: Option<PackQuotaCeilings>,
+    #[cfg(target_os = "linux")]
+    quota_owner: Option<QuotaOwnerMarker>,
 }
 
 /// Expected Linux quota identities, not a declaration of active limits.
@@ -315,6 +317,8 @@ impl PackDirectory {
             quota: None,
             #[cfg(target_os = "linux")]
             quota_ceilings: None,
+            #[cfg(target_os = "linux")]
+            quota_owner: None,
         }
     }
 
@@ -330,7 +334,8 @@ impl PackDirectory {
         require_owner: bool,
     ) -> Result<Self, Error> {
         let dir = Self::lock_directory(path, true)?;
-        match quota_owner(&dir)? {
+        let marker = quota_owner(&dir)?;
+        match &marker {
             Some(marker) => {
                 let expected = identity.ok_or_else(quota_owner_mismatch)?;
                 if marker.bytes() != quota_owner_value(pool, volume, expected).as_bytes() {
@@ -347,11 +352,18 @@ impl PackDirectory {
         store.quota = identity;
         store.quota_ceilings = ceilings;
         store.check_directory_quota()?;
+        store.quota_owner = marker;
         Ok(store)
     }
 
     #[cfg(target_os = "linux")]
     fn check_directory_quota(&self) -> Result<(), Error> {
+        if let Some(expected) = &self.quota_owner {
+            let current = quota_owner(&self.dir)?;
+            if !current.is_some_and(|marker| marker.bytes() == expected.bytes()) {
+                return Err(quota_owner_mismatch());
+            }
+        }
         if let Some(expected) = self.quota {
             expected.check(&self.dir, true)?;
         }

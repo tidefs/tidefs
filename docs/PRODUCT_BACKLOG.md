@@ -13876,10 +13876,13 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
-**Taken — Pool cache delivery, live auxiliary quota owner:** recheck the
-admitted volume marker on the locked directory before creating or linking
-new packs. Verify that marker drift stops copying without taking the ublk
-volume offline. This does not claim an administrative fence.
+**Shipped — recheck the admitted auxiliary quota owner before create and link.**
+On Linux ublk with ext4 quotas, changing the owner marker after anonymous
+sync left the pack unnamed and released its charge. Removing the marker
+before the next staging attempt prevented a new inode. The attach-only
+control published packs in both cases. The original ublk device kept
+serving exact data, and restoring the marker let a fresh attachment build
+a verified pack. This observes marker changes; it does not fence them.
 
 **Shipped — recheck auxiliary hard quotas before creating or linking a pack.**
 On Linux ublk with ext4 quotas, raising the project limit from 16 to 28 KiB

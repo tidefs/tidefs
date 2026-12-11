@@ -60,6 +60,7 @@ IDENTITY = sys.argv[4:] == ['quota-identity']
 HARD_LIMITS = sys.argv[4:] == ['hard-limits']
 LIVE_HARD_LIMITS = sys.argv[4:] == ['live-hard-limits']
 QUOTA_OWNER = sys.argv[4:] == ['quota-owner']
+LIVE_QUOTA_OWNER = sys.argv[4:] == ['live-quota-owner']
 PAYLOAD_FAULT = sys.argv[4:] == ['payload-fault']
 BUSY = sys.argv[4:] == ['busy-directory']
 ANONYMOUS = sys.argv[4:] == ['anonymous-stage']
@@ -74,7 +75,7 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
-assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, PAYLOAD_FAULT, BUSY,
+assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, LIVE_QUOTA_OWNER, PAYLOAD_FAULT, BUSY,
                                ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -852,6 +853,88 @@ def quota_owner(left, right):
             exact(disk, value)
     print('PASS: marked directory followed the inode, refused other Pool and volume, '
           'and kept both members exact on reopen', flush=True)
+
+
+def live_quota_owner(left, right):
+    marker = 'user.tidefs.pack-quota-owner'
+    owner = f'v1:{left.target.replace("/", ":")}:21:24601'.encode()
+    foreign = f'v1:{right.target.replace("/", ":")}:21:24601'.encode()
+    control = os.environ.get('TIDEFS_TEST_ATTACH_ONLY_OWNER') == '1'
+    limit = '20:32'
+    slots = set(Path('/sys/class/ublk-char').iterdir())
+    denied = 'auxiliary pack quota owner mismatch'
+    policy = dict(follow=True, quota_identity='21:24601', quota_max_kib=limit)
+    os.setxattr(left.directory, marker, owner, flags=os.XATTR_CREATE)
+    assert project_charge(21) == (20, 2 * BLOCK)
+
+    staged, release = ROOT / 'owner-stage', ROOT / 'owner-release'
+    with left.attached('owner-link-drift', require_quota_owner=True,
+                       stage_gate=staged, stage_release=release, **policy) as (a, log):
+        seq = left.diskseq
+        try:
+            until(lambda: staged.is_file() and staged.stat().st_size != 0, log.read_text)
+            assert tuple(map(int, staged.read_text().split())) == (3 * BLOCK, 3 * BLOCK)
+            assert project_charge(21) == (20, 5 * BLOCK) and not left.packs()
+            os.setxattr(left.directory, marker, foreign, flags=os.XATTR_REPLACE)
+        finally:
+            release.touch()
+        if control:
+            installed(left, a, 0x21)
+        else:
+            until(lambda: project_charge(21) == (20, 2 * BLOCK), log.read_text)
+            assert not left.packs()
+        exact(a, 0x21)
+        assert left.diskseq == seq
+    if not control:
+        assert denied in log.read_text(), log.read_text()
+    assert not left.packs() and os.getxattr(left.directory, marker) == foreign
+    os.setxattr(left.directory, marker, owner, flags=os.XATTR_REPLACE)
+
+    # A marker that was present at attach is binding even without the flag
+    # that requires one. The second arm removes it before the next stage.
+    trace = ROOT / 'owner-creates'
+
+    def creates():
+        return [line for path in ROOT.glob(trace.name + '.*') for line in path.read_text().splitlines()
+                if 'O_TMPFILE' in line and str(left.directory) in line]
+
+    with left.attached('owner-create-drift', create_trace=trace, **policy) as (a, log):
+        old = installed(left, a, 0x21)
+        seq = left.diskseq
+        tasks = Path(f'/proc/{left.pid}/task')
+        workers = [task for task in tasks.iterdir()
+                   if (task / 'comm').read_text().strip() == 'tidefs-pack-cop']
+        assert len(workers) == 1, workers
+        before = len(creates())
+        assert before > 0, 'trace missed the initial pack creation'
+        os.removexattr(left.directory, marker)
+        write(a, 0x43)
+        if control:
+            installed(left, a, 0x43, old=old)
+        else:
+            until(lambda: not workers[0].exists(), log.read_text)
+            assert not left.packs() - {old}
+        exact(a, 0x43)
+        assert left.diskseq == seq
+    if not control:
+        assert denied in log.read_text(), log.read_text()
+    new_attempts = creates()[before:]
+    if control:
+        assert new_attempts, 'attach-only control did not attempt a new pack'
+    else:
+        assert not new_attempts, new_attempts
+    assert not left.packs() and project_charge(21) == (20, BLOCK)
+    os.setxattr(left.directory, marker, owner, flags=os.XATTR_CREATE)
+    with left.attached('owner-restored', require_quota_owner=True, **policy) as (a, _):
+        installed(left, a, 0x43)
+        assert project_charge(21) == (20, 5 * BLOCK)
+    for vol, value in ((left, 0x43), (right, 0x32)):
+        with vol.attached('owner-drift-reopen', readonly=True) as (disk, _):
+            exact(disk, value)
+    assert not left.packs() and not right.packs() and set(Path('/sys/class/ublk-char').iterdir()) == slots
+    print(f'PASS: observed {len(new_attempts)} anonymous creates after marker removal, '
+          f'{"published" if control else "discarded"} the synced stage after marker drift, '
+          'and independently reopened exact member bytes', flush=True)
 
 
 def quota_identity(left, right):
@@ -2591,6 +2674,10 @@ if PAYLOAD_FAULT:
 
 if QUOTA_OWNER:
     quota_owner(left, right)
+    sys.exit(0)
+
+if LIVE_QUOTA_OWNER:
+    live_quota_owner(left, right)
     sys.exit(0)
 
 if IDENTITY:
