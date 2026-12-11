@@ -21206,6 +21206,26 @@ neither an initial floor change nor a retry alone fixes sustained reuse.
 Strict one-donor owner log SHA-256:
 `7ab651037cb67727289802526be1312ceb47ee8661497af027e7752e63368e11`.
 
+The named retirement scan was not holding back more authenticated Pool
+metadata at the first selection. On private instrumentation of `d3f9afd5`,
+all 35–37 nominated named records with no donor, and all 41 with one donor,
+were individually verified and omitted together with the file candidates.
+After the accepted 3 MiB was synced without a donor, omitting 16–19 more
+records in the planner still left a direct window of 8,097,792 bytes, below
+the 8,353,869-byte minimum. The planner selected nothing at that frontier.
+
+A separate trial kept old file records in the durable queue for the first
+checkpoint instead of deleting them in the foreground. All 49 file-queue
+candidates and four named records passed verification without a donor, but
+the selected window and its 3,264,947 Data bytes were unchanged. The larger
+queue also exceeded the bounded pre-write scan: both profiles refused the
+first write, then the explicit `fsync` selected the window. With donors,
+the extra omissions likewise left both windows unchanged. All six trial
+arms recovered the exact zero-length target, other files and metadata after
+`fsync` and owner loss. Do not retain the deferral or extend the foreground
+scan to make up for it. The next selection still needs a placement that
+funds the mounted write, mandatory publication and a further handoff.
+
 The mounted handoff is not missing a scheduler turn. On a private build
 with the accounting budget, both loop profiles synced the empty file and
 then refused the first 128 KiB write before placement: it needed 132,642
