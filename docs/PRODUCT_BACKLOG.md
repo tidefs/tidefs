@@ -2725,10 +2725,11 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
-**Taken — adjacent-chunk buffered FUSE overwrite preparation (snajpagent):**
-prepare two separated partial patches in neighboring existing chunks at
-unchanged EOF, using the existing paired predecessor lease and seal. Leave
-non-neighboring patches, durability ordering and per-sync root folding alone.
+**Adjacent-chunk buffered FUSE overwrite preparation:** two separated
+partial patches in neighboring existing chunks use the paired predecessor
+lease and exact seal. On Linux root fsync finished during the held second
+manifest receipt read. The `deb9e444c` baseline and skipped-chunk control
+waited. Reopen verified exact bytes; durability ordering is unchanged.
 
 **Same-chunk buffered FUSE overwrite preparation:** prepare separated
 patches within one existing chunk from one verified predecessor. On Linux
