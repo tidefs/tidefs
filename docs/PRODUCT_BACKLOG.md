@@ -3531,6 +3531,13 @@ leave archive extraction, mounted mutation admission, body allocation and
 Pool-root publication with their current owners. Beating OpenZFS on the
 same guarantees is the target, not a result.
 
+**Taken — session three, plain FUSE directory reply:** pack the captured
+immutable directory rows directly into the reply instead of allocating and
+copying the names of an entire page. Keep the existing rank, dot entries,
+reply limit, worker lane, and error semantics; leave `READDIRPLUS` and
+kernel cache policy unchanged. Compare exact listing and concurrent lookup
+on a wide Linux mount, with exact resume and reopen after owner loss.
+
 **Mounted `stat` counts whole-file allocation without copying rows —
 `84f38e488`.** Use the active extent map's existing allocated-byte
 counter for `st_blocks`; partial-range accounting and cache policy are
