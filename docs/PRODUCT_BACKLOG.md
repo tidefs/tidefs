@@ -11695,6 +11695,10 @@ a smaller entry released only the difference. Creation invalidated the
 cached miss, and the mounted name-budget check passed rename and cold
 reopen. No change to TTLs or memory limits, and no latency claim.
 
+**Taken — Pool cache delivery:** return expired positive FUSE name reply
+charges when another name fills the same mounted dataset's cache. Keep
+live replies, lookup authority and kernel TTLs unchanged.
+
 **A denied positive FUSE name replacement preserves the existing entry.**
 At the entry limit, the daemon funds only the added weight before evicting
 the least recently used name. The Linux lookup regression reproduced a
