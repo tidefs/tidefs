@@ -10881,9 +10881,26 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
-**Taken — snajpagent, locate the foreground singleton sync step-up.**
-Attribute the existing paced overwrite workload to selected publication,
-foreground maintenance and member barriers without changing durability.
+**Foreground reclaim accounts for the singleton sync step-up.**
+Three instrumented runs from `tidefs/tidefs@461e903a9` repeated the
+96-overwrite fixture below. Each reopened read-only and verified all
+128 MiB of live and snapshot data. The trace matched 288 application
+`fsync` calls to successful FUSE replies and owner spans.
+
+| In each run | Foreground reclaim drain | Root publication | Application `fsync` |
+| --- | ---: | ---: | ---: |
+| Overwrites 49–64, range of run medians | no drain | 17.77–18.33 ms | 33.18–33.63 ms |
+| Overwrite 68, first foreground drain | 476.09–537.72 ms | 17.86–18.61 ms | 508.46–571.80 ms |
+| Overwrites 73–96, range of run medians | 48.04–49.53 ms | 18.08–18.56 ms | 80.33–81.83 ms |
+
+The first drain spent 433.74–491.16 ms checking which objects were
+protected by current and retained roots. Later drains still cost time
+after that check: the median count of traced member barriers rose from
+7 to 16 per `fsync`. The post-sync checkpoint probe did not run a
+checkpoint in those calls. These are diagnostic timings, not a new
+performance comparison. The uninstrumented comparison below remains the
+reference. Trace archive SHA-256:
+`b2a13341bdec07933471db6a7a58cab045972872a51ff8470899e0f60c6cf8a6`.
 
 **Skipping idle reclaim did not close the mounted singleton sync gap.**
 Three interleaved runs per arm on Linux `7.0.0-44-generic` used fresh

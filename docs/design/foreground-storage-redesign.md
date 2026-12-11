@@ -2559,6 +2559,18 @@ Keep the existing idle lane and attribute the foreground path first.
 Under capacity pressure, measure an actual checkpoint separately before
 choosing a policy that would defer it or add competing rebake work.
 
+The mounted trace locates the paced workload's step-up in the reclaim
+drain after root selection, not in the root selection itself. The first
+drain spends most of its time assembling protection evidence. Later
+drains also add member barriers. Bound those costs separately: advance
+strict protection checks in existing idle slices, and account for the
+exact queue and retirement publication before accepting a handoff. Bind
+partial evidence to the exact authenticated root and placement births;
+do not use unfinished or stale evidence to delete objects or replenish
+append credit. Skipping scheduled work is not a capacity policy: when
+ordinary writes cannot fund their next safe commit, require funded
+retirement or refuse before admission rather than weaken `fsync`.
+
 On a small host this avoids a second write buffer and a worker handoff
 for two barriers. At checkpoint scale, spend parallelism on independent
 member reads and staging while keeping the terminal decision with its
