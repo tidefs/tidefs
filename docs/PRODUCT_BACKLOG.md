@@ -1209,6 +1209,16 @@ near-full reuse, or performance.
 | Mirrored scrub | `9cafabdad768bf6f13cb171f2ee22803c9a06a0753255599575892c3afdc4afb` |
 | Readmission | `3d643ede6b95abf1041310248a7e475a3d8caf3710e57c8d112571003121c677` |
 
+**Taken — session six, read-only standalone ublk must not write member media.**
+The installed `c435bf889` Linux ublk owner exported a read-only Linux disk,
+with discard disabled and all 64 MiB correct, but changed both mirror images
+while it served the disk. Clean export restored the original hashes, hiding
+those writes in a before/after-only check. Preserve the exact exclusive
+carrier claim, but keep a read-only probe out of writable replay, member
+label activation, idle retirement and all live mutation paths. Confirm exact
+cold reads, normal detach, and the unchanged writable path. Baseline console
+SHA-256 `0dcec7cf6dc3643ff46247532bebd54c70578645ed71d64be46bb71d1757770a`.
+
 ### One installed package for read-only volumes and raw span fencing
 
 The default Nix install of `tidefs/tidefs@769137dd` on Linux
