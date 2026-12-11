@@ -9000,6 +9000,11 @@ the current wire. Exact process-cut recovery passed, but the worker's
 per-body `fdatasync` was additive and single-client performance regressed.
 Keep the runtime private; see the [mounted and matched evidence](../validation/performance/hosted-singleton/CURRENT-HOSTED-ORDINARY-WRITE.md).
 
+**Taken — snajpagent, one owner barrier for hosted ordinary bodies:**
+qualify verified but unsealed shared-worker appends against the existing
+ordered raw member drain. Preserve the final fsync and uncertain-write
+fence; compare with the separately synced host path and OpenZFS.
+
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
 A pre-opened writer waited in the kernel privilege check and a fresh open
