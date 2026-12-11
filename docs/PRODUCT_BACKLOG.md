@@ -13861,6 +13861,11 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
+**Taken — Pool cache delivery, live auxiliary quota owner:** recheck the
+admitted volume marker on the locked directory before creating or linking
+new packs. Verify that marker drift stops copying without taking the ublk
+volume offline. This does not claim an administrative fence.
+
 **Shipped — recheck auxiliary hard quotas before creating or linking a pack.**
 On Linux ublk with ext4 quotas, raising the project limit from 16 to 28 KiB
 after anonymous staging caused TideFS to discard the synced pack without
