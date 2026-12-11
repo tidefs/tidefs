@@ -192,6 +192,16 @@ static unsigned char ordinary_fill_value(unsigned writes)
     return (writes - 1) % 253 + 1;
 }
 
+static void diskstats(uint64_t row[17])
+{
+    FILE *stat = fopen("/sys/class/block/vda/stat", "re");
+    if (!stat) fail("open lower disk statistics");
+    for (unsigned i = 0; i < 17; i++) {
+        if (fscanf(stat, "%" SCNu64, &row[i]) != 1) fail("read lower disk statistics");
+    }
+    if (fclose(stat)) fail("close lower disk statistics");
+}
+
 static int ordinary(const char *mode, const char *path, unsigned acknowledged)
 {
     const int seed = !strcmp(mode, "ordinary-seed");
@@ -201,7 +211,8 @@ static int ordinary(const char *mode, const char *path, unsigned acknowledged)
     const int repeated = !strcmp(mode, "ordinary-verify-repeated");
     const int written = !strcmp(mode, "ordinary-verify-written") || repeated;
     const int fill = !strcmp(mode, "ordinary-fill");
-    const int reuse = !strcmp(mode, "ordinary-reuse");
+    const int attributed = !strcmp(mode, "ordinary-attribute");
+    const int reuse = attributed || !strcmp(mode, "ordinary-reuse");
     const int rollover = !strcmp(mode, "ordinary-rollover");
     const int rollover_fault = !strcmp(mode, "ordinary-rollover-fault");
     const int retry = !strcmp(mode, "ordinary-retry-full");
@@ -222,7 +233,9 @@ static int ordinary(const char *mode, const char *path, unsigned acknowledged)
     } else if (reuse || rollover || rollover_fault) {
         const unsigned limit = reuse ? ORDINARY_REUSE_WRITES : ORDINARY_ROLLOVER_WRITES;
         static uint64_t latency[ORDINARY_REUSE_WRITES];
-        uint64_t begin = stamp();
+        uint64_t begin = stamp(), frontier = begin;
+        uint64_t stats[17] = {0};
+        if (attributed) diskstats(stats);
         for (unsigned i = 1; i <= limit; i++) {
             uint64_t before = reuse ? stamp() : 0;
             memset(expected, ordinary_fill_value(i), BLOCK);
@@ -234,6 +247,19 @@ static int ordinary(const char *mode, const char *path, unsigned acknowledged)
             if (n != BLOCK) fail("ordinary rollover write");
             if (fdatasync(fd)) fail("ordinary rollover sync");
             if (reuse) latency[i - 1] = stamp() - before;
+            if (attributed && (i % 256 == 0 || i == limit)) {
+                uint64_t now = stamp(), current[17];
+                diskstats(current);
+                printf("M3B:ordinary-window end=%u elapsed_ns=%" PRIu64
+                       " read_ios=%" PRIu64 " read_sectors=%" PRIu64
+                       " write_ios=%" PRIu64 " write_sectors=%" PRIu64
+                       " flushes=%" PRIu64 " flush_ms=%" PRIu64 "\n",
+                       i, now - frontier, current[0] - stats[0], current[2] - stats[2],
+                       current[4] - stats[4], current[6] - stats[6],
+                       current[15] - stats[15], current[16] - stats[16]);
+                memcpy(stats, current, sizeof(stats));
+                frontier = stamp();
+            }
         }
         if (rollover_fault) {
             fputs("ordinary rollover selector fault did not occur\n", stderr);
@@ -408,6 +434,7 @@ int main(int argc, char **argv)
                       !strcmp(argv[1], "ordinary-verify-repeated") ||
                       !strcmp(argv[1], "ordinary-fill") ||
                       !strcmp(argv[1], "ordinary-reuse") ||
+                      !strcmp(argv[1], "ordinary-attribute") ||
                       !strcmp(argv[1], "ordinary-rollover") ||
                       !strcmp(argv[1], "ordinary-rollover-fault"))) return ordinary(argv[1], argv[2], 0);
     if (argc == 4 && (!strcmp(argv[1], "ordinary-verify-full") ||

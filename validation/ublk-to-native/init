@@ -32,6 +32,7 @@ without_tail=
 flat_refusal=
 zero_refusal=
 ordinary_write_refusal=
+ordinary_attribution=
 for arg in $($bb cat /proc/cmdline); do case "$arg" in
     tidefs_m3b=*) mode=${arg#*=};;
     tidefs_m3b_receipt_fault_offset=*) receipt_fault_offset=${arg#*=};;
@@ -39,6 +40,7 @@ for arg in $($bb cat /proc/cmdline); do case "$arg" in
     tidefs_m3b_without_tail=1) without_tail=1;;
     tidefs_m3b_zero_refusal=1) zero_refusal=1;;
     tidefs_m3b_ordinary_write_refusal=1) ordinary_write_refusal=1;;
+    tidefs_m3b_ordinary_attribution=1) ordinary_attribution=1;;
     tidefs_m3b_flat_refusal=1) flat_refusal=1;;
     tidefs_m3b_shape_refusal=1) shape_refusal=1;;
     tidefs_m3b_aio=1) submit=measure-aio;;
@@ -353,7 +355,23 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-w
     else
         [ "$($bb cat /sys/class/block/tidefs/ro)" = 0 ]
         if [ "$mode" = ordinary-native-reuse-cut ] || [ "$mode" = ordinary-native-retained-cut ]; then
-            indexed-cost ordinary-reuse /dev/tidefs
+            if [ -n "$ordinary_attribution" ]; then
+                t=/sys/kernel/tracing
+                $bb mount -t tracefs tracefs "$t"
+                echo 0 > "$t/tracing_on"
+                printf '%s\n' tidefs_sync_ordinary_member tidefs_read_ordinary_member tidefs_write_ordinary_member > "$t/set_ftrace_filter"
+                echo 1 > "$t/function_profile_enabled"
+                echo 1 > "$t/tracing_on"
+                indexed-cost ordinary-attribute /dev/tidefs
+                echo 0 > "$t/tracing_on"
+                echo M3B:ordinary-function-profile-begin
+                for cpu in "$t"/trace_stat/function*; do $bb cat "$cpu"; done
+                echo M3B:ordinary-function-profile-end
+                echo 0 > "$t/function_profile_enabled"
+                $bb umount "$t"
+            else
+                indexed-cost ordinary-reuse /dev/tidefs
+            fi
             indexed-cost ordinary-verify-full /dev/tidefs 12288
             echo M3B:ordinary-reuse-live-exact
             while :; do $bb sleep 60; done

@@ -33969,12 +33969,24 @@ The exact published stack-fix package also passed all ten pinned-kernel
 checks. Manifest:
 `9878392bebf1424d96e8900a0cb40f6ca0531d6374213943316cdeebb5fc5190`.
 
-**Taken — session b851, M3 ordinary native block write attribution.**
-Measure lower I/O and barrier costs for the ordinary raw-member writer
-through span rollover. Separate normal writes, checkpoint work, and cold
-recovery. Scope: a diagnostic run on installed native block; do not
-remove barriers or change recovery semantics without a separate model
-and cut checks.
+**M3 ordinary native block write attribution.**
+Across 12,288 synced overwrites on the 64 MiB disposable member, the native
+writer issued 36,885 lower flushes: three per overwrite plus 21 across
+seven span checkpoints. The 36,885 member-sync calls took 5.530 seconds
+in a 13.108-second instrumented run. The lower device reported 2.472
+seconds for flush requests alone; the member call includes writeback.
+Cold native and ublk read all 2,048 blocks exactly after QEMU SIGKILL.
+Diagnostic manifest: `ab1895f2d9eca3559406d62200a7b777e94cac1eb2f64f6744a8441e1dd97160`.
+The offline package at `tidefs/tidefs@894a46988` passed all ten native
+checks (`c926fe536a196855c448b4db34851173144ed8b951970616ea66a10d360ac461`).
+
+**Taken — session b851, M3 ordinary native block receipt reservation reuse.**
+Use an already-durable placement-generation reservation during uninterrupted
+exclusive native custody, as the ordinary userspace writer does. Keep both
+publication barriers, checked readback, and the same raw-member format.
+On reopen, burn every unused generation through the durable high-water mark.
+Check refill failure, span rollover, and native-to-ublk handback on live
+carriers, then compare the same sustained workload against OpenZFS.
 
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader

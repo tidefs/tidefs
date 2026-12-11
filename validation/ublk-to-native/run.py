@@ -110,6 +110,7 @@ def main():
     mode = p.add_mutually_exclusive_group()
     mode.add_argument('--compare-zvol', action='store_true', help='alternate native and OpenZFS VM cuts')
     mode.add_argument('--compare-ordinary-zvol', action='store_true', help='alternate sustained ordinary native and raw zvol VM cuts')
+    p.add_argument('--ordinary-attribution', action='store_true', help='profile ordinary raw-member writes and lower I/O')
     p.add_argument('--replayable', action='store_true',
                    help='use a replayable member in the native arm (requires --compare-zvol)')
     p.add_argument('--checkpoint-after-ack', action='store_true',
@@ -142,6 +143,8 @@ def main():
         p.error('--height-recut requires only native-height[-mixed]-pending-cut profiles')
     if (opts.compare_zvol or opts.compare_ordinary_zvol) and (opts.accel != 'kvm' or not all((opts.spl, opts.zfs, opts.zfs_userspace))):
         p.error('zvol comparisons need KVM, --spl, --zfs and --zfs-userspace')
+    if opts.ordinary_attribution and opts.profile != ['ordinary-native-reuse-cut']:
+        p.error('--ordinary-attribution requires --profile ordinary-native-reuse-cut')
     if opts.replayable and not opts.compare_zvol:
         p.error('--replayable requires --compare-zvol')
     if opts.checkpoint_after_ack and not opts.compare_zvol:
@@ -628,6 +631,8 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
             + (f' tidefs_m3b_receipt_fault_offset={receipt_fault_offset}' if receipt_fault_offset is not None else '')
             + (' tidefs_m3b_ordinary_write_refusal=1' if opts.expect_ordinary_native_write_refusal else '')
             + (' bdev_allow_write_mounted=1' if profile == 'ordinary-custody-unfenced' else '')
+            + (' tidefs_m3b_ordinary_attribution=1' if opts.ordinary_attribution and
+               profile == 'ordinary-native-reuse-cut' else '')
             + (' tidefs_m3b_replayable=1' if opts.replayable else '')
             + (' tidefs_m3b_zero_refusal=1' if opts.expect_native_zero_refusal and profile == 'native-zero-cut' else '')
             + (' tidefs_m3b_without_tail=1' if opts.without_index_seeding and profile == 'native-ext4-cut' else '')
@@ -795,6 +800,11 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
     if profile in ('ordinary-native-reuse-cut', 'ordinary-native-retained-cut'):
         markers = ['M3B:ordinary-reuse-acked=12288', 'M3B:ordinary-reuse-live-exact',
                    'M3B-host: SIGKILL QEMU after block flush']
+    if profile == 'ordinary-native-reuse-cut' and opts.ordinary_attribution:
+        markers += ['M3B:ordinary-function-profile-begin', 'M3B:ordinary-function-profile-end']
+        frontiers = [int(m[1]) for line in lines if (m := re.match(r'^M3B:ordinary-window end=(\d+) ', line))]
+        if frontiers != list(range(256, 12289, 256)):
+            raise SystemExit(f'incomplete ordinary write attribution; see {console}')
     if profile == 'ordinary-native-retained-cut':
         markers.insert(0, 'M3B:ordinary-snapshot-and-clone-created')
     if profile == 'ordinary-native-space-cut':
