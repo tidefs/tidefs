@@ -1070,6 +1070,14 @@ independent copy witness and clean close. Median row plus drain was
 The timings exclude clean close. The QA guest returned to the stock
 kernel. Timing log SHA-256: `255c804195b8fdf35a131e78b8ed513f83de69310e1b561f6abe82ceec982e51`.
 
+**Taken — session six, sustained mounted mirror overwrite:** run the existing
+65,536 ublk and 8,192 FUSE sync profile on two 16 MiB mirror members.
+Keep both live handles and the clone through the final acknowledgment and
+cut. Verify both inventories, exact cold data and the saved hole. If the
+mounted mirror refuses before that cut, locate the specific failed admission
+before changing policy. This does not claim standalone retirement, mounted
+singleton refill, or any relaxed acknowledgment.
+
 **Mixed mirror reuse passed; single-member refill still fails.** On the
 same default Nix install from `tidefs/tidefs@83f6647c`, the independent
 Linux `7.0.0-44-generic` repeat acknowledged 12,288 synced ublk overwrites
