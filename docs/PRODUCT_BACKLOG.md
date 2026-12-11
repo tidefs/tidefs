@@ -34611,11 +34611,33 @@ The candidate stays off `master`.
 | Offline install and carrier checks | `6858894f06b74f19df95d613e551ab6e9a15117efed00c804d2394cfd3a80e02` |
 | Repeated OpenZFS comparison | `59c6e5b7e87b201fe4c21ee27ce50c66ad682041b310a0a82934e6bf1713a7ac` |
 
-**Taken — session b851, M3 ordinary native foreground write timing.**
-Measure elapsed time spent loading and editing the old graph, encoding
-and verifying new frames, and publishing the prepared witness and normal
-selectors. Use the existing sustained native carrier and separate
-checkpoint time. Do not remove any flush or verification to get a timing.
+**M3 ordinary native foreground write timing.**
+The diagnostic build from `tidefs/tidefs@716d46a7d` acknowledged 12,288
+4 KiB synchronized overwrites on the 64 MiB member, then cold native and
+ublk each verified all 2,048 blocks after QEMU was killed. Of 383 printed
+samples, 382 were complete; one console line was interleaved with a
+kernel warning and was excluded. This measurement is not a parity arm.
+
+| Foreground stage | Median (µs) | p95 (µs) |
+| --- | ---: | ---: |
+| Load and edit graph | 60.289 | 93.950 |
+| Encode and stage frames | 75.809 | 112.859 |
+| Check predecessor | 4.240 | 4.870 |
+| Write append and witness, then stabilize | 205.969 | 277.878 |
+| Verify prepare | 5.715 | 6.600 |
+| Write, stabilize and check normal selectors | 148.294 | 217.478 |
+| Install the result | 3.021 | 3.930 |
+
+The sample does not capture reservation refills or the cost of rotating
+the checkpoint. Across the complete run, the member profiler counted
+24,609 syncs taking 3.740 s, 49,197 writes taking 0.579 s, and 1,255,476
+reads taking 0.641 s. The foreground run took 9.649 s including
+checkpoint work. The two publication stages dominate the sampled path;
+neither can be deleted without changing the recovery contract. The
+separate bounded replayable profile is not a substitute for this ordinary
+workload's capacity reuse and retained roots.
+
+Manifest: `e2a741fd485c9a3e32a87fd55cf4bb15fc78d6605ffd91ba508a602756ba689d`.
 
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader
