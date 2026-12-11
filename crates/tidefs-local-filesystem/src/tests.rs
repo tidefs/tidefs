@@ -10185,17 +10185,23 @@ fn claim_ledger_policy_update_resets_ledger() {
 #[test]
 #[cfg(feature = "policy-observation")]
 fn policy_observed_detached_overwrite_respects_live_allocation_claims() {
-    check_policy_observed_detached_claim_refusal(content_chunk_size() as usize * 5 / 4);
+    check_policy_observed_detached_claim_refusal(content_chunk_size() as usize * 5 / 4, true);
 }
 
 #[test]
 #[cfg(feature = "policy-observation")]
 fn policy_observed_detached_growth_respects_live_allocation_claims() {
-    check_policy_observed_detached_claim_refusal(content_chunk_size() as usize * 17 / 4);
+    check_policy_observed_detached_claim_refusal(content_chunk_size() as usize * 17 / 4, true);
+}
+
+#[test]
+#[cfg(feature = "policy-observation")]
+fn policy_observed_detached_empty_base_respects_live_allocation_claims() {
+    check_policy_observed_detached_claim_refusal(content_chunk_size() as usize * 5 / 4, false);
 }
 
 #[cfg(feature = "policy-observation")]
-fn check_policy_observed_detached_claim_refusal(start: usize) {
+fn check_policy_observed_detached_claim_refusal(start: usize, existing_contents: bool) {
     let root = tempfile::tempdir().unwrap();
     let member = root.path().join("member.img");
     fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
@@ -10206,36 +10212,47 @@ fn check_policy_observed_detached_claim_refusal(start: usize) {
     let g = content_chunk_size() as usize;
     let inode = fs.create_file("/file", 0o600).unwrap().inode_id;
     let old = vec![0x31; g];
-    fs.write_file_by_inode(inode, 0, &old).unwrap();
-    fs.write_file_by_inode(inode, (2 * g) as u64, &old).unwrap();
+    let mut expected = Vec::new();
+    if existing_contents {
+        fs.write_file_by_inode(inode, 0, &old).unwrap();
+        fs.write_file_by_inode(inode, (2 * g) as u64, &old).unwrap();
+        expected.resize(3 * g, 0);
+        expected[..g].copy_from_slice(&old);
+        expected[2 * g..].copy_from_slice(&old);
+    }
+    let old_blocks = if existing_contents { 2 } else { 0 };
     fs.sync_inode(inode).unwrap();
-    assert_eq!(fs.claim_ledger_report().allocated_blocks, 2);
+    assert_eq!(fs.claim_ledger_report().allocated_blocks, old_blocks);
 
     let patch = vec![0x42; g / 4];
     fs.write_file_by_inode(inode, start as u64, &patch).unwrap();
-    let initial = fs.prepare_initial_detached_manifest(inode).unwrap().unwrap().read().unwrap();
+    let initial = fs.prepare_initial_detached_manifest(inode).unwrap()
+        .and_then(|read| read.read().unwrap());
     let mut image = fs.pin_detached_file(inode, initial).unwrap().unwrap();
+    assert_eq!(image.base_size, expected.len() as u64);
     let prepared = image.encode().unwrap().unwrap();
-    assert_eq!(fs.claim_ledger_report().allocated_blocks, 2, "preparation must not record a claim");
+    assert_eq!(fs.claim_ledger_report().allocated_blocks, old_blocks, "preparation must not record a claim");
 
-    let full_ledger = Box::new(ObligationLedger::new(2));
+    let full_ledger = Box::new(ObligationLedger::new(old_blocks));
     let original_ledger = std::mem::replace(&mut fs.filesystem.obligation_ledger, full_ledger);
-    fs.record_policy_allocation_claim(inode, 2, image.base_version);
+    if existing_contents {
+        fs.record_policy_allocation_claim(inode, old_blocks, image.base_version);
+    }
     assert!(fs.detached_file_image_is_current(inode, &image));
     let frontier = fs.store.pool().raw_member_next_records();
     assert!(matches!(fs.flush_write_buffer_with_prepared(inode, Some(prepared)),
         Err(FileSystemError::ClaimRejected { .. })));
     assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
     assert!(fs.detached_file_image_is_current(inode, &image), "the accepted patch stays dirty");
-    assert_eq!(fs.claim_ledger_report().allocated_blocks, 2);
+    assert_eq!(fs.claim_ledger_report().allocated_blocks, old_blocks);
 
     fs.filesystem.obligation_ledger = original_ledger;
-    let initial = fs.prepare_initial_detached_manifest(inode).unwrap().unwrap().read().unwrap();
+    let initial = fs.prepare_initial_detached_manifest(inode).unwrap()
+        .and_then(|read| read.read().unwrap());
     let prepared = fs.pin_detached_file(inode, initial).unwrap().unwrap().encode().unwrap();
     assert!(fs.flush_write_buffer_with_prepared(inode, prepared).unwrap());
     fs.sync_inode(inode).unwrap();
-    assert_eq!(fs.claim_ledger_report().allocated_blocks, 3);
-    let mut expected = [old.as_slice(), &vec![0; g], old.as_slice()].concat();
+    assert_eq!(fs.claim_ledger_report().allocated_blocks, old_blocks + 1);
     expected.resize(expected.len().max(start + patch.len()), 0);
     expected[start..start + patch.len()].copy_from_slice(&patch);
     assert_eq!(fs.read_file("/file").unwrap(), expected);
