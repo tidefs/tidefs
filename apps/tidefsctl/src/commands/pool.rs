@@ -138,7 +138,7 @@ pub enum PoolCommand {
         /// Pool name; omit to query all live userspace pools
         pool_name: Option<String>,
 
-        /// Devices for an offline label scan of the named pool
+        /// Devices for offline status when no local owner holds the Pool
         #[arg(short = 'd', long = "devices", num_args = 1.., requires = "pool_name")]
         devices: Option<Vec<PathBuf>>,
 
@@ -1278,6 +1278,34 @@ fn handle_pool_status(pool_name: String, devices: Option<Vec<PathBuf>>, json: bo
     ensure_device_pool_name(&pool_name, "status", &config);
     route_live_device_pool_owner_with_format("status", &pool_name, &config, json);
 
+    // A read-only owner leaves EXPORTED labels behind while holding its import
+    // claim. Report only the snapshot reassembled under local import exclusion.
+    let config = match tidefs_pool_import::with_exported_pool_inspection(
+        &device_paths,
+        std::path::Path::new("/run/tidefs/import"),
+        config.pool_uuid,
+        Clone::clone,
+    ) {
+        Ok(config) => config,
+        Err(error) => {
+            if json {
+                let out = serde_json::json!({
+                    "ok": false,
+                    "command": "pool",
+                    "operation": "status",
+                    "pool_name": pool_name,
+                    "pool_uuid": hex_guid(&config.pool_uuid),
+                    "source:status": super::classification::StatusSource::UnsupportedOrOffline.label(),
+                    "error": format!("offline Pool status refused: {error}"),
+                });
+                println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            } else {
+                eprintln!("tidefsctl pool status: offline status for '{pool_name}' refused: {error}");
+            }
+            process::exit(1);
+        }
+    };
+    ensure_device_pool_name(&pool_name, "status", &config);
     if json {
         let json_out = serde_json::json!({
             "pool_name": config.pool_name,
