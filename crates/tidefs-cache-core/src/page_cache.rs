@@ -7,7 +7,7 @@
 //! concurrency is handled via an internal [`Mutex`] so the public
 //! API is `&self`-friendly.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Mutex;
 
@@ -238,8 +238,12 @@ struct PageCacheInner {
     // Resident flags and this index change together under the same mutex.
     // Pending and failed writeback retain DIRTY until successful completion.
     dirty_pages_by_inode: BTreeMap<u64, BTreeSet<u64>>,
-    /// Front = LRU (oldest), back = MRU (newest).
-    lru_order: VecDeque<PageKey>,
+    // Every resident has a unique age, including while it cannot be
+    // evicted. The ordered index contains only clean candidates, so a
+    // saturated dirty cache does not need a scan on each new page.
+    page_ages: HashMap<PageKey, u64>,
+    clean_by_age: BTreeMap<u64, PageKey>,
+    next_age: u64,
     max_pages: usize,
     page_size: usize,
     hits: u64,
@@ -256,7 +260,9 @@ impl PageCacheInner {
         Self {
             pages: HashMap::with_capacity(max_pages.min(1024)),
             dirty_pages_by_inode: BTreeMap::new(),
-            lru_order: VecDeque::with_capacity(max_pages.min(1024)),
+            page_ages: HashMap::with_capacity(max_pages.min(1024)),
+            clean_by_age: BTreeMap::new(),
+            next_age: 0,
             max_pages,
             page_size,
             hits: 0,
@@ -312,18 +318,45 @@ impl PageCacheInner {
         Ok(())
     }
 
-    /// Touch the page identified by `key`: move it to the MRU end.
     fn touch_lru(&mut self, key: &PageKey) {
-        if let Some(pos) = self.lru_order.iter().position(|k| k == key) {
-            self.lru_order.remove(pos);
+        if self.next_age == u64::MAX {
+            // Preserve relative order across wrap, even for dirty pages.
+            let mut keys: Vec<_> = self.page_ages.keys().copied().collect();
+            keys.sort_unstable_by_key(|key| self.page_ages[key]);
+            self.clean_by_age.clear();
+            for (age, key) in keys.into_iter().enumerate() {
+                self.page_ages.insert(key, age as u64);
+                self.refresh_clean_candidate(&key);
+            }
+            self.next_age = self.page_ages.len() as u64;
         }
-        self.lru_order.push_back(*key);
+        self.unlink_lru(key);
+        self.page_ages.insert(*key, self.next_age);
+        self.next_age += 1;
+        self.refresh_clean_candidate(key);
     }
 
-    /// Remove a key from the LRU order without touching.
     fn unlink_lru(&mut self, key: &PageKey) {
-        if let Some(pos) = self.lru_order.iter().position(|k| k == key) {
-            self.lru_order.remove(pos);
+        if let Some(age) = self.page_ages.remove(key) {
+            self.clean_by_age.remove(&age);
+        }
+    }
+
+    fn is_clean_candidate(&self, key: &PageKey) -> bool {
+        self.pages.get(key).is_some_and(Page::is_clean)
+            && !self
+                .dirty_pages_by_inode
+                .get(&key.inode)
+                .is_some_and(|offsets| offsets.contains(&key.offset))
+    }
+
+    fn refresh_clean_candidate(&mut self, key: &PageKey) {
+        if let Some(&age) = self.page_ages.get(key) {
+            if self.is_clean_candidate(key) {
+                self.clean_by_age.insert(age, *key);
+            } else {
+                self.clean_by_age.remove(&age);
+            }
         }
     }
 
@@ -338,6 +371,7 @@ impl PageCacheInner {
             .entry(key.inode)
             .or_default()
             .insert(key.offset);
+        self.refresh_clean_candidate(&key);
     }
 
     fn forget_dirty_page(&mut self, key: PageKey) {
@@ -351,6 +385,7 @@ impl PageCacheInner {
         if remove_entry {
             self.dirty_pages_by_inode.remove(&key.inode);
         }
+        self.refresh_clean_candidate(&key);
     }
 
     fn reconcile_lifecycle_indexes(&mut self) {
@@ -397,6 +432,8 @@ impl PageCacheInner {
         }
         self.dirty_pages_by_inode = dirty_pages_by_inode;
         self.writeback_count = writeback_count;
+        self.clean_by_age
+            .retain(|_, key| self.pages.get(key).is_some_and(Page::is_clean));
     }
 
     /// Insert a page, evicting one clean page if at capacity.
@@ -423,35 +460,24 @@ impl PageCacheInner {
             self.writeback_count += 1;
         }
 
-        self.lru_order.push_back(key);
         self.pages.insert(key, page);
+        self.touch_lru(&key);
         self.inserts += 1;
         Ok(evicted)
     }
-    /// Evict the LRU page that is clean and not pinned.
-    /// Walks from LRU tail (front of deque) and selects the first
-    /// eligible page.
-    ///
-    /// Design choice: dirty pages are **skipped** during automatic
-    /// capacity eviction.  They must be written back (via the
-    /// writeback lifecycle) before they become evictable.  This
-    /// prevents silent data loss from automatic eviction.
+    /// Evict the oldest eligible page. Recheck both dirty signals before
+    /// removing a candidate; even an inconsistent index cannot evict
+    /// a page that still carries dirty, pinned, or writeback evidence.
     fn evict_one_inner(&mut self) -> Option<Page> {
-        // Check both sources of dirty state for each candidate. A clean
-        // eviction cannot change either lifecycle index, even if another
-        // page's flags and index disagree.
-        let idx = self.lru_order.iter().position(|key| {
-            self.pages.get(key).is_some_and(Page::is_clean)
-                && !self
-                    .dirty_pages_by_inode
-                    .get(&key.inode)
-                    .is_some_and(|offsets| offsets.contains(&key.offset))
-        })?;
-
-        let key = self.lru_order.remove(idx)?;
-        let page = self.pages.remove(&key)?;
-        self.release_page_budget(&page);
-        Some(page)
+        while let Some((_, key)) = self.clean_by_age.pop_first() {
+            if self.is_clean_candidate(&key) {
+                self.page_ages.remove(&key);
+                let page = self.pages.remove(&key)?;
+                self.release_page_budget(&page);
+                return Some(page);
+            }
+        }
+        None
     }
 
     /// Mark a page dirty by key.  Returns false if the page does not exist.
@@ -532,6 +558,7 @@ impl PageCacheInner {
             }
             page.flags |= page_flags::WRITEBACK | page_flags::PINNED;
             self.writeback_count += 1;
+            self.refresh_clean_candidate(key);
             true
         } else {
             false
@@ -563,6 +590,8 @@ impl PageCacheInner {
         }
         if !success {
             self.record_dirty_page(*key);
+        } else if !clear_dirty {
+            self.refresh_clean_candidate(key);
         }
         true
     }
@@ -583,6 +612,8 @@ impl PageCacheInner {
         };
         if preserve_dirty {
             self.record_dirty_page(*key);
+        } else {
+            self.refresh_clean_candidate(key);
         }
         true
     }
@@ -2522,6 +2553,42 @@ mod tests {
     }
 
     #[test]
+    fn eviction_reinstates_clean_pages_at_their_original_age() {
+        let cache = new_cache(5);
+        for ino in 1..=5 {
+            cache.insert(ino, 0).unwrap();
+        }
+        assert!(cache.mark_dirty(1, 0));
+        assert!(cache.mark_dirty(2, 0));
+        assert!(cache.start_writeback(2, 0));
+        assert!(cache.mark_dirty(3, 0));
+        assert!(cache.start_writeback(3, 0));
+        assert!(cache.complete_writeback(3, 0, false));
+        assert_eq!(cache.evict_one().unwrap().key.inode, 4);
+        assert!(cache.complete_writeback(2, 0, true));
+        assert!(cache.clear_dirty(1, 0));
+        assert_eq!(cache.evict_one().unwrap().key.inode, 1);
+        assert_eq!(cache.evict_one().unwrap().key.inode, 2);
+        assert_eq!(cache.evict_one().unwrap().key.inode, 5);
+        assert!(cache.evict_one().is_none());
+        assert!(cache.lookup(3, 0).unwrap().has_writeback_error());
+    }
+
+    #[test]
+    fn lru_age_wrap_keeps_order_across_dirty_to_clean() {
+        let cache = new_cache(4);
+        cache.insert(1, 0).unwrap();
+        cache.mark_dirty(1, 0);
+        cache.insert(2, 0).unwrap();
+        cache.inner.lock().unwrap().next_age = u64::MAX;
+        cache.insert(3, 0).unwrap();
+        cache.clear_dirty(1, 0);
+        assert_eq!(cache.evict_one().unwrap().key.inode, 1);
+        assert_eq!(cache.evict_one().unwrap().key.inode, 2);
+        assert_eq!(cache.evict_one().unwrap().key.inode, 3);
+    }
+
+    #[test]
     fn evict_one_empty_cache_returns_none() {
         let cache = new_cache(10);
         assert!(cache.evict_one().is_none());
@@ -2954,14 +3021,10 @@ mod tests {
         assert!(cache.complete_writeback(3, 0, false));
         // Stale index evidence is still reconciled, including for an inode
         // that was not selected by the barrier.
-        cache
-            .inner
-            .lock()
-            .unwrap()
-            .record_dirty_page(PageKey {
-                inode: 5,
-                offset: 0,
-            });
+        cache.inner.lock().unwrap().record_dirty_page(PageKey {
+            inode: 5,
+            offset: 0,
+        });
         let mut remaining = BTreeSet::new();
         cache.retire_dirty_inode_mirrors([1, 2, 3, 6], &mut remaining);
         assert_eq!(remaining, BTreeSet::from([2, 3]));
