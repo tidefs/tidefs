@@ -29801,6 +29801,13 @@ build. Console manifest SHA-256
 The native profile is snapshot-free. No format, checkpoint or ordinary
 named ublk policy changed, and this does not establish parity.
 
+**Taken — snajpagent, canonical replayable volume write source.** Verify
+the retained redo backups before acknowledging a fresh intent on the
+original ublk descriptor. Keep the existing flush/fold refusal and cold
+repair, and do not rescan the same selectors for one live volume edit.
+Cut after a damaged retained backup and recover the exact acknowledged
+prefix and snapshot. Ordinary named ublk and native writers are separate.
+
 **Replayable ublk final flush verifies both retained redo backups.**
 The Linux control (`d6f6bb90b496`) reported a successful final flush and
 exited zero even though a retained backup sector was erased after a synced
