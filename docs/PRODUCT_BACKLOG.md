@@ -13916,6 +13916,11 @@ data without retention. After the source returned, quorum still reported
 the exact lost reader grant and refused a distinct writer. The clean-return
 control also passed. No runtime, cluster budget, or fencing policy changed.
 
+**Taken — Pool cache delivery, verified auxiliary pack reuse:** measure
+positioned reads when the live Linux ublk copy worker reuses an unchanged
+pack. Try bounded frame batches without changing inode, header, frame,
+or cut checks. No restart adoption or foreground routing changes.
+
 The [auxiliary NVMe rehearsal](../validation/pack-power/#rehearse-loss-of-an-auxiliary-nvme-tier)
 verified a canonical ublk pack hit on a separate emulated namespace. After
 controller removal, an open pack descriptor returned `EIO`; the same ublk
