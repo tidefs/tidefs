@@ -2,8 +2,19 @@
 use super::*;
 
 use tidefs_block_volume_adapter_ublk_control_runtime::{
-    TIDEFS_UBLK_ADD_DEV_REQUIRED_FEATURES, TIDEFS_UBLK_FIXED_FEATURES,
+    build_add_dev_spec, TIDEFS_UBLK_ADD_DEV_REQUIRED_FEATURES, TIDEFS_UBLK_FIXED_FEATURES,
 };
+
+/// Refuse an invalid named attachment request before changing Pool custody.
+pub fn validate_named_export_queues(nr_hw_queues: u16, queue_depth: u16) -> Result<(), AppError> {
+    let input = UblkControlAddDevInput::from_nr_hw_queues_and_depth(nr_hw_queues, queue_depth);
+    build_add_dev_spec(input).map(|_| ()).map_err(|error| {
+        AppError::new(format!(
+            "invalid ublk queue geometry (queues={nr_hw_queues} depth={queue_depth}): {}",
+            error.as_str()
+        ))
+    })
+}
 
 /// Check the fixed profile without creating a device or opening a volume.
 pub fn check_fixed_export_host() -> Result<(), AppError> {

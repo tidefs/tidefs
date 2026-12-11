@@ -631,6 +631,10 @@ fn handle_attach(
 ) -> Result<(), String> {
     let _guard = super::authz::require_local_only("block attach");
     let target = crate::parser::parse_dataset_target(raw_target)?;
+    tidefs_block_volume_adapter_daemon::ublk_control_open::validate_named_export_queues(
+        nr_hw_queues, queue_depth,
+    )
+    .map_err(|error| error.to_string())?;
 
     let live_args = super::live_owner::live_admin_args([
         ("volume", LivePoolAdminArg::String(target.dataset.clone())),
