@@ -3447,6 +3447,29 @@ Whole-guest log SHA-256:
 Same-host loop log SHA-256:
 `bec0232e0c7d43c3244ea042e0348ec1486fbb88767d5b68d5d8534cc810e27d`.
 
+**Matched 2 GiB rerun — exact recovery, OpenZFS still faster.**
+The December 11 run used the same two-vCPU 2 GiB guests, 8 GiB raw images,
+`cache=none`, filesystem settings and sync schedule, with TideFS `11cd7ca31`.
+A private, bounded 4 GiB tmpfs provided scratch without changing the block
+device presented to each guest. The 512 MiB scratch-free guard stayed in
+place. At the final sync marker the host killed QEMU in all three arms.
+Fresh writable imports verified every one of the 208,192 names and all 2 GiB
+of byte-distinct payload. Lookups in the side directory ran during listing
+of the 200,000-name directory.
+
+| Measured step | OpenZFS before / after | TideFS Strict |
+| --- | ---: | ---: |
+| Write and sync 2 GiB | 2.32 / 2.27 s | 35.66 s |
+| Create and sync 208,192 names | 7.17 / 7.32 s | 77.30 s |
+| Fresh guest launch to writable mount | 6.19 / 6.03 s | 18.00 s |
+| Read and verify 2 GiB | 1.42 / 1.41 s | 12.87 s |
+
+The TideFS namespace time splits into 57.91 s in create/close and 19.38 s
+in directory sync. This is a whole-guest crash test on memory-backed host
+storage. It closes the 2 GiB crash-comparison run, not the throughput gate
+or the physical power-loss check. Run log SHA-256:
+`35814c1c1516f742a4886bcbf8a365c91d0649cc332c670ac6de36218ddc117e`.
+
 **Shipped — share unchanged directory rows across rollback views.**
 `9d6fcbc8e` retains immutable rows when copying an edited leaf. Replacing
 or removing a row cannot change a retained view. The page bytes, capacity
