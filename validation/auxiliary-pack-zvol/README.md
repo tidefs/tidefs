@@ -173,6 +173,44 @@ The small packed median differences did not establish a repeatable gain.
 The runtime patch remains on `experiment/canonical-root-topology-once`,
 not `master`. The OpenZFS gate remains unmet.
 
+### Compare warm packs with warm and cold members
+
+Run the page-residency probe as root in a private mount namespace on a
+disposable Linux guest with idle ublk and ext4 scratch space:
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -B validation/auxiliary-pack-zvol/page-residency.py \
+  "$cli" "$cli_sha256" "$new_work_dir" --samples 512
+```
+
+The probe uses a 512 KiB canonical volume with random data and checks
+every read through `O_DIRECT` on the ublk device. Before each timed read,
+it uses `mincore` to check the member payload pages and, with packs
+enabled, the matching pack headers and payload pages. The cold cases
+evict pages for the fixture member only, which also cools its metadata.
+Timing excludes this setup and the byte comparison. The probe rotates
+the four cases and reports per-run latency and guest CPU steal time.
+
+Two complete runs on Linux `7.0.0-44-generic` used the same optimized CLI
+from `tidefs/tidefs@95d276e8f` and completed 32,768 exact reads. Every pack
+trial recorded 18,073 hits and zero fallbacks. Each cell below shows the
+median of four trial p50/p95 values in milliseconds.
+
+| Route and member state | First run, 4 KiB | Repeat, 4 KiB | First run, 128 KiB | Repeat, 128 KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Member, warm | 0.261 / 0.743 | 0.223 / 0.301 | 0.542 / 1.832 | 0.543 / 0.674 |
+| Warm pack, warm member | 0.303 / 0.476 | 0.274 / 0.354 | 0.621 / 1.105 | 0.606 / 0.744 |
+| Member, cold | 1.422 / 1.664 | 1.633 / 1.877 | 2.503 / 3.795 | 2.736 / 3.194 |
+| Warm pack, cold member | 1.369 / 2.804 | 1.249 / 1.491 | 1.999 / 4.975 | 1.841 / 2.178 |
+
+On warm members, 4 KiB p50 rose with packs in every matched trial. On
+cold members, the pack reduced p50 in the repeat run, but its p95 did
+not improve consistently across both runs. Guest steal time reached
+26% in the first run. The member and packs were on one virtual disk;
+this comparison does not establish physical-media behavior, sustained
+throughput, or OpenZFS parity.
+
 ### Measure full-frame verification apart from the carrier
 
 `frame-cost.rs` calls the canonical verifier on warm in-memory frames
