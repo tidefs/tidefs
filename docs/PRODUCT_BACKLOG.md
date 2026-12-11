@@ -23378,6 +23378,37 @@ quiescent path does not fund an already dirty group. Before that group
 accepts more bytes, its actual body placements, ordered receipts and
 publication work must be funded together. Keep the candidate private.
 
+**Not shipped: an accepted dirty group survives owner loss.** The private
+`c6284722` trial includes bytes already in the write buffer in the same
+publication as the incoming append. It keeps the old buffer and its claim
+until selection and does not spend another owner's ordered space. On both
+256 MiB Strict and Writeback FUSE loop mounts, a two-grain group used two
+detached bodies. After the second `pwrite` returned, killing the owner
+before close or `fsync` preserved the exact 262,144-byte prefix, other
+files, inode identities, modes, owners, ACLs and xattrs. A cold writable
+mount verified them and synced a guard update; a cold read-only mount
+verified the same data and the updated guard. This tests owner loss, not
+power loss. [MountedGroupOwnedPublication.v](../proofs/local-root/MountedGroupOwnedPublication.v)
+checks the abstract refusal, claim and publication rules, not disk I/O.
+
+The follow-up `1315a283` also tried selecting a new raw inventory for a
+write-free miss, then prepared the group again at the new frontier. With
+the reserve unchanged, both profiles filled 61 files on copy one. Copy
+two left 21 files short on Strict and 24 on Writeback; neither changed
+file identities, ACLs or xattrs. The observed preceding-group drain
+refusals disappeared, but the copy and sustained recovery gate did not
+pass. The first file in both profiles still stopped at 3,932,160 bytes.
+At that cut, 124,611 ordered bytes remained above reserve and terminal
+record; the prepared closure alone needed a 113,319-byte bound. The
+largest detached gap was 73,580 bytes for a 131,340-byte framed leaf.
+The largest successor the same-root checkpoint planner found in that
+attempt was 8,241,152 bytes, less than the 8,371,200-byte reserve even
+before pricing the write. A smaller admission charge cannot close this
+cut. The next design needs to select the bounded mapping and body
+placements together, with verified predecessor retirement and a funded
+publication path. Keep the trial private; `generic/077` remains open.
+
+
 **Not shipped — reconstruct inventory rows from retained record headers.**
 The private `53b8ddf6d` trial stores each retained address and row flags,
 plus a digest of the complete ordered inventory rows. The reader fills in
