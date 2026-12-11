@@ -93,6 +93,28 @@ Theorem mounted_body_read_refuses_absent_authority_or_body receipt :
   /\ mounted_body_read true receipt copies copies [Unavailable; Verified; Verified] true true = false.
 Proof. cbn. unfold mounted_body_read, complete_receipts. now rewrite Nat.eqb_refl. Qed.
 
+(* Moving a strict read off-owner does not change its acceptance rule.
+   [same_owner] includes a live pin for every captured location. *)
+Definition detached_strict_read same_owner receipt before after stripe digest_matches :=
+  same_owner && complete_receipts receipt before && complete_receipts receipt after
+  && (length stripe =? 3) && forallb usable stripe && digest_matches.
+
+Theorem detached_strict_preserves_all_evidence same_owner receipt before after stripe digest_matches :
+  detached_strict_read same_owner receipt before after stripe digest_matches = true ->
+  same_owner = true /\ before = repeat (Some receipt) 3 /\ after = before /\
+  length stripe = 3 /\ (forall obs, In obs stripe -> obs = Verified) /\ digest_matches = true.
+Proof.
+  unfold detached_strict_read. rewrite !andb_true_iff.
+  intros [[[[[Owner Before] After] Width] Bodies] Digest].
+  apply complete_receipts_exact in Before, After. apply Nat.eqb_eq in Width.
+  rewrite Before, After. clear Before After.
+  split; [exact Owner|]. split; [reflexivity|]. split; [reflexivity|].
+  split; [exact Width|]. split; [|exact Digest].
+  intros obs InStripe. apply (proj1 (forallb_forall usable _) Bodies) in InStripe.
+  now destruct obs.
+Qed.
+
+Print Assumptions detached_strict_preserves_all_evidence.
 Print Assumptions ordinary_ignores_only_unusable_body_checksum.
 Print Assumptions strict_or_repair_does_not_skip_checksum_error.
 Print Assumptions accepted_read_requires_verified_inputs.

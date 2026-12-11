@@ -148,3 +148,44 @@ mounted degraded recovery, or a new runtime policy.
 | Release CLI | `8194b8b96efe21644697d7e6b0531ed67eef15766aa4df657f4fc33a811509dd` |
 | Run log | `de245ea1f1d655920be498bf2f226f5a50c6c8928c7ae14838ede8b9cae49cc6` |
 | Hold logs | `312159acd15a7fbaf6e7e310dc8d58fbd05b25e0b9602c02d7b535901491c795` |
+
+## Check a strict read outside the Pool owner
+
+A private Linux trial used the current Pool's raw read leases to move
+one strict `2+1` object read outside the owner. While the worker paused
+before its first shard read, the owner served another strict read on the
+same Pool. After release, the worker returned the exact bytes, including
+the odd final byte. This was a Pool test, not a mounted FUSE result.
+
+On a settled read-only roster, the owner validated all three current
+receipt copies and pinned the three exact shard records. The worker
+checked every shard, including parity, and verified the assembled
+payload's length and digest. The owner then independently verified all
+three copies of the same receipt before accepting the bytes. The trial
+refused a wrong generation, a writable Pool, and a byte allowance one
+short of the three framed shards plus output. That allowance does not
+cover receipt work or constitute a shared host memory budget.
+
+Damaging the parity body after capture refused the read. Damaging the
+parity member's receipt after body verification refused completion; the
+same damage also refused a new capture. Neither read advanced a member
+frontier. After restoring the fixture bytes, a fresh read-only open
+verified the original receipt and exact payload. The new fixture passed
+twice and all 24 focused erasure regressions passed on Linux
+`7.0.0-44-generic`. Rocq checked `detached_strict_preserves_all_evidence`
+in `EcReadIntegrityErasure.v`; the model assumes the owner and record
+checks, it does not prove the worker or dispatcher.
+
+The fixture uses one scoped worker and keeps both receipt observations
+under the owner. Do not copy its worker creation into the runtime. A
+mounted trial must use shared admission and terminal custody, preserve
+the filesystem's manifest and chunk checks, and show same-mount progress
+under the hold described above. No runtime path changed, and the
+matched OpenZFS gate remains unmet.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Pool base | `tidefs/tidefs@f4f94d5ee` |
+| Private trial | `dbf8c19af` |
+| Linux test executable | `3ceac19663469f944a0d8f59a4a88ea0b86a172640d975dac05087515b86e512` |
+| Regression log | `930addbda41ee41d8c8b4eb6ad34fd77fbcefc65b2b39b6fd4e4f34b3b6fcdc0` |
