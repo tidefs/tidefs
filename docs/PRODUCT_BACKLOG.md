@@ -11490,6 +11490,11 @@ A bad footer or a nonzero malformed trailer still fails the ordinary read.
 The fixture covers both inline and split frame reads. Raw replay and
 selective refill admission are unchanged.
 
+**Taken — snajpagent, check EC refill cuts inside the integrity trailer.**
+Trace an actual written refill prefix across cold Pool replay. Account for
+the risk that a retry could make an ordinary degraded read fail, without
+changing repair, refill admission, or read error classification.
+
 **Raw erasure refill replay distinguishes an indexed shard from a verified shard.**
 On Linux, replay of a real `2+1` refill frame stopped at a short footer.
 An ordinary degraded read still returned the exact payload. With a complete
