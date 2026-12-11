@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 
-def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_budget, native_replay_write, native_replay_prefix, replayable_media, replayable_redo, replayable_prefix, reuse):
+def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_budget, native_replay_write, native_replay_prefix, replayable_media, replayable_redo, replayable_prefix, replayable_full_tail, reuse):
     out = Path(tempfile.mkdtemp(prefix="pack-power-", dir=scratch)).resolve()
     print(f"Private disk images and console logs: {out}", flush=True)
     points = (
@@ -26,6 +26,8 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_bu
         points = tuple(f"replayable-redo-{side}" for side in ("arena", "backup", "both"))
     if replayable_prefix:
         points = ("replayable-prefix",)
+    if replayable_full_tail:
+        points = ("replayable-full-tail",)
     if replayable_native:
         points = ("replayable-native",)
     if native_budget:
@@ -129,6 +131,7 @@ if __name__ == "__main__":
     profiles.add_argument("--replayable-media", action="store_true", help="cut after acknowledged intent, then inject cold intent read errors")
     profiles.add_argument("--replayable-redo", action="store_true", help="cut after a sealed checkpoint, then inject cold redo payload read errors")
     profiles.add_argument("--replayable-prefix", action="store_true", help="lose a live intent mirror before another write, then cut and cold-recover")
+    profiles.add_argument("--replayable-full-tail", action="store_true", help="cut a full replayable append tail before its checkpoint seal, then recover and reuse a free slot")
     profiles.add_argument("--replayable-native", action="store_true", help="native refusal, ublk replay, then exact native read on the same member")
     profiles.add_argument("--replayable", action="store_true", help="cut before and during intent publication, after acknowledgment, and during checkpoint")
     profiles.add_argument("--native-budget", action="store_true", help="verify exact native indexed reservation, then cut and cold-reopen")

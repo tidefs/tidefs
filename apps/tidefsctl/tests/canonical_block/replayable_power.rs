@@ -533,6 +533,138 @@ fn acknowledged_block_write() {
 }
 
 #[test]
+#[ignore = "isolated nested VM created by validation/pack-power/run.py --replayable-full-tail"]
+fn replayable_takeover_after_unsealed_tail() {
+    use tidefs_canonical_frame::{redo_layout, redo_wire};
+    use tidefs_local_member::AttachedVolume;
+
+    #[repr(align(4096))]
+    struct Wide([u8; 8192]);
+
+    const SIZE: u64 = 8 << 20;
+    const CAPACITY: u64 = 64 << 10;
+    const SNAP: [u8; 16] = [11; 16];
+    let member = Path::new("/member/replayable");
+    let abandoned = Wide([0xeb; 8192]);
+    let follow = Wide([0xac; 8192]);
+    let mut before = vec![0; CAPACITY as usize];
+    before[..8192].fill(0x5a);
+
+    if let Ok(digest) = std::env::var("TIDEFS_TEST_POWER_DIGEST") {
+        let reader = MemberReader::open(member, ID).unwrap();
+        let view = reader.recover_pool(0).unwrap();
+        let base = view.stamp();
+        assert_eq!(blake3::Hash::from_bytes(base.digest).to_hex().as_str(), digest);
+        assert_eq!(view.missing_root_copies(), Some(0));
+        assert_eq!(view.read_volume(VOL, 0, before.len()).unwrap(), before);
+        assert_eq!(view.read_volume_snapshot(VOL, SNAP, 0, before.len()).unwrap(), before);
+        let budget = view.inspect_append_recovery().unwrap();
+        assert!(budget.abandoned_prefix_bytes > 0);
+        assert_eq!(budget.abandoned_prefix_bytes, view.remaining_append_bytes());
+        assert_eq!(budget.post_takeover_append_bytes, None);
+        let prior = reader.recover_root(0).unwrap();
+        drop(reader);
+        let original = fs::read(member).unwrap();
+        let export = |expected: &str| {
+            let mut cmd = export_command(member, VOL, base.generation.get(), None);
+            cmd.args(["--expected-root-digest", expected]);
+            cmd
+        };
+        expect_refused(export(&"00".repeat(32)), "RootDigestMismatch");
+        assert!(fs::read(member).unwrap() == original);
+        eprintln!("COLD-FULL-TAIL {} {digest}", budget.abandoned_prefix_bytes);
+        let (srv, dev, _) = ublk::wait_for_export(Server(export(&digest).spawn().unwrap()));
+        let raw = File::open(member).unwrap();
+        let mut sector = [0; 4096];
+        let g = base.generation.checked_add(1).unwrap();
+        let rel = redo_layout::relative(g);
+        raw.read_exact_at(&mut sector, rel).unwrap();
+        let end = raw.metadata().unwrap().len() - LABEL_AREA_BYTES;
+        let (desc, _) = redo_wire::decode(&sector, &mut [0; 4096], ID, end, rel,
+            |bytes: &[u8]| *blake3::hash(bytes).as_bytes()).unwrap().unwrap();
+        assert_eq!(desc.generation, g);
+        assert_ne!(desc.refs[1].offset, prior.roots.allocator.offset);
+        assert!(desc.refs[1].offset < end - budget.abandoned_prefix_bytes);
+        assert_eq!(desc.refs[0].digest, prior.roots.catalog.frame.digest);
+        assert_eq!(desc.refs[2].digest, prior.roots.lifecycle.frame.digest);
+        let at = desc.refs[1].offset;
+        assert!(redo_wire::rows(&sector)
+            .unwrap()
+            .eq([(at, desc.refs[1].digest.as_slice())]));
+        raw.read_exact_at(&mut sector, at).unwrap();
+        let former = &original[at as usize..at as usize + 4096];
+        assert!(former.iter().any(|&byte| byte != 0));
+        assert_ne!(former, sector);
+
+        let mut actual = vec![0; before.len()];
+        dev.read_exact_at(&mut actual, 0).unwrap();
+        assert_eq!(actual, before);
+        let io = direct(&dev);
+        assert_eq!(io.write_at(&follow.0, 8192).unwrap(), follow.0.len());
+        io.sync_all().unwrap();
+        let mut live = before.clone();
+        live[8192..16384].copy_from_slice(&follow.0);
+        dev.read_exact_at(&mut actual, 0).unwrap();
+        assert_eq!(actual, live);
+        drop(io);
+        drop(dev);
+        stop_export(srv);
+        let reader = MemberReader::open(member, ID).unwrap();
+        let view = reader.recover_pool(g.get()).unwrap();
+        assert_eq!(view.remaining_append_bytes(), 0);
+        assert_eq!(view.read_volume(VOL, 0, live.len()).unwrap(), live);
+        assert_eq!(view.read_volume_snapshot(VOL, SNAP, 0, before.len()).unwrap(), before);
+        println!("COLD-CHECKED replayable-full-tail generation={} digest={digest} allocator={}",
+            view.stamp().generation, desc.refs[1].offset);
+        return;
+    }
+
+    let seed = |path: &Path, size| {
+        let mut pool = LocalPool::create_replayable(path, ID, size).unwrap();
+        pool.create_volume(VOL, CAPACITY).unwrap();
+        // Establish several dead prefix allocations before pinning the live image.
+        for byte in [0x11, 0x22, 0x33, 0x44, 0x5a] {
+            pool.write_volume(VOL, 0, &[byte; 8192]).unwrap();
+        }
+        let view = pool.view().unwrap();
+        let base = view.stamp();
+        drop(pool);
+        LocalPool::snapshot_volume_offline(path, ID, base.generation.get(), VOL, SNAP).unwrap()
+    };
+    let probe = Path::new("/member/full-tail-sizing");
+    let base = seed(probe, SIZE);
+    let mut owner = AttachedVolume::open(probe, ID, VOL, base.generation.get()).unwrap();
+    owner.complete_block_write(0, &abandoned.0).unwrap();
+    drop(owner);
+    let reader = MemberReader::open(probe, ID).unwrap();
+    let room = reader.recover_pool(0).unwrap().remaining_append_bytes();
+    drop(reader);
+    fs::remove_file(probe).unwrap();
+
+    let size = SIZE - room;
+    let base = seed(member, size);
+    let after_attach = base.generation.checked_add(1).unwrap();
+    let cut = redo_layout::relative(after_attach.checked_add(1).unwrap()) + size - LABEL_AREA_BYTES;
+    let mut cmd = export_command(member, VOL, base.generation.get(), None);
+    let (_srv, dev, _) = ublk::wait_for_export(Server(cmd
+        .env("LD_PRELOAD", "/cut-before-seal.so")
+        .env("TIDEFS_TEST_CUT_POINT", "replayable-full-tail")
+        .env("TIDEFS_TEST_CUT_SEAL", cut.to_string())
+        .spawn().unwrap()));
+    let raw = File::open(member).unwrap();
+    let rel = redo_layout::relative(after_attach);
+    let mut sector = [0; 4096];
+    raw.read_exact_at(&mut sector, rel).unwrap();
+    let (desc, digest) = redo_wire::decode(&sector, &mut [0; 4096], ID, size - LABEL_AREA_BYTES, rel,
+        |bytes: &[u8]| *blake3::hash(bytes).as_bytes()).unwrap().unwrap();
+    assert_eq!(desc.generation, after_attach);
+    assert_eq!(desc.parent, base.digest);
+    fs::write("/run/replayable-cut-prior", blake3::Hash::from_bytes(digest).to_hex().as_str()).unwrap();
+    let result = direct(&dev).write_at(&abandoned.0, 0);
+    panic!("the wide write returned instead of waiting for the cut: {result:?}");
+}
+
+#[test]
 #[ignore = "isolated nested VM created by validation/pack-power/run.py --native-budget"]
 fn native_indexed_checkpoint_budget() {
     const BLOCK: u64 = 4096;
