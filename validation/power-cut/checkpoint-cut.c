@@ -57,6 +57,39 @@ static void mark(const char *which, off_t offset, uint64_t generation)
     close(console);
 }
 
+// Gate just the scrub command's worker after it reads a volume map and
+// releases the owner lock. The test never changes the read or the pin.
+static _Thread_local int release_scrub_request, release_scrub_map;
+
+ssize_t recv(int fd, void *buf, size_t count, int flags)
+{
+    ssize_t (*real)(int, void *, size_t, int) = dlsym(RTLD_NEXT, "recv");
+    if (!real) _exit(92);
+    ssize_t n = real(fd, buf, count, flags);
+    if (n > 0 && !access("/arm-release-scrub", F_OK) &&
+        memmem(buf, n, "\"command\":\"volume_scrub\"", sizeof("\"command\":\"volume_scrub\"") - 1) &&
+        memmem(buf, n, "\"pinned\"", sizeof("\"pinned\"") - 1))
+        release_scrub_request = 1;
+    return n;
+}
+
+int sched_yield(void)
+{
+    int (*real)(void) = dlsym(RTLD_NEXT, "sched_yield");
+    if (!real) _exit(93);
+    if (release_scrub_map && unlink("/arm-release-scrub") == 0) {
+        release_scrub_map = 0;
+        mark("mixed-release-scrub-paused", 0, 0);
+        int ready = open("/release-scrub-paused", O_WRONLY | O_CREAT | O_EXCL, 0600);
+        if (ready < 0 || close(ready)) _exit(94);
+        for (int i = 0; access("/resume-release-scrub", F_OK); ++i) {
+            if (i == 600) _exit(95);
+            usleep(50000);
+        }
+    }
+    return real();
+}
+
 /* Stop the installed owner before either publication, with the guest and
  * Linux kernel still alive. The same test distinguishes a pending record
  * written before allocation from the final disk record after START_DEV. */
@@ -451,6 +484,9 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
         errno = EIO;
         return -1;
     }
+    if (n > 0 && release_scrub_request &&
+        memmem(buf, n, "TFSVMAP1", 8))
+        release_scrub_map = 1;
     // The consumer issues no I/O while armed. On the background thread,
     // fail a historical receipt header, not a readback after publication.
     if (n == 96 && gettid() != getpid() && !memcmp(buf, "VLOSREC1", 8) &&

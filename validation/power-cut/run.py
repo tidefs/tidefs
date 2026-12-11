@@ -968,6 +968,8 @@ def main():
                        help='cut a Linux guest during a missing-member rebuild')
     p.add_argument('--mixed-release-oversized', action='store_true',
                    help='with --mixed-release-cursor, queue an oversized plan before the victim')
+    p.add_argument('--mixed-release-scrub', action='store_true',
+                   help='with --mixed-release-cursor, hold a scrub pin on the earlier release')
     p.add_argument('--mixed-release-inventory-cut', action='store_true',
                    help='with --mixed-release-reuse, cut before selection and after one selector')
     modes.add_argument('--external-boot', choices=('stage', 'rehearse'),
@@ -1083,6 +1085,8 @@ def main():
     opts = p.parse_args()
     if opts.mixed_release_oversized and not opts.mixed_release_cursor:
         p.error('--mixed-release-oversized requires --mixed-release-cursor')
+    if opts.mixed_release_scrub and (not opts.mixed_release_cursor or opts.mixed_release_oversized):
+        p.error('--mixed-release-scrub requires --mixed-release-cursor without --mixed-release-oversized')
     if opts.mixed_release_inventory_cut and not opts.mixed_release_reuse:
         p.error('--mixed-release-inventory-cut requires --mixed-release-reuse')
     # Both modes share the same guest and snapshot corruption regression.
@@ -1164,11 +1168,14 @@ def main():
         with disk.open('xb') as image:
             image.truncate(128 << 20)
         cmdline = 'tidefs_release_oversized=1' if opts.mixed_release_oversized else ''
-        oversized = ('M2:mixed-release-oversized ',) if opts.mixed_release_oversized else ()
+        extra = ('M2:mixed-release-oversized ',) if opts.mixed_release_oversized else ()
+        if opts.mixed_release_scrub:
+            cmdline = 'tidefs_release_scrub=1'
+            extra = ('M2:mixed-release-scrub-paused ', 'M2:mixed-release-scrub-exact')
         boot(opts, 'mixed-release-live:volume-first', disk, extra_cmdline=cmdline,
              cut_when=('M2:mixed-release-live-exact',),
              expect=('M2:mixed-release-held', 'M2:mixed-release-synced',
-                     'M2:mixed-release-drained ') + oversized)
+                     'M2:mixed-release-drained ') + extra)
         boot(opts, 'mixed-release-cold:volume-first', disk, extra_cmdline=cmdline,
              expect=('M2:mixed-release-cold-exact', 'M2:mixed-clean-export'))
         return

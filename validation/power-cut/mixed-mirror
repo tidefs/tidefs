@@ -185,7 +185,7 @@ fi
 case "$mode" in
     drain-fail|shutdown-fail|secondary-close-fail|span-verify) export LD_PRELOAD=/checkpoint-cut.so;;
     release-live)
-        if $bb grep -q 'tidefs_release_cut=' /proc/cmdline; then export LD_PRELOAD=/checkpoint-cut.so; fi
+        if $bb grep -Eq 'tidefs_release_(cut|scrub)=' /proc/cmdline; then export LD_PRELOAD=/checkpoint-cut.so; fi
         ;;
 esac
 mount_owner "$@"
@@ -203,6 +203,7 @@ case "$mode" in
                 tidefs_release_pressure=*) export M2_RELEASE_PRESSURE=${arg#*=};;
                 tidefs_release_cut=*) export M2_RELEASE_CUT=${arg#*=};;
                 tidefs_release_oversized=1) export M2_RELEASE_OVERSIZED=1;;
+                tidefs_release_scrub=1) export M2_RELEASE_SCRUB=1;;
             esac
         done
         ;;
@@ -220,6 +221,13 @@ if [ "$mode" = release-live ]; then
         $bb timeout 40 tidefsctl vol detach "$pool/oversized"
         wait "$client"
     fi
+    if [ "${M2_RELEASE_SCRUB:-}" = 1 ]; then
+        tidefsctl volume create "$pool/pinned" --size 8388608
+        attach pinned
+        m2-consumer release-fill "$order"
+        $bb timeout 40 tidefsctl vol detach "$pool/pinned"
+        wait "$client"
+    fi
     attach victim
     m2-consumer release-fill "$order"
     $bb timeout 40 tidefsctl vol detach "$pool/victim"
@@ -227,6 +235,17 @@ if [ "$mode" = release-live ]; then
     disk=$primary_disk; client=$primary_client; id=${disk#/dev/ublkb}
     diskseq=/sys/block/ublkb$id/diskseq
     export M2_MIXED_DISK="$disk"
+    if [ "${M2_RELEASE_SCRUB:-}" = 1 ]; then
+        : >/arm-release-scrub
+        tidefsctl volume scrub "$pool/pinned" --json >/release-scrub.log 2>&1 &
+        export M2_RELEASE_SCRUB_PID=$!
+        for i in $($bb seq 1 200); do
+            [ ! -f /release-scrub-paused ] || break
+            kill -0 "$M2_RELEASE_SCRUB_PID" || { $bb cat /release-scrub.log; exit 1; }
+            $bb sleep 0.05
+        done
+        [ -f /release-scrub-paused ] || { $bb cat /owner.log; exit 1; }
+    fi
     m2-consumer release-live "$order"
     exit 1
 elif [ "$mode" = release-cold ]; then
@@ -237,6 +256,9 @@ elif [ "$mode" = release-cold ]; then
     ! $bb grep -Fq "$pool/victim" /volumes.log
     if [ "${M2_RELEASE_OVERSIZED:-}" = 1 ]; then
         ! $bb grep -Fq "$pool/oversized" /volumes.log
+    fi
+    if [ "${M2_RELEASE_SCRUB:-}" = 1 ]; then
+        ! $bb grep -Fq "$pool/pinned" /volumes.log
     fi
     echo M2:mixed-release-cold-exact
     if [ "${M2_RELEASE_PRESSURE:-}" = resume ]; then
