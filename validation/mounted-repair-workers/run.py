@@ -176,6 +176,10 @@ with tempfile.TemporaryDirectory(prefix='tidefs-repair-wave-') as scratch:
         try: os.fsync(fd)
         finally: os.close(fd)
         cli('snapshot','create',name+'@before')
+        # Join the writer that created the baseline. Hash the members under a
+        # fresh owner with no queued file or snapshot work from the setup.
+        export_pool()
+        mount_pool(import_env=owner_env)
         assert not threads()
         before_clean = media_hashes()
         clean = cli('pool','repair',name,'--json',code=1)

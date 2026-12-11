@@ -8,7 +8,9 @@ on two private sparse images. It does not use any existing Pool.
 python3 validation/mounted-repair-workers/run.py /path/to/tidefsctl
 ```
 
-The fixture uses `pool import --foreground`. It checks that a clean repair
+The fixture uses `pool import --foreground`. It exports the setup owner
+and imports a fresh writable owner before hashing the member images, so
+setup writes cannot race the baseline. It checks that a clean repair
 request refuses without starting workers or changing either member. It then
 damages one exact copy of a file chunk and checks that scrub detects the fault
 without changing either member. Live repair must use the

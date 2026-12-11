@@ -1141,10 +1141,20 @@ recovered exact live and snapshot data. The owner was killed before the first
 candidate write or after the 16th candidate `fsync`; the read-only successor
 refused the wrong target without changing either image. Retry preserved the
 missing GUID, passed scrub and reopened exactly under a fresh writable owner.
-These were owner process cuts, not guest or physical power loss. The separate
-repair fixture stopped before reaching its cut: no scrub worker started and
-`repair` reported `no-repair-needed`, but one member's raw hash changed during
-measurement. Session four is checking the writer before classifying this result.
+These were owner process cuts, not guest or physical power loss.
+
+The first repair check hashed live members while the setup owner was
+still writing. Trace controls reproduced the hash change with an idle
+owner and with `pool status`; neither clean repair run wrote member bytes
+after the baseline scan. A directory `fsync` after snapshot creation did not
+isolate the measurement. With a clean export and fresh writable import
+before the baseline, clean repair and scrub left both images unchanged.
+The uninterrupted, split-receipt cut and recovery cut cases all recovered
+1 MiB of exact file and retained snapshot data on the same install. The
+second cut stopped before mount publication with both receipt copies
+converged; read-only import refused unfinished repair without rewriting
+members at either cut. A fresh writable import reused the repaired payload
+and receipt before exact read-only reopen.
 
 This install does not qualify sustained performance or physical failure domains.
 The allocator owners are still checking paired refill on the same workload.
@@ -1154,7 +1164,9 @@ The allocator owners are still checking paired refill on the same workload.
 | Installed CLI | `97e9c07552a0d3695f0a7cecdef1d27add6b56663b926524114820254ad212c4` |
 | Package and executable manifest log | `5102a783dffcacad3e77ee794b3d4ec997271568e60e6a09a06c1f84ef07ae3f` |
 | Carrier and refill log | `741176f80e8068b5e562e343d42bf46d5aeb2bdef92fa7f26f8b04a9abc7342f` |
-| Rebuild and separated repair diagnosis | `75f0784a1ff382fba14dd1aa589d78fa3c7456a91e1219e5f3b6def61814d450` |
+| Interrupted mirror rebuild | `75f0784a1ff382fba14dd1aa589d78fa3c7456a91e1219e5f3b6def61814d450` |
+| Idle, status and clean repair syscall controls | `68bb8535a73e435135a831b2588f88a82f57f2e3bdf75aba61429226ccafe28c` |
+| Ordered repair checks, including two owner cuts | `b3993636e1c0ef4ad60a935989428c7f8e6cc7460f2cf19fab4e7375e63a6c1e` |
 
 ### Installed local block and FUSE cuts
 
