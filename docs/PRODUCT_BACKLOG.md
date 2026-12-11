@@ -2179,6 +2179,17 @@ comparison, proof of physical power-loss safety, or a space-reuse result.
 Installed CLI SHA-256: `cf3aeb7e711e89d064ac299c2539f43af11632b1c4397af3475eb4bd6596c290`.
 Run log SHA-256: `d0b8009fb759bb99576c9edeed62393e024fb71da7459c91ddcabb59a9eb5300`.
 
+An independent run used the exact installed production parent `8660430c64a8`
+and the same landed CLI on stock Linux `7.0.0-44-generic`. The three
+alternating pairs passed the same byte, inode, and label checks. Export reply
+medians fell from 8.094 s (8.042 / 8.104 / 8.094) to 1.246 s
+(1.209 / 1.246 / 1.266). Workload medians barely changed: 4.725 s versus
+4.698 s. A separate final member `EIO` refused export, left both labels
+`ACTIVE`, and recovered the exact files and inodes before a successful
+export. This run does not close the foreground performance or refill gaps.
+Independent run log SHA-256:
+`4fc7fe707fc2cc1049676b3b9ca57180d5027658b5ef3a5edf1e024cdaec30dc`.
+
 ### Combined local ublk recovery on `7acd46ee`
 
 The default Nix install from `7acd46eea84680fafff474e1cd91090eb4e5b951`
