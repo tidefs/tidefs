@@ -13864,6 +13864,16 @@ committed all reader and source returns. The test used software RXE on
 one QA host and did not measure comparative performance. No runtime
 change landed on `master`.
 
+The reader-loss fixture (`tidefs/tidefs@d19a9dc12` on
+`experiment/ordered-peer-ram-replay-loss`) killed the admitted reader
+without a return checkpoint. Its local RAM slot became free, but after
+all three voters restarted from their original journals, a new reader
+with free local RAM still fetched the repeated block over RXE under the
+one-slot budget. The uncapped control served a warm hit. Both arms read
+exact bytes, returned every surviving grant, and refused a new writer
+while quorum still reported the exact lost reader grant. The test did
+not reclaim the lost grant or qualify competitive performance.
+
 The ordered RAM port (`experiment/current-ordered-peer-ram`, `eb2e96e13`)
 passed the delegation proof audit, replay tests, and a journal compatibility
 test. Uncapped volume and filesystem domains kept their existing wire
