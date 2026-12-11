@@ -60,7 +60,8 @@ MIXED_EXTENSIONS = ("extend-mixed", "extend-mixed-partial", "extend-mixed-two-pa
                     "extend-mixed-same-chunk", "extend-mixed-three-patches", "extend-mixed-three-split",
                     "extend-mixed-full-before-partial", "extend-mixed-partial-before-full",
                     "extend-mixed-paired-full", "extend-mixed-paired-wide", "extend-mixed-paired-prefix-gap",
-                    "extend-mixed-paired-two-new", "extend-mixed-paired-two-new-separated")
+                    "extend-mixed-paired-two-new", "extend-mixed-paired-two-new-separated",
+                    "extend-mixed-paired-old-full", "extend-mixed-paired-old-third-partial")
 MIXED_NEW_EXTENTS = ("extend-mixed-new-shared", "extend-mixed-new-separated", "extend-mixed-new-wide")
 ALIGNED_CROSSINGS = ("extend-aligned-crossing", "extend-aligned-crossing-earlier",
                      "extend-aligned-crossing-with-patch", "extend-aligned-crossing-with-prior-chunk")
@@ -248,6 +249,10 @@ def extension(shape):
     if shape in MIXED_EXTENSIONS:
         if shape.startswith("extend-mixed-paired-"):
             old = [(16 << 10, CHILD[16 << 10:32 << 10]), (272 << 10, CHILD[272 << 10:288 << 10])]
+            if shape.startswith("extend-mixed-paired-old-"):
+                middle = (144 if shape.endswith("-partial") else 128) << 10
+                return [old[0], (middle, CHILD[middle:256 << 10]), old[1],
+                        (EXTENSION_START + (16 << 10), CHILD[16 << 10:64 << 10])]
             if shape.endswith("-two-new-separated"):
                 return [*old, (EXTENSION_START, CHILD[:32 << 10]),
                         (EXTENSION_START + (400 << 10), CHILD[16 << 10:64 << 10])]
@@ -738,7 +743,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                         hole_start = len(previous) if shape.startswith("extend-mixed-paired-") else 512 << 10
                         assert os.lseek(f.fileno(), hole_start, os.SEEK_HOLE) == hole_start
                         first_extension = next(offset for offset, _ in extents if offset >= len(previous))
-                        if shape == "extend-mixed-paired-prefix-gap":
+                        if shape == "extend-mixed-paired-prefix-gap" or shape.startswith("extend-mixed-paired-old-"):
                             # The unwritten prefix of a materialized chunk reads as zeros.
                             first_extension = EXTENSION_START
                         next_data = os.lseek(f.fileno(), hole_start, os.SEEK_DATA)

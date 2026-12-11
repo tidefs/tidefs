@@ -205,6 +205,11 @@ touched chunk, reaches the 512 KiB preparation limit, and still waits.
 fit four chunks below the limit because the last chunk is short. Use
 `serial` on the baseline and `overlap` on the candidate. The separated
 case checks that the gap between the new chunks stays sparse.
+`extend-mixed-paired-old-full` fully replaces the middle old chunk while
+patching the other two and extending into one short new chunk. Compare
+`serial` on the baseline and `overlap` on the candidate. The
+`extend-mixed-paired-old-third-partial` control leaves old bytes in the
+middle chunk and still waits. Both check exact bytes and holes on reopen.
 `extend-mixed-paired-prefix-gap` leaves the
 new chunk's prefix unwritten. Use `serial` on the baseline and `overlap` on
 the candidate. Reopen checks exact bytes, including the zero prefix, and
