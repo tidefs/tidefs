@@ -3628,10 +3628,11 @@ the held second manifest receipt read for a sparse append. The matched
 `a316a994d` baseline and four-chunk control waited. Exact bytes and the
 sparse append's trailing hole survived reopen.
 
-**Taken — aligned FUSE EOF crossing with a later sparse extent (snajpagent):**
-prepare a bounded crossing of the last full old chunk followed by a new
-extent. Verify progress during the actual predecessor read, exact sparse
-reopen, and guarded fallback above the existing preparation limit.
+**Aligned FUSE EOF crossing with a later sparse extent:** a write starting
+inside the last full old chunk can prepare with a later extent across a
+hole. On Linux, root fsync finished during the held predecessor-manifest
+read. The `18fe35657` baseline and over-limit control waited. Both files and
+both ends of the hole matched on reopen. The preparation limit is unchanged.
 
 **Aligned FUSE growth with separate new extents:** the existing four-extent
 buffer charges each touched chunk once and skips whole holes. On Linux, an
