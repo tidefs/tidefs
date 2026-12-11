@@ -629,7 +629,7 @@ fn detached_partial_new_chunk_is_charged_once() {
 }
 
 #[test]
-fn detached_two_extent_tail_growth_charges_one_new_chunk() {
+fn detached_two_extent_tail_growth_charges_each_new_chunk_once() {
     let grain = content_chunk_size();
     let g = u64::from(grain);
     let eof = 2 * g + g / 2;
@@ -638,7 +638,10 @@ fn detached_two_extent_tail_growth_charges_one_new_chunk() {
     let second = (base + g / 2, (g / 4) as usize);
     let next = second.0 + second.1 as u64;
     assert_eq!(short_tail_growth_two_extents(grain, eof, next, first, second), Some((2, g + next - base)));
-    assert_eq!(short_tail_growth_two_extents(grain, eof, next + g, first, (second.0 + g, second.1)), None);
+    let remote = 4 * g;
+    assert_eq!(short_tail_growth_two_extents(grain, eof, next + remote, first, (second.0 + remote, second.1)),
+        Some((2, 2 * g + next - base)));
+    assert_eq!(short_tail_growth_two_extents(grain, eof, next + g, (first.0, g as usize), (second.0 + g, second.1)), None);
 }
 
 fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, extents: &[(usize, usize)]) {

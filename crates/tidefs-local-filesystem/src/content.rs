@@ -3118,6 +3118,7 @@ impl PreparedFileChunks {
         let index = proof.index;
         let (fill, next) = suffix.split_at(suffix.len().min(grain - start));
         let mut next_prefix = None;
+        let mut second_chunk = None;
         if write_index == index {
             if second.is_some() {
                 return Ok(None);
@@ -3137,11 +3138,18 @@ impl PreparedFileChunks {
             prefix.resize(start, 0);
             prefix.extend_from_slice(fill);
             if let Some((offset, patch)) = second {
-                if !next.is_empty() || offset / grain as u64 != write_index {
+                let second_index = offset / grain as u64;
+                if !next.is_empty() || second_index < write_index {
                     return Ok(None);
                 }
                 prefix.resize(len, 0);
-                overlay_chunk_bytes(grain as u32, write_index, offset, patch, &mut prefix)?;
+                if second_index == write_index {
+                    overlay_chunk_bytes(grain as u32, write_index, offset, patch, &mut prefix)?;
+                } else {
+                    let mut chunk = vec![0; content_chunk_len(grain as u32, record.size, second_index)? as usize];
+                    overlay_chunk_bytes(grain as u32, second_index, offset, patch, &mut chunk)?;
+                    second_chunk = Some((second_index, chunk));
+                }
             }
             next_prefix = Some(prefix);
         } else {
@@ -3157,7 +3165,8 @@ impl PreparedFileChunks {
         };
         let chunks = std::iter::once((index, bytes.as_slice(), sparse))
             .chain(next_prefix.as_deref().map(|chunk| (write_index, chunk, true)))
-            .chain((write_index + 1..).zip(next.chunks(grain)).map(|(index, chunk)| (index, chunk, true)));
+            .chain((write_index + 1..).zip(next.chunks(grain)).map(|(index, chunk)| (index, chunk, true)))
+            .chain(second_chunk.as_ref().map(|(index, chunk)| (*index, chunk.as_slice(), true)));
         for (index, chunk, sparse) in chunks {
             let zero = sparse && chunk.iter().all(|&byte| byte == 0);
             let (payload, descriptor) = match prepare_encoded_chunk(record, index, chunk, policy) {
@@ -4012,17 +4021,19 @@ pub(crate) fn short_tail_growth_two_extents(
     let grain = u64::from(grain);
     let index = eof / grain;
     let write = first / grain;
+    let last = second / grain;
     let first_end = first.checked_add(first_len as u64)?;
-    if eof % grain == 0 || write <= index || write != second / grain
+    if eof % grain == 0 || write <= index
         || first_len == 0 || second_len == 0 || first_end >= second
         || second.checked_add(second_len as u64) != Some(next)
-        || (next - 1) / grain != write
+        || (first_end - 1) / grain != write || (next - 1) / grain != last
     {
         return None;
     }
-    // Both disjoint writes share one new chunk. Charge its zero prefix
-    // and gap only once, plus one grain to extend the old tail.
-    Some((index, grain + (next - write * grain)))
+    // Charge the old tail and each touched chunk once; the last chunk
+    // may be short. There is no charge for holes between the writes.
+    let middle = if write == last { 0 } else { grain };
+    Some((index, grain + middle + (next - last * grain)))
 }
 
 // Match a proper subrange of one existing chunk, including either edge.

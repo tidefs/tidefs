@@ -505,6 +505,11 @@ Proof.
   rewrite A, B. lia.
 Qed.
 
+Theorem separate_new_extents_share_no_chunk_and_fit grain a b first_end second_end :
+  a < first_end <= a + grain -> a + grain <= b -> b < second_end <= b + grain ->
+  first_end <= b /\ grain + grain + (second_end - b) <= 3 * grain.
+Proof. lia. Qed.
+
 Theorem two_new_extents_charge_once grain new_base first_start first_end second_start next :
   new_base <= first_start < first_end -> first_end <= second_start < next ->
   next <= new_base + grain ->
