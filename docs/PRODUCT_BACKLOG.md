@@ -29122,12 +29122,23 @@ persistence barrier, format change, or throughput improvement. Console
 manifest SHA-256:
 `ec4af547703d32550f0adccfd75ac5772a7699a66e1c46d516fe4322bbccb647`.
 
-**Taken — live-packs delivery agent, replayable ublk foreground fold custody.**
-Exercise a real wide write and full intent window rotation with pending
-acknowledged writes and a damaged predecessor backup. Check that callers
-cannot age out missing held redo during a live fold. Reuse the existing
-Pool check before publication, not on plain intent appends, with exact
-cold live and snapshot recovery. No change to ordinary or native paths.
+**Replayable ublk verifies both held sources before foreground folds.**
+On Linux `7.0.0-44-generic`, the control `0f993db72b18` acknowledged both
+an 8 KiB write and a 4 KiB write that rotated a full intent window after
+erasing a retained predecessor backup sector. The fixed build
+`105598a5b004` returned `EIO` and fenced the writer without changing any
+member byte. Healthy controls published the exact mirrored successor.
+Each separate cold boot checked all 64 KiB of live and snapshot bytes,
+including holes, and completed another synced ublk write. Six final-flush
+and seven earlier replay cuts also passed.
+
+The Pool checks the held redo pair and then the held intent mirrors
+before it can publish a live fold. `HeldMirrors` checks that ordering and
+the refusal path. Plain appends, cold takeover and native carrier behavior
+are unchanged. No added persistence barrier or format change; this is
+guest crash evidence, not OpenZFS-class performance or physical power-loss
+qualification. Console manifest SHA-256:
+`aad35d89a4352121e63d014843ce09179bd2c38ee56ebb0ba5b5e0c023443b66`.
 
 **Cold replayable ublk recovers past an unreadable expired redo body.**
 `0016232b2` defers a body `EIO` only when both authenticated headers name
