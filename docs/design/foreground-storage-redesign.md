@@ -2552,6 +2552,13 @@ defer, not proof of idle hardware or an empty kernel queue. A tick already
 admitted can finish. Recheck owner quiescence and reserve worker and I/O
 credit separately; never spend mandatory repair credit on optional rebake.
 
+Do not treat the mounted sync gap as spare time for optional work. In the
+paced singleton comparison, suppressing scheduled idle reclaim left
+foreground `fsync` p95 essentially unchanged. No idle checkpoint ran.
+Keep the existing idle lane and attribute the foreground path first.
+Under capacity pressure, measure an actual checkpoint separately before
+choosing a policy that would defer it or add competing rebake work.
+
 On a small host this avoids a second write buffer and a worker handoff
 for two barriers. At checkpoint scale, spend parallelism on independent
 member reads and staging while keeping the terminal decision with its

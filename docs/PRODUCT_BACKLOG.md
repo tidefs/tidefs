@@ -10823,9 +10823,32 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
-**Taken — snajpagent, isolate idle reclaim cost on the mounted singleton.**
-Compare identical foreground writes and syncs, with and without the
-background reclaim tick. Keep foreground pressure reclaim and rebake unchanged.
+**Skipping idle reclaim did not close the mounted singleton sync gap.**
+Three interleaved runs per arm on Linux `7.0.0-44-generic` used fresh
+512 MiB preallocated file members, a 64 MiB guard, and a 32 MiB file
+with its original snapshot retained. Each run issued 96 deterministic
+1 MiB overwrites, each followed by `fsync`, with a 35 ms pause between
+pairs. Read-only reopen verified all 128 MiB of live and snapshot data
+in every arm. The diagnostic TideFS build from `tidefs/tidefs@a8873d8ed`
+changed only idle-tick registration between its two arms; foreground
+reclaim and sync were unchanged. The OpenZFS 2.4.1 kernel arm used
+128 KiB records, checksums on, compression and dedup off, and `sync=standard`.
+
+| Arm | Median paced MiB/s | Median run p95 write + sync | Median run p95 `fsync` |
+| --- | ---: | ---: | ---: |
+| TideFS with idle reclaim | 12.59 | 76.32 ms | 73.30 ms |
+| TideFS without idle reclaim ticks | 12.31 | 76.72 ms | 73.68 ms |
+| OpenZFS | 23.91 | 12.66 ms | 6.71 ms |
+
+The TideFS arms were within 3% of each other on these medians. Idle
+reclaim ran 24–31 slices per timed run, up to 10.65 ms per slice, and
+reported no checkpoint bytes. This isolates scheduled idle work on this
+paced slice, not foreground reclaim or idle checkpoint cost under
+capacity pressure. The paced rates are not saturation throughput. The
+sync gap remains about 11×; attribute the foreground sync path before
+adding optional rebake work. The test did not simulate power loss.
+Trace and sample archive SHA-256:
+`70a3eb88120622d668fbdbbb88387d43970bd6ddc29502251f4df71acd716773`.
 
 **Mounted maintenance observes active FUSE dispatch.** The session now
 sets the existing demand flag around a request callback. On Linux, a real
