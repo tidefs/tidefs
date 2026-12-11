@@ -27715,6 +27715,10 @@ look for ways to avoid repeated reads without reading more unneeded sectors
 or changing corruption refusal. Comparison log SHA-256:
 `9ab94c9de0d7dbf360dcf29eeb0f2ee642af4027b0b732c1ce12fa51dc0b56d6`.
 
+**Taken — snajpagent, one shared pin for the standalone map and leaf.**
+Try a bounded map-plus-leaf read under one pin, compare live births on
+return, and check sibling and reclaim progress on Linux.
+
 **Standalone named ublk still holds the Pool while it reads the span leaf.**
 On Linux `7.0.0-44-generic`, a sibling waited during the exact leaf hold
 for both a 32 KiB data read and a 4 KiB hole in that leaf. In the same
