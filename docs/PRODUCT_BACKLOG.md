@@ -3710,6 +3710,11 @@ existing limits. On Linux, root fsync finished during the held second
 manifest receipt read. The `d3843834e` baseline and a write skipping an
 entire chunk waited. Reopen verified exact bytes and the skipped hole.
 
+**Taken — short-tail FUSE growth with a contiguous full replacement (snajpagent):**
+use one predecessor when a patch fully replaces earlier chunks and ends
+inside the short tail. Check the actual manifest hold, exact sparse reopen,
+and guarded fallback for a partial earlier chunk.
+
 **Detached FUSE overwrite through short EOF:** a bounded extent can start
 inside the old short final chunk, preserve the authenticated prefix, and
 extend the file. Linux root fsync finished during the second held manifest
