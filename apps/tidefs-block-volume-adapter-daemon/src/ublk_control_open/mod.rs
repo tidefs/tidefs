@@ -339,7 +339,7 @@ pub(crate) use data_queue_io_loop::inspect_read_only_image;
 pub(crate) use data_queue_io_loop::run_delegated_ublk_device;
 pub use data_queue_io_loop::{
     run_attached_ublk_device, run_canonical_ublk_device, run_standalone_ublk_device,
-    run_ublk_data_queue_io_loop_boundary, run_ublk_live_device, AttachedUblkError, PoolUblkDisk,
+    run_ublk_data_queue_io_loop_boundary, run_ublk_live_device, NamedUblkError, PoolUblkDisk,
     PublishUblkDisk,
     StandaloneExportRequest,
 };

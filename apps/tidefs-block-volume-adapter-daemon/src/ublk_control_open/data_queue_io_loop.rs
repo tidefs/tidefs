@@ -352,7 +352,7 @@ pub fn run_canonical_ublk_device(
 }
 
 /// Failure to attach, distinguished by whether the Pool owes a carrier drain.
-pub enum AttachedUblkError {
+pub enum NamedUblkError {
     /// Linux granted a different geometry, and the fresh disk was removed before starting.
     QueueShapeRefused(AppError),
     /// A carrier failed, or startup did not prove that the slot was safely removed.
@@ -370,7 +370,7 @@ pub fn run_attached_ublk_device(
     queue_depth: u16,
     drain_deadline_secs: u64,
     serving: &mut dyn FnMut(u32),
-) -> Result<UblkDataQueueIoLoopReport, AttachedUblkError> {
+) -> Result<UblkDataQueueIoLoopReport, NamedUblkError> {
     let report = run_serving_ublk_device(
         None,
         true,
@@ -385,21 +385,8 @@ pub fn run_attached_ublk_device(
         queue_depth,
         drain_deadline_secs,
     )
-    .map_err(AttachedUblkError::Carrier)?;
-    if report.ublk_device_pair_created
-        && !report.start_dev_uring_cmd_completed
-        && report.ublk_device_pair_deleted
-    {
-        // A shape mismatch bypasses SET_PARAMS and START entirely.
-        if let UblkDataQueueIoLoopFailureClass::QueueShapeMismatch { requested, granted } =
-            report.io_loop_failure_class
-        {
-            return Err(AttachedUblkError::QueueShapeRefused(AppError::new(
-                queue_shape_refusal(requested, granted),
-            )));
-        }
-    }
-    report.require_clean_close(backend.is_read_only()).map_err(AttachedUblkError::Carrier)
+    .map_err(NamedUblkError::Carrier)?;
+    finish_named_device(report, backend.is_read_only(), true)
 }
 
 pub fn run_standalone_ublk_device<'a>(
@@ -412,8 +399,9 @@ pub fn run_standalone_ublk_device<'a>(
     queue_depth: u16,
     drain_deadline_secs: u64,
     serving: &'a mut dyn FnMut(u32),
-) -> Result<UblkDataQueueIoLoopReport, AppError> {
-    run_serving_ublk_device(
+) -> Result<UblkDataQueueIoLoopReport, NamedUblkError> {
+    let fresh_slot = matches!(&disk, PoolUblkDisk::Publish(_));
+    let report = run_serving_ublk_device(
         Some(disk),
         false,
         backend,
@@ -426,8 +414,31 @@ pub fn run_standalone_ublk_device<'a>(
         nr_hw_queues,
         queue_depth,
         drain_deadline_secs,
-    )?
-    .require_clean_close(backend.is_read_only())
+    )
+    .map_err(NamedUblkError::Carrier)?;
+    finish_named_device(report, backend.is_read_only(), fresh_slot)
+}
+
+fn finish_named_device(
+    report: UblkDataQueueIoLoopReport,
+    read_only: bool,
+    fresh_slot: bool,
+) -> Result<UblkDataQueueIoLoopReport, NamedUblkError> {
+    if fresh_slot
+        && report.ublk_device_pair_created
+        && !report.start_dev_uring_cmd_completed
+        && report.ublk_device_pair_deleted
+    {
+        // A shape mismatch bypasses SET_PARAMS and START entirely.
+        if let UblkDataQueueIoLoopFailureClass::QueueShapeMismatch { requested, granted } =
+            report.io_loop_failure_class
+        {
+            return Err(NamedUblkError::QueueShapeRefused(AppError::new(
+                queue_shape_refusal(requested, granted),
+            )));
+        }
+    }
+    report.require_clean_close(read_only).map_err(NamedUblkError::Carrier)
 }
 
 #[allow(clippy::too_many_arguments)]
