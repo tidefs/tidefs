@@ -13045,13 +13045,25 @@ impl Pool {
             && self.devices[0].store().full_sync_only_barriers_raw_member()
     }
 
-    /// Recheck the live choice after a clean raw singleton barrier. Only a
-    /// completed mismatch fences mutation; neither failure repairs the copy.
-    pub fn verify_clean_raw_volume_receipt(&mut self) -> Result<()> {
-        if self.has_single_raw_checkpoint_inventory() {
-            self.devices[0].store_mut().verify_live_checkpoint_receipt_selector()?;
+    /// Recheck the live choices after a clean raw volume barrier on a
+    /// singleton or complete mirror. Do not repair or adopt a different choice.
+    pub fn verify_clean_raw_volume_receipts(&mut self) -> Result<()> {
+        if self.has_single_raw_checkpoint_inventory() || self.has_complete_raw_protection_mirror() {
+            self.verify_held_raw_receipt_roster()?;
         }
         Ok(())
+    }
+
+    fn verify_held_raw_receipt_roster(&mut self) -> Result<()> {
+        let mut unreadable = None;
+        for member in &mut self.devices {
+            match member.store_mut().verify_live_checkpoint_receipt_selector() {
+                Ok(()) => {},
+                Err(error @ StoreError::Io { .. }) => { unreadable.get_or_insert(error); },
+                Err(error) => return Err(error),
+            }
+        }
+        unreadable.map_or(Ok(()), Err)
     }
 
     /// Flush all devices.
@@ -16805,15 +16817,7 @@ impl Pool {
     ) -> Result<Option<crate::store::RawPoolCheckpointProjection>> {
         self.ensure_writable("checkpoint named volume mirror")?;
         self.validate_receipt_generation_high_water()?;
-        let mut unreadable = None;
-        for member in &mut self.devices {
-            match member.store_mut().verify_live_checkpoint_receipt_selector() {
-                Ok(()) => {},
-                Err(error @ StoreError::Io { .. }) => { unreadable.get_or_insert(error); },
-                Err(error) => return Err(error),
-            }
-        }
-        if let Some(error) = unreadable { return Err(error); }
+        self.verify_held_raw_receipt_roster()?;
         let root = Self::canonical_root_key();
         let result = (|| {
             let invalid = || StoreError::InvalidOptions {

@@ -888,7 +888,7 @@ impl PoolRuntime {
 
     fn finish_clean_volume_sync(&mut self) -> tidefs_local_object_store::Result<()> {
         self.finish_local_carrier_sync()?;
-        self.pool.verify_clean_raw_volume_receipt()
+        self.pool.verify_clean_raw_volume_receipts()
     }
 
     /// Whether the standalone idle worker can retry this checkpoint failure.

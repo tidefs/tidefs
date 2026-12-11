@@ -167,3 +167,25 @@ Proof. now split. Qed.
 Print Assumptions clean_volume_ack_requires_barrier_and_exact_choice.
 Print Assumptions divergent_clean_volume_choice_fences.
 Print Assumptions unread_clean_volume_choice_refuses_without_fencing.
+
+(* Each held member supplies its own identity-bound comparison result.
+   An unreadable member cannot hide divergence on the other member. *)
+Definition mirror_choice (a b : replay) : replay :=
+  match a, b with
+  | Diverged, _ | _, Diverged => Diverged
+  | ReadFailed, _ | _, ReadFailed => ReadFailed
+  | Exact, Exact => Exact
+  end.
+
+Theorem clean_mirror_ack_requires_both_choices barrier_ok a b :
+  clean_volume_ack barrier_ok (mirror_choice a b) = true <->
+  barrier_ok = true /\ a = Exact /\ b = Exact.
+Proof. destruct barrier_ok, a, b; simpl; intuition discriminate. Qed.
+
+Theorem unread_member_cannot_hide_mirror_divergence was_open :
+  writer_open was_open (inspect (mirror_choice ReadFailed Diverged)) = false /\
+  writer_open was_open (inspect (mirror_choice Diverged ReadFailed)) = false.
+Proof. now split. Qed.
+
+Print Assumptions clean_mirror_ack_requires_both_choices.
+Print Assumptions unread_member_cannot_hide_mirror_divergence.
