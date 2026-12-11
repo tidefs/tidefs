@@ -541,10 +541,29 @@ Cap metadata bytes and positioned reads before I/O. Compare the one-pin
 walk against the shipped map-only path under mixed reads, writes, and
 reclaim. It removes the guarded leaf I/O without adding an admission
 between nodes, but can keep an append generation pinned through two
-media waits instead of one. If it starves publication or reuse, narrow
-the admission; do not buy more progress with unbounded pins. A successful
-sibling hold alone shows neither lower device work on cheap hardware
-nor sustained scale or OpenZFS/Ceph parity.
+media waits instead of one. A successful sibling hold alone shows
+neither lower device work on cheap hardware nor sustained scale or
+OpenZFS/Ceph parity.
+
+A two-reader cap bounds live pins, not the wait for the last release.
+In the Linux raw Pool fixture, each of 16 reads completed exactly but
+left a successor pin active. A checkpoint that was due before the first
+pin remained unable to retire history until both slots were empty. Lowering
+the cap alone would trade away overlap and still leave a race to acquire
+the next pin. Polling faster cannot help while the generation stays pinned.
+
+For sustained reuse, distinguish pressure calculable without the pin count
+from permission to install a checkpoint. At a payable reclaim boundary,
+close admission to new pins on that member generation and let admitted I/O
+finish without holding the Pool owner. Give the checkpoint the next
+admission before reopening reads. Do not revoke a live pin or route new
+reads into an equivalent guarded wait. Limit admission and the burst of
+checkpoint work; release the fence on refusal without treating a failed
+fit as a pin wait. Do not reserve a checkpoint turn just because one read
+was slow. Require an alternating-read and overwrite test on the carrier
+that verifies exact bytes, reuse, and bounded tail latency on both lanes.
+This orders reuse after terminal read completion; it cannot bound recovery
+from media that never completes I/O.
 
 **Is this good enough?** This can preserve sibling progress without a
 memory cache or extra worker on a small host. It still pays for each map

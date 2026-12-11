@@ -27816,9 +27816,15 @@ look for ways to avoid repeated reads without reading more unneeded sectors
 or changing corruption refusal. Comparison log SHA-256:
 `9ab94c9de0d7dbf360dcf29eeb0f2ee642af4027b0b732c1ce12fa51dc0b56d6`.
 
-**Taken — snajpagent, check overlapping standalone read pins against reclaim.**
-Use the raw Pool's due checkpoint to test whether individual read completion
-allows reuse when consecutive reads overlap. Do not change runtime policy.
+**Overlapping standalone read pins can defer a due raw checkpoint.**
+In a 64 MiB Linux raw Pool fixture, 16 map-and-leaf reads completed in
+turn with one successor pin still active. The due checkpoint skipped
+every opportunity without advancing the append frontier or retiring
+any usage history. After the last pin dropped, the checkpoint reduced
+the usage history from 16 records to one. Cold reopen verified the
+selected root and retained usage. This is a deterministic overlap
+schedule at the Pool boundary, not a mounted traffic or timing test.
+Runtime policy is unchanged.
 
 **Clean standalone named ublk reads the map and its span leaf under one pin.**
 The reader verifies at most two small nodes outside the owner. It then
