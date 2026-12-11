@@ -634,6 +634,100 @@ fn send_vfssend2_roundtrip_via_server() {
 }
 
 #[test]
+fn send_vfssend2_uses_exact_retained_base_via_server() {
+    let media = tempfile::tempdir().expect("send media");
+    let source_root = media.path().join("send-source");
+    let auth_key = RootAuthenticationKey::demo_key();
+    let open = || {
+        vfs::LocalFileSystem::open_with_root_authentication_key(
+            &source_root,
+            StoreOptions::default(),
+            auth_key,
+        )
+        .expect("open source")
+    };
+    let mut fs = open();
+    fs.create_file("/file", 0o644).expect("create file");
+    fs.write_file("/file", 0, &[0x35; 4096]).expect("write base bytes");
+    fs.sync_all().expect("sync base bytes");
+    let base = fs.create_snapshot("base").expect("retain base").source_root;
+    let mut key = Vec::new();
+    key.extend_from_slice(&base.transaction_id.to_le_bytes());
+    key.extend_from_slice(&base.generation.to_le_bytes());
+    key.extend_from_slice(&base.superblock_checksum.0.to_le_bytes());
+    let mut wrong = key.clone();
+    wrong[23] ^= 1;
+    let successor = [0x57; 4096];
+    fs.write_file("/file", 0, &successor).expect("write successor bytes");
+    fs.sync_all().expect("sync successor bytes");
+    drop(fs);
+
+    let source_store = vec![media.path().join("object-store")];
+    let port = pick_port();
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+
+    let config = StorageNodeConfig {
+        bind_addr: addr,
+        node_id: 1,
+        authority: None,
+        store_paths: source_store,
+        fs_root: Some(source_root.clone()),
+        root_auth_key: Some(auth_key),
+        member_class: None,
+        failure_domain: None,
+        membership_bind_addr: None,
+        membership_peers: vec![],
+        replica_peers: vec![],
+        pool_device_paths: Vec::new(),
+        pool_lock_dir: None,
+        node_identity: None,
+        ready_file: None,
+        drain_timeout_secs: 30,
+        cluster_lease_config: None,
+        membership_checkpoint_dir: None,
+        rdma: false,
+        carrier_policy: None,
+    };
+
+    let server = TestServer::spawn_configured(config);
+    let request = |chunked, key| {
+        let frame = if chunked { Frame::SendChunked { key } } else { Frame::Send { key } };
+        client::request(2, 1, server.addr, frame, false).expect("send over TCP")
+    };
+    for chunked in [false, true] {
+        let payload = match (chunked, request(chunked, key.clone())) {
+            (false, Frame::SendResponse { export }) => export,
+            (true, Frame::SendChunkedResponse { chunk, more: false, .. }) => chunk,
+            (_, other) => panic!("retained base refused: {other:?}"),
+        };
+        let stream = reassemble_vfssend2_bridge_export(&payload);
+        let delta = vfs::vfssend2_bridge::decode_any_stream_to_changed_records(&stream)
+            .expect("decode transported incremental VFSSEND2");
+        assert!(delta.incremental);
+        let from = delta.from_root.expect("delta names its base");
+        assert_eq!(from.transaction_id, base.transaction_id);
+        assert_eq!(from.generation, base.generation);
+        assert_eq!(from.superblock_checksum, base.superblock_checksum);
+        assert!(delta.roots.iter().flat_map(|root| &root.records).any(|record|
+            record.payload.windows(successor.len()).any(|bytes| bytes == successor)));
+        assert!(matches!(request(chunked, vec![0; 23]), Frame::Error { message }
+            if message.contains("send key must be 0 or 24 bytes")));
+        assert!(matches!(request(chunked, wrong.clone()), Frame::Error { message }
+            if message.contains("incremental send base")));
+    }
+
+    let mut fs = open();
+    fs.delete_snapshot("base").expect("drop last reference to the base");
+    fs.sync_all().expect("sync removal");
+    drop(fs);
+    for chunked in [false, true] {
+        assert!(matches!(request(chunked, key.clone()), Frame::Error { message }
+            if message.contains("incremental send base")));
+    }
+}
+
+
+#[test]
 fn health_check_returns_not_imported_when_no_pool_configured() {
     let server = TestServer::spawn(1, scratch_store_paths("health", 1));
 
