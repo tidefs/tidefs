@@ -12770,11 +12770,52 @@ publication and independent cold admission before considering a change.
 | Diagnostic module SHA-256 | `2c255a2910ab728f89c4a96eb2036ba3db8ef58358413db2948eb6f849ce2e5e` |
 | Runner, patch, 30 consoles, and evidence manifest SHA-256 | `c9a6119e8230b13ef9459cee169bcaff8dc32e679b71c13800a239f59b909140` |
 
-**Taken — release integration (b851), cross-edit native VFS digest memo.**
-Compare mount-private memo reuse against per-edit reuse with no increase
-in scratch size. Require a new read and full comparison for every hit,
-keep all inspections/barriers, and verify post-publication corruption
-still fences writes. This does not cover ordinary FUSE or native block.
+### M3/M7: keep the native VFS digest memo scoped to one edit
+
+Do not ship cross-edit reuse from the local candidate
+`15cd2eae89007689b9deb606257ca3cd6984c178` (control `tidefs/tidefs@2d7f7c24a`).
+The candidate retained valid entries in the existing 32-sector memo for the
+life of the mount. It still read every sector, compared all 4,096 bytes
+before a cache hit, and kept all graph inspections and lower barriers.
+
+The installed default CLI and matched Linux `7.0.0-44-generic` modules
+ran 112 full and partial overwrites over 14 files. All 15 runs recovered
+exact contents after a QEMU SIGKILL following the final drain. Throughput
+includes the drain; p95 measures the individual write and file-sync pairs.
+
+| Arm | Through drain (MiB/s) | p95 (ms) | Lower sectors written / flushes |
+| --- | ---: | ---: | ---: |
+| Sparse control | 0.9033 | 1.5651 | 10,824 / 450 |
+| Sparse cross-edit | 0.9640 | 1.5512 | 10,824 / 450 |
+| Initialized prefix control | 1.2578 | 1.1337 | 6,344 / 338 |
+| Initialized prefix cross-edit | 1.3290 | 1.0744 | 6,344 / 338 |
+| OpenZFS | 1.7212 | 0.7330 | 7,208 / 229–230 |
+
+Sparse cross-edit throughput was below the sparse control in two of
+three rounds. Sparse throughput and p95 spreads exceeded 5% for both
+modules. The initialized prefix improved modestly but is not the normal
+carrier and still trailed OpenZFS even before charging preparation.
+This does not justify retaining the memo across edits in production.
+
+The fault fixture first completed and acknowledged a write at generation
+33. After the next edit to a different file synced its primary descriptor,
+the fixture changed byte 1,023 of the prior edit's retained frame. The
+changed byte does not affect the memo's slot selector. Both modules returned
+`EIO` for the write, fsync, and retry. After the cut, the independent cold
+fixture saw the same mirrored generation 34 and refused it without falling
+back. `CrossEditDigest.v` checked the abstract cache result against a fresh
+digest for every request in a serial history, assuming exact equality;
+Coq 8.20 checked the sources with its `Coq` namespace substituted for
+`Stdlib`. The same-source Rust test also checked a same-slot mutation,
+replacement, an empty new mount, and fallback without memo storage.
+
+| Artifact | Exact identity |
+| --- | --- |
+| Installed workspace NAR | `sha256-6V2zPY/8UZmX53xpFHi7K2wQiStVPa4Tn8Z7GYXiD9I=` |
+| Installed CLI SHA-256 | `5d0a7da68470b4f5767874cfc47778cc5b0554be1a170de697b1c0165f0ef38e` |
+| Regular control module SHA-256 | `5c49c4da66b88f222a4bcb0344dd7d748061a3a62fb484fb98d6b002859fae35` |
+| Regular candidate module SHA-256 | `ce0df21813aceeb92482a90aa8d230154d067956f591634d69968cd87cbfc804` |
+| Runner, patches, proof sources, 34 consoles, and evidence manifest SHA-256 | `f4481b58b0bad64dcb1a06579e90456977451d01192ed56a201aacdb6c41c196` |
 
 ### M3/M7: do not coalesce the five native VFS staging writes
 
