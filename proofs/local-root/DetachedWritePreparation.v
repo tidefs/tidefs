@@ -1110,3 +1110,20 @@ Proof.
     (partial_chunk_byte (partial_chunk_byte (mixed_growth_base eof old) a left left_len)
       b right right_len) patch start len start (start + len) i).
 Qed.
+
+(* The paired read still needs no seed for a fully supplied short EOF
+   chunk, and its charge uses the logical length rather than a full grain. *)
+Theorem aligned_paired_growth_short_chunk
+    grain eof left left_len right right_len start len i old a b patch :
+  left + left_len <= eof -> right + right_len <= eof -> eof <= start ->
+  0 < len < grain -> start <= i < start + len ->
+  partial_chunk_byte
+    (partial_chunk_byte
+      (partial_chunk_byte (mixed_growth_base eof old) a left left_len)
+      b right right_len) patch start len i = patch (i - start) /\
+  2 * grain + len < 3 * grain.
+Proof.
+  intros Left Right New Short Inside. split.
+  - now apply (aligned_paired_growth_uses_new_bytes i eof left left_len right right_len start len old a b patch).
+  - lia.
+Qed.

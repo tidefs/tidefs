@@ -4085,7 +4085,7 @@ pub(crate) fn partial_chunk_pair(
 ) -> Option<(u64, u64, u64)> {
     let stride = u64::from(grain);
     let growing = next > eof;
-    if next < eof || (growing && (eof % stride != 0 || next % stride != 0)) {
+    if next < eof || (growing && eof % stride != 0) {
         return None;
     }
     let mut chunks = [(0, false); 3];
@@ -4110,9 +4110,9 @@ pub(crate) fn partial_chunk_pair(
     if growing {
         return match &chunks[..count] {
             &[(left, false), (right, false), (full, true)]
-                if right < eof / stride && full == next / stride - 1 && full >= eof / stride =>
+                if right < eof / stride && full == (next - 1) / stride && full >= eof / stride =>
             {
-                Some((left, right, 3 * stride))
+                Some((left, right, 2 * stride + chunk_bytes(full)))
             }
             _ => None,
         };
