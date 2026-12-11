@@ -34381,13 +34381,21 @@ Install manifest:
 Comparison manifest:
 `256e2142d156d2885895842c28fb0e912e194fdb560557580a9abd45550c6282`.
 
-**Taken — session b851, M3 ordinary native block checkpoint stalls.**
-The six rollover windows in the installed native readback candidate
-added 1.83 seconds over the median 256-write window. Some stalled
-without reads to the lower device. Measure inventory reconstruction,
-live-root projection, reuse placement and selector activation separately
-before changing them. Scope: checkpoint inside the native block owner,
-not userspace raw append, mixed catalog support or selector semantics.
+**Taken — session b851, M3 ordinary native checkpoint projection.**
+Across six rollovers in the 12,288-write run, root/receipt projection
+used 1.520 s of the total 1.858 s. Inventory reconstruction used 0.281 s;
+prepared I/O and selector activation together used 0.006 s. The diagnostic
+module from `tidefs/tidefs@f6706f04f` recorded each stage, then cold native
+and cold ublk each read all 2,048 blocks exactly after QEMU was killed.
+This was a diagnostic build, not a performance-gate arm. Manifest:
+`3962da8e27bcba068393e9126acab2f8148ace5325f273cafafb1edc2408d62c`.
+
+Test whether projection can reuse successful frame and digest verification
+of the exact same inventory row when both the ancestry walk and retirement
+check refer to it in one exclusive checkpoint. Verify candidate-only data
+frames even when the reachability walk did not read them. Retain the
+placement-receipt, protected-root, version, byte-budget, and crash checks.
+This claim is limited to the native block owner's checkpoint projection.
 
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader
