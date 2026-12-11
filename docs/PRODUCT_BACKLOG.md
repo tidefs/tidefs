@@ -25346,12 +25346,26 @@ CLI SHA-256: `7ce413a2f555b8af3ec23cb0f7fc06d5a1600e00b6facd23d07416b2a7013c7c`.
 Inventory-cut log: `a0d2416d50be27ec3165dbc0468fe20f219d2d42a6b4e9611800b9e7e5942750`.
 Live-reuse log: `ae49edca1ca656c6d1104f6e5c09a13542d6b35fcc707e7497232571d7f371c3`.
 
-**Taken — live-packs delivery, attribute the mounted replayable ublk member reads.**
-Use the installed canonical LocalMember replayable writer on the ext4
-fsx path. Separate exact retained-sector checks, walks, intent readback,
-root publication, and client reads without changing the durability or
-corruption contract. This is separate from ordinary named Pool barriers
-and from native redo admission.
+**Fresh retained-sector checks dominate replayable ext4 churn.**
+Three approximately one-second trace windows on the installed replayable
+ublk writer each ran during the unmodified `generic/263` workload. Probes
+on the exact executable put 5,713 of 7,673, 6,830 of 8,490, and 6,483 of
+8,089 completed member `pread64` calls inside complete
+`Retained::verify_frames` invocations. Those invocations occupied
+687, 745, and 747 ms, including 315–327 ms in `pread64`. The held
+intent checks accounted for 26–40 reads per window. Confirmed intent
+appends and software publication together spent 43–64 ms per window in
+`fdatasync`. Trace buffers did not overrun; incomplete phase spans were
+left unattributed. The trace adds overhead and is not a new timing gate.
+
+The parsed graph cache already avoids some walks, but still must
+reauthenticate the retained sectors before mutation. Keep the existing
+corruption refusal; do not make a cached parse stand in for a fresh read.
+Another isolated intent readback or sync change does not address the
+measured cost. No runtime, format or durability contract changed. QA
+scripts, trace and summary:
+`~/qa-bootstrap/replayable-ext4-926a/phase-runs/evidence.tar.gz` (SHA-256
+`a6406c2ffab7ccf598dcb6d9b8960afa204c0aee7f7dd10aad5195ea5a41a4f0`).
 
 **Replayable ublk does not close the timed ext4 gate.**
 On installed `c2e6327fd2dd` (Linux `7.0.0-44-generic`), ext4 ran the
