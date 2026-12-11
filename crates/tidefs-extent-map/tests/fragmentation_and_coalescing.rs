@@ -382,3 +382,37 @@ fn coalesce_after_fragmentation_reduces_entry_count() {
     assert_eq!(all[0].locator_id, LocatorId(1));
     assert!(map.validate().is_ok());
 }
+
+#[test]
+fn coalescing_preserves_allocation_metadata_in_all_map_sizes() {
+    fn exercise(mut map: impl ExtentMapOps) {
+        let a = ExtentMapEntryV2::new_unwritten(0, 4096, 8);
+        let b = ExtentMapEntryV2::new_unwritten(4096, 4096, 9);
+        let mut c = ExtentMapEntryV2::new_unwritten(8192, 4096, 9);
+        c.set_dedup_eligible(true);
+        let mut d = c.clone();
+        d.logical_offset += 4096;
+        d.reserved[2] = 4;
+        let e = ExtentMapEntryV2::new_pending_data(16384, 4096, LocatorId(55));
+        let f = ExtentMapEntryV2::new_data(20480, 4096, LocatorId(55), [3; 32], 10);
+        let rows = [a, b, c, d, e, f];
+        map.insert_extent(&rows).unwrap();
+        map.validate().unwrap();
+        assert_eq!(map.lookup_range(0, 24576).unwrap(), rows);
+    }
+    exercise(InlineExtentMap::new());
+    exercise(tidefs_extent_map::btree::BTreeExtentMap::new());
+    exercise(tidefs_extent_map::multi_level::MultiLevelBTreeExtentMap::new());
+}
+
+#[test]
+fn defrag_keeps_adjacent_grants_of_different_births() {
+    let mut map = tidefs_extent_map::PolymorphicExtentMap::new();
+    let grants = [
+        ExtentMapEntryV2::new_unwritten(0, 4096, 5),
+        ExtentMapEntryV2::new_unwritten(4096, 4096, 6),
+    ];
+    map.insert_extent(&grants).unwrap();
+    assert_eq!(map.defrag(), (2, 2));
+    assert_eq!(map.lookup_range(0, 8192).unwrap(), grants);
+}

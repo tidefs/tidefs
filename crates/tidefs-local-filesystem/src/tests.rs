@@ -17329,3 +17329,36 @@ fn error_display_stale_sender_generation() {
         "message must include reason: {msg}"
     );
 }
+
+#[test]
+fn adjacent_grants_preserve_each_commit_group_through_reopen_and_spend() {
+    let root = temp_root("adjacent-grant-births");
+    let mut fs = LocalFileSystem::open_with_options(&root, options()).unwrap();
+    let path = "/file";
+    fs.create_file(path, 0o600).unwrap();
+    fs.set_auto_commit(false).unwrap();
+    let inode = fs.stat(path).unwrap().inode_id.get();
+    let birth = |fs: &LocalFileSystem, offset| {
+        fs.extent_allocator().lookup_extents(inode, offset, 1)[0].birth_commit_group
+    };
+    fs.fallocate_file(path, 0, 4096).unwrap();
+    let first = birth(&fs, 0);
+    fs.fsync_all().unwrap();
+    fs.fallocate_file(path, 4096, 4096).unwrap();
+    let second = birth(&fs, 4096);
+    assert!(second > first, "a later grant inherited an older birth");
+    fs.fsync_all().unwrap();
+    drop(fs);
+    let mut fs = LocalFileSystem::open_with_options(&root, options()).unwrap();
+    assert_eq!((birth(&fs, 0), birth(&fs, 4096)), (first, second));
+    assert_eq!(fs.space_counters().reserved_bytes, 8192);
+    fs.write_file(path, 4096, &[7; 4096]).unwrap();
+    fs.fsync_all().unwrap();
+    drop(fs);
+    let fs = LocalFileSystem::open_with_options(&root, options()).unwrap();
+    assert_eq!(birth(&fs, 0), first);
+    assert_eq!(fs.space_counters().reserved_bytes, 4096);
+    assert_eq!(fs.read_file(path).unwrap(), [[0; 4096], [7; 4096]].concat());
+    drop(fs);
+    cleanup(&root);
+}
