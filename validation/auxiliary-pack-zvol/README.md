@@ -420,6 +420,47 @@ Log SHA-256: `4a3e61d1697de14f264d8c1e8cc09b3a94c48d2df6ef141e161701890c650581`
 for vCPUs 2/4 and `ebbadbcbc7c947486e5c965beb96d667a7bf5db02d3c477e286fbb8eb7399bce`
 for vCPUs 1/3.
 
+### Send the verified read payload without staging
+
+The candidate at `tidefs/tidefs@be027a6bb` sends the backend's verified
+payload to the ublk slot without first copying it into userspace scratch.
+It still requires the exact backend length and a complete kernel slot
+transfer before reporting success. The control is `tidefs/tidefs@c973f4184`.
+
+On Linux `7.0.0-44-generic`, both builds passed the separate binding
+trace (`run.py --trace-reads --expect-binding-pair`): damage to either
+binding sector fenced the attachment before pack I/O, and reopening
+after restoration returned exact bytes. The focused worker test refused
+completion when the transfer failed.
+
+The serial comparison (`run.py --control CONTROL_CLI CONTROL_SHA256
+--samples 8192`) checked 262,144 exact direct reads across four rotations.
+Each cell gives median IOPS and median run p95 in milliseconds.
+
+| Request | Control pack | Candidate pack | OpenZFS zvol |
+| --- | ---: | ---: | ---: |
+| 4 KiB | 4,660 / 0.275 | 4,150 / 0.308 | 11,019 / 0.104 |
+| 128 KiB | 1,894 / 0.680 | 1,914 / 0.665 | 5,359 / 0.183 |
+
+The same-device runner (`shared-queue.py --cpus 2 4 --slots 4096`)
+checked another 512,000 exact reads across the two runs, with zero pack
+fallbacks. The packed busy foreground p95 changed from 2.595 to 28.016 ms
+at depth one and from 3.450 to 0.588 ms at depth eight. The runs used
+separate five-trial batches, and guest-wide steal peaked at 28% in the
+candidate batch. Neither this contrast nor the serial reference (which
+exceeded the 5% noise allowance) establishes a gain. No runtime change
+landed.
+
+Evidence SHA-256:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Control CLI | `b31977107daa084e977b6292c9853d87e65f42f111c0a4e9acf1d5ce7fbe1ff2` |
+| Candidate CLI | `2756e1c7c530b192ad1c97a58e37769191dd2a7bbf9fab0c8bca5f35b7336fac` |
+| Serial comparison | `6a417eb9cf7028aeaa22aa55a3079e933ab60fffd74376de5e65caa6093d2ba0` |
+| Same-device control | `a44a61025eae549722ed969e112907cfe8a2735d012227fc6c3ce39ef509c801` |
+| Same-device candidate | `66fa23b5c30da274f9d547a206a5a6a0c8cb078d65f82e5dba921898c132bd01` |
+
 ## First measurement
 
 Linux `7.0.0-44-generic`, six vCPUs, OpenZFS userspace `2.2.2` and kernel
