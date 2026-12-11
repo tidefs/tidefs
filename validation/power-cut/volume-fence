@@ -326,6 +326,21 @@ span-repair-refuse)
     echo M2:ublk-no-span-witness-refused
     exit 0
     ;;
+witness-cold-after-witness-clean-*)
+    attach
+    m2-consumer volume-receipt-check /dev/ublkb0 M
+    echo M2:ublk-receipt-witness-live-exact
+    m2-consumer volume-sibling-write /dev/ublkb0 T
+    m2-consumer volume-receipt-check /dev/ublkb0 T
+    echo M2:ublk-receipt-clean-advanced
+    close_disk
+    tidefsctl snapshot rollback "$volume@before" --devices /dev/vda
+    attach
+    m2-consumer volume-receipt-check /dev/ublkb0 G
+    echo M2:ublk-receipt-witness-snapshot-exact
+    close_disk
+    exit 0
+    ;;
 witness-cold-*)
     attach
     case "$phase" in

@@ -292,7 +292,9 @@ def ordinary_ublk_receipt_witness(opts):
         live = write_arm(arm, before)
         boot(opts, f'volume-fence-{arm}', live,
              cut_when=(f'M2:ublk-receipt-{arm}-checked',), expect=expected)
-        recover(f'after-{arm}', live)
+        boot(opts, f'volume-fence-witness-cold-after-{arm}', live, expect=(
+            'M2:ublk-receipt-witness-live-exact', 'M2:ublk-receipt-witness-snapshot-exact',
+            'M2:ublk-receipt-clean-advanced'))
 
     recover('split', split)
     live_mate = write_arm('live-mate', before)

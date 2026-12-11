@@ -527,6 +527,16 @@ static void volume_sibling(const char *operation, const char *path, const char *
     CHECK(close(fd) == 0);
 }
 
+static void volume_receipt_check(const char *path, const char *value)
+{
+    CHECK(strlen(value) == 1);
+    int fd = open(path, O_RDONLY | O_DIRECT | O_NOFOLLOW);
+    CHECK(fd >= 0);
+    for (off_t block = 0; block < 8388608 / FRAME; block++)
+        map_page(fd, block * FRAME, block == 0 ? value[0] : block == 8 ? value[0] + 1 : 0, 0);
+    CHECK(close(fd) == 0);
+}
+
 // Lose the current mate while the owner is live. Neither a clean barrier
 // nor a dirty publication may overwrite the surviving choice or repair the
 // erased copy behind the owner's back.
@@ -1050,6 +1060,8 @@ int main(int argc, char **argv)
         volume_receipt_mate(argv[2], argv[3], 0, 1);
     else if (strcmp(argv[1], "volume-receipt-clean-healthy") == 0 && argc == 4)
         volume_receipt_mate(argv[2], argv[3], 0, 0);
+    else if (strcmp(argv[1], "volume-receipt-check") == 0 && argc == 4)
+        volume_receipt_check(argv[2], argv[3]);
     else if (strcmp(argv[1], "volume-receipt-first-lost") == 0 && argc == 3)
         volume_receipt_first_lost(argv[2]);
     else if (strcmp(argv[1], "volume-receipt-final-recovered") == 0 && argc == 3) {
