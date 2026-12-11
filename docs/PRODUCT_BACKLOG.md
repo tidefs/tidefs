@@ -9659,6 +9659,10 @@ also queues nothing. The next valid replica plan receives the unused
 session ID and sends its ordinary batch. This does not enable shard
 reconstruction or qualify rack-loss restoration.
 
+**Taken — snajpagent, bind rebuilt EC shards to their receipt.** Reject a
+local Pool repair before writing when its reconstructed shard disagrees
+with the exact predecessor receipt. Leave ordinary degraded reads unchanged.
+
 The EC projection model checks survivors and all replacements together. A
 `3+2` fixture can place either replacement in a rack with one surviving
 shard, provided the other goes elsewhere. It rejects placing both there:
