@@ -383,6 +383,11 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
+**Taken — live-packs delivery agent, authoritative stage read-only custody.**
+Check Linux remount refusal after a failed post-link inspection leaves an
+authoritative stage in custody. Preserve exact inode guards and an open
+canonical ublk device during retry. No Pool write-barrier or layout change.
+
 **An authoritative pack stage keeps custody from its successful link.**
 The writer retains the original descriptor before reopening the stage by
 name. An inspection error cannot publish the pack. The next job can
