@@ -10184,6 +10184,54 @@ fn claim_ledger_policy_update_resets_ledger() {
 
 #[test]
 #[cfg(feature = "policy-observation")]
+fn policy_observed_detached_overwrite_respects_live_allocation_claims() {
+    let root = tempfile::tempdir().unwrap();
+    let member = root.path().join("member.img");
+    fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let mut fs = LocalFileSystem::open_with_block_devices(
+        root.path(), &[member], StoreOptions::default(), RootAuthenticationKey::demo_key(),
+    ).unwrap();
+    fs.stop_background_scheduler();
+    let g = content_chunk_size() as usize;
+    let inode = fs.create_file("/file", 0o600).unwrap().inode_id;
+    let old = vec![0x31; g];
+    fs.write_file_by_inode(inode, 0, &old).unwrap();
+    fs.write_file_by_inode(inode, (2 * g) as u64, &old).unwrap();
+    fs.sync_inode(inode).unwrap();
+    assert_eq!(fs.claim_ledger_report().allocated_blocks, 2);
+
+    let start = g + g / 4;
+    let patch = vec![0x42; g / 4];
+    fs.write_file_by_inode(inode, start as u64, &patch).unwrap();
+    let initial = fs.prepare_initial_detached_manifest(inode).unwrap().unwrap().read().unwrap();
+    let mut image = fs.pin_detached_file(inode, initial).unwrap().unwrap();
+    let prepared = image.encode().unwrap().unwrap();
+    assert_eq!(fs.claim_ledger_report().allocated_blocks, 2, "preparation must not record a claim");
+
+    let full_ledger = Box::new(ObligationLedger::new(2));
+    let original_ledger = std::mem::replace(&mut fs.filesystem.obligation_ledger, full_ledger);
+    fs.record_policy_allocation_claim(inode, 2, image.base_version);
+    assert!(fs.detached_file_image_is_current(inode, &image));
+    let frontier = fs.store.pool().raw_member_next_records();
+    assert!(matches!(fs.flush_write_buffer_with_prepared(inode, Some(prepared)),
+        Err(FileSystemError::ClaimRejected { .. })));
+    assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
+    assert!(fs.detached_file_image_is_current(inode, &image), "the accepted patch stays dirty");
+    assert_eq!(fs.claim_ledger_report().allocated_blocks, 2);
+
+    fs.filesystem.obligation_ledger = original_ledger;
+    let initial = fs.prepare_initial_detached_manifest(inode).unwrap().unwrap().read().unwrap();
+    let prepared = fs.pin_detached_file(inode, initial).unwrap().unwrap().encode().unwrap();
+    assert!(fs.flush_write_buffer_with_prepared(inode, prepared).unwrap());
+    fs.sync_inode(inode).unwrap();
+    assert_eq!(fs.claim_ledger_report().allocated_blocks, 3);
+    let mut expected = [old.as_slice(), &vec![0; g], old.as_slice()].concat();
+    expected[start..start + patch.len()].copy_from_slice(&patch);
+    assert_eq!(fs.read_file("/file").unwrap(), expected);
+}
+
+#[test]
+#[cfg(feature = "policy-observation")]
 fn authority_scarcity_gates_write_when_ledger_exhausted() {
     // Design rule Rule 3: a write must be rejected by the obligation ledger
     // before the allocator runs, even if physical space is available.
