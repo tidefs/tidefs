@@ -4922,6 +4922,14 @@ it waited. A dirty read still held the owner and returned its pending
 overwrite and the adjacent committed bytes. The file and volume reopened
 byte-for-byte. Standalone and clustered exports are unchanged.
 
+**Taken — session six, mounted ublk clean map and leaf reads.** Reproduce
+whether a delayed exact map or leaf read holds up an unrelated FUSE sync.
+Use the existing bounded standalone read and live birth checks if they
+preserve the mounted owner contract. Check data and mapped and unmapped
+holes, corruption refusal after warming, clean export, and exact reopen.
+Scope: one clean leaf in a level-zero map on a raw singleton. This does
+not claim filesystem manifests, volume flush planning, or raw reclaim.
+
 **Shared raw read pins for mounted ublk and FUSE:** a clean read of one
 volume allocation uses one of the two existing shared pins. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
