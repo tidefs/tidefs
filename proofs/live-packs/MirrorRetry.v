@@ -20,21 +20,73 @@ Proof. destruct c;reflexivity. Qed.
 Theorem retry_bound {A} (x:A) rest c s f : List.length (advance x rest (settle c s f))<=S(List.length rest).
 Proof. destruct (settle c s f);cbn;try rewrite length_app;cbn;lia. Qed.
 
-(* Overflow omits optional retry custody, not the initial attempt or the
-   local pack receipt. An in-flight retry returns at most its own slot. *)
-Definition admit_retry cap {A} (x : A) queued :=
-  if List.length queued <? cap then queued ++ [x] else queued.
+(* The local installed map supplies a finite ordered set of pack starts.
+   Record a failed initial upload by its start, without taking any pin.
+   Only one current installed receipt can be reconstructed per dispatch. *)
+Definition remember (first : nat) starts :=
+  if existsb (Nat.eqb first) starts then starts else first :: starts.
 
-Theorem admit_retry_bound cap {A} (x : A) queued :
-  List.length queued <= cap -> List.length (admit_retry cap x queued) <= cap.
+Theorem remembers_every_failed_start first starts : In first (remember first starts).
 Proof.
-  unfold admit_retry. intro Fits. destruct (List.length queued <? cap) eqn:Room; [|exact Fits].
-  apply Nat.ltb_lt in Room. rewrite length_app. cbn. lia.
+  unfold remember. destruct (existsb (Nat.eqb first) starts) eqn:E; [|now left].
+  apply existsb_exists in E. destruct E as [pos [H E]]. now apply Nat.eqb_eq in E; subst.
 Qed.
 
-Theorem full_queue_keeps_earlier_retries cap {A} (x : A) queued :
-  List.length queued = cap -> admit_retry cap x queued = queued.
-Proof. unfold admit_retry. intros ->. now rewrite Nat.ltb_irrefl. Qed.
+Theorem remember_only_installed map first starts :
+  In first map -> incl starts map -> incl (remember first starts) map.
+Proof.
+  unfold remember, incl. intros First Old pos. destruct (existsb (Nat.eqb first) starts).
+  - apply Old.
+  - intros [-> | Rest]; auto.
+Qed.
+
+(* Representation invariant: no duplicate starts, and every start belongs to
+   the exact cut's map. Hence even a total outage cannot outgrow that map. *)
+Theorem remember_no_duplicates first starts :
+  NoDup starts -> NoDup (remember first starts).
+Proof.
+  unfold remember. intros ND. destruct (existsb (Nat.eqb first) starts) eqn:E; [assumption|].
+  constructor; [|assumption]. intro InFirst.
+  assert (existsb (Nat.eqb first) starts = true) by
+    (apply existsb_exists; exists first; now rewrite Nat.eqb_refl).
+  congruence.
+Qed.
+
+Theorem pending_bound map first starts :
+  In first map -> incl starts map -> NoDup starts ->
+  List.length (remember first starts) <= List.length map.
+Proof. intros. apply NoDup_incl_length; [apply remember_no_duplicates | apply remember_only_installed]; assumption. Qed.
+
+Definition settle_starts first starts n :=
+  match n with Discard => [] | Rotate => starts | Consume => remove Nat.eq_dec first starts end.
+
+Theorem settled_current_failure_keeps_every_start first starts :
+  settle_starts first starts (settle true false true) = starts.
+Proof. reflexivity. Qed.
+
+Theorem settled_success_removes_only_attempt first starts pos :
+  In pos (settle_starts first starts (settle true false false)) <-> In pos starts /\ pos <> first.
+Proof. cbn. split; [apply in_remove | intros [H N]; now apply in_in_remove]. Qed.
+
+Theorem settled_changed_cut_discards_all first starts s f :
+  settle_starts first starts (settle false s f) = [].
+Proof. reflexivity. Qed.
+
+(* The runtime takes the least pending start above the last attempt; if there
+   is none, it wraps. The list is the ascending BTreeSet enumeration. *)
+Definition next_start after starts :=
+  match find (fun pos => after <? pos) starts with
+  | Some pos => Some pos
+  | None => hd_error starts
+  end.
+
+Theorem picked_start_is_pending after starts first :
+  next_start after starts = Some first -> In first starts.
+Proof.
+  unfold next_start. destruct (find (fun pos => after <? pos) starts) eqn:E.
+  - intros [= <-]. now apply find_some in E as [].
+  - destruct starts; cbn; intros [= <-]; now left.
+Qed.
 Local Open Scope string_scope.
 Definition rustcheck c := match c with Current=>"current"|Running=>"!stopped"|Due=>"due"|Fits=>"count <= limit" end.
 Set Printing Width 1000000.
