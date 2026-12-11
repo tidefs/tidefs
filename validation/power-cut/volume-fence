@@ -798,7 +798,7 @@ startup-host-refused)
     echo M2:ublk-host-retry-exact
     exit 0
     ;;
-startup-queue-refused)
+startup-queue-refused|startup-queue-open-refused)
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda
     tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
     attach
@@ -841,11 +841,25 @@ startup-queue-refused)
     tidefsctl pool scan --devices /dev/vda | $bb grep -q 'pool_state=EXPORTED'
     echo M2:ublk-standalone-kernel-shape-released
 
+    if [ "$phase" = startup-queue-open-refused ]; then
+        export LD_PRELOAD=/checkpoint-cut.so
+    fi
     mount_pool
     refuse_invalid_queue 2 tidefsctl volume attach "$volume" --nr-hw-queues 0
     refuse_invalid_queue 2 tidefsctl volume attach "$volume" --queue-depth 65535
     refuse_kernel_shape tidefsctl volume attach "$volume"
     echo M2:ublk-mounted-kernel-shape-refused-and-removed
+    if [ "$phase" = startup-queue-open-refused ]; then
+        : > /fail-named-queue-open
+        rc=0
+        $bb timeout 12 tidefsctl volume attach "$volume" --queue-depth 8 >/queue-open.log 2>&1 || rc=$?
+        $bb cat /queue-open.log
+        [ "$rc" = 1 ] && [ ! -e /fail-named-queue-open ]
+        $bb grep -Fq 'data_queue_open_failed' /queue-open.log
+        [ ! -e /dev/ublkb0 ] && [ ! -e /dev/ublkc0 ]
+        ! $bb grep -Fq 'tidefs ublk carrier: serving ' /mount.log
+        echo M2:ublk-named-queue-open-refused-and-removed
+    fi
     tidefsctl volume attach "$volume" --queue-depth 8 >/sibling.log 2>&1 & attached=$!
     tries=0
     until [ -b /dev/ublkb0 ] && tidefsctl pool status "$pool" --json | $bb grep -q '"device"[[:space:]]*:[[:space:]]*"/dev/ublkb0"'; do
@@ -860,6 +874,10 @@ startup-queue-refused)
     tidefsctl pool export "$pool"
     wait "$owner"
     ! mounted
+    if [ "$phase" = startup-queue-open-refused ]; then
+        $bb grep -Fq 'data_queue_open_errno: Input/output error' /queue-open.log
+        echo M2:ublk-named-queue-open-honest-error-and-clean-export
+    fi
     echo M2:ublk-mounted-invalid-queue-and-retry-exact
 
     attach

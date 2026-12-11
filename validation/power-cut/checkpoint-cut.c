@@ -9,6 +9,7 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -113,6 +114,30 @@ ssize_t recv(int fd, void *buf, size_t count, int flags)
             close_sync_fault = "/fail-root-close-sync";
     }
     return n;
+}
+
+/* Refuse the new disk's queue open, not its control open or the kernel's
+ * STOP/DEL. Atomically consume the arm before touching the result. */
+int open64(const char *path, int flags, ...)
+{
+    int (*real)(const char *, int, ...) = dlsym(RTLD_NEXT, "open64");
+    if (!real) _exit(92);
+    if (!strcmp(path, "/dev/ublkc0") && (flags & O_ACCMODE) == O_RDWR &&
+        !unlink("/fail-named-queue-open")) {
+        struct stat node;
+        if (stat(path, &node) || !S_ISCHR(node.st_mode)) _exit(92);
+        mark("ublk-named-queue-open-injected", 0, EIO);
+        errno = EIO;
+        return -1;
+    }
+    if ((flags & O_CREAT) || (flags & O_TMPFILE) == O_TMPFILE) {
+        va_list args;
+        va_start(args, flags);
+        mode_t mode = va_arg(args, mode_t);
+        va_end(args);
+        return real(path, flags, mode);
+    }
+    return real(path, flags);
 }
 
 int sched_yield(void)
