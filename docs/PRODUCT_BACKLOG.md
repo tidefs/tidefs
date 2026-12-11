@@ -24336,6 +24336,30 @@ cut. Test earlier placement or verified relocation; do not lower the
 reserve or infer sustained admission from geometry. A fresh mounted
 quote and its ordinary credit must name the same frontier and receipt.
 
+On a 64 MiB Linux loop member the private Pool trial explicitly selected
+its 3 MiB reserve as the only append window. A cut after the first selector
+fenced the former owner. A fresh owner refused Data, Metadata, and a
+bypassed Store append without modifying the member, then used the reserve
+for the five verified records of a bounded Pool retirement. A second cut
+after the first return selector left the same full range parked again.
+Cold reopen verified the original canonical receipt, the retired subject's
+absence, and a new signed ordinary write outside the reserve. Handoff:
+`linux-protected-maintenance-spend.tar.gz`, SHA-256
+`ad6334297c7808fa02409ca5b9df1b52baa02df028079afed741314a76de312c`.
+
+Cuts after Prepared and Committed retirement handoffs separately verified
+read-only replay without media changes. Writable reopen discarded only
+the Prepared handoff, preserving the subject and receipt. After Committed
+it verified both slots and retired them plus the handoff. No ordinary
+credit was exposed until the same reserve was parked again. Both focused
+loop cases and the 40 raw checkpoint tests passed. Rocq checked the
+mode, interval and handoff rules, not Rust or provider durability. Entry
+still uses a test fixture; the return planner requires the projected
+inventory to leave the full reserve empty and a separately usable ordinary
+window. Qualify those placements and the caller on the saturated mounts
+before shipping. Handoff: `linux-protected-maintenance-reconcile.tar.gz`,
+SHA-256 `aeab4663e5b853e0fc2cc295b6066e36d39c835d63c688227108fc7ad79a1ada`.
+
 **Not shipped — reconstruct inventory rows from retained record headers.**
 The private `53b8ddf6d` trial stores each retained address and row flags,
 plus a digest of the complete ordered inventory rows. The reader fills in
