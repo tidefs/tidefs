@@ -2206,6 +2206,13 @@ mod prior_manifest_tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires the Linux member barrier interposer"]
+    fn signed_serial_rebake_failed_dependency_barrier_requires_reopen() {
+        signed_serial_rebake_cold_open(RebakeCase::DependencyBarrier);
+    }
+
+    #[cfg(target_os = "linux")]
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum RebakeCase {
         Select,
@@ -2213,6 +2220,7 @@ mod prior_manifest_tests {
         ForegroundFsync,
         Cancel,
         SourceReborn,
+        DependencyBarrier,
     }
 
     #[cfg(target_os = "linux")]
@@ -2468,6 +2476,43 @@ mod prior_manifest_tests {
             if hold.is_some() {
                 assert_eq!(fs.pool_runtime().pool().get(DeviceIoClass::Data, guard_key).unwrap().as_deref(), Some(&b"source copy guard"[..]));
             }
+            return;
+        }
+        if case == RebakeCase::DependencyBarrier {
+            let gate = std::fs::OpenOptions::new().read(true).write(true)
+                .open(std::env::var_os("TIDEFS_TEST_STALL_RELEASE").unwrap()).unwrap();
+            let ready = std::path::PathBuf::from(std::env::var_os("TIDEFS_TEST_STALL_READY").unwrap());
+            assert!(!ready.exists());
+            let arm = std::path::PathBuf::from(std::env::var_os("TIDEFS_TEST_STALL_ARM").unwrap());
+            std::io::Write::write_all(&mut &gate, b"e").unwrap();
+            std::fs::File::create_new(&arm).unwrap();
+            eprintln!("signed-rebake-source: failed batch begin");
+            let result = prepared.seal(runtime);
+            eprintln!("signed-rebake-source: failed batch end");
+            std::fs::remove_file(arm).unwrap();
+            assert!(ready.exists(), "batch did not reach the armed member barrier");
+            let Err(FileSystemError::PoolRuntime(tidefs_pool_runtime::PoolRuntimeError::Store(StoreError::Io { source: error, .. }))) = result else {
+                panic!("the batch must report the member I/O error");
+            };
+            assert_eq!(error.raw_os_error(), Some(5));
+            assert!(runtime.publication_requires_reopen());
+            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+            let new_version = old_inode.data_version + 1;
+            let leaf = keyspace.content_chunk(inode, new_version, source.chunk_index);
+            let parent = keyspace.content(inode, new_version);
+            let frontier = runtime.pool().raw_member_next_records();
+            assert!(matches!(runtime.stage_filesystem_replacement_with_parent(&before, (leaf, b""), parent, |_| {
+                panic!("fenced retry encoded a parent")
+            }), Err(tidefs_pool_runtime::PoolRuntimeError::PublicationRequiresReopen)));
+            assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+            drop(fs);
+            // Do not clean-close or sync the quarantined owner.
+            drop(child);
+            drop(primary);
+            let fs = open_child_read_only().unwrap();
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
+            assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
+            assert_eq!(fs.read_file("/data").unwrap(), expected);
             return;
         }
         eprintln!("signed-rebake-source: stage begin");

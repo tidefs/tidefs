@@ -1393,6 +1393,25 @@ impl PoolRuntime {
         Ok(self.pool.stage_canonical_replacement_dependencies(&captured.receipt, entries, protected)?)
     }
 
+    /// Seal a leaf and the immutable object that names its exact receipt.
+    /// This does not select a filesystem root or release foreground credit.
+    pub fn stage_filesystem_replacement_with_parent(
+        &mut self,
+        captured: &FilesystemRootReplacement,
+        leaf: (ObjectKey, &[u8]),
+        parent: ObjectKey,
+        encode: impl FnMut(tidefs_local_object_store::pool::PrepublicationLeaf) -> Vec<u8>,
+    ) -> Result<Option<Vec<PlacementReceipt>>> {
+        self.ensure_publishable()?;
+        if !self.is_current_filesystem_replacement(captured) || self.pending_metadata.is_some() {
+            return Ok(None);
+        }
+        let protected = self.protected_ordinary_root_bytes()?.ok_or(
+            PoolRuntimeError::InvalidFilesystem("serial replacement requires a local raw singleton"),
+        )?;
+        Ok(self.pool.stage_canonical_replacement_with_parent(&captured.receipt, leaf, parent, protected, encode)?)
+    }
+
     /// Seal authenticated filesystem transaction objects and the corresponding
     /// typed root as one protected batch. The caller authenticates and validates
     /// the semantic bytes. Neither staging nor the returned receipt selects it.
@@ -8988,6 +9007,60 @@ mod tests {
             assert_eq!(owner.pool.get_with_current_receipt(DeviceIoClass::Data, key).unwrap(),
                 Some((bytes.to_vec(), receipt)));
         }
+    }
+
+    #[test]
+    fn protected_dependent_replacement_preserves_foreground_credit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = DatasetId::from_bytes([31; 16]);
+        owner.create_dataset_with_root(
+            "filesystem", id, DatasetType::Filesystem, Vec::new(), DatasetFlags::NONE,
+            SyncGuarantee::Local, 1, b"predecessor",
+        ).unwrap();
+        let reservation = 4096;
+        owner.publish_metadata_with_roots(&[DatasetRootUpdate {
+            dataset_id: id, kind: DatasetRootKind::Filesystem, semantic_generation: 2,
+            bytes: b"reserved predecessor", unwritten_bytes: reservation,
+        }]).unwrap();
+        let capture = owner.capture_filesystem_root_replacement(id).unwrap();
+        let old = *owner.dataset_root(id).unwrap();
+        let leaf = (ObjectKey::from_name(b"protected replacement leaf"), b"leaf".as_slice());
+        let parent = ObjectKey::from_name(b"protected replacement parent");
+        let encode = |input: tidefs_local_object_store::pool::PrepublicationLeaf| {
+            assert_eq!(input.checksum, tidefs_local_object_store::checksum64(leaf.1));
+            input.generation.to_le_bytes().to_vec()
+        };
+        let mut writer = owner.payload_claim();
+        let foreground = owner.physical_capacity().unwrap().available_bytes - reservation;
+        writer.replace(&owner, foreground, foreground).unwrap();
+        let before = owner.pool.raw_member_next_records();
+        assert!(matches!(owner.stage_filesystem_replacement_with_parent(&capture, leaf, parent, encode),
+            Err(PoolRuntimeError::Store(StoreError::NoSpace))));
+        assert_eq!(owner.pool.raw_member_next_records(), before);
+        assert_eq!(writer.reserved_bytes(), foreground);
+        assert_eq!(owner.filesystem_reserved_bytes(id), reservation);
+        for key in [leaf.0, parent] {
+            assert!(owner.pool.get_with_current_receipt(DeviceIoClass::Data, key).unwrap().is_none());
+        }
+        drop(writer);
+        assert!(matches!(owner.stage_filesystem_replacement_with_parent(&capture, leaf, parent, |_| {
+            vec![0; Pool::MAX_REPLACEMENT_STAGING_PAYLOAD_BYTES]
+        }), Err(PoolRuntimeError::Store(StoreError::InvalidOptions {
+            reason: "dependent replacement payloads do not fit one staging batch",
+        }))));
+        assert_eq!(owner.pool.raw_member_next_records(), before);
+        let receipts = owner.stage_filesystem_replacement_with_parent(&capture, leaf, parent, encode).unwrap().unwrap();
+        assert_eq!(receipts.len(), 2);
+        let staged = owner.pool.raw_member_next_records();
+        assert_eq!(owner.stage_filesystem_replacement_with_parent(&capture, leaf, parent, encode).unwrap(), Some(receipts.clone()));
+        assert_eq!(owner.pool.raw_member_next_records(), staged);
+        let mut owner = reopen(owner);
+        assert_eq!(owner.dataset_root(id), Some(&old));
+        assert_eq!(owner.filesystem_reserved_bytes(id), reservation);
+        assert_eq!(owner.stage_filesystem_replacement_with_parent(&capture, leaf, parent, |_| panic!("foreign capture encoded" )).unwrap(), None);
+        assert_eq!(owner.pool.get_with_current_receipt(DeviceIoClass::Data, leaf.0).unwrap(), Some((leaf.1.to_vec(), receipts[0].clone())));
+        assert_eq!(owner.pool.get_with_current_receipt(DeviceIoClass::Data, parent).unwrap(), Some((receipts[0].generation.to_le_bytes().to_vec(), receipts[1].clone())));
     }
 
     fn publish_serial_fixture(

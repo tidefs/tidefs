@@ -158,18 +158,20 @@ impl PreparedChunkMove<'_> {
         }
         let keyspace = FilesystemObjectKeyspace::new(source.dataset_id);
         let new_key = keyspace.content_chunk(inode.inode_id, inode.data_version, chunk_index);
-        let new_receipt = runtime.stage_filesystem_replacement_dependencies(captured, &[(new_key, &encoded)])?
-            .and_then(|mut receipts| receipts.pop())
-            .ok_or_else(|| refuse("rebake chunk could not be staged"))?;
-        let row = layout.chunks.iter_mut().find(|row| row.chunk_index == chunk_index).expect("verified source row");
-        row.data_version = inode.data_version;
-        row.checksum = checksum64(&encoded);
-        row.placement_receipt_generation = new_receipt.generation;
+        let row_index = layout.chunks.iter().position(|row| row.chunk_index == chunk_index).expect("verified source row");
         layout.data_version = inode.data_version;
-        let manifest = encode_content_manifest_sparse(&layout);
         let layout_key = keyspace.content(inode.inode_id, inode.data_version);
-        runtime.stage_filesystem_replacement_dependencies(captured, &[(layout_key, &manifest)])?
-            .ok_or_else(|| refuse("rebake layout could not be staged"))?;
+        let receipts = runtime.stage_filesystem_replacement_with_parent(
+            captured, (new_key, &encoded), layout_key, |leaf| {
+                let row = &mut layout.chunks[row_index];
+                row.data_version = inode.data_version;
+                row.checksum = leaf.checksum;
+                row.placement_receipt_generation = leaf.generation;
+                encode_content_manifest_sparse(&layout)
+            },
+        )?.ok_or_else(|| refuse("rebake dependencies could not be staged"))?;
+        let mut receipts = receipts.into_iter();
+        let new_receipt = receipts.next().expect("batch contains its leaf");
         Ok(StagedChunkMove { inode, old_key, old_receipt, new_key, new_receipt })
     }
 }

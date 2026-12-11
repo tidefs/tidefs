@@ -2006,7 +2006,11 @@ pub struct PrepublicationLeaf {
 type EncodeBatchParent<'a> = dyn FnMut(usize, &[PrepublicationLeaf]) -> Vec<u8> + 'a;
 
 enum BatchParent<'a> {
-    Immutable(&'a [PrepublicationParent], &'a mut EncodeBatchParent<'a>),
+    Immutable {
+        parents: &'a [PrepublicationParent],
+        encode: &'a mut EncodeBatchParent<'a>,
+        protected_data: Option<u64>,
+    },
     Checkpoint(&'a mut RootAppendPlan, Option<&'a mut bool>),
     SharedCheckpoint(&'a mut SharedCheckpoint<'a>),
     ProtectedStaging(u64),
@@ -9437,7 +9441,8 @@ impl Pool {
 
         let mut planned_generations = BTreeMap::new();
         let mut dependent_keys = Vec::new();
-        if let Some(BatchParent::Immutable(parents, encode)) = parent.as_mut() {
+        if let Some(BatchParent::Immutable { parents, encode, protected_data }) = parent.as_mut() {
+            let mut payload_bytes = entries.iter().fold(0usize, |n, (_, bytes)| n.saturating_add(bytes.len()));
             let mut keys = BTreeSet::new();
             for parent in parents.iter() {
                 if entries.get(parent.leaves.clone()).is_none()
@@ -9483,6 +9488,14 @@ impl Pool {
                     })
                     .collect::<Vec<_>>();
                 let payload = encode(index, &leaves);
+                if protected_data.is_some() {
+                    payload_bytes = payload_bytes.saturating_add(payload.len());
+                    if payload_bytes > Self::MAX_REPLACEMENT_STAGING_PAYLOAD_BYTES {
+                        return Err(StoreError::InvalidOptions {
+                            reason: "dependent replacement payloads do not fit one staging batch",
+                        });
+                    }
+                }
                 let checksum = crate::store::checksum64(&payload);
                 let key = parent.key;
                 let existing = match self.get_with_current_receipt(class, key)? {
@@ -9517,6 +9530,7 @@ impl Pool {
             Some(BatchParent::Checkpoint(plan, start)) => (Some(plan), None, None, start),
             Some(BatchParent::SharedCheckpoint(shared)) => (None, Some(shared), None, None),
             Some(BatchParent::ProtectedStaging(protected)) => (None, None, Some(protected), None),
+            Some(BatchParent::Immutable { protected_data, .. }) => (None, None, protected_data, None),
             _ => (None, None, None, None),
         };
         let publishing_root = checkpoint.is_some();
@@ -10041,6 +10055,47 @@ impl Pool {
                 reason: "invalid bounded replacement staging batch",
             });
         }
+        self.seal_canonical_replacement_batch(expected, entries, BatchParent::ProtectedStaging(protected_data))
+    }
+
+    /// Seal one immutable leaf and its dependent parent with the same Data
+    /// protection and strict readback as other serial replacement staging.
+    /// Encoding does not confer durability. Both receipts return only after
+    /// the complete seal, in leaf-then-parent order.
+    pub fn stage_canonical_replacement_with_parent(
+        &mut self,
+        expected: &PlacementReceipt,
+        leaf: (ObjectKey, &[u8]),
+        parent: ObjectKey,
+        protected_data: u64,
+        mut encode: impl FnMut(PrepublicationLeaf) -> Vec<u8>,
+    ) -> Result<Option<Vec<PlacementReceipt>>> {
+        let canonical = Self::canonical_root_key();
+        if leaf.0 == canonical || parent == canonical || parent == leaf.0
+            || leaf.1.len() > Self::MAX_REPLACEMENT_STAGING_PAYLOAD_BYTES
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "invalid dependent replacement staging batch",
+            });
+        }
+        let parents = [PrepublicationParent { key: parent, leaves: 0..1 }];
+        self.seal_canonical_replacement_batch(
+            expected,
+            &[leaf],
+            BatchParent::Immutable {
+                parents: &parents,
+                encode: &mut |_, leaves| encode(leaves[0]),
+                protected_data: Some(protected_data),
+            },
+        )
+    }
+
+    fn seal_canonical_replacement_batch(
+        &mut self,
+        expected: &PlacementReceipt,
+        entries: &[(ObjectKey, &[u8])],
+        parent: BatchParent<'_>,
+    ) -> Result<Option<Vec<PlacementReceipt>>> {
         // The replacement checks a bounded batch of live records. Defer
         // rather than scan pending deletion authority for each staged row.
         if !self.pending_deletions.is_empty() {
@@ -10052,7 +10107,7 @@ impl Pool {
         let batch = self.put_prepublication_batch_and_dependent(
             IoClass::Data,
             entries,
-            Some(BatchParent::ProtectedStaging(protected_data)),
+            Some(parent),
         )?;
         // Fresh entries were barriered and read back by the batch. For an
         // exact retry, seal the member without draining unrelated Pool work.
@@ -17811,7 +17866,7 @@ impl<'a> PoolStoreMut<'a> {
             .put_prepublication_batch_and_dependent(
                 IoClass::Data,
                 entries,
-                Some(BatchParent::Immutable(parents, &mut encode_parent)),
+                Some(BatchParent::Immutable { parents, encode: &mut encode_parent, protected_data: None }),
             )
             .map(|batch| {
                 batch

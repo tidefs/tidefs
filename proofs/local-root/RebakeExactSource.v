@@ -59,3 +59,27 @@ Qed.
 
 Print Assumptions displaced_copy_cannot_stage.
 Print Assumptions sealed_copy_preserves_data_and_holes.
+
+(* The dependent layout names the generation supplied by Pool placement.
+   Neither an encoded layout nor an issued batch admits root selection. A
+   failed barrier or readback does not authorize an exact-key retry. *)
+Inductive batch_status := Planned | Issued | Verified | NeedsRecovery.
+Definition complete_batch status barrier readback :=
+  match status with
+  | Issued => if andb barrier readback then Verified else NeedsRecovery
+  | other => other
+  end.
+Definition staged_leaf (status : batch_status) (generation : nat) :=
+  match status with Verified => Some generation | _ => None end.
+
+Theorem layout_receipt_available_only_after_full_seal generation barrier readback observed :
+  staged_leaf (complete_batch Issued barrier readback) generation = Some observed ->
+  barrier = true /\ readback = true /\ observed = generation.
+Proof. destruct barrier, readback; simpl; intuition congruence. Qed.
+
+Theorem uncertain_batch_cannot_certify_existing_receipts generation barrier readback :
+  staged_leaf (complete_batch (complete_batch Issued false false) barrier readback) generation = None.
+Proof. reflexivity. Qed.
+
+Print Assumptions layout_receipt_available_only_after_full_seal.
+Print Assumptions uncertain_batch_cannot_certify_existing_receipts.
