@@ -12184,10 +12184,22 @@ first eviction refill, before the minority test. This is diagnostic
 evidence, not a carrier or performance pass. The instrumentation and
 the ordered RAM cap remain off master.
 
-**Taken — Pool cache delivery:** test local zero-block synthesis from both
-exact fresh block witness references at the managed reader sink. Keep voter
-and source transport, grant checks, and drain unchanged. Compare actual
-direct ublk reads with and without the source and with no fresh quorum.
+**Clustered ublk serves verified zero blocks without peer payload.** On a
+head-fragment cache miss, the sink can generate the block only if both
+canonical zero encodings match the fresh witness references. It retains
+no payload for this reply. The existing grant still controls publication;
+voter and source transport are unchanged.
+
+In a [matched Linux ublk/RXE comparison](../validation/clustered-ublk-cut/README.md),
+eight exact cold zero reads used 16 frame-service connection attempts and
+256/16 forward/reverse RoCEv2 packets on the control, versus none on the
+candidate. Batch median latency was 176.0 versus 7.9 ms. With the source
+returned and quorum intact, a never-read zero block succeeded only on the
+candidate; both refused cold populated data and verified writer handoff.
+In a separate minority cut the candidate refused zero and populated reads
+without publishing bytes, recovered on the same device, and drained before
+handoff. These short software RoCE runs isolate peer work; they do not
+establish general clustered latency or parity.
 
 The warm witness diagnostic (`59b7e6777`) completed 96 exact 4 KiB direct
 reads in three Linux ublk runs. Each run used host RAM without sending RXE
