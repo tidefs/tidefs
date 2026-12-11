@@ -66,14 +66,10 @@ cold host page cache.
 | 2 | Hosted TideFS | 86.866 | 9.44 ms |
 | 2 | OpenZFS | 428.611 | 0.86 ms |
 
-Before selecting a read transport for production, attribute the added
-latency to admission reads, the worker and socket handoff, output
-copying, verification, or FUSE wake and reply. The hold proves useful
-progress under contention; it does not explain the unheld regression.
-Next comparisons should measure those stages separately and retain the
-same stale-view and shutdown tests. Independent same-mount write worker
-execution, ordinary wide read admission and the full runtime goals
-remain open.
+The [follow-up phase trace](HOSTED-READ-ATTRIBUTION.md) measured owner
+verification cost and reproduced a retry train after scheduled reclaim
+withdrew a pending view. Independent same-mount write worker execution,
+ordinary wide read admission and the full runtime goals remain open.
 
 | Item | Revision or SHA-256 |
 | --- | --- |

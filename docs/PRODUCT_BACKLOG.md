@@ -9114,7 +9114,11 @@ separate host lane on two Pool owners, and two reads on one mount made
 independent progress. A withdrawn view refused the old reply; a held
 read withheld export until takeover was safe. The
 [matched read results](../validation/performance/hosted-singleton/HOSTED-OPEN-VIEW-READ.md)
-regressed against native at both widths. No runtime promotion.
+regressed against native at both widths. No runtime promotion. The
+[read phase trace](../validation/performance/hosted-singleton/HOSTED-READ-ATTRIBUTION.md)
+separated owner verification from a reclaim-triggered 4 KiB retry train.
+Keep reclaim enabled and separate logical reply authority from physical
+address custody before revisiting promotion.
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
