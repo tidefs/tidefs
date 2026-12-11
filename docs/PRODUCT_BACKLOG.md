@@ -26970,6 +26970,12 @@ open disk, and the volume's data matched after export and reopen. This
 is fault-path evidence from debug builds and a signed loopback endpoint,
 not a production latency estimate or a test of concurrent demand.
 
+**Taken — Pool cache delivery, canonical ublk auxiliary range rescue.**
+Check whether a read spanning several packed frames spends its sole
+S3 range request before reaching a frame the member cannot supply.
+Keep the one-request bound and exact receipt checks. No change to pack
+publication, mounted named volumes, or cluster grants.
+
 HTTP 503 from an auxiliary range GET now triggers the same five-second
 preference for verified member data as a timeout. On Linux ublk with a
 signed loopback endpoint, four healthy reads made four range requests on
