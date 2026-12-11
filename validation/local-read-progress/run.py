@@ -47,6 +47,7 @@ APPEND_ADMISSION = {
 }
 BUFFERED_APPEND = ("append-buffered", "append-buffered-small")
 FIRST_APPEND = PREFIX[:4096]
+BUFFERED_SHRINK = {"shrink-aligned": 2 * CHUNK, "shrink-partial": 2 * CHUNK + 4096}
 SPARSE_START = 3 * CHUNK
 SPARSE_PAYLOAD = HOLE[:SPARSE_START] + PAYLOAD[:CHUNK] + HOLE[SPARSE_START + CHUNK:]
 
@@ -113,7 +114,17 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
                 assert sys.stdin.buffer.read(1) == b"g"
                 assert os.pwrite(f.fileno(), FIRST_OVERWRITE, offset - 4096) == len(FIRST_OVERWRITE)
                 print("staged", flush=True)
+            elif kind in BUFFERED_SHRINK:
+                assert sys.stdin.buffer.read(1) == b"g"
+                assert os.pwrite(f.fileno(), UPDATE[:CHUNK], offset) == CHUNK
+                print("staged", flush=True)
             assert sys.stdin.buffer.read(1) == b"g"
+            if kind in BUFFERED_SHRINK:
+                os.ftruncate(f.fileno(), offset + BUFFERED_SHRINK[kind])
+                print("truncated", flush=True)
+                os.fsync(f.fileno())
+                print("verified", flush=True)
+                return
             if kind == "append":
                 f.seek(0)
             if kind == "punch-writer":
@@ -397,7 +408,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             writer.stdin.write(b"g")
             writer.stdin.flush()
             assert select([writer.stdout], [], [], 5)[0] and writer.stdout.readline() == b"staged\n"
-        if overwrite_admission in (*BUFFERED_APPEND, *BUFFERED_OVERWRITE):
+        if overwrite_admission in (*BUFFERED_APPEND, *BUFFERED_OVERWRITE, *BUFFERED_SHRINK):
             reader.stdin.write(b"g")
             reader.stdin.flush()
             assert select([reader.stdout], [], [], 5)[0] and reader.stdout.readline() == b"staged\n"
@@ -532,7 +543,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert not worker_threads(("tidefs-write-", "tidefs-csum-"))
         assert first.poll() is None, "held operation returned before release"
         if overwrite_admission:
-            assert not select([reader.stdout], [], [], 0)[0], "overwrite replied before its admission read"
+            assert not select([reader.stdout], [], [], 0)[0], "held file operation replied before its manifest read"
         if dual_cut:
             assert not select([writer.stdout, reader.stdout], [], [], 0)[0], "a held operation replied early"
         if blocker:
@@ -555,6 +566,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if pressure:
             assert writer.stdout.read() == b"verified\n"
             print(f"append returned ENOSPC before {funded} accepted root bytes were synced")
+        elif overwrite_admission in BUFFERED_SHRINK:
+            assert reader.stdout.read() == b"truncated\nverified\n"
         elif overwrite_admission:
             assert reader.stdout.read() == b"written\nverified\n"
         if blocker:
@@ -672,9 +685,17 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                     patch = OVERWRITE_ADMISSION[overwrite_admission]
                     untouched = expected_read[:offset].ljust(offset, b"\0")
                     expected_read = untouched + patch + expected_read[offset + len(patch):]
+                if overwrite_admission in BUFFERED_SHRINK:
+                    cut = offset + BUFFERED_SHRINK[overwrite_admission]
+                    expected_read = readable[:offset] + UPDATE[:CHUNK] + readable[offset + CHUNK:cut]
                 if punch_mode == "reader":
                     expected_read = readable[:offset] + HOLE
                 assert (read_dir / "readable").read_bytes() == expected_read
+                if overwrite_admission in BUFFERED_SHRINK:
+                    with second_path.open("r+b", buffering=0) as f:
+                        f.truncate(len(readable))
+                        os.fsync(f.fileno())
+                    assert second_path.read_bytes() == expected_read.ljust(len(readable), b"\0")
                 if sparse and not replace_child:
                     with (read_dir / "readable").open("rb") as f:
                         assert os.lseek(f.fileno(), offset, os.SEEK_HOLE) == offset
@@ -726,8 +747,8 @@ if __name__ == "__main__":
         parser.add_argument("--read-first", action="store_true", help="stall the payload read, not the write barrier")
         parser.add_argument("--reader-manifest", action="store_true",
                             help="hold the writable reader's manifest instead of its payload")
-        parser.add_argument("--overwrite-admission", choices=(*OVERWRITE_ADMISSION, *APPEND_ADMISSION),
-                            help="hold an overwrite or append at its admission manifest")
+        parser.add_argument("--overwrite-admission", choices=(*OVERWRITE_ADMISSION, *APPEND_ADMISSION, *BUFFERED_SHRINK),
+                            help="hold a write or buffered truncate at its admission manifest")
         parser.add_argument("--writer-manifest", choices=("first", "second"),
                             help="hold the root writer's predecessor manifest and a sibling's member sync")
         parser.add_argument("--replace-child-before-write", action="store_true", help="rewrite the opened child inode before stalling the writer")
