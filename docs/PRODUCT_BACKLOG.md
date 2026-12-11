@@ -24986,13 +24986,25 @@ CLI SHA-256: `7ce413a2f555b8af3ec23cb0f7fc06d5a1600e00b6facd23d07416b2a7013c7c`.
 Inventory-cut log: `a0d2416d50be27ec3165dbc0468fe20f219d2d42a6b4e9611800b9e7e5942750`.
 Live-reuse log: `ae49edca1ca656c6d1104f6e5c09a13542d6b35fcc707e7497232571d7f371c3`.
 
-**Taken — live-packs delivery, local pack visibility before S3 readback.**
-Use a held signed upload or GET to check whether the canonical Linux ublk
-follow worker delays installing its already-verified local map. If so,
-install the complete local view first and hand remote work to the same
-bounded, exact-cut worker. Preserve conditional upload, exact readback,
-retry, local-only behavior and shutdown. Scope excludes auxiliary unlink
-custody and authoritative remote placement.
+**Local ublk packs are readable during a stalled S3 mirror.** Canonical
+`--pack-follow` installs the complete verified local map before attempting
+signed upload or readback. The worker attempts one pack at a time against
+the exact installed map and current root. A root change drops the pending
+work for that map. One-shot copies keep their previous mirror reporting;
+the authoritative member and disk format are unchanged.
+
+On Linux `7.0.0-44-generic`, installed `768f217fb453` served exact bytes
+from the local pack on the original direct ublk descriptor with PUT or GET
+held. The predecessor served the member instead during the held PUT. The
+new build accepted a synced write and reaped curl in 0.165 seconds in each
+case without crediting the object. Separate attaches verified live and
+snapshot bytes. The signed gateway regressions also verified recovery of
+all twelve failed mirrors, exact uploaded bytes, and local ext4 quota reuse.
+This does not make S3 authoritative or reclaim remote space.
+
+CLI SHA-256: `a9b1c8a419f1b0ed7536a49a9d9aa89b30d4a18cbfb66d903472745f7c5536ba`.
+Held PUT log: `64d3001cdabb400d758e71df5512f012412500cacd20227bd2cace362f9d1e10`.
+Held GET log: `d328f18eceba64a53e74fda2ca3ace5218f9093c7834a91eea6d56a878287c64`.
 
 **Mounted release progresses behind a scrub pin.** On Linux KVM the
 predecessor parked a 22-object plan on an actual scrub pin and stranded a
