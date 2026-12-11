@@ -169,6 +169,16 @@ is a negative control for the non-writable path; it requires unchanged
 member bytes and recovery of the predecessor. No arm demonstrates a
 physical power cut or sustained native writes.
 
+Use `--profile ordinary-native-write-prefix` to reconstruct the prepared
+append and first-selector states on separate copies of the cut image.
+The fixture restores only the exact predecessor selector bytes. Native
+writable attach must refuse both without changing the member; after
+refusal the lower writer claim must be available again. In the next
+step, ublk must read the predecessor if both normal selectors are old,
+or the successor if the first normal selector points to the new birth.
+This tests cold selection from precise media states, not a cut during
+publication.
+
 To reproduce the native indexed-height refusal, run `--profile
 native-height-refusal`. It seeds a shallow index through ublk, attempts
 an in-capacity write past the old index span through the native block

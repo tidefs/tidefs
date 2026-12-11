@@ -32190,12 +32190,28 @@ assumes the carrier's byte and durable-barrier observations. Manifests
 `d487a17aefd6596f19856dd6afadd2468172b4a3fa254ddab78e6b7f0798cc0f`;
 formal `91250d756c7bc6d7a9dc77ac1afc495726612eccfdc5186f17d6105f71bca23d`.
 
-The next ordinary native gate is interrupted publication before the
-acknowledgment: verify the exact selected predecessor or successor and
-that ambiguous authority cannot start another write. The writer is still
-restricted to one aligned write per clean takeover; sustained writes,
-retirement and space reuse, full property/shape coverage, physical power
-loss and performance have not passed this gate.
+The offline install of `833cfa7cf` repeated the clean handback, actual
+VM cut, both read-only controls and the canonical write handback.
+Package evidence SHA-256:
+`3de65824b0fd6bc8e623c0c43704c1a8fcffaf0d91627f128834eb968b659a54`.
+The broader Store run passed 1,374 tests and reproduced the three known
+failures; a rerun with those three excluded and all 106 Pool runtime
+library tests passed on `833cfa7cf`.
+
+The separately archived prefix harness `b4966b1b0` used the installed
+`833cfa7cf` runtime. It reconstructed two persistent states from the real
+native writer's append and witness, restoring only the exact old normal
+selectors. Native writable attach refused both without changing media or
+leaking custody. Fresh ublk recovered all 2,048 predecessor pages when
+both normal copies were old, and all successor pages after the first
+normal copy changed. Prefix manifest SHA-256:
+`8bfd52798fbd3bfe04c522f23d04da5232dec864cad90c1a9bac12f163a9fc0b`.
+
+This is not an in-flight cut. The remaining failure control injects a
+lower write or barrier error before acknowledgment and checks fence and
+cold recovery. The writer still accepts only one aligned write per clean
+takeover. Sustained writes, retirement and space reuse, full property and
+shape coverage, physical power loss and performance remain unverified.
 
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader
