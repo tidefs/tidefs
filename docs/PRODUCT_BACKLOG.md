@@ -1593,6 +1593,13 @@ Control and fixed log SHA-256:
 `922929eda026a773d3f3908ccdf80bb9d8150735c6407f31d92226bc41ad6724` and
 `984364d02004e5c860239e3a2f605afe33725965313adf0a5443ca6cac98ef18`.
 
+**Taken — live-packs delivery agent, a partially staged read-only follow plan.**
+After one sealed pack, make the auxiliary ext4 tier read-only before the
+next create. Follow must preserve the exact prefix and complete the same
+view after write access returns, without publishing or uploading a partial
+view. Cover local and signed S3 on the original ublk attachment. No change
+to quota-driven withdrawal, unlink retry, or mirror authority.
+
 **Mirrored follow resumes after a read-only auxiliary tier.**
 The old ublk worker stopped after its first unnamed pack create failed
 with `EROFS`. The new worker backs off and retries only in follow mode
