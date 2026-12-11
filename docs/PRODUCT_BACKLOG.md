@@ -7273,6 +7273,16 @@ recovery diagnostics are unchanged.
 | Installed `tidefs-storage-node` | `66cc2e3a9707d7c608731cfd9c23e6b705c14eb54de1d776f5f2dbd64f5e42e2` |
 | Installed daemon TCP check | `ae0b5b660a710c7adc8a58b9ca7e8cee01578f40e4db600090a634204f7a63fc` |
 
+**Taken — session six, live integrity-check must verify raw selectors.**
+The installed ordinary Linux FUSE mirror reported `pass: true` after all
+three canonical receipt selectors disappeared from one member. The live
+verifier reads the filesystem selected in memory, not those member copies.
+Require fresh exact selector observations for the writable or read-only
+mounted owner before returning a clean report. Reuse Store selector rules;
+do not repair, fence, pick an older root, or change cold recovery. Check live
+refusal, exact unchanged read-only media, restoration and fresh reopen. This
+is not the developer raw-slot diagnostic or a full-Pool scrub.
+
 **Open — recovery probe disagrees with a successful reopen.** The
 `invalid_transaction_manifest_makes_newer_root_candidate_unselectable`
 fixture retains its committed file and excludes the unselected raw
