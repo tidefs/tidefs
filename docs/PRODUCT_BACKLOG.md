@@ -2000,6 +2000,29 @@ passed both checks on Linux `7.0.0-44-generic`:
 | Block learner | `d97cb1d1c9b8cb5cbe9eea2b9008c7c1f80f6b72651e0e7ca5d31a633bb8b995` |
 | Block learner switch trace | `7fd48efd67b58a2aa3d00bfe5f1cdc01c57c1a51d9dd994c2df1f8e6d98a6931` |
 
+### Timed `generic/001` on the shipped lookup build
+
+The default install from `tidefs/tidefs@bb681ef02926c76809ad8ce0a185a4dc40b6be2e`
+passed the pinned xfstests `generic/001` row, the independent copy check,
+and clean close in three alternating pairs against ext4 RAID1. Each arm
+used two fresh thick 1 GiB loop members on the same stock Linux
+`7.0.0-44-generic` host. TideFS used its ordinary Writeback FUSE mount.
+
+| Backend | Row plus filesystem drain, seconds | Median |
+| --- | --- | --- |
+| TideFS mirror | 37.159, 37.072, 37.066 | 37.072 s |
+| ext4 RAID1 | 7.070, 6.112, 6.409 | 6.409 s |
+
+TideFS took **5.784×** the ext4 RAID1 median, above the **1.25×** limit.
+TideFS clean close took another 8.776–9.479 s, recorded separately from
+row and drain. This stock kernel did not forward `SYNCFS` to TideFS;
+the timing is diagnostic, not a comparison of equal durability. The
+separate forwarding-kernel run also missed the performance limit.
+Neither result qualifies local FUSE or closes the copy and rename work.
+
+Series log SHA-256:
+`584cfb05a934413811f613e94712db2d173771c22c3326fa707023834da44efc`.
+
 ### Where the mirrored FUSE copy chain spends time
 
 A separate stock-kernel trace of the installed `87f53f6c` binary used the
