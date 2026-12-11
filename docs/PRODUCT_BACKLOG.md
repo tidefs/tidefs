@@ -11051,9 +11051,20 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
-**Taken — snajpagent, pace failed soft reclaim retries on raw singletons.**
-Keep idle and pressure retirement unchanged. Check sustained recycle and
-exact recovery, not just lower sync latency in the paced case.
+**Raw singletons space out failed soft reclaim walks.**
+After a bounded foreground walk defers, the dataset skips the next seven
+eligible foreground attempts. Idle, hard-pressure and explicit drains
+ignore the counter. Newly promoted trim debt still persists before the
+call returns; neither a skipped nor a partial walk authorizes deletion.
+
+In three interleaved runs per arm of the 96-overwrite fixture, the median
+of run p95 `fsync` fell from 40.27 ms to 33.97 ms. The same-host OpenZFS
+reference measured 6.49 ms. Paced rates were 14.32, 14.83 and 23.95 MiB/s
+respectively. All nine runs verified exact live and snapshot data. Both
+TideFS builds also recycled raw space without idle waits on 64 and
+256 MiB members and recovered exact data after owner loss. This spaces
+out failed work; it does not make an incomplete walk finish or establish
+performance parity. Mounted rebake remains disabled.
 
 **Soft reclaim retries the protection walk without reaching retirement.**
 On the Linux paced singleton fixture, executable stack traces from
