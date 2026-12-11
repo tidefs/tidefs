@@ -24,8 +24,9 @@ other requests' progress, not the kernel's behavior when the device
 itself is stalled.
 
 The candidate is not ready to ship. The reserve still supports only two
-one-use slots; no cross-Pool mounted capacity, range reuse, shared
-mounted reads, or matched OpenZFS performance is claimed.
+one-use slots. The [cross-Pool trial](MOUNTED-SHARED-WRITE-WIDTH.md) uses
+the same write path; range reuse, shared mounted reads, and matched
+OpenZFS performance remain open.
 
 | Item | Revision or SHA-256 |
 | --- | --- |

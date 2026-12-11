@@ -6481,10 +6481,13 @@ before release. The earlier rename `EIO` came after the test watchdog
 killed the provider, not during a rename commit. See the [paired Linux
 trials](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#namespace-control).
 
-**Taken — snajpagent, write capacity across mounted Pools:** compare
-one and two provider write workers with the same held body and two
-ordinary Linux mounts in separate Pool processes. Verify selection and
-reopen on disposable singletons. No shared mounted reads or runtime changes.
+**Write capacity across mounted Pools, private:** with two provider
+write workers, a different mounted Pool synced, exported and cold-reopened
+before the first Pool's body barrier was released. With one worker, its
+write reached FUSE but waited for the member. Takeover of the dead first
+owner still refused until the provider stopped. See the [paired Linux
+trials](../validation/performance/hosted-singleton/MOUNTED-SHARED-WRITE-WIDTH.md).
+Mounted reads used the native path; this did not qualify shared read routing.
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
