@@ -902,7 +902,22 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
     fi
     if [ "$mode" = read-warm-minority ]; then
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
-        if [ "$host_ram" != none ]; then
+        if [ "$peer_cache_slots" != none ]; then
+            cluster_outcome=bypassed
+            [ "$peer_cache_slots" = 0 ] || cluster_outcome=allowed
+            grep -Fxq "cluster block attach-reader: cache cluster admission $cluster_outcome" /holder.log ||
+                { cat /holder.log; fail 'wrong committed cache admission'; }
+            exec 4<>/run/tidefs/cache-ram/slot-0
+            if [ "$peer_cache_slots" = 0 ]; then
+                ! grep -Fq 'cache host admission' /holder.log || fail 'zero cluster budget tried the host slot'
+                consumer hold-cache-slot || fail 'zero cluster budget held the host slot'
+            else
+                grep -Fxq 'cluster block attach-reader: cache host admission reserved' /holder.log || fail 'reader lacks host reservation'
+                consumer check-cache-slot-held || fail 'reader did not hold the host slot'
+            fi
+            exec 4>&-
+            echo "CUT-CLUSTER-RAM $cluster_outcome"
+        elif [ "$host_ram" != none ]; then
             outcome=reserved
             case "$host_ram" in full|peer-full|fuse-first|fuse-bound-policy|fuse-bound-runtime|bind-slot) outcome=bypassed;; esac
             grep -Fxq "cluster block attach-reader: cache host admission $outcome" /holder.log || {
@@ -915,6 +930,9 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             fuse-*|bind-slot|peer-*) read_sweep=direct-sweep; read_one=direct-one; read_path=/dev/ublkb0;;
             *) read_sweep=read-sweep; read_one=read-one; read_path=$socket;;
         esac
+        if [ "$peer_cache_slots" != none ]; then
+            read_sweep=direct-sweep; read_one=direct-one; read_path=/dev/ublkb0
+        fi
         if [ "$host_ram" = peer-last ]; then
             consumer last-peer-cell-held "$slot_file" || fail 'reader did not take the final peer RAM cell'
         fi

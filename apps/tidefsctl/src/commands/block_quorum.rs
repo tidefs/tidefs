@@ -2,7 +2,7 @@
 //! The holder never imports Pool media. Its sole consumer endpoint owns a
 //! verified direct ublk descriptor, and a clean device close alone is not a return.
 use super::super::quorum_holder::{
-    acquire, acquire_reader, paired_gids, return_grant, routing_error, wait_for_handoff,
+    acquire, acquire_managed_reader, paired_gids, return_grant, routing_error, wait_for_handoff,
 };
 use crate::commands::cluster::quorum::{block_deployment::HolderArgs, read_der};
 use serde::Deserialize;
@@ -154,7 +154,12 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
     let result = (|| {
         rt.block_on(owner.discover());
         let (client, holder) = owner.start()?;
-        let (first, offer) = rt.block_on(acquire_reader(&client, &holder, &stop))?;
+        let budget = client.peer_cache_slots();
+        let wants_cache = budget.is_some_and(|n| n != 0) && config.cache_frames != Some(0);
+        let (first, offer, charged) = rt.block_on(acquire_managed_reader(&client, &holder, &stop, wants_cache))?;
+        if budget.is_some() {
+            eprintln!("cluster block attach-reader: cache cluster admission {}", if charged { "allowed" } else { "bypassed" });
+        }
         // The device pin can retire after kernel and provider drain, but a
         // return must not let another holder spend this cache allowance yet.
         let (residency, _) = holder
@@ -188,14 +193,19 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
             }
         });
         if admission.is_ok() {
-            reservation = (config.cache_frames != Some(0))
+            // The cluster allowance is conservative: this grant stays charged
+            // until committed return even if the host cannot retain anything.
+            reservation = (config.cache_frames != Some(0) && (budget.is_none() || charged))
                 .then(|| PeerReadReservation::on_host(offer.scope.pool, offer.scope.dataset));
+            let retain = reservation.as_ref().is_some_and(|admission| {
+                if budget.is_some() { admission.is_reserved() } else { admission.permits_retention() }
+            });
+            if !retain {
+                cache.set_frame_limit(0).map_err(|error| {
+                    io::Error::other(format!("cache admission: {error:?}"))
+                })?;
+            }
             if let Some(admission) = &reservation {
-                if !admission.permits_retention() {
-                    cache.set_frame_limit(0).map_err(|error| {
-                        io::Error::other(format!("cache admission: {error:?}"))
-                    })?;
-                }
                 eprintln!(
                     "cluster block attach-reader: cache host admission {}",
                     admission.status()

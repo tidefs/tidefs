@@ -133,6 +133,15 @@ pub(super) async fn acquire_reader(
     holder: &Holder,
     stop: &AtomicBool,
 ) -> io::Result<(u64, GrantOffer)> {
+    acquire_managed_reader(client, holder, stop, false).await.map(|(id, grant, _)| (id, grant))
+}
+
+pub(super) async fn acquire_managed_reader(
+    client: &Client,
+    holder: &Holder,
+    stop: &AtomicBool,
+    cache: bool,
+) -> io::Result<(u64, GrantOffer, bool)> {
     const LIMIT: Duration = Duration::from_secs(12);
     const POLL: Duration = Duration::from_millis(100);
     match timeout(LIMIT, async {
@@ -143,7 +152,17 @@ pub(super) async fn acquire_reader(
                     "reader grant unconfirmed after interrupt; no device attached",
                 ));
             }
-            match acquire(client, holder, Access::Read, 1).await {
+            let decision = if cache {
+                route(client, 1, async |id| client.try_acquire_cached_reader(id, holder, Nz::MIN).await)
+                    .await.and_then(|(id, (grant, charged))| match grant {
+                        TryGrant::Granted(offer) => Ok((id, offer, charged)),
+                        TryGrant::Busy => Err(io::Error::new(io::ErrorKind::WouldBlock, "reader grant busy; no device attached")),
+                        TryGrant::Stale => Err(io::Error::other("reader activation is stale; no device attached")),
+                    })
+            } else {
+                acquire(client, holder, Access::Read, 1).await.map(|(id, grant)| (id, grant, false))
+            };
+            match decision {
                 Err(e) if routing_error(&e) => sleep(POLL).await,
                 decision => return decision,
             }
