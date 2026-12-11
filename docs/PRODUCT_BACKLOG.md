@@ -9077,6 +9077,17 @@ trial reduced requests, but still verified the whole selected queue on
 every commit. Matched run log SHA-256:
 `78f92b749ed9ac9962b5930927c4690891e984b2c7710e939f04241cb64bc6bc`.
 
+**Taken — session eight, bounded validation batches for selected reclaim pages.**
+Try bounded, ordered batches of fresh predecessor-page verification for the
+ordinary raw singleton mounted commit. Reuse the raw member's checked read
+view. Keep strict receipt observations before and after each payload,
+parent digest and length validation, and the first serial error. Unsupported
+rows keep their existing serial authority. Do not change the format,
+selector, barriers, or product error and corruption boundaries. Check the
+actual damaged-page refusal and default Linux source prefix after owner loss.
+This does not claim mirror or erasure reads, a new cache, wider pages,
+reclaim deltas, physical retirement, or full-archive parity.
+
 **Reclaim freeze and fold contract, design only.**
 [The reclaim design](design/foreground-storage-redesign.md#keep-reclaim-debt-in-the-selected-commit)
 and `ReclaimDebtFold.v` check ordered replacement, bounded admission,
