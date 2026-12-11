@@ -4086,8 +4086,8 @@ impl RawNamedRetirement<'_> {
         if self.pool.has_single_raw_checkpoint_inventory() {
             self.pool.select_raw_checkpoint_retirement(Some(self.canonical), named, latest, files, permits_file_payload)
         } else {
-            // Mirror named retirement is restricted to standalone volume
-            // owners; it is not permission to consume a mounted file queue.
+            // Named mirror retirement has no authority to consume a file
+            // queue, regardless of which owner drives the inventory.
             if latest.is_some() || !files.is_empty() {
                 return Ok((0, Vec::new()));
             }
