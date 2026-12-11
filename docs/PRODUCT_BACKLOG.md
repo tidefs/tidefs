@@ -20106,6 +20106,18 @@ fund the pending file without borrowing from another inode or the control
 reserve. Session three retains the raw placement and cut checks. Keep the
 prototype off `master`; the pinned copy gate has not passed.
 
+**Taken — session three, compact bank sizing at the post-move cut.**
+The captured layout's former bank has only 311,296 aligned staging bytes;
+the next inventory needs 315,392. The exact planner refused the real
+layout. Changing only the inventory charge in replay to 311,296, with
+the 8,371,328-byte control reserve unchanged, lets the intermediate
+selection leave a direct successor with a 135,168-byte body hole. It moves
+170 retained frames totaling 166,214 bytes on the successor, not on the
+intermediate selection. This is a geometry replay, not mounted progress.
+Session three will combine bounded-width inventory encoding with the
+private refill planner and check real selector cuts. Session five retains
+the mounted publication closure and sustained and pinned-copy trials.
+
 **Private paired refill — keep exact byte gaps in the initial search.**
 `3d2db7b31` supplies the exact predecessor-free bytes to the copy packer
 at both placements. The append candidates and inventory banks still use
