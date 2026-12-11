@@ -1388,6 +1388,13 @@ pub(crate) struct MemberReadPlan {
 }
 
 impl MemberReadPlan {
+    pub(crate) const MIN_DETACHED_BYTES: usize = 128 * 1024;
+
+    pub(crate) fn detached_request_shape(offset: u64, len: usize) -> bool {
+        (256 * 1024..=1024 * 1024).contains(&len)
+            || (len == Self::MIN_DETACHED_BYTES && offset % len as u64 == 0)
+    }
+
     pub(crate) fn prepare(
         reader: &MountedContentReadAuthority<'_>,
         layout: &ContentLayout,
@@ -1418,10 +1425,15 @@ impl MemberReadPlan {
         offset: u64,
         len: usize,
     ) -> Result<Option<Self>> {
-        let len = record.size.saturating_sub(offset).min(len as u64) as usize;
-        if !(256 * 1024..=1024 * 1024).contains(&len) {
+        let clipped = record.size.saturating_sub(offset).min(len as u64) as usize;
+        let short = len == Self::MIN_DETACHED_BYTES;
+        if !Self::detached_request_shape(offset, len)
+            || (short && clipped != len)
+            || (!short && clipped < 256 * 1024)
+        {
             return Ok(None);
         }
+        let len = clipped;
         let key = keyspace.scope(content_object_key_for_version(inode_id, record.data_version));
         let Some(bytes) = reader.read_metadata(key)? else {
             return Ok(None);
@@ -1429,6 +1441,9 @@ impl MemberReadPlan {
         let Some(manifest) = decode_detached_manifest_window(inode_id, record, &bytes, offset, len)? else {
             return Ok(None);
         };
+        if short && manifest.chunk_size as usize != len {
+            return Ok(None);
+        }
         Self::prepare_window(manifest, keyspace, inode_id, offset, len, |keys| reader.prepare(keys))
     }
 

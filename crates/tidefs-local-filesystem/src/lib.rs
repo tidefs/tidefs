@@ -2771,7 +2771,7 @@ impl SharedPoolDatasetOwner {
             }
         }
         let Ok(Some(record)) = Self::member_read_record(&owner, inode) else { return; };
-        if record.size < 256 * 1024 {
+        if record.size < MemberReadPlan::MIN_DETACHED_BYTES as u64 {
             return;
         }
         let Ok(Some(source)) = owner.store.pool().detached_member_source() else { return; };
@@ -2807,7 +2807,7 @@ impl SharedPoolDatasetOwner {
         offset: u64,
         len: usize,
     ) -> Result<Option<Vec<u8>>> {
-        if !self.attached || !(256 * 1024..=1024 * 1024).contains(&len) {
+        if !self.attached || !MemberReadPlan::detached_request_shape(offset, len) {
             return Ok(None);
         }
         let (view, reader) = {

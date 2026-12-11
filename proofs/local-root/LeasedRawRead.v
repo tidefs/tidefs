@@ -83,6 +83,15 @@ Proof.
   - clear E. induction (Nat.min (eof - offset) requested); simpl; constructor; auto.
 Qed.
 
+(* A shorter read is eligible only when it is a complete, aligned chunk of
+   the verified layout. The selected row cannot cover either neighbor. *)
+Theorem aligned_read_stays_in_one_chunk grain index offset bytes :
+  0 < grain -> bytes = grain ->
+  index * grain <= offset < index * grain + bytes -> offset / grain = index.
+Proof.
+  intros G -> H. symmetry. apply Nat.div_unique with (r := offset - index * grain); nia.
+Qed.
+
 (* One atomic word selects the pin state and the physical generation. An
    owner-selected lease is exclusive; detached readers share at most two
    slots. A reuse step requires an empty pin state. *)
