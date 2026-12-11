@@ -33,3 +33,6 @@ need separate tests. No product runtime changed.
 | Linux `tidefsctl` | `23b0f129196037a05bc3012ec4b0a76fff62e590242ee03d21e3575b68e22fbe` |
 | Linux provider | `3577a896ae78d941f2ccd50b764ad50d2468fa3aec7b7a760eeccaede694dc8c` |
 | Retained log manifest | `2afe9957d6531b77c0329e94ecf16d1b684c6074e5f92eb4f27f24628e147da1` |
+
+The [append-frame follow-up](MOUNTED-APPEND-PROVIDER-READ.md) covers
+data written by ordinary singleton append without the detached slots.
