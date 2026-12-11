@@ -6441,6 +6441,11 @@ reached FUSE but waited for the member. See the [Linux trial and limits](../vali
 Concurrent rename and chmod still need investigation; mounted provider
 reads and general allocation are not qualified here.
 
+**Taken — snajpagent, private provider namespace interference:** isolate
+why mounted rename returns `EIO` with a detached raw body pending. Test
+only disposable singleton media and the private provider path; do not
+change ordinary mounted rename or reclaim authority.
+
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
 A pre-opened writer waited in the kernel privilege check and a fresh open
