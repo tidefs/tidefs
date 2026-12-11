@@ -4,8 +4,8 @@ set -eu
 umask 077
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 case ${1-}:${2-}:${3-} in
-    /*:/*:|/*:/*:race|/*:/*:growth-refusal|/*:/*:growth-refusal-new-root|/*:/*:growth-retry|/*:/*:growth-retry-stale|/*:/*:reuse|/*:/*:reuse-short|/*:/*:reuse-boundary|/*:/*:removed-pack|/*:/*:selective-pressure|/*:/*:selective-pressure-s3|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync|/*:/*:detach-missing|/*:/*:detach-refused|/*:/*:live-refusal-detach|/*:/*:unlink-refusal-detach|/*:/*:retire-header|/*:/*:retire-header-refusal|/*:/*:retire-header-s3|/*:/*:link-sync|/*:/*:link-sync-s3|/*:/*:link-readback-s3|/*:/*:shared-project|/*:/*:shared-contract|/*:/*:layered|/*:/*:quota-identity|/*:/*:hard-limits|/*:/*:busy-directory|/*:/*:anonymous-stage|/*:/*:readonly-tier|/*:/*:readonly-tier-s3|/*:/*:wait-interrupt|/*:/*:wait-interrupt-s3|/*:/*:readonly-unlink|/*:/*:readonly-unlink-s3|/*:/*:readonly-prefix|/*:/*:readonly-prefix-s3|/*:/*:readonly-prefix-stale-s3|/*:/*:verified-payload-s3|/*:/*:mirror-overflow-s3|/*:/*:mirror-stop-put|/*:/*:mirror-stop-get|/*:/*:mirror-stale-put|/*:/*:mirror-stale-get|/*:/*:canonical-slot-reuse|/*:/*:pack-start-refusal) ;;
-    *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|growth-refusal|growth-refusal-new-root|growth-retry|growth-retry-stale|reuse|reuse-short|reuse-boundary|removed-pack|selective-pressure|selective-pressure-s3|reuse-damaged|full|link-space|mirror-capacity|retire-sync|detach-missing|detach-refused|live-refusal-detach|unlink-refusal-detach|retire-header|retire-header-refusal|retire-header-s3|link-sync|link-sync-s3|link-readback-s3|shared-project|shared-contract|layered|quota-identity|hard-limits|busy-directory|anonymous-stage|readonly-tier|readonly-tier-s3|wait-interrupt|wait-interrupt-s3|readonly-unlink|readonly-unlink-s3|readonly-prefix|readonly-prefix-s3|readonly-prefix-stale-s3|verified-payload-s3|mirror-overflow-s3|mirror-stop-put|mirror-stop-get|mirror-stale-put|mirror-stale-get|canonical-slot-reuse|pack-start-refusal]' >&2; exit 2;;
+    /*:/*:|/*:/*:race|/*:/*:growth-refusal|/*:/*:growth-refusal-new-root|/*:/*:growth-retry|/*:/*:growth-retry-stale|/*:/*:reuse|/*:/*:reuse-short|/*:/*:reuse-boundary|/*:/*:removed-pack|/*:/*:selective-pressure|/*:/*:selective-pressure-s3|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync|/*:/*:detach-missing|/*:/*:detach-refused|/*:/*:live-refusal-detach|/*:/*:unlink-refusal-detach|/*:/*:retire-header|/*:/*:retire-header-refusal|/*:/*:retire-header-s3|/*:/*:link-sync|/*:/*:link-sync-s3|/*:/*:link-readback-s3|/*:/*:shared-project|/*:/*:shared-contract|/*:/*:layered|/*:/*:quota-identity|/*:/*:hard-limits|/*:/*:quota-owner|/*:/*:busy-directory|/*:/*:anonymous-stage|/*:/*:readonly-tier|/*:/*:readonly-tier-s3|/*:/*:wait-interrupt|/*:/*:wait-interrupt-s3|/*:/*:readonly-unlink|/*:/*:readonly-unlink-s3|/*:/*:readonly-prefix|/*:/*:readonly-prefix-s3|/*:/*:readonly-prefix-stale-s3|/*:/*:verified-payload-s3|/*:/*:mirror-overflow-s3|/*:/*:mirror-stop-put|/*:/*:mirror-stop-get|/*:/*:mirror-stale-put|/*:/*:mirror-stale-get|/*:/*:canonical-slot-reuse|/*:/*:pack-start-refusal) ;;
+    *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|growth-refusal|growth-refusal-new-root|growth-retry|growth-retry-stale|reuse|reuse-short|reuse-boundary|removed-pack|selective-pressure|selective-pressure-s3|reuse-damaged|full|link-space|mirror-capacity|retire-sync|detach-missing|detach-refused|live-refusal-detach|unlink-refusal-detach|retire-header|retire-header-refusal|retire-header-s3|link-sync|link-sync-s3|link-readback-s3|shared-project|shared-contract|layered|quota-identity|hard-limits|quota-owner|busy-directory|anonymous-stage|readonly-tier|readonly-tier-s3|wait-interrupt|wait-interrupt-s3|readonly-unlink|readonly-unlink-s3|readonly-prefix|readonly-prefix-s3|readonly-prefix-stale-s3|verified-payload-s3|mirror-overflow-s3|mirror-stop-put|mirror-stop-get|mirror-stale-put|mirror-stale-get|canonical-slot-reuse|pack-start-refusal]' >&2; exit 2;;
 esac
 test "${TIDEFS_TEST_ISOLATED_UBLK-}" = 1
 test "$(id -u)" = 0
@@ -34,7 +34,7 @@ trap cleanup EXIT
 truncate -s 64M "$root/tier.img"
 case ${3-} in full) reserved=0;; *) reserved=5;; esac
 case ${3-} in
-    layered|quota-identity|hard-limits) types=grpquota:prjquota; options=loop,grpquota,prjquota;;
+    layered|quota-identity|hard-limits|quota-owner) types=grpquota:prjquota; options=loop,grpquota,prjquota;;
     *) types=prjquota; options=loop,prjquota;;
 esac
 mkfs.ext4 -F -b 4096 -m "$reserved" -O quota,project -E "quotatype=$types" "$root/tier.img"
@@ -56,11 +56,11 @@ if [ "${3-}" = shared-project ] || [ "${3-}" = anonymous-stage ] || [ "${3-}" = 
     "$root/quota" "$dev" 21 "$shared_kib"
 else
     chattr -p 22 +P "$tier/b"
-    case ${3-} in reuse|reuse-boundary|full|link-space|detach-missing|detach-refused) left_kib=40;; reuse-damaged) left_kib=52;; reuse-short|removed-pack|selective-pressure|selective-pressure-s3|readonly-prefix*|live-refusal-detach|unlink-refusal-detach) left_kib=28;; *) left_kib=16;; esac
+    case ${3-} in quota-owner) left_kib=20;; reuse|reuse-boundary|full|link-space|detach-missing|detach-refused) left_kib=40;; reuse-damaged) left_kib=52;; reuse-short|removed-pack|selective-pressure|selective-pressure-s3|readonly-prefix*|live-refusal-detach|unlink-refusal-detach) left_kib=28;; *) left_kib=16;; esac
     "$root/quota" "$dev" 21 "$left_kib"
     "$root/quota" "$dev" 22 40
 fi
-if [ "${3-}" = layered ] || [ "${3-}" = quota-identity ] || [ "${3-}" = hard-limits ]; then
+if [ "${3-}" = layered ] || [ "${3-}" = quota-identity ] || [ "${3-}" = hard-limits ] || [ "${3-}" = quota-owner ]; then
     chgrp 24601 "$tier/a" "$tier/b"
     chmod g+s "$tier/a" "$tier/b"
     "$root/quota" --group "$dev" 24601 32

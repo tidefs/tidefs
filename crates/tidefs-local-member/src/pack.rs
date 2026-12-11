@@ -110,6 +110,50 @@ impl PackQuotaIdentity {
     }
 }
 
+#[cfg(target_os = "linux")]
+struct QuotaOwnerMarker {
+    bytes: [u8; 96],
+    len: usize,
+}
+
+#[cfg(target_os = "linux")]
+impl QuotaOwnerMarker {
+    fn bytes(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn quota_owner(dir: &File) -> Result<Option<QuotaOwnerMarker>, Error> {
+    let mut bytes = [0; 96];
+    match rustix::fs::fgetxattr(dir, "user.tidefs.pack-quota-owner", &mut bytes[..]) {
+        Ok(len) => Ok(Some(QuotaOwnerMarker { bytes, len })),
+        Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => Ok(None),
+        Err(error) => Err(io::Error::other(format!("cannot read auxiliary pack quota owner: {error}")).into()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn quota_owner_value(pool: [u8; 16], volume: [u8; 16], quota: PackQuotaIdentity) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(96);
+    out.push_str("v1:");
+    for id in [pool, volume] {
+        for byte in id {
+            write!(&mut out, "{byte:02x}").expect("writing to String cannot fail");
+        }
+        out.push(':');
+    }
+    write!(&mut out, "{}:{}", quota.project, quota.group).expect("writing to String cannot fail");
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn quota_owner_mismatch() -> Error {
+    io::Error::new(io::ErrorKind::PermissionDenied,
+        "auxiliary pack quota owner mismatch: expected the requested Pool, volume and explicit quota IDs").into()
+}
+
 fn is_capacity_error(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(libc::EDQUOT | libc::ENOSPC))
 }
@@ -251,26 +295,57 @@ fn payload<'a>(frame: &FrameRef, bytes: &'a [u8]) -> &'a [u8] {
 
 impl PackDirectory {
     pub fn open(path: &Path) -> Result<Self, Error> {
-        let f = Self::lock_directory(path, true)?;
-        Ok(Self {
-            dir: f,
+        let dir = Self::lock_directory(path, true)?;
+        #[cfg(target_os = "linux")]
+        if quota_owner(&dir)?.is_some() {
+            return Err(quota_owner_mismatch());
+        }
+        Ok(Self::from_locked(dir))
+    }
+
+    fn from_locked(dir: File) -> Self {
+        Self {
+            dir,
             pending: Arc::default(),
             reaper: Mutex::new(()),
             pid: std::process::id(),
             #[cfg(target_os = "linux")]
             quota: None,
-        })
+        }
     }
-    /// Validate IDs and optional hard limits on the locked directory inode.
+
+    /// Check the marked owner, quota IDs and optional ceilings on the same
+    /// locked directory FD used for all subsequent pack allocations.
     #[cfg(target_os = "linux")]
-    pub fn open_with_quota_identity(
+    pub fn open_for_volume(
         path: &Path,
-        expected: PackQuotaIdentity,
+        pool: [u8; 16],
+        volume: [u8; 16],
+        identity: Option<PackQuotaIdentity>,
         ceilings: Option<PackQuotaCeilings>,
+        require_owner: bool,
     ) -> Result<Self, Error> {
-        let mut store = Self::open(path)?;
-        expected.check(&store.dir, true)?;
+        let dir = Self::lock_directory(path, true)?;
+        match quota_owner(&dir)? {
+            Some(marker) => {
+                let expected = identity.ok_or_else(quota_owner_mismatch)?;
+                if marker.bytes() != quota_owner_value(pool, volume, expected).as_bytes() {
+                    return Err(quota_owner_mismatch());
+                }
+            }
+            None if require_owner => {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied,
+                    "auxiliary pack quota owner marker required").into());
+            }
+            None => (),
+        }
+        let mut store = Self::from_locked(dir);
+        if let Some(expected) = identity {
+            expected.check(&store.dir, true)?;
+        }
         if let Some(ceilings) = ceilings {
+            let expected = identity.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput,
+                "auxiliary pack hard ceilings require a quota identity"))?;
             let (project, group) = tidefs_linux_fsverity::quota::hard_block_limits(
                 &store.dir, expected.project.get(), expected.group.get(),
             ).map_err(|e| io::Error::other(format!("cannot verify auxiliary pack hard quotas: {e}")))?;
@@ -281,7 +356,7 @@ impl PackDirectory {
                 )).into());
             }
         }
-        store.quota = Some(expected);
+        store.quota = identity;
         Ok(store)
     }
     pub(super) fn lock_directory(path: &Path, exclusive: bool) -> Result<File, Error> {

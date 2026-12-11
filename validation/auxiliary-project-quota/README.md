@@ -249,6 +249,45 @@ members reopen with exact bytes.
 This is a local quota and recovery test. It does not qualify physical
 NVMe performance, other backing filesystems, or cluster-wide accounting.
 
+## Bind a pack directory to one volume
+
+With the pack worker stopped, set the owner marker on the pack directory:
+
+```sh
+setfattr -n user.tidefs.pack-quota-owner \
+  -v "v1:$POOL_ID:$VOLUME_ID:$PROJECT_ID:$GROUP_ID" "$PACK_DIR"
+```
+
+Use the canonical Pool and volume IDs as 32 lowercase hexadecimal digits
+each. Use nonzero decimal project and group IDs without leading zeros.
+Pass the same quota IDs to `--pack-quota-identity PROJECT:GROUP` and add
+`--require-pack-quota-owner` to reject a missing marker. To check the
+enforced ceilings as well, pass `--pack-quota-max-kib`.
+
+TideFS reads the marker from the locked directory inode before it opens
+the member. A marked directory requires matching IDs even if you omit
+`--require-pack-quota-owner`. An unmarked directory remains compatible
+unless you require the marker. Renaming a directory preserves its marker;
+a replacement directory does not inherit it. Allow for the marker's disk
+charge when provisioning quotas. It used 4 KiB in the ext4 test.
+
+Keep the directory and marker under operator custody. This check prevents
+accidental reuse by another volume. It does not protect against a user who
+can replace the marker, reserve a project ID exclusively on the whole
+filesystem, or restrict older TideFS binaries that do not check the marker.
+
+Append `quota-owner` to run the Linux ublk test. An unmarked directory
+first accepted another Pool using the same quota IDs. After marking,
+it refused that Pool, another volume in the original Pool, and a missing
+or mismatched quota identity. It also refused oversized or unknown
+marker formats. The rightful volume still served verified pack reads
+after a rename, and both authoritative members reopened with exact bytes.
+
+| Artifact on Linux `7.0.0-44-generic` | SHA-256 |
+| --- | --- |
+| CLI | `fb59a25c9c1907b519963952e1110d27b298937aae9d7b0f1d7606457dd6c866` |
+| Owner marker and inode rename log | `a0693f49697516992a61334d6966224ab8f2cd7bfa183e2ff3261affbdd45d95` |
+
 ## Lower a live shared project limit
 
 Append `shared-contract` to start with a 32 KiB ext4 project limit shared

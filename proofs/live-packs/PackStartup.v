@@ -61,3 +61,27 @@ Proof. intros ->. apply refused_attach_cannot_stage_or_mirror. Qed.
 
 Print Assumptions strict_admission_needs_both_observed_hard_limits.
 Print Assumptions rejected_hard_quota_cannot_release_worker.
+
+(* Equality represents the exact bytes for the same Pool, volume and
+   quota IDs. A read or decoding error never becomes an absent marker. *)
+Inductive owner_observation := Absent | Matching | Different | Unreadable.
+
+Definition quota_owner_admission required observed :=
+  match observed with
+  | Absent => negb required
+  | Matching => true
+  | Different | Unreadable => false
+  end.
+
+Theorem required_quota_owner_matches observed :
+  quota_owner_admission true observed = true -> observed = Matching.
+Proof. destruct observed; simpl; congruence. Qed.
+
+Theorem omitting_requirement_does_not_bypass_a_different_owner c :
+  can_stage (observe c (observe
+    (if quota_owner_admission false Different then Starting else Refused)
+    Waiting)) = false.
+Proof. apply refused_attach_cannot_stage_or_mirror. Qed.
+
+Print Assumptions required_quota_owner_matches.
+Print Assumptions omitting_requirement_does_not_bypass_a_different_owner.

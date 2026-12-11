@@ -13918,10 +13918,14 @@ the control without the last check linked it. Both live devices served
 exact bytes, and both members reopened exactly in the checked run.
 The identity option alone does not verify active limits.
 
-**Taken — Pool cache delivery:** refuse a marked auxiliary quota directory
-when its exact Pool, volume, or quota IDs differ from the requested
-canonical ublk attachment. Check the locked directory before opening
-the member. No automatic enrollment or quota changes.
+**Dataset binding for local auxiliary quotas.** Linux canonical ublk
+checks the [owner marker on the locked pack directory](../validation/auxiliary-project-quota/#bind-a-pack-directory-to-one-volume)
+before opening the member. A different Pool, volume, or quota identity
+cannot copy into a marked directory by omitting the require flag. The
+Linux ext4 test verified that the marker follows a renamed inode and that
+strict admission rejects an unmarked replacement. Both members reopened
+with exact data. This does not enroll directories, authenticate against
+an operator who can change the marker, or enforce quotas across nodes.
 
 **Strict local pack admission:** `--pack-quota-max-kib PROJECT_KIB:GROUP_KIB`
 also requires enforced, nonzero hard block limits at or below both

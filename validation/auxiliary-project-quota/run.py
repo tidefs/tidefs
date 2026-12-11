@@ -58,6 +58,7 @@ CONTRACT = sys.argv[4:] == ['shared-contract']
 LAYERED = sys.argv[4:] == ['layered']
 IDENTITY = sys.argv[4:] == ['quota-identity']
 HARD_LIMITS = sys.argv[4:] == ['hard-limits']
+QUOTA_OWNER = sys.argv[4:] == ['quota-owner']
 BUSY = sys.argv[4:] == ['busy-directory']
 ANONYMOUS = sys.argv[4:] == ['anonymous-stage']
 READONLY_S3 = sys.argv[4:] == ['readonly-tier-s3']
@@ -71,7 +72,7 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
-assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, BUSY,
+assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, QUOTA_OWNER, BUSY,
                                ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -131,7 +132,7 @@ class Volume:
     def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None,
                  mirror=(), retire_gate=None, pack_dir=None, stage_gate=None, create_trace=None,
                  link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False, keep_link_sync=False, mirror_read_gate=None, link_readback=False, stop_timeout=20,
-                 quota_identity=None, stage_release=None, quota_max_kib=None):
+                 quota_identity=None, stage_release=None, quota_max_kib=None, require_quota_owner=False):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -144,6 +145,8 @@ class Volume:
             args += ['--pack-quota-identity', quota_identity]
         if quota_max_kib is not None:
             args += ['--pack-quota-max-kib', quota_max_kib]
+        if require_quota_owner:
+            args += ['--require-pack-quota-owner']
         if readonly:
             args += ['--read-only']
         if link_trace is not None:
@@ -591,6 +594,82 @@ def hard_limits(left, right):
           'identity-only stayed compatible', flush=True)
     layered_quota(left, right, strict=True)
     assert set(slots.iterdir()) == before
+
+
+def quota_owner(left, right):
+    name = 'user.tidefs.pack-quota-owner'
+    identity = '21:24601'
+    owner = f'v1:{left.target.replace("/", ":")}:{identity}'.encode()
+    quota_args = ('--pack-quota-identity', identity, '--pack-quota-max-kib', '20:32')
+    required = ('--require-pack-quota-owner',)
+    slots = Path('/sys/class/ublk-char')
+    same_pool_target = left.pool + '/' + '05' * 16
+    left.offline('volume', 'create', same_pool_target, '--size', '16384')
+
+    def refuse(volume, target, directory, options, reason):
+        before = hashlib.sha256(volume.image.read_bytes()).digest()
+        found = set(slots.iterdir())
+        files = set(directory.iterdir())
+        charge = project_charge(21)
+        child = sp.run([CLI, 'block', 'attach', target, *volume.common, '--pack-follow',
+                        '--pack-copy-dir', directory, '--pack-bytes', '12288', *options],
+                       stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=15)
+        assert child.returncode != 0 and reason in child.stdout, child.stdout
+        assert set(slots.iterdir()) == found and set(directory.iterdir()) == files
+        assert project_charge(21) == charge and hashlib.sha256(volume.image.read_bytes()).digest() == before
+        print(child.stdout.strip(), flush=True)
+
+    denied = 'auxiliary pack quota owner mismatch'
+    directory = left.directory
+    refuse(left, left.target, directory, quota_args + required, 'auxiliary pack quota owner marker required')
+    # Without a marker, the same IDs and limits legitimately verify even
+    # when another Pool uses this directory. This is the compatibility arm.
+    with right.attached('unmarked-borrow', follow=True, pack_dir=directory,
+                        quota_identity=identity, quota_max_kib='20:32') as (disk, _):
+        pack = until(lambda: next(iter(left.packs()), None), lambda: 'no pack in unmarked directory')
+        assert_pack_reads(pack, disk, 0x32)
+    assert not left.packs() and project_charge(21) == (20, BLOCK)
+
+    os.setxattr(directory, name, owner, flags=os.XATTR_CREATE)
+    assert project_charge(21) == (20, 2 * BLOCK), project_charge(21)
+    with left.attached('marked-owner', follow=True, quota_identity=identity,
+                       quota_max_kib='20:32', require_quota_owner=True) as (disk, _):
+        installed(left, disk, 0x21)
+        assert project_charge(21) == (20, 5 * BLOCK), project_charge(21)
+    assert not left.packs() and os.getxattr(directory, name) == owner
+    refuse(right, right.target, directory, quota_args + required, denied)
+    refuse(right, right.target, directory, quota_args, denied)
+    refuse(left, same_pool_target, directory, quota_args, denied)
+    refuse(left, left.target, directory, (), denied)
+    refuse(left, left.target, directory, ('--pack-quota-identity', '22:24601'), denied)
+    os.setxattr(directory, name, b'x' * 97, flags=os.XATTR_REPLACE)
+    refuse(left, left.target, directory, quota_args, 'cannot read auxiliary pack quota owner')
+    os.setxattr(directory, name, b'v2:' + owner[3:], flags=os.XATTR_REPLACE)
+    refuse(left, left.target, directory, quota_args, denied)
+    os.setxattr(directory, name, owner, flags=os.XATTR_REPLACE)
+
+    # Moving the directory inode does not remove its owner. A new inode
+    # created at the original path does not satisfy strict admission.
+    moved = directory.with_name('moved')
+    inode = directory.stat().st_ino
+    directory.rename(moved)
+    directory.mkdir(mode=0o700)
+    try:
+        refuse(left, left.target, directory, quota_args + required, 'auxiliary pack quota owner marker required')
+        refuse(right, right.target, moved, quota_args, denied)
+        assert moved.stat().st_ino == inode and os.getxattr(moved, name) == owner
+        with left.attached('marked-renamed', follow=True, pack_dir=moved, quota_identity=identity,
+                           quota_max_kib='20:32', require_quota_owner=True) as (disk, _):
+            pack = until(lambda: next(iter(moved.glob('*.tpack')), None), lambda: 'no pack after directory rename')
+            assert_pack_reads(pack, disk, 0x21)
+    finally:
+        directory.rmdir()
+        moved.rename(directory)
+    for volume, value in ((left, 0x21), (right, 0x32)):
+        with volume.attached('quota-owner-cold', readonly=True) as (disk, _):
+            exact(disk, value)
+    print('PASS: marked directory followed the inode, refused other Pool and volume, '
+          'and kept both members exact on reopen', flush=True)
 
 
 def quota_identity(left, right):
@@ -2318,6 +2397,10 @@ if LAYERED:
 
 if HARD_LIMITS:
     hard_limits(left, right)
+    sys.exit(0)
+
+if QUOTA_OWNER:
+    quota_owner(left, right)
     sys.exit(0)
 
 if IDENTITY:

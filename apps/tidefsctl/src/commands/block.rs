@@ -63,6 +63,10 @@ pub struct CanonicalAttachOptions {
     #[cfg(target_os = "linux")]
     #[arg(long, requires = "pack_quota_identity", value_name = "PROJECT_KIB:GROUP_KIB", value_parser = pack_quota_max_kib)]
     pack_quota_max_kib: Option<tidefs_local_member::PackQuotaCeilings>,
+    /// Require the pack directory to be marked for this Pool, volume and quota identity.
+    #[cfg(target_os = "linux")]
+    #[arg(long, requires = "pack_quota_identity")]
+    require_pack_quota_owner: bool,
     /// Maximum bytes per new pack including its 4 KiB header (8 KiB..16 MiB).
     #[arg(long, requires = "pack_copy_dir")]
     pack_bytes: Option<tidefs_vfs_engine::ByteSize>,
@@ -484,6 +488,11 @@ fn attach_canonical(
     }
     let (p, v) = target.split_once('/').ok_or("expected POOL_ID/VOLUME_ID")?;
     use super::pool::canonical_id as id;
+    let (pool_id, member_id, volume_id) = (id(p)?, id(member)?, id(v)?);
+    #[cfg(target_os = "linux")]
+    let require_pack_quota_owner = canonical.require_pack_quota_owner;
+    #[cfg(not(target_os = "linux"))]
+    let require_pack_quota_owner = false;
     use daemon::storage_backend::CanonicalVolumeBackend;
     use tidefs_block_volume_adapter_daemon as daemon;
     // Refuse an invalid destination or target before taking over the member.
@@ -514,18 +523,16 @@ fn attach_canonical(
         .map(|(path, n)| {
             let target = tidefs_local_member::PackTarget::from_bytes(n)?;
             #[cfg(target_os = "linux")]
-            let directory = match canonical.pack_quota_identity {
-                Some(expected) => tidefs_local_member::PackDirectory::open_with_quota_identity(
-                    path, expected, canonical.pack_quota_max_kib,
-                ),
-                None => tidefs_local_member::PackDirectory::open(path),
-            };
+            let directory = tidefs_local_member::PackDirectory::open_for_volume(
+                path, pool_id, volume_id, canonical.pack_quota_identity,
+                canonical.pack_quota_max_kib, require_pack_quota_owner,
+            );
             #[cfg(not(target_os = "linux"))]
             let directory = tidefs_local_member::PackDirectory::open(path);
             match directory {
                 Ok(dir) => Ok(Some((Arc::new(dir), target))),
                 Err(tidefs_local_member::Error::MemberBusy)
-                    if canonical.pack_follow && mirror.is_none() =>
+                    if canonical.pack_follow && mirror.is_none() && !require_pack_quota_owner =>
                 {
                     eprintln!("auxiliary pack directory busy: {}; pack copying disabled for this attachment", path.display());
                     Ok(None)
@@ -544,7 +551,6 @@ fn attach_canonical(
             CanonicalVolumeBackend::open_with_pack(path, pool, member, volume, root, authority)
         }
     };
-    let (pool_id, member_id, volume_id) = (id(p)?, id(member)?, id(v)?);
     daemon::ublk_control_open::check_fixed_export_host().map_err(|e| e.to_string())?;
     // Reserve the pressure worker under admission; it and any later pack worker
     // must inherit the sigwait mask so process-wide TERM drains the device.
