@@ -19625,6 +19625,11 @@ restored header. Damage to one body frame still left its neighbor usable.
 The exact-sector retry on combined read failure also passed. This does
 not establish a latency or throughput improvement.
 
+**Taken — Pool cache delivery:** avoid repeated opens of the same missing
+receipt-backed auxiliary pack within one canonical ublk read. Check the
+verified member fallback and reopening the exact pack on a fresh request.
+Do not change body failure handling or add a cross-request negative cache.
+
 Combining the first auxiliary pack header and body span cut pack reads
 from 8–9 to 5–6 per sampled 128 KiB canonical ublk request. Member reads
 were unchanged. Short opening transfers retried through the checked
