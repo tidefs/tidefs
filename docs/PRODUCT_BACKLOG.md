@@ -383,6 +383,11 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
+**Taken — live-packs delivery agent, inherited bank stage and a free slot.**
+After owner loss, keep an unrelated inherited stage untouched while
+allowing a verified relocation into a different empty bank slot. Keep
+exact inherited promotion, current retained pins and the existing barriers.
+
 **An authoritative bank can retry a different pack width at the same root.**
 The writer compares the requested header with the one it prepared. An
 unchanged request retries the existing stage. A different header can retire
