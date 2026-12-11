@@ -304,6 +304,16 @@ reads its unchanged pack. The test kills the first owner after observing
 live reuse, then separately checks exact member data and the saved snapshot.
 It injects the directory-sync error, not the kernel's allocation accounting.
 
+## Stop a stalled mirror transfer during clean ublk shutdown
+
+Run `mirror-stop-put` and `mirror-stop-get`. The loopback server holds the
+response to a real curl request after receiving the signed pack body or
+its subsequent GET. The original ublk descriptor still accepts a synced
+write. Clean shutdown must reap the curl child within three seconds,
+without crediting an unverified object. Stopping during PUT must not
+start a GET. With the endpoint stopped, separate cold attaches verify
+the live and snapshot bytes while the sibling remains open.
+
 ## Recover all failed packs after a signed gateway outage
 
 Run `mirror-overflow-s3` with `TIDEFS_TEST_VERSITYGW`. With no listener at
