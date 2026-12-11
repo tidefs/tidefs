@@ -27041,6 +27041,15 @@ scripts, trace and summary:
 `~/qa-bootstrap/replayable-ext4-926a/phase-runs/evidence.tar.gz` (SHA-256
 `a6406c2ffab7ccf598dcb6d9b8960afa204c0aee7f7dd10aad5195ea5a41a4f0`).
 
+**Taken — live-packs delivery agent, cold canonical redo payload reads.**
+On a replayable member with exact matching redo headers, test whether an
+isolated `EIO` reading the arena or the backup payload prevents recovery
+from an exact surviving copy. Require fresh-guest cold ublk recovery,
+byte-exact live and snapshot reads, and refusal when no complete copy
+survives. Keep live writer checks, native admission, and the format
+unchanged. This does not claim named Pool replay, intent-slot repair,
+or improved performance.
+
 **Replayable ublk does not close the timed ext4 gate.**
 On installed `c2e6327fd2dd` (Linux `7.0.0-44-generic`), ext4 ran the
 pinned `generic/263` and `generic/647` directly on a 64 MiB replayable
