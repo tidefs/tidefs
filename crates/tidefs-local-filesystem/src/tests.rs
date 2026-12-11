@@ -978,10 +978,18 @@ fn detached_aligned_growth_with_two_old_chunks_refuses_stale_image() {
     let short = [left, right, (far + g / 8, 3 * g / 8)];
     assert_eq!(range(far + g / 2, short), Some((0, 2, (5 * g / 2) as u64)));
     assert_eq!(range(far + g / 2 + 1, short), None);
+    let two_new = [left, right, (far + g / 8, 11 * g / 8)];
+    assert_eq!(range(far + 3 * g / 2, two_new), Some((0, 2, (7 * g / 2) as u64)));
+    let separated = [left, right, (far + g / 8, g / 4), (far + 3 * g + g / 4, g / 4)];
+    assert_eq!(partial_chunk_pair(g as u32, eof as u64, (far + 7 * g / 2) as u64,
+        separated.into_iter().map(|(start, len)| (start as u64, len))),
+        Some((0, 2, (7 * g / 2) as u64)));
     assert_eq!(range(far + 2 * g, [left, right, (far, 2 * g)]), None);
     check_detached_overwrite_is_rejected_after_an_overlapping_write(eof, &[left, right, (far, g)]);
     check_detached_overwrite_is_rejected_after_an_overlapping_write(eof, &[left, right, (far, g / 2)]);
     check_detached_overwrite_is_rejected_after_an_overlapping_write(eof, &short);
+    check_detached_overwrite_is_rejected_after_an_overlapping_write(eof, &two_new);
+    check_detached_overwrite_is_rejected_after_an_overlapping_write(eof, &separated);
 }
 
 #[test]

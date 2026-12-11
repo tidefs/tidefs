@@ -57,7 +57,8 @@ DISJOINT_EXTENSIONS = ("extend-disjoint", "extend-disjoint-partial")
 MIXED_EXTENSIONS = ("extend-mixed", "extend-mixed-partial", "extend-mixed-two-partial",
                     "extend-mixed-same-chunk", "extend-mixed-three-patches", "extend-mixed-three-split",
                     "extend-mixed-full-before-partial", "extend-mixed-partial-before-full",
-                    "extend-mixed-paired-full", "extend-mixed-paired-wide", "extend-mixed-paired-prefix-gap")
+                    "extend-mixed-paired-full", "extend-mixed-paired-wide", "extend-mixed-paired-prefix-gap",
+                    "extend-mixed-paired-two-new", "extend-mixed-paired-two-new-separated")
 MIXED_NEW_EXTENTS = ("extend-mixed-new-shared", "extend-mixed-new-separated", "extend-mixed-new-wide")
 ALIGNED_CROSSINGS = ("extend-aligned-crossing", "extend-aligned-crossing-earlier",
                      "extend-aligned-crossing-with-patch", "extend-aligned-crossing-with-prior-chunk")
@@ -231,12 +232,15 @@ def extension(shape):
         return [(start, CHILD[start:]), tail]
     if shape in MIXED_EXTENSIONS:
         if shape.startswith("extend-mixed-paired-"):
-            length = (256 if shape.endswith("-wide") else 128) << 10
+            old = [(16 << 10, CHILD[16 << 10:32 << 10]), (272 << 10, CHILD[272 << 10:288 << 10])]
+            if shape.endswith("-two-new-separated"):
+                return [*old, (EXTENSION_START, CHILD[:32 << 10]),
+                        (EXTENSION_START + (400 << 10), CHILD[16 << 10:64 << 10])]
+            length = (256 if shape.endswith("-wide") else 192 if shape.endswith("-two-new") else 128) << 10
             start = (16 << 10) if shape.endswith("-prefix-gap") else 0
             if start:
                 length = 64 << 10
-            return [(16 << 10, CHILD[16 << 10:32 << 10]), (272 << 10, CHILD[272 << 10:288 << 10]),
-                    (EXTENSION_START + start, CHILD[start:length])]
+            return [*old, (EXTENSION_START + start, CHILD[start:length])]
         if shape == "extend-mixed-full-before-partial":
             return [(0, CHILD[:128 << 10]), (160 << 10, CHILD[160 << 10:192 << 10]), tail]
         if shape == "extend-mixed-partial-before-full":
@@ -733,6 +737,10 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                         hole_start = EXTENSION_START + ((256 if shape == "extend-mixed-new-wide" else 128) << 10)
                         assert os.lseek(f.fileno(), EXTENSION_START, os.SEEK_HOLE) == hole_start
                         assert os.lseek(f.fileno(), hole_start, os.SEEK_DATA) == 4 << 20
+                    if shape == "extend-mixed-paired-two-new-separated":
+                        hole_start = EXTENSION_START + (128 << 10)
+                        assert os.lseek(f.fileno(), EXTENSION_START, os.SEEK_HOLE) == hole_start
+                        assert os.lseek(f.fileno(), hole_start, os.SEEK_DATA) == EXTENSION_START + (384 << 10)
             elif shape in OVERWRITES:
                 expected = bytearray(previous)
                 for start, data in overwrite(shape):

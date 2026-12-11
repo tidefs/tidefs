@@ -197,7 +197,12 @@ manifest hold.
 `extend-mixed-paired-full` patches two old chunks and supplies one full new
 chunk after an untouched gap. Compare `serial` on the baseline and `overlap`
 on the candidate with `--manifest-gate first`. The `-wide` case adds a fourth
-touched chunk and still waits. `extend-mixed-paired-prefix-gap` leaves the
+touched chunk, reaches the 512 KiB preparation limit, and still waits.
+`extend-mixed-paired-two-new` and `extend-mixed-paired-two-new-separated`
+fit four chunks below the limit because the last chunk is short. Use
+`serial` on the baseline and `overlap` on the candidate. The separated
+case checks that the gap between the new chunks stays sparse.
+`extend-mixed-paired-prefix-gap` leaves the
 new chunk's prefix unwritten. Use `serial` on the baseline and `overlap` on
 the candidate. Reopen checks exact bytes, including the zero prefix, and
 the hole before the new chunk.
