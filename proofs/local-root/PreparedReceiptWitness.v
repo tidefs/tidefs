@@ -1,0 +1,173 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Bool.
+
+(* Authenticated choices for two adjacent generations in one member. The
+   witness occupies a third disjoint sector. Observations cannot manufacture
+   another valid choice. Missing includes unreadable and torn writes. The
+   concrete opener must still check member identity, generation and birth. *)
+Inductive copy := Missing | Old | New.
+Inductive decision := KeepOld | SelectNew | Refuse.
+
+Definition chosen a b witness :=
+  match a, b with
+  | New, _ | _, New => SelectNew
+  | Old, _ | _, Old => KeepOld
+  | Missing, Missing =>
+      match witness with
+      | Missing => Refuse | Old => KeepOld | New => SelectNew
+      end
+  end.
+
+Definition check_read (available : decision) (old_exact new_exact : bool) :=
+  match available with
+  | KeepOld => if old_exact then KeepOld else Refuse
+  | SelectNew => if new_exact then SelectNew else Refuse
+  | Refuse => Refuse
+  end.
+
+Definition recover a b witness old_exact new_exact :=
+  check_read (chosen a b witness) old_exact new_exact.
+
+(* Before activation writes, the two selected copies are stable. A new
+   witness may precede the prepare barrier or even the prepared body. One
+   independent old-copy loss cannot turn an append into a publication. *)
+Theorem prepare_does_not_select witness new_exact :
+  recover Old Old witness true new_exact = KeepOld /\
+  recover Missing Old witness true new_exact = KeepOld /\
+  recover Old Missing witness true new_exact = KeepOld.
+Proof. repeat split. Qed.
+
+(* Activation may tear either or both selected sectors. Retained old
+   copies can keep the predecessor, but after the first barrier the
+   new witness survives even if both activation writes tear. With exact
+   old and new preparations, a crash in this phase need not refuse. *)
+Theorem activation_cut_keeps_an_exact_choice a b :
+  recover a b New true true <> Refuse.
+Proof. now destruct a, b. Qed.
+
+Theorem both_activation_writes_torn_recover_verified_prepare old_exact :
+  recover Missing Missing New old_exact true = SelectNew /\
+  recover Missing Missing New old_exact false = Refuse.
+Proof. split; reflexivity. Qed.
+
+Theorem authenticated_new_normal_copy_never_falls_back a witness old_exact :
+  recover New a witness old_exact false = Refuse /\
+  recover a New witness old_exact false = Refuse.
+Proof. now destruct a. Qed.
+
+(* Ack requires the new witness, both selected copies, and the post-barrier
+   readbacks. Loss erases copies but does not restore authenticated old
+   sectors. Erasing every witness gives refusal, not a stale checkpoint. *)
+Definition after_loss lost := if lost : bool then Missing else New.
+
+Theorem after_ack_never_reopen_old lost_a lost_b lost_witness old_exact new_exact :
+  recover (after_loss lost_a) (after_loss lost_b) (after_loss lost_witness)
+    old_exact new_exact <> KeepOld.
+Proof. now destruct lost_a, lost_b, lost_witness, new_exact. Qed.
+
+Theorem after_ack_any_surviving_choice_selects_exact_successor lost_a lost_b lost_witness old_exact :
+  negb (lost_a && lost_b && lost_witness) = true ->
+  recover (after_loss lost_a) (after_loss lost_b) (after_loss lost_witness)
+    old_exact true = SelectNew.
+Proof. now destruct lost_a, lost_b, lost_witness. Qed.
+
+Theorem after_ack_loss_of_all_choices_refuses old_exact new_exact :
+  recover Missing Missing Missing old_exact new_exact = Refuse.
+Proof. reflexivity. Qed.
+
+(* Before phase two, a new choice takes effect only at the retained
+   selector pair, not in this certificate. The owner must see an exact,
+   durable prepare on both members before issuing either activation. *)
+Definition may_activate seal_a seal_b exact_a exact_b witness_a witness_b :=
+  seal_a && seal_b && exact_a && exact_b && witness_a && witness_b.
+
+Theorem any_activation_requires_both_durable_prefixes and_witness_a and_witness_b sa sb ea eb :
+  may_activate sa sb ea eb and_witness_a and_witness_b = true ->
+  sa = true /\ sb = true /\ ea = true /\ eb = true /\
+  and_witness_a = true /\ and_witness_b = true.
+Proof.
+  unfold may_activate. intros H.
+  apply andb_true_iff in H as [H WB].
+  apply andb_true_iff in H as [H WA].
+  apply andb_true_iff in H as [H EB].
+  apply andb_true_iff in H as [H EA].
+  apply andb_true_iff in H as [SA SB].
+  repeat split; assumption.
+Qed.
+
+(* A surviving member can decide using its own three choices. When both
+   members are present, an activation anywhere requires the exact same
+   successor (or exact prepared successor and parent) across the roster. *)
+Definition roster (left right : decision) (same_successor left_exact right_exact : bool) :=
+  match left, right with
+  | Refuse, _ | _, Refuse => Refuse
+  | KeepOld, KeepOld => KeepOld
+  | _, _ => if same_successor && left_exact && right_exact then SelectNew else Refuse
+  end.
+
+Theorem lost_lagging_prepare_refuses right same left_exact :
+  roster SelectNew right same left_exact false = Refuse.
+Proof. destruct right; unfold roster; now rewrite ?andb_false_r. Qed.
+
+Theorem torn_activation_with_exact_peer_parent_recovers :
+  roster (recover Missing Missing New true true) KeepOld true true true = SelectNew.
+Proof. reflexivity. Qed.
+
+(* State the limits: dual unrelated selector loss during preparation
+   looks like two torn selector writes after preparation. In both cases
+   an exact new prepare is sufficient for recovery, not proof of an ack.
+   If stale authenticated sectors can reappear, no recovery rule over
+   these three observations distinguishes prepare from such rollback. *)
+Theorem no_witness_means_no_choice_during_a_double_tear old_exact new_exact :
+  recover Missing Missing Missing old_exact new_exact = Refuse.
+Proof. reflexivity. Qed.
+
+(* A successful path that leaves an old witness cannot safely use it for
+   double loss. All activation callers must update the witness, not only
+   the bounded caller that can combine its write with the prepare sync. *)
+Theorem old_witness_cannot_be_reused_after_ack old_exact :
+  recover Missing Missing Old old_exact true =
+    if old_exact then KeepOld else Refuse.
+Proof. reflexivity. Qed.
+
+(* If recovery has only the witness, a repair changes no witness sector
+   and writes only the exact choice it already recovered and authenticated. *)
+Inductive repaired := RepairTorn | RepairExact.
+Definition repaired_copy repair :=
+  match repair with RepairTorn => Missing | RepairExact => New end.
+
+Theorem interrupted_repair_from_exact_witness first second :
+  recover (repaired_copy first) (repaired_copy second) New true true = SelectNew.
+Proof. now destruct first, second. Qed.
+
+(* Neither the witness nor the ordinary copies alone justify an ack. The
+   bounded publisher reads the witness after prepare and again after the
+   next barrier, just as it verifies both newly written selection copies. *)
+Definition may_ack prepared next_synced new_a new_b new_witness :=
+  prepared && next_synced && new_a && new_b && new_witness.
+
+Theorem ack_needs_the_new_witness_and_both_selectors p sync a b w :
+  may_ack p sync a b w = true -> p = true /\ sync = true /\
+    a = true /\ b = true /\ w = true.
+Proof.
+  unfold may_ack; intros H.
+  apply andb_true_iff in H as [H W].
+  apply andb_true_iff in H as [H B].
+  apply andb_true_iff in H as [H A].
+  apply andb_true_iff in H as [P S].
+  repeat split; assumption.
+Qed.
+
+Print Assumptions prepare_does_not_select.
+Print Assumptions activation_cut_keeps_an_exact_choice.
+Print Assumptions both_activation_writes_torn_recover_verified_prepare.
+Print Assumptions authenticated_new_normal_copy_never_falls_back.
+Print Assumptions after_ack_never_reopen_old.
+Print Assumptions after_ack_any_surviving_choice_selects_exact_successor.
+Print Assumptions after_ack_loss_of_all_choices_refuses.
+Print Assumptions any_activation_requires_both_durable_prefixes.
+Print Assumptions lost_lagging_prepare_refuses.
+Print Assumptions torn_activation_with_exact_peer_parent_recovers.
+Print Assumptions old_witness_cannot_be_reused_after_ack.
+Print Assumptions interrupted_repair_from_exact_witness.
+Print Assumptions ack_needs_the_new_witness_and_both_selectors.
