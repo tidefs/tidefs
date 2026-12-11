@@ -22635,6 +22635,23 @@ add another inline retry to qualify the gate. Handoff:
 (base `4df4cbe7d`, SHA-256
 `2044722dac3007500ca0b31bf6a37e25d82469deb3eded1946bca32328c99d60`).
 
+**Taken — session three, detached canonical publication on a raw singleton.**
+The release CLI built from `ad89339d8` still reproduced the mounted refill
+failure on fresh 256 MiB Linux loop members: both profiles wrote
+257,687,552 bytes and 61 full files first, then 3,145,728 bytes and no full
+files, with 72 `ENOSPC` errors each. Neither reached cold verification.
+CLI SHA-256 `57f6565d4d11fd6c95d159ad65a67e46fd30202cab84abe505ebeb6708364a37`;
+QA archive SHA-256 `56fe30b0a14fa6ae704986b8fc016b801884356d7d0c251b1a5adb79e81a9fcc`.
+
+Test staging the complete canonical publication, not just its dependencies,
+in a verified disjoint range, and keep the existing Pool receipt selector as
+the only authority. Before selection, a fresh reader must recover the
+predecessor even if every staged byte is already durable. After selection,
+it must recover the new closure and refuse damage to it. Do not spend the
+recovery reserve or claim reuse from a fixture-assigned range. Session five
+retains mounted pricing and retry; native and mirrored paths are outside
+the first carrier trial. Do not ship a new wire layout without their readers.
+
 **Not shipped — raw replay split at ordinary file flush.** The private
 commit hook `d31739e32` reached the Store only at setup and again with
 7,821,791 (Strict) or 7,821,775 (Writeback) append bytes left, already below
