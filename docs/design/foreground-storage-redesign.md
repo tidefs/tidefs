@@ -1825,9 +1825,13 @@ may already be busy, and this policy does not reserve device bandwidth.
 Do not spawn a new thread for each offer or run inline when refused.
 Keep the permit for each issued wave until its terminal collection.
 Within the wave, keep each raw pin and buffer until its I/O completes;
-keep returned buffers charged to the job until consumed or discarded. Shutdown first
-closes admission, then discards ready results and joins cancelled work
-outside the Pool borrow.
+keep returned buffers charged to the job until consumed or discarded.
+The signed Linux fixture now runs both waves on one thread, uses the
+optional permit with a configured two-slot host roster, and polls without
+waiting for a result. It rejects a second offer even after a result is
+ready, until the supervisor collects it. This is not a mounted supervisor.
+Shutdown first closes admission, then discards ready results and joins
+cancelled work outside the Pool borrow.
 Cancellation cannot release a submitted request, undo a write, or break
 selection apart from install. If drain cannot be confirmed, keep the
 carrier fenced and do not clean-close or reopen it.

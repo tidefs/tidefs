@@ -11766,10 +11766,15 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
-**Taken — snajpagent, reuse one worker for signed rebake preparation.**
-Use a one-slot acceptance lane through completion, collection and reuse.
-Keep exact capture and staged evidence, and test a cancelled member read.
-No mounted dispatch or public command.
+**The signed rebake fixture reuses one preparation worker.**
+The same worker copies the source and validates the staged successor.
+The lane keeps the exact capture and staged attempt, and refuses another
+job until the terminal result is collected. In the Linux loop test, a
+cancelled validation held its pin at the read boundary and kept its
+optional host slot through terminal collection. Ordinary admission could
+still take the last host slot during source copy. No mounted service or
+public command uses the lane. Tested at `tidefs/tidefs@6bb7ec5c9`; run log
+SHA-256: `8098b1bb5da190215a405127a1300983b1074dd974c289e857e4c9b194e0daa3`.
 
 **The signed rebake fixture signs a one-inode delta without reloading the predecessor.**
 The worker carries the authenticated inline manifest, superblock, and
