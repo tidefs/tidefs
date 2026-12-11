@@ -25987,15 +25987,38 @@ queue and serial fallback on a clean refusal. Independent selected-page
 validation, native admission, and standalone scheduling stay with their
 owners.
 
-**Taken — session three, select raw retirement before the first serial pressure drain.**
-Try one bounded checkpoint selection at the existing full mounted singleton
-pressure turn, after persisting the exact reclaim queue and verifying every
-selectable root. Only a selected inventory may acknowledge an omitted file
-row. Clean refusal leaves the serial drain in charge; an error must not try
-a second mutation path. This does not move the ordinary append threshold or
-change the mirror, selected-page, standalone, or quiescent close paths.
-Compare the same 512 MiB Linux loop overwrite fixture, exact reopen and
-cuts before and after selection if this path is useful.
+**Not shipped — direct first raw checkpoint at the mounted singleton pressure turn.**
+On Linux `7.0.0-44-generic`, Strict FUSE did 512 synced 1 MiB overwrites
+on fresh 512 MiB tmpfs-backed loop members, with a retained 32 MiB snapshot
+and a separate 64 MiB guard file. A private trial persisted the queue and
+nominated exact unreachable pairs at the existing 85% pressure turn. The
+first projection had a 70,591,755-byte old tail and a 69,967,872-byte direct
+successor, short by 623,883 bytes for the inventory and alignment. The
+normal nonshrinking check refused it before publishing; the serial fallback
+ran all 15 batches and the later checkpoint still ran.
+
+A second trial let only the initial selection pay for its own metadata and
+aligned edges, with no pending payload, file grants, volume releases, or
+live copies and at least 16 MiB of Data headroom after reserve and stop.
+At overwrite 314 it selected 6,272 verified omissions, including 934 file
+queue rows, without copying retained payloads. One small serial batch still
+ran after that selection. In three interleaved pairs without probes, the
+unchanged `28d79eda8` and the same base with this trial measured:
+
+| Median | Unchanged | Trial |
+| --- | ---: | ---: |
+| Throughput (MiB/s) | 70.286 | 69.567 |
+| p95 write plus sync (ms) | 14.776 | 15.100 |
+| Overwrite 314 write plus sync (ms) | 515.025 | 425.554 |
+
+Overwrite 314 was still the slowest in every run. All six clean read-only
+reimports matched the live file, guard and retained snapshot. A separate
+traced trial measured 491.104 ms for that fsync, including 95.054 ms for
+filesystem protection and 76.282 ms for the raw predecessor check. No
+cut, repeated refill, or OpenZFS parity is established. The narrower
+stall did not improve sustained throughput or p95; keep the existing
+runtime. Handoff: `linux-fuse-direct-pressure.tar.gz`, SHA-256
+`f81533eb9c47f39b45cd549971dff14e3bb5633d61380871ebe0aca338952d0a`.
 
 **Taken — session three, mounted overwrite durability without per-sync root folding.**
 The remaining gap is about 20×. Test an authenticated, bounded successor
