@@ -302,6 +302,13 @@ impl CopyService {
             if self.stop.load(Ordering::Acquire) {
                 return Err(Error::WriterFenced);
             }
+            if let Some(retry) = &self.stage_retry {
+                // A new root bypasses the old deadline and fails the normal
+                // plan cut check below, dropping any stale prefix.
+                if retry.waits(o.pack_current_root()?, Instant::now()) {
+                    return Ok(r);
+                }
+            }
             // Mirroring consumes the finished local plan, including any
             // whole packs verified again for this cut.
             let reuse = if self.follow {
@@ -337,16 +344,13 @@ impl CopyService {
         if let Some(b) = batch {
             let count = b.len() as u64;
             let receipt = match b.seal() {
-                Err(error @ Error::ReadOnlyPackCreate(_))
-                    if self.follow && !plan.has_staged_prefix() =>
-                {
+                Err(error @ Error::ReadOnlyPackCreate(_)) if self.follow => {
                     let refused = plan.stamp();
                     self.stage_retry = Some(StageRetry::after_refusal(
                         self.stage_retry.as_ref(), refused, Instant::now(),
                     ));
-                    self.plan = None;
-                    // No new inode exists. Keep verified readable placements;
-                    // in particular do not attempt unlink on the read-only tier.
+                    // No new inode exists. Keep the verified prefix for this
+                    // cut, without publishing it or trying to unlink it.
                     let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
                     p.readonly_bypasses = p.readonly_bypasses.saturating_add(1);
                     p.error = Some(error.to_string());

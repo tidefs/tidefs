@@ -228,10 +228,6 @@ impl AttachedVolume {
     }
 }
 impl VolumePackPlan {
-    pub(crate) fn has_staged_prefix(&self) -> bool {
-        !self.done.is_empty()
-    }
-
     pub(crate) fn stamp(&self) -> RootStamp {
         self.cut.root
     }
