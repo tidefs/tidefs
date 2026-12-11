@@ -26608,6 +26608,12 @@ the retired record was absent. All 41 focused raw checkpoint tests passed.
 `RawCheckpointRetry.v` checks attempt history, not Rust atomics or disk
 I/O. No change to placement, admission, or the media format.
 
+**Taken — session three, retry a short pre-selection raw relocation write.**
+Partial copy writes affect only disjoint staging. Test whether the same
+writer can retry the exact checkpoint without changing the selected prefix
+or appending another record. Keep the existing fences at the prefix barrier
+and after checkpoint staging, and leave the mounted admission path unchanged.
+
 **A corrupt relocation source fences the raw writer.** On a 32 MiB Linux
 loop member, changing one retained PUT payload byte without changing its
 framing made the old writer return a checksum error but leave mutation
