@@ -264,3 +264,20 @@ Definition rustcheck c := match c with Owner=>"same"|Root=>"exact"|Volume=>"self
 Definition cut_guard := concat " && " (map rustcheck required).
 Set Printing Width 1000000.
 Redirect "pack_cut_guard" Eval vm_compute in cut_guard.
+
+(* Quota observations are taken before opening the anonymous stage and before
+   linking. The kernel owns allocation enforcement between observations. *)
+Definition seal_under_quota (strict before_open before_link : bool) :=
+  negb strict || (before_open && before_link).
+
+Theorem strict_seal_requires_both_observations before_open before_link :
+  seal_under_quota true before_open before_link = true <->
+    before_open = true /\ before_link = true.
+Proof. unfold seal_under_quota; simpl; apply andb_true_iff. Qed.
+
+Theorem legacy_seal_needs_no_quota_observation before_open before_link :
+  seal_under_quota false before_open before_link = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions strict_seal_requires_both_observations.
+Print Assumptions legacy_seal_needs_no_quota_observation.

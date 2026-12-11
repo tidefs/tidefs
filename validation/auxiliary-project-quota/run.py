@@ -58,6 +58,7 @@ CONTRACT = sys.argv[4:] == ['shared-contract']
 LAYERED = sys.argv[4:] == ['layered']
 IDENTITY = sys.argv[4:] == ['quota-identity']
 HARD_LIMITS = sys.argv[4:] == ['hard-limits']
+LIVE_HARD_LIMITS = sys.argv[4:] == ['live-hard-limits']
 QUOTA_OWNER = sys.argv[4:] == ['quota-owner']
 PAYLOAD_FAULT = sys.argv[4:] == ['payload-fault']
 BUSY = sys.argv[4:] == ['busy-directory']
@@ -73,7 +74,7 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
-assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, QUOTA_OWNER, PAYLOAD_FAULT, BUSY,
+assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, PAYLOAD_FAULT, BUSY,
                                ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -597,6 +598,76 @@ def hard_limits(left, right):
           'identity-only stayed compatible', flush=True)
     layered_quota(left, right, strict=True)
     assert set(slots.iterdir()) == before
+
+
+def live_hard_limits(left, right):
+    control = os.environ.get('TIDEFS_TEST_ATTACH_ONLY_CEILINGS') == '1'
+    policy = dict(follow=True, quota_identity='21:24601', quota_max_kib='16:32')
+    slots = set(Path('/sys/class/ublk-char').iterdir())
+
+    def limit(project_kib):
+        sp.run([ROOT / 'quota', DEVICE, '21', str(project_kib)], check=True, timeout=10)
+        assert project_charge(21)[0] == project_kib
+
+    def check_refusal(log):
+        assert 'hard quotas exceed declared ceilings: project 28/16 KiB, group 32/32 KiB' in log.read_text(), log.read_text()
+
+    staged, release = ROOT / 'quota-stage', ROOT / 'quota-release'
+    with left.attached('quota-link-drift', stage_gate=staged, stage_release=release, **policy) as (a, log):
+        seq = left.diskseq
+        try:
+            until(lambda: staged.is_file() and staged.stat().st_size != 0, log.read_text)
+            assert tuple(map(int, staged.read_text().split())) == (3 * BLOCK, 3 * BLOCK)
+            assert project_charge(21) == (16, 4 * BLOCK) and not left.packs()
+            limit(28)
+        finally:
+            release.touch()
+        if control:
+            installed(left, a, 0x21)
+        else:
+            until(lambda: project_charge(21) == (28, BLOCK), log.read_text)
+            assert not left.packs()
+        exact(a, 0x21)
+        assert left.diskseq == seq
+    if not control:
+        check_refusal(log)
+    assert project_charge(21) == (28, BLOCK) and not left.packs()
+    limit(16)
+
+    trace = ROOT / 'quota-creates'
+    with left.attached('quota-create-drift', create_trace=trace, **policy) as (a, log):
+        old = installed(left, a, 0x21)
+        seq = left.diskseq
+        tasks = Path(f'/proc/{left.pid}/task')
+        workers = [task for task in tasks.iterdir()
+                   if (task / 'comm').read_text().strip() == 'tidefs-pack-cop']
+        assert len(workers) == 1, workers
+        limit(28)
+        write(a, 0x43)
+        if control:
+            installed(left, a, 0x43, old=old)
+        else:
+            until(lambda: not workers[0].exists(), log.read_text)
+            assert not left.packs() - {old}
+        exact(a, 0x43)
+        assert left.diskseq == seq
+    if not control:
+        check_refusal(log)
+    attempts = [line for path in ROOT.glob(trace.name + '.*') for line in path.read_text().splitlines()
+                if 'O_TMPFILE' in line and str(left.directory) in line]
+    assert len(attempts) == (2 if control else 1), attempts
+    assert project_charge(21) == (28, BLOCK) and not left.packs()
+    limit(16)
+    with left.attached('quota-restored', **policy) as (a, _):
+        installed(left, a, 0x43)
+        assert project_charge(21) == (16, 4 * BLOCK)
+    for vol, value in ((left, 0x43), (right, 0x32)):
+        with vol.attached('quota-reopen', readonly=True) as (disk, _):
+            exact(disk, value)
+    assert not left.packs() and not right.packs() and set(Path('/sys/class/ublk-char').iterdir()) == slots
+    print(f'PASS: observed {len(attempts)} anonymous creates, '
+          f'{"published" if control else "discarded"} the synced stage after quota drift, '
+          'and independently reopened exact member bytes', flush=True)
 
 
 def payload_sector_fault(left, right):
@@ -2508,6 +2579,10 @@ if LAYERED:
 
 if HARD_LIMITS:
     hard_limits(left, right)
+    sys.exit(0)
+
+if LIVE_HARD_LIMITS:
+    live_hard_limits(left, right)
     sys.exit(0)
 
 if PAYLOAD_FAULT:

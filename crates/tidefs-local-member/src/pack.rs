@@ -74,6 +74,8 @@ pub struct PackDirectory {
     pid: u32,
     #[cfg(target_os = "linux")]
     quota: Option<PackQuotaIdentity>,
+    #[cfg(target_os = "linux")]
+    quota_ceilings: Option<PackQuotaCeilings>,
 }
 
 /// Expected Linux quota identities, not a declaration of active limits.
@@ -84,7 +86,7 @@ pub struct PackQuotaIdentity {
     pub group: std::num::NonZeroU32,
 }
 
-/// Maximum operator-approved quota limits, in KiB, at pack admission.
+/// Maximum operator-approved quota limits, in KiB, for pack staging and publication.
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug)]
 pub struct PackQuotaCeilings {
@@ -311,6 +313,8 @@ impl PackDirectory {
             pid: std::process::id(),
             #[cfg(target_os = "linux")]
             quota: None,
+            #[cfg(target_os = "linux")]
+            quota_ceilings: None,
         }
     }
 
@@ -340,14 +344,22 @@ impl PackDirectory {
             None => (),
         }
         let mut store = Self::from_locked(dir);
-        if let Some(expected) = identity {
-            expected.check(&store.dir, true)?;
+        store.quota = identity;
+        store.quota_ceilings = ceilings;
+        store.check_directory_quota()?;
+        Ok(store)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn check_directory_quota(&self) -> Result<(), Error> {
+        if let Some(expected) = self.quota {
+            expected.check(&self.dir, true)?;
         }
-        if let Some(ceilings) = ceilings {
-            let expected = identity.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput,
+        if let Some(ceilings) = self.quota_ceilings {
+            let expected = self.quota.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput,
                 "auxiliary pack hard ceilings require a quota identity"))?;
             let (project, group) = tidefs_linux_fsverity::quota::hard_block_limits(
-                &store.dir, expected.project.get(), expected.group.get(),
+                &self.dir, expected.project.get(), expected.group.get(),
             ).map_err(|e| io::Error::other(format!("cannot verify auxiliary pack hard quotas: {e}")))?;
             if project > ceilings.project.get() || group > ceilings.group.get() {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!(
@@ -356,9 +368,9 @@ impl PackDirectory {
                 )).into());
             }
         }
-        store.quota = identity;
-        Ok(store)
+        Ok(())
     }
+
     pub(super) fn lock_directory(path: &Path, exclusive: bool) -> Result<File, Error> {
         let f = OpenOptions::new()
             .read(true)
@@ -404,9 +416,7 @@ impl PackDirectory {
         let h = crate::pack_header::encode(pool, nonce, frames)?;
         let id = PackId(*blake3::hash(&h).as_bytes());
         #[cfg(target_os = "linux")]
-        if let Some(expected) = self.quota {
-            expected.check(&self.dir, true)?;
-        }
+        self.check_directory_quota()?;
         // On Linux an interrupted prepare must not leave a named partial
         // object that no subsequent directory session can safely retire.
         #[cfg(target_os = "linux")]
@@ -452,9 +462,7 @@ impl PackDirectory {
                     #[cfg(target_os = "linux")]
                     {
                         use rustix::fs::{linkat, AtFlags, CWD};
-                        if let Some(expected) = self.quota {
-                            expected.check(&self.dir, true)?;
-                        }
+                        self.check_directory_quota()?;
                         use std::os::fd::AsRawFd;
                         // Open the same inode read-only before linking. If this
                         // fails, no name needs cleanup. The writable stage never

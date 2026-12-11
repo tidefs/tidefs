@@ -59,7 +59,7 @@ pub struct CanonicalAttachOptions {
     #[cfg(target_os = "linux")]
     #[arg(long, requires = "pack_copy_dir", value_name = "PROJECT:GROUP", value_parser = pack_quota_identity)]
     pack_quota_identity: Option<tidefs_local_member::PackQuotaIdentity>,
-    /// Require active hard block limits at or below these project and group ceilings in KiB.
+    /// Check active hard block limits at attach, before staging, and before linking (KiB).
     #[cfg(target_os = "linux")]
     #[arg(long, requires = "pack_quota_identity", value_name = "PROJECT_KIB:GROUP_KIB", value_parser = pack_quota_max_kib)]
     pack_quota_max_kib: Option<tidefs_local_member::PackQuotaCeilings>,

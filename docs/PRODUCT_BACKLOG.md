@@ -13844,10 +13844,14 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
-**Taken — Pool cache delivery, auxiliary hard quotas:** check strict Linux
-ublk pack ceilings before staging and linking a new pack. Verify that a
-persistent quota change stops new copies without disrupting member reads.
-This does not claim live quota provisioning or fencing of administrative changes.
+**Shipped — recheck auxiliary hard quotas before creating or linking a pack.**
+On Linux ublk with ext4 quotas, raising the project limit from 16 to 28 KiB
+after anonymous staging caused TideFS to discard the synced pack without
+linking it. Raising the limit before a later staging attempt prevented a
+new inode. The attach-only control allowed both. The mounted volume still
+read and wrote exact data; after restoring the quota, a fresh attachment
+installed a verified pack. The checks do not fence concurrent quota edits
+or qualify physical NVMe or cluster-wide accounting.
 
 Three [sustained warm-read pairs](../validation/standalone-zvol-read/) each
 checked 65,536 exact 4 KiB reads per carrier. Standalone named ublk ran at

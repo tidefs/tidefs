@@ -224,11 +224,12 @@ block limits at or below their respective ceilings. If the kernel cannot
 report the quota state or limits, strict admission fails. An attachment
 without the new option still uses the existing identity checks, if requested.
 
-The check runs at attachment, not on reads or pack writes. The kernel
-enforces limits during allocation. TideFS does not set quotas or protect
-against concurrent administrative changes. Keep the directory under
-operator custody and stop the pack worker before changing quota identities,
-raising limits, or disabling enforcement.
+TideFS checks the limits at attachment, before creating an anonymous pack,
+and again before linking the synced pack. A failed check stops that copy
+worker, not the mounted volume. The kernel enforces quotas during
+allocation. These observations do not make a quota change atomic with
+allocation or linking. Stop the pack worker before changing quota
+identities, raising limits, or disabling enforcement.
 
 Append `hard-limits` to run the check on Linux with an ext4 scratch tier.
 The test verifies that excessive, unset, and accounting-only limits prevent
@@ -239,6 +240,13 @@ project capacity free. Both devices serve exact reads. The unlinked pack
 stays charged until its last descriptor closes, after which the second
 device installs a verified pack without a write or reattachment. Both
 members reopen with exact bytes.
+
+Append `live-hard-limits` to raise a 16 KiB project hard limit to 28 KiB
+after the anonymous pack has synced, then repeat before the next staging
+attempt. The synced pack must stay unnamed and release its charge. The
+next staging attempt must fail before creating an inode. Both cases check
+exact reads on the original device, and a fresh attachment can build a
+verified pack after you restore the original limit.
 
 | Artifact on Linux `7.0.0-44-generic` | SHA-256 |
 | --- | --- |
