@@ -608,6 +608,29 @@ for the bypassed reader. The reserved reader's return took 1.91 and
 later writer progress. Different source routes and variable timing make
 this a diagnostic, not a cache-on/off comparison or Ceph qualification.
 
+### Reuse local peer RAM after reader process loss
+
+Add `--peer-ram-process-loss` to `--same-dataset-peer-ram` instead of
+`--peer-ram-timing`. The fixture captures the warm reader's quorum grant,
+kills its process with `SIGKILL`, and checks that no return checkpoint
+exists. After a voter restart, a separately enrolled reader must get the
+same node allowance. The already bypassed reader must continue fetching
+exact bytes without keeping a cache.
+
+On Linux `7.0.0-44-generic` with software RXE and the optimized build from
+`tidefs/tidefs@ec6a51a26`, the successor used 32/2 RoCEv2 packets cold and
+0/0 warm. After both surviving readers and all sources returned, quorum
+reported only the killed reader's exact grant, and a writer could not
+attach. The clean-return control let the writer attach, sync, and read
+back all three blocks. This tests process loss and node-local cache
+accounting, not a cluster-wide budget or a fence for the lost grant.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI with guest library runpath | `7d42761c290e8ec960ccaa12215420f8a4098f56104140f1de00bde0840ce373` |
+| Process-loss log | `d95570bdaad202f5bfe221d753a102ef6408d1427d63537f3d7bf7f2d3bff284` |
+| Clean-return control log | `4b3fa99814989f0060c5fe2bc7cd901acf644cbd823b99eaed47d72694132e90` |
+
 Add `--cache-return-check` to `--handoff` to require cache teardown before
 the managed reader returns its grant. With `--failed-drain`, the same check
 requires the reader to stay short of that boundary and the queued writer

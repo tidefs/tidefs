@@ -12726,10 +12726,14 @@ FUSE. A slot holds either one FUSE Pool or up to 320 independently locked
 take at most one peer allowance on that host. Denial skips retention, not
 authoritative reads. Voter, holder, frame and publication checks are unchanged.
 
-**Taken — Pool cache delivery:** on the shipped clustered ublk path, kill
-a warm cache owner without returning its read grant. Check whether a new
-reader can reuse the same node allowance while quorum still accounts for
-the lost reader and refuses a writer. This does not change cluster policy.
+**Local peer RAM reuse does not return a lost reader's grant.** In the
+[Linux ublk/RXE regression](../validation/clustered-ublk-cut/README.md#reuse-local-peer-ram-after-reader-process-loss),
+a new reader took the same dataset's node allowance after the warm reader
+was killed and a voter restarted. The new reader fetched exact bytes cold
+and used no RXE payload warm. After the other readers and sources returned,
+quorum reported the killed reader's exact serial as the sole remaining
+grant and refused a writer. The clean-return control allowed the writer to
+write and read back exact bytes. No runtime or cluster budget changed.
 
 Configured host RAM admission now refuses a limit file or slot mounted
 separately inside the policy directory. On Linux, the old FUSE owner
