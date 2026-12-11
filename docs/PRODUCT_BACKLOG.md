@@ -22795,6 +22795,26 @@ publication separately against the space it can use, including extent-map
 and manifest framing. Preserve existing receipts, sparse extent semantics,
 and recovery ordering.
 
+**Closing the accepted prefix is not enough to fund the retry.** On private
+256 MiB Strict and Writeback FUSE loops, pricing the live group and closing
+only an already-funded prefix let `blob-000` select 3,932,160 replacement
+bytes. The fresh 128 KiB write still did not fit. Copy two left 17 Strict
+and 12 Writeback files shorter than the first copy. Killing the owner
+before the refused write replied recovered the exact prefix, other files,
+ACLs and xattrs on writable and read-only mounts in both profiles.
+
+At that cut, a named-retirement projection offered `[13017088, 21442560)`
+for append. The unchanged reserve, stop header and one 131,340-byte data
+frame alone exceed that run by 77,164 bytes. With the mounted retry quote
+of 248,386 bytes, the deficit is 194,210 bytes before inventory. Another
+projected gap `[8626176, 8941568)` spans 315,392 bytes after selection, but
+only `[8626176, 8687616)` is available there for staging beforehand. The
+candidate inventory costs 253,952 bytes. The retry quote is a trial
+estimate; the body-only bound does not depend on it. This rules out a
+serial retry in that run, not disjoint placement. Use this same cut to
+check the raw range transition and the mounted handoff separately. Keep
+both the predecessor and the new write's publication costs protected.
+
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
 window and ignored conflicts with copy staging. With the current copy
