@@ -27015,8 +27015,22 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: reject older Join sessions across clean slot handoffs
 
-**Taken — release integration agent:** Exercise and fix the synchronous Join
-slot's arm guard: after clean releases of A and B, a delayed arm for A must
-not reset queue positions or admit its old work. Scope is the existing RTL
-slot, a checked session model and the real file-backed RTL replay, not a
-board driver, DMA reset containment or a new format.
+**Landed in the synchronous RTL path.** A clean release preserves the last
+session ID as an unsigned floor. The next arm must exceed it. The pre-fix
+port accepted a delayed arm for `0x7fffffffffffffff` after clean release of
+`0x8000000000000000`. The same test now refuses that arm, accepts forward
+progress across bit 63, and refuses wrap at `UINT64_MAX`.
+
+The full `gateware/frame/rtl/check-join.sh` passed on the authorized guest
+with real ext4 files and Icarus RTL simulation. After two clean releases,
+both old IDs were refused without resetting the command ring. The same
+writer passed into a third session without reset and all eight placements
+reopened byte-exact. The file-pool failure and guest split-ring replay cases
+also passed. `SessionEpoch.v` models this non-reset arm invariant; Coq 8.20.1
+checked both the history and exhaustion results without assumptions.
+Evidence: `m6-join-epochs.LSNEWW` in the b851 guest work root, SHA-256 of `SHA256SUMS`
+`80679308d1e50cba397f11b75b074df69d8216bfebcc3117a24197bade80d334`. The replay passed again after rebasing onto `ff96f7b38`.
+
+Destructive reset still clears the hardware floor. No board is assigned to
+this guest; PCIe/DMA isolation and reset containment, timing closure and
+matched host+card performance are not established by this check.

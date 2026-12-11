@@ -212,9 +212,11 @@ Only then does it send `release_req`. The closed slot acknowledges on a later
 idle edge, after both published rings (receipts and completions) have drained
 and every issued staging read has received its tagged response.
 An idle verifier alone is not enough. After observing the acknowledgement, the
-host can return the locked writer and install a fresh ID. The slot refuses
-immediate reuse of the released ID; the controller remains responsible for
-freshness across all incarnations.
+host can return the locked writer and install a strictly greater unsigned
+session ID. The slot retains that floor across clean release, refuses every
+older ID, and cannot wrap at the maximum. Destructive reset clears the
+floor. The controller must establish freshness and containment across reset
+before it installs another session.
 
 If the slot enters its reserved lifecycle encoding, it stops issuing staging
 reads, exposing completions, and accepting ring traffic. A clock edge in that

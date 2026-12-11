@@ -99,6 +99,39 @@ module watermark_test;
       release dut.completion_consumer; release dut.decided_position;
     end
   endtask
+  // Test session order separately from operation order. Each handoff uses
+  // the public close/release port; only the initial edge is a reset.
+  task check_session_order;
+    begin
+      sideband[259]=1; tick; sideband=0;
+      try_arm(64'h7fff_ffff_ffff_ffff,1);
+      release_empty();
+      try_arm(64'h8000_0000_0000_0000,1);
+      release_empty();
+      try_arm(64'h7fff_ffff_ffff_ffff,0); // delayed arm from two incarnations ago
+      try_arm(64'h8000_0000_0000_0000,0);
+      try_arm(64'hffff_ffff_ffff_ffff,1);
+      release_empty();
+      try_arm(64'd1,0); // do not wrap
+      try_arm(64'hffff_ffff_ffff_ffff,0);
+    end
+  endtask
+  task try_arm(input [63:0] id,input ok);
+    begin
+      session=id; arm=1; #1;
+      if (armed_now!==ok) $fatal(1,"session %h arm expected %b, observed %b",id,ok,armed_now);
+      tick; arm=0;
+    end
+  endtask
+  task release_empty;
+    begin
+      close_req=1; #1;
+      if (closed_now!==1) $fatal(1,"could not close empty session %h",session);
+      tick; close_req=0; release_req=1; #1;
+      if (released_now!==1) $fatal(1,"could not release empty session %h",session);
+      tick; release_req=0;
+    end
+  endtask
   integer n;
   initial begin
     registered[63:0]=64'h0000000000020001; registered[127:64]=session;
@@ -207,7 +240,8 @@ module watermark_test;
     tick; command_valid=0;
     if (completion_offer!==0 || read_offer!==0) $fatal(1,"exhausted ring started work");
     check_position_map;
+    check_session_order;
     $display("Addressed position readback exposes only ten words of the active owner");
-    $display("Unsigned admission order holds across bit 63 and does not wrap at MAX"); $finish;
+    $display("Unsigned session and operation order holds across bit 63 and does not wrap at MAX"); $finish;
   end
 endmodule

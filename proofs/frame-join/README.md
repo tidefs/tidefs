@@ -33,6 +33,17 @@ extent and generations) from wire equality and admission freshness. It does
 not derive a physical fence from wire equality. The environment must justify
 publication of the raw bytes, and the caller must establish the pin relation.
 
+## Clean session handoff
+
+`SessionEpoch.v` models the session ID retained by the RTL wrapper.
+`old_epoch_cannot_rearm` rules out an arm at or below an earlier floor after
+any sequence of non-reset edges, including additional arms and releases.
+`exhausted_epoch_refuses` rules out wrap at the maximum 64-bit ID. The model
+projects the other arm conditions to one Boolean. The public RTL port tests
+check the implementation across the unsigned bit-63 boundary and exercise
+the handoff with the real file receipt adapter. Destructive reset clears the
+floor; the proof establishes neither freshness after reset nor DMA drain.
+
 ## File-backed producer
 
 `FileProducer.v` models one synchronous call on an already prepared, exclusively
