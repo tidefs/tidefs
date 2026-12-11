@@ -98,16 +98,9 @@ impl PackDirectory {
         let result = self.retire(&mut c);
         if result.is_err() {
             let mut queue = self.pending.0.lock().map_err(|_| Error::WriterFenced)?;
-            if c.unlinked || matches!(
-                &result,
-                Err(Error::PackRetirementHeader(_) | Error::ReadOnlyPackUnlink(_))
-            ) {
-                // Keep custody of the same inode before any later retirement.
-                // An interrupted header read cannot establish its identity.
-                queue.push_front(c);
-            } else {
-                queue.push_back(c);
-            }
+            // Neither the live worker nor detach can pass a failed head.
+            // Keep the same inode and its unlink state for the next attempt.
+            queue.push_front(c);
         }
         result
     }

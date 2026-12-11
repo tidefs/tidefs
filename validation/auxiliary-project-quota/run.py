@@ -44,6 +44,7 @@ RETIRE_SYNC = sys.argv[4:] == ['retire-sync']
 DETACH_MISSING = sys.argv[4:] == ['detach-missing']
 DETACH_REFUSE = DETACH_MISSING or sys.argv[4:] == ['detach-refused']
 LIVE_REFUSAL_DETACH = sys.argv[4:] == ['live-refusal-detach']
+UNLINK_REFUSAL_DETACH = sys.argv[4:] == ['unlink-refusal-detach']
 LINK_READBACK = sys.argv[4:] == ['link-readback-s3']
 LINK_SYNC_S3 = sys.argv[4:] == ['link-sync-s3'] or LINK_READBACK
 LINK_SYNC = sys.argv[4:] == ['link-sync'] or LINK_SYNC_S3
@@ -64,7 +65,7 @@ READONLY_UNLINK = sys.argv[4:] == ['readonly-unlink'] or READONLY_UNLINK_S3
 INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
-assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, SHARED, CONTRACT, BUSY,
+assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, CONTRACT, BUSY,
                                ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, MIRROR_OVERFLOW, MIRROR_STOP))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -1028,6 +1029,54 @@ def live_refusal_detach(left, right):
     print('PASS: clean detach retained the live retirement stop; both members reopened exact', flush=True)
 
 
+def unlink_refusal_detach(left, right):
+    tail = 2 * BLOCK
+    head = None
+    try:
+        with right.attached('unlink-neighbor', follow=True) as (b, _):
+            sibling = installed(right, b, 0x32)
+            seq = right.diskseq
+            with left.attached('unlink-refusal', follow=True) as (a, log):
+                head = pack_at(left, 0x21)
+                later = until(lambda: next(iter(left.packs() - {head}), None), log.read_text)
+                assert_pack_reads(head, a, 0x21)
+                assert_pack_reads(later, a, 0x42, tail)
+                assert left.packs() == {head, later} and quota(left.project) == 7 * BLOCK
+                identities = {p: p.stat().st_ino for p in (head, later)}
+                worker = Path(f'/proc/{left.pid}/task/{pack_thread(left.pid)}')
+                # This is a real ext4 unlink refusal; the pack body is intact.
+                sp.run(['chattr', '+i', head], check=True, timeout=10)
+                # Withdraw both packs with one committed write, so the first
+                # unlink fails while the second pack is already queued.
+                with mmap.mmap(-1, 3 * BLOCK) as zeros:
+                    assert os.pwritev(a, [zeros], 0) == len(zeros)
+                os.fsync(a)
+                until(lambda: not worker.exists(), log.read_text)
+                assert left.packs() == {head, later} and quota(left.project) == 7 * BLOCK
+                exact(a, 0)
+                exact(a, 0, tail)
+            report = log.read_text()
+            print(report, end='', flush=True)
+            assert 'shutdown phase: backend flush complete' in report
+            assert 'Operation not permitted' in report and 'auxiliary pack detach retirement stopped:' in report, report
+            charged = quota(left.project)
+            assert later.exists() and charged == 7 * BLOCK, ('detach passed the refused head', charged, report)
+            assert ' retired=0 ' in report and left.packs() == {head, later}, report
+            assert all(p.stat().st_ino == ino for p, ino in identities.items())
+            assert_pack_reads(sibling, b, 0x32)
+            assert right.diskseq == seq
+            with left.attached('unlink-reopen', readonly=True) as (a, _):
+                exact(a, 0)
+                exact(a, 0, BLOCK)
+                exact(a, 0, tail)
+        with right.attached('unlink-neighbor-reopen', readonly=True) as (b, _):
+            exact(b, 0x32)
+    finally:
+        if head is not None and head.exists():
+            sp.run(['chattr', '-i', head], check=True, timeout=10)
+    print('PASS: ext4 unlink refused; both inodes stayed named and charged; both members reopened exact', flush=True)
+
+
 def follow_reuse(left, right):
     tail = 2 * BLOCK
     failure = None
@@ -1886,7 +1935,7 @@ for v, value in ((left, 0x21), (right, 0x32)):
     with v.attached('seed') as (disk, _):
         write(disk, value)
         exact(disk, value)
-        if (REUSE or PREFIX or DETACH_REFUSE or LIVE_REFUSAL_DETACH) and v is left:
+        if (REUSE or PREFIX or DETACH_REFUSE or LIVE_REFUSAL_DETACH or UNLINK_REFUSAL_DETACH) and v is left:
             write(disk, 0x42, 2 * BLOCK)
             exact(disk, 0x42, 2 * BLOCK)
         if REMOVED_PACK and v is left:
@@ -1951,6 +2000,10 @@ if DETACH_REFUSE:
 
 if LIVE_REFUSAL_DETACH:
     live_refusal_detach(left, right)
+    sys.exit(0)
+
+if UNLINK_REFUSAL_DETACH:
+    unlink_refusal_detach(left, right)
     sys.exit(0)
 
 if SHARED:
