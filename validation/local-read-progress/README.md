@@ -65,8 +65,11 @@ Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
 the primary append and check the attached writer's progress. The handle
 seeks to zero before the write; reopen checks that the bytes were appended.
-Use `--overwrite-admission append-unaligned --expect-wait` to check the
-unaligned-EOF fallback.
+Use `--overwrite-admission append-unaligned` to check a 32 KiB append
+after a partial final chunk, with `--expect-wait` on the former aligned-only
+path and `--require-overlap` on the candidate. The
+`--overwrite-admission append-unaligned-small --expect-wait` control still
+uses the guarded path for a 2 KiB append.
 
 Run `child --nonzero-offset` to read 1 MiB starting at 1 MiB, from a file
 with different bytes at offset zero. This excludes the old offset-zero plan

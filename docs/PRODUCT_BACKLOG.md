@@ -4098,11 +4098,13 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — bounded FUSE append admission at an unaligned EOF (snajpagent):**
-use the existing manifest fetch outside the Pool owner when a clean
-chunked file's final chunk is partial. Keep EOF, live receipt identity,
-tail-space accounting and publication guarded. Test primary and attached
-appends with a held manifest, an independent sync and exact reopen.
+**Bounded FUSE append admission at an unaligned EOF:** on Linux, an
+unrelated writer synced while a 32 KiB append's manifest read was held,
+on both the primary and attached mounts. Both `8d142fe96` baselines and
+the 2 KiB attached control waited. Every row reopened with the exact old
+tail and new suffix. Only the manifest fetch moved outside the Pool owner;
+live EOF, receipt identity, tail-space accounting and publication stay
+guarded.
 
 **Bounded primary FUSE append admission manifest:** on Linux, an attached
 writer synced while the primary file's 32 KiB `O_APPEND` write was held
