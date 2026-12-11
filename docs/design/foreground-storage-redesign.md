@@ -2328,8 +2328,9 @@ remains valid at that boundary. In particular, this trial does not remove
 the final seal or justify carrying a marker read across owner release.
 
 From exact locations and the encoded successor size, quote the authority
-reads, tail and record ranges, both selector copies and their readbacks,
-and every required barrier. Count submissions as well as requested bytes.
+reads, tail and record ranges, both selector copies and the witness,
+their readbacks, and every required barrier. Count submissions as well
+as requested bytes.
 A short transfer or interruption may continue only against reserved
 credit. Once writes can have reached the member, stop on exhaustion and
 keep the existing outcome fence; do not retry as a fresh optional attempt.
@@ -2357,8 +2358,8 @@ optional attempt rather than re-encode or re-quote after touching media.
 Keep the existing durability sequence. Quote the dependency seal,
 including any terminator write and readback retained by the implementation.
 Quote the framed successor and receipt plus the new tail, their prepare
-barrier and exact readback, both selector writes with a barrier and
-readback per copy, then the selected-receipt check and final Pool seal.
+barrier and exact readback, the selector and witness operations in their
+durability order, then the selected-receipt check and final Pool seal.
 Compute byte credit from the encoded record ranges and the selector
 format, not from the trace. Count every issued transfer, and reserve
 buffer and completion credit with the physical ranges. A clean lane
@@ -2379,11 +2380,12 @@ Track the first possible **member write**, not just the first canonical
 root append. The ordinary path can write the 96-byte zero tail and sync
 the member before `root_write_started` becomes true. Once a write might
 have reached the member, preserve the issue state and require recovery
-on failure; do not report a clean refusal or reuse the range. At selector
-activation, quote both predecessor-slot reads, each new slot's write,
-barrier and readback, and the final reread of the first new slot after the
-second barrier. A read of the other slot or a sync of the wrong kind cannot
-satisfy the ticket, even if it costs the same.
+on failure; do not report a clean refusal or reuse the range. The serial
+selector checks all three predecessor slots, writes the witness, writes
+and syncs the first normal copy, then reads both back. It writes and syncs
+the second normal copy and reads back all three slots. A read of the other
+slot or a sync of the wrong kind cannot satisfy the ticket, even if it
+costs the same.
 
 Do not use the serial publisher's error class to infer that a bounded
 attempt issued no writes. In the signed Linux singleton fixture, a
@@ -2397,10 +2399,11 @@ reopen instead of retrying. Read-only reopen found the exact predecessor
 and its retained snapshot. The bounded ticket must still charge the
 tail write and retain its own issue state and recovery requirement.
 
-The successful traces from the [renewal boundary](#keep-one-grant-across-renewal)
-show where the ordinary path spent its I/O. Both Linux loop runs had the
-same counts; two `lseek` calls in the prepare phase also queried member
-length. Resolve and bind that geometry before issue in the bounded path.
+Before the witness was added, the successful traces from the
+[renewal boundary](#keep-one-grant-across-renewal) showed where the ordinary
+path spent its I/O. Both Linux loop runs had the same counts, and two
+`lseek` calls queried member length. The counts below are historical.
+Resolve and bind geometry before issue in the bounded path.
 
 | Observed span | Positioned reads (bytes) | Positioned writes (bytes) | Syncs |
 | --- | ---: | ---: | ---: |
@@ -2438,6 +2441,25 @@ general case. Keep the candidate geometry cheap to derive, but bind it
 to the final owner check and the exact selected receipt before reserving
 anything. Otherwise defer rather than walk history or let a separate
 optional append block the foreground lane.
+
+A witness-aware scratch projection on `tidefs/tidefs@df94d5e95` matched
+20 ordered commands in each of two Linux loop-device runs: all five
+positioned writes, three tail reads, eight selector reads, and four syncs.
+An unrelated sealed append shifted the second run's frontier from 305,739
+to 307,165 bytes. Both quotes admitted the 1,475-byte prepare buffer and
+refused at 1,474 bytes without member I/O or metadata probes. The dirty
+control refused the quote too: the ordinary dependency seal closed a
+pending Store commit group and moved the append frontier.
+
+This is not a complete quote. The successful serial attempts also issued
+17 other reads and two geometry seeks; the projection did not reserve
+credit or run the commands. Resolve size at admission without a seek on
+the executor. Use exact indexed reads rather than an ordinary history
+walk. Do not retain both serial selector barriers by default: a witness
+sealed with prepare can support one activation barrier, but that path
+needs its own quote and recovery cuts. Saving a barrier matters on slow
+members and during checkpoint bursts; neither path has qualified against
+matched OpenZFS or Ceph workloads.
 
 [RebakeIssueCredit.v](../../proofs/local-root/RebakeIssueCredit.v) checks
 exact command matching and debit, prevents another issue before terminal

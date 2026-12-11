@@ -10438,9 +10438,12 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
-**Taken — snajpagent, reconcile the rebake commit quote with the witness selector.**
-Verify the ordered append, witness, and selector commands on one quiet raw
-member. Keep this projection separate from execution and admission.
+**Rebake's quiet singleton projection includes the selector witness.**
+On `tidefs/tidefs@df94d5e95` plus a scratch probe, two Linux loop runs
+matched 20 ordered member commands at different append offsets. The quote
+refused dirty Store state and a one-byte buffer shortfall without I/O.
+It did not price 17 other reads or two geometry seeks, and it did not
+reserve or execute anything. Async publication remains disabled.
 
 **Serial rebake requires reopen after a possible dependency-tail write.**
 In two Linux loop-device runs, the real publisher wrote and read back the

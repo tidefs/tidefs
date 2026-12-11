@@ -7,13 +7,13 @@ Import ListNotations.
    this model does not authenticate bytes or model the medium. The entire
    dependency seal is one phase here, not one submission. *)
 Inductive step := DependencySeal | PrepareWrite | PrepareBarrier | VerifyPreparedPair
-  | FirstWrite | FirstBarrier | FirstReadback
-  | SecondWrite | SecondBarrier | SecondReadback | VerifySelectedReceipt
+  | VerifyPriorSelectors | WitnessWrite | FirstWrite | FirstBarrier | FirstReadback
+  | WitnessReadback | SecondWrite | SecondBarrier | VerifyAllSelectors | VerifySelectedReceipt
   | FinalSeal.
 
 Definition order := [DependencySeal; PrepareWrite; PrepareBarrier; VerifyPreparedPair;
-  FirstWrite; FirstBarrier; FirstReadback;
-  SecondWrite; SecondBarrier; SecondReadback; VerifySelectedReceipt; FinalSeal].
+  VerifyPriorSelectors; WitnessWrite; FirstWrite; FirstBarrier; FirstReadback;
+  WitnessReadback; SecondWrite; SecondBarrier; VerifyAllSelectors; VerifySelectedReceipt; FinalSeal].
 
 Definition step_eq (a b : step) : {a = b} + {a <> b}.
 Proof. decide equality. Defined.
@@ -90,13 +90,18 @@ Definition succeed s :=
   end.
 
 Example no_ack_after_first_copy_readback :
-  let state := Nat.iter 7 succeed (start true) in
+  let state := Nat.iter 9 succeed (start true) in
   ack true state = Ready [DependencySeal; PrepareWrite; PrepareBarrier; VerifyPreparedPair;
-                     FirstWrite; FirstBarrier; FirstReadback].
+                     VerifyPriorSelectors; WitnessWrite; FirstWrite; FirstBarrier; FirstReadback].
+Proof. reflexivity. Qed.
+
+Example second_copy_cannot_replace_witness_readback :
+  let pending := issue (Nat.iter 9 succeed (start true)) in
+  collect pending true SecondWrite true = pending.
 Proof. reflexivity. Qed.
 
 Example second_copy_failure_requires_recovery :
-  collect (issue (Nat.iter 7 succeed (start true))) true SecondWrite false = Uncertain.
+  collect (issue (Nat.iter 10 succeed (start true))) true SecondWrite false = Uncertain.
 Proof. reflexivity. Qed.
 
 Example full_control_acknowledges :
