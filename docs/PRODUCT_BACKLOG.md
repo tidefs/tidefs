@@ -929,6 +929,8 @@ result applies to the installed revision and carrier named in its evidence,
 not to a newer build or another carrier. No row qualifies a release yet.
 The [installed `ef076eef` comparison](#four-carriers-on-the-shipped-chunk-framing-build)
 links one build's recovery checks and remaining blockers across all four modes.
+A [later exact install](#verified-fuse-drain-and-standalone-ublk-on-ed9dc5b4)
+passed standalone ublk recovery but missed the FUSE elapsed-time limit.
 
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
@@ -2144,6 +2146,35 @@ Neither run reached the owner cut; neither qualifies sustained reuse.
 Exact recovery SHA-256: `7d917f9142fede62c3fe9b759fe0e426d9ca4403a02f3446c7a2a2d6dabf22a2`.
 Rollback and attach SHA-256: `000bda7589621dce7c1b187d40e296096be5c5d02c8dad7b6b39e0b872671586`.
 Refill SHA-256: `5822b41902a2c925606fe7a463976c78ca688e9838633760471008564b68c7fd`.
+
+### Verified FUSE drain and standalone ublk on `ed9dc5b4`
+
+The default package from `tidefs/tidefs@ed9dc5b444c26c8f8a99ce7fa1df32e2d14653bc`
+passed independent Linux `7.0.0-44-generic` standalone ublk checks. A
+sibling volume read completed while the verified payload read was held,
+for both 4 KiB and 32 KiB requests; both volumes reopened with exact bytes.
+In separate runs, refusing late queue startup left zero packs, with the
+same 4 KiB project charge before, during, and after the refusal. Fresh
+attachment reused that quota and reopened exact. Four canonical owner
+kills reused control capacity and preserved both volumes. These checks do
+not exercise the later same-path job-socket restart change.
+
+On the same binary under diagnostic Linux `7.4.0-070400rc6-generic`,
+`syncfs` reached the FUSE owner and returned success. Killing the owner
+with both writer descriptors still open recovered 786,470 bytes and both
+inode identities, without a prior close or file sync. This verifies the
+drain used in the timing; it does not qualify stock `syncfs` or power loss.
+
+Three alternating pairs on two 1 GiB loop members passed `generic/001`
+and the independent copy check. Median row plus drain was **35.889 s** for
+TideFS Writeback and **6.118 s** for ext4 RAID1: **5.866×**, above the **1.25×**
+limit. TideFS's drain took 0.091–0.094 s; clean export added 9.044–9.503 s
+outside the row timing. End-to-end filesystem performance remains open.
+
+CLI SHA-256: `6bd0731fdddcc1dc427362736ca5c9abab611cfb9a850da6ffa25a4a8a13229f`.
+ublk log SHA-256: `438fee9dda7734dd09fd13e3144d743195b31e1ac0a31cba1bf19bead5d0a5aa`.
+Drain log SHA-256: `317ab894780d53e319f3337ffde572573595b1d9005841bf06a72f568b53d9d5`.
+Timing log SHA-256: `0951537c4243e74c5a873cdcfa532c6ae88b353283421e3b49626b9a094f69fd`.
 
 ### Four carriers on the shipped chunk framing build
 
