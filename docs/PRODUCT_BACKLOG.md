@@ -26539,6 +26539,18 @@ the retired record was absent. All 41 focused raw checkpoint tests passed.
 `RawCheckpointRetry.v` checks attempt history, not Rust atomics or disk
 I/O. No change to placement, admission, or the media format.
 
+**A failed prefix barrier fences the raw writer.** On a 32 MiB Linux loop
+member an injected `fdatasync` error before checkpoint staging left the
+control build willing to mutate. The fix returns the original error and
+fences the Pool and member without changing their selectors or append
+frontier. A fresh writer recovered the exact bridge and retained data and
+completed the checkpoint. All 41 focused raw checkpoint tests passed.
+[Rocq](../proofs/local-root/RawRelocationStaging.v) checks the modeled gate,
+not the Rust or device I/O. See the [fault fixture](../validation/fuse-full-copy-reuse/README.md#checkpoint-prefix-barrier-failure).
+This does not change successful publication, the reserve, or mounted refill.
+Linux QA handoff SHA-256:
+`5908f6eae16c83860e97ef37b350d0860a52af8656a0f0a22dbd6d84ce201bd2`.
+
 `d2eb0de0d` keeps pending append and reclaim work from consuming a raw
 checkpoint attempt. On a 64 MiB Linux loop member, `cb830b13e` closed an
 empty append batch without advancing the frontier. The retry selected a

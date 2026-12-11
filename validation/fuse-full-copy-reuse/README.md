@@ -44,3 +44,29 @@ Add `--truncate-donor` to `--first-write` to truncate a different full file
 before the target. The runner checks that the donor remains empty with its
 metadata unchanged through both imports, and still checks the exact target
 prefix and untouched files. This is a separate first-activation regression.
+
+## Checkpoint prefix barrier failure
+
+On the authorized Linux guest, use a fresh, disposable 32 MiB loop member.
+The test initializes the member and writes data to it. Do not pass an
+existing Pool. Build the release test executable with
+`cargo test --release --locked -p tidefs-local-object-store --lib --no-run`.
+Set `TEST` to the executable printed by Cargo, `LOOP` to the disposable
+loop member, and `SCRATCH` to a private fixture directory:
+
+```sh
+cc -Wall -Wextra -Werror -fPIC -shared \
+  validation/fuse-full-copy-reuse/fail-prefix-barrier.c -ldl \
+  -o "$SCRATCH/fail-prefix-barrier.so"
+TIDEFS_TEST_CHECKPOINT_COPY_TRANSFER_ERROR=prefix \
+TIDEFS_TEST_CHECKPOINT_BARRIER_ARM="$SCRATCH/arm" \
+TIDEFS_TEST_RELOCATION_CEILING_MEMBER="$LOOP" \
+LD_PRELOAD="$SCRATCH/fail-prefix-barrier.so" \
+  "$TEST" store::block_device_open_tests::raw_checkpoint_moves_a_record_below_the_next_preset_budget \
+    --exact --nocapture
+```
+
+The run must print `CHECKPOINT PREFIX FDATASYNC EIO` once and pass. The
+failing barrier must leave the selectors and append frontier unchanged,
+fence the old writer, and permit a fresh owner to recover and complete the
+checkpoint. This injects a syscall error; it does not cut power.

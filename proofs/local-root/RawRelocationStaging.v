@@ -316,6 +316,24 @@ Section PredecessorReadEvidence.
   Proof. destruct a, b; simpl; intros H; try discriminate; auto. Qed.
 End PredecessorReadEvidence.
 
+(* A prefix may include retirements that a later append could rely on.
+   Failure of the durability barrier does not justify another mutation.
+   Read failure, with no mismatch, is not a failed barrier. *)
+Inductive checkpoint_prefix_result := PrefixDurable | PrefixSyncFailed.
+Inductive checkpoint_prefix_action := VerifyPrefix | RequireReopen.
+
+Definition after_prefix_barrier result :=
+  match result with
+  | PrefixDurable => VerifyPrefix
+  | PrefixSyncFailed => RequireReopen
+  end.
+
+Theorem failed_prefix_barrier_cannot_verify_or_keep_writer result :
+  result = PrefixSyncFailed ->
+  after_prefix_barrier result = RequireReopen /\
+  after_prefix_barrier result <> VerifyPrefix.
+Proof. intros ->; simpl; split; congruence. Qed.
+
 (* A short write may change a subset of its reservation. It cannot provide
    the full-frame witness, even if the bytes in that subset are correct. *)
 Theorem short_copy_cannot_select expected written durable readback metadata :
@@ -366,3 +384,5 @@ Section PublicationSubmission.
 End PublicationSubmission.
 
 Print Assumptions failed_publication_requires_reopen.
+
+Print Assumptions failed_prefix_barrier_cannot_verify_or_keep_writer.

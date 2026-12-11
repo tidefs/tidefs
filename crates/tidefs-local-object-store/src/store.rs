@@ -10555,9 +10555,12 @@ impl LocalObjectStore {
         // A tombstone is no longer consulted after publication. Require
         // the durable prefix to replay to this exact inventory first. The
         // old selected checkpoint, if any, already witnessed its prefix.
-        self.current_file
-            .sync_data()
-            .map_err(|source| io_error("sync raw records before checkpoint", &self.root, source))?;
+        if let Err(error) = self.sync_raw_records(&self.root, true, "sync raw records before checkpoint") {
+            // A failed barrier leaves durability of the current prefix unknown,
+            // unlike an incomplete read that never changed the member.
+            self.fence_raw_checkpoint_predecessor();
+            return Err(error);
+        }
         let mut attempt = attempt;
         self.verify_raw_checkpoint_predecessor(active, online)
             .inspect_err(|error| {
@@ -17085,6 +17088,7 @@ mod block_device_open_tests {
         #[cfg(target_os = "linux")]
         if let Ok(injection) = std::env::var("TIDEFS_TEST_CHECKPOINT_COPY_TRANSFER_ERROR") {
             let (operation, kind, requires_reopen) = match injection.as_str() {
+                "prefix" => ("sync raw records before checkpoint", io::ErrorKind::Other, true),
                 "source" => ("read_exact_at record", io::ErrorKind::Interrupted, false),
                 "stage" => ("stage inventory-only record", io::ErrorKind::WriteZero, false),
                 "readback" => ("read_exact_at record", io::ErrorKind::Interrupted, true),
@@ -17093,14 +17097,35 @@ mod block_device_open_tests {
             let gate = Arc::new(RawMutationGate::new(true));
             store.install_pool_raw_mutation_guard(Arc::clone(&gate));
             let cursor = store.current_offset;
+            let read_selectors = || {
+                let fd = File::open(&image).unwrap();
+                let mut bytes = vec![0; 5 * raw_span::ALIGN as usize];
+                fd.read_exact_at(&mut bytes, raw_receipt_wire::SPAN_SELECTOR).unwrap();
+                bytes
+            };
+            let selectors = (injection == "prefix").then(read_selectors);
+            if injection == "prefix" {
+                // Arm at the actual member barrier, after the fixture's PUTs
+                // and retirement records. The interceptor asserts one hit.
+                let arm = std::env::var_os("TIDEFS_TEST_CHECKPOINT_BARRIER_ARM").unwrap();
+                File::create(arm).unwrap();
+            }
             assert!(matches!(store.checkpoint_raw_online(), Err(StoreError::Io {
                 operation: actual, source, ..
-            }) if actual == operation && source.kind() == kind));
+            }) if actual == operation && if injection == "prefix" {
+                source.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error())
+            } else { source.kind() == kind }));
             assert_eq!(store.ensure_writable("test incomplete copy").is_err(), requires_reopen);
             assert_eq!(gate.transition_requires_reopen(), requires_reopen);
             assert_eq!(store.raw_span.unwrap().epoch(), active.epoch());
             assert_eq!((store.current_offset, store.next_sequence), (cursor, frontier));
             assert_eq!(store.location_of(bridge), Some(original));
+            if let Some(selectors) = selectors {
+                assert_eq!(read_selectors(), selectors);
+                assert!(store.put_direct(ObjectKey::from_name(b"refused write"), b"new data").is_err());
+                assert_eq!(read_selectors(), selectors);
+                assert_eq!((store.current_offset, store.next_sequence), (cursor, frontier));
+            }
             if injection == "source" {
                 // The exact source is still selected; a fresh attempt under
                 // this same owner must not need a new append birth.
