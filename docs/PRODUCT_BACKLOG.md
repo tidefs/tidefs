@@ -25727,6 +25727,25 @@ gate remains unmet. The raw-release handoff archive
 all nine latency vectors (SHA-256
 `b5764928e299f48a01d12da2e501943f0133c3f7b2db8edc4e5c547104a7be89`).
 
+**Taken — session three, select raw file retirement before the first large serial drain.**
+The traced `f81ff346b` Strict FUSE build reproduced overwrite 314 on the
+same 512 MiB Linux loop fixture. `fsync` took 625.3 ms: 312.2 ms in the
+foreground drain (100.4 ms walking protected roots, 196.1 ms in 15
+retirement batches), then roughly 302 ms in the post-barrier checkpoint
+path. The nested timings include 31.2 ms in checkpoint planning and
+111.9 ms in installation; member sync calls totalled 5.9 ms across both
+phases. An earlier traced `825d9dbed` run spent 258.8 of 536.8 ms in the
+same drain. Both runs recovered exact bytes after clean reopen. This
+isolates work on the request path, not a physical-media or crash result.
+
+Try selecting the existing file-retirement checkpoint with pending debt
+while the initial append tail still has room, before it takes the large
+serial drain to make a checkpoint due. Keep every protection, receipt,
+fit, read-pin and selector check; a declined plan must not erase debt or
+grant append credit. Prove a meaningful reduction in stalls on the same
+carrier, sustained reuse and exact recovery before keeping any runtime
+change. This is separate from shared-read admission or native block work.
+
 **Taken — session three, mounted overwrite durability without per-sync root folding.**
 The remaining gap is about 20×. Test an authenticated, bounded successor
 batch for overwrites of already allocated file bytes on the ordinary raw
