@@ -12678,6 +12678,11 @@ FUSE. A slot holds either one FUSE Pool or up to 320 independently locked
 take at most one peer allowance on that host. Denial skips retention, not
 authoritative reads. Voter, holder, frame and publication checks are unchanged.
 
+**Taken — Pool cache delivery:** on the shipped clustered ublk path, kill
+a warm cache owner without returning its read grant. Check whether a new
+reader can reuse the same node allowance while quorum still accounts for
+the lost reader and refuses a writer. This does not change cluster policy.
+
 Configured host RAM admission now refuses a limit file or slot mounted
 separately inside the policy directory. On Linux, the old FUSE owner
 admitted a second reservation through a bind-mounted replacement while the
