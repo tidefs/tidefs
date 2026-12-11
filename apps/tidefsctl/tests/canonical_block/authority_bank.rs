@@ -358,6 +358,16 @@ fn owned_stage_can_change_width_at_the_same_root() {
 #[test]
 #[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
 fn inherited_stage_does_not_hide_an_empty_bank_slot() {
+    exercise_inherited_stage(false)
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
+fn inherited_stage_with_different_body_does_not_hide_an_empty_bank_slot() {
+    exercise_inherited_stage(true)
+}
+
+fn exercise_inherited_stage(damage_body: bool) {
     let (f, vol) = Fixture::with_slots(192, Some(2));
     let stage = f.tier.join(".tidefs-bank-stage-0");
     let notice = f._dir.path().join("inherited-stage-eio");
@@ -378,17 +388,27 @@ fn inherited_stage_does_not_hide_an_empty_bank_slot() {
     f.snap(&"09".repeat(16), original_token, status["generation"].as_u64().unwrap() + 1);
     fd.write_all_at(&Page([0x33; 4096]).0, 0).unwrap();
     fd.sync_data().unwrap();
-    f.job("recycle-one", Some(original_token));
+    let width = damage_body.then_some(2);
+    f.job_with_frames("recycle-one", Some(original_token), width);
     let cut = f.wait("failed")["generation"].as_u64().unwrap();
     assert!(notice.exists() && stage.exists());
     assert_eq!(fs::read_dir(&f.tier).unwrap().count(), 1);
     let held = File::open(&stage).unwrap();
-    let stage_bytes = fs::read(&stage).unwrap();
-    assert_eq!(stage_bytes.len(), 8192);
+    let intact = fs::read(&stage).unwrap();
+    assert_eq!(intact.len(), if damage_body { 12288 } else { 8192 });
+    assert!(!tidefs_linux_fsverity::enforced(&held).unwrap());
     File::open(&f.tier).unwrap().sync_all().unwrap();
     drop(fd);
     drop(dev);
     stop_export(original); // Cleanly releases only the carrier and its socket.
+    if damage_body {
+        // Inject a completed payload mismatch while no owner holds the tier.
+        // Keep the entire header, logical length, inode and first frame exact.
+        let write = fs::OpenOptions::new().write(true).open(&stage).unwrap();
+        write.write_all_at(&[intact[8192] ^ 1], 8192).unwrap();
+        write.sync_all().unwrap();
+    }
+    let stage_bytes = fs::read(&stage).unwrap();
     let stamp = {
         let reader = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
         let view = reader.recover_pool(cut).unwrap();
@@ -424,6 +444,11 @@ fn inherited_stage_does_not_hide_an_empty_bank_slot() {
     assert!(!tidefs_linux_fsverity::enforced(&held).unwrap());
     let packed = fs::read(&one).unwrap();
     assert_eq!(packed.len(), 12288);
+    if damage_body {
+        assert_eq!(&packed[..8192], &stage_bytes[..8192]);
+        assert_eq!(packed, intact);
+        assert_ne!(&packed[8192..], &stage_bytes[8192..]);
+    }
     assert!(tidefs_linux_fsverity::enforced(&File::open(&one).unwrap()).unwrap());
     let mut sources = before.chunks_exact(4096).enumerate()
         .filter(|(_, b)| *b == &packed[4096..8192]);
