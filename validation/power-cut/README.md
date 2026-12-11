@@ -683,6 +683,11 @@ cuts, verify the entire live volume and snapshot, including holes, and
 complete another synced write. These tests do not erase raw span selectors
 or remove physical power.
 
+Run the same clean check on a two-member raw mirror with
+`--clean-mirror-receipt`. It erases a live selector on each member in
+separate runs and checks that every surviving choice on both members is
+unchanged. A distinct healthy mirror run must still acknowledge the flush.
+
 ## Interrupted standalone ublk startup
 
 ```sh

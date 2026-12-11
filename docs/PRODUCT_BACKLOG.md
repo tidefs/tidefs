@@ -919,11 +919,20 @@ not the Linux I/O. There is no new barrier or format, and this does not
 qualify physical power loss or OpenZFS parity. The 27-console manifest
 SHA-256 was `2c0e3b47ceed74879a8b9b432aa3b6f20563f6b3d01563a56e7802500748125d`.
 
-**Taken — live-packs delivery agent, clean ordinary ublk mirror receipt custody.**
-Exercise the existing clean volume barrier on a complete ordinary raw
-mirror after loss of one confirmed receipt selector on one member. Check
-both members' choices, fencing, and exact cold live and snapshot recovery.
-Do not change degraded admission, write publication, or persistence order.
+**Clean ordinary ublk flush rechecks both members of a complete raw mirror.**
+On Linux `7.0.0-44-generic`, the prior release acknowledged a clean
+flush after erasure of a confirmed selector on the second member. The
+same operation now uses the existing checkpoint selector check after
+the member barriers. Erasing a selector on either member caused `EIO`
+and fenced subsequent mutation while preserving both members' surviving
+choices. The intact control succeeded. Separate guest boots verified
+the full 8 MiB live volume and snapshot, including holes, and completed
+another synced write. The integrated build `199f21306` passed all three
+mirror cases; the earlier `db978035b` build also passed the singleton
+witness suite. No change to degraded admission, dirty publication,
+persistence order, or format. Rocq checked the two-member decision, not
+Linux I/O. Integrated console manifest SHA-256:
+`eb633d4c2053fd12cdfac0a4be7dcbfbd10c231c3f39573d4daa64bddeccfd9a`.
 
 **Cold receipt repair preserves the last exact witness.** On ordinary
 named Linux ublk, the existing owner repairs a missing receipt selector
