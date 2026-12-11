@@ -21183,20 +21183,28 @@ verified remote rescue on the same open device. Exact bytes survived
 detach and reopen. This checks request routing, not S3 throughput or
 cluster failover.
 
-**Taken — live-packs delivery agent, bounded mirror overflow recovery.**
-Retry packs omitted from the eight-receipt queue after a gateway outage
-without adding retained receipts or waiting to install the local map.
-Use only the original installed cut. Test more than eight packs over
-real ublk and signed S3, with no new write to trigger remote repair.
+**Shipped — retry every failed auxiliary S3 pack on the installed cut.**
+The worker records the starting ordinal of each failed upload, bounded by
+that map's pack count. It reconstructs at most one exact pinned receipt per
+tick and reports `remote_retry_pending`. A successful exact GET removes
+that ordinal; a change of map or root discards the old work. No retry work
+is stored on disk, and no remote object becomes a recovery authority.
 
-The optional canonical pack mirror retains at most eight failed receipts
-for retry per worker. The initial uploads and local pack installation still
-run when the queue is full. Detach diagnostics report omitted retries. In
-the Linux loopback mirror test, all 11 initial uploads failed; the local map
-installed all 11 packs, eight exact-key retries verified, and three retries
-were omitted. Live and reopened volume bytes matched. This bounds retry
-memory, not remote occupancy or durability; the test used the canonical
-volume owner and signed HTTP requests, not a mounted ublk device.
+On Linux `7.0.0-44-generic`, twelve packs installed and served reads while
+the signed gateway was absent. The old build mirrored only eight after the
+gateway returned. The fixed build mirrored all twelve byte for byte without
+a new write, on unchanged ublk descriptors and within the same 100 KiB
+ext4 project quota. After killing the owner and stopping the gateway,
+separate cold attaches verified live and snapshot bytes; the sibling
+stayed attached. Nine Linux carrier cases, seven focused Rust tests and
+the Rocq live-pack suite passed. This does not qualify performance parity
+or authoritative S3 placement and deletion.
+
+| Tested evidence | SHA-256 |
+| --- | --- |
+| Optimized CLI, `d608ff4e8c36` | `b103f5add9bb0f82c15b878020a9333e80c618af15556182ec1c7820fcdc2b17` |
+| Old carrier | `1fd55061c1a55c2879693ed1cbc621eb8c44821ae00543cadde9f785150332de` |
+| Integrated carrier | `cde46306d8b53907080dbd1636cdcc9652d6ee8b7a6220ec810f9264e384808f` |
 
 **Shipped — standalone named-volume space reuse on a direct raw mirror.**
 The default Nix install from `9468c632d2f1477662e3d89af6a67e30515b1f0c`
