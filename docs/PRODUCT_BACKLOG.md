@@ -25285,6 +25285,13 @@ CLI SHA-256: `7ce413a2f555b8af3ec23cb0f7fc06d5a1600e00b6facd23d07416b2a7013c7c`.
 Inventory-cut log: `a0d2416d50be27ec3165dbc0468fe20f219d2d42a6b4e9611800b9e7e5942750`.
 Live-reuse log: `ae49edca1ca656c6d1104f6e5c09a13542d6b35fcc707e7497232571d7f371c3`.
 
+**Taken — live-packs delivery, attribute the mounted replayable ublk member reads.**
+Use the installed canonical LocalMember replayable writer on the ext4
+fsx path. Separate exact retained-sector checks, walks, intent readback,
+root publication, and client reads without changing the durability or
+corruption contract. This is separate from ordinary named Pool barriers
+and from native redo admission.
+
 **Replayable ublk does not close the timed ext4 gate.**
 On installed `c2e6327fd2dd` (Linux `7.0.0-44-generic`), ext4 ran the
 pinned `generic/263` and `generic/647` directly on a 64 MiB replayable
