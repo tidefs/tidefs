@@ -4395,10 +4395,15 @@ checks passed. Chunk receipt selection and final publication remain guarded.
 
 <a id="default-package-second-manifest-receipt"></a>
 
-**Taken — detached FUSE growth of existing files with policy observation (snajpagent):**
-move bounded growth of a nonempty predecessor outside the Pool owner while
-keeping live allocation and EOF checks at seal. Test the held predecessor
-receipt, exact sparse reopen, and intervening ledger exhaustion.
+**Bounded FUSE growth with policy observation:** a nonempty predecessor
+can prepare off-owner under the existing 512 KiB limit. In the Linux
+`tidefs-local-filesystem/full` build, root `fsync` completed while a short
+tail extension's second predecessor receipt was held; on `74314d79e` it
+waited. Growth ending within the old tail also overlapped. A third partial
+predecessor still waited, and all files and sparse gaps matched after
+reopen. Ledger exhaustion before seal refused without appending or
+discarding the dirty write; retry published the exact extension. Empty-base
+writes and default-package performance remain unqualified by this check.
 
 **Bounded same-size FUSE overwrites with policy observation:** in a Linux
 release build using `tidefs-local-filesystem/full`, the root `fsync`
