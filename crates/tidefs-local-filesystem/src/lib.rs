@@ -2819,7 +2819,12 @@ impl SharedPoolDatasetOwner {
             }
         }
         let Ok(Some(record)) = Self::member_read_record(&owner, inode) else { return; };
-        if record.size < MemberReadPlan::MIN_DETACHED_BYTES as u64 {
+        // A later file sync can fold pending work for other inodes. Park
+        // only a clean view; subsequent ingress withdraws it before editing.
+        if record.size < MemberReadPlan::MIN_DETACHED_BYTES as u64
+            || owner.has_buffered_file_state(inode)
+            || owner.inode_has_pending_sync_work(inode)
+        {
             return;
         }
         let Ok(Some(source)) = owner.store.pool().detached_member_source() else { return; };
@@ -21429,7 +21434,7 @@ mod orphan_index_integration_tests {
     }
 
     #[test]
-    fn mounted_file_write_withdraws_only_the_edited_inode_read_view() {
+    fn mounted_file_write_withdraws_only_the_edited_inode_open_read() {
         use tidefs_inode_attributes::timestamp::TimestampPolicy;
 
         let root = tempfile::tempdir().unwrap();
@@ -21455,6 +21460,7 @@ mod orphan_index_integration_tests {
                 attached.write_file_by_inode(inode, 0, &original).unwrap();
             }
             attached.sync_all().unwrap();
+            attached.set_auto_commit(false).unwrap();
             (edited, kept)
         };
         child.publish_open_read(edited, 1, 1);
@@ -21464,12 +21470,22 @@ mod orphan_index_integration_tests {
         assert_eq!(read(edited, 1).as_deref(), Some(&original[span..]));
         assert_eq!(read(edited, 2).as_deref(), Some(&original[span..]));
         let replacement = vec![0x62; span];
-        child.write_open_handle(edited, &mut (span as u64), false, &replacement, TimestampPolicy::Noatime).unwrap();
+        let mut offset = span as u64;
+        child.write_open_handle(edited, &mut offset, false, &replacement, TimestampPolicy::Noatime).unwrap();
         assert!(read(edited, 1).is_none() && read(edited, 2).is_none());
         assert_eq!(read(kept, 3).as_deref(), Some(&original[span..]));
         child.flush_open_handle(edited).unwrap();
+        {
+            let owner = child.borrow();
+            assert!(!owner.has_buffered_file_state(edited));
+            assert!(owner.inode_has_pending_sync_work(edited));
+        }
+        child.publish_open_read(edited, 4, 1);
+        assert!(read(edited, 4).is_none());
         child.sync_open_handle(edited, false).unwrap();
         assert_eq!(read(kept, 3).as_deref(), Some(&original[span..]));
+        child.publish_open_read(edited, 4, 1);
+        assert_eq!(read(edited, 4).as_deref(), Some(replacement.as_slice()));
         assert_eq!(&child.borrow().read_file("/edited").unwrap()[span..], replacement);
     }
 

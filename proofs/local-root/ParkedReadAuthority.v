@@ -279,3 +279,12 @@ Proof.
   intros Distinct Present. apply filter_In. split; [exact Present |].
   cbn. rewrite Nat.eqb_refl. apply negb_true_iff, Nat.eqb_neq. congruence.
 Qed.
+
+(* Sync can fold other inodes' accepted work. A parked view must not come
+   from that pending set in the first place; later ingress withdraws it. *)
+Definition park_clean_inode pending (view : option child_read_stamp) :=
+  if pending : bool then None else view.
+
+Theorem pending_inode_cannot_park pending view current held :
+  pending = true -> admit_child_read (park_clean_inode pending view) current held = false.
+Proof. now intros ->. Qed.
