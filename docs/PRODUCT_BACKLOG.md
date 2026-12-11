@@ -29703,9 +29703,17 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — Pool cache delivery:** attribute warm clustered FUSE directory
-latency to fresh observation, page barrier, or local reply work. Use
-experimental holder-only timing; leave shared quorum code untouched.
+**Clustered directory confirmation cost.** In two Linux trace runs on
+`experiment/quorum-fuse-directory-attribution` (`tidefs/tidefs@74868fa44`),
+all 192 timed enumerations made three fresh confirmations: directory open,
+the first page, and the empty page at end-of-directory. Confirmation
+accounted for 98.4% of traced handler time in both runs. Its summed median
+was 4.61–4.88 ms per enumeration, versus 0.074–0.078 ms for local work and
+replies. This measures the holder's full observation call; it does not
+separate transport, voter work, or response verification. Traced and
+untraced runs verified exact entries, minority refusal, all-voter restart,
+and writer handback. No runtime change or performance qualification on
+`master`.
 
 **Clustered directory timing against a local reference.** In three
 rotated rounds with `tidefs/tidefs@489eca4ac` on
