@@ -363,6 +363,33 @@ Follow retries only if it has no staged pack rows. One-shot copies, with
 or without a mirror, report the create refusal without retrying. This
 does not test a read-only fault during pack write or link.
 
+## Recover from a pack payload I/O error
+
+Run the fixture with `payload-fault` on an isolated Linux guest with
+`dmsetup`, `strace`, and the linear and error device-mapper targets. The
+fixture mounts ext4 on its own disposable mapping; the authoritative
+members stay outside that mount. It identifies the initialized extent
+for one published pack frame and makes only that 4 KiB block return `EIO`.
+
+In two runs on Linux `7.0.0-44-generic`, the affected ublk device returned
+exact bytes. The trace showed a successful pack header read, an `EIO`
+on the selected frame, and one 4 KiB payload read from the canonical
+member. The other frame in that pack and the sibling volume's pack
+remained readable. Restoring the mapping restored exact reads from the
+original pack without another member payload read, write, or reattach.
+Both pack inodes, disk sequence numbers, and project charges were
+unchanged. Both authoritative members reopened with exact bytes.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI | `fb59a25c9c1907b519963952e1110d27b298937aae9d7b0f1d7606457dd6c866` |
+| First passing run | `447a2d546072524b26873583f4c3e7275cdefcc362fa4fa40418a267a5ce370a` |
+| Second passing run | `0d3767dea3f8bcc4cfe062b4debf92a35e7a14b4fd11f716eb513e7ee821c59c` |
+
+This verifies the local fallback and recovery path for a bounded I/O
+error. It does not simulate loss of the complete tier, separate physical
+devices, or an NVMe performance comparison.
+
 ## Retry unlink after the tier becomes writable
 
 Run `readonly-unlink` or `readonly-unlink-s3` with tracefs mounted. The

@@ -59,6 +59,7 @@ LAYERED = sys.argv[4:] == ['layered']
 IDENTITY = sys.argv[4:] == ['quota-identity']
 HARD_LIMITS = sys.argv[4:] == ['hard-limits']
 QUOTA_OWNER = sys.argv[4:] == ['quota-owner']
+PAYLOAD_FAULT = sys.argv[4:] == ['payload-fault']
 BUSY = sys.argv[4:] == ['busy-directory']
 ANONYMOUS = sys.argv[4:] == ['anonymous-stage']
 READONLY_S3 = sys.argv[4:] == ['readonly-tier-s3']
@@ -72,7 +73,7 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
-assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, QUOTA_OWNER, BUSY,
+assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, QUOTA_OWNER, PAYLOAD_FAULT, BUSY,
                                ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -132,7 +133,7 @@ class Volume:
     def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None,
                  mirror=(), retire_gate=None, pack_dir=None, stage_gate=None, create_trace=None,
                  link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False, keep_link_sync=False, mirror_read_gate=None, link_readback=False, stop_timeout=20,
-                 quota_identity=None, stage_release=None, quota_max_kib=None, require_quota_owner=False):
+                 quota_identity=None, stage_release=None, quota_max_kib=None, require_quota_owner=False, pack_trace=None):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -154,6 +155,8 @@ class Volume:
                     '-e', 'inject=linkat:error=ENOSPC:when=2', '-o', link_trace, *args]
         if create_trace is not None:
             args = ['strace', '-D', '-ff', '-qq', '-y', '-e', 'trace=openat', '-o', create_trace, *args]
+        if pack_trace is not None:
+            args = ['strace', '-D', '-ff', '-qq', '-yy', '-s', '0', '-e', 'trace=pread64', '-o', pack_trace, *args]
         env = None
         if gate is not None:
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-edquot.so'),
@@ -594,6 +597,114 @@ def hard_limits(left, right):
           'identity-only stayed compatible', flush=True)
     layered_quota(left, right, strict=True)
     assert set(slots.iterdir()) == before
+
+
+def payload_sector_fault(left, right):
+    mapper, loop, sectors = (os.environ[f'TIDEFS_FAULT_{key}'] for key in ('MAPPER', 'LOOP', 'SECTORS'))
+    sectors = int(sectors)
+    assert mapper.startswith('tfs-pack-fault-') and DEVICE.startswith('/dev/')
+    target = Path('/dev/mapper', mapper)
+    assert os.path.samefile(target, DEVICE)
+    attached_loops = sp.check_output(['losetup', '-j', ROOT / 'tier.img'], text=True, timeout=10).splitlines()
+    assert len(attached_loops) == 1 and attached_loops[0].startswith(loop + ':'), attached_loops
+    major_minor = f'{os.major(os.stat(loop).st_rdev)}:{os.minor(os.stat(loop).st_rdev)}'
+    linear = f'0 {sectors} linear {major_minor} 0'
+
+    def dm(*args):
+        return sp.check_output(['dmsetup', *args], text=True, timeout=10).strip()
+
+    def load(table):
+        dm('reload', mapper, '--table', table)
+        dm('suspend', '--nolockfs', '--noflush', mapper)
+        dm('resume', mapper)
+        observed = dm('table', mapper)
+        assert [line.split() for line in observed.splitlines()] == [line.split() for line in table.splitlines()], observed
+
+    def sector(pack, block):
+        assert pack.stat().st_dev == os.stat(target).st_rdev
+        return int(sp.check_output([ROOT / 'frame-sector', pack, str(block * BLOCK)], text=True, timeout=10))
+
+    trace = ROOT / 'selected-preads'
+
+    def trace_files():
+        return ROOT.glob(trace.name + '.*')
+
+    def seen(lines, path, length, at, result):
+        return any(f'<{path}>' in line and f', {length}, {at}) {result}' in line for line in lines)
+
+    def member_payload_read(lines):
+        # The healthy path still reads the member's root/catalog/map. The
+        # fixture's aligned payload frames are the 4 KiB member reads.
+        return any(f'<{left.image}>' in line and re.search(r', 4096, \d+\) = 4096$', line)
+                   for line in lines)
+
+    def read_new(disk, value):
+        previous = {path: path.stat().st_size for path in trace_files()}
+        exact(disk, value)
+        lines = []
+        for path in trace_files():
+            with path.open('rb') as f:
+                f.seek(previous.get(path, 0))
+                lines.extend(f.read().decode().splitlines())
+        return lines
+
+    assert dm('table', mapper) == linear
+    failure = None
+    with left.attached('sector-fault', follow=True, pack_trace=trace) as (a, alog), \
+            right.attached('sector-sibling', follow=True) as (b, blog):
+        try:
+            pack = installed(left, a, 0x21)
+            sibling = installed(right, b, 0x32)
+            assert pack.stat().st_size == sibling.stat().st_size == 3 * BLOCK
+            assert left.image.stat().st_dev == right.image.stat().st_dev != pack.stat().st_dev
+            assert pack.stat().st_dev == sibling.stat().st_dev
+            failed = sector(pack, 1)
+            width = BLOCK // 512
+            assert width <= failed < sectors - width
+            assert failed not in {sector(pack, 0), sector(pack, 2), *(sector(sibling, i) for i in range(3))}
+            changed = f'0 {failed} linear {major_minor} 0\n{failed} {width} error\n'
+            changed += f'{failed + width} {sectors - failed - width} linear {major_minor} {failed + width}'
+            identities = pack.stat().st_ino, sibling.stat().st_ino, left.diskseq, right.diskseq
+            charges = project_charge(21), project_charge(22)
+            with pack.open('rb', buffering=0) as backing:
+                # Keep metadata and the verified placement live, but do not let
+                # cached pack contents satisfy the faulted read.
+                os.posix_fadvise(backing.fileno(), BLOCK, BLOCK, os.POSIX_FADV_DONTNEED)
+                try:
+                    load(changed)
+                    failed_reads = read_new(a, 0x21)
+                    assert seen(failed_reads, pack, BLOCK, 0, '= 4096'), failed_reads
+                    assert seen(failed_reads, pack, BLOCK, BLOCK, '= -1 EIO'), failed_reads
+                    assert member_payload_read(failed_reads), failed_reads
+                    assert seen(failed_reads, pack, BLOCK, 2 * BLOCK, '= 4096'), failed_reads
+                    assert_pack_reads(sibling, b, 0x32)
+                finally:
+                    load(linear)
+            restored = read_new(a, 0x21)
+            assert (seen(restored, pack, 2 * BLOCK, 0, '= 8192') or
+                    seen(restored, pack, BLOCK, BLOCK, '= 4096')), restored
+            assert seen(restored, pack, BLOCK, 2 * BLOCK, '= 4096'), restored
+            assert not member_payload_read(restored), restored
+            assert_pack_reads(sibling, b, 0x32)
+            assert (pack.stat().st_ino, sibling.stat().st_ino, left.diskseq, right.diskseq) == identities
+            assert (project_charge(21), project_charge(22)) == charges
+            print(f'payload EIO: eight sectors at {failed}; header intact, '
+                  f'original pack and ublk device reused; charges={charges}', flush=True)
+            for line in failed_reads + restored:
+                if f'<{pack}>' in line or member_payload_read([line]):
+                    print(line, flush=True)
+        except Exception as error:
+            # Close both devices normally before reporting a failed probe.
+            failure = error
+    if failure is not None:
+        raise failure
+    assert re.search(r'auxiliary pack reads=[1-9]\d* fallbacks=1 ', alog.read_text()), alog.read_text()
+    assert re.search(r'auxiliary pack reads=[1-9]\d* fallbacks=0 ', blog.read_text()), blog.read_text()
+    for volume, value in ((left, 0x21), (right, 0x32)):
+        with volume.attached('sector-reopen', readonly=True) as (disk, _):
+            exact(disk, value)
+    assert not left.packs() and not right.packs()
+    print('PASS: live kernel pack payload EIO fell back to the exact member; sibling, restored tier and cold reopens exact', flush=True)
 
 
 def quota_owner(left, right):
@@ -2397,6 +2508,10 @@ if LAYERED:
 
 if HARD_LIMITS:
     hard_limits(left, right)
+    sys.exit(0)
+
+if PAYLOAD_FAULT:
+    payload_sector_fault(left, right)
     sys.exit(0)
 
 if QUOTA_OWNER:

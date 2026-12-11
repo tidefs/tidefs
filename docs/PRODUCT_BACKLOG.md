@@ -13947,10 +13947,13 @@ the control without the last check linked it. Both live devices served
 exact bytes, and both members reopened exactly in the checked run.
 The identity option alone does not verify active limits.
 
-**Taken — Pool cache delivery:** independently fault one published local
-pack payload extent through a disposable Linux block mapping. Check
-fallback to the canonical member, an unaffected sibling pack, and
-same-device recovery after the tier returns. Validation only.
+**Isolated auxiliary pack payload fault.** In two [Linux ublk runs](../validation/auxiliary-project-quota/#recover-from-a-pack-payload-io-error),
+one pack block returned `EIO` while its header and neighboring frame
+remained readable. The affected device served exact bytes from the
+canonical member; the sibling continued using its pack. Restoring the
+mapping restored pack reads on the same device without changing either
+pack inode or quota charge. Both members reopened exactly. This uses a
+disposable block mapping, not a physical NVMe failure. No runtime change.
 
 **Dataset binding for local auxiliary quotas.** Linux canonical ublk
 checks the [owner marker on the locked pack directory](../validation/auxiliary-project-quota/#bind-a-pack-directory-to-one-volume)

@@ -4,15 +4,15 @@ set -eu
 umask 077
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 case ${1-}:${2-}:${3-} in
-    /*:/*:|/*:/*:race|/*:/*:growth-refusal|/*:/*:growth-refusal-new-root|/*:/*:growth-retry|/*:/*:growth-retry-stale|/*:/*:reuse|/*:/*:reuse-short|/*:/*:reuse-boundary|/*:/*:removed-pack|/*:/*:selective-pressure|/*:/*:selective-pressure-s3|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync|/*:/*:detach-missing|/*:/*:detach-refused|/*:/*:live-refusal-detach|/*:/*:unlink-refusal-detach|/*:/*:retire-header|/*:/*:retire-header-refusal|/*:/*:retire-header-s3|/*:/*:link-sync|/*:/*:link-sync-s3|/*:/*:link-readback-s3|/*:/*:shared-project|/*:/*:shared-contract|/*:/*:layered|/*:/*:quota-identity|/*:/*:hard-limits|/*:/*:quota-owner|/*:/*:busy-directory|/*:/*:anonymous-stage|/*:/*:readonly-tier|/*:/*:readonly-tier-s3|/*:/*:wait-interrupt|/*:/*:wait-interrupt-s3|/*:/*:readonly-unlink|/*:/*:readonly-unlink-s3|/*:/*:readonly-prefix|/*:/*:readonly-prefix-s3|/*:/*:readonly-prefix-stale-s3|/*:/*:verified-payload-s3|/*:/*:mirror-overflow-s3|/*:/*:mirror-stop-put|/*:/*:mirror-stop-get|/*:/*:mirror-stale-put|/*:/*:mirror-stale-get|/*:/*:canonical-slot-reuse|/*:/*:pack-start-refusal) ;;
-    *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|growth-refusal|growth-refusal-new-root|growth-retry|growth-retry-stale|reuse|reuse-short|reuse-boundary|removed-pack|selective-pressure|selective-pressure-s3|reuse-damaged|full|link-space|mirror-capacity|retire-sync|detach-missing|detach-refused|live-refusal-detach|unlink-refusal-detach|retire-header|retire-header-refusal|retire-header-s3|link-sync|link-sync-s3|link-readback-s3|shared-project|shared-contract|layered|quota-identity|hard-limits|quota-owner|busy-directory|anonymous-stage|readonly-tier|readonly-tier-s3|wait-interrupt|wait-interrupt-s3|readonly-unlink|readonly-unlink-s3|readonly-prefix|readonly-prefix-s3|readonly-prefix-stale-s3|verified-payload-s3|mirror-overflow-s3|mirror-stop-put|mirror-stop-get|mirror-stale-put|mirror-stale-get|canonical-slot-reuse|pack-start-refusal]' >&2; exit 2;;
+    /*:/*:|/*:/*:race|/*:/*:growth-refusal|/*:/*:growth-refusal-new-root|/*:/*:growth-retry|/*:/*:growth-retry-stale|/*:/*:reuse|/*:/*:reuse-short|/*:/*:reuse-boundary|/*:/*:removed-pack|/*:/*:selective-pressure|/*:/*:selective-pressure-s3|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync|/*:/*:detach-missing|/*:/*:detach-refused|/*:/*:live-refusal-detach|/*:/*:unlink-refusal-detach|/*:/*:retire-header|/*:/*:retire-header-refusal|/*:/*:retire-header-s3|/*:/*:link-sync|/*:/*:link-sync-s3|/*:/*:link-readback-s3|/*:/*:shared-project|/*:/*:shared-contract|/*:/*:layered|/*:/*:quota-identity|/*:/*:hard-limits|/*:/*:quota-owner|/*:/*:payload-fault|/*:/*:busy-directory|/*:/*:anonymous-stage|/*:/*:readonly-tier|/*:/*:readonly-tier-s3|/*:/*:wait-interrupt|/*:/*:wait-interrupt-s3|/*:/*:readonly-unlink|/*:/*:readonly-unlink-s3|/*:/*:readonly-prefix|/*:/*:readonly-prefix-s3|/*:/*:readonly-prefix-stale-s3|/*:/*:verified-payload-s3|/*:/*:mirror-overflow-s3|/*:/*:mirror-stop-put|/*:/*:mirror-stop-get|/*:/*:mirror-stale-put|/*:/*:mirror-stale-get|/*:/*:canonical-slot-reuse|/*:/*:pack-start-refusal) ;;
+    *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|growth-refusal|growth-refusal-new-root|growth-retry|growth-retry-stale|reuse|reuse-short|reuse-boundary|removed-pack|selective-pressure|selective-pressure-s3|reuse-damaged|full|link-space|mirror-capacity|retire-sync|detach-missing|detach-refused|live-refusal-detach|unlink-refusal-detach|retire-header|retire-header-refusal|retire-header-s3|link-sync|link-sync-s3|link-readback-s3|shared-project|shared-contract|layered|quota-identity|hard-limits|quota-owner|payload-fault|busy-directory|anonymous-stage|readonly-tier|readonly-tier-s3|wait-interrupt|wait-interrupt-s3|readonly-unlink|readonly-unlink-s3|readonly-prefix|readonly-prefix-s3|readonly-prefix-stale-s3|verified-payload-s3|mirror-overflow-s3|mirror-stop-put|mirror-stop-get|mirror-stale-put|mirror-stale-get|canonical-slot-reuse|pack-start-refusal]' >&2; exit 2;;
 esac
 test "${TIDEFS_TEST_ISOLATED_UBLK-}" = 1
 test "$(id -u)" = 0
 test "$(readlink /proc/self/ns/mnt)" != "$(readlink /proc/1/ns/mnt)"
 test -c /dev/ublk-control
 test -z "$(find /sys/class/block -maxdepth 1 -name 'ublkb*')"
-if [ "${3-}" = canonical-slot-reuse ]; then
+if [ "${3-}" = canonical-slot-reuse ] || [ "${3-}" = payload-fault ]; then
     test -d /sys/class/ublk-char
     test -z "$(ls -A /sys/class/ublk-char)"
 fi
@@ -20,14 +20,16 @@ test -x "$1"
 case ${3-} in
     *-s3) case ${TIDEFS_TEST_VERSITYGW-} in /*) test -x "$TIDEFS_TEST_VERSITYGW";; *) exit 2;; esac;;
 esac
-case ${3-} in link-space|readonly-tier|readonly-tier-s3) command -v strace >/dev/null;; esac
+case ${3-} in link-space|readonly-tier|readonly-tier-s3|payload-fault) command -v strace >/dev/null;; esac
 mkdir -m 700 -- "$2"
 root=$(realpath "$2")
 tier=$root/tier
 mkdir "$tier"
 owned_loop=
+owned_mapper=
 cleanup() {
     if mountpoint -q "$tier"; then umount "$tier"; fi
+    if [ -n "$owned_mapper" ]; then dmsetup remove "$owned_mapper" || return; fi
     if [ -n "$owned_loop" ]; then losetup --detach "$owned_loop"; fi
 }
 trap cleanup EXIT
@@ -38,7 +40,18 @@ case ${3-} in
     *) types=prjquota; options=loop,prjquota;;
 esac
 mkfs.ext4 -F -b 4096 -m "$reserved" -O quota,project -E "quotatype=$types" "$root/tier.img"
-if [ "${3-}" = hard-limits ]; then
+if [ "${3-}" = payload-fault ]; then
+    command -v dmsetup >/dev/null
+    owned_loop=$(losetup --find --show "$root/tier.img")
+    sectors=$(blockdev --getsz "$owned_loop")
+    nonce=$(printf '%s' "$root" | sha256sum | cut -c1-16)
+    name=tfs-pack-fault-$nonce
+    dmsetup create "$name" --table "0 $sectors linear $owned_loop 0"
+    owned_mapper=$name
+    export TIDEFS_FAULT_MAPPER="$name" TIDEFS_FAULT_LOOP="$owned_loop" TIDEFS_FAULT_SECTORS="$sectors"
+    mount -t ext4 -o prjquota "/dev/mapper/$name" "$tier"
+    cc -Wall -Wextra -Werror -o "$root/frame-sector" "$here/frame-sector.c"
+elif [ "${3-}" = hard-limits ]; then
     # Keep the same device pinned across the accounting-only mount.
     owned_loop=$(losetup --find --show "$root/tier.img")
     mount -t ext4 -o grpquota,prjquota "$owned_loop" "$tier"
@@ -46,7 +59,11 @@ else
     mount -o "$options" "$root/tier.img" "$tier"
 fi
 dev=$(findmnt -no SOURCE --target "$tier")
-case $dev in /dev/loop[0-9]*) ;; *) echo 'expected disposable loop' >&2; exit 1;; esac
+if [ "${3-}" = payload-fault ]; then
+    test "$(realpath "$dev")" = "$(realpath "/dev/mapper/$owned_mapper")"
+else
+    case $dev in /dev/loop[0-9]*) ;; *) echo 'expected disposable loop' >&2; exit 1;; esac
+fi
 mkdir "$tier/a" "$tier/b"
 chattr -p 21 +P "$tier/a"
 cc -Wall -Wextra -Werror -o "$root/quota" "$here/quota.c"
@@ -91,6 +108,7 @@ else
     python3 -I "$here/run.py" "$1" "$root" "$dev"
 fi
 cleanup
+owned_mapper=
 owned_loop=
 test -z "$(losetup -j "$root/tier.img")"
 test -z "$(find /sys/class/block -maxdepth 1 -name 'ublkb*')"
