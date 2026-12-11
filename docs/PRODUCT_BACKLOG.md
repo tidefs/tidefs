@@ -1012,6 +1012,22 @@ independent copy witness and clean close. Median row plus drain was
 The timings exclude clean close. The QA guest returned to the stock
 kernel. Timing log SHA-256: `255c804195b8fdf35a131e78b8ed513f83de69310e1b561f6abe82ceec982e51`.
 
+**Mixed mirror reuse passed; single-member refill still fails.** On the
+same default Nix install from `tidefs/tidefs@83f6647c`, the independent
+Linux `7.0.0-44-generic` repeat acknowledged 12,288 synced ublk overwrites
+and 1,536 interleaved FUSE syncs on two 16 MiB virtio members. Both selected
+inventory epoch 57. After the guest kill with descriptors open, a fresh
+guest verified the live data, clone and snapshots, including the volume
+snapshot hole. This tests a fixed working set, not throughput or physical
+power loss. The separate six-pass FUSE refill uses one 256 MiB raw loop
+member. Both Strict and Writeback again stopped at 3,145,728 bytes and
+zero complete files on pass two after 61 complete files on pass one.
+The mirror retirement change does not close the single-member failure.
+Run log SHA-256: mixed mirror
+`b43244284d98bb24504a65ac7bc04514781ad80d3fe0a36c404b71b66add2c93`,
+single-member refill
+`4613ac1d5855a7394681747566f300b496c64c5f0b5b7c5db9c7d1a85162dbbf`.
+
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
 | Local mounted filesystem | [Combined quota recovery on `bad2b54e`](#installed-local-quota-readonly-and-release). [Headless import and named remount](#installed-named-filesystem-lifecycle), [sparse reopen after owner loss and offline snapshot rollback](#combined-installed-sparse-restore), one-member corruption repair on a mirror, [mounted quota refusal](#installed-filesystem-quota-and-nonvoting-block-learner), and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. [Secondary mount read-only checks on `b278c297`](#installed-four-carrier-recovery-cases). [Installed `5f11be9f`: named remount and quota refusal](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). | Close the matched FUSE performance gaps. The [default package still serializes the second manifest receipt](#default-package-second-manifest-receipt). On [`87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c), `generic/001` took 7.84× as long as ext4 RAID1 (limit 1.25×), and the [fixed source-tree slice on `bad2b54e`](#mirrored-archive-after-selected-filesystem-accounting) took 101.40× as long as OpenZFS at the median. Run spread exceeded the noise allowance, so that comparison does not isolate a regression. The [installed near-full refill](#installed-near-full-refill-boundary) accepts the first aligned 128 KiB replacement with exact cold recovery, but both profiles stop after 3 MiB on the second full copy. The post-refusal `fsync` and owner-cut test recovered the accepted prefix, not sustained reuse. [Ordinary named virtiofs handoff](#ordinary-local-virtiofs-handoff) is unimplemented on the tested install; the passing pinned-worker reset is not a substitute. |
