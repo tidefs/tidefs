@@ -85,3 +85,63 @@ Proof. reflexivity. Qed.
 Theorem successful_flush_advances_pin old new : pin_after_flush true old new = new.
 Proof. reflexivity. Qed.
 End Retirement.
+
+Section IdlePlanSelection.
+Context {Cursor : Type}.
+Variable eligible : Cursor -> bool.
+
+(* The selected root bounds this list. Consult only cursor metadata until
+   choosing the first completed cursor or one whose body fits the idle budget.
+   None is a no-op; a skipped cursor still owns all of its outstanding keys. *)
+Fixpoint select (cursors : list Cursor) : option (list Cursor * Cursor * list Cursor) :=
+  match cursors with
+  | [] => None
+  | cursor :: rest =>
+      if eligible cursor then Some ([], cursor, rest)
+      else match select rest with
+           | Some (before, chosen, after) => Some (cursor :: before, chosen, after)
+           | None => None
+           end
+  end.
+
+Theorem select_reaches_first_eligible before chosen after :
+  Forall (fun cursor => eligible cursor = false) before ->
+  eligible chosen = true ->
+  select (before ++ chosen :: after) = Some (before, chosen, after).
+Proof.
+  intros Skipped Ready. induction Skipped; simpl; [now rewrite Ready|].
+  now rewrite H, IHSkipped.
+Qed.
+
+Theorem selected_plan_is_eligible cursors before chosen after :
+  select cursors = Some (before, chosen, after) ->
+  cursors = before ++ chosen :: after /\ eligible chosen = true.
+Proof.
+  revert before chosen after. induction cursors as [|c cursors IH];
+    intros before chosen after Selection; simpl in Selection; [discriminate|].
+  destruct (eligible c) eqn:E.
+  - inversion Selection; subst. now split.
+  - destruct (select cursors) as [[[prefix cursor] suffix]|] eqn:Found;
+      try discriminate.
+    inversion Selection; subst. specialize (IH _ _ _ eq_refl) as [Split Ready].
+    simpl. now rewrite <- Split.
+Qed.
+
+(* With successful publication, replace only the chosen cursor by its bounded
+   successor, or remove it when completed. This does not retire any key from
+   an ineligible plan on its own authority. Key checks still use idle_step. *)
+Definition update (cursors : list Cursor) (replacement : list Cursor) : list Cursor :=
+  match select cursors with
+  | Some (before, _, after) => before ++ replacement ++ after
+  | None => cursors
+  end.
+
+Theorem idle_update_preserves_deferred_plans before chosen after replacement :
+  Forall (fun cursor => eligible cursor = false) before ->
+  eligible chosen = true ->
+  update (before ++ chosen :: after) replacement = before ++ replacement ++ after.
+Proof.
+  intros Skipped Ready. unfold update.
+  now rewrite select_reaches_first_eligible.
+Qed.
+End IdlePlanSelection.
