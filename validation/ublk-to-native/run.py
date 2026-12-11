@@ -119,7 +119,7 @@ def main():
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', *PENDING_HEIGHT_CUTS))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-prefix', *PENDING_HEIGHT_CUTS))
     p.add_argument('--expect-ordinary-native-write-refusal', action='store_true',
                    help='require the old read-only native block behavior and unchanged predecessor')
     p.add_argument('--ext4-tools', type=Path, help='directory containing mkfs.ext4 and e2fsck')
@@ -371,7 +371,49 @@ def ordinary_receipt_arms(opts, dst, disk):
                     raw.write(original)
 
 
+def ordinary_write_prefix_arms(opts, dst, committed):
+    """Reconstruct persistent selector prefixes from the real writer's records.
+
+    This is not a cut during publication: the actual VM cut occurred after the
+    final flush. The candidate append and witness are the exact persisted bytes
+    of that cut, with only the designated normal copies set to their exact
+    predecessor. The fresh guests exercise actual native admission and ublk.
+    """
+    offsets = (282624, 286720, 290816)
+    width = 80
+    console = (dst / 'ordinary-native-write-cut.console').read_text(errors='replace')
+    previous = re.findall(r'^M3B:ordinary-before-write-choice=([0-9a-f]{160})$', console, re.M)
+    if len(previous) != 1:
+        raise SystemExit('missing exact predecessor selector before native write')
+    old = bytes.fromhex(previous[0])
+    older, birth = struct.unpack_from('<QQ', old)
+    with committed.open('rb', buffering=0) as raw:
+        choices = []
+        for offset in offsets:
+            raw.seek(offset)
+            choices.append(raw.read(width))
+    newer, new_birth = struct.unpack_from('<QQ', choices[0])
+    if choices != [choices[0]] * len(offsets) or not (older and newer == older + 1 and 0 < birth < new_birth):
+        raise SystemExit('native flush did not leave the exact successor selector in each slot')
+    for suffix, restore in (
+        ('prepared', offsets[:2]),
+        ('first-normal', (offsets[(newer & 1) ^ 1],)),
+    ):
+        arm = dst / f'ordinary-write-prefix-{suffix}.raw'
+        shutil.copyfile(committed, arm)
+        with arm.open('r+b', buffering=0) as raw:
+            for offset in restore:
+                raw.seek(offset)
+                if raw.write(old) != width:
+                    raise SystemExit('short normal-selector write')
+            os.fdatasync(raw.fileno())
+        boot(opts, dst, arm, f'ordinary-write-prefix-{suffix}')
+
+
 def exercise(opts, dst, profile):
+    prefixes = profile == 'ordinary-native-write-prefix'
+    if prefixes:
+        profile = 'ordinary-native-write-cut'
     disk = dst / f'{profile}.raw'
     disk_mib = 128 if profile.startswith('compare-') or profile in ('native-flush-trace', 'native-replay-trace', 'native-checkpoint-error-cut') else 96 if profile.startswith('cost-') else 64
     if profile in ('native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut',
@@ -387,6 +429,8 @@ def exercise(opts, dst, profile):
     if profile == 'ordinary-native-refusal':
         boot(opts, dst, disk, 'ordinary-custody-unfenced')
         ordinary_receipt_arms(opts, dst, disk)
+    if prefixes:
+        ordinary_write_prefix_arms(opts, dst, disk)
     if profile in ('ordinary-native-write', 'ordinary-native-write-cut'):
         boot(opts, dst, disk, 'ordinary-native-write-reopen')
     if profile in PENDING_HEIGHT_CUTS:
@@ -432,7 +476,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
             '-no-user-config', '-nodefaults', '-display', 'none', '-nic', 'none',
             '-monitor', 'none', '-serial', 'stdio', '-no-reboot', '-kernel', opts.kernel,
             '-initrd', opts.boot_image, '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 tidefs_m3b={profile}'
-            + (' bdev_allow_write_mounted=0' if profile.startswith(('ordinary-native-', 'ordinary-receipt-')) else '')
+            + (' bdev_allow_write_mounted=0' if profile.startswith(('ordinary-native-', 'ordinary-receipt-', 'ordinary-write-prefix-')) else '')
             + (f' tidefs_m3b_receipt_fault_offset={receipt_fault_offset}' if receipt_fault_offset is not None else '')
             + (' tidefs_m3b_ordinary_write_refusal=1' if opts.expect_ordinary_native_write_refusal else '')
             + (' bdev_allow_write_mounted=1' if profile == 'ordinary-custody-unfenced' else '')
@@ -503,6 +547,11 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
         reads = 2 if opts.expect_ordinary_native_write_refusal or profile.endswith('-cut') else 3
         if lines.count('M3B:ordinary-exact blocks=2048') != reads:
             raise SystemExit(f'ordinary predecessor or live readback incomplete; see {console}')
+    if profile.startswith('ordinary-write-prefix-'):
+        which = 'predecessor' if profile.endswith('-prepared') else 'successor'
+        markers = ['M3B:ordinary-prefix-native-write-refused-member-unchanged',
+                   f'M3B:ordinary-prefix-ublk-recovered-{which}',
+                   'M3B:ordinary-exact blocks=2048', 'M3B:exit=0']
     if profile == 'ordinary-native-write-reopen':
         marker = ('M3B:ordinary-ublk-reopened-predecessor' if opts.expect_ordinary_native_write_refusal
                   else 'M3B:ordinary-ublk-reopened-native-write')

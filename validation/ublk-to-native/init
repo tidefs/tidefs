@@ -98,7 +98,7 @@ ordinary-receipt-*)
     exit 0;;
 esac
 case "$mode" in
-ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen)
+ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ordinary-write-prefix-*)
     export HOME=/root
     export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$(printf '%064d' 1)
     target=ordinary/volume
@@ -122,6 +122,27 @@ ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen)
         [ ! -e /sys/class/block/ublkb0 ]
         status_exported
     }
+    case "$mode" in
+    ordinary-write-prefix-*)
+        before=$($bb sha256sum /dev/vda)
+        exec 9</dev/vda
+        if $bb insmod /block.ko ordinary_member_fd=9 "ordinary_target=$target" ordinary_write=1 > /refusal 2>&1; then exit 75; fi
+        $bb cat /refusal
+        $bb grep -F 'Operation not supported' /refusal
+        [ ! -e /sys/class/block/tidefs ] && [ ! -e /sys/module/tidefs_block_kmod ]
+        exec 9<&-
+        exec 8<>/dev/vda
+        exec 8<&-
+        [ "$($bb sha256sum /dev/vda)" = "$before" ]
+        echo M3B:ordinary-prefix-native-write-refused-member-unchanged
+        case "$mode" in
+            ordinary-write-prefix-prepared) ublk_check ordinary-verify; which=predecessor;;
+            ordinary-write-prefix-first-normal) ublk_check ordinary-verify-written; which=successor;;
+            *) exit 76;;
+        esac
+        echo "M3B:ordinary-prefix-ublk-recovered-$which"
+        exit 0;;
+    esac
     if [ "$mode" = ordinary-native-write-reopen ]; then
         if [ -n "$ordinary_write_refusal" ]; then
             ublk_check ordinary-verify
@@ -140,6 +161,16 @@ ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen)
         before=$($bb sha256sum /dev/vda)
         nativemode=
     else
+        if [ "$mode" = ordinary-native-write-cut ]; then
+            raw_choice() {
+                $bb od -An -v -tx1 -j "$1" -N 80 /dev/vda | $bb tr -d ' \n'
+            }
+            choice=$(raw_choice 282624)
+            [ "${#choice}" = 160 ]
+            [ "$choice" = "$(raw_choice 286720)" ]
+            [ "$choice" = "$(raw_choice 290816)" ]
+            echo "M3B:ordinary-before-write-choice=$choice"
+        fi
         nativemode=ordinary_write=1
         exec 8<>/dev/vda
         exec 9</dev/vda
