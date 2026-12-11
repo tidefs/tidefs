@@ -34252,7 +34252,7 @@ After the preparation sync, the native writer now reads the entire
 staged append once and checks exact bytes, including every authentication
 trailer and the zero stop header. It checks the witness before selecting
 the root. Cold import still validates frames independently. The 12,288
-write trace recorded 1,414,126 member-read calls, down from 2,095,667;
+write trace recorded 1,414,126 member-read calls, down from 2,028,526;
 lower reads, writes and flush counts were unchanged. The offline candidate
 at `tidefs/tidefs@51bcf9624` passed 12 targeted checks, including injected
 witness and reservation errors and exact cold ublk recovery.
@@ -34273,6 +34273,16 @@ exceeds the qualification cap. The test did not remove physical power.
 | Offline install and 12 native checks | `6039a4ecebf30c2570289f3d385f37688346cd01cd8e28d63b520cfe81c29747` |
 | Instrumented lower I/O | `988fda97833432321ee3168b48ad494f6d568e2cb0d3dd842f514117e8192960` |
 | Repeated OpenZFS comparison | `b1ea7aa71f969316d00ea43b2efaf6377ffd0ae18897a30ad688e626725fa735` |
+
+The exact published package at `tidefs/tidefs@f6706f04f` passed all
+12 targeted checks. The matching Ubuntu comparison again recovered every
+block after six VM cuts. Native reached 5.004 MiB/s and 0.727 ms p95;
+OpenZFS reached 11.278 MiB/s and 0.395 ms p95. Spread was 7.47% and
+7.79% for native, and 3.06% and 1.97% for OpenZFS. This is not parity.
+Install manifest:
+`2fc2dd0fc93b5b34141524cb6b395be2f40b90a7eb3d2a2141907a0d51c3b032`.
+Comparison manifest:
+`256e2142d156d2885895842c28fb0e912e194fdb560557580a9abd45550c6282`.
 
 **Taken — session b851, M3 ordinary native block checkpoint stalls.**
 The six rollover windows in the installed native readback candidate
