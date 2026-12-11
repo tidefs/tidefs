@@ -71,6 +71,14 @@ verify that the new range becomes cached without another write or
 reattachment. The sibling must keep its own pack, and both authoritative
 members must reopen with exact bytes.
 
+Run `growth-retry` to count opens of the existing pack between the
+first and second refusals, without foreground reads of that pack. The
+worker must not reopen it while retrying the same root. Run
+`growth-retry-stale` to publish a new root while the quota still blocks
+allocation. The worker must reopen the pack to verify it for the new root,
+then cache the new bytes after the limit increases. Both variants check
+the project charge, the live sibling, and exact cold reopens.
+
 ## Reuse a complete pack on refresh
 
 Append `reuse` to the same command. One volume starts with two 12 KiB
