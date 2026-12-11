@@ -47,6 +47,7 @@ with tempfile.TemporaryDirectory() as work:
               'GenesisStamp.initialized_labels_exact', 'GenesisStamp.interrupted_zero_never_labels',
               'HeldMirrors.mirror_exact', 'HeldMirrors.tip_exact', 'HeldMirrors.no_extra_sync_exact', 'HeldMirrors.prior_exact', 'HeldMirrors.chain_exact', 'HeldMirrors.missing_prior',
               'HeldMirrors.redo_bodies_exact', 'HeldMirrors.damaged_retained_redo_refuses',
+              'HeldMirrors.pending_flush_exact', 'HeldMirrors.failed_pending_flush_does_not_fold',
               'HeldBarrier.receipt_exact', 'HeldBarrier.failed_sync', 'HeldBarrier.failed_graph', 'HeldBarrier.failed_target',
               'RootPublication.torn_backup_requires_prior_primary',
               'MountCustody.missing_fuse_no_action', 'MountCustody.fuse_admits_exact',
@@ -131,7 +132,7 @@ with tempfile.TemporaryDirectory() as work:
     for name, unit in [('different-frame-image','SharedFrame'), ('match-intent-source','SharedFrame'), ('volume-map-touched','VolumeMap'), ('redo-slots','RedoSeal'), ('redo-offset','RedoSeal'), ('redo-retained-loss','RedoSeal'), ('intent-offset','IntentWindow'), ('intent-accept-slot','IntentWindow'), ('prior-slot','PriorSlot'), ('logical-binding','LogicalBinding'), ('append-suffix-len','AllocatorSuffix'), ('allocator-span-matches','AllocatorSuffix'), ('held-pool-view','HeldPoolView'), ('publish-copies','PublishCopies'), ('retained-chain','RetainedChain'), ('root-link','RootLink'), ('root-tree-follows','RootLink'), ('root-body-matches','RootSector'), ('genesis-stamp','GenesisStamp'), ('initialize-new-zeroes','GenesisStamp'), ('held-tip','HeldMirrors'), ('held-priors','HeldMirrors'), ('joined-barrier','HeldMirrors'), ('held-needs-sync','HeldMirrors'), ('volume-read-binding','RetiredVolumeRead'), ('retired-inventory','RetiredInventory'), ('live-catalog','LiveCatalog'), ('retirement-record','RetirementRecord'), ('repair-status','RepairStatus'), ('expected-root','ExpectedRoot'), ('retain-pair','EmitPairEvidence'), ('takeover-generation','TakeoverBudget'),
                        ('takeover-pairs','TakeoverReceipt'), ('takeover-budget','TakeoverBudget'), ('append-fits','TakeoverBudget'), ('append-demand','TakeoverBudget'),
                        ('read-shared-frame','SharedFrame'), ('verify-shared-data','SharedFrame'), ('creation-receipt','CreationReceipt'),
-                       ('held-redo-bodies', 'HeldMirrors')]:
+                       ('held-redo-bodies', 'HeldMirrors'), ('intent-flush', 'HeldMirrors')]:
         output = Path(work, name + '.out').read_text()
         rendered = re.fullmatch(r'\s*= "([^"]+)"\s*:\s*string\s*', output)
         shared = ('RootSector', 'RootLink', 'RetainedChain', 'EmitPairEvidence', 'RedoSeal', 'IntentWindow')

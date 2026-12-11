@@ -48,6 +48,21 @@ Proof.
  intros I F. destruct (redo_bodies exact retained) eqn:B; auto.
  apply redo_bodies_exact with (r:=r) in B; congruence.
 Qed.
+(* A flush may fold a stable intent into a successor, aging the old prior
+   out of the scan. Verify the held chain before allowing that mutation. *)
+Definition flush_with {P A} (before:P->A->A) (fold_and_check:A) (pending:P) :=
+ before pending fold_and_check.
+Definition flush_steps pending held_ok folded_ok checked_ok :=
+ flush_with (fun (needs:bool) proceed=>if needs then held_ok && proceed else proceed)
+ (folded_ok && checked_ok) pending.
+Theorem pending_flush_exact pending held_ok folded_ok checked_ok :
+ flush_steps pending held_ok folded_ok checked_ok = true <->
+ (pending = true -> held_ok = true) /\ folded_ok = true /\ checked_ok = true.
+Proof. destruct pending, held_ok, folded_ok, checked_ok; simpl; intuition discriminate. Qed.
+(* On preflight error the continuation cannot consume the held intent. *)
+Theorem failed_pending_flush_does_not_fold {R} (continue:unit->option R) :
+ flush_with (fun (needs:bool) next u=>if needs then None else next u) continue true tt = None.
+Proof. reflexivity. Qed.
 (* The caller has exclusive custody and no in-flight or uncertain work.
    Only a plain local software volume may reuse its already stable writes. *)
 Definition needs_sync_with {A:Type} (any : A -> A -> A) volume_other clocked external :=
@@ -66,6 +81,9 @@ Definition sync_code := "if " ++ needs_sync_with (fun a b=>a++" || "++b)
 Definition redo_bodies_code := redo_bodies_with
  (fun check retained=>retained++".iter().try_for_each(|copy| "++check++"(copy))")
  "confirm" "self.kept".
+Definition flush_preflight := "if self.owner.intent.is_some() { self.owner.verify_intent_flush_source()?; }".
+Definition intent_flush_code := "{ " ++ flush_with (fun before after=>before++" "++after)
+ "self.owner.checkpoint_intents()?;" flush_preflight ++ " }".
 Definition body := HeldBarrier.steps (D:=unit) (V:=string) (A:=string)
  (fun k=>"self.settle_held(volume)?; "++k tt)
  (fun _ k=>"let view = self.checked_pool_view(|scan, held| scan.held_chain(self.reader(), held))?; "++k "view")
@@ -76,4 +94,5 @@ Redirect "held-needs-sync" Eval vm_compute in sync_code.
 Redirect "held-priors" Eval vm_compute in prior_code.
 Redirect "held-tip" Eval vm_compute in tip_code.
 Redirect "held-redo-bodies" Eval vm_compute in redo_bodies_code.
+Redirect "intent-flush" Eval vm_compute in intent_flush_code.
 Redirect "joined-barrier" Eval vm_compute in barrier.

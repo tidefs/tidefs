@@ -1760,6 +1760,17 @@ impl LocalPool {
         result.inspect_err(|_| self.member.fence())
     }
 
+    fn verify_intent_flush_source(&mut self) -> Result<(), Error> {
+        self.member.require_writer()?;
+        let result = (|| {
+            let (stamp, roots) = self.member.head.ok_or(Error::NoPublishedRoot)?;
+            let reader = self.member.reader();
+            let scan = reader.retained_roots(stamp.generation.get())?;
+            scan.held_chain(reader, RecoveredRoot { stamp, roots })
+        })();
+        result.inspect_err(|_| self.member.fence())
+    }
+
     fn checkpoint_intents(&mut self) -> Result<(), Error> {
         self.fold_intents(true)
     }
@@ -2377,7 +2388,8 @@ impl AttachedVolume {
         )
     }
     pub fn flush(&mut self) -> Result<RootStamp, Error> {
-        self.owner.checkpoint_intents()?;
+        // Check the held redo copies before folding can age out the prior.
+        include!("intent_flush.inc");
         let (id, capacity) = (self.id, self.capacity);
         self.owner
             .member
