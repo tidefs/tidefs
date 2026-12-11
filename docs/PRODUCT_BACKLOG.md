@@ -2842,6 +2842,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — one-payload sparse cold reads on attached FUSE (snajpagent):**
+admit a bounded sparse window with one live chunk through the existing
+leased read path. Verify exact data and holes during an unrelated real member
+barrier, and refusal after a same-file rewrite.
+
 **Capacity observation preserves cold-read admission:** ordinary FUSE
 `statvfs` and live `pool status` refresh accounting without withdrawing an
 admitted read. The [Linux FUSE regression](../validation/local-read-progress/README.md)
