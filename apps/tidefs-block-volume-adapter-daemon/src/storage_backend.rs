@@ -826,32 +826,47 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
         let start_block = u64::try_from(start_block).map_err(|_| BackendError::OutOfBounds)?;
         let block_count = u64::try_from(block_count).map_err(|_| BackendError::OutOfBounds)?;
         let payload = match &self.owner {
-            PoolVolumeOwner::Standalone(runtime)
-                if self.clustered_authority.is_none() && block_count == 1 =>
-            {
+            PoolVolumeOwner::Standalone(runtime) => 'local: {
                 use tidefs_pool_runtime::LocalExportBlockRead;
-                let guard = lock_pool_runtime(runtime)?;
-                let read = self
-                    .volume
-                    .prepare_local_export_block_read(&guard, start_block)
-                    .map_err(map_pool_runtime_error)?;
-                match read {
-                    LocalExportBlockRead::Complete(payload) => payload,
-                    LocalExportBlockRead::Detached(plan) => {
+                let mut guard = lock_pool_runtime(runtime)?;
+                if self.clustered_authority.is_none() {
+                    if let Ok(Some(map)) = self.volume.prepare_level_zero_volume_map(&guard, start_block, block_count) {
                         drop(guard);
-                        if let Ok(Some(payload)) = plan.read() {
-                            payload
-                        } else {
-                            let guard = lock_pool_runtime(runtime)?;
-                            self.volume
-                                .retry_local_export_block_read(&guard, start_block)
-                                .map_err(map_pool_runtime_error)?
+                        let map = map.read();
+                        guard = lock_pool_runtime(runtime)?;
+                        if let Some(map) = map {
+                            if let Ok(Some(read)) = map.finish(&guard) {
+                                match read {
+                                    LocalExportBlockRead::Complete(payload) => break 'local payload,
+                                    LocalExportBlockRead::Detached(plan) => {
+                                        drop(guard);
+                                        if let Ok(Some(payload)) = plan.read() {
+                                            break 'local payload;
+                                        }
+                                        guard = lock_pool_runtime(runtime)?;
+                                    }
+                                }
+                            }
                         }
                     }
+                    if block_count == 1 {
+                        let read = self.volume.prepare_local_export_block_read(&guard, start_block)
+                            .map_err(map_pool_runtime_error)?;
+                        break 'local match read {
+                            LocalExportBlockRead::Complete(payload) => payload,
+                            LocalExportBlockRead::Detached(plan) => {
+                                drop(guard);
+                                if let Ok(Some(payload)) = plan.read() {
+                                    payload
+                                } else {
+                                    guard = lock_pool_runtime(runtime)?;
+                                    self.volume.retry_local_export_block_read(&guard, start_block)
+                                        .map_err(map_pool_runtime_error)?
+                                }
+                            }
+                        };
+                    }
                 }
-            }
-            PoolVolumeOwner::Standalone(runtime) => {
-                let guard = lock_pool_runtime(runtime)?;
                 let plan = if self.clustered_authority.is_none() && block_count > 1 {
                     self.volume.prepare_standalone_export_range(&guard, start_block, block_count)
                 } else {

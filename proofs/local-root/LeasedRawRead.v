@@ -553,3 +553,23 @@ End StandaloneRangeDispatch.
 
 Print Assumptions standalone_range_release_requires_local_plan.
 Print Assumptions failed_standalone_range_plan_uses_guarded_read.
+
+(* A candidate map can describe a child or verified absence. Refusal is
+   different from absence; only the same view and exact live birth may use
+   the freshly checked node. The positioned verifier and shared pin are
+   assumed to implement the existing deferred_receipt_read contract. *)
+Definition accept_level_zero_map same_view same_birth fresh valid_shape
+    (child : option nat) :=
+  if same_view && same_birth && fresh && valid_shape then Some child else None.
+
+Theorem level_zero_map_requires_fresh_live_authority
+    view birth fresh shape child answer :
+  accept_level_zero_map view birth fresh shape child = Some answer ->
+  view = true /\ birth = true /\ fresh = true /\ shape = true /\ answer = child.
+Proof.
+  unfold accept_level_zero_map.
+  destruct (_ && _) eqn:E; [|discriminate].
+  rewrite !andb_true_iff in E. intros H. inversion H. tauto.
+Qed.
+
+Print Assumptions level_zero_map_requires_fresh_live_authority.

@@ -3805,6 +3805,60 @@ pub enum LocalExportBlockRead<'a> {
     Complete(Vec<u8>),
 }
 
+/// The export borrow fixes its root and dirty overlay. The shared raw pin
+/// survives only through the fresh map read, not the next owner admission.
+#[must_use]
+pub struct PreparedLevelZeroVolumeMap<'a> {
+    volume: &'a PoolVolume,
+    key: ObjectKey,
+    birth: RawReceiptIdentity,
+    digit: u8,
+    within: usize,
+    len: usize,
+    read: PreparedMemberReads,
+}
+
+#[must_use]
+pub struct ResolvedLevelZeroVolumeMap<'a> {
+    volume: &'a PoolVolume,
+    key: ObjectKey,
+    birth: RawReceiptIdentity,
+    within: usize,
+    len: usize,
+    leaf: Option<ImmutableObjectRef>,
+}
+
+impl<'a> PreparedLevelZeroVolumeMap<'a> {
+    pub fn read(self) -> Option<ResolvedLevelZeroVolumeMap<'a>> {
+        let [row]: [_; 1] = self.read.read(None)?.try_into().ok()?;
+        let bytes = row.ok()?;
+        let leaf = select_volume_map_child(&bytes, 0, self.digit).ok()?;
+        Some(ResolvedLevelZeroVolumeMap {
+            volume: self.volume, key: self.key, birth: self.birth,
+            within: self.within, len: self.len, leaf,
+        })
+    }
+}
+
+impl<'a> ResolvedLevelZeroVolumeMap<'a> {
+    /// A refusal is not a hole. Recheck the same import and exact current
+    /// frame identities before using the leaf or absence from the read.
+    pub fn finish(self, runtime: &PoolRuntime) -> Result<Option<LocalExportBlockRead<'a>>> {
+        self.volume.claim.check_owner(runtime, self.volume.dataset_id)?;
+        let pool = runtime.pool();
+        if pool.mutation_requires_reopen()
+            || pool.raw_receipt_identity(DeviceIoClass::Data, self.key) != Some(self.birth)
+        {
+            return Ok(None);
+        }
+        let Some(leaf) = self.leaf else {
+            return Ok(Some(LocalExportBlockRead::Complete(vec![0; self.len])));
+        };
+        let spans = volume_leaf_spans(pool, leaf)?;
+        self.volume.select_clean_export_spans(pool, &spans, self.within, self.len, true).map(Some)
+    }
+}
+
 enum StagedReadEdit<'a> {
     Prefix(StagedReadBlock<'a>),
     Replace {
@@ -4054,6 +4108,35 @@ impl PoolVolume {
         Ok(output)
     }
 
+    /// Admit one small, clean, level-zero map under the standalone owner.
+    /// Unsupported geometry or an unavailable shared pin stays guarded.
+    pub fn prepare_level_zero_volume_map(
+        &self,
+        runtime: &PoolRuntime,
+        start_block: u64,
+        block_count: u64,
+    ) -> Result<Option<PreparedLevelZeroVolumeMap<'_>>> {
+        use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
+        self.claim.check_owner(runtime, self.dataset_id)?;
+        let (offset, len) = self.read_bounds(start_block, block_count)?;
+        let within = offset % VOLUME_CHUNK_SIZE;
+        let chunk = offset / VOLUME_CHUNK_SIZE;
+        let pool = runtime.pool();
+        if self.export_pin.is_none() || self.root.geometry.map_level() != 0
+            || len == 0 || len > PAYLOAD_BLOCKS * BLOCK || within + len > VOLUME_CHUNK_SIZE
+            || self.dirty_ranges.contains_key(&(chunk as u64)) || pool.mutation_requires_reopen()
+        {
+            return Ok(None);
+        }
+        let Some(map) = self.root.map_root else { return Ok(None); };
+        let Some((birth, read)) = pool.prepare_published_member_node(map.object_key, map.digest)? else {
+            return Ok(None);
+        };
+        Ok(Some(PreparedLevelZeroVolumeMap {
+            volume: self, key: map.object_key, birth, digit: chunk as u8, within, len, read,
+        }))
+    }
+
     /// Select one standalone export block under the owner. If a member pin
     /// cannot carry the read outside the owner, use the same checked spans.
     pub fn prepare_local_export_block_read(
@@ -4103,7 +4186,18 @@ impl PoolVolume {
             return Ok(LocalExportBlockRead::Complete(vec![0; BLOCK]));
         };
         let spans = volume_leaf_spans(pool, leaf)?;
-        if let Some(read) = Self::prepare_read_spans(&spans, within, BLOCK, false, |keys| {
+        self.select_clean_export_spans(pool, &spans, within, BLOCK, defer_receipt)
+    }
+
+    fn select_clean_export_spans(
+        &self,
+        pool: &Pool,
+        spans: &[volume_ranges::Span],
+        within: usize,
+        len: usize,
+        defer_receipt: bool,
+    ) -> Result<LocalExportBlockRead<'_>> {
+        if let Some(read) = Self::prepare_read_spans(spans, within, len, true, |keys| {
             if defer_receipt {
                 if let &[(key, digest, len)] = keys {
                     if let Some(plan) = pool.prepare_published_member_read_by_digest(key, digest, len)? {
@@ -4120,8 +4214,8 @@ impl PoolVolume {
                 read,
             }));
         }
-        let mut bytes = vec![0; BLOCK];
-        read_volume_spans(pool, &spans, within, &mut bytes)?;
+        let mut bytes = vec![0; len];
+        read_volume_spans(pool, spans, within, &mut bytes)?;
         Ok(LocalExportBlockRead::Complete(bytes))
     }
 

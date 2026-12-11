@@ -11339,13 +11339,34 @@ impl Pool {
         digest: [u8; 32],
         len: u64,
     ) -> Result<Option<PreparedMemberReads>> {
+        Ok(self.prepare_published_member_frame(key, digest, |stored| stored == len)?
+            .map(|(_, plan)| plan))
+    }
+
+    /// Pin a small immutable node whose parent supplies a digest but not
+    /// a length. The caller must check its shape and revalidate the birth.
+    pub fn prepare_published_member_node(
+        &self,
+        key: ObjectKey,
+        digest: [u8; 32],
+    ) -> Result<Option<(RawReceiptIdentity, PreparedMemberReads)>> {
+        self.prepare_published_member_frame(key, digest, |stored| stored <= DETACHED_MEMBER_METADATA_LIMIT)
+    }
+
+    fn prepare_published_member_frame(
+        &self,
+        key: ObjectKey,
+        digest: [u8; 32],
+        admits_length: impl FnOnce(u64) -> bool,
+    ) -> Result<Option<(RawReceiptIdentity, PreparedMemberReads)>> {
         let Some(birth) = self.raw_receipt_identity(IoClass::Data, key) else { return Ok(None); };
         let [device @ Device::Single(single)] = self.devices.as_slice() else { return Ok(None); };
         let member = device.store();
         let Some(payload) = member.leased_raw_record(key) else { return Ok(None); };
         let Some(copy) = member.leased_raw_record(placement_receipt_object_key(key)) else { return Ok(None); };
+        let len = payload.stored_len();
         if !payload.is_at(birth.payload) || !copy.is_at(birth.receipt)
-            || payload.stored_len() != len || copy.stored_len() > 4096
+            || !admits_length(len) || copy.stored_len() > 4096
             || len.saturating_add(copy.stored_len()) > 2 * 1024 * 1024
         {
             return Ok(None);
@@ -11353,7 +11374,7 @@ impl Pool {
         // raw_receipt_identity rejects unpublished positions, pending deletion,
         // and a receipt older than the payload. Pin before releasing the owner.
         let Some(lease) = member.raw_read_source()?.and_then(|source| source.pin_shared()) else { return Ok(None); };
-        Ok(Some(PreparedMemberReads {
+        Ok(Some((birth, PreparedMemberReads {
             lease,
             accounting: single.read_accounting(),
             plans: vec![PreparedMemberRead {
@@ -11361,7 +11382,7 @@ impl Pool {
                     key, digest, member: birth.member, epoch: birth.topology,
                 },
             }],
-        }))
+        })))
     }
 
     /// Pin the current payload and receipt positions without reading them.
