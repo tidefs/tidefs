@@ -9,7 +9,7 @@ fi
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]; [ -c /dev/fuse ]
 mode=${1%%:*}; order=${1#*:}
-case "$mode" in sustained-write|sustained-cold|seed|interrupt|advance|selected|final|refuse|target-refuse|target-recover|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|secondary-close-recover|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-hold-catalog|pressure-hold-property|pressure-hold-destroy|pressure-hold-volume-destroy|pressure-hold-create|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize|pressure-hold-filesystem-snapshot|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
+case "$mode" in release-live|release-cold|sustained-write|sustained-cold|seed|interrupt|advance|selected|final|refuse|target-refuse|target-recover|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|secondary-close-recover|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-hold-catalog|pressure-hold-property|pressure-hold-destroy|pressure-hold-volume-destroy|pressure-hold-create|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize|pressure-hold-filesystem-snapshot|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
 case "$mode:$order" in
     sustained-write:short|sustained-write:long|sustained-cold:short|sustained-cold:long) :;;
     sustained-*) exit 2;;
@@ -71,7 +71,7 @@ if [ "$mode" = refuse ]; then
     echo 'M2:mixed-damaged-prepare-refused'; exit 0
 fi
 case "$mode" in pressure-fill|pressure-resize|pressure-hold-*) pressure_seed=yes;; *) pressure_seed=no;; esac
-if [ "$mode" = seed ] || [ "$mode" = busy-export ] || [ "$mode" = drain-fail ] || [ "$mode" = shutdown-fail ] || [ "$mode" = secondary-close-fail ] || [ "$mode" = span-seed ] || [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ] || [ "$pressure_seed" = yes ]; then
+if [ "$mode" = release-live ] || [ "$mode" = seed ] || [ "$mode" = busy-export ] || [ "$mode" = drain-fail ] || [ "$mode" = shutdown-fail ] || [ "$mode" = secondary-close-fail ] || [ "$mode" = span-seed ] || [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ] || [ "$pressure_seed" = yes ]; then
     tidefsctl pool create "$pool" --no-mount --redundancy "$redundancy" --devices "$@"
     tidefsctl volume create "$pool/v" --size 8388608 --devices "$@"
     if [ "$mode" = shutdown-fail ] || [ "$mode" = secondary-close-fail ]; then
@@ -191,7 +191,28 @@ if [ "$mode" = pressure-hold-resize ]; then
     detach
 fi
 attach
-if [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ]; then
+if [ "$mode" = release-live ]; then
+    m2-consumer busy-seed "$order"
+    tidefsctl snapshot create "$pool@saved"
+    tidefsctl volume create "$pool/victim" --size 8388608
+    primary_disk=$disk; primary_client=$client
+    attach victim
+    m2-consumer release-fill "$order"
+    $bb timeout 40 tidefsctl vol detach "$pool/victim"
+    wait "$client"
+    disk=$primary_disk; client=$primary_client; id=${disk#/dev/ublkb}
+    diskseq=/sys/block/ublkb$id/diskseq
+    export M2_MIXED_DISK="$disk"
+    m2-consumer release-live "$order"
+    exit 1
+elif [ "$mode" = release-cold ]; then
+    m2-consumer release-cold "$order"
+    tidefsctl snapshot extract "$pool@saved" data -o /saved-file
+    m2-consumer release-snapshot "$order"
+    tidefsctl volume list --pool "$pool" >/volumes.log
+    ! $bb grep -Fq "$pool/victim" /volumes.log
+    echo M2:mixed-release-cold-exact
+elif [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ]; then
     m2-consumer busy-seed "$order"
     losses=1; [ "$mode" != owner-retire ] || losses=5
     while [ "$losses" -gt 0 ]; do

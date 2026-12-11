@@ -331,10 +331,59 @@ static int sustained(int argc, char **argv) {
     return 2;
 }
 
+static int release_cursor(const char *mode) {
+    enum { HELD_PAGE = 47, NEW_PAGE = 500 };
+    if (!strcmp(mode, "release-snapshot")) {
+        int f = open("/saved-file", O_RDONLY);
+        if (f < 0) fail("open saved file");
+        verify(f, 0, 0);
+        return close(f) != 0;
+    }
+    const int live = !strcmp(mode, "release-live");
+    const int fill_victim = !strcmp(mode, "release-fill");
+    int v = open(getenv("M2_MIXED_DISK"), (live || fill_victim ? O_RDWR : O_RDONLY) | O_DIRECT);
+    if (v < 0) fail("open volume for released-volume test");
+    if (fill_victim) {
+        for (int p = 0; p < 16; ++p) {
+            put(v, 64 * p, 0x8100 + p);
+            barrier(v);
+        }
+        return close(v) != 0;
+    }
+    int f = open("/mnt/data", (live ? O_RDWR : O_RDONLY) | O_DIRECT);
+    if (f < 0) fail("hold mounted file");
+    if (live) {
+        put(v, HELD_PAGE, 34);
+        if (system("/release-cursor held")) fail("destroy victim with outstanding ublk credit");
+        barrier(v);
+        puts("M2:mixed-release-synced"); fflush(stdout);
+        if (system("/release-cursor drain")) fail("idle volume-release handoff");
+        put(v, NEW_PAGE, 845);
+        put(f, HELD_PAGE, 14);
+        barrier(v);
+        barrier(f);
+    }
+    verify(f, 0, 1);
+    for (int p = 0; p < VOLUME_PAGES; ++p) {
+        if (p != NEW_PAGE) verify_page(v, 1, 1, p);
+        else {
+            fill(845);
+            if (pread(v, got, PAGE, (off_t)p * PAGE) != PAGE || memcmp(expected, got, PAGE))
+                fail("new allocation bytes");
+        }
+    }
+    if (live) {
+        puts("M2:mixed-release-live-exact"); fflush(stdout);
+        for (;;) pause(); /* separate crash while both original descriptors are open */
+    }
+    return close(v) || close(f);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strncmp(argv[1], "sustained-", strlen("sustained-")))
         return sustained(argc, argv);
     if (argc != 3) return 2;
+    if (!strncmp(argv[1], "release-", sizeof "release-" - 1)) return release_cursor(argv[1]);
     if (!strcmp(argv[1], "pressure-fill")) return mixed_pressure(1, NULL, -1, 0);
     if (!strcmp(argv[1], "pressure-reopen")) return mixed_pressure(0, argv[2], -1, 0);
     if (!strcmp(argv[1], "pressure-hold-fuse")) return mixed_pressure(1, NULL, 0, 0);

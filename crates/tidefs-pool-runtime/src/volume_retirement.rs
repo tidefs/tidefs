@@ -6,6 +6,113 @@ use super::*;
 // leaves canonical nomination history intact and permits independent file work.
 const MAX_ROOT_BIRTHS: usize = 1024;
 const MAX_GRAPH_KEYS: usize = 32_768;
+// The mounted owner must return to foreground work. A larger inventory
+// remains on its durable cursor for the existing administrative/reopen path.
+const MOUNTED_RELEASE_SCAN_LIMIT: usize = 1024;
+
+fn mounted_release_protection(
+    runtime: &PoolRuntime,
+) -> Result<Option<(BTreeSet<ObjectKey>, BTreeSet<ObjectKey>)>> {
+    let pins = runtime.volume_read_pins.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if runtime.root.dataset_roots.len().saturating_add(pins.roots.len()) > MOUNTED_RELEASE_SCAN_LIMIT {
+        return Ok(None);
+    }
+    let roots = pins.roots.values().copied().collect::<Vec<_>>();
+    drop(pins);
+    let scan = || -> RetirementScanResult<_> {
+        let mut protected = DatasetRetirementGraph::new(MOUNTED_RELEASE_SCAN_LIMIT);
+        protected.add_roots(&runtime.pool, &runtime.root, false)?;
+        protected.nominate(canonical_pool_root_key())?;
+        for cursor in &runtime.root.volume_reclaim_cursors {
+            protected.nominate(cursor.plan.object_key)?;
+        }
+        let mut held = DatasetRetirementGraph::new(MOUNTED_RELEASE_SCAN_LIMIT);
+        for root in roots {
+            if !protected.volume_roots.contains(&root.object_key) {
+                held.add_volume(&runtime.pool, root, false)?;
+            }
+        }
+        Ok((protected.keys, held.keys))
+    };
+    match scan() {
+        Ok(protection) => Ok(Some(protection)),
+        Err(VolumeRetirementScanError::Deferred) => Ok(None),
+        Err(VolumeRetirementScanError::Untrusted(error)) => Err(error),
+    }
+}
+
+pub(super) fn resume_mounted_release(runtime: &mut PoolRuntime, limit: usize) -> Result<usize> {
+    let limit = limit.min(16);
+    if limit == 0 || !runtime.has_mounted_volume_reclaim_work() {
+        return Ok(0);
+    }
+    let Some((protected, held)) = mounted_release_protection(runtime)? else {
+        return Ok(0);
+    };
+    // One plan read and one funded publication per turn. Polling a pinned
+    // head does not advance it; the synchronous owner can serve other plans.
+    let cursor = runtime.root.volume_reclaim_cursors[0];
+    let complete = cursor.next_index == cursor.candidate_count;
+    let mut keys = Vec::new();
+    let mut next = runtime.root.clone();
+    let advanced = if complete {
+        // A completed cursor no longer depends on the plan body. Both its
+        // deletion and the subsequent cursor removal are replayable.
+        keys.push(cursor.plan.object_key);
+        next.volume_reclaim_cursors.remove(0);
+        1
+    } else {
+        if cursor.candidate_count > MOUNTED_RELEASE_SCAN_LIMIT as u64 {
+            return Ok(0);
+        }
+        let plan = load_volume_reclaim_plan(&runtime.pool, cursor.plan)?;
+        if plan.len() as u64 != cursor.candidate_count {
+            return Err(PoolRuntimeError::CorruptRoot("volume-reclaim plan count differs from its cursor"));
+        }
+        let mut advanced = 0;
+        for &key in plan.iter().skip(cursor.next_index as usize).take(limit) {
+            if !protected.contains(&key) {
+                if held.contains(&key) {
+                    break;
+                }
+                keys.push(key);
+            }
+            advanced += 1;
+        }
+        if advanced == 0 {
+            return Ok(0);
+        }
+        next.volume_reclaim_cursors[0].next_index += advanced as u64;
+        advanced
+    };
+    next.generation = next_generation(next.generation)?;
+    runtime.validate_root_publication(&next)?;
+    let credit = runtime.held_administrative_payload_bytes()?;
+    next.member_next_records = runtime.pool.raw_member_next_records();
+    let root_len = encode_pool_root(&next).len();
+    if !keys.is_empty()
+        && !runtime.pool.try_retire_before_checkpoint(&keys, |_| true, &[], root_len, credit)?
+    {
+        return Ok(0);
+    }
+    if let Err(error) = runtime.publish_root_with_required_dependencies(next, &[], Some(credit)) {
+        if keys.is_empty() && matches!(error, PoolRuntimeError::Store(StoreError::NoSpace)) {
+            return Ok(0);
+        }
+        if !keys.is_empty() {
+            runtime.publication_requires_reopen = true;
+        }
+        return Err(error);
+    }
+    runtime.last_volume_reclaim = VolumeReclaimOutcome {
+        candidate_objects: if complete { 0 } else { advanced as u64 },
+        handed_off_objects: if complete { 0 } else { keys.len() as u64 },
+        pending_objects: runtime.pending_volume_reclaim_objects(),
+        pending_plans: runtime.root.volume_reclaim_cursors.len() as u64,
+        handoff_error: None,
+    };
+    Ok(advanced)
+}
 
 pub(super) fn checkpoint(
     runtime: &mut PoolRuntime,

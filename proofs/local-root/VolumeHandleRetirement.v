@@ -53,6 +53,27 @@ Theorem last_pin_closed_allows_retry catalog key :
   catalog key = false -> step catalog [] key = Delete.
 Proof. intro C. unfold step. now rewrite C. Qed.
 
+(* An idle turn is not permission to spend an outstanding foreground claim.
+   A partial protection scan or lost authority authorizes no deletion. *)
+Definition idle_step (ready funded complete : bool) catalog pins key :=
+  if ready && funded && complete then step catalog pins key else Park.
+
+Theorem idle_delete_needs_clean_exact_authority ready funded complete catalog pins key :
+  idle_step ready funded complete catalog pins key = Delete ->
+  ready = true /\ funded = true /\ complete = true /\
+  catalog key = false /\ forall root, In root pins -> reaches root key = false.
+Proof.
+  unfold idle_step. destruct ready, funded, complete; simpl; try discriminate.
+  intros D. repeat split; try reflexivity;
+    now apply deleting_excludes_every_root in D.
+Qed.
+
+Theorem idle_after_claim_settles catalog key :
+  catalog key = false ->
+  idle_step true false true catalog [] key = Park /\
+  idle_step true true true catalog [] key = Delete.
+Proof. intro C. split; [reflexivity | now apply last_pin_closed_allows_retry]. Qed.
+
 (* The handle's own pin switches only if publication returned success. The
    caller holds exclusive authority during publication and pin advancement. *)
 Definition pin_after_flush (committed : bool) (old new : Root) : Root :=

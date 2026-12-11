@@ -1,0 +1,39 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+bb=/bin/busybox
+pool=mirrorcut
+object_count() {
+    attempts=0
+    until tidefsctl pool status "$pool" --json > /release-status; do
+        $bb grep -Eq 'owner_busy|live Pool owner busy' /release-status || { $bb cat /release-status; return 1; }
+        attempts=$((attempts+1)); [ "$attempts" -lt 40 ]; $bb sleep 0.05
+    done
+    $bb sed -n 's/.*"object_count":[[:space:]]*\([0-9][0-9]*\).*/\1/p' /release-status
+}
+case "$1" in
+held)
+    count=$(object_count)
+    tidefsctl volume destroy "$pool/victim" > /destroy-release.log
+    $bb cat /destroy-release.log
+    $bb grep -Eq 'candidates=[1-9][0-9]* handed_off=0 pending_objects=[1-9][0-9]* pending_plans=1 secure_erasure=false$' /destroy-release.log
+    after=$(object_count)
+    [ "$after" -ge "$count" ]
+    echo "$after" >/release-before
+    echo M2:mixed-release-held
+    ;;
+drain)
+    before=$($bb cat /release-before)
+    for i in $($bb seq 1 36); do
+        after=$(object_count)
+        if [ "$after" -le "$((before-8))" ]; then
+            echo "M2:mixed-release-drained objects=$before:$after"
+            exit 0
+        fi
+        $bb sleep 0.25
+    done
+    echo "M2:mixed-release-stranded objects=$before:$after"
+    exit 1
+    ;;
+*) exit 2;;
+esac

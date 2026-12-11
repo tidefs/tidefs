@@ -2687,6 +2687,24 @@ impl PoolRuntime {
             .sum()
     }
 
+    /// The local singleton can fund a deletion and its successor cursor.
+    /// Idle work must not spend any outstanding foreground append credit.
+    pub fn has_mounted_volume_reclaim_work(&self) -> bool {
+        !self.root.volume_reclaim_cursors.is_empty()
+            && self.root.replicated_volume.is_none()
+            && self.external_mutation_deadline.is_none()
+            && self.pending_metadata.is_none()
+            && self.pending_payload.total() == 0
+            && !self.publication_requires_reopen()
+            && !self.pool.is_read_only()
+            && self.pool.has_single_raw_checkpoint_inventory()
+    }
+
+    /// Advance one bounded prefix of an already selected release plan.
+    pub fn resume_mounted_volume_reclaim(&mut self, limit: usize) -> Result<usize> {
+        volume_retirement::resume_mounted_release(self, limit)
+    }
+
     /// Nominate obsolete Pool-owned graph objects from verified superseded
     /// roots and select the existing raw inventory under this same owner.
     /// A complete scan is required before spending its nomination history.

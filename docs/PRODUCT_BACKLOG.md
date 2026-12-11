@@ -23933,12 +23933,23 @@ Linux `7.0.0-44-generic` optimized CLI `e9e3967c2f08a03de0a07b2d3f6800bda69f623d
 from `5c9fe5cc5`: mounted log `aa5d7f00d74bad3986888326d5d97895c927b8ae264151b5953d93a13f50c6fa`,
 standalone log `8bc7a9558481240f570ed69c14915c21d9acc73a7eb89a32fa86f24a958c6b18`.
 
-**Taken — live-packs delivery, mounted volume-release cursor after held writes.**
-Reproduce a deferred named volume destroy whose published reclaim cursor does
-not advance after the blocking claim clears on the same mounted local Pool
-and ublk attachment. Check live reuse and separate cold recovery. Scope is
-only existing released-volume cursors and their mounted idle dispatch, not
-raw selection/readback, auxiliary pack retirement, or clustered admission.
+**Mounted local singleton resumes a deferred named-volume release.** The
+existing mounted idle service now gives a bounded turn to a selected release
+cursor after foreground payload claims clear. The Pool authenticates current
+volume and snapshot reachability, including detached read pins, and admits
+at most 16 cursor entries with credit for both raw retirement and its
+successor root. A refused batch leaves the cursor selected; an uncertain
+mutation fences the owner. An oversized plan or graph stays pending for the
+existing synchronous path. A pinned head can delay later mounted releases.
+
+The Linux FUSE + ublk regression destroys a different volume while a direct
+write is pending, then syncs the original live ublk descriptor. The old owner
+left all 22 candidates pending. The fixed owner reclaims without reopening
+and the original file and block handles make and verify new writes. A fresh
+VM after a whole-guest kill checks exact live and saved snapshot bytes and
+exports cleanly. The fixture has spare capacity; it does not show that the
+allocation required released physical space. Mirror/cluster scheduling and
+OpenZFS parity are unchanged.
 
 **Named volume writeback reuses the selected Pool root size.** `d035ab196`
 shares the serial filesystem rebake sizing rule when the dataset and
