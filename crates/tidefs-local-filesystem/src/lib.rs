@@ -2460,9 +2460,9 @@ struct OpenReadView {
     read: Arc<OpenFileRead>,
 }
 
-const OPEN_READ_VIEWS: usize = 3;
+const ATTACHED_READ_VIEWS: usize = 3;
 const OPEN_READ_VIEWS_PER_DATASET: usize = 2;
-type OpenReadViews = [Option<OpenReadView>; OPEN_READ_VIEWS];
+type OpenReadViews = [Option<OpenReadView>; ATTACHED_READ_VIEWS + 1];
 
 /// One guard for the selected dataset. Mutable access withdraws open read
 /// views before it can change their namespace, layout or Pool authority.
@@ -2758,16 +2758,26 @@ impl SharedPoolDatasetOwner {
         Ok(Some(record))
     }
 
+    fn supports_open_read(&self) -> bool {
+        self.attached || self.dataset == ROOT_DATASET_ID
+    }
+
+    fn open_read_slots(&self) -> std::ops::Range<usize> {
+        if self.attached { 0..ATTACHED_READ_VIEWS }
+        else { ATTACHED_READ_VIEWS..ATTACHED_READ_VIEWS + 1 }
+    }
+
     // Remember distinct inodes, never a byte range, chunk location or
-    // payload. Keep one slot beyond what a single dataset can consume.
+    // payload. Reserve the primary slot independently of attached views.
     fn publish_open_read(&self, inode: InodeId, handle: u64, generation: u64) {
-        if !self.attached {
+        if !self.supports_open_read() {
             return;
         }
         let owner = self.borrow();
         {
             let mut views = self.open_file_reads.lock().unwrap();
-            if let Some(view) = views.iter_mut().flatten().find(|view| {
+            let slots = &mut views[self.open_read_slots()];
+            if let Some(view) = slots.iter_mut().flatten().find(|view| {
                 view.dataset == self.dataset && view.read.record.inode_id == inode
             }) {
                 if !view.bindings.iter().flatten().any(|&(id, _)| id == handle) {
@@ -2777,7 +2787,7 @@ impl SharedPoolDatasetOwner {
                 }
                 return;
             }
-            if views.iter().all(Option::is_some) || views.iter().flatten()
+            if slots.iter().all(Option::is_some) || slots.iter().flatten()
                 .filter(|view| view.dataset == self.dataset).count() >= OPEN_READ_VIEWS_PER_DATASET {
                 return;
             }
@@ -2789,7 +2799,8 @@ impl SharedPoolDatasetOwner {
         let Ok(Some(source)) = owner.store.pool().detached_member_source() else { return; };
         // The Pool owner excludes another publisher; releases can only free slots.
         let mut views = self.open_file_reads.lock().unwrap();
-        let slot = views.iter_mut().find(|view| view.is_none()).expect("reserved read view capacity");
+        let slot = views[self.open_read_slots()].iter_mut()
+            .find(|view| view.is_none()).expect("reserved read view capacity");
         *slot = Some(OpenReadView {
             dataset: self.dataset,
             bindings: [Some((handle, generation)), None],
@@ -2798,9 +2809,9 @@ impl SharedPoolDatasetOwner {
     }
 
     fn discard_open_read(&self, handle: u64) {
-        if self.attached {
+        if self.supports_open_read() {
             let mut views = self.open_file_reads.lock().unwrap();
-            for slot in views.iter_mut() {
+            for slot in &mut views[self.open_read_slots()] {
                 let Some(view) = slot.as_mut().filter(|view| view.dataset == self.dataset) else { continue; };
                 if let Some(binding) = view.bindings.iter_mut().find(|binding| binding.is_some_and(|(id, _)| id == handle)) {
                     *binding = None;
@@ -2821,12 +2832,12 @@ impl SharedPoolDatasetOwner {
         offset: u64,
         len: usize,
     ) -> Result<Option<Vec<u8>>> {
-        if !self.attached || !MemberReadPlan::detached_request_size(len) {
+        if !self.supports_open_read() || !MemberReadPlan::detached_request_size(len) {
             return Ok(None);
         }
         let (view, reader) = {
             let views = self.open_file_reads.lock().unwrap();
-            let Some(view) = views.iter().flatten().find(|view| {
+            let Some(view) = views[self.open_read_slots()].iter().flatten().find(|view| {
                 view.dataset == self.dataset && view.read.record.inode_id == inode
                     && view.bindings.contains(&Some((handle, generation)))
             }) else {
@@ -2844,7 +2855,7 @@ impl SharedPoolDatasetOwner {
     }
 
     // Only these typed file operations can preserve another dataset's open
-    // read view. The selected engine and content keys are dataset scoped.
+    // read view. Withdraw the selected dataset, including the primary root.
     // Alternate primary roots, global mutations and reclaim still revoke.
     fn scoped_file_change<T>(
         &self,
@@ -2862,15 +2873,15 @@ impl SharedPoolDatasetOwner {
         f: impl FnOnce(&mut PoolDatasetOwner) -> Result<T>,
     ) -> Result<T> {
         let mut owner = SharedPoolOwnerGuard { owner, open_reads: &self.open_file_reads };
-        if self.attached && !preserve_view {
+        if !self.supports_open_read() {
+            self.open_file_reads.lock().unwrap().fill(None);
+        } else if !preserve_view {
             let mut views = self.open_file_reads.lock().unwrap();
-            for slot in views.iter_mut().filter(|view| {
+            for slot in views[self.open_read_slots()].iter_mut().filter(|view| {
                 view.as_ref().is_some_and(|view| view.dataset == self.dataset)
             }) {
                 *slot = None;
             }
-        } else if !self.attached && self.dataset != ROOT_DATASET_ID {
-            self.open_file_reads.lock().unwrap().fill(None);
         }
         let result = f(&mut owner.owner);
         if result.is_err() {

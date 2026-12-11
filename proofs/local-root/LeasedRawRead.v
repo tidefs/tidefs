@@ -139,6 +139,26 @@ Theorem close_read_handle_removes_all_generations handle generation bindings :
   ~ In (handle, generation) (close_read_handle handle bindings).
 Proof. intro H. apply filter_In in H as [_ H]. now simpl in H; rewrite Nat.eqb_refl in H. Qed.
 
+(* The primary has its own slot. Attaching or withdrawing a primary view
+   cannot spend or replace any attached dataset's view. *)
+Definition primary_slot {View : Type} (next : option View)
+    (views : option View * list View) := (next, snd views).
+
+Theorem primary_slot_preserves_attached_views {View : Type} next views :
+  @primary_slot View next views = (next, snd views).
+Proof. reflexivity. Qed.
+
+Definition revoke_dataset_views (dataset : nat) (views : list (nat * nat)) :=
+  filter (fun view => negb (Nat.eqb (fst view) dataset)) views.
+
+Theorem scoped_withdrawal_keeps_only_other_datasets dataset scope inode views :
+  In (scope, inode) (revoke_dataset_views dataset views) <->
+  In (scope, inode) views /\ scope <> dataset.
+Proof.
+  unfold revoke_dataset_views. rewrite filter_In. simpl.
+  now rewrite negb_true_iff, Nat.eqb_neq.
+Qed.
+
 (* One atomic word selects the pin state and the physical generation. An
    owner-selected lease is exclusive; detached readers share at most two
    slots. A reuse step requires an empty pin state. *)
