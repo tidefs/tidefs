@@ -22,6 +22,52 @@ Definition returned b who g := Book (last b) (filter (fun r => negb (exact who g
 Inductive safe : list row -> Prop :=
 | SafeEmpty : safe []
 | SafeCons a xs : Forall (fun b => pair_ok a b = true) xs -> safe xs -> safe (a :: xs).
+
+(* One fixed-size payload allowance per reservation. A full tier does not
+   change the base decision to issue a read grant. *)
+Definition cache_count (rs : list (row * bool)) := length (filter snd rs).
+Definition cache_issue cap requested rs r :=
+  (r, requested && (cache_count rs <? cap)) :: rs.
+Definition cache_recall who g (rs : list (row * bool)) :=
+  map (fun '(r, charged) => (mark who g r, charged)) rs.
+Definition cache_release who g (rs : list (row * bool)) :=
+  filter (fun '(r, _) => negb (exact who g r && closing r)) rs.
+
+Theorem full_cache_still_issues_reader cap requested rs r : cache_count rs >= cap ->
+  cache_issue cap requested rs r = (r, false) :: rs.
+Proof. intro H. apply Nat.ltb_ge in H. unfold cache_issue. rewrite H, andb_false_r. reflexivity. Qed.
+
+Theorem cache_recall_keeps_charge who g rs : cache_count (cache_recall who g rs) = cache_count rs.
+Proof. unfold cache_count, cache_recall. induction rs as [|[r [|]] rs IH]; simpl; now rewrite ?IH. Qed.
+
+Lemma cache_release_nonincreasing who g rs : cache_count (cache_release who g rs) <= cache_count rs.
+Proof.
+  unfold cache_count, cache_release. induction rs as [|[r [|]] rs IH]; simpl; auto;
+    destruct (negb (exact who g r && closing r)); simpl; lia.
+Qed.
+
+Inductive cache_event := Charge (requested : bool) (r : row) | Calling (who g : nat)
+  | Released (who g : nat) | NewTerm.
+Definition cache_step cap rs e := match e with
+  | Charge requested r => cache_issue cap requested rs r
+  | Calling who g => cache_recall who g rs
+  | Released who g => cache_release who g rs
+  | NewTerm => rs
+end.
+
+Theorem cache_history_bounded cap es : cache_count (fold_left (cache_step cap) es []) <= cap.
+Proof.
+  assert (forall rs, cache_count rs <= cap -> cache_count (fold_left (cache_step cap) es rs) <= cap).
+  { induction es as [|e es IH]; cbn [fold_left]; auto.
+    intros rs H; apply IH. destruct e; simpl.
+    - unfold cache_issue. destruct (cache_count rs <? cap) eqn:B;
+        [rewrite andb_true_r; apply Nat.ltb_lt in B; destruct requested|rewrite andb_false_r];
+        unfold cache_count in *; simpl; lia.
+    - now rewrite cache_recall_keeps_charge.
+    - eapply Nat.le_trans; eauto using cache_release_nonincreasing.
+    - exact H. }
+  apply H. apply Nat.le_0_l.
+Qed.
 Lemma safe_filter xs f : safe xs -> safe (filter f xs).
 Proof. intros H. induction H; simpl; [constructor|]. destruct (f a); auto.
  constructor; auto. apply Forall_forall. intros x I; apply filter_In in I as [I _]. now apply (proj1 (Forall_forall _ _) H). Qed.

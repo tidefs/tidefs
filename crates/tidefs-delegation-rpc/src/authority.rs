@@ -48,7 +48,7 @@ pub struct EnrolledHolder {
 }
 #[derive(Clone)]
 enum Action {
-    Try(EnrolledHolder, Access, Nz),
+    Try(EnrolledHolder, Access, Nz, bool),
     Queue(EnrolledHolder, Nz),
     Withdraw(EnrolledHolder, Nz),
     Retire(EnrolledHolder),
@@ -103,6 +103,8 @@ pub enum Decision {
     Issued(Nz),
     MaintenanceHeld(Nz),
     MaintenanceResumed(Nz),
+    /// A read grant with one retained peer RAM allowance.
+    OfferedCached(GrantOffer),
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ApplyError {
@@ -116,6 +118,7 @@ struct Row {
     offer: GrantOffer,
     client: EnrolledHolder,
     closing: Option<LogPosition>,
+    cached: bool,
 }
 /// A scoped poll or voluntary close can observe an open row, return its current
 /// recall, or propose a recall that must commit before it can be delivered.
@@ -158,9 +161,15 @@ pub struct Reservations {
     retired: Vec<(EnrolledHolder, Nz)>,
     maintenance: MaintenanceState,
     last_resumed_hold: Option<Nz>,
+    cache_slots: Option<u8>,
 }
 impl Reservations {
     pub fn from_genesis(pool: [u8; 16], dataset: [u8; 16]) -> Self {
+        Self::with_peer_cache_slots(pool, dataset, None)
+    }
+
+    /// Configure an immutable per-dataset budget for this committed history.
+    pub fn with_peer_cache_slots(pool: [u8; 16], dataset: [u8; 16], cache_slots: Option<u8>) -> Self {
         Self {
             pool,
             dataset,
@@ -173,6 +182,7 @@ impl Reservations {
             retired: Vec::new(),
             maintenance: MaintenanceState::default(),
             last_resumed_hold: None,
+            cache_slots,
         }
     }
     pub fn applied_index(&self) -> Option<Nz> {
@@ -452,7 +462,7 @@ impl Reservations {
         let p = self.pending(r.scope, r.grant)?;
         evidence.matches(&p).then(|| self.cmd(Action::Release(p)))
     }
-    fn issue(&mut self, c: EnrolledHolder, mode: Access, view: BoundView) -> Decision {
+    fn issue(&mut self, c: EnrolledHolder, mode: Access, view: BoundView, wants_cache: bool) -> Decision {
         // Every issue uses its own distinct log slot, so a valid next log index
         // implies there is still space for a new serial. Never wrap on overflow.
         let Some(serial) = self.last_serial.checked_add(1).and_then(Nz::new) else {
@@ -464,13 +474,20 @@ impl Reservations {
             mode,
             view,
         };
+        // Recall changes access, not charge. Only the exact committed
+        // release removes this row.
+        let cached = wants_cache && mode == Access::Read && self.cache_slots.is_some_and(|slots| {
+            let limit = usize::from(slots).min(MAX_HOLDERS);
+            self.rows.iter().filter(|row| row.cached).count() < limit
+        });
         self.rows.push(Row {
             offer,
             client: c,
             closing: None,
+            cached,
         });
         self.last_serial = serial.get();
-        Decision::Offered(offer)
+        if cached { Decision::OfferedCached(offer) } else { Decision::Offered(offer) }
     }
     /// Trusted pool-applier callback. `root` is this dataset's logical view at
     /// this COMMITTED index, not a caller's requested root. `None` represents
@@ -493,6 +510,9 @@ impl Reservations {
         if cmd.is_some_and(|c| (c.pool, c.dataset) != (self.pool, self.dataset)) {
             return Err(ApplyError::WrongDataset);
         }
+        if self.cache_slots.is_none() && cmd.is_some_and(ReservationCommand::requests_peer_cache) {
+            return Err(ApplyError::InvalidRecord);
+        }
         if self
             .rows
             .iter()
@@ -511,8 +531,8 @@ impl Reservations {
         // Remote try-acquire orders by its own scoped sequence, not by an
         // incidental voter-local preparation slot. Replay and admission are
         // one apply step, even for two concurrently submitted duplicates.
-        if let Action::Try(c, mode, seq) = &cmd.action {
-            return Ok(self.apply_attempt(c, *mode, *seq, view));
+        if let Action::Try(c, mode, seq, wants_cache) = &cmd.action {
+            return Ok(self.apply_attempt(c, *mode, *seq, view, *wants_cache));
         }
         if let Action::Queue(c, seq) = &cmd.action {
             return Ok(self.apply_queue(c, *seq, view, pos));
@@ -562,7 +582,7 @@ impl Reservations {
                 {
                     Decision::Busy
                 } else {
-                    self.issue(c.clone(), Access::Read, view)
+                    self.issue(c.clone(), Access::Read, view, false)
                 }
             }
             Action::Activate(id) => match &self.waiting {
@@ -570,7 +590,7 @@ impl Reservations {
                 Some((ticket, c)) if ticket == id => {
                     let c = c.clone();
                     self.waiting = None;
-                    let d = self.issue(c, Access::Write, view);
+                    let d = self.issue(c, Access::Write, view, false);
                     self.resolve_ticket(*id, d);
                     d
                 }
