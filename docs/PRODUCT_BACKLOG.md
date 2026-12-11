@@ -9088,6 +9088,13 @@ refused acknowledgement at the appropriate boundary. The worker
 avoided 80 reads in each trace, but the [matched results](../validation/performance/hosted-singleton/HOSTED-WRITE-ONLY.md)
 still trail native at one client and OpenZFS at four.
 
+**Hosted mounted open-view reads, private:** ordinary reads used the
+separate host lane on two Pool owners, and two reads on one mount made
+independent progress. A withdrawn view refused the old reply; a held
+read withheld export until takeover was safe. The
+[matched read results](../validation/performance/hosted-singleton/HOSTED-OPEN-VIEW-READ.md)
+regressed against native at both widths. No runtime promotion.
+
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
 A pre-opened writer waited in the kernel privilege check and a fresh open

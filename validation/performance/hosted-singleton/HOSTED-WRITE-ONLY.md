@@ -71,8 +71,9 @@ and latency change cannot be attributed entirely to time in those calls;
 the short run also includes handoffs and scheduling. Input staging and
 handoff were held constant, not independently timed.
 
-Further shaving this write path is not a substitute for shared read-lane
-routing or independent same-mount worker execution. At four clients,
+The [shared read trial](HOSTED-OPEN-VIEW-READ.md) later showed qualified
+ordinary read progress but did not change the write result. Independent
+same-mount write worker execution remains open. At four clients,
 OpenZFS was still 3.6 times as fast, and at one client the candidate still
 trailed native TideFS. Keep the port private.
 
