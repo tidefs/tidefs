@@ -155,3 +155,15 @@ Theorem dependency_drain_never_acknowledges_failed_seal raw quiet observed drain
   finish_dependency_drain (start_dependency_drain DependencyFailed raw quiet observed)
     new_barrier_ok drain_ok = false.
 Proof. reflexivity. Qed.
+
+(* The compare-and-replace caller may skip its final sync only when this
+   attempt selected a fresh receipt and the ordinary Pool barrier is covered. *)
+Definition serial_replacement_completion (current : bool) (barrier : completion) :=
+  if current then barrier else Refuse.
+
+Theorem serial_replacement_reuses_only_current_selector current barrier :
+  serial_replacement_completion current barrier = ReuseAnchor <->
+    current = true /\ barrier = ReuseAnchor.
+Proof. destruct current, barrier; simpl; intuition discriminate. Qed.
+
+Print Assumptions serial_replacement_reuses_only_current_selector.

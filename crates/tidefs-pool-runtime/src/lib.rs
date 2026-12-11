@@ -26,8 +26,8 @@ use tidefs_dataset_catalog::{
 };
 use tidefs_dataset_properties::{resolve_access_readonly_for_mount_authority, PropertySet};
 use tidefs_local_object_store::pool::{
-    Pool, PoolConfig, PoolProperties, PoolRedundancyPolicy, PreparedMemberReads, RawReceiptIdentity,
-    ReplacementReread,
+    CanonicalRootReplacement, Pool, PoolConfig, PoolProperties, PoolRedundancyPolicy,
+    PreparedMemberReads, RawReceiptIdentity, ReplacementReread,
 };
 pub use tidefs_local_object_store::pool::ReplacementReadCredit;
 use tidefs_local_object_store::{
@@ -1460,9 +1460,9 @@ impl PoolRuntime {
                 encode_pool_root(&next)
             },
         ) {
-            Ok(false) => Ok(PredecessorChangedAfterFinalRead),
-            Ok(true) => {
-                self.finish_root_publication(next, len, false)?;
+            Ok(CanonicalRootReplacement::StalePredecessor) => Ok(PredecessorChangedAfterFinalRead),
+            Ok(CanonicalRootReplacement::Selected { pool_barrier_complete }) => {
+                self.finish_root_publication(next, len, pool_barrier_complete)?;
                 Ok(Selected)
             }
             Err(error) if started => {
@@ -8914,7 +8914,11 @@ mod tests {
             ));
         }
         #[cfg(not(feature = "root-sync-fault"))]
-        assert_eq!(publish_serial_fixture(&mut owner, &captured, &staged).unwrap(), Selected);
+        {
+            eprintln!("rebake-runtime: selection begin");
+            assert_eq!(publish_serial_fixture(&mut owner, &captured, &staged).unwrap(), Selected);
+            eprintln!("rebake-runtime: selection end");
+        }
 
         assert_eq!(POOL_ROOT_ENCODINGS.get() - sizing_calls, 1);
         assert_eq!(owner.canonical_root_len, quoted_len);

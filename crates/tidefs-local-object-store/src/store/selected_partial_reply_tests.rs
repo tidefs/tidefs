@@ -169,9 +169,11 @@ fn held_plain_unit_cannot_reply_after_its_pool_root_is_superseded() {
     );
     assert_eq!(inflight.verify().unwrap(), old_data[UNIT..2 * UNIT]);
     started = false;
-    assert!(pool
-        .replace_canonical_root_if_current(&inflight.root, ROOT_LEN, 0, &mut started, |_| new)
-        .unwrap());
+    assert_eq!(
+        pool.replace_canonical_root_if_current(&inflight.root, ROOT_LEN, 0, &mut started, |_| new)
+            .unwrap(),
+        crate::pool::CanonicalRootReplacement::Selected { pool_barrier_complete: true },
+    );
     assert!(started);
     assert_eq!(inflight.verify().unwrap(), old_data[UNIT..2 * UNIT]);
     assert!(!inflight.finish(&pool, |_| panic!("a stale read must not reply")));

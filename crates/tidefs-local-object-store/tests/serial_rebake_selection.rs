@@ -2,6 +2,7 @@
 #![cfg(target_os = "linux")]
 
 use std::fs::File;
+use tidefs_local_object_store::pool::CanonicalRootReplacement;
 use tidefs_local_object_store::{
     DeviceBacking, DeviceClass, DeviceConfig, DeviceIoClass as IoClass, DeviceKind, ObjectKey,
     PlacementReceipt, Pool, PoolConfig, PoolProperties, StoreError, StoreOptions,
@@ -151,7 +152,7 @@ fn serial_rebake_selection_refuses_stale_work_and_reopens_exact_receipts() {
     assert_ne!(reselected.generation, captured.generation);
     let frontiers = pool.raw_member_next_records();
     started = false;
-    assert!(!pool
+    assert_eq!(pool
         .replace_canonical_root_if_current(
             &captured,
             predecessor.len(),
@@ -159,7 +160,7 @@ fn serial_rebake_selection_refuses_stale_work_and_reopens_exact_receipts() {
             &mut started,
             |_| panic!("a stale replacement called the encoder"),
         )
-        .unwrap());
+        .unwrap(), CanonicalRootReplacement::StalePredecessor);
     assert!(!started);
     assert_eq!(pool.raw_member_next_records(), frontiers);
     assert_eq!(selected(&pool).1, reselected);
@@ -177,7 +178,7 @@ fn serial_rebake_selection_refuses_stale_work_and_reopens_exact_receipts() {
     .unwrap();
     assert!(started);
     started = false;
-    assert!(!pool
+    assert_eq!(pool
         .replace_canonical_root_if_current(
             &reselected,
             predecessor.len(),
@@ -185,7 +186,7 @@ fn serial_rebake_selection_refuses_stale_work_and_reopens_exact_receipts() {
             &mut started,
             |_| panic!("an unrelated root update did not fence the stale attempt"),
         )
-        .unwrap());
+        .unwrap(), CanonicalRootReplacement::StalePredecessor);
     assert!(!started);
     let (_, after_intervention) = selected(&pool);
     assert_ne!(after_intervention, captured);
@@ -254,16 +255,15 @@ fn serial_rebake_selection_refuses_stale_work_and_reopens_exact_receipts() {
     if external.is_some() {
         eprintln!("rebake-carrier: selection begin");
     }
-    assert!(pool
-        .replace_canonical_root_if_current(&after_intervention, next.len(), 0, &mut started, |_| {
-            next
-        },)
-        .unwrap());
+    assert_eq!(
+        pool.replace_canonical_root_if_current(&after_intervention, next.len(), 0, &mut started, |_| next)
+            .unwrap(),
+        CanonicalRootReplacement::Selected { pool_barrier_complete: true },
+    );
     if external.is_some() {
         eprintln!("rebake-carrier: selection end");
     }
     assert!(started);
-    pool.sync_all().unwrap();
     drop(pool);
 
     let reader = read_only();
