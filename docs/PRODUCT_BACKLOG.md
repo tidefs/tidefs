@@ -6971,6 +6971,11 @@ append route was active. Keep the runtime private; file durability must
 wait for the reserved frontier rather than pass through the busy FLUSH
 path. See the [admission census and recovery cuts](../validation/performance/hosted-singleton/MOUNTED-ORDINARY-APPEND-WRITE.md#body-admission-with-an-open-store-transaction).
 
+**Taken — snajpagent, file fsync behind a hosted ordinary append:**
+park the original mounted file sync while the raw frontier is reserved.
+Test exact acknowledgement, provider failure, and subsequent write
+ordering on the private singleton. No runtime promotion.
+
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
 A pre-opened writer waited in the kernel privilege check and a fresh open
