@@ -41,3 +41,19 @@ Proof. split;discriminate || reflexivity. Qed.
 Definition cause_pattern r := match r with Committed=>"Ok(_)" | OutOfSpace=>"Err(Error::NoSpace)" | OtherError=>"Err(_)" end.
 Definition cause_rust := concat " | " (map cause_pattern (filter pressure_cause [Committed;OutOfSpace;OtherError])).
 Redirect "pressure_cause" Eval vm_compute in ("matches!(result, " ++ cause_rust ++ ")").
+
+(* A quota refusal can finish after the root has advanced. Its private
+   staging plan can be discarded, but not a placement on the live owner. *)
+Definition can_change_placement (same_root : bool) := same_root.
+Definition apply_refusal (same_root : bool) (old proposed : nat) :=
+  if can_change_placement same_root then proposed else old.
+Theorem stale_refusal_keeps_installed old proposed :
+  apply_refusal false old proposed = old.
+Proof. reflexivity. Qed.
+Theorem current_refusal_preserves_policy old proposed :
+  apply_refusal true old proposed = proposed.
+Proof. reflexivity. Qed.
+Definition capacity_cut_rust :=
+  if can_change_placement true && negb (can_change_placement false)
+  then "same_root" else "false".
+Redirect "pack_capacity_cut" Eval vm_compute in capacity_cut_rust.

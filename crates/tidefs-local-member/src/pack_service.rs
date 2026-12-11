@@ -399,22 +399,27 @@ impl CopyService {
                         self.stage_retry.as_ref(), refused, Instant::now(),
                     ));
                     // A publication can advance while seal runs outside the
-                    // owner lock. Select a changed pack only at the failed
-                    // cut; otherwise keep the existing stale-copy fallback.
+                    // owner lock. Only the failed cut can authorize a
+                    // capacity-driven change to the installed placement.
                     let (withdrawn, old, resume) = {
                         let mut owner = shared.lock().map_err(|_| Error::WriterFenced)?;
-                        let withdrawn = plan.withdraw_failed_pack(&mut owner, count as usize)?;
-                        let prefix = if withdrawn.is_none() && self.mirror.is_none() {
-                            plan.installed_prefix(&owner)?
+                        let same_root = refused == owner.pack_current_root()?;
+                        if include!("pack_capacity_cut.in") {
+                            let withdrawn = plan.withdraw_failed_pack(&mut owner, count as usize)?;
+                            let prefix = if withdrawn.is_none() && self.mirror.is_none() {
+                                plan.installed_prefix(&owner)?
+                            } else {
+                                InstalledPrefix::None
+                            };
+                            let old = if withdrawn.is_none() && matches!(prefix, InstalledPrefix::None) {
+                                owner.take_stale_pack_after_capacity_refusal(&self.store)?
+                            } else {
+                                None
+                            };
+                            (withdrawn, old, matches!(prefix, InstalledPrefix::OnlyInstalled))
                         } else {
-                            InstalledPrefix::None
-                        };
-                        let old = if withdrawn.is_none() && matches!(prefix, InstalledPrefix::None) {
-                            owner.take_stale_pack_after_capacity_refusal(&self.store)?
-                        } else {
-                            None
-                        };
-                        (withdrawn, old, matches!(prefix, InstalledPrefix::OnlyInstalled))
+                            (None, None, false)
+                        }
                     };
                     // The failed batch kept no inode. Resume only if the
                     // plan pins no additional packs. The next staging pass
