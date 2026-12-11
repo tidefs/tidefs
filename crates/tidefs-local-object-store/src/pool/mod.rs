@@ -7028,8 +7028,11 @@ impl Pool {
         let mut receipts: BTreeMap<(u64, u64), PlacementReceipt> = BTreeMap::new();
         let mut exact_targets = 0_u64;
         let reuse_validation = reuse_target_reads
-            && indices == [0, 1, 2]
-            && self.properties.redundancy_policy == PoolRedundancyPolicy::erasure(2, 1);
+            && ((indices == [0, 1, 2]
+                && self.properties.redundancy_policy == PoolRedundancyPolicy::erasure(2, 1))
+                || (indices == [0, 1]
+                    && self.properties.redundancy_policy
+                        == (PoolRedundancyPolicy::Replicated { copies: 2 })));
         let mut verified_wire = None;
         let mut absent = false;
 
@@ -12192,10 +12195,26 @@ impl Pool {
             && self.replacement_evidence.is_none()
             && self.device_removal_marker.is_none()
             && self.devices.iter().all(Device::has_single_raw_receipt_slot);
+        // A complete direct mirror has one slot per target. Reuse that
+        // target's own verified read within each observation, never across
+        // the payload. Canonical root selection and degraded paths stay separate.
+        let complete_raw_mirror = class == IoClass::Data
+            && key != Self::canonical_root_key()
+            && self.expected_device_count == 2
+            && indices == [0, 1]
+            && self.device_label_indices.as_slice() == [0, 1]
+            && self.device_guids == self.durable_device_guids
+            && self.properties.redundancy_policy == (PoolRedundancyPolicy::Replicated { copies: 2 })
+            && self.receipt_generation_authority_state == ReceiptGenerationAuthorityState::Converged
+            && !self.missing_member_rebuild_active
+            && self.replacement.is_none()
+            && self.replacement_evidence.is_none()
+            && self.device_removal_marker.is_none()
+            && self.devices.iter().all(Device::has_single_raw_receipt_slot);
         let reuse_target_reads = !self.missing_member_rebuild_only
             && self.allocation_fenced_device_guid.is_none()
             && self.devices.len() == self.expected_device_count as usize
-            && (single_member || read_only_erasure || writable_erasure);
+            && (single_member || read_only_erasure || writable_erasure || complete_raw_mirror);
         let singleton_receipt_key =
             (single_member && reuse_target_reads && self.devices[0].has_single_raw_receipt_slot())
                 .then(|| placement_receipt_object_key(key));
