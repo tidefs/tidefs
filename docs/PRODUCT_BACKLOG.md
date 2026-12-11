@@ -9051,9 +9051,15 @@ read-only reopen recovers the exact predecessor. Keep the publication-time
 payload check: staging readback proves what survived the staging barrier,
 not what is readable when the publisher selects it. No runtime change.
 
-**Taken — snajpagent, exact staged root for serial rebake.** Bind the
-PoolRuntime publisher to the staged typed root's physical payload and
-receipt records. Leave mounted dispatch and ordinary publication alone.
+**Serial rebake now binds selection to the staged root records.**
+PoolRuntime requires evidence from the same capture and matches both raw
+record identities before its strict reread. A Linux raw singleton still
+returned the exact receipted bytes after a later unselected append, but
+rebake refused the old staging result without appending or changing the
+selected root. A fresh capture can verify and reuse exact staged objects
+without rewriting them. The signed filesystem recovery test preserved
+the predecessor and snapshot until selection; the final-seal fault test
+still required reopen. No mounted dispatcher or ordinary read changed.
 
 The serial replacement stager checks the captured root before sealing an
 ordinary Data batch. Each batch is limited to 32 objects and 2 MiB of

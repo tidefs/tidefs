@@ -156,3 +156,15 @@ Proof. intro Occupied. now unfold exact_transaction; rewrite Occupied. Qed.
 Theorem exact_transaction_cannot_skip requested vacant chosen :
   exact_transaction requested vacant = Some chosen -> chosen = requested.
 Proof. unfold exact_transaction. destruct (vacant requested); congruence. Qed.
+
+(* The owner supplies exact slots from the staged readback and its live
+   index. Matching logical receipts alone do not authenticate those slots. *)
+Definition staged_root_may_select captured staged payload receipt live_payload live_receipt verified :=
+  (captured =? staged) && (payload =? live_payload) && (receipt =? live_receipt) && verified.
+
+Theorem staged_root_requires_attempt_and_both_slots captured staged p r live_p live_r verified :
+  staged_root_may_select captured staged p r live_p live_r verified = true ->
+  captured = staged /\ p = live_p /\ r = live_r /\ verified = true.
+Proof. unfold staged_root_may_select. rewrite !andb_true_iff, !Nat.eqb_eq. intuition. Qed.
+
+Print Assumptions staged_root_requires_attempt_and_both_slots.
