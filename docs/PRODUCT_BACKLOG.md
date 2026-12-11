@@ -23598,6 +23598,12 @@ cut. The next design needs to select the bounded mapping and body
 placements together, with verified predecessor retirement and a funded
 publication path. Keep the trial private; `generic/077` remains open.
 
+**Taken — session three, selected raw append bounds:** make the raw
+checkpoint reader refuse any selected append window that enters the member's
+reserved prefix. Check both read-only and writable recovery on a disposable
+Linux loop member and leave selector repair and healthy placement unchanged.
+This does not change mounted refill pricing, staging, or retirement.
+
 **The apparent 253,952-byte body gap still holds the selected inventory.**
 On new Strict and Writeback FUSE runs, pause the owner on the first refused
 last grain of `blob-000`, after the write-free turnover refusal. Capture
