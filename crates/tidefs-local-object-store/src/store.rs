@@ -7474,10 +7474,10 @@ impl LocalObjectStore {
                 io::Error::other("injected batch readback failure"),
             ));
         }
-        self.load_prepublication_readback(RecordKind::Put)
+        self.load_prepublication_readback(RecordKind::Put, RawPositionedIo::Recovery)
     }
 
-    fn load_prepublication_readback(&mut self, kind: RecordKind) -> Result<()> {
+    fn load_prepublication_readback(&mut self, kind: RecordKind, read: RawPositionedIo) -> Result<()> {
         self.prepublication_readback_bytes.clear();
         self.prepublication_readback_records.clear();
         let mut first_error = None;
@@ -7499,9 +7499,7 @@ impl LocalObjectStore {
                 });
             } else {
                 self.prepublication_readback_bytes.resize(len, 0);
-                if let Err(source) = self
-                    .current_file
-                    .read_exact_at(&mut self.prepublication_readback_bytes, start)
+                if let Err(source) = read.read_at(&self.current_file, &mut self.prepublication_readback_bytes, start)
                 {
                     self.prepublication_readback_bytes.clear();
                     first_error = Some(io_error(
@@ -7521,7 +7519,7 @@ impl LocalObjectStore {
             }
         }
         for replica in &mut self.replicas {
-            if let Err(error) = replica.load_prepublication_readback(kind) {
+            if let Err(error) = replica.load_prepublication_readback(kind, read) {
                 first_error.get_or_insert(error);
             }
         }
@@ -8350,6 +8348,69 @@ impl LocalObjectStore {
             })
     }
 
+    pub(crate) fn replacement_stage_offset(&self, bytes: u64) -> Option<u64> {
+        (self.compression_config.is_none()
+            && self.prepared_receipt_activation.is_none()
+            && self.funded_prefix_end.is_none()
+            && self.can_stage_replacement_in_raw_window(bytes))
+            .then_some(self.current_offset)
+    }
+
+    pub(crate) const fn replacement_stage_framing(prefix_bytes: u64) -> (u64, u64) {
+        let write_bytes = prefix_bytes + RECORD_HEADER_LEN_U64;
+        (write_bytes, write_bytes + RECORD_HEADER_LEN_U64)
+    }
+
+    pub(crate) fn begin_funded_replacement_stage(&mut self, start: u64, bytes: u64) -> Result<()> {
+        if self.replacement_stage_offset(bytes) != Some(start) {
+            return Err(StoreError::InvalidOptions { reason: "funded replacement append range changed" });
+        }
+        self.begin_prepublication_append_batch();
+        self.funded_prefix_end = start.checked_add(bytes);
+        Ok(())
+    }
+
+    /// Issue only the funded write, tail read, data barrier, and range read.
+    /// A failed submission is terminal; the Pool quarantines the live index.
+    pub(crate) fn seal_funded_replacement_stage(&mut self, start: u64, bytes: u64, first: u64, end: u64) -> Result<()> {
+        let tail = start.checked_add(bytes).ok_or(StoreError::NoSpace)?;
+        let (prefix_len, _) = Self::replacement_stage_framing(bytes);
+        let len = usize::try_from(prefix_len).map_err(|_| StoreError::NoSpace)?;
+        if self.funded_prefix_end != Some(tail)
+            || self.current_offset != tail
+            || self.next_sequence != end
+            || self.prepublication_append_start != Some(start)
+            || self.prepublication_tail_offset(start) != Some(tail)
+            || self.prepublication_append_bytes.len() != len
+        {
+            return Err(StoreError::InvalidOptions { reason: "staged records differ from the funded append range" });
+        }
+        let once = RawPositionedIo::SingleAttempt;
+        self.flush_prepublication_append_bytes(once)?;
+        self.verify_block_device_tail_terminator_with_read(tail, once)?;
+        self.sync_replacement_stage_once()?;
+        self.load_prepublication_readback(RecordKind::Put, once)?;
+        let epoch = self.raw_span.map_or(0, raw_span::Active::epoch);
+        if self.prepublication_readback_records.len() as u64 != end - first
+            || self.prepublication_readback_records.iter().enumerate().any(|(i, record)| {
+                record.location.sequence != first + i as u64 || record.raw_window_epoch != epoch
+            })
+            || !self.prepublication_readback_bytes.ends_with(&[0; RECORD_HEADER_LEN])
+        {
+            return Err(StoreError::InvalidOptions { reason: "funded replacement readback changed its prefix" });
+        }
+        self.funded_prefix_end = None;
+        self.prepublication_tail_verification_deferred = false;
+        self.prepublication_checksums_dirty = false;
+        Ok(())
+    }
+
+    pub(crate) fn sync_replacement_stage_once(&self) -> Result<()> {
+        RawPositionedIo::SingleAttempt.sync_data(&self.current_file).map_err(|source| {
+            io_error("sync funded replacement staging", &self.root, source)
+        })
+    }
+
     /// An exact deletion appends only Pool-owned handoffs and name-binding
     /// retirements. Unlike a dependency barrier, it does not certify, commit,
     /// abort, or replay the open ordinary store transaction. Raw store WAL
@@ -8392,7 +8453,7 @@ impl LocalObjectStore {
         keys: Option<&[ObjectKey]>,
         followed_by_reclaim: bool,
     ) -> Result<()> {
-        self.load_prepublication_readback(kind)?;
+        self.load_prepublication_readback(kind, RawPositionedIo::Recovery)?;
         let count = u64::try_from(self.prepublication_readback_records.len()).ok();
         let epoch = self.raw_span.map_or(0, raw_span::Active::epoch);
         if count == Some(0) || end.checked_sub(first) != count

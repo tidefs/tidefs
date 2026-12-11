@@ -206,7 +206,7 @@ impl ExactChunkSource {
 }
 
 impl PreparedChunkMove {
-    pub(crate) fn seal(self, runtime: &mut PoolRuntime, read_credit: &mut ReplacementReadCredit) -> Result<StagedChunkMove> {
+    pub(crate) fn seal(self, runtime: &mut PoolRuntime, staging_credit: &mut ReplacementCommitCredit) -> Result<StagedChunkMove> {
         let Self { captured, source, evidence, mut predecessor, mut layout, old_key, old_receipt, encoded,
             inode, chunk_index } = self;
         if runtime.filesystem_replacement_source(&captured) != Some(source) {
@@ -222,7 +222,7 @@ impl PreparedChunkMove {
         let layout_key = keyspace.content(inode.inode_id, inode.data_version);
         let mut layout_checksum = None;
         let receipts = runtime.stage_filesystem_replacement_with_parent(
-            &captured, (new_key, &encoded), layout_key, read_credit, |leaf| {
+            &captured, (new_key, &encoded), layout_key, staging_credit, |leaf| {
                 let row = &mut layout.chunks[row_index];
                 row.data_version = inode.data_version;
                 row.checksum = leaf.checksum;

@@ -1374,22 +1374,22 @@ impl PoolRuntime {
 
     /// Seal immutable dependencies using ordinary Data credit, while leaving
     /// foreground claims and selected file reservations untouched. `None`
-    /// defers stale captures, unready authority, or an unfunded stage read.
+    /// defers stale captures, unready authority, or an unfunded stage.
     /// The caller still verifies file semantics and separately publishes.
     pub fn stage_filesystem_replacement_dependencies(
         &mut self,
         captured: &FilesystemRootReplacement,
         entries: &[(ObjectKey, &[u8])],
-        read_credit: &mut ReplacementReadCredit,
+        staging_credit: &mut ReplacementCommitCredit,
     ) -> Result<Option<Vec<PlacementReceipt>>> {
-        Ok(self.seal_filesystem_replacement_dependencies(captured, entries, read_credit)?.map(|seal| seal.placements))
+        Ok(self.seal_filesystem_replacement_dependencies(captured, entries, staging_credit)?.map(|seal| seal.placements))
     }
 
     fn seal_filesystem_replacement_dependencies(
         &mut self,
         captured: &FilesystemRootReplacement,
         entries: &[(ObjectKey, &[u8])],
-        read_credit: &mut ReplacementReadCredit,
+        staging_credit: &mut ReplacementCommitCredit,
     ) -> Result<Option<tidefs_local_object_store::pool::SealedReplacementDependencies>> {
         self.ensure_publishable()?;
         if !self.is_current_filesystem_replacement(captured) || self.pending_metadata.is_some() {
@@ -1398,7 +1398,7 @@ impl PoolRuntime {
         let protected = self.protected_ordinary_root_bytes()?.ok_or(
             PoolRuntimeError::InvalidFilesystem("serial replacement requires a local raw singleton"),
         )?;
-        Ok(self.pool.stage_canonical_replacement_dependencies(captured.selection, entries, protected, read_credit)?)
+        Ok(self.pool.stage_canonical_replacement_dependencies(captured.selection, entries, protected, staging_credit)?)
     }
 
     /// Seal a leaf and the immutable object that names its exact receipt.
@@ -1408,7 +1408,7 @@ impl PoolRuntime {
         captured: &FilesystemRootReplacement,
         leaf: (ObjectKey, &[u8]),
         parent: ObjectKey,
-        read_credit: &mut ReplacementReadCredit,
+        staging_credit: &mut ReplacementCommitCredit,
         encode: impl FnMut(tidefs_local_object_store::pool::PrepublicationLeaf) -> Vec<u8>,
     ) -> Result<Option<Vec<PlacementReceipt>>> {
         self.ensure_publishable()?;
@@ -1418,7 +1418,7 @@ impl PoolRuntime {
         let protected = self.protected_ordinary_root_bytes()?.ok_or(
             PoolRuntimeError::InvalidFilesystem("serial replacement requires a local raw singleton"),
         )?;
-        Ok(self.pool.stage_canonical_replacement_with_parent(captured.selection, leaf, parent, protected, read_credit, encode)?.map(|seal| seal.placements))
+        Ok(self.pool.stage_canonical_replacement_with_parent(captured.selection, leaf, parent, protected, staging_credit, encode)?.map(|seal| seal.placements))
     }
 
     /// Seal authenticated filesystem transaction objects and the corresponding
@@ -1430,7 +1430,7 @@ impl PoolRuntime {
         semantic_generation: u64,
         bytes: &[u8],
         metadata: &[(ObjectKey, &[u8])],
-        read_credit: &mut ReplacementReadCredit,
+        staging_credit: &mut ReplacementCommitCredit,
     ) -> Result<Option<StagedFilesystemReplacement>> {
         if semantic_generation <= captured.source.semantic_generation {
             return Err(PoolRuntimeError::InvalidFilesystem(
@@ -1454,7 +1454,7 @@ impl PoolRuntime {
         let mut entries = Vec::with_capacity(metadata.len() + 1);
         entries.extend_from_slice(metadata);
         entries.push((reference.object_key, bytes));
-        let Some(mut seal) = self.seal_filesystem_replacement_dependencies(captured, &entries, read_credit)? else {
+        let Some(mut seal) = self.seal_filesystem_replacement_dependencies(captured, &entries, staging_credit)? else {
             return Ok(None);
         };
         let receipt = seal.placements.pop().ok_or(PoolRuntimeError::CorruptRoot(
@@ -8948,8 +8948,11 @@ mod tests {
         assert_eq!(owner.physical_capacity().unwrap().available_bytes, credit);
     }
 
-    fn stage_read_credit() -> ReplacementReadCredit {
-        ReplacementReadCredit { reads: 512, bytes: 16 << 20 }
+    fn stage_credit() -> ReplacementCommitCredit {
+        ReplacementCommitCredit {
+            read: ReplacementReadCredit { reads: 512, bytes: 16 << 20 },
+            writes: 4, write_bytes: 8 << 20, data_barriers: 4,
+        }
     }
 
     #[test]
@@ -8978,7 +8981,7 @@ mod tests {
         let foreground = available - selected_reservation;
         writer.replace(&owner, foreground, foreground).unwrap();
         let frontiers = owner.pool.raw_member_next_records();
-        assert!(matches!(owner.stage_filesystem_replacement_dependencies(&captured, &entries, &mut stage_read_credit()),
+        assert!(matches!(owner.stage_filesystem_replacement_dependencies(&captured, &entries, &mut stage_credit()),
             Err(PoolRuntimeError::Store(StoreError::NoSpace))));
         assert_eq!(owner.pool.raw_member_next_records(), frontiers);
         assert_eq!(owner.dataset_root(id), Some(&old));
@@ -8988,15 +8991,15 @@ mod tests {
             assert!(owner.pool.get_with_current_receipt(DeviceIoClass::Data, *key).unwrap().is_none());
         }
         drop(writer);
-        let receipts = owner.stage_filesystem_replacement_dependencies(&captured, &entries, &mut stage_read_credit()).unwrap().unwrap();
+        let receipts = owner.stage_filesystem_replacement_dependencies(&captured, &entries, &mut stage_credit()).unwrap().unwrap();
         assert_eq!(receipts.len(), entries.len());
         let frontier_after_staging = owner.pool.raw_member_next_records();
-        assert_eq!(owner.stage_filesystem_replacement_dependencies(&captured, &entries, &mut stage_read_credit()).unwrap(), Some(receipts.clone()));
+        assert_eq!(owner.stage_filesystem_replacement_dependencies(&captured, &entries, &mut stage_credit()).unwrap(), Some(receipts.clone()));
         assert_eq!(owner.pool.raw_member_next_records(), frontier_after_staging);
         let mut owner = reopen(owner);
         assert_eq!(owner.dataset_root(id), Some(&old));
         assert_eq!(owner.filesystem_reserved_bytes(id), selected_reservation);
-        assert!(owner.stage_filesystem_replacement_dependencies(&captured, &entries, &mut stage_read_credit()).unwrap().is_none());
+        assert!(owner.stage_filesystem_replacement_dependencies(&captured, &entries, &mut stage_credit()).unwrap().is_none());
         for ((key, bytes), receipt) in entries.into_iter().zip(receipts) {
             assert_eq!(owner.pool.get_with_current_receipt(DeviceIoClass::Data, key).unwrap(),
                 Some((bytes.to_vec(), receipt)));
@@ -9033,7 +9036,7 @@ mod tests {
         let frontier = owner.pool.raw_member_next_records();
         let leaf = (ObjectKey::from_name(b"replacement after canonical rebirth"), b"leaf".as_slice());
         let parent = ObjectKey::from_name(b"dependent on replacement after canonical rebirth");
-        assert!(owner.stage_filesystem_replacement_with_parent(&capture, leaf, parent, &mut stage_read_credit(), |_| {
+        assert!(owner.stage_filesystem_replacement_with_parent(&capture, leaf, parent, &mut stage_credit(), |_| {
             panic!("a displaced capture must not encode a parent")
         }).unwrap().is_none());
         assert_eq!(owner.pool.stats().total_read_ops, reads);
@@ -9070,7 +9073,7 @@ mod tests {
         let foreground = owner.physical_capacity().unwrap().available_bytes - reservation;
         writer.replace(&owner, foreground, foreground).unwrap();
         let before = owner.pool.raw_member_next_records();
-        assert!(matches!(owner.stage_filesystem_replacement_with_parent(&capture, leaf, parent, &mut stage_read_credit(), encode),
+        assert!(matches!(owner.stage_filesystem_replacement_with_parent(&capture, leaf, parent, &mut stage_credit(), encode),
             Err(PoolRuntimeError::Store(StoreError::NoSpace))));
         assert_eq!(owner.pool.raw_member_next_records(), before);
         assert_eq!(writer.reserved_bytes(), foreground);
@@ -9079,21 +9082,21 @@ mod tests {
             assert!(owner.pool.get_with_current_receipt(DeviceIoClass::Data, key).unwrap().is_none());
         }
         drop(writer);
-        assert!(matches!(owner.stage_filesystem_replacement_with_parent(&capture, leaf, parent, &mut stage_read_credit(), |_| {
+        assert!(matches!(owner.stage_filesystem_replacement_with_parent(&capture, leaf, parent, &mut stage_credit(), |_| {
             vec![0; Pool::MAX_REPLACEMENT_STAGING_PAYLOAD_BYTES]
         }), Err(PoolRuntimeError::Store(StoreError::InvalidOptions {
             reason: "dependent replacement payloads do not fit one staging batch",
         }))));
         assert_eq!(owner.pool.raw_member_next_records(), before);
-        let receipts = owner.stage_filesystem_replacement_with_parent(&capture, leaf, parent, &mut stage_read_credit(), encode).unwrap().unwrap();
+        let receipts = owner.stage_filesystem_replacement_with_parent(&capture, leaf, parent, &mut stage_credit(), encode).unwrap().unwrap();
         assert_eq!(receipts.len(), 2);
         let staged = owner.pool.raw_member_next_records();
-        assert_eq!(owner.stage_filesystem_replacement_with_parent(&capture, leaf, parent, &mut stage_read_credit(), encode).unwrap(), Some(receipts.clone()));
+        assert_eq!(owner.stage_filesystem_replacement_with_parent(&capture, leaf, parent, &mut stage_credit(), encode).unwrap(), Some(receipts.clone()));
         assert_eq!(owner.pool.raw_member_next_records(), staged);
         let mut owner = reopen(owner);
         assert_eq!(owner.dataset_root(id), Some(&old));
         assert_eq!(owner.filesystem_reserved_bytes(id), reservation);
-        assert_eq!(owner.stage_filesystem_replacement_with_parent(&capture, leaf, parent, &mut stage_read_credit(), |_| panic!("foreign capture encoded" )).unwrap(), None);
+        assert_eq!(owner.stage_filesystem_replacement_with_parent(&capture, leaf, parent, &mut stage_credit(), |_| panic!("foreign capture encoded" )).unwrap(), None);
         assert_eq!(owner.pool.get_with_current_receipt(DeviceIoClass::Data, leaf.0).unwrap(), Some((leaf.1.to_vec(), receipts[0].clone())));
         assert_eq!(owner.pool.get_with_current_receipt(DeviceIoClass::Data, parent).unwrap(), Some((receipts[0].generation.to_le_bytes().to_vec(), receipts[1].clone())));
     }
@@ -9122,7 +9125,7 @@ mod tests {
         let key = ObjectKey::from_name(b"staged transaction metadata");
         let metadata = [(key, b"required metadata".as_slice())];
         let stage = |owner: &mut PoolRuntime| {
-            owner.stage_filesystem_replacement_root(&captured, 2, b"successor", &metadata, &mut stage_read_credit())
+            owner.stage_filesystem_replacement_root(&captured, 2, b"successor", &metadata, &mut stage_credit())
         };
         let staged = stage(&mut owner).unwrap().unwrap();
         let typed_root = staged.reference();
@@ -9181,7 +9184,7 @@ mod tests {
                 2,
                 &replacement_bytes,
                 &[(metadata, b"transaction dependency")],
-                &mut stage_read_credit(),
+                &mut stage_credit(),
             )
             .unwrap()
             .unwrap();
@@ -9297,7 +9300,7 @@ mod tests {
         let metadata = [(ObjectKey::from_name(b"rebake transaction"), b"transaction".as_slice())];
         let bytes = b"replacement semantic root";
         let stage = |owner: &mut PoolRuntime, captured: &FilesystemRootReplacement| {
-            owner.stage_filesystem_replacement_root(captured, 2, bytes, &metadata, &mut stage_read_credit())
+            owner.stage_filesystem_replacement_root(captured, 2, bytes, &metadata, &mut stage_credit())
                 .unwrap().unwrap()
         };
         let stale = owner.capture_filesystem_root_replacement(id).unwrap();

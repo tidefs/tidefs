@@ -783,8 +783,8 @@ impl ReplacementReadCredit {
     }
 }
 
-/// Member I/O reserved for one canonical commit, excluding the separately
-/// admitted staged filesystem-root reread and any subsequent recovery.
+/// Member I/O credit. Staging and canonical commit take separate balances.
+/// Neither balance pays for recovery or the final staged-root reread.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReplacementCommitCredit {
     pub read: ReplacementReadCredit,
@@ -9391,7 +9391,7 @@ impl Pool {
         class: IoClass,
         entries: &[(ObjectKey, &[u8])],
         mut parent: Option<BatchParent<'_>>,
-        mut exact_reads: Option<&mut ReplacementReadCredit>,
+        mut staging: Option<&mut ReplacementCommitCredit>,
     ) -> Result<Option<PreparedDependencyBatch>> {
         let operation = match class {
             IoClass::Data => "pool prepublication data batch",
@@ -9437,7 +9437,7 @@ impl Pool {
                 reason: "device lifecycle allocation fence leaves no eligible write target",
             });
         }
-        if exact_reads.is_none() {
+        if staging.is_none() {
             self.validate_receipt_generation_high_water()?;
         }
 
@@ -9476,8 +9476,8 @@ impl Pool {
                     reason: "prepublication batch refuses pending deletion state",
                 });
             }
-            match if let Some(credit) = exact_reads.as_deref_mut() {
-                let Some(observation) = self.read_replacement_stage_input(key, credit)? else { return Ok(None); };
+            match if let Some(credit) = staging.as_deref_mut() {
+                let Some(observation) = self.read_replacement_stage_input(key, &mut credit.read)? else { return Ok(None); };
                 observation
             } else {
                 self.get_with_current_receipt(class, key)?
@@ -9551,8 +9551,8 @@ impl Pool {
                 }
                 let checksum = crate::store::checksum64(&payload);
                 let key = parent.key;
-                let existing = match if let Some(credit) = exact_reads.as_deref_mut() {
-                let Some(observation) = self.read_replacement_stage_input(key, credit)? else { return Ok(None); };
+                let existing = match if let Some(credit) = staging.as_deref_mut() {
+                let Some(observation) = self.read_replacement_stage_input(key, &mut credit.read)? else { return Ok(None); };
                 observation
             } else {
                 self.get_with_current_receipt(class, key)?
@@ -9580,7 +9580,7 @@ impl Pool {
 
         let mut reused_births = BTreeMap::new();
         let mut reused_readback = ReplacementReadCredit::default();
-        if exact_reads.is_some() {
+        if staging.is_some() {
             for key in expected_receipts.keys().copied() {
                 let Some(birth) = self.raw_replacement_pair(key) else { return Ok(None); };
                 let cost = self.raw_replacement_pair_bound(birth);
@@ -9589,20 +9589,22 @@ impl Pool {
                 reused_births.insert(key, birth);
             }
         }
-        // Reserve exact rereads of reused inputs before any fresh append.
-        // An all-existing retry needs no second observation of those inputs.
-        if !absent.is_empty() {
-            if let Some(credit) = exact_reads.as_deref() {
-                if credit.reads < reused_readback.reads || credit.bytes < reused_readback.bytes {
-                    return Ok(None);
-                }
-            }
-        }
-
         if absent.is_empty() {
             // Reusing an exact batch must not bypass a pending or failed
             // authority transition just because there are no new generations.
             self.ensure_receipt_generation_authority_converged()?;
+            if let Some(staging) = staging.as_deref_mut() {
+                // The exact records are already present. A standalone data
+                // barrier does not append or close an ordinary transaction.
+                let cost = ReplacementCommitCredit { data_barriers: 1, ..Default::default() };
+                if !staging.charge(cost) {
+                    return Ok(None);
+                }
+                if let Err(error) = self.devices[0].store().sync_replacement_stage_once() {
+                    self.fail_staged_batch_readback(&[0]);
+                    return Err(error);
+                }
+            }
         }
         let mut newly_staged = BTreeSet::new();
         let (checkpoint, mut shared, protected_staging, serial_member_write) = match parent {
@@ -9614,6 +9616,7 @@ impl Pool {
         };
         let publishing_root = checkpoint.is_some();
         let mut shared_root = None;
+        let mut direct_member_frontier = None;
         if !absent.is_empty() || publishing_root || shared.is_some() {
             let count = absent
                 .len()
@@ -9688,108 +9691,122 @@ impl Pool {
                 // The exact placement plan charged framed payloads and
                 // receipts. The Store bound includes room for the tail and
                 // refuses any selector repair or span seal at the endpoint.
-                if !store.can_stage_replacement_in_raw_window(spent) {
-                    return Ok(None);
-                }
+                let Some(start) = store.replacement_stage_offset(spent) else { return Ok(None); };
                 if remaining < protected {
                     return Err(StoreError::NoSpace);
                 }
                 self.check_write_admission(class, spent.checked_add(protected).ok_or(StoreError::NoSpace)?)?;
-            } else if shared.is_none() {
-                self.reserve_placement_receipt_generations(count)?;
-            }
-            if let Some(credit) = exact_reads.as_deref_mut() {
-                assert!(credit.charge(reused_readback), "reused readback was admitted");
-            }
-            let first_birth = if let Some(shared) = shared.as_mut() {
-                // The shared entry point bounded all input receipts and the
-                // root within the existing ceiling. This call observed that
-                // ceiling before its read-only planning, with no intervening
-                // owner mutation. The final barrier still observes it again.
-                let starts = self.raw_member_next_records();
-                if starts.len() != authority_indices.len() {
-                    return Err(StoreError::InvalidOptions {
-                        reason: "shared checkpoint lost a raw member frontier",
-                    });
+                let (write_bytes, read_bytes) = LocalObjectStore::replacement_stage_framing(spent);
+                let cost = ReplacementCommitCredit {
+                    read: ReplacementReadCredit {
+                        reads: 2 + reused_readback.reads, bytes: read_bytes + reused_readback.bytes,
+                    },
+                    writes: 1, write_bytes, data_barriers: 1,
+                };
+                if !staging.as_deref_mut().expect("protected stage budget").charge(cost) {
+                    return Ok(None);
                 }
-                *shared.write_started = true;
-                Some(starts)
-            } else {
-                None
-            };
-            for &idx in &authority_indices {
-                self.devices[idx].begin_prepublication_append_batch();
-            }
-
-            let mut before_rollback = || {
-                if let Some(shared) = &mut shared {
-                    (shared.before_unscoped)();
-                }
-            };
-            let mut stage_error = None;
-            for (key, payload, payload_checksum, placement) in planned {
-                let result = (|| {
-                    if class == IoClass::Data && !publishing_root {
-                        self.check_write_admission(class, payload.len() as u64)?;
-                    }
-                    self.put_preflighted_absent_pool_wide(
-                        key,
-                        payload,
-                        payload_checksum,
-                        &authority_indices,
-                        placement,
-                        &mut before_rollback,
-                    )
-                })();
-                match result {
-                    Ok((_stored, receipt)) => {
-                        expected_receipts.insert(key, receipt);
-                        newly_staged.insert(key);
-                    }
-                    Err(error) => {
-                        stage_error = Some(error);
-                        break;
-                    }
-                }
-            }
-
-            if let Some(shared) = shared {
-                if let Some(error) = stage_error {
+                let result = self.issue_funded_replacement_stage(start, spent, planned, &mut expected_receipts);
+                // No append below this branch: the optional stage never enters
+                // ordinary tail repair, rollback, or readback fallback.
+                if let Err(error) = result {
+                    self.fail_staged_batch_readback(&[0]);
                     return Err(error);
                 }
-                shared_root = Some(self.prepare_shared_checkpoint(
-                    &authority_indices,
-                    first_birth.expect("shared begin captures the raw frontiers"),
-                    newly_staged.len(),
-                    shared,
-                )?);
+                direct_member_frontier = self.direct_raw_dependency_frontier();
             } else {
-                let serial_replacement = serial_member_write.is_some();
-                if let Some(started) = serial_member_write {
-                    // Even an empty batch can write the terminator here.
-                    *started = true;
+                if shared.is_none() {
+                    self.reserve_placement_receipt_generations(count)?;
                 }
-                let mut tail_error = None;
+                let first_birth = if let Some(shared) = shared.as_mut() {
+                    // The shared entry point bounded all input receipts and the
+                    // root within the existing ceiling. This call observed that
+                    // ceiling before its read-only planning, with no intervening
+                    // owner mutation. The final barrier still observes it again.
+                    let starts = self.raw_member_next_records();
+                    if starts.len() != authority_indices.len() {
+                        return Err(StoreError::InvalidOptions {
+                            reason: "shared checkpoint lost a raw member frontier",
+                        });
+                    }
+                    *shared.write_started = true;
+                    Some(starts)
+                } else {
+                    None
+                };
                 for &idx in &authority_indices {
-                    if let Err(error) = self.devices[idx].finish_prepublication_append_batch() {
-                        tail_error.get_or_insert(error);
+                    self.devices[idx].begin_prepublication_append_batch();
+                }
+
+                let mut before_rollback = || {
+                    if let Some(shared) = &mut shared {
+                        (shared.before_unscoped)();
+                    }
+                };
+                let mut stage_error = None;
+                for (key, payload, payload_checksum, placement) in planned {
+                    let result = (|| {
+                        if class == IoClass::Data && !publishing_root {
+                            self.check_write_admission(class, payload.len() as u64)?;
+                        }
+                        self.put_preflighted_absent_pool_wide(
+                            key,
+                            payload,
+                            payload_checksum,
+                            &authority_indices,
+                            placement,
+                            &mut before_rollback,
+                        )
+                    })();
+                    match result {
+                        Ok((_stored, receipt)) => {
+                            expected_receipts.insert(key, receipt);
+                            newly_staged.insert(key);
+                        }
+                        Err(error) => {
+                            stage_error = Some(error);
+                            break;
+                        }
                     }
                 }
-                if let Some(error) = stage_error.or(tail_error) {
-                    if serial_replacement {
-                        // A failed terminator write or verification may have
-                        // changed the member. Recover instead of retrying it.
+
+                if let Some(shared) = shared {
+                    if let Some(error) = stage_error {
                         return Err(error);
                     }
-                    return match self.sync_prepublication_batch(&authority_indices) {
-                        Ok(()) => Err(error),
-                        Err(sync_error) => Err(sync_error),
-                    };
+                    shared_root = Some(self.prepare_shared_checkpoint(
+                        &authority_indices,
+                        first_birth.expect("shared begin captures the raw frontiers"),
+                        newly_staged.len(),
+                        shared,
+                    )?);
+                } else {
+                    let serial_replacement = serial_member_write.is_some();
+                    if let Some(started) = serial_member_write {
+                        // Even an empty batch can write the terminator here.
+                        *started = true;
+                    }
+                    let mut tail_error = None;
+                    for &idx in &authority_indices {
+                        if let Err(error) = self.devices[idx].finish_prepublication_append_batch() {
+                            tail_error.get_or_insert(error);
+                        }
+                    }
+                    if let Some(error) = stage_error.or(tail_error) {
+                        if serial_replacement {
+                            // A failed terminator write or verification may have
+                            // changed the member. Recover instead of retrying it.
+                            return Err(error);
+                        }
+                        return match self.sync_prepublication_batch(&authority_indices) {
+                            Ok(()) => Err(error),
+                            Err(sync_error) => Err(sync_error),
+                        };
+                    }
                 }
             }
         }
 
-        let mut direct_member_frontier = None;
         if !newly_staged.is_empty() && shared_root.is_none() {
             self.sync_prepublication_batch(&authority_indices)?;
             if authority_indices == [0] {
@@ -9824,14 +9841,20 @@ impl Pool {
                     )?;
                     continue;
                 }
-                if exact_reads.is_some() && newly_staged.is_empty() {
+                if staging.is_some() && !reused_births.contains_key(&key) {
+                    // The funded seal verified each new payload and receipt
+                    // directly from the persisted prefix.
                     continue;
                 }
-                match if exact_reads.is_some() {
+                let read = if staging.is_some() && !reused_births.is_empty() {
+                    if direct_member_frontier.is_none() {
+                        continue; // all-existing retry: already read in preflight
+                    }
                     self.read_raw_replacement_pair(key, reused_births[&key], expected_receipts.get(&key))?
                 } else {
                     self.get_with_current_receipt(class, key)?
-                } {
+                };
+                match read {
                     Some((current, receipt))
                         if current.as_slice() == payload
                             && expected_receipts.get(&key) == Some(&receipt) => {}
@@ -9865,7 +9888,7 @@ impl Pool {
                 })
                 .collect()
         })();
-        if !newly_staged.is_empty() {
+        if !newly_staged.is_empty() || (staging.is_some() && direct_member_frontier.is_some()) {
             if readback_result.is_err() {
                 self.fail_staged_batch_readback(&authority_indices);
             } else if shared_root.is_none() {
@@ -9882,6 +9905,53 @@ impl Pool {
             placements,
             direct_member_frontier,
         }))
+    }
+
+    fn issue_funded_replacement_stage(
+        &mut self,
+        start: u64,
+        bytes: u64,
+        planned: Vec<(ObjectKey, &[u8], IntegrityDigest64, PlacementReceipt)>,
+        receipts: &mut BTreeMap<ObjectKey, PlacementReceipt>,
+    ) -> Result<()> {
+        let first = self.raw_primary_store().raw_member_next_record().expect("funded singleton");
+        let end = first.checked_add(2 * planned.len() as u64).ok_or(StoreError::NoSpace)?;
+        // Encode and validate before touching live indexes. The funded Store
+        // only buffers these records; neither this loop nor errors can flush.
+        let mut encoded = Vec::with_capacity(planned.len());
+        for (i, (key, payload, checksum, mut receipt)) in planned.into_iter().enumerate() {
+            let generation = self.next_placement_receipt_generation + i as u64;
+            if receipt.targets.len() != 1 || self.resolve_receipt_target(&receipt.targets[0]) != Some(0)
+                || (receipt.generation != 0 && receipt.generation != generation)
+            {
+                return Err(StoreError::InvalidOptions { reason: "funded stage placement differs from its plan" });
+            }
+            receipt.generation = generation;
+            receipt.payload_digest = digest32(payload);
+            receipt.targets[0].stored_digest = receipt.payload_digest;
+            self.validate_placement_receipt_publication(&receipt, ReceiptPublicationDurability::PreflightedAbsentBatch)?;
+            let wire = receipt.encode()?;
+            encoded.push((key, payload, checksum, receipt, wire));
+        }
+        self.devices[0].store_mut().begin_funded_replacement_stage(start, bytes)?;
+        self.next_placement_receipt_generation += encoded.len() as u64;
+        for (key, payload, checksum, _, wire) in &encoded {
+            let result = self.devices[0].put_prepublication_with_checksum(*key, payload, *checksum);
+            self.record_device_write_result(0, payload.len(), result.is_ok());
+            result?;
+            self.devices[0].put_pool_internal(placement_receipt_object_key(*key), wire)?;
+        }
+        let store = self.devices[0].store_mut();
+        store.seal_funded_replacement_stage(start, bytes, first, end)?;
+        for (key, payload, _, receipt, wire) in encoded {
+            if !store.verify_prepublication_batch_payload(key, payload)?
+                || !store.verify_prepublication_batch_payload(placement_receipt_object_key(key), &wire)?
+            {
+                return Err(StoreError::InvalidOptions { reason: "funded replacement did not verify its exact payload and receipt" });
+            }
+            receipts.insert(key, receipt);
+        }
+        Ok(())
     }
 
     fn fail_staged_batch_readback(&mut self, authority_indices: &[usize]) {
@@ -10138,7 +10208,7 @@ impl Pool {
         expected: RawCanonicalSelection,
         entries: &[(ObjectKey, &[u8])],
         protected_data: u64,
-        credit: &mut ReplacementReadCredit,
+        credit: &mut ReplacementCommitCredit,
     ) -> Result<Option<SealedReplacementDependencies>> {
         if entries.is_empty()
             || entries.len() > Self::MAX_REPLACEMENT_STAGING_OBJECTS
@@ -10162,7 +10232,7 @@ impl Pool {
         leaf: (ObjectKey, &[u8]),
         parent: ObjectKey,
         protected_data: u64,
-        credit: &mut ReplacementReadCredit,
+        credit: &mut ReplacementCommitCredit,
         mut encode: impl FnMut(PrepublicationLeaf) -> Vec<u8>,
     ) -> Result<Option<SealedReplacementDependencies>> {
         let canonical = Self::canonical_root_key();
@@ -10191,7 +10261,7 @@ impl Pool {
         expected: RawCanonicalSelection,
         entries: &[(ObjectKey, &[u8])],
         parent: BatchParent<'_>,
-        credit: &mut ReplacementReadCredit,
+        credit: &mut ReplacementCommitCredit,
     ) -> Result<Option<SealedReplacementDependencies>> {
         // The replacement checks a bounded batch of live records. Defer
         // rather than scan pending deletion authority for each staged row.
@@ -10200,7 +10270,7 @@ impl Pool {
         {
             return Ok(None);
         }
-        let Some(predecessor) = self.verify_replacement_selection(expected, credit)? else {
+        let Some(predecessor) = self.verify_replacement_selection(expected, &mut credit.read)? else {
             return Ok(None);
         };
         let Some(batch) = self.prepare_prepublication_batch(
@@ -10211,11 +10281,6 @@ impl Pool {
         )? else {
             return Ok(None);
         };
-        // Fresh entries were barriered and read back by the batch. For an
-        // exact retry, seal the member without draining unrelated Pool work.
-        if batch.direct_member_frontier.is_none() {
-            self.sync_prepublication_batch(&[0])?;
-        }
         Ok(Some(SealedReplacementDependencies {
             predecessor,
             placements: batch.placements.into_iter().map(|(receipt, _)| receipt).collect(),
@@ -34618,12 +34683,18 @@ mod tests {
         pool.sync_all().unwrap();
         let selected = pool.raw_canonical_selection().expect("raw predecessor");
         let existing = (ObjectKey::from_name(b"staged before the boundary"), b"prior".as_slice());
-        let mut read_credit = ReplacementReadCredit { reads: 512, bytes: 16 << 20 };
-        let first = pool.stage_canonical_replacement_dependencies(selected, &[existing], 0, &mut read_credit)
+        let grant = ReplacementCommitCredit {
+            read: ReplacementReadCredit { reads: 512, bytes: 16 << 20 },
+            writes: 2, write_bytes: 3 << 20, data_barriers: 4,
+        };
+        let mut credit = grant;
+        let first = pool.stage_canonical_replacement_dependencies(selected, &[existing], 0, &mut credit)
             .unwrap().expect("fresh staging fits current authority").placements;
         let frontier = pool.raw_member_next_records();
         let writes = pool.stats().total_write_ops;
-        let mut short = ReplacementReadCredit { reads: 5, bytes: 16 << 20 };
+        let mut short = ReplacementCommitCredit {
+            read: ReplacementReadCredit { reads: 5, ..grant.read }, ..grant
+        };
         let original = short;
         let fresh = ObjectKey::from_name(b"would spend an unfunded staging read");
         eprintln!("rebake-window: read refusal begin");
@@ -34634,6 +34705,28 @@ mod tests {
         assert_eq!(pool.raw_member_next_records(), frontier);
         assert_eq!(pool.stats().total_write_ops, writes);
 
+        let bytes = b"would append with a funded seal";
+        let store = pool.raw_primary_store();
+        let prefix = store.payload_append_cost(bytes.len() as u64) + pool.placement_receipt_record_bytes().unwrap();
+        let (write_bytes, read_bytes) = LocalObjectStore::replacement_stage_framing(prefix);
+        let exact_write = ReplacementCommitCredit { writes: 1, write_bytes, data_barriers: 1, ..grant };
+        let mut short_write = ReplacementCommitCredit { write_bytes: write_bytes - 1, ..exact_write };
+        eprintln!("rebake-window: write refusal begin");
+        assert!(pool.stage_canonical_replacement_dependencies(selected, &[(fresh, bytes)], 0, &mut short_write)
+            .unwrap().is_none());
+        eprintln!("rebake-window: write refusal end");
+        assert_eq!(short_write.write_bytes, write_bytes - 1);
+        assert_eq!(short_write.writes, 1);
+        assert_eq!(short_write.data_barriers, 1);
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        let mut exact = exact_write;
+        eprintln!("rebake-window: funded seal begin");
+        assert!(pool.stage_canonical_replacement_dependencies(selected, &[(fresh, bytes)], 0, &mut exact)
+            .unwrap().is_some());
+        eprintln!("rebake-window: funded seal end");
+        assert_eq!((exact.writes, exact.write_bytes, exact.data_barriers), (0, 0, 0));
+        assert_eq!(short_write.read.bytes - exact.read.bytes, read_bytes);
+        assert_eq!(short_write.read.reads - exact.read.reads, 2);
         let next = pool.next_placement_receipt_generation;
         let ceiling = pool.reserved_placement_receipt_generation_through;
         // Treat the previous reservations as burned without issuing thousands
@@ -34644,7 +34737,7 @@ mod tests {
         let frontier = pool.raw_member_next_records();
         let writes = pool.stats().total_write_ops;
         eprintln!("rebake-window: receipt refusal begin");
-        assert!(pool.stage_canonical_replacement_with_parent(selected, leaf, parent, 0, &mut read_credit,
+        assert!(pool.stage_canonical_replacement_with_parent(selected, leaf, parent, 0, &mut credit,
             |leaf| leaf.generation.to_le_bytes().to_vec()).unwrap().is_none());
         eprintln!("rebake-window: receipt refusal end");
         assert_eq!(pool.next_placement_receipt_generation, ceiling);
@@ -34653,7 +34746,7 @@ mod tests {
         assert_eq!(pool.stats().total_write_ops, writes);
 
         pool.next_placement_receipt_generation = ceiling + 1;
-        let retry = pool.stage_canonical_replacement_dependencies(selected, &[existing], 0, &mut read_credit)
+        let retry = pool.stage_canonical_replacement_dependencies(selected, &[existing], 0, &mut credit)
             .unwrap().expect("exact retry needs no new receipt");
         assert_eq!(retry.placements, first);
         assert_eq!(pool.raw_member_next_records(), frontier);
@@ -34679,7 +34772,7 @@ mod tests {
         let frontier = pool.raw_member_next_records();
         let writes = pool.stats().total_write_ops;
         eprintln!("rebake-window: span refusal begin");
-        assert!(pool.stage_canonical_replacement_dependencies(selected, &[(key, &payload)], 0, &mut read_credit)
+        assert!(pool.stage_canonical_replacement_dependencies(selected, &[(key, &payload)], 0, &mut credit)
             .unwrap().is_none());
         eprintln!("rebake-window: span refusal end");
         assert_eq!(pool.next_placement_receipt_generation, next);
