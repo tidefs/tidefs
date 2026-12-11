@@ -3136,6 +3136,81 @@ fn offline_integrity_accepts_a_verified_root_without_content_objects() {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_integrity_refuses_missing_raw_mirror_selectors_without_writing() {
+    use std::os::unix::fs::FileExt;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "live-integrity-selectors");
+    let peer = work.path().join("mirror.img");
+    for path in [&pool.member, &peer] {
+        File::create(path).unwrap().set_len(64 << 20).unwrap();
+    }
+    let members = &[peer.as_path()];
+    success(pool.create().arg(&peer).args(["--redundancy", "replicated=2", "--no-mount"])
+        .output().unwrap());
+    pool.mount_again_on(&[], members);
+    let witness = pool.mount.join("witness");
+    let bytes = b"durable file behind the selected root";
+    fs::write(&witness, bytes).unwrap();
+    File::open(&witness).unwrap().sync_all().unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    pool.export();
+
+    pool.mount_again_on(&["--read-only"], members);
+    let pool_name = pool.name.clone();
+    let check = || {
+        let mut command = ctl();
+        command.args(["pool", "integrity-check", &pool_name]);
+        command
+    };
+    let good = json(&mut check());
+    assert_eq!(good["pass"], true);
+    assert_eq!(good["state_source"], "live-owner");
+
+    // Raw receipt wire: two normal copies and the prepared witness. Leave
+    // the peer, Pool labels, and files untouched.
+    let offsets = [0x45000, 0x46000, 0x47000];
+    let mut copies = [[0_u8; 80]; 3];
+    let member = File::options().read(true).write(true).open(&pool.member).unwrap();
+    for (offset, copy) in offsets.into_iter().zip(copies.iter_mut()) {
+        member.read_exact_at(copy, offset).unwrap();
+        assert_ne!(*copy, [0; 80]);
+    }
+    assert!(copies.windows(2).all(|pair| pair[0] == pair[1]));
+    let digest = || [&pool.member, &peer].map(|path| blake3::hash(&fs::read(path).unwrap()));
+    let healthy = digest();
+    for offset in offsets {
+        member.write_all_at(&[0; 80], offset).unwrap();
+    }
+    member.sync_all().unwrap();
+    let damaged = digest();
+    let refused = check().arg("--json").output();
+    let inspected = digest();
+    for (offset, copy) in offsets.into_iter().zip(copies) {
+        member.write_all_at(&copy, offset).unwrap();
+    }
+    member.sync_all().unwrap();
+    assert_eq!(inspected, damaged);
+    assert_eq!(digest(), healthy);
+    let refused = refused.unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(report["pass"], false);
+    assert_eq!(report["state_source"], "live-owner");
+    assert!(report["verifier"]["issues"].as_array().unwrap().iter().any(|issue| {
+        issue["reason"].as_str().is_some_and(|reason| reason.contains("selector"))
+    }), "{report}");
+    assert_eq!(json(&mut check())["pass"], true);
+    assert_eq!(fs::read(&witness).unwrap(), bytes);
+    pool.export();
+    pool.mount_again_on(&[], members);
+    assert_eq!(fs::read(&witness).unwrap(), bytes);
+    assert_eq!(json(&mut check())["pass"], true);
+    pool.export();
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount namespaces and writable TideFS runtime directories"]
 fn offline_status_and_integrity_refuse_while_a_read_only_mount_holds_the_claim() {
     let work = tempfile::tempdir().unwrap();
