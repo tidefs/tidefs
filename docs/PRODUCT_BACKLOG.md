@@ -9427,6 +9427,17 @@ parity result. Bracket log SHA-256:
 Profile log SHA-256:
 `de4a60144d3dd17e55685059cc90091911dc7e92622a46513cdc4dec4430fd86`.
 
+**Taken — session eight, reuse scratch for exact extent-map staging.**
+In the real 4,096-file default mount, the four file-sync windows sampled
+about 2.7, 8.7, 15.3 and 29.3 s of transaction-staging CPU. Extent-map
+encoding accounted for about 0.6, 1.9, 3.9 and 8.3 s within those samples.
+Reuse transaction-local serialization scratch and avoid hashing an unchanged
+root key twice. Preserve the exact encoding, manifest order, authenticated
+predecessor comparison, and all current checks and barriers. Do not change
+allocator dirtiness, raw extent reuse, reclaim, or send and receive policy.
+Sampling and owner-cut profile analysis log SHA-256:
+`9c38a438be747815ec17556e5baa003b20eaab4f26eebc0924cea8a23d860cfc`.
+
 **Reclaim freeze and fold contract, design only.**
 [The reclaim design](design/foreground-storage-redesign.md#keep-reclaim-debt-in-the-selected-commit)
 and `ReclaimDebtFold.v` check ordered replacement, bounded admission,
