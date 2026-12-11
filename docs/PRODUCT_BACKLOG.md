@@ -13813,8 +13813,19 @@ grant. On direct Linux ublk with software RXE, zero slots left the host
 slot free and fetched the repeated block; one slot reserved host RAM
 and served that block without peer payload. Both configurations recovered
 after voter restart and refused reads in minority. These runs used one
-sink at a time. Cross-node contention, return and reuse on this refresh,
-and comparative performance remain unqualified. No runtime change landed.
+sink at a time.
+
+The cross-node fixture (`tidefs/tidefs@f04930039` on
+`experiment/ordered-peer-ram-cross-node`) used the same binary and
+separate Linux reader guests, each with a free local RAM slot. With one
+cluster slot, the first reader served warm hits and the second still
+fetched over RXE before and after the leader election. After the first
+reader's exact committed return, a third reader took the slot; the
+already attached second reader did not upgrade. Without the cluster cap,
+both original readers served warm hits. Both arms read exact data and
+committed all reader and source returns. The test used software RXE on
+one QA host and did not measure comparative performance. No runtime
+change landed on `master`.
 
 The ordered RAM port (`experiment/current-ordered-peer-ram`, `eb2e96e13`)
 passed the delegation proof audit, replay tests, and a journal compatibility
