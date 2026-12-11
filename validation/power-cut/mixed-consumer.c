@@ -396,9 +396,18 @@ static int release_cursor(const char *mode) {
     const int live = !strcmp(mode, "release-live");
     const int resume = !strcmp(mode, "release-resume");
     const int verify_prefix = !live && !resume && pressure && !strcmp(pressure, "resume");
+    const int fill_large = !strcmp(mode, "release-fill-large");
     const int fill_victim = !strcmp(mode, "release-fill");
-    int v = open(getenv("M2_MIXED_DISK"), (live || resume || fill_victim ? O_RDWR : O_RDONLY) | O_DIRECT);
+    int v = open(getenv("M2_MIXED_DISK"), (live || resume || fill_victim || fill_large ? O_RDWR : O_RDONLY) | O_DIRECT);
     if (v < 0) fail("open volume for released-volume test");
+    if (fill_large) {
+        // Flush distinct non-adjacent blocks. No merging into one payload.
+        for (unsigned p = 0; p < 1056; ++p) {
+            put(v, 2 * p, 0x7b000 + p);
+            barrier(v);
+        }
+        return close(v) != 0;
+    }
     if (fill_victim && pressure) {
         for (unsigned group = 0; group < RELEASE_VICTIM_GROUPS; ++group) {
             if (release_write(v, RELEASE_PAGES * group, 0x81000 + RELEASE_PAGES * group)) {

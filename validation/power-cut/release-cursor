@@ -25,9 +25,18 @@ held)
         [ "$(inventory_generation)" = 2 ]
     fi
     count=$(object_count)
+    plans=1
+    if [ "${M2_RELEASE_OVERSIZED:-}" = 1 ]; then
+        tidefsctl volume destroy "$pool/oversized" > /destroy-large.log
+        $bb cat /destroy-large.log
+        expected=$($bb sed -n 's/.*candidates=\([0-9][0-9]*\) handed_off=0 pending_objects=\1 pending_plans=1 secure_erasure=false$/\1/p' /destroy-large.log)
+        [ "$expected" -gt 1024 ]
+        echo "M2:mixed-release-oversized candidates=$expected"
+        plans=2
+    fi
     tidefsctl volume destroy "$pool/victim" > /destroy-release.log
     $bb cat /destroy-release.log
-    $bb grep -Eq 'candidates=[1-9][0-9]* handed_off=0 pending_objects=[1-9][0-9]* pending_plans=1 secure_erasure=false$' /destroy-release.log
+    $bb grep -Eq "candidates=[1-9][0-9]* handed_off=0 pending_objects=[1-9][0-9]* pending_plans=$plans secure_erasure=false$" /destroy-release.log
     after=$(object_count)
     [ "$after" -ge "$count" ]
     echo "$after" >/release-before

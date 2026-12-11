@@ -685,6 +685,20 @@ The unfunded release must append nothing. Cold reopen checks the exact
 surviving volume names, both write prefixes and a full guard block in a
 retained named volume.
 
+### Mounted release behind an oversized plan
+
+Run `--mixed-release-cursor --mixed-release-oversized` on a disposable
+128 MiB singleton. It queues a release whose plan exceeds the idle scan
+budget, then a smaller release, while the primary ublk holds an unsynced
+write. Neither destroy may hand off any objects at that point. After
+syncing the primary, the mounted worker must retire objects from the
+smaller plan; then the same file and block descriptors must sync and read
+back additional data. The host kills the guest and a new boot verifies
+those bytes and the saved file snapshot before export. This does not
+exercise live retirement of the oversized plan itself or prove physical
+reuse under pressure; the separate 16 MiB test below does that for one
+bounded plan.
+
 ### Physical reuse after mounted named-volume release
 
 Run `--mixed-release-reuse` on a disposable 16 MiB singleton member. Both
