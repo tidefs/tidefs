@@ -146,6 +146,11 @@ enum RawReceiptLocationCheck {
     Expect(raw_receipt_selection::Selection, Option<ObjectLocation>),
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_BATCH_READBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[derive(Clone, Copy)]
 enum RawPositionedIo {
     Recovery,
@@ -7430,6 +7435,15 @@ impl LocalObjectStore {
     /// payload checksum, footer, integrity trailer, location identity and
     /// configured read checksum from these persisted bytes.
     pub(crate) fn load_prepublication_batch_readback(&mut self) -> Result<()> {
+        #[cfg(test)]
+        if self.prepublication_readback_range.is_some()
+            && FAIL_BATCH_READBACK.with(|armed| armed.replace(false))
+        {
+            return Err(io_error(
+                "read coalesced prepublication records and tail", &self.root,
+                io::Error::other("injected batch readback failure"),
+            ));
+        }
         self.load_prepublication_readback(RecordKind::Put)
     }
 

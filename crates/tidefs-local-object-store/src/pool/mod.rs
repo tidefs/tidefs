@@ -33807,6 +33807,51 @@ mod tests {
     }
 
     #[test]
+    fn batch_readback_failure_fences_retry_until_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = regular_file_pool_config(dir.path(), "failed-batch-readback", 64 << 20);
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_BATCH_READBACK_MEMBER") {
+            use std::os::unix::fs::FileTypeExt;
+            let path = PathBuf::from(path);
+            assert!(path.metadata().unwrap().file_type().is_block_device());
+            config.devices[0].path = path.clone();
+            config.devices[0].kind = DeviceKind::Block { path };
+            config.devices[0].backing = DeviceBacking::BlockDevice;
+        }
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let guard = ObjectKey::from_name(b"independent published guard");
+        let key = ObjectKey::from_name(b"unselected immutable batch payload");
+        let batch = [(key, vec![0x75; 128 << 10])];
+        let root = Pool::canonical_root_key();
+        pool.put(IoClass::Data, root, b"predecessor canonical root").unwrap();
+        let (_, guard_receipt) = pool.put_with_receipt(IoClass::Data, guard, b"independent guard").unwrap();
+        let old_frontier = pool.raw_member_next_records();
+        crate::store::FAIL_BATCH_READBACK.with(|armed| armed.set(true));
+        assert!(matches!(pool.put_prepublication_data_batch(&batch), Err(StoreError::Io { source, .. }) if source.to_string() == "injected batch readback failure"));
+        assert!(!crate::store::FAIL_BATCH_READBACK.with(|armed| armed.get()));
+        let staged_frontier = pool.raw_member_next_records();
+        assert_ne!(old_frontier, staged_frontier);
+        let generation = pool.next_placement_receipt_generation;
+        let retry = pool.put_prepublication_data_batch(&batch);
+        assert!(retry.is_err(), "an exact-key retry accepted an unverified batch: {retry:?}");
+        assert!(pool.mutation_requires_reopen());
+        assert_eq!(pool.raw_member_next_records(), staged_frontier);
+        assert_eq!(pool.next_placement_receipt_generation, generation);
+        drop(pool);
+
+        let mut reopened = Pool::open(config, properties, &options).unwrap();
+        assert!(!reopened.mutation_requires_reopen());
+        assert_eq!(reopened.get_with_receipt_strict(&guard_receipt).unwrap().unwrap(), b"independent guard");
+        assert_eq!(reopened.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap().0, b"predecessor canonical root");
+        let (payload, receipt) = reopened.get_with_current_receipt(IoClass::Data, key).unwrap().unwrap();
+        assert_eq!(payload, batch[0].1);
+        assert_eq!(reopened.put_prepublication_data_batch(&batch).unwrap(), [receipt]);
+    }
+
+    #[test]
     fn prepublication_data_batch_returns_reuses_and_preflights_receipts() {
         let root = temp_dir("prepublication-data-batch");
         let _ = std::fs::remove_dir_all(&root);
