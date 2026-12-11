@@ -27,8 +27,10 @@ This path still selects and revalidates metadata under the Pool owner.
 It covers one plain chunk per read on a named development singleton;
 it does not qualify compressed or EC data, reusable group buffers,
 bounded shutdown with a nonterminal provider, or ordinary append-write
-routing. The test did not force allocator exhaustion during a live
-read or measure matched OpenZFS throughput. No product runtime changed.
+routing. The [checkpoint-pressure follow-up](MOUNTED-APPEND-PIN-CHECKPOINT.md)
+checks allocator pressure during a pinned read. Neither test forces
+allocator exhaustion or measures matched OpenZFS throughput. No product
+runtime changed.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
