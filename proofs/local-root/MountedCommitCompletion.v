@@ -39,3 +39,28 @@ Theorem failed_readback_does_not_restore_the_predecessor before candidate :
   live_after_readback before candidate true = candidate /\
   may_mutate_after_readback true false = false.
 Proof. split; reflexivity. Qed.
+
+(* The foreground root is already verified. Forgetting completed entries
+   in the reclaim queue is a separate publication, with its own barrier.
+   The selected queue still records the entries on pre-stage capacity
+   refusal. Durable handoffs can be recognized again after reopen. *)
+Inductive forget_result := QueueSelected | NoSpaceBeforeStage | QueueUncertain.
+
+Definition finish_forget (s : owner) (old_queue new_queue : nat) result :=
+  match result with
+  | QueueSelected => (s, new_queue)
+  | NoSpaceBeforeStage => (s, old_queue)
+  | QueueUncertain => (Owner (selected s) (dirty s) true, old_queue)
+  end.
+
+Theorem forget_capacity_keeps_root_queue_and_custody s old_queue new_queue :
+  finish_forget s old_queue new_queue NoSpaceBeforeStage = (s, old_queue).
+Proof. reflexivity. Qed.
+
+Theorem forget_uncertainty_still_fences_without_rollback s old_queue new_queue :
+  let after := fst (finish_forget s old_queue new_queue QueueUncertain) in
+  fenced after = true /\ selected after = selected s.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions forget_capacity_keeps_root_queue_and_custody.
+Print Assumptions forget_uncertainty_still_fences_without_rollback.
