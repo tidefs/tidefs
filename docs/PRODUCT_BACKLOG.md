@@ -9758,6 +9758,38 @@ CPU steal in the carrier VM was 0.23% and 0.15%. This is one pair, not a
 full-archive result or a comparison with the current master. Log SHA-256:
 `d8299baac04ae38d8c61add65932070f5449d2482e20cdcbe670ad10d42d12ec`.
 
+**Full Linux 7.0 archive: both 600-second runs timed out.** The fixture
+contains 92,939 regular files and 99,132 total paths. In the matched guest
+setup, OpenZFS reported at least 65,536 synced files by 534 s; TideFS at
+`tidefs/tidefs@d57fa9ce` reported at least 4,096 by 302 s. Milestones occur
+every 4,096 files; they are not final counts. The timeout included boot
+and input validation. Neither run reached the final directory sync or
+triggered the acknowledged-write cut, so neither produced full timings or
+recovery evidence. The cutoffs were not integrity failures.
+
+On the exact same TideFS binary, a separate mounted 4,096-file profile
+recovered all 4,322 paths and their exact contents twice after an immediate
+owner kill. The first and fourth groups of 1,024 files spent 30.64 s and
+80.40 s in file `fsync`; sampled owner user CPU rose from 20.67 to 69.83 s.
+Extent-map reconstruction, serialization, and manifest decode each grew.
+This supports investigating whole-tree commit work, not extrapolating a
+whole-archive time or replacing the existing sync boundary.
+
+Log SHA-256 (bounded OpenZFS, bounded TideFS, mounted profile):
+`c64da88b68db66da5a2b06f0ba3a22084492dff0464acdec544b3b6ff99e849a`,
+`c7f6745c10b026c79bd9af791d9d945517274fa3384d60ac5b4a8198e7547375`,
+`2e9460ee920f37a22066cfce4d52dfe03ce2e3b3d7ee637567a51938c220ce35`.
+
+**Taken — session eight, bound foreground filesystem manifest updates.**
+Start with filesystem-owned manifest state for ordinary mounted file and
+parent-directory updates. Compare a bounded authenticated update against
+the complete current manifest; keep the existing Pool selection, object
+receipts, final sync, and pre- and post-selection failure behavior. A
+prototype must account for unchanged references, retirements, namespace
+visibility on read-only reopen, and damaged or missing selected pages.
+Do not acknowledge raw intent alone or change format before proving these
+boundaries. This does not claim raw allocation or volume publication.
+
 **Not shipped — transaction-local extent-map staging scratch.**
 The private encoder preserved the inline and paged bytes at the storage
 boundary. A pair of 4,096-file default FUSE profiles reduced sampled owner
