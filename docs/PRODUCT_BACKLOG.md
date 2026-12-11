@@ -3643,6 +3643,21 @@ This consolidation did not improve mounted performance; keep it off
 change the OpenZFS gate. Paired log SHA-256:
 `40a116c74d3623f8c503173ed982e6242c13bac38251d24ab1b50fbcc423cbb3`.
 
+**Not shipped — update balanced directory branches in place.**
+The private trial reused a branch after copy-on-write when the edit required
+neither a rotation nor a merge. It kept the child counts and separator and
+invalidated the edited branch's staging memo. The model checked the child
+summaries, not the Rust or I/O.
+
+On `11cd7ca31`, four fresh Strict FUSE runs with 8 GiB loop members took
+31.958 / 30.952 / 31.356 / 30.535 s for 158,192 creates and directory
+syncs (control / trial / trial / control). All four recovered 158,193 names
+and 128 MiB exactly after two daemon kills. First post-reopen create and
+sync used 15 writes, 928 sectors and nine flushes in every arm. One control
+beat both trial runs; the branch edit did not show a measurable benefit.
+Keep it off `master`. Log SHA-256:
+`a3b30a962bcc42813f5ee8a8ffd10b62bcb292639f7af34381fb4a374a424b77`.
+
 **Completed — reuse exact root verification for buffered metadata intents.**
 Grouped create and setattr can reuse the verified anchor only with the same
 typed root and live raw receipt birth, and only before a memory-only append.
