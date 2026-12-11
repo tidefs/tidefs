@@ -2950,10 +2950,7 @@ impl SharedPoolDatasetOwner {
                 return None;
             }
             let base = if owner.inode_has_pending_sync_work(inode) {
-                if !append {
-                    return None;
-                }
-                owner.buffered_append_base(&record)?
+                owner.buffered_patch_base(&record)?
             } else {
                 if owner.has_buffered_file_state(inode) {
                     return None;
@@ -2963,7 +2960,7 @@ impl SharedPoolDatasetOwner {
             let eligible = if append {
                 base.size >= u64::from(content_chunk_size())
             } else {
-                offset.checked_add(bytes.len() as u64).is_some_and(|end| end <= record.size)
+                offset.checked_add(bytes.len() as u64).is_some_and(|end| end <= base.size)
             };
             if !eligible {
                 return None;
@@ -11792,7 +11789,7 @@ impl PoolDatasetOwner {
             || self.filesystem.buffered_write_base_records.contains_key(&inode)
     }
 
-    fn buffered_append_base(&self, record: &InodeRecord) -> Option<&InodeRecord> {
+    fn buffered_patch_base(&self, record: &InodeRecord) -> Option<&InodeRecord> {
         let inode = record.inode_id;
         let base = self.filesystem.buffered_write_base_records.get(&inode)?;
         // A pending shrink must materialize its clipped prefix first.
@@ -12746,7 +12743,8 @@ impl PoolDatasetOwner {
             // carry a selection across that commit or trust captured ranges.
             let selected_layout = retained.as_ref().and_then(|manifest| {
                 if self.inode_has_pending_sync_work(inode_id)
-                    && (offset != record.size || self.buffered_append_base(&record).is_none())
+                    && (self.buffered_patch_base(&record).is_none()
+                        || (offset != record.size && end > committed_record.size))
                 {
                     return None;
                 }
