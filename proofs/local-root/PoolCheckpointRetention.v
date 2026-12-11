@@ -432,3 +432,45 @@ Qed.
 Print Assumptions mirror_root_publication_does_not_release_predecessor.
 Print Assumptions unqueued_mirror_birth_release_requires_current_roster.
 End InventoryOwnedMirrorPredecessor.
+
+(* The filesystem nominates immutable objects after protecting every
+   selectable view. The Pool checks each member's exact slot; the first
+   selected omission carries its peer's receipt identity but does not
+   complete the queue item. A retry may see an absent pair only through
+   a selected inventory (or with both members already absent). *)
+Definition file_retirement_nominated queued retained permitted :=
+  queued && negb retained && permitted.
+
+Inductive FileMemberState := FilePairPresent | FilePairAbsent | FilePairUncertain.
+
+Definition select_file_omission selected exact_peer state :=
+  match state with
+  | FilePairPresent => if selected && exact_peer then FilePairAbsent else FilePairPresent
+  | other => other
+  end.
+
+Definition mirror_file_queue_complete authorized left right :=
+  authorized && match left, right with
+                | FilePairAbsent, FilePairAbsent => true
+                | _, _ => false
+                end.
+
+Theorem mirror_file_ack_needs_selected_absence_on_both queued retained permitted left right :
+  mirror_file_queue_complete (file_retirement_nominated queued retained permitted) left right = true ->
+  queued = true /\ retained = false /\ permitted = true /\
+  left = FilePairAbsent /\ right = FilePairAbsent.
+Proof. now destruct queued, retained, permitted, left, right. Qed.
+
+Theorem mirror_file_cut_after_first_keeps_queue authorized :
+  mirror_file_queue_complete authorized
+    (select_file_omission true true FilePairPresent)
+    (select_file_omission false true FilePairPresent) = false.
+Proof. now destruct authorized. Qed.
+
+Theorem mirror_file_uncertain_pair_is_not_absence selected exact :
+  select_file_omission selected exact FilePairUncertain = FilePairUncertain.
+Proof. reflexivity. Qed.
+
+Print Assumptions mirror_file_ack_needs_selected_absence_on_both.
+Print Assumptions mirror_file_cut_after_first_keeps_queue.
+Print Assumptions mirror_file_uncertain_pair_is_not_absence.
