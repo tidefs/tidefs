@@ -13830,6 +13830,11 @@ retention when all cells were occupied. Both returned exact bytes and
 committed their grant returns. This reduces startup lock calls in the tested
 layout, not the worst-case scan bound or read latency.
 
+**Taken — Pool cache delivery:** check enforced project and group hard
+limits for an opt-in auxiliary pack directory on Linux canonical ublk.
+Keep the existing identity-only option and the kernel allocation path.
+No quota provisioning or cross-node limit change.
+
 On Linux, `--pack-quota-identity PROJECT:GROUP` checks the locked auxiliary
 pack directory before export, the new inode before payload writes, and the
 directory again before linking.
