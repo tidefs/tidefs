@@ -23575,6 +23575,13 @@ Linux `7.0.0-44-generic` optimized CLI `e9e3967c2f08a03de0a07b2d3f6800bda69f623d
 from `5c9fe5cc5`: mounted log `aa5d7f00d74bad3986888326d5d97895c927b8ae264151b5953d93a13f50c6fa`,
 standalone log `8bc7a9558481240f570ed69c14915c21d9acc73a7eb89a32fa86f24a958c6b18`.
 
+**Taken — live-packs delivery, mounted volume-release cursor after held writes.**
+Reproduce a deferred named volume destroy whose published reclaim cursor does
+not advance after the blocking claim clears on the same mounted local Pool
+and ublk attachment. Check live reuse and separate cold recovery. Scope is
+only existing released-volume cursors and their mounted idle dispatch, not
+raw selection/readback, auxiliary pack retirement, or clustered admission.
+
 **Named volume writeback reuses the selected Pool root size.** `d035ab196`
 shares the serial filesystem rebake sizing rule when the dataset and
 member-frontier row counts do not change. Changed row counts still need
