@@ -14884,7 +14884,7 @@ mod block_device_open_tests {
 
     const BLOCK_IMAGE_BYTES: u64 = LocalObjectStore::minimum_block_device_capacity();
 
-    fn block_test_identity() -> BlockStoreIdentity {
+    pub(super) fn block_test_identity() -> BlockStoreIdentity {
         BlockStoreIdentity {
             pool_guid: [0x31; 16],
             device_guid: [0x42; 16],
@@ -14951,7 +14951,7 @@ mod block_device_open_tests {
         range.end_offset
     }
 
-    fn block_options(record_bytes: u64) -> StoreOptions {
+    pub(super) fn block_options(record_bytes: u64) -> StoreOptions {
         let mut options = StoreOptions::test_fast();
         options.max_segment_bytes = record_bytes;
         options

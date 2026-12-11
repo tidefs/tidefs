@@ -736,6 +736,80 @@ mod checkpoint_activation_tests {
     use super::*;
 
     #[test]
+    fn selected_raw_checkpoint_refuses_a_window_in_the_reserved_prefix() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = match std::env::var_os("TIDEFS_TEST_CHECKPOINT_BOUNDS_MEMBER") {
+            #[cfg(target_os = "linux")]
+            Some(path) => {
+                use std::os::unix::fs::FileTypeExt;
+                let path = std::path::PathBuf::from(path);
+                assert!(path.metadata().unwrap().file_type().is_block_device());
+                path
+            }
+            _ => {
+                let path = scratch.path().join("member.img");
+                File::create(&path).unwrap().set_len(64 << 20).unwrap();
+                path
+            }
+        };
+        let id = super::super::block_device_open_tests::block_test_identity();
+        let options = || super::super::block_device_open_tests::block_options(32 << 20);
+        super::super::LocalObjectStore::initialize_block_device_bootstrap(&path, id).unwrap();
+        let read_only = || super::super::LocalObjectStore::open_block_device_read_only_existing(
+            &path, options(), id.pool_guid, id.device_guid,
+        );
+        let writable = || super::super::LocalObjectStore::open_block_device_writable_existing(
+            &path, options(), id,
+        );
+        let mut owner = writable().unwrap();
+        let key = crate::ObjectKey::from_name(b"checkpoint window lower bound");
+        owner.put(key, b"retained bytes").unwrap();
+        owner.sync_strict_pool_authority().unwrap();
+        assert!(owner.checkpoint_raw_inventory(&[]).unwrap().0 > 0);
+        let healthy = owner.raw_span.unwrap();
+        assert!(healthy.start >= DATA_START);
+        drop(owner);
+        assert_eq!(read_only().unwrap().get(key).unwrap().as_deref(), Some(&b"retained bytes"[..]));
+        let media = File::options().read(true).write(true).open(&path).unwrap();
+        let at = healthy.selection.tip.offset;
+        let mut descriptor = [0; DESCRIPTOR_LEN];
+        media.read_exact_at(&mut descriptor, at).unwrap();
+        let exact_descriptor = descriptor;
+        // Keep the selected inventory and both selectors' authentication
+        // intact. Only the aligned append window now enters reserved bytes.
+        descriptor[16..24].copy_from_slice(&(DATA_START - ALIGN).to_le_bytes());
+        descriptor[24..32].copy_from_slice(&DATA_START.to_le_bytes());
+        seal(id, &mut descriptor);
+        let mut selection = healthy.selection;
+        selection.tip.digest.copy_from_slice(&descriptor[DESCRIPTOR_BODY_LEN..]);
+        media.write_all_at(&descriptor, at).unwrap();
+        for offset in [SELECTOR, SELECTOR + ALIGN] {
+            media.write_all_at(&selection.encode(id), offset).unwrap();
+        }
+        media.sync_data().unwrap();
+        let mut prefix = vec![0; DATA_START as usize];
+        media.read_exact_at(&mut prefix, 0).unwrap();
+        let refusal = |result: Result<super::super::LocalObjectStore>| matches!(result,
+            Err(StoreError::InvalidOptions { reason: "selected raw checkpoint window has invalid bounds" })
+        );
+        let readonly_refused = refusal(read_only());
+        let writable_refused = refusal(writable());
+        assert_eq!((readonly_refused, writable_refused), (true, true));
+        let mut observed_prefix = vec![0; prefix.len()];
+        media.read_exact_at(&mut observed_prefix, 0).unwrap();
+        assert_eq!(observed_prefix, prefix);
+        let mut observed = [0; DESCRIPTOR_LEN];
+        media.read_exact_at(&mut observed, at).unwrap();
+        assert_eq!(observed, descriptor);
+        media.write_all_at(&exact_descriptor, at).unwrap();
+        for offset in [SELECTOR, SELECTOR + ALIGN] {
+            media.write_all_at(&healthy.selection.encode(id), offset).unwrap();
+        }
+        media.sync_data().unwrap();
+        assert_eq!(writable().unwrap().get(key).unwrap().as_deref(), Some(&b"retained bytes"[..]));
+    }
+
+    #[test]
     fn checkpoint_placement_matches_every_aligned_descriptor() {
         let at = |sector: u64| DATA_START + sector * ALIGN;
         let limit = at(6);
