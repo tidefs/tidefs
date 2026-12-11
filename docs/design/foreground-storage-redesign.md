@@ -1841,11 +1841,15 @@ checks the one-slot cancellation and collection rule, the fresh selection
 checks, and the optional capacity bound. It assumes terminal completion
 and atomic worker admission; it does not prove either on a live mount.
 
-The signed fixture passes the remaining metadata, content, and control
-read credit from source copy into successor validation. Neither wave
-can borrow the final-read reserve. The mounted path also needs a staging
-allowance in addition to commit credit and the live Pool space checks.
-Staging now checks that the current reservation covers every new receipt
+The signed fixture assigns credit once, at capture, and keeps the same
+live Pool owner through selection. Source copy and successor validation
+share metadata, content, and control credit. Both staging seals spend one
+staging balance. Neither can borrow from the final-read or commit
+reserve, and selection cannot take a new balance. A failed selection
+cannot issue again on the same attempt. Reopen tests observe the selected
+root; they do not carry the old attempt into the new owner.
+
+Staging checks that the current reservation covers every new receipt
 and that the framed batch fits the current append span, including room
 for its tail. It defers a generation extension or span seal to ordinary
 work and still protects foreground space claims. The staging grant pays

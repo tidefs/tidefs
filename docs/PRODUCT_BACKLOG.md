@@ -11977,10 +11977,19 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
-**Taken — snajpagent, keep one credit balance through the signed rebake.**
-Bind both staging seals, validation, final read, and commit to the same
-live attempt. Exercise a second-seal refusal and keep mounted dispatch
-out of this slice.
+**One live signed rebake attempt carries its credit through selection.**
+The Linux acceptance fixture keeps the same Pool capture from source
+copy through both staging seals, validation, and selection. Both seals
+draw on one staging balance; validation carries the remaining read
+credit, and selection uses the final read and commit reserves set at
+admission. It cannot retry a failed selection with fresh credit. With
+only one staging barrier funded, the first seal completes and the
+second stops after six preflight reads, with no writes or barriers.
+Reopen retains the previous file and snapshot as well as the unselected
+first-stage receipt. A sibling `fsync` during validation still invalidates
+the capture. Mounted dispatch remains disabled. Tested at
+`tidefs/tidefs@08b4e9b5f`; short second-seal trace SHA-256:
+`0256a6d8058f6f145852d2f85ca84dd0bf43a67b32f6937eb761819961bff734`.
 
 **Fresh singleton rebake staging uses a funded seal.**
 The Pool charges the full seal before writing. On a Linux loop member,
