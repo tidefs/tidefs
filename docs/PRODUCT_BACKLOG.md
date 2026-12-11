@@ -32628,7 +32628,7 @@ checkpoint, custody, selector-prefix, witness-error and canonical
 controls. Package manifest SHA-256:
 `39e6f21b5bb1287640e1a0f3fa8fa037c3fcba486c920657d94379b030348263`.
 
-**Taken — session b851, M3 mounted ext4 on ordinary native block:**
+**Landed — M3 mounted ext4 on ordinary native block:**
 Seed a journaled ext4 filesystem on an ordinary named raw Pool volume
 through ublk and export it. Use the same member through native block to
 replace and sync a file, cut QEMU without unmounting, then let a fresh
@@ -32637,6 +32637,18 @@ files, and the still-open predecessor inode across the rename. Do not
 use the separate replayable member as the ordinary test. Reproduce
 and record the first real failure before choosing a carrier fix. Scope:
 `validation/ublk-to-native` and the ordinary native block write path.
+
+The installed `e96423ea4` CLI and modules passed the ordinary ext4 gate
+with the separately hashed fixture. A missing `bdev_allow_write_mounted=0`
+in the first fixture run made native admission refuse custody as designed;
+the successful run enabled strict exclusion. Native replaced the file,
+synced the file and directory, and verified the displaced inode through
+its still-open descriptor. The host killed QEMU without unmount. A fresh
+ublk boot replayed the journal, passed `e2fsck -fn`, and verified both
+files and the directory entries. Evidence manifest SHA-256:
+`a69885a7a043159e77cffe97d7becdfcb85661d311c8cb8b5d3a487310726d00`.
+This covers VM interruption after acknowledgment, not physical power loss
+or sustained operation across append windows.
 
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader
