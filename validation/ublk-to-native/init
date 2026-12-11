@@ -45,10 +45,21 @@ esac; done
 if [ "$mode" = ordinary-native-refusal ]; then
     export HOME=/root
     # The disposable virtio disk is the ordinary raw Pool member, not the
-    # ext4 scratch used by the canonical file-member tests. Never alias it
-    # to /dev/tidefs_pool_member (the unnamed raw-export interface).
+    # ext4 scratch used by the canonical file-member tests. Only this
+    # serial-checked fixture exposes it to the unnamed raw adapter to
+    # check that module admission refuses Pools without touching the disk.
     export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$(printf '%064d' 1)
     target=ordinary/volume
+    probe=/dev/tidefs_pool_member
+    [ ! -e "$probe" ] && [ ! -L "$probe" ]
+    $bb ln -s /dev/vda "$probe"
+    $bb insmod /block.ko
+    [ -b /dev/tidefs ] && [ -e /sys/class/block/tidefs ]
+    [ "$($bb cat /sys/class/block/tidefs/size)" = "$($bb cat /sys/class/block/vda/size)" ]
+    $bb rmmod tidefs_block_kmod
+    [ ! -e /sys/class/block/tidefs ]
+    $bb rm "$probe"
+    echo M3B:blank-raw-export-control
     tidefsctl pool create --no-mount --zero ordinary --devices /dev/vda --json
     tidefsctl volume create "$target" --size 8388608 --devices /dev/vda
     previous=0
@@ -87,6 +98,38 @@ if [ "$mode" = ordinary-native-refusal ]; then
     $bb dmesg | $bb grep -E 'tidefs_block_kmod:.*unknown parameter .target.'
     [ ! -e /sys/class/block/tidefs ] && [ ! -b /dev/tidefs ]
     [ ! -e /sys/module/tidefs_block_kmod ]
+    raw_refused() {
+        if $bb insmod /block.ko >/refusal 2>&1; then
+            [ ! -b /dev/tidefs ] || echo "M3B:unexpected-raw-export-$1"
+            $bb rmmod tidefs_block_kmod
+            return 1
+        fi
+        $bb dmesg | $bb grep -F 'refusing raw export of a TideFS Pool member or pack'
+        [ ! -e /sys/class/block/tidefs ] && [ ! -b /dev/tidefs ]
+        [ ! -e /sys/module/tidefs_block_kmod ]
+        echo "M3B:ordinary-raw-refused-$1"
+    }
+    before=$($bb sha256sum /dev/vda)
+    # Preserve both on-disk labels. Put a single sector from one copy on
+    # an otherwise blank fixture file to isolate each probe.
+    $bb ln -s /dev/vda "$probe"
+    raw_refused live
+    $bb rm "$probe"
+    sectors=$($bb cat /sys/class/block/vda/size)
+    $bb dd if=/dev/vda of=/backup-label bs=512 count=1 skip="$((sectors - 512))"
+    [ "$($bb head -c 4 /backup-label)" = VBFS ]
+    for side in primary backup; do
+        $bb truncate -s 4194304 "$probe"
+        offset=0
+        [ "$side" != backup ] || offset=$((8192 - 512))
+        $bb dd if=/backup-label of="$probe" bs=512 seek="$offset" conv=notrunc
+        shadow=$($bb sha256sum "$probe")
+        raw_refused "$side"
+        [ "$($bb sha256sum "$probe")" = "$shadow" ]
+        $bb rm "$probe"
+    done
+    [ "$($bb sha256sum /dev/vda)" = "$before" ]
+    echo M3B:ordinary-raw-member-unchanged
     tidefsctl pool status ordinary --devices /dev/vda --json >/final-status
     $bb cmp /status /final-status
     echo M3B:ordinary-native-not-registered-member-still-exported

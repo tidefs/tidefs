@@ -353,6 +353,9 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None):
     if profile == 'ordinary-native-refusal':
         markers = ['M3B:ordinary-ublk-seed-exported', 'M3B:ordinary-ublk-reopen-exported',
                    'M3B:ordinary-native-cli-unavailable',
+                   'M3B:blank-raw-export-control', 'M3B:ordinary-raw-refused-live',
+                   'M3B:ordinary-raw-refused-primary', 'M3B:ordinary-raw-refused-backup',
+                   'M3B:ordinary-raw-member-unchanged',
                    'M3B:ordinary-native-not-registered-member-still-exported', 'M3B:exit=0']
         if lines.count('M3B:promotion-exact rows=20 blocks=2048') != 2:
             raise SystemExit(f'ordinary ublk did not verify both generations; see {console}')
