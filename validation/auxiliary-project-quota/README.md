@@ -91,6 +91,22 @@ receives that first error. The unchanged prefix must keep its exact inode
 and remain readable from the pack. The worker reevaluates growth on the
 new root and installs the tail after the test raises the project limit.
 
+On Linux `7.0.0-44-generic`, the `tidefs/tidefs@2e3e437df` control withdrew
+the prefix after the held refusal was released. The fixed build from
+`tidefs/tidefs@f34480a19` kept the prefix inode, served verified pack
+reads on both original devices, and cached the tail after the limit rose
+from 16 to 28 KiB. Both members reopened with exact bytes. The fixed
+build also passed `race`, `growth-retry-stale`, and `selective-pressure`.
+This verifies routing under an ext4 quota, not device performance or
+cluster-wide accounting.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Fixed CLI | `ac7bd2842a5458be4eb8f1797ec960454d9f2a69fda6bb35d71909d9731b8a7f` |
+| Control growth race | `6087cd55c806db04c1da7c858bacffaef890850338977e81ab896bd000fa3a9f` |
+| Fixed growth race | `100d38cee478f462d9c87275bef0d788030f766810f848618be9da026dd071f9` |
+| Fixed overwrite race | `7032a4e347e76e9570a7d9a531d006b35ee722bd7da2d2ccc81c7b683716e6f6` |
+
 ## Reuse a complete pack on refresh
 
 Append `reuse` to the same command. One volume starts with two 12 KiB

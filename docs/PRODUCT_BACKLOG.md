@@ -19389,10 +19389,16 @@ first pack's header. The fixed CLI left both inodes named and charged,
 flushed the member, and reopened both volumes with exact bytes. Retryable
 header I/O and directory sync failures still permit retirement to resume.
 
-**Taken — Pool cache delivery:** hold a real local pack allocation refusal
-across a synced ublk root change. Require that a refusal for the superseded
-cut not withdraw an unchanged installed pack. Scope: local capacity-refusal
-handling; no S3 transport, quota policy, or member recovery changes.
+**A stale pack allocation refusal cannot withdraw a live placement.**
+The [Linux ublk regression](../validation/auxiliary-project-quota/README.md#keep-a-verified-pack-when-growth-reaches-quota)
+held a real ext4 `EDQUOT` across a synced write to the appended range.
+The control withdrew the unchanged prefix pack. The fix discarded the
+stale staging plan, kept the prefix inode readable, and cached the tail
+after the limit rose from 16 to 28 KiB. In the overwrite case, a fresh
+refusal on the current root still triggered replacement at 16 KiB. The
+sibling kept its own pack and both members reopened with exact bytes.
+`SlotResume.v` checks the guard used by the worker. Quota policy, S3
+transport, and authoritative recovery did not change.
 
 The [replayable ublk writer comparison](../validation/auxiliary-pack-zvol/README.md#compare-the-replayable-writer-under-packed-read-load)
 kept the same packed reader and called `fdatasync` after every direct
