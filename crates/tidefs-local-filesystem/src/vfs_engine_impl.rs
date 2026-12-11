@@ -122,11 +122,14 @@ fn child_name_to_str(bytes: &[u8]) -> std::result::Result<&str, Errno> {
 }
 
 fn build_child_path(parent_path: &str, name: &[u8]) -> std::result::Result<String, Errno> {
-    let name_str = child_name_to_str(name)?;
+    Ok(join_child_path(parent_path, child_name_to_str(name)?))
+}
+
+fn join_child_path(parent_path: &str, name: &str) -> String {
     if parent_path == "/" {
-        Ok(format!("/{name_str}"))
+        format!("/{name}")
     } else {
-        Ok(format!("{parent_path}/{name_str}"))
+        format!("{parent_path}/{name}")
     }
 }
 
@@ -6999,14 +7002,42 @@ impl VfsEngine for VfsLocalFileSystem {
             return Ok(attr);
         }
 
-        let parent_path = self.inode_path(parent)?;
-        let child_path = build_child_path(&parent_path, name)?;
-        let (_parent_record, child_record) =
-            self.parent_and_child_records(parent, &parent_path, name)?;
-        let attr = self.fs.borrow().inode_attr(&child_record);
-        self.path_cache
-            .borrow_mut()
-            .insert(attr.inode_id, child_path);
+        let mut rebuilt = false;
+        let (attr, replacement) = loop {
+            let cache = self.path_cache.borrow();
+            let parent_path = if parent == ROOT_INODE_ID {
+                Some(self.dataset_root_path.as_deref().unwrap_or("/"))
+            } else {
+                cache.get(&parent).map(String::as_str)
+            };
+            let Some(parent_path) = parent_path else {
+                if rebuilt {
+                    return Err(Errno::ENOENT);
+                }
+                drop(cache);
+                self.rebuild_path_cache();
+                rebuilt = true;
+                continue;
+            };
+
+            let name_str = child_name_to_str(name)?;
+            let (_parent_record, child_record) =
+                self.parent_and_child_records(parent, parent_path, name)?;
+            let attr = self.fs.borrow().inode_attr(&child_record);
+            let prefix = if parent_path == "/" { "" } else { parent_path };
+            // Resolve the live name first. The same inode can be looked up through
+            // a different hard link, which still replaces the selected path.
+            let already_selected = cache
+                .get(&attr.inode_id)
+                .and_then(|path| path.strip_prefix(prefix))
+                .and_then(|suffix| suffix.strip_prefix('/'))
+                == Some(name_str);
+            let replacement = (!already_selected).then(|| join_child_path(parent_path, name_str));
+            break (attr, replacement);
+        };
+        if let Some(path) = replacement {
+            self.path_cache.borrow_mut().insert(attr.inode_id, path);
+        }
         Ok(attr)
     }
 
@@ -13450,6 +13481,72 @@ mod tests {
         assert_eq!(
             engine.readlink(looked_up.inode_id, &ctx()).unwrap(),
             b"/target/path"
+        );
+    }
+
+    #[test]
+    fn lookup_retains_only_the_exact_successful_path() {
+        let (engine, _td) = temp_dataset_fs("named");
+        let root = engine.get_root_inode(&ctx()).unwrap();
+        let first = engine.mkdir(root, b"left", 0o755, &ctx()).unwrap();
+        let other = engine.mkdir(root, b"leftover", 0o755, &ctx()).unwrap();
+        let (file, _fh) = engine
+            .create(first.inode_id, b"file", 0o644, 0, &ctx())
+            .unwrap();
+        engine
+            .link(file.inode_id, other.inode_id, b"file", &ctx())
+            .unwrap();
+
+        let lookup = |parent, name: &[u8]| engine.lookup(parent, name, &ctx());
+        assert_eq!(lookup(root, b"left").unwrap().inode_id, first.inode_id);
+        assert_eq!(
+            lookup(first.inode_id, b"file").unwrap().inode_id,
+            file.inode_id
+        );
+        let selected = {
+            let cache = engine.path_cache.borrow();
+            let path = &cache[&file.inode_id];
+            assert_eq!(path, "/named/left/file");
+            path.as_ptr()
+        };
+        assert_eq!(
+            lookup(first.inode_id, b"file").unwrap().inode_id,
+            file.inode_id
+        );
+        assert_eq!(
+            engine.path_cache.borrow()[&file.inode_id].as_ptr(),
+            selected
+        );
+        assert_eq!(
+            lookup(first.inode_id, b"absent").unwrap_err(),
+            Errno::ENOENT
+        );
+        assert_eq!(lookup(first.inode_id, b"\xff").unwrap_err(), Errno::EINVAL);
+        assert_eq!(
+            engine.path_cache.borrow()[&file.inode_id].as_ptr(),
+            selected
+        );
+
+        assert_eq!(
+            lookup(other.inode_id, b"file").unwrap().inode_id,
+            file.inode_id
+        );
+        assert_eq!(
+            engine.path_cache.borrow()[&file.inode_id],
+            "/named/leftover/file"
+        );
+        engine.path_cache.borrow_mut().remove(&first.inode_id);
+        assert_eq!(
+            lookup(first.inode_id, b"file").unwrap().inode_id,
+            file.inode_id
+        );
+        assert_eq!(
+            engine.path_cache.borrow()[&file.inode_id],
+            "/named/left/file"
+        );
+        assert_eq!(
+            lookup(InodeId::new(99_999), b"\xff").unwrap_err(),
+            Errno::ENOENT
         );
     }
 
