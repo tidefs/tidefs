@@ -11818,6 +11818,11 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
+**Taken — snajpagent, keep optional rebake staging within current authority.**
+Refuse fresh staging that needs more receipt generations or a new raw
+append span. Keep exact retries and foreground space protection. Check
+both refusals on a Linux member. No mounted dispatch.
+
 **The signed rebake fixture shares one read budget across preparation.**
 Successor validation uses the read credit left by source copy, even
 across the fixture's reopen. The final read has a separate reserve. On a
