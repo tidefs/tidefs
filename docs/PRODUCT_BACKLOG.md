@@ -25829,15 +25829,35 @@ source: the Store owns checkpoint feasibility and exact replay; the
 filesystem owns file reachability and its durable retirement debt.
 A no-fit projection is not a selected checkpoint or an append grant.
 
-**Taken — session three, coalesce pressured raw singleton retirement.**
-On the 512 MiB Linux loop overwrite fixture, the refined Strict trace spent
-166.6 ms across 15 batches of up to 64 rows in the first reclaim drain.
-Online predecessor replay took 69.8 ms in that same 544.5 ms `fsync`; the
-previous dense replay trial is not a new candidate. Test fewer, wider
-funded serial deletion batches on the same singleton pressure path.
-Keep the existing verified retirement order, partial funding, queue replay,
-and mirror and quiescent close bounds. Session eight's selected page
-validation and native or standalone checkpoint admission are separate.
+**Not shipped — wider pressured raw singleton retirement batches.**
+On the 512 MiB Linux loop overwrite fixture, the refined `f81ff346b`
+Strict trace spent 166.6 ms across 15 batches of up to 64 rows in the first
+reclaim drain. Online predecessor replay took 69.8 ms in the same 544.5 ms
+`fsync`. A private trial allowed up to 256 rows in the ordinary singleton
+batch; mirror and quiescent close limits and the phase barriers were
+unchanged. A separate candidate trace recorded four batches, but their
+elapsed time was 220.1 ms, and overwrite 314 took 641.1 ms. The candidate
+trace was truncated later in the run; these figures cover only the earlier
+complete request interval. The older `f81ff346b` trace is not the matched
+control for this trial.
+
+Three untraced pairs on `d9bc8e79f` used the same deterministic 512 synced
+1 MiB overwrites, guard and retained snapshot. Median throughput was 69.312
+versus 69.897 MiB/s (control versus trial); median p95 was 14.902 versus
+14.653 ms. Overwrite 314 was the slowest in all six runs: 519–595 ms in the
+control, 515–546 ms in the trial. All six recovered the exact live file,
+guard and snapshot after clean export and read-only import. This does not
+establish a useful gain or crash durability. The runtime trial was reverted.
+The handoff `linux-fuse-retirement-wave.tar.gz` includes the drivers and
+all six latency vectors (SHA-256
+`ba62cfd270871e6aeb76dbb93ab494c09603ac5de28aad9684e71ed74a58e0f6`).
+
+Do not widen batches or start earlier on this evidence. The larger
+opportunity is avoiding serial handoff work for exact rows the checkpoint
+can retire directly at the existing pressure boundary. Preserve the durable
+queue and serial fallback on a clean refusal. Independent selected-page
+validation, native admission, and standalone scheduling stay with their
+owners.
 
 **Taken — session three, mounted overwrite durability without per-sync root folding.**
 The remaining gap is about 20×. Test an authenticated, bounded successor
