@@ -18163,9 +18163,12 @@ It did not produce a repeatable throughput gain against the matched
 control; the runtime patch stays on `experiment/canonical-root-topology-once`.
 Do not repeat this change as a standalone performance fix.
 
-**Taken — Pool cache delivery:** measure the cost of the full-frame checks
-against the warm canonical ublk read gap. Keep the product verifier enabled
-and do not add a resident payload tier to obtain this comparison.
+The [isolated full-frame comparison](../validation/auxiliary-pack-zvol/README.md#measure-full-frame-verification-apart-from-the-carrier)
+measured 9.6–11.3 µs of warm thread CPU time per 4 KiB request, versus
+an 86 µs member-to-zvol gap in reciprocal median IOPS on the same guest.
+At 128 KiB the verifier cost was larger (163–231 µs), but the corresponding
+gap was 289 µs. Do not treat these separate measurements as additive or
+use them to qualify admission. No verifier or cache policy changed.
 
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
