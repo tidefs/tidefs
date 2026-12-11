@@ -21418,6 +21418,16 @@ First cut archive SHA-256:
 Accounting rerun archive SHA-256:
 `451774f5becafcdd249308aa0f9054534add086fdadc821a0f83eed329660a04`.
 
+**Taken — session three, useful credit at the first raw activation:**
+The captured first cut has less aggregate space than a 4 MiB replacement,
+unchanged reserve and two inventories require. Do not select split ranges
+on that basis. Fix the separate one-donor regression: a harmless extra
+truncate must not leave the first singleton handoff with negligible Data
+credit when the existing bounded activation can restore its useful floor.
+Keep the rule one-time and retain exact retirement, the existing copy
+ceiling and reserve, and ordinary post-activation payback. Session five
+retains mounted admission and retry policy.
+
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
 window and ignored conflicts with copy staging. With the current copy
