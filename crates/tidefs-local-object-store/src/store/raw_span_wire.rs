@@ -122,7 +122,8 @@ pub(crate) fn inventory_end(descriptor: u64, len: u64) -> Option<u64> {
 }
 
 pub(crate) fn valid_window(start: u64, end: u64, limit: u64) -> bool {
-    start % ALIGN == 0
+    start >= DATA_START
+        && start % ALIGN == 0
         && end % ALIGN == 0
         && end <= limit
         && end.checked_sub(start).is_some_and(|len| len >= ALIGN)
