@@ -735,7 +735,7 @@ fn handle_attach(
 
     use tidefs_block_volume_adapter_daemon::signal_shutdown::install_signal_shutdown_thread;
     use tidefs_block_volume_adapter_daemon::storage_backend::{
-        PoolVolumeBackend, SharedPoolRuntime,
+        BlockVolumeStorageBackend, PoolVolumeBackend, SharedPoolRuntime,
     };
     use tidefs_block_volume_adapter_daemon::ublk_control_open::{
         run_standalone_ublk_device, PoolUblkDisk, PublishUblkDisk,
@@ -777,34 +777,32 @@ fn handle_attach(
     let store_options = tidefs_local_object_store::StoreOptions::default();
     // The exact import claim excludes a competing owner across both opens.
     // Do not repair receipts or reclaim anything for an inadmissible target.
-    let probe = match PoolRuntime::open_block_devices_for_volume_probe(
+    let admission = PoolRuntime::open_block_devices_for_volume_probe(
         &metadata_dir,
         devices,
         &target.pool,
         redundancy_policy,
         &store_options,
-    ) {
-        Ok(runtime) => runtime,
+    )
+    .and_then(|probe| probe.open_volume_export(&target.dataset))
+    .map(|volume| (*volume.dataset_id().as_bytes(), volume.export_read_only()));
+    let (dataset_id, read_only) = match admission {
+        Ok(target) => target,
         Err(error) => {
-            let error = format!("inspect canonical Pool runtime: {error}");
             return Err(finish_import_setup_error(
-                error,
+                format!("inspect Pool volume '{}': {error}", target.dataset),
                 import_owner,
                 recovery_requested,
             ));
         }
     };
-    if let Err(error) = probe.open_volume_export(&target.dataset) {
-        drop(probe);
-        return Err(finish_import_setup_error(
-            format!("inspect Pool volume '{}': {error}", target.dataset),
-            import_owner,
-            recovery_requested,
-        ));
-    }
-    drop(probe);
 
-    let runtime = match PoolRuntime::open_block_devices(
+    let open = if read_only {
+        PoolRuntime::open_block_devices_read_only
+    } else {
+        PoolRuntime::open_block_devices
+    };
+    let runtime = match open(
         &metadata_dir,
         devices,
         &target.pool,
@@ -813,9 +811,8 @@ fn handle_attach(
     ) {
         Ok(runtime) => runtime,
         Err(error) => {
-            let error = format!("open canonical Pool runtime: {error}");
             return Err(finish_import_setup_error(
-                error,
+                format!("open canonical Pool runtime: {error}"),
                 import_owner,
                 recovery_requested,
             ));
@@ -836,14 +833,25 @@ fn handle_attach(
         }
     };
 
-    if let Err(error) = import_owner.activate_admitted_labels() {
+    if backend.dataset_id() != dataset_id || backend.is_read_only() != read_only {
         drop(backend);
         drop(runtime);
         return Err(finish_import_setup_error(
-            format!("activate standalone Pool labels: {error}"),
+            "Pool volume identity or access changed during open".into(),
             import_owner,
             recovery_requested,
         ));
+    }
+    if !read_only {
+        if let Err(error) = import_owner.activate_admitted_labels() {
+            drop(backend);
+            drop(runtime);
+            return Err(finish_import_setup_error(
+                format!("activate standalone Pool labels: {error}"),
+                import_owner,
+                recovery_requested,
+            ));
+        }
     }
 
     if let Some(disk) = &recovery_disk {
@@ -861,7 +869,7 @@ fn handle_attach(
         backing_dir: metadata_dir,
         mountpoint: PathBuf::from(format!("ublk:{}", target.dataset)),
         runtime_dir,
-        read_only: false,
+        read_only,
         rebuild_only: false,
     };
     let (request_stop, export_requests) = std::sync::mpsc::channel();
@@ -893,7 +901,7 @@ fn handle_attach(
         let runtime = &runtime;
         let worker = scope.spawn(move || {
             const READ_RETRIES: u8 = 3;
-            if retire.recv().is_err() {
+            if read_only || retire.recv().is_err() {
                 return;
             }
             let mut read_retries = 0;

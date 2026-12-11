@@ -2377,6 +2377,22 @@ fn standalone_block_admin_request(
         Ok(runtime) => runtime,
         Err(_) => return LivePoolAdminResponse::error(1, "shared Pool runtime lock poisoned"),
     };
+    if runtime.pool().is_read_only()
+        && matches!(
+            request.command,
+            LivePoolAdminCommand::DatasetResize
+                | LivePoolAdminCommand::DatasetRename
+                | LivePoolAdminCommand::DatasetDestroy
+                | LivePoolAdminCommand::SnapshotCreate
+                | LivePoolAdminCommand::SnapshotDestroy
+                | LivePoolAdminCommand::SnapshotRollback
+                | LivePoolAdminCommand::SnapshotCloneCreate
+                | LivePoolAdminCommand::SnapshotCloneDelete
+                | LivePoolAdminCommand::SnapshotClonePromote
+        )
+    {
+        return LivePoolAdminResponse::error(1, "standalone block owner is read-only");
+    }
     let wants_json = request.output.wants_json();
     let units = request.byte_units;
     if matches!(
