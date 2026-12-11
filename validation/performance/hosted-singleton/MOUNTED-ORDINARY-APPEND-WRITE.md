@@ -124,10 +124,9 @@ The four-client medians do not establish a provider speedup: the traced
 comparison saw no four-client provider writes, and median guest CPU steal
 varied from 35% to 38% across the six groups. The prototype still uses the
 clean dependency-barrier check to admit a body prefix, which requires an
-empty Store commit group and a closed Store intent log. This run did not
-count refusals by reason. The next test should identify those reasons and
-verify whether a body-only append can coexist with open Store transaction
-state without certifying it. Reducing the provider's handoff copies cannot
+empty Store commit group and a closed Store intent log. That comparison did not
+count refusals by reason; the follow-up below does. Reducing the provider's
+handoff copies cannot
 address writes that never reach it. This is a timing miss, not a product
 activation or an OpenZFS parity claim.
 
@@ -138,3 +137,48 @@ activation or an OpenZFS parity claim.
 | Linux `tidefsctl` | `81347f939d72bfa0560d690d4ba08f7d6ca70b835cdd144c3e19229ec289acc2` |
 | Linux provider | `2c9473fb88f4befd9f1ded3b37d4bf3b9fd857580d9fb5eb171d4fb0fd352799` |
 | Retained log and trace manifest | `f20393b913e16916dff238c29f044039b6d6927f72928c50587d952fa0b4d0a7` |
+
+## Body admission with an open Store transaction
+
+The old rule refused all 48 unmarked writes in the initial census (one
+single-client and two four-client runs). All had already passed the raw
+prefix checks. The first refusal was an open Store intent transaction and a
+nonempty Store commit group. Two controls using the candidate binary with
+the rule disabled reproduced that refusal on all 32 writes.
+
+The private body-only rule keeps the original raw prefix checks and exact
+reservation. It does not require the Store transaction to be closed. The
+worker verifies the ordinary body and receipt but cannot certify, close,
+or clear the Store transaction. The owner still runs the original file
+`fsync` and root selection path. The Rocq model distinguishes the two
+outcomes; it does not model Linux dispatch or persistence.
+
+- **Single client:** both runs routed all 16 unmarked writes to the shared
+  worker while the Store transaction was open. Both reopened exact. The
+  traced runs were 0.239 and 0.301 MiB/s, not a performance bracket.
+- **Recovery:** the fixture required an open Store transaction at admission.
+  Owner loss before provider success or after buffered WRITE, and a forced
+  provider readback mismatch, all reopened the exact predecessor at receipt
+  birth 125. The successful `fsync` control selected 160 and reopened the
+  exact successor. The read-only reopen left the stopped image unchanged
+  in all four cases.
+- **Four clients:** both attempts admitted provider work but failed on file
+  `fsync` with `EIO`; there is no comparable durability timing. The current
+  path invokes the ordinary FLUSH before the final file barrier. That
+  FLUSH maps temporary frontier refusal to `EIO`. The logs show the failure
+  while hosted reservations and a waiting write were active, but do not
+  identify which internal call returned the first error.
+
+This change is not a product candidate. The next gate is to hold an actual
+file `fsync` behind a reserved prefix, prevent later writes from overtaking
+it, and prove that the original synchronous request succeeds only after
+normal publication. Provider failure must still fail the waiting `fsync`.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private census-only runtime | `2c09cc6dcc843a9cf236df17723a510682df82b0` |
+| Private body-only runtime | `aae391feaa968b7b69a807643f99dcae6c7ce814` |
+| Private cut fixture | `18f5e5033020ef9b73ced2f7b982a03b3524e903` |
+| Linux candidate `tidefsctl` | `91dea04af5547e1aad99307ca4b09a9d9d8b537a6127dac660e967aa72e676ff` |
+| Linux candidate provider | `1141d4751b4437978ecf2695cb087afab9282e01dd9f54304e0dc711e2765f9e` |
+| Retained log and trace manifest | `2f210125eba284ec8f57f9aebd48d5bd7fd72738c81b1943f3d8547f4e6b9684` |
