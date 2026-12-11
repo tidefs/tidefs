@@ -2047,6 +2047,7 @@ pub struct AttachedVolume {
     owner: LocalPool,
     packed: Option<PackedVolume>,
     pack_reads: (u64, u64),
+    frame_images: crate::pack::FrameImages,
     id: DatasetId,
     capacity: u64,
 }
@@ -2183,6 +2184,7 @@ impl AttachedVolume {
                 capacity,
                 packed: None,
                 pack_reads: (0, 0),
+                frame_images: Default::default(),
                 remote_busy: Default::default(),
                 remote_unavailable: None,
                 remote_missing: None,
@@ -2254,7 +2256,8 @@ impl AttachedVolume {
                 offset,
                 end,
             )?;
-            let mut packed = self.packed.as_ref().map(|copy| (copy, copy.reader()));
+            let images = (reader.format() == crate::MemberFormat::AppendOnly).then_some(&mut self.frame_images);
+            let mut packed = self.packed.as_ref().map(|copy| (copy, copy.reader(images)));
             read_data(v.capacity, offset, len, |q, piece, out| {
                 let Some(p) = v.chunks.get(&q) else {
                     return Ok(false);

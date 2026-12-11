@@ -120,10 +120,59 @@ fn linked_readback_error(error: Error) -> Error {
     }
 }
 
+// Experiment: at most 1 MiB of verified images per attached volume. No pack
+// pins, descriptors, or authority are retained. The complete reference is
+// checked even if the direct-mapped slot matches. Fresh I/O still supplies
+// every byte, so a missing or damaged pack follows the ordinary fallback.
+const IMAGE_SLOTS: usize = 256;
+#[derive(Default)]
+pub(super) struct FrameImages {
+    slots: Vec<Option<(FrameRef, Box<[u8; FRAME_BYTES]>)>>,
+    exact_matches: u64,
+}
+impl FrameImages {
+    fn verify<'b>(&mut self, frame: &FrameRef, fresh: &'b [u8]) -> Result<&'b [u8], Error> {
+        let at = frame.key.ordinal as usize % IMAGE_SLOTS;
+        if self.slots.get(at).and_then(Option::as_ref)
+            .is_some_and(|(key, known)| key == frame && known.as_slice() == fresh)
+        {
+            self.exact_matches = self.exact_matches.saturating_add(1);
+            return Ok(payload(frame, fresh));
+        }
+        let payload = verify(frame, fresh)?;
+        if self.slots.is_empty() {
+            self.slots.resize_with(IMAGE_SLOTS, || None);
+        }
+        if let Some((key, known)) = self.slots[at].as_mut() {
+            *key = *frame;
+            known.copy_from_slice(fresh);
+        } else {
+            self.slots[at] = Some((*frame, Box::new(fresh.try_into().expect("verified frame size"))));
+        }
+        Ok(payload)
+    }
+}
+impl Drop for FrameImages {
+    fn drop(&mut self) {
+        if self.exact_matches != 0 {
+            eprintln!("auxiliary exact image matches={} retained_frames={}", self.exact_matches,
+                      self.slots.iter().flatten().count());
+        }
+    }
+}
+
+fn verify_observation<'b>(images: Option<&mut FrameImages>, frame: &FrameRef, bytes: &'b [u8]) -> Result<&'b [u8], Error> {
+    match images {
+        Some(images) => images.verify(frame, bytes),
+        None => Ok(verify(frame, bytes)?),
+    }
+}
+
 /// Keep one verified pack header and descriptor for the current range.
 /// The receipt pin remains live until the descriptor is dropped.
 pub(super) struct PackRead<'a> {
     dir: &'a PackDirectory,
+    images: Option<&'a mut FrameImages>,
     opened: Option<CheckedPack<'a>>,
     rejected_header: Option<(PackId, &'a PackPin)>,
     missing_pack: Option<(PackId, &'a PackPin)>,
@@ -195,7 +244,7 @@ impl<'a> PackRead<'a> {
                     count,
                 });
                 // A checked header does not authenticate even the adjacent frame.
-                return Ok(consume(verify(&p.frame, bytes)?));
+                return Ok(consume(verify_observation(self.images.as_deref_mut(), &p.frame, bytes)?));
             }
             let mut header = [0; FRAME_BYTES];
             file.read_exact_at(&mut header, 0)?;
@@ -214,7 +263,7 @@ impl<'a> PackRead<'a> {
         if let Some(at) = p.slot.checked_sub(self.span_start) {
             let at = at as usize * FRAME_BYTES;
             if let Some(bytes) = self.span.get(at..at + FRAME_BYTES) {
-                return Ok(consume(verify(&p.frame, bytes)?));
+                return Ok(consume(verify_observation(self.images.as_deref_mut(), &p.frame, bytes)?));
             }
         }
         let width = if self.span_failed { 1 } else { width().min(PACK_READ_SPAN) };
@@ -225,15 +274,16 @@ impl<'a> PackRead<'a> {
             if matches!(opened.file.read_at(&mut self.span, at), Ok(n) if n == size) {
                 self.span_start = p.slot;
                 let bytes = &self.span[..FRAME_BYTES];
-                return Ok(consume(verify(&p.frame, bytes)?));
+                return Ok(consume(verify_observation(self.images.as_deref_mut(), &p.frame, bytes)?));
             }
             // Treat a short or failed span only as an optimization miss.
             // Retry each requested sector independently; do not keep partial bytes.
             self.span.clear();
             self.span_failed = true;
         }
-        let bytes = PackDirectory::raw(&opened.file, opened.count, p)?;
-        Ok(consume(payload(&p.frame, &bytes)))
+        let mut bytes = [0; FRAME_BYTES];
+        opened.file.read_exact_at(&mut bytes, (u64::from(p.slot) + 1) * BLOCK)?;
+        Ok(consume(verify_observation(self.images.as_deref_mut(), &p.frame, &bytes)?))
     }
 }
 
@@ -504,9 +554,10 @@ impl PackDirectory {
         }
         Ok(())
     }
-    pub(super) fn reader(&self) -> PackRead<'_> {
+    pub(super) fn reader<'a>(&'a self, images: Option<&'a mut FrameImages>) -> PackRead<'a> {
         PackRead {
             dir: self,
+            images,
             opened: None,
             rejected_header: None,
             missing_pack: None,
@@ -518,5 +569,28 @@ impl PackDirectory {
     pub fn read(&self, p: &PackedFrame) -> Result<Vec<u8>, Error> {
         let b = self.read_raw(p)?;
         Ok(payload(&p.frame, &b).to_vec())
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+    use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, encode_into};
+
+    #[test]
+    fn exact_image_requires_both_reference_and_complete_bytes() {
+        let key = FrameKey { kind: Kind::Data, dataset: DatasetId([1; 16]), object: ObjectId([2; 16]), ordinal: 3, version: 4 };
+        let mut images = FrameImages::default();
+        let mut raw = [0; FRAME_BYTES];
+        let reference = encode_into(key, &[5; 64], &mut raw).unwrap();
+        assert_eq!(images.verify(&reference, &raw).unwrap(), [5; 64]);
+        assert_eq!(images.exact_matches, 0);
+        assert!(images.verify(&reference, &raw).is_ok());
+        assert_eq!(images.exact_matches, 1);
+        assert!(images.verify(&reference, &raw[..FRAME_BYTES - 1]).is_err());
+        assert!(images.verify(&FrameRef { key: FrameKey { version: 5, ..key }, ..reference }, &raw).is_err());
+        raw[FRAME_BYTES - 1] ^= 1;
+        assert!(images.verify(&reference, &raw).is_err());
+        assert_eq!(images.exact_matches, 1);
     }
 }

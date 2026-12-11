@@ -259,6 +259,31 @@ Proof. destruct follow; discriminate. Qed.
 Print Assumptions only_linked_eio_defers_seal.
 Print Assumptions failed_readback_does_not_supply_a_receipt.
 
+(* The image is evidence about the exact verifier input, not a byte source.
+   A mismatch still sends the fresh observation through the original check. *)
+Section VerifiedImage.
+Context {Ref Bytes : Type}.
+Variable verify_image : Ref -> Bytes -> bool.
+Variable same_ref : forall a b : Ref, {a = b} + {a <> b}.
+Variable same_bytes : forall a b : Bytes, {a = b} + {a <> b}.
+
+Definition check_image prior_ref prior_bytes fresh_ref fresh_bytes :=
+  if same_ref prior_ref fresh_ref then
+    if same_bytes prior_bytes fresh_bytes then true
+    else verify_image fresh_ref fresh_bytes
+  else verify_image fresh_ref fresh_bytes.
+
+Theorem exact_image_check_agrees_with_verifier prior_ref prior_bytes fresh_ref fresh_bytes :
+  verify_image prior_ref prior_bytes = true ->
+  check_image prior_ref prior_bytes fresh_ref fresh_bytes = verify_image fresh_ref fresh_bytes.
+Proof.
+  intro H. unfold check_image. destruct (same_ref prior_ref fresh_ref), (same_bytes prior_bytes fresh_bytes);
+    subst; auto.
+Qed.
+End VerifiedImage.
+
+Print Assumptions exact_image_check_agrees_with_verifier.
+
 Local Open Scope string_scope.
 Definition rustcheck c := match c with Owner=>"same"|Root=>"exact"|Volume=>"self.id == v.id" end.
 Definition cut_guard := concat " && " (map rustcheck required).

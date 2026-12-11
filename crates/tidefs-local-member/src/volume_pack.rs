@@ -134,8 +134,8 @@ pub struct PackedVolume {
     removed_on_refusal: Option<RootStamp>,
 }
 impl PackedVolume {
-    pub(super) fn reader(&self) -> crate::pack::PackRead<'_> {
-        self.store.reader()
+    pub(super) fn reader<'a>(&'a self, images: Option<&'a mut crate::pack::FrameImages>) -> crate::pack::PackRead<'a> {
+        self.store.reader(images)
     }
     pub(super) fn with_matching_frame<'a, T>(
         &'a self,
@@ -204,7 +204,7 @@ impl PackedVolume {
         self.rows.iter().map(|(q, p)| (*q, p.clone()))
     }
     pub fn read(&self, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
-        let mut reader = self.reader();
+        let mut reader = self.reader(None);
         read_data(self.capacity(), offset, len, |q, piece, out| {
             let Some(p) = self.rows.get(&q) else {
                 return Ok(false);
