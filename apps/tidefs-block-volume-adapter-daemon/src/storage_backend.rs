@@ -1012,18 +1012,21 @@ fn apply_mounted_volume_edit(
     local: bool,
     operation: &'static str,
 ) -> Result<(), BackendError> {
-    let edit = if local && edit.can_capture_fresh_leaves() {
-        let captured = {
-            let guard = owner.borrow();
-            guard.ensure_mutation_allowed(operation).map_err(map_filesystem_error)?;
-            edit.capture_fresh_leaves(guard.pool_runtime()).map_err(map_pool_runtime_error)?
-        };
-        captured.prepare().map_err(map_pool_runtime_error)?
-    } else {
-        edit
-    };
-    let guard = owner.borrow();
+    let mut guard = owner.borrow();
     guard.ensure_mutation_allowed(operation).map_err(map_filesystem_error)?;
+    if local {
+        guard.checkpoint_before_mounted_volume_write().map_err(map_filesystem_error)?;
+    }
+    let (guard, edit) = if local && edit.can_capture_fresh_leaves() {
+        let captured = edit.capture_fresh_leaves(guard.pool_runtime()).map_err(map_pool_runtime_error)?;
+        drop(guard);
+        let edit = captured.prepare().map_err(map_pool_runtime_error)?;
+        let guard = owner.borrow();
+        guard.ensure_mutation_allowed(operation).map_err(map_filesystem_error)?;
+        (guard, edit)
+    } else {
+        (guard, edit)
+    };
     edit.write_releasing_owner(guard, |guard| guard.pool_runtime())
         .map_err(map_pool_runtime_error)
 }

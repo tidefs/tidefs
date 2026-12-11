@@ -2512,6 +2512,30 @@ impl SharedPoolOwnerGuard<'_> {
         )
     }
 
+    /// Give a pressured mounted mirror one turn before accepting a new block
+    /// write. A steady ublk writer may never leave the idle worker a turn.
+    pub fn checkpoint_before_mounted_volume_write(&mut self) -> Result<()> {
+        let owner = &mut self.owner;
+        let pool = owner.store.pool();
+        if !pool.has_complete_raw_protection_mirror()
+            || !pool.has_raw_online_checkpoint_work()
+            || has_raw_reclaim_fallback_roots(pool)
+            || owner.mounted_mutation_quiescence_failure().is_some()
+        {
+            return Ok(());
+        }
+        self.open_reads.lock().unwrap().fill(None);
+        if let Err(error) = owner.store.checkpoint_mounted_raw_retirement(None, &[], |_, _| false) {
+            eprintln!("volume write: mounted checkpoint requires reopen: {error}");
+            owner.filesystem.idle_reclaim_error = Some(error.into());
+            owner.arm_mutation_reopen_fence();
+            return Err(FileSystemError::MutationRequiresReopen {
+                operation: "checkpoint before mounted volume write",
+            });
+        }
+        Ok(())
+    }
+
     fn prepare_first_raw_file_write(&mut self, inode: InodeId) -> Result<()> {
         let owner = &mut self.owner;
         if owner.filesystem.in_transaction
