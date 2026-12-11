@@ -70,6 +70,27 @@ Proof.
   lia.
 Qed.
 
+(* The probe splits the original cell list at its dataset-derived offset,
+   then scans its suffix and prefix. The kernel lock remains the authority. *)
+Definition rotated_cells (cells : list nat) first := skipn first cells ++ firstn first cells.
+
+Theorem rotated_cells_cover_roster cells first cell :
+  In cell (rotated_cells cells first) <-> In cell cells.
+Proof.
+  unfold rotated_cells. rewrite in_app_iff, or_comm.
+  rewrite <- in_app_iff. now rewrite firstn_skipn.
+Qed.
+
+Theorem rotated_cells_preserve_attempt_bound cells first :
+  length (rotated_cells cells first) = length cells.
+Proof.
+  unfold rotated_cells. rewrite length_app, Nat.add_comm, <- length_app.
+  now rewrite firstn_skipn.
+Qed.
+
+Print Assumptions rotated_cells_cover_roster.
+Print Assumptions rotated_cells_preserve_attempt_bound.
+
 (* Equal dataset identities always select the same lock cell. Collisions
    can deny another dataset, but cannot permit a duplicate admission. *)
 Theorem equal_dataset_not_admitted_twice {Dataset} (cell : Dataset -> nat) left right rest :

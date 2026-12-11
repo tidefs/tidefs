@@ -24,6 +24,7 @@ pub(super) struct Reservation {
 
 const FLAGS: OFlags = OFlags::NOFOLLOW.union(OFlags::NONBLOCK).union(OFlags::CLOEXEC);
 const PEER_BYTES: u64 = 128 * 1024;
+const PEER_CELLS: libc::off_t = (crate::MOUNTED_READ_RAM_BYTES / PEER_BYTES) as libc::off_t;
 pub(super) const RUNTIME_ANCHOR: &str = "/run";
 
 fn trusted(file: &File, regular: bool) -> io::Result<std::fs::Metadata> {
@@ -161,8 +162,9 @@ impl PeerReadReservation {
         let mut hash = blake3::Hasher::new_derive_key("tidefs:node-peer-cache-dataset:v1");
         hash.update(&pool);
         hash.update(&dataset);
-        let offset = u32::from_le_bytes(hash.finalize().as_bytes()[..4].try_into().unwrap()) >> 1;
-        if !try_cell(&key, offset as libc::off_t)? {
+        let offset = (u32::from_le_bytes(hash.finalize().as_bytes()[..4].try_into().unwrap()) >> 1)
+            as libc::off_t;
+        if !try_cell(&key, offset)? {
             return Ok(Self::without_slot(Admission::Full));
         }
         for slot in slots {
@@ -173,7 +175,11 @@ impl PeerReadReservation {
                 Err(Errno::WOULDBLOCK) => continue,
                 Err(error) => return Err(error.into()),
             }
-            for cell in 0..(crate::MOUNTED_READ_RAM_BYTES / PEER_BYTES) as libc::off_t {
+            // Spread competing datasets across the cells of this slot.
+            // Preserve slot order for whole-Pool users and visit every
+            // cell once before moving on. Only a kernel lock grants space.
+            let first = offset % PEER_CELLS;
+            for cell in (first..PEER_CELLS).chain(0..first) {
                 if try_cell(&slot, cell)? {
                     return Ok(Self {
                         state: Admission::Reserved(Reservation { _slot: slot, _policy: policy }),
@@ -204,6 +210,31 @@ fn try_cell(file: &File, offset: libc::off_t) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires root ownership of a disposable cache policy"]
+    fn peer_cells_with_occupied_prefix() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("tidefs/cache-ram");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("limit"), b"1\n").unwrap();
+        let fixture = File::create(dir.join("slot-0")).unwrap();
+        flock(&fixture, FlockOperation::NonBlockingLockShared).unwrap();
+        let range = libc::flock {
+            l_type: libc::F_WRLCK as _,
+            l_whence: libc::SEEK_SET as _,
+            l_start: 0,
+            l_len: PEER_CELLS / 2,
+            l_pid: 0,
+        };
+        fcntl(fixture.as_raw_fd(), FcntlArg::F_OFD_SETLK(&range)).unwrap();
+        for id in 0..32 {
+            let reader = PeerReadReservation::open(parent.path(), [1; 16], [id; 16]).unwrap();
+            assert_eq!(reader.status(), "reserved");
+        }
+        drop(fixture);
+        assert!(matches!(reserve(parent.path()).unwrap(), Admission::Reserved(_)));
+    }
 
     #[test]
     #[ignore = "requires root ownership of a disposable cache policy"]
