@@ -902,12 +902,22 @@ result, not a physical power-loss or throughput qualification. CLI SHA-256:
 Receipt repair log SHA-256:
 `41bf9164d0dd66dd956333ed2c7f29007143bf8b6cdf30e7081a5ddee5c52098`.
 
-**Taken — live-packs delivery agent, clean ordinary ublk receipt custody.**
-Exercise a clean flush on an ordinary standalone raw singleton after a
-previously confirmed receipt selector is erased under the live owner.
-Check refusal, preservation of the surviving choice, fencing, and exact
-cold live and snapshot recovery. Keep dirty publication and cold repair
-semantics, media layout, and the existing barriers.
+**Clean ordinary ublk flush rechecks the held singleton receipt.** On
+Linux `7.0.0-44-generic`, `3def17cd0f58` returned success after one
+confirmed selector was erased with no pending writes. After the same
+member barrier, the fix verifies the existing choice without repairing it.
+The live flush returns `EIO` and later mutations require reopen. The other
+selector and the disjoint witness stay byte-exact. With all copies intact,
+the same flush succeeds without changing them.
+
+Release build `1663b80a9` passed both whole-guest cuts. Separate boots
+verified all 8 MiB of the live volume and snapshot, including holes, and
+completed an additional synced write before checking the snapshot. The
+other receipt selection and cold repair cases passed on the same build.
+Rocq checked the barrier and observation rule in `RawCheckpointReplayFence`,
+not the Linux I/O. There is no new barrier or format, and this does not
+qualify physical power loss or OpenZFS parity. The 27-console manifest
+SHA-256 was `2c0e3b47ceed74879a8b9b432aa3b6f20563f6b3d01563a56e7802500748125d`.
 
 **Cold receipt repair preserves the last exact witness.** On ordinary
 named Linux ublk, the existing owner repairs a missing receipt selector

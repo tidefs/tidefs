@@ -674,7 +674,13 @@ byte-for-byte unchanged. A separate arm erases the live predecessor's mate that 
 would leave untouched. On the same ublk attachment the new flush and a
 later write must fail with `EIO`. The only surviving selector must remain
 byte-for-byte unchanged before cutting the VM. A fresh boot verifies the
-acknowledged predecessor and the snapshot. These tests do not erase the raw span selectors
+acknowledged predecessor and the snapshot.
+
+The clean control issues the same flush without a pending write. It must
+refuse after live selector loss, leave the surviving selector and witness
+unchanged, and accept the flush on a healthy member. After separate guest
+cuts, verify the entire live volume and snapshot, including holes, and
+complete another synced write. These tests do not erase raw span selectors
 or remove physical power.
 
 ## Interrupted standalone ublk startup
