@@ -3358,14 +3358,18 @@ mod tests {
             let ContentLayout::Chunked(map) = layout else {
                 panic!("expected a chunk map")
             };
-            assert_eq!(
-                map.chunks
-                    .iter()
-                    .filter(|row| !row.is_hole())
-                    .map(|r| r.chunk_index)
-                    .collect::<Vec<_>>(),
-                indices
-            );
+            // The grant may use smaller records than the surrounding files.
+            // Verify every occupied byte and every hole, not a row numbering
+            // scheme that only holds for the default write grain.
+            let mut occupied = vec![false; 6 * grain];
+            for row in map.chunks.iter().filter(|row| !row.is_hole()) {
+                let start = row.chunk_index as usize * map.chunk_size as usize;
+                occupied[start..start + row.len as usize].fill(true);
+            }
+            for (i, range) in occupied.chunks_exact(grain).enumerate() {
+                let present = indices.contains(&(i as u64));
+                assert!(range.iter().all(|&b| b == present), "sparse range {i}");
+            }
             assert_eq!(
                 fs.store
                     .filesystem_reserved_bytes(tidefs_pool_runtime::ROOT_DATASET_ID),

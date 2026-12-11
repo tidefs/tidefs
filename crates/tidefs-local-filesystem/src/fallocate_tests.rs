@@ -1566,3 +1566,53 @@ fn insert_range_partial_chunk_shifts_correctly() {
     drop(fs);
     ft_cleanup(&root);
 }
+
+#[test]
+fn granted_file_keeps_its_layout_through_changes_and_snapshot_rollback() {
+    let root = ft_temp_root("grant-mutations");
+    let mut fs = LocalFileSystem::open_with_options(&root, ft_options()).unwrap();
+    let file = "/reserved";
+    fs.create_file(file, 0o640).unwrap();
+    fs.fallocate_file(file, 0, 256 * 1024).unwrap();
+    let mut image = vec![0; 256 * 1024];
+    // The last write crosses the boundary between the first two writes.
+    for (pos, len, byte) in [(12_288, 4096, 0x31), (16_384, 38_177, 0x74), (13_013, 8237, 0x19)] {
+        fs.write_file(file, pos as u64, &vec![byte; len]).unwrap();
+        image[pos..pos + len].fill(byte);
+        fs.sync_all().unwrap();
+    }
+    let snap_image = image.clone();
+    fs.create_snapshot("before").unwrap();
+    fs.punch_hole(file, 14_121, 21_033).unwrap();
+    image[14_121..35_154].fill(0);
+    fs.truncate_file(file, 43_017).unwrap();
+    image.truncate(43_017);
+    fs.truncate_file(file, 61_009).unwrap();
+    image.resize(61_009, 0);
+    fs.sync_all().unwrap();
+    drop(fs);
+    let mut fs = LocalFileSystem::open_with_options(&root, ft_options()).unwrap();
+    assert_eq!(fs.read_file(file).unwrap(), image);
+    fs.rollback_to_snapshot("before").unwrap();
+    assert_eq!(fs.read_file(file).unwrap(), snap_image);
+    drop(fs);
+    ft_cleanup(&root);
+}
+
+#[test]
+fn one_granted_record_fits_within_a_bounded_content_policy() {
+    let root = tempfile::tempdir().unwrap();
+    let grain = content_chunk_size() as usize;
+    let policy = LocalStorageAllocatorPolicy::new((4 * grain) as u64, DEFAULT_LOCAL_FILESYSTEM_INODE_CAPACITY);
+    let mut fs = LocalFileSystem::open_with_allocator_policy(root.path(), ft_options(), policy).unwrap();
+    fs.create_file("/f", 0o600).unwrap();
+    fs.fallocate_file("/f", 0, grain as u64).unwrap();
+    fs.sync_all().unwrap();
+    let bytes: Vec<u8> = (0..grain).map(|p| (p / 4096 + 1) as u8).collect();
+    fs.write_file("/f", 0, &bytes).unwrap();
+    fs.sync_all().unwrap();
+    drop(fs);
+    let mut fs = LocalFileSystem::open_with_allocator_policy(root.path(), ft_options(), policy).unwrap();
+    assert_eq!(fs.read_file("/f").unwrap(), bytes);
+    assert_eq!(fs.allocator_report().unwrap().current_namespace_allocated_bytes, grain as u64);
+}
