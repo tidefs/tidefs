@@ -3,10 +3,17 @@
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/quota.h>
 
 int main(int argc, char **argv)
 {
+    int type = PRJQUOTA;
+    if (argc > 1 && strcmp(argv[1], "--group") == 0) {
+        type = GRPQUOTA;
+        --argc;
+        ++argv;
+    }
     if (argc != 3 && argc != 4) return 2;
     char *end;
     errno = 0;
@@ -18,12 +25,12 @@ int main(int argc, char **argv)
         q.dqb_bhardlimit = strtoul(argv[3], &end, 10);
         if (errno || *end || !q.dqb_bhardlimit) return 2;
         q.dqb_valid = QIF_BLIMITS;
-        if (quotactl(QCMD(Q_SETQUOTA, PRJQUOTA), argv[1], (int)id, (void *)&q)) {
+        if (quotactl(QCMD(Q_SETQUOTA, type), argv[1], (int)id, (void *)&q)) {
             perror("Q_SETQUOTA");
             return 1;
         }
     }
-    if (quotactl(QCMD(Q_GETQUOTA, PRJQUOTA), argv[1], (int)id, (void *)&q)) {
+    if (quotactl(QCMD(Q_GETQUOTA, type), argv[1], (int)id, (void *)&q)) {
         perror("Q_GETQUOTA");
         return 1;
     }

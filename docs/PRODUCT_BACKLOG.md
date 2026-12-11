@@ -13502,10 +13502,15 @@ retention when all cells were occupied. Both returned exact bytes and
 committed their grant returns. This reduces startup lock calls in the tested
 layout, not the worst-case scan bound or read latency.
 
-**Taken — Pool cache delivery:** validate simultaneous per-dataset and
-aggregate limits on a shared ext4 auxiliary pack tier through live ublk.
-Check actual kernel charges and retain the existing fallback and retirement
-contract. No runtime policy change.
+Two live canonical ublk volumes enforced [separate project limits and one
+shared group limit](../validation/auxiliary-project-quota/README.md#combine-dataset-and-shared-tier-limits)
+on Linux ext4. One volume received `EDQUOT` at 16/16 KiB with shared space
+free; the other received `EDQUOT` at 16/40 KiB because the shared group had
+reached 32/32 KiB. Both served exact member bytes. Unlinked pack inodes
+remained charged until final close, after which the second device installed
+a verified pack without another write or reattachment. Both members reopened
+with exact bytes. This validates externally configured limits on one node;
+no TideFS runtime policy or cluster-wide accounting changed.
 
 **Verified — managed ublk respects the host peer RAM slot ceiling.** In the
 [Linux ublk/RXE test](../validation/clustered-ublk-cut/README.md#check-the-host-peer-ram-slot-ceiling),

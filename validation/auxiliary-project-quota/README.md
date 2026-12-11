@@ -175,6 +175,26 @@ a write or a quota change. Both members reopened with exact bytes.
 This verifies an aggregate limit configured in ext4, not a TideFS
 quota, a latency guarantee, or a physical NVMe result.
 
+## Combine dataset and shared tier limits
+
+Append `layered` to test two independent canonical volumes on one ext4
+tier. Each pack directory has its own project ID and hard limit (16 and
+40 KiB). Both directories pass the same group ID to new pack inodes and
+share a 32 KiB group limit. The authoritative members are outside the tier.
+
+The first volume reaches its project limit with 12 KiB still free in the
+group. The second volume reaches the group limit with 24 KiB still free
+in its project. Both allocations return `EDQUOT`, and both devices serve
+exact bytes from their members. The test verifies both kernel charges
+after unlink: an open descriptor keeps each old pack charged until its
+last close. Releasing the first descriptor lets the second volume install
+and use its replacement pack on the same ublk device, without a write or
+reattach. Both members reopen with exact bytes.
+
+This verifies limits configured in Linux ext4 on one node. TideFS does not
+provision these limits, enforce them across hosts, or infer them from pack
+retirement counters. The test does not qualify physical NVMe performance.
+
 ## Lower a live shared project limit
 
 Append `shared-contract` to start with a 32 KiB ext4 project limit shared

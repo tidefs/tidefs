@@ -55,6 +55,7 @@ HEADER_S3 = sys.argv[4:] == ['retire-header-s3']
 RETIRE_HEADER = sys.argv[4:] == ['retire-header'] or HEADER_REFUSAL or HEADER_S3
 SHARED = sys.argv[4:] == ['shared-project']
 CONTRACT = sys.argv[4:] == ['shared-contract']
+LAYERED = sys.argv[4:] == ['layered']
 BUSY = sys.argv[4:] == ['busy-directory']
 ANONYMOUS = sys.argv[4:] == ['anonymous-stage']
 READONLY_S3 = sys.argv[4:] == ['readonly-tier-s3']
@@ -68,7 +69,7 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
-assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, CONTRACT, BUSY,
+assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, CONTRACT, LAYERED, BUSY,
                                ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -460,6 +461,72 @@ def shared_project(left, right):
             exact(disk, value)
     print('PASS: shared project 8 -> 20 KiB; unlink kept 20 KiB, close restored capacity; '
           'waiting ublk device installed without write or reattach; both members reopened exact', flush=True)
+
+
+def layered_quota(left, right):
+    def charges(a, b):
+        raw = sp.check_output([ROOT / 'quota', '--group', DEVICE, '24601'], text=True, timeout=10)
+        assert tuple(map(int, raw.split())) == (32, (a + b) * BLOCK), raw
+        assert project_charge(left.project) == (16, a * BLOCK)
+        assert project_charge(right.project) == (40, b * BLOCK)
+
+    project_gate = ROOT / 'project-edquot'
+    aggregate_gate = ROOT / 'group-edquot'
+    for gate in (project_gate, aggregate_gate):
+        gate.mkdir()
+    charges(1, 1)
+    with contextlib.ExitStack() as contender, contextlib.ExitStack() as pins:
+        try:
+            with left.attached('layered', follow=True, gate=project_gate) as (a, alog):
+                old_a = installed(left, a, 0x21)
+                pin_a = pins.enter_context(old_a.open('rb'))
+                assert os.fstat(pin_a.fileno()).st_gid == 24601
+                charges(4, 1)
+                write(a, 0x43)
+                until((project_gate / 'refused').exists, alog.read_text)
+                # The shared group has space for an entire pack. Only the
+                # left project's independent limit blocks this allocation.
+                charges(4, 1)
+                exact(a, 0x43)
+                print('project EDQUOT: dataset 16/16 KiB, group 20/32 KiB', flush=True)
+                b, blog = contender.enter_context(right.attached('layered', follow=True, gate=aggregate_gate))
+                seq = right.diskseq
+                old_b = installed(right, b, 0x32)
+                pin_b = pins.enter_context(old_b.open('rb'))
+                assert os.fstat(pin_b.fileno()).st_gid == 24601
+                charges(4, 4)
+                write(b, 0x56)
+                until((aggregate_gate / 'refused').exists, blog.read_text)
+                # The right project has space, but the group is exhausted.
+                charges(4, 4)
+                exact(b, 0x56)
+                print('group EDQUOT: dataset 16/40 KiB, group 32/32 KiB', flush=True)
+                (project_gate / 'release').touch()
+            assert not left.packs() and os.fstat(pin_a.fileno()).st_nlink == 0
+            charges(4, 4)
+            (aggregate_gate / 'release').touch()
+            until((aggregate_gate / 'retry-refused').exists, blog.read_text)
+            assert not right.packs() and os.fstat(pin_b.fileno()).st_nlink == 0
+            charges(4, 4)
+            exact(b, 0x56)
+            pin_a.close()
+            assert right.diskseq == seq
+            installed(right, b, 0x56)
+            charges(1, 7)
+            pin_b.close()
+            charges(1, 4)
+        finally:
+            for gate in (project_gate, aggregate_gate):
+                (gate / 'release').touch()
+    assert re.search(r' quota_bypasses=[1-9]\d* ', alog.read_text()), alog.read_text()
+    assert re.search(r' quota_bypasses=(?:[2-9]|[1-9]\d+) error=None', blog.read_text()), blog.read_text()
+    assert not left.packs() and not right.packs()
+    charges(1, 1)
+    for v, value in ((left, 0x43), (right, 0x56)):
+        with v.attached('layered-reopen', readonly=True) as (disk, _):
+            exact(disk, value)
+    print('PASS: independent project and group refusals; unlinked pack pins held both charges; '
+          'release admitted a verified pack on the same ublk device; both members reopened exact', flush=True)
 
 
 def contract_shared_project(left, right):
@@ -2119,6 +2186,10 @@ if SHARED:
 
 if CONTRACT:
     contract_shared_project(left, right)
+    sys.exit(0)
+
+if LAYERED:
+    layered_quota(left, right)
     sys.exit(0)
 
 if MIRROR:
