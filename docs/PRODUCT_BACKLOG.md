@@ -2086,6 +2086,33 @@ Timing log SHA-256: `8e0412ae0a519960e65691302e02e8f18b405cd2e03fa4cc03237aaef9b
 Combined recovery SHA-256: `53fc0fabd3795d1a614a5597ce177f7275d11860a53add8d982b36f8cdb34f2d`.
 Default fixture SHA-256: `ffc28cae0112a30adc739cc62483b9bd06c6739627bad8cf354292fb794b8e14`.
 
+The exact shipped install `tidefs/tidefs@ef076eef` (Linux
+`7.0.0-44-generic`) repeated the mirror fault, the payload count, and both
+compressed owner-loss checks. CLI SHA-256:
+`7e1da37d21c54a1c2b70d14c988bfcda197d8c002c1e89f3d497c9d1849edf92`.
+The same install covered two other operator actions:
+
+- **Mounted rollback:** A Strict mount refused live rollback twice once
+  its invalidation history was incomplete. A subsequent write synced;
+  export and offline rollback restored the exact snapshot. Below the
+  history limit, live rollback succeeded and reopened with exact bytes.
+- **Canonical ublk attach:** Linux queue startup refused before any pack
+  was installed. The ext4 project stayed at 4 KiB before, during, and
+  after the refusal. A fresh attach reused the quota and reopened the
+  volume with exact bytes.
+
+The near-full refill gate still failed on this install. On 256 MiB loop
+members, Strict and Writeback each reached 257,687,552 bytes and 61 full
+files on the first pass, then 3,145,728 bytes and no full file on the
+second. Each second pass reported 72 `ENOSPC` errors and left 62 files
+shorter than their first-pass lengths. A diagnostic print before the
+unchanged assertions found no inode, mode, owner, or xattr differences.
+Neither run reached the owner cut; neither qualifies sustained reuse.
+
+Exact recovery SHA-256: `7d917f9142fede62c3fe9b759fe0e426d9ca4403a02f3446c7a2a2d6dabf22a2`.
+Rollback and attach SHA-256: `000bda7589621dce7c1b187d40e296096be5c5d02c8dad7b6b39e0b872671586`.
+Refill SHA-256: `5822b41902a2c925606fe7a463976c78ca688e9838633760471008564b68c7fd`.
+
 ### Mirrored copy and rename fault recovery on the shipped lookup build
 
 The installed `tidefs/tidefs@bb681ef02926c76809ad8ce0a185a4dc40b6be2e`
