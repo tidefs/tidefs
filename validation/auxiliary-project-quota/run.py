@@ -67,8 +67,9 @@ READONLY_UNLINK = sys.argv[4:] == ['readonly-unlink'] or READONLY_UNLINK_S3
 INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
+PACK_START = sys.argv[4:] == ['pack-start-refusal']
 assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, CONTRACT, BUSY,
-                               ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, MIRROR_OVERFLOW, MIRROR_STOP))
+                               ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP))
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -1973,6 +1974,65 @@ def set_limit(project, kib):
     sp.run([ROOT / 'quota', DEVICE, str(project), str(kib)], check=True, timeout=10)
 
 
+def pack_start_refusal(volume):
+    gate = ROOT / 'queue-refusal'
+    gate.mkdir()
+    log = ROOT / 'queue-refused.log'
+    before = project_charge(volume.project)
+    assert before == (16, BLOCK) and not volume.packs(), before
+    with log.open('x') as out, sp.Popen([
+        CLI, 'block', 'attach', volume.target, '--minimum-generation', str(volume.floor),
+        '--queue-depth', '8', *volume.common, '--pack-follow', '--pack-copy-dir',
+        volume.directory, '--pack-bytes', '12288',
+    ], stdout=out, stderr=sp.STDOUT, env=dict(
+        os.environ, LD_PRELOAD=str(ROOT / 'refuse-queue-open.so'),
+        TIDEFS_TEST_QUEUE_GATE=str(gate),
+    )) as child:
+        try:
+            ready = gate / 'ready'
+            until(ready.is_file, log.read_text)
+            queue = Path(ready.read_text().strip())
+            assert queue.name == 'ublkc0' and queue.is_char_device()
+            assert not Path('/sys/class/block/ublkb0').exists()
+            # Leave time for the worker if it began before START_DEV. Record
+            # an early link even if it is later removed on the error path.
+            deadline = time.monotonic() + 2
+            early_packs = set()
+            while time.monotonic() < deadline and child.poll() is None:
+                early_packs |= volume.packs()
+                if early_packs:
+                    break
+                time.sleep(0.02)
+            charged = project_charge(volume.project)
+        finally:
+            (gate / 'refuse').touch()
+            try:
+                status = child.wait(timeout=10)
+            except sp.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=10)
+                raise
+        assert status == 1, (status, log.read_text())
+    assert 'tidefs ublk carrier: serving ' not in log.read_text(), log.read_text()
+    until(lambda: not Path('/sys/class/ublk-char/ublkc0').exists(), log.read_text)
+    assert not list(Path('/sys/class/block').glob('ublkb*'))
+    after = project_charge(volume.project)
+    print(f'queue refused; project before={before} while_held={charged} after={after}; '
+          f'early_packs={len(early_packs)} remaining={len(volume.packs())}', flush=True)
+    assert not early_packs and not volume.packs() and before == charged == after
+
+    with volume.attached('queue-retry', follow=True) as (disk, _):
+        old = installed(volume, disk, 0x21)
+        seq = volume.diskseq
+        write(disk, 0x96)
+        installed(volume, disk, 0x96, old=old)
+        assert volume.diskseq == seq and quota(volume.project) == 4 * BLOCK
+    assert not volume.packs() and project_charge(volume.project) == before
+    with volume.attached('queue-retry-cold', readonly=True) as (disk, _):
+        exact(disk, 0x96)
+    print('PASS: late refusal allocated nothing; fresh carrier reused quota and reopened exact', flush=True)
+
+
 left, right = Volume('a', '07', 21), Volume('b', '09', 21 if SHARED or ANONYMOUS or CONTRACT else 22)
 for v, value in ((left, 0x21), (right, 0x32)):
     with v.attached('seed') as (disk, _):
@@ -2007,6 +2067,10 @@ if PREFIX:
 
 if READONLY_UNLINK:
     readonly_unlink(left, right)
+    sys.exit(0)
+
+if PACK_START:
+    pack_start_refusal(left)
     sys.exit(0)
 
 if SLOT_REUSE:
