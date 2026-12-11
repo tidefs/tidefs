@@ -4936,13 +4936,24 @@ it waited. A dirty read still held the owner and returned its pending
 overwrite and the adjacent committed bytes. The file and volume reopened
 byte-for-byte. Standalone and clustered exports are unchanged.
 
-**Taken — session six, mounted ublk clean map and leaf reads.** Reproduce
-whether a delayed exact map or leaf read holds up an unrelated FUSE sync.
-Use the existing bounded standalone read and live birth checks if they
-preserve the mounted owner contract. Check data and mapped and unmapped
-holes, corruption refusal after warming, clean export, and exact reopen.
-Scope: one clean leaf in a level-zero map on a raw singleton. This does
-not claim filesystem manifests, volume flush planning, or raw reclaim.
+**Mounted ublk map and leaf reads no longer hold up unrelated FUSE sync.**
+For up to 16 clean blocks within one leaf of a level-zero raw singleton
+map, mounted ublk uses the existing checked map-and-leaf walk under one
+shared pin, releases it before borrowing the owner again, and checks the
+same import and current record identities. A refused walk uses the existing
+read path; it cannot report a hole. Mounted payload receipt policy, dirty
+and pending overlays, standalone admission, and on-disk format are unchanged.
+
+The [installed Linux gate](../validation/mounted-volume-preparation/README.md#matched-mounted-map-and-leaf-reads)
+on `d63a3f7a8` let FUSE finish during both exact read holds without an
+early ublk reply. Its control waited. Warm requests refused map and leaf
+damage as appropriate; restored data, mapped holes, and absent leaves
+matched after export and reopen. The checked model covers use of the
+observations, not implementation, hardware liveness, or reclaim pressure.
+The matched 32 KiB warm read ran at 1,703 IOPS / 0.811 ms p95 on the
+candidate versus 6,975 IOPS / 0.209 ms on OpenZFS. This fixes progress
+under contention, not the OpenZFS gap. Mirrors, deeper maps, and a Pool
+that must reclaim to proceed are not qualified by these holds.
 
 **Shared raw read pins for mounted ublk and FUSE:** a clean read of one
 volume allocation uses one of the two existing shared pins. In the

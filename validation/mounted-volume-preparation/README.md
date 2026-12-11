@@ -55,6 +55,53 @@ the absent leaf still returns zeros. The runner restores the damaged
 byte, checks readback again, and verifies both carriers after export
 and reopen. The hold measures progress, not uncontended performance.
 
+### Matched mounted map and leaf reads
+
+On Linux `7.0.0-44-generic`, the installed `1ecea5f9b` control waited
+behind both reads. The exact installed `d63a3f7a8` package passed both
+holds and the dirty-overlay and pending-overlay controls. The model in
+[`LeasedRawRead.v`](../../proofs/local-root/LeasedRawRead.v) passed `coqc`
+and `coqchk`; the landed Pool and daemon suites passed 867 tests.
+
+Timing used installed `1ecea5f9b` and `f16b41983`, which has the same
+mounted read change. Each round used a fresh 1 GiB virtio member and
+64 MiB volume in a two-vCPU KVM guest on the same kernel. The warm
+512 KiB working set was synced before timing. Each size used 4,096
+QD1 `O_DIRECT` reads with byte comparisons. The OpenZFS 2.4.1 kernel
+reference used 4 KiB volblocks, `ashift=12`, checksums on, compression
+off, and `sync=standard`. Every arm verified all 64 MiB after export
+and reopen. The TideFS arms also verified their FUSE guard file.
+
+| Order | Arm | 4 KiB IOPS / p95 | 32 KiB IOPS / p95 |
+| --- | --- | ---: | ---: |
+| 1 | Control | 1,730.207 / 0.790 ms | 1,641.848 / 0.827 ms |
+| 1 | Candidate | 1,740.597 / 0.758 ms | 1,703.307 / 0.811 ms |
+| 1 | OpenZFS | 7,889.377 / 0.186 ms | 6,916.432 / 0.206 ms |
+| 2 | OpenZFS | 7,894.941 / 0.220 ms | 7,106.589 / 0.238 ms |
+| 2 | Candidate | 1,770.489 / 0.778 ms | 1,707.049 / 0.791 ms |
+| 2 | Control | 1,824.687 / 0.738 ms | 1,706.173 / 0.794 ms |
+| 3 | Candidate | 1,608.243 / 0.895 ms | 1,603.789 / 0.939 ms |
+| 3 | Control | 1,738.956 / 0.751 ms | 1,770.313 / 0.707 ms |
+| 3 | OpenZFS | 7,629.068 / 0.197 ms | 6,975.112 / 0.209 ms |
+| Median | Control | 1,738.956 / 0.751 ms | 1,706.173 / 0.794 ms |
+| Median | Candidate | 1,740.597 / 0.778 ms | 1,703.307 / 0.811 ms |
+| Median | OpenZFS | 7,889.377 / 0.197 ms | 6,975.112 / 0.209 ms |
+
+Candidate throughput medians were within 0.2% of the control and p95
+was 2–4% higher. Variation exceeded 5%; no uncontended speed change
+is established. The candidate reached 22–24% of OpenZFS throughput
+with about 4× its p95 latency. This is not a write performance result.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Landed source archive | `0789c05a632631da2a0ffb2854ef4171d50f68e06da34e7fba47560617f96f6e` |
+| Landed installed CLI | `e9dffd41c77f1146a4ee3b599f40af2cafead4abba7f2e768938665c6b64ce2c` |
+| Timing control CLI | `ba66bcf104c6281d05ad8247be084a11b2c1ae6524c84cc4c311a47326b5af04` |
+| Timing candidate CLI | `d8563e4dfb9751d6fe089cf68f321ad7d00c5803c2f5b72b262d6b658671ef38` |
+| Landed map hold | `d5abfadbbabe9ac140ccbbce19b6ac6b1ba418962b01c4068b22602fff8d7b35` |
+| Landed leaf hold | `34e4b8a22403d6a955b38653e21178ba700606c294e55c6314dd0fc396fdc8ec` |
+| Three-round timing log | `7082e8e58e65373ee3a0f8b11c59c393f3c40dd5ef2515c370539a84fcc726fb` |
+
 For a committed two-level rewrite, use `flush-map-top` with
 `flush-map-two-rewrite-serial` on the flat-only baseline and
 `flush-map-two-rewrite-overlap` on the candidate. A discard and a write
