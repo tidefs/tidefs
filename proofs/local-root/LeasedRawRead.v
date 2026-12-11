@@ -630,6 +630,49 @@ Qed.
 Print Assumptions named_leaf_needs_current_checked_bytes.
 Print Assumptions a_missing_or_bad_leaf_cannot_answer_absence.
 
+(* Mounted reads use the same checked walk, but not standalone's deferred
+   payload receipt. The borrowed export fixes the dirty overlay and map root
+   through the walk. Releasing its raw pin permits reuse, so the owner must
+   check both live placements again. An ineligible walk or failed check
+   takes the existing mounted path, not a synthetic hole or a stale reply. *)
+Inductive mounted_walk_result := ExistingRead | VerifiedHole | CheckPayload.
+
+Definition mounted_walk clean_range same_import append_admitted
+    (walk : option (option nat)) : mounted_walk_result :=
+  if clean_range && same_import && append_admitted then
+    match walk with
+    | Some None => VerifiedHole
+    | Some (Some _) => CheckPayload
+    | None => ExistingRead
+    end
+  else ExistingRead.
+
+Theorem mounted_walk_refusal_keeps_existing_read clean owner admissible :
+  mounted_walk clean owner admissible None = ExistingRead.
+Proof. unfold mounted_walk. now destruct (clean && owner && admissible). Qed.
+
+Theorem mounted_walk_uses_only_current_checked_mapping clean owner admissible
+    view map_birth map_fresh map_shape child leaf_fresh leaf_birth checksum :
+  let walk := accept_map_leaf view map_birth map_fresh map_shape child
+                leaf_fresh leaf_birth checksum in
+  (mounted_walk clean owner admissible walk = VerifiedHole ->
+     clean = true /\ owner = true /\ admissible = true /\ child = None) /\
+  (mounted_walk clean owner admissible walk = CheckPayload ->
+     clean = true /\ owner = true /\ admissible = true /\
+     map_birth = true /\ leaf_birth = true /\ leaf_fresh = true /\ checksum = true).
+Proof.
+  cbn. unfold mounted_walk.
+  destruct (clean && owner && admissible) eqn:E; [|split; discriminate].
+  rewrite !andb_true_iff in E.
+  destruct (accept_map_leaf _ _ _ _ _ _ _ _) as [[k|]|] eqn:M;
+    split; try discriminate; intros _.
+  - apply named_leaf_needs_current_checked_bytes in M. tauto.
+  - apply a_missing_or_bad_leaf_cannot_answer_absence in M. tauto.
+Qed.
+
+Print Assumptions mounted_walk_refusal_keeps_existing_read.
+Print Assumptions mounted_walk_uses_only_current_checked_mapping.
+
 (* The first speculative filesystem manifest and a cold reader each use
    one of the same two units. Neither release alone permits reuse. *)
 Theorem speculative_manifest_and_cold_read_share_generation g :
