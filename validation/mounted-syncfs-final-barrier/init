@@ -1,0 +1,59 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+[ "$$" = 1 ] || exit 2
+set -eu
+export PATH=/bin TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=4545454545454545454545454545454545454545454545454545454545454545
+bb=/bin/busybox
+trap 'echo SYNCFS-INIT-FAILED; $bb poweroff -f' EXIT
+$bb mount -t devtmpfs dev /dev
+exec </dev/console >/dev/console 2>&1
+$bb mount -t proc proc /proc
+$bb mount -t sysfs sys /sys
+$bb mount -t tracefs trace /sys/kernel/tracing
+$bb mount -t ext4 -o sync /dev/vdc /case
+$bb mount -t fusectl fusectl /sys/fs/fuse/connections
+$bb mkdir -p /run/tidefs
+injection=clean
+for word in $($bb cat /proc/cmdline); do case "$word" in syncfs_probe=*) injection=${word#*=} ;; esac; done
+mount_wait() {
+  for n in $($bb seq 1 270); do
+    $bb grep -q ' /mnt .* - fuse ' /proc/self/mountinfo && return 0
+    kill -0 "$owner" || break
+    $bb sleep .05
+  done
+  return 1
+}
+case "$injection" in
+cold)
+  tidefsctl pool import syncfsprobe --read-only --foreground --exit-on-unmount --mountpoint /mnt \
+    --devices /dev/vda /dev/vdb --fs-name syncfsprobe --coherency writeback --options noatime,dev >/tmp/import.log 2>&1 &
+  owner=$!; mount_wait || { $bb cat /tmp/import.log; exit 1; }; /bin/check cold
+  tidefsctl pool export syncfsprobe --devices /dev/vda /dev/vdb
+  wait "$owner"; echo SYNCFS-COLD-OK; trap - EXIT; $bb poweroff -f ;;
+fault|clean)
+  tidefsctl pool create --no-mount syncfsprobe --devices /dev/vda /dev/vdb --redundancy replicated=2
+  : > /tmp/marker
+  case "$injection" in fault) export LD_PRELOAD=/fault.so TIDEFS_TEST_MEMBER=/dev/vda TIDEFS_TEST_MARKER=/tmp/marker TIDEFS_TEST_SYMBOLS; TIDEFS_TEST_SYMBOLS=$($bb cat /symbols);; esac
+  # Only the actual FUSE owner gets the fault hook.
+  tidefsctl pool import syncfsprobe --foreground --exit-on-unmount --mountpoint /mnt \
+    --devices /dev/vda /dev/vdb --fs-name syncfsprobe --coherency writeback --writeback-cache --options noatime,dev >/tmp/import.log 2>&1 &
+  owner=$!; unset LD_PRELOAD; mount_wait || { $bb cat /tmp/import.log; exit 1; }
+  tr=/sys/kernel/tracing
+  echo 0 > "$tr/tracing_on"; echo 512 > "$tr/buffer_size_kb"
+  echo 1 > "$tr/events/fuse/fuse_request_send/enable"; echo 1 > "$tr/events/fuse/fuse_request_end/enable"
+  echo 1 > "$tr/tracing_on"; /bin/check "$injection" >/tmp/check.log 2>&1 &
+  client=$!
+  for n in $($bb seq 1 270); do
+    $bb grep -Fxq SYNCFS-READY-FOR-CUT /tmp/check.log && break
+    kill -0 "$client" || { $bb cat /tmp/check.log /tmp/import.log; exit 1; }; $bb sleep .05
+  done
+  $bb grep -Fxq SYNCFS-READY-FOR-CUT /tmp/check.log; kill -0 "$owner"; kill -0 "$client"
+  echo 0 > "$tr/tracing_on"; $bb cat /tmp/check.log /tmp/marker
+  for stats in "$tr"/per_cpu/cpu*/stats; do
+    $bb grep -E '^(overrun|commit overrun|dropped events):' "$stats"
+  done
+  $bb grep 'fuse_request_' "$tr/trace"
+  echo SYNCFS-GUEST-READY
+  while :; do $bb sleep 60; done ;;
+*) exit 2;;
+esac
