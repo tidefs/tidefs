@@ -6578,6 +6578,11 @@ until release. Cold reopen returned every file byte-for-byte. See the
 The test uses the private detached slots, not ordinary append or a
 sustained allocator. No runtime or format change.
 
+**Taken — snajpagent, one mounted append frame through the read provider:**
+extend the private singleton mounted read path to an ordinary raw append
+record while holding the existing raw generation and import custody.
+No EC read-group, native placement, or product activation change.
+
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
 A pre-opened writer waited in the kernel privilege check and a fresh open
