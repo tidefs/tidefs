@@ -22518,6 +22518,13 @@ individual timings, binaries' hashes and test logs:
 `~/tidefs-session-handoffs/clean-page-eviction-20261211/linux-clean-page-eviction.tar.gz`
 (SHA-256 `ddab68efdf26778bc9986111686c4fdee4a77b61ea2ad70ad6e23f08082cbaa9`).
 
+**Taken — session three, reuse Pool leaf checksums in filesystem publication.**
+Give dependent manifests the checksum already computed over each exact input
+alongside its receipt generation. Keep the disk format and fresh sealed
+readback. Remove redundant checksum passes in the filesystem publisher;
+verify ordered and duplicate leaf identities and matched ordinary FUSE copy
+and recovery. This is separate from session four's chunk encoder change.
+
 **Not shipped — compose raw record framing from one body hash.** A
 private candidate on `7631a9e8e` bound independently recomputed payload
 digests to the exact header and footer under a separate framing domain.
