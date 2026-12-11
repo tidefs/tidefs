@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::{
+    fs::{FileTypeExt, MetadataExt},
+    net::UnixListener,
+};
 
 #[test]
 #[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
 fn refused_queue_cannot_capture_or_recycle_through_node_jobs() {
-    let (mut f, initial) = Fixture::with_slots(192, Some(2));
+    let (f, initial) = Fixture::with_slots(192, Some(2));
     let (owner, dev, direct) = f.attach(
         initial["generation"].as_u64().unwrap(),
         initial["root_digest"].as_str().unwrap(),
@@ -27,6 +30,17 @@ fn refused_queue_cannot_capture_or_recycle_through_node_jobs() {
         r.recover_pool(0).unwrap().stamp()
     };
     assert!(f.tier.read_dir().unwrap().next().is_none());
+    let digest = blake3::Hash::from_bytes(before.digest).to_hex();
+    let parent = File::open(f.sock.parent().unwrap()).unwrap();
+    let private = PathBuf::from(format!("/proc/self/fd/{}", parent.as_raw_fd()));
+    let foreign = UnixListener::bind(private.join(f.sock.file_name().unwrap())).unwrap();
+    let inode = f.sock.symlink_metadata().unwrap().ino();
+    drop(foreign); // A stopped external service is not TideFS's to remove.
+    let attempt = f.command(before.generation.get(), digest.as_str()).output().unwrap();
+    assert!(!attempt.status.success());
+    assert!(String::from_utf8_lossy(&attempt.stderr).contains("Address already in use"));
+    assert_eq!(f.sock.symlink_metadata().unwrap().ino(), inode);
+    fs::remove_file(&f.sock).unwrap();
 
     let gate = f._dir.path().join("queue-gate");
     fs::create_dir(&gate).unwrap();
@@ -43,7 +57,6 @@ fn refused_queue_cannot_capture_or_recycle_through_node_jobs() {
         .success());
     let log = gate.join("attach.log");
     let debug = File::create_new(&log).unwrap();
-    let digest = blake3::Hash::from_bytes(before.digest).to_hex();
     let mut refused = Server(
         f.command(before.generation.get(), digest.as_str())
             .env("LD_PRELOAD", &library)
@@ -108,6 +121,14 @@ fn refused_queue_cannot_capture_or_recycle_through_node_jobs() {
     );
     let status = f.job("status", None);
     let token = status["instance"].as_str().unwrap();
+    let inode = f.sock.symlink_metadata().unwrap().ino();
+    let attempt = f.command(
+        selected.generation.get(),
+        blake3::Hash::from_bytes(selected.digest).to_hex().as_str(),
+    ).output().unwrap();
+    assert!(!attempt.status.success());
+    assert_eq!(f.sock.symlink_metadata().unwrap().ino(), inode);
+    assert_eq!(f.job("status", None)["instance"], token);
     f.job("recycle-one", Some(token));
     f.wait("complete");
     let pack = f.tier.join("tidefs-bank-0.tpack");
@@ -165,17 +186,28 @@ fn refused_queue_cannot_capture_or_recycle_through_node_jobs() {
     let stamp = v.stamp();
     drop(v);
     drop(r);
-    // SIGKILL leaves its socket name. Use a fresh name and let normal
-    // attachment reclaim the dead kernel slot, then detach cleanly.
-    f.sock = f._dir.path().join("cold-reopen.sock");
+    assert_eq!(f.sock.symlink_metadata().unwrap().ino(), inode);
+    // Same path, freshly issued authority; the interrupted owner must not
+    // be able to dispatch work against the recovered attachment.
     let (reopened, dev, direct) = f.attach(
         stamp.generation.get(),
         blake3::Hash::from_bytes(stamp.digest).to_hex().as_str(),
     );
+    let status = f.job("status", None);
+    assert_ne!(status["instance"], token);
+    let stale = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["block", "reclaim", "pause", "--instance", token, "--socket"])
+        .arg(&f.sock)
+        .output()
+        .unwrap();
+    assert!(!stale.status.success());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("stale attachment instance"));
+    assert_eq!(f.job("status", None)["paused"], false);
     direct.read_exact_at(&mut page.0, 16384).unwrap();
     assert_eq!(page.0, [96; 4096]);
     drop(direct);
     drop(dev);
     stop_export(reopened);
+    assert!(!f.sock.exists());
     eprintln!("refused attachment left no job effects; accepted owner reused member offset {source} and recovered exact at {generation}");
 }
