@@ -31831,6 +31831,19 @@ Store receipt publication rules; do not route native I/O to userspace.
 Refuse another writer, insufficient append space, and an unverifiable
 lower commit. Neither clustered writers nor allocator changes are in scope.
 
+The write fixture reproduced the current boundary on the offline install
+of `23ecb78f8`: native block refused the write, the full member hash was
+unchanged, and fresh ublk matched the predecessor. `846287327` shares
+ordinary volume root, map, and leaf encoding without enabling native writes.
+Its offline install repeated those checks and the four checkpoint handoff
+boots, including refusal of a changed inventory. All 106 Pool runtime
+library tests passed. Coq checked five closed properties in
+`NativeOrdinaryWrite`; the model assumes the carrier verifies exact records
+at each barrier. Evidence manifests (SHA-256): baseline
+`b5f9d4b4fa16ef396da97425dee49186289e1ede6aad030f3486d7d907411723`;
+encoding candidate `e87b1c45b0918c57e1976ac9824feb1344275303b83b5bb00d1f3a0f585a107c`.
+The positive handback gate still fails: the installed native lane is read-only.
+
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader
 checks the selected descriptor and inventory before applying the bounded
