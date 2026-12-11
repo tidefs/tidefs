@@ -29580,6 +29580,10 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — Pool cache delivery:** qualify the experimental clustered FUSE
+capture byte limit below the existing handle limit. Compare a configured
+host with the same build and no policy. No runtime change on `master`.
+
 **Experimental shared RAM for clustered FUSE directory handles.**
 `tidefs/tidefs@f9e7a9d1a` on `experiment/quorum-fuse-directory-ram` ran
 ordinary and clustered FUSE against one shared Linux host slot. When
