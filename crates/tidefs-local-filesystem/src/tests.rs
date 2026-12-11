@@ -10185,6 +10185,17 @@ fn claim_ledger_policy_update_resets_ledger() {
 #[test]
 #[cfg(feature = "policy-observation")]
 fn policy_observed_detached_overwrite_respects_live_allocation_claims() {
+    check_policy_observed_detached_claim_refusal(content_chunk_size() as usize * 5 / 4);
+}
+
+#[test]
+#[cfg(feature = "policy-observation")]
+fn policy_observed_detached_growth_respects_live_allocation_claims() {
+    check_policy_observed_detached_claim_refusal(content_chunk_size() as usize * 17 / 4);
+}
+
+#[cfg(feature = "policy-observation")]
+fn check_policy_observed_detached_claim_refusal(start: usize) {
     let root = tempfile::tempdir().unwrap();
     let member = root.path().join("member.img");
     fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
@@ -10200,7 +10211,6 @@ fn policy_observed_detached_overwrite_respects_live_allocation_claims() {
     fs.sync_inode(inode).unwrap();
     assert_eq!(fs.claim_ledger_report().allocated_blocks, 2);
 
-    let start = g + g / 4;
     let patch = vec![0x42; g / 4];
     fs.write_file_by_inode(inode, start as u64, &patch).unwrap();
     let initial = fs.prepare_initial_detached_manifest(inode).unwrap().unwrap().read().unwrap();
@@ -10226,6 +10236,7 @@ fn policy_observed_detached_overwrite_respects_live_allocation_claims() {
     fs.sync_inode(inode).unwrap();
     assert_eq!(fs.claim_ledger_report().allocated_blocks, 3);
     let mut expected = [old.as_slice(), &vec![0; g], old.as_slice()].concat();
+    expected.resize(expected.len().max(start + patch.len()), 0);
     expected[start..start + patch.len()].copy_from_slice(&patch);
     assert_eq!(fs.read_file("/file").unwrap(), expected);
 }
