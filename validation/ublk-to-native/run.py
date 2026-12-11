@@ -119,7 +119,7 @@ def main():
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-refusal', 'ordinary-native-write', *PENDING_HEIGHT_CUTS))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', *PENDING_HEIGHT_CUTS))
     p.add_argument('--expect-ordinary-native-write-refusal', action='store_true',
                    help='require the old read-only native block behavior and unchanged predecessor')
     p.add_argument('--ext4-tools', type=Path, help='directory containing mkfs.ext4 and e2fsck')
@@ -150,8 +150,8 @@ def main():
     fault = bool({'native-flush-error', 'native-checkpoint-error-cut'}.intersection(opts.profile or ()))
     if fault != bool(opts.dmsetup) or fault != bool(opts.dm_flakey):
         p.error('supply --dmsetup and --dm-flakey exactly when testing a native I/O fault profile')
-    if opts.expect_ordinary_native_write_refusal and 'ordinary-native-write' not in (opts.profile or ()):
-        p.error('--expect-ordinary-native-write-refusal requires --profile ordinary-native-write')
+    if opts.expect_ordinary_native_write_refusal and opts.profile != ['ordinary-native-write']:
+        p.error('--expect-ordinary-native-write-refusal requires only --profile ordinary-native-write')
     ext4 = 'native-ext4-cut' in (opts.profile or ())
     if opts.expect_native_zero_refusal and 'native-zero-cut' not in (opts.profile or ()):
         p.error('--expect-native-zero-refusal requires --profile native-zero-cut')
@@ -381,13 +381,13 @@ def exercise(opts, dst, profile):
         disk_mib = 768
     with disk.open('xb') as image:
         image.truncate(disk_mib * 1024 * 1024)
-    if profile not in ('ordinary-native-refusal', 'ordinary-native-write'):
+    if profile not in ('ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut'):
         sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
     root = boot(opts, dst, disk, profile)
     if profile == 'ordinary-native-refusal':
         boot(opts, dst, disk, 'ordinary-custody-unfenced')
         ordinary_receipt_arms(opts, dst, disk)
-    if profile == 'ordinary-native-write':
+    if profile in ('ordinary-native-write', 'ordinary-native-write-cut'):
         boot(opts, dst, disk, 'ordinary-native-write-reopen')
     if profile in PENDING_HEIGHT_CUTS:
         recovery = profile.removesuffix('cut') + 'recovery'
@@ -454,6 +454,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
         cut = False
     if cut:
         ack = {
+            'ordinary-native-write-cut': b'M3B:ordinary-native-write-flush-acked',
             'compare-zvol-cut': b'M3B:zvol-write-flush-acked',
             'native-ext4-cut': b'M3B:native-ext4-rename-synced',
             'native-zero-cut': b'M3B:native-zero-final-flush-acked',
@@ -486,7 +487,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
         if (lines.count('M3B:ordinary-exact blocks=2048') != 19
                 or lines.count('M3B:ordinary-exact blocks=4096') != 1):
             raise SystemExit(f'ordinary ublk and native did not verify every block; see {console}')
-    if profile == 'ordinary-native-write':
+    if profile in ('ordinary-native-write', 'ordinary-native-write-cut'):
         markers = ['M3B:ordinary-write-predecessor-exported', 'M3B:exit=0']
         if opts.expect_ordinary_native_write_refusal:
             markers += ['M3B:ordinary-native-write-refused-read-only',
@@ -494,7 +495,13 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
         else:
             markers += ['M3B:ordinary-native-write-refused-live-owner',
                         'M3B:ordinary-native-write-flush-acked']
-        if lines.count('M3B:ordinary-exact blocks=2048') != (2 if opts.expect_ordinary_native_write_refusal else 3):
+        if profile == 'ordinary-native-write-cut':
+            markers.remove('M3B:exit=0')
+            markers.append('M3B-host: SIGKILL QEMU after block flush')
+            if any(line.startswith('M3B:exit=') for line in lines):
+                raise SystemExit(f'ordinary writer exited before cut; see {console}')
+        reads = 2 if opts.expect_ordinary_native_write_refusal or profile.endswith('-cut') else 3
+        if lines.count('M3B:ordinary-exact blocks=2048') != reads:
             raise SystemExit(f'ordinary predecessor or live readback incomplete; see {console}')
     if profile == 'ordinary-native-write-reopen':
         marker = ('M3B:ordinary-ublk-reopened-predecessor' if opts.expect_ordinary_native_write_refusal
@@ -507,7 +514,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
     if profile == 'native-rw':
         markers = ['M3B:native-writer-excludes-alternate-name', 'M3B:native-write-flush-acked',
                    'M3B:ublk-reopened-native-write', 'M3B:exit=0']
-    if profile.endswith('-cut'):
+    if profile.endswith('-cut') and profile != 'ordinary-native-write-cut':
         markers = ['M3B:native-writer-excludes-alternate-name', 'M3B:native-write-flush-acked',
                    'M3B-host: SIGKILL QEMU after block flush']
         if cut and any(line.startswith('M3B:exit=') for line in lines):

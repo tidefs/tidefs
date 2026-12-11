@@ -137,13 +137,14 @@ impl<'a> Node<'a> {
         Ok(Self { level, rows })
     }
 
-    pub(crate) fn children(&self) -> impl Iterator<Item = (u8, Reference)> + '_ {
+    pub(crate) fn children(&self) -> impl ExactSizeIterator<Item = (u8, Reference)> + '_ {
         self.rows
             .chunks_exact(MAP_ENTRY)
             .map(|row| (row[0], Reference::decode(&row[1..])))
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Span {
     pub(crate) start: u16,
     pub(crate) count: u16,
@@ -152,6 +153,26 @@ pub(crate) struct Span {
     pub(crate) reference: Reference,
 }
 impl Span {
+    #[allow(dead_code)] // Used by the bounded native writer.
+    pub(crate) fn end(self) -> u16 {
+        self.start + self.count
+    }
+
+    /// Relative position of a retained slice inside its original object.
+    pub(crate) fn slice_offset(offset: u16, old_start: u16, start: u16) -> u16 {
+        offset + (start - old_start)
+    }
+
+    #[allow(dead_code)] // Used by the bounded native writer.
+    pub(crate) fn slice(self, start: u16, end: u16) -> Self {
+        Self {
+            start,
+            count: end - start,
+            offset: Self::slice_offset(self.offset, self.start, start),
+            ..self
+        }
+    }
+
     fn decode(row: &[u8]) -> Self {
         Self {
             start: u16_at(row, 0),

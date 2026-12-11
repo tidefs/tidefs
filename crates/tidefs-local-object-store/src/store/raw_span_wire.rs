@@ -8,6 +8,13 @@ use super::{blake3, RECORD_HEADER_LEN_U64};
 
 pub(crate) const TARGET: u64 = 8 * 1024 * 1024;
 
+/// Bytes available to Data in the held append range, excluding the existing
+/// metadata and recovery reserve. `remaining` excludes the zero terminator.
+pub(crate) fn data_append_credit(capacity: u64, remaining: u64) -> u64 {
+    remaining.saturating_sub((capacity / 32).min(TARGET))
+}
+
+
 const POINTER_LEN: usize = 40;
 const SELECTOR_MAGIC: &[u8; 8] = b"TFRAWSEL";
 pub(crate) const DESCRIPTOR_MAGIC: &[u8; 8] = b"TFRAWDES";

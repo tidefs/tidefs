@@ -27,6 +27,16 @@ pub(crate) fn generation_high_water_key() -> [u8; 32] {
     bytes
 }
 
+pub(crate) fn encode_generation_high_water(pool_guid: [u8; 16], through: u64) -> [u8; 64] {
+    let mut encoded = [0; 64];
+    encoded[..8].copy_from_slice(&GENERATION_HIGH_WATER_MAGIC);
+    encoded[8..24].copy_from_slice(&pool_guid);
+    encoded[24..32].copy_from_slice(&through.to_le_bytes());
+    let checksum = blake3::hash(&encoded[..32]);
+    encoded[32..].copy_from_slice(checksum.as_bytes());
+    encoded
+}
+
 pub(crate) fn decode_generation_high_water(bytes: &[u8]) -> Option<([u8; 16], u64)> {
     if bytes.len() != 64
         || bytes[..8] != GENERATION_HIGH_WATER_MAGIC
@@ -47,4 +57,12 @@ pub(crate) fn placement_key_pair(key: [u8; 32]) -> (u64, u64) {
         u64::from_le_bytes(bytes[..8].try_into().unwrap()),
         u64::from_le_bytes(bytes[8..16].try_into().unwrap()),
     )
+}
+
+/// Reserve receipt generations above the highest number burned by an import.
+/// Both request and remembered frontier must advance without wrapping.
+pub(crate) const GENERATION_RESERVATION_SIZE: u64 = 4096;
+
+pub(crate) fn generation_reservation_end(last: u64) -> u64 {
+    last.saturating_add(GENERATION_RESERVATION_SIZE - 1)
 }

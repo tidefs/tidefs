@@ -57,6 +57,7 @@ kernel.stdenv.mkDerivation rec {
       || rel == "crates/tidefs-pool-runtime"
       || rel == "crates/tidefs-pool-runtime/src"
       || rel == "crates/tidefs-pool-runtime/src/pool_root_wire.rs"
+      || rel == "crates/tidefs-pool-runtime/src/volume_keys_wire.rs"
       || rel == "crates/tidefs-pool-runtime/src/volume_root_wire.rs"
       || rel == "crates/tidefs-pool-runtime/src/volume_map_wire.rs"
       || rel == "crates/tidefs-block-kmod"

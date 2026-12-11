@@ -81,7 +81,8 @@ use tidefs_types_reclaim_queue_core::{
 
 use crate::pool_keys_wire::GENERATION_HIGH_WATER_MAGIC as RECEIPT_GENERATION_HIGH_WATER_MAGIC;
 const RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN: usize = 64;
-const RECEIPT_GENERATION_RESERVATION_SIZE: u64 = 4096;
+#[cfg(test)]
+use crate::pool_keys_wire::GENERATION_RESERVATION_SIZE as RECEIPT_GENERATION_RESERVATION_SIZE;
 
 const PENDING_DELETION_MAGIC: [u8; 8] = *b"TFSPDH1\0";
 const PENDING_DELETION_CONTEXT: &str = "TideFS pool pending deletion object key v1";
@@ -1065,7 +1066,9 @@ enum ErasureReadMode {
     Repair,
 }
 
-use crate::placement_receipt_wire::{ReceiptCursor, MAGIC_V3 as PLACEMENT_RECEIPT_MAGIC_V3};
+use crate::placement_receipt_wire::{self as receipt_wire, ReceiptCursor, ReceiptEncoder};
+#[cfg(test)]
+use crate::placement_receipt_wire::MAGIC_V3 as PLACEMENT_RECEIPT_MAGIC_V3;
 #[cfg(test)]
 use crate::placement_receipt_wire::MAGIC_V2 as PLACEMENT_RECEIPT_MAGIC_V2;
 use crate::pool_keys_wire::{self, PLACEMENT_RECEIPT_CONTEXT};
@@ -1147,38 +1150,32 @@ impl PlacementReceipt {
             replay_policy.len() as u64,
         ) as usize;
         let mut out = Vec::with_capacity(wire_size);
-        out.extend_from_slice(PLACEMENT_RECEIPT_MAGIC_V3);
-        out.extend_from_slice(&self.object_key.as_bytes32());
-        out.extend_from_slice(&self.epoch.to_le_bytes());
-        out.extend_from_slice(&self.generation.to_le_bytes());
-        out.push(self.failure_domain_level.discriminant());
-        match self.policy {
-            PoolRedundancyPolicy::Replicated { copies } => {
-                out.push(0);
-                out.push(copies);
-                out.push(0);
-            }
-            PoolRedundancyPolicy::Erasure {
-                data_shards,
-                parity_shards,
-            } => {
-                out.push(1);
-                out.push(data_shards);
-                out.push(parity_shards);
-            }
-        }
-        out.extend_from_slice(&self.payload_len.to_le_bytes());
-        out.extend_from_slice(&self.shard_len.to_le_bytes());
-        out.extend_from_slice(&self.payload_digest);
-        out.extend_from_slice(&(self.targets.len() as u16).to_le_bytes());
+        let mut wire = ReceiptEncoder(|bytes: &[u8]| out.extend_from_slice(bytes));
+        wire.prefix(receipt_wire::Prefix {
+            replay: true,
+            key: self.object_key.as_bytes32(),
+            epoch: self.epoch,
+            generation: self.generation,
+            domain: self.failure_domain_level.discriminant(),
+            policy: match self.policy {
+                PoolRedundancyPolicy::Replicated { copies } => [0, copies, 0],
+                PoolRedundancyPolicy::Erasure { data_shards, parity_shards } => [1, data_shards, parity_shards],
+            },
+            payload_len: self.payload_len,
+            shard_len: self.shard_len,
+            digest: self.payload_digest,
+            width: self.targets.len() as u16,
+        });
         for target in &self.targets {
-            out.extend_from_slice(&target.device_index.to_le_bytes());
-            out.extend_from_slice(&target.device_guid);
-            out.extend_from_slice(&target.shard_index.to_le_bytes());
-            out.push(target.role.as_u8());
-            out.extend_from_slice(&target.stored_digest);
+            wire.target(receipt_wire::Target {
+                index: target.device_index,
+                guid: target.device_guid,
+                shard: target.shard_index,
+                role: target.role.as_u8(),
+                digest: target.stored_digest,
+            });
         }
-        encode_planner_replay_receipt(&mut out, replay_receipt, &replay_policy);
+        encode_planner_replay_receipt(&mut wire, replay_receipt, &replay_policy);
         debug_assert_eq!(out.len(), wire_size);
         Ok(out)
     }
@@ -1376,29 +1373,28 @@ const fn io_class_from_u8(raw: u8) -> Option<IoClass> {
 }
 
 fn encode_planner_replay_receipt(
-    out: &mut Vec<u8>,
+    wire: &mut ReceiptEncoder<impl FnMut(&[u8])>,
     receipt: &PlacementReplayReceipt,
     encoded_policy: &[u8],
 ) {
-    out.extend_from_slice(&receipt.object_id.to_le_bytes());
-    out.extend_from_slice(&receipt.placement_key.to_le_bytes());
-    out.extend_from_slice(&receipt.size_hint_bytes.to_le_bytes());
-    out.extend_from_slice(&receipt.per_target_bytes.to_le_bytes());
-    out.extend_from_slice(&receipt.topology_epoch.to_le_bytes());
-    out.extend_from_slice(&receipt.deterministic_seed.to_le_bytes());
-    out.push(encoded_policy.len() as u8);
-    out.extend_from_slice(encoded_policy);
-    out.push(receipt.failure_domain_level.discriminant());
-    out.push(u8::from(receipt.failure_domain_separation));
-    out.extend_from_slice(&(receipt.targets.len() as u16).to_le_bytes());
+    wire.replay(receipt_wire::Replay {
+        scalars: [receipt.object_id, receipt.placement_key, receipt.size_hint_bytes,
+            receipt.per_target_bytes, receipt.topology_epoch, receipt.deterministic_seed],
+        policy: encoded_policy,
+        domain: receipt.failure_domain_level.discriminant(),
+        separates: receipt.failure_domain_separation,
+        width: receipt.targets.len() as u16,
+    });
     for target in &receipt.targets {
-        out.extend_from_slice(&target.target_index.to_le_bytes());
-        out.extend_from_slice(&target.shard_index.to_le_bytes());
-        out.push(replay_shard_role_as_u8(target.shard_role));
-        out.extend_from_slice(&target.device_id.to_le_bytes());
-        out.extend_from_slice(&target.failure_domain_key.to_le_bytes());
+        wire.replay_target(receipt_wire::ReplayTarget {
+            slot: target.target_index,
+            shard: target.shard_index,
+            role: replay_shard_role_as_u8(target.shard_role),
+            device: target.device_id,
+            domain: target.failure_domain_key,
+        });
     }
-    out.extend_from_slice(&receipt.seal());
+    wire.seal(&receipt.seal());
 }
 
 fn decode_planner_replay_receipt(cursor: &mut ReceiptCursor<'_>) -> Option<PlacementReplayReceipt> {
@@ -3343,13 +3339,7 @@ fn receipt_generation_high_water_key() -> ObjectKey {
 }
 
 fn encode_receipt_generation_high_water(marker: ReceiptGenerationHighWater) -> [u8; 64] {
-    let mut encoded = [0u8; RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN];
-    encoded[..8].copy_from_slice(&RECEIPT_GENERATION_HIGH_WATER_MAGIC);
-    encoded[8..24].copy_from_slice(&marker.pool_guid);
-    encoded[24..32].copy_from_slice(&marker.reserved_through.to_le_bytes());
-    let checksum = blake3::hash(&encoded[..32]);
-    encoded[32..].copy_from_slice(checksum.as_bytes());
-    encoded
+    pool_keys_wire::encode_generation_high_water(marker.pool_guid, marker.reserved_through)
 }
 
 fn decode_receipt_generation_high_water(encoded: &[u8]) -> Result<ReceiptGenerationHighWater> {
@@ -6381,7 +6371,7 @@ impl Pool {
         }
 
         let new_reserved_through =
-            last.saturating_add(RECEIPT_GENERATION_RESERVATION_SIZE.saturating_sub(1));
+            pool_keys_wire::generation_reservation_end(last);
         self.extend_receipt_generation_reservation(new_reserved_through)
     }
 
@@ -6408,7 +6398,7 @@ impl Pool {
 
         if generation > self.reserved_placement_receipt_generation_through {
             let new_reserved_through =
-                generation.saturating_add(RECEIPT_GENERATION_RESERVATION_SIZE.saturating_sub(1));
+                pool_keys_wire::generation_reservation_end(generation);
             let pending = ReceiptGenerationAuthorityState::ReservationPending {
                 from: self.reserved_placement_receipt_generation_through,
                 through: new_reserved_through,

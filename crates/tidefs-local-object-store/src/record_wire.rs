@@ -310,7 +310,6 @@ fn checksum_header(src: &[u8; RECORD_HEADER_LEN]) -> u64 {
 pub(crate) fn checksum64(bytes: &[u8]) -> u64 {
     read_u64(&blake3::derive_key("TideFS payload checksum", bytes)[..8])
 }
-
 fn checksum64_with_seed_and_len(bytes: &[u8], seed: u64) -> u64 {
     let mut framed = [0_u8; 8];
     framed.copy_from_slice(&(bytes.len() as u64).to_le_bytes());
@@ -443,6 +442,19 @@ pub(crate) struct Trailer {
     pub shard_index: u8,
     pub ec_k: u8,
     pub ec_m: u8,
+}
+
+/// Encode the exact durable production trailer for a framed record.
+pub(crate) fn encode_trailer(trailer: &Trailer) -> [u8; INTEGRITY_TRAILER_V2_LEN] {
+    let mut out = [0; INTEGRITY_TRAILER_V2_LEN];
+    out[..8].copy_from_slice(&INTEGRITY_TRAILER_V2_MAGIC_BYTES);
+    write_u16(&mut out[8..10], trailer.format_version);
+    write_u16(&mut out[10..12], trailer.digest_suite);
+    write_u16(&mut out[12..14], INTEGRITY_TRAILER_V2_LEN as u16);
+    out[16..48].copy_from_slice(&trailer.payload_digest);
+    out[48..80].copy_from_slice(&trailer.record_digest);
+    out[80..84].copy_from_slice(&[trailer.shard_count, trailer.shard_index, trailer.ec_k, trailer.ec_m]);
+    out
 }
 
 pub(crate) fn decode_trailer(

@@ -9,6 +9,7 @@ pub(crate) const LEAF_BLOCKS: u16 = (CHUNK / BLOCK as usize) as u16;
 pub(crate) const PAYLOAD_LEN: usize = 8 + 2 + 8 + 8 + 4 * 5 + 8 + 8 + 1 + 2 + 1 + 64;
 pub(crate) const LEN: usize = PAYLOAD_LEN + 32;
 
+#[derive(Clone, Copy)]
 pub(crate) struct Volume {
     pub(crate) generation: u64,
     pub(crate) capacity: u64,
@@ -48,6 +49,15 @@ pub(crate) fn valid_geometry(
 }
 
 impl Volume {
+    #[allow(dead_code)] // The native projection changes only map and generation.
+    pub(crate) fn with_successor(&self, generation: u64, map: ([u8; 32], [u8; 32])) -> Self {
+        Self {
+            generation,
+            map: Some(map),
+            ..*self
+        }
+    }
+
     pub(crate) fn encode(&self) -> [u8; LEN] {
         let mut bytes = [0; LEN];
         bytes[..8].copy_from_slice(MAGIC);

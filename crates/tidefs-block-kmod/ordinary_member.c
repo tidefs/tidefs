@@ -17,13 +17,25 @@ const char *tidefs_block_ordinary_target(void)
 	return ordinary_target;
 }
 
-struct file *tidefs_claim_ordinary_member(u32 fd, u64 *bytes);
+struct file *tidefs_claim_ordinary_member(u32 fd, u64 *bytes, bool write);
 void tidefs_release_ordinary_member(struct file *member);
 ssize_t tidefs_read_ordinary_member(struct file *member, u64 at, void *out, size_t len);
+ssize_t tidefs_write_ordinary_member(struct file *member, u64 at, const void *buf, size_t len);
+int tidefs_sync_ordinary_member(struct file *member);
+
+static bool ordinary_write;
+module_param(ordinary_write, bool, 0400);
+MODULE_PARM_DESC(ordinary_write, "Require the bounded writable singleton Pool member");
+bool tidefs_block_ordinary_write(void);
+
+bool tidefs_block_ordinary_write(void)
+{
+	return ordinary_write;
+}
 
 static char tidefs_ordinary_holder;
 
-struct file *tidefs_claim_ordinary_member(u32 fd, u64 *bytes)
+struct file *tidefs_claim_ordinary_member(u32 fd, u64 *bytes, bool write)
 {
 	struct block_device *expected, *held;
 	struct file *input, *member;
@@ -47,7 +59,7 @@ struct file *tidefs_claim_ordinary_member(u32 fd, u64 *bytes)
 	 * actual bdev objects. No reopen by path or authority from a dev_t alone.
 	 */
 	member = bdev_file_open_by_dev(expected->bd_dev,
-			BLK_OPEN_READ | BLK_OPEN_RESTRICT_WRITES,
+			BLK_OPEN_READ | BLK_OPEN_RESTRICT_WRITES | (write ? BLK_OPEN_WRITE : 0),
 			&tidefs_ordinary_holder, NULL);
 	if (IS_ERR(member)) {
 		err = PTR_ERR(member);
@@ -58,6 +70,11 @@ struct file *tidefs_claim_ordinary_member(u32 fd, u64 *bytes)
 		err = -ESTALE;
 		goto fail_member;
 	}
+	if (write && ((member->f_mode & (FMODE_READ | FMODE_WRITE)) !=
+		      (FMODE_READ | FMODE_WRITE) || bdev_read_only(held))) {
+		err = -EROFS;
+		goto fail_member;
+	}
 	/* Linux can globally disable write-open exclusion, even though the
 	 * claim above succeeds. Test the actual writer accounting under its
 	 * lock. Also reject partition aliases, whose writer counts are separate.
@@ -65,7 +82,7 @@ struct file *tidefs_claim_ordinary_member(u32 fd, u64 *bytes)
 	 * or media through any other privileged control plane while held.
 	 */
 	mutex_lock(&held->bd_disk->open_mutex);
-	if (held->bd_writers >= 0) {
+	if (held->bd_writers >= 0 || held->bd_holder != &tidefs_ordinary_holder) {
 		pr_err("ordinary member: Linux did not exclude write opens\n");
 		mutex_unlock(&held->bd_disk->open_mutex);
 		goto fail_member;
@@ -96,7 +113,25 @@ ssize_t tidefs_read_ordinary_member(struct file *member, u64 at, void *out, size
 {
 	loff_t pos = at;
 
-	if (at > LLONG_MAX)
+	if (len > MAX_RW_COUNT || at > S64_MAX - len)
 		return -EINVAL;
 	return kernel_read(member, out, len, &pos);
+}
+
+ssize_t tidefs_write_ordinary_member(struct file *member, u64 at, const void *buf, size_t len)
+{
+	loff_t pos = at;
+
+	if (!(member->f_mode & FMODE_WRITE))
+		return -EROFS;
+	if (len > MAX_RW_COUNT || at > S64_MAX - len)
+		return -EINVAL;
+	return kernel_write(member, buf, len, &pos);
+}
+
+int tidefs_sync_ordinary_member(struct file *member)
+{
+	if (!(member->f_mode & FMODE_WRITE))
+		return -EROFS;
+	return vfs_fsync(member, 1);
 }

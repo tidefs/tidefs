@@ -120,6 +120,10 @@ impl Index {
         false
     }
 
+    pub(super) fn contains(&self, key: [u8; 32]) -> bool {
+        self.last(key).is_some()
+    }
+
     fn last(&self, key: [u8; 32]) -> Option<&Entry> {
         let n = self.0.partition_point(|entry| entry.key <= key);
         let hit = self.0.get(n.checked_sub(1)?)?;
@@ -349,11 +353,20 @@ pub(super) struct Verified {
 struct State {
     member: Member,
     graph: Verified,
+    writer: Option<Writer>,
+}
+
+struct Writer {
+    base: super::ordinary_receipt::WriteBase,
+    written: Option<u64>,
+    shadow: KVVec<u8>,
+    fenced: bool,
 }
 
 struct Admission<'a> {
     member: &'a Member,
-    result: Option<Result<Verified>>,
+    write: bool,
+    result: Option<Result<(Verified, Option<super::ordinary_receipt::WriteBase>)>>,
 }
 
 unsafe extern "C" fn admit(raw: *mut c_void) {
@@ -361,10 +374,45 @@ unsafe extern "C" fn admit(raw: *mut c_void) {
     // the synchronous C worker join. Only this worker accesses the job
     // until the join. The shared Member lends only positioned read I/O.
     let job = unsafe { &mut *raw.cast::<Admission<'_>>() };
-    job.result = Some(open(job.member));
+    job.result = Some(open(job.member, job.write));
 }
 
 impl State {
+    fn write(&mut self, byte: u64, data: &[u8; BLOCK as usize]) -> Result<()> {
+        let writer = self.writer.as_mut().ok_or(code::EROFS)?;
+        if writer.fenced {
+            return Err(code::EIO);
+        }
+        if writer.written.is_some() {
+            return Err(code::ENOSPC);
+        }
+        let mut started = false;
+        let result = super::ordinary_publish::advance(
+            &mut self.member,
+            &writer.base,
+            &self.graph.volume,
+            byte,
+            data,
+            &mut started,
+        );
+        if result.is_err() && started {
+            writer.fenced = true;
+        }
+        result?;
+        writer.shadow.as_mut_slice().copy_from_slice(data);
+        writer.written = Some(byte);
+        Ok(())
+    }
+
+    fn flush(&self) -> Result<()> {
+        if self.writer.as_ref().is_some_and(|writer| writer.fenced) {
+            return Err(code::EIO);
+        }
+        // Every successful write includes both publication barriers. This
+        // worker runs in request order and has no unacknowledged writes.
+        Ok(())
+    }
+
     fn read(&self, byte: u64, out: &mut [u8; BLOCK as usize]) -> Result<()> {
         let bytes = u64::from(BLOCK);
         if byte % bytes != 0
@@ -373,6 +421,15 @@ impl State {
                 .is_none_or(|end| end > self.graph.volume.capacity)
         {
             return Err(code::EINVAL);
+        }
+        if let Some(writer) = &self.writer {
+            if writer.fenced {
+                return Err(code::EIO);
+            }
+            if writer.written == Some(byte) {
+                out.copy_from_slice(writer.shadow.as_slice());
+                return Ok(());
+            }
         }
         let n = self
             .graph
@@ -404,7 +461,12 @@ unsafe extern "C" {
         state: *mut c_void,
         run: unsafe extern "C" fn(*mut c_void),
     );
-    fn tidefs_ro_disk_add(state: *mut c_void, bytes: u64, physical: u32) -> *mut c_void;
+    fn tidefs_ordinary_disk_add(
+        state: *mut c_void,
+        bytes: u64,
+        physical: u32,
+        write: bool,
+    ) -> *mut c_void;
     fn tidefs_rw_disk_del(disk: *mut c_void);
 }
 
@@ -414,10 +476,11 @@ pub(crate) struct Disk {
 }
 impl Disk {
     #[inline(never)] // Keep registration separate from legacy module init.
-    pub(crate) fn load(fd: u32) -> Result<Self> {
-        let member = Member::claim(fd)?;
+    pub(crate) fn load(fd: u32, write: bool) -> Result<Self> {
+        let member = Member::claim(fd, write)?;
         let mut job = Admission {
             member: &member,
+            write,
             result: None,
         };
         // SAFETY: C lends the job to a single worker and joins it before
@@ -429,12 +492,29 @@ impl Disk {
                 admit,
             )
         };
-        let graph = job.result.ok_or(code::EIO)??;
+        let (graph, write_base) = job.result.ok_or(code::EIO)??;
+        let writer = match write_base {
+            Some(base) => Some(Writer {
+                base,
+                written: None,
+                shadow: KVVec::from_elem(0, BLOCK as usize, GFP_KERNEL)?,
+                fenced: false,
+            }),
+            None if write => return Err(code::EIO),
+            None => None,
+        };
         let (bytes, physical) = (graph.volume.capacity, graph.volume.physical);
-        let mut state = KBox::new(State { member, graph }, GFP_KERNEL)?;
+        let mut state = KBox::new(
+            State {
+                member,
+                graph,
+                writer,
+            },
+            GFP_KERNEL,
+        )?;
         let raw = (&mut *state as *mut State).cast();
         // SAFETY: Box allocation remains stable until C drains the workqueue.
-        let disk = from_err_ptr(unsafe { tidefs_ro_disk_add(raw, bytes, physical) })?;
+        let disk = from_err_ptr(unsafe { tidefs_ordinary_disk_add(raw, bytes, physical, write) })?;
         Ok(Self {
             disk: NonNull::new(disk).ok_or(code::EIO)?,
             _state: state,
@@ -449,15 +529,20 @@ impl Drop for Disk {
 }
 
 #[no_mangle]
-unsafe extern "C" fn tidefs_ordinary_read(
-    state: *const c_void,
+unsafe extern "C" fn tidefs_ordinary_operate(
+    state: *mut c_void,
+    op: u32,
     byte: u64,
-    out: *mut [u8; BLOCK as usize],
+    buf: *mut [u8; BLOCK as usize],
 ) -> i32 {
-    // SAFETY: C lends the live state and its disjoint sector buffer only
-    // from the ordered queue. Upper I/O cannot recurse into this lower bdev.
-    let (state, out) = unsafe { (&*state.cast::<State>(), &mut *out) };
-    state
-        .read(byte, out)
-        .map_or_else(|_| code::EIO.to_errno(), |()| 0)
+    // SAFETY: the ordered worker lends the live state and its disjoint
+    // sector buffer uniquely. No lower bio uses this upper disk.
+    let (state, buf) = unsafe { (&mut *state.cast::<State>(), &mut *buf) };
+    match op {
+        0 => state.read(byte, buf),
+        1 => state.write(byte, buf),
+        2 => state.flush(),
+        _ => Err(unsupported()),
+    }
+    .map_or_else(|e| e.to_errno(), |()| 0)
 }

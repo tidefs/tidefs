@@ -30,6 +30,7 @@ struct tidefs_rw_disk {
 	struct workqueue_struct *workqueue;
 	void *state;
 	bool read_only;
+	bool ordinary;
 	u8 buffer[TIDEFS_SECTOR];
 };
 
@@ -51,9 +52,9 @@ void tidefs_rw_release(struct file *file);
 int tidefs_rw_sync(struct file *file);
 int tidefs_rw_transfer(struct file *file, u64 offset, u8 *bytes, size_t count, bool write);
 struct tidefs_rw_disk *tidefs_rw_disk_add(void *state, u64 capacity);
-struct tidefs_rw_disk *tidefs_ro_disk_add(void *state, u64 capacity, u32 physical);
+struct tidefs_rw_disk *tidefs_ordinary_disk_add(void *state, u64 capacity, u32 physical, bool write);
 void tidefs_rw_disk_del(struct tidefs_rw_disk *rw);
-int tidefs_ordinary_read(const void *state, u64 offset, u8 *bytes);
+int tidefs_ordinary_operate(void *state, unsigned int op, u64 offset, u8 *bytes);
 int tidefs_rw_operate(void *state, unsigned int op, u64 offset, u8 *bytes);
 
 bool tidefs_rw_requested(void)
@@ -212,6 +213,13 @@ static bool tidefs_copy(struct request *rq, u8 *buf, bool gather)
 	return done == TIDEFS_SECTOR;
 }
 
+static int tidefs_operate(struct tidefs_rw_disk *rw, unsigned int op, u64 offset)
+{
+	if (rw->ordinary)
+		return tidefs_ordinary_operate(rw->state, op, offset, rw->buffer);
+	return tidefs_rw_operate(rw->state, op, offset, rw->buffer);
+}
+
 static void tidefs_rw_run(struct work_struct *work)
 {
 	struct tidefs_rw_request *req = container_of(work, struct tidefs_rw_request, work);
@@ -233,11 +241,11 @@ static void tidefs_rw_run(struct work_struct *work)
 		err = -EINVAL;
 		if (blk_rq_bytes(rq) != TIDEFS_SECTOR || sector > U64_MAX / 512)
 			goto done;
-		err = tidefs_ordinary_read(rw->state, sector * 512, rw->buffer);
+		err = tidefs_operate(rw, 0, sector * 512);
 		if (!err && !tidefs_copy(rq, rw->buffer, false))
 			err = -EIO;
 	} else if (req_op(rq) == REQ_OP_FLUSH) {
-		err = tidefs_rw_operate(rw->state, 2, 0, rw->buffer);
+		err = tidefs_operate(rw, 2, 0);
 	} else if (blk_rq_bytes(rq) == TIDEFS_SECTOR &&
 		   (req_op(rq) == REQ_OP_READ || req_op(rq) == REQ_OP_WRITE)) {
 		bool write = req_op(rq) == REQ_OP_WRITE;
@@ -248,7 +256,7 @@ static void tidefs_rw_run(struct work_struct *work)
 			goto done;
 		}
 		if (rq->cmd_flags & REQ_PREFLUSH) {
-			err = tidefs_rw_operate(rw->state, 2, 0, rw->buffer);
+			err = tidefs_operate(rw, 2, 0);
 			if (err)
 				goto done;
 		}
@@ -257,7 +265,7 @@ static void tidefs_rw_run(struct work_struct *work)
 			goto done;
 		}
 		/* Every acknowledged write is stable, including requests with FUA. */
-		err = tidefs_rw_operate(rw->state, write, sector * 512, rw->buffer);
+		err = tidefs_operate(rw, write, sector * 512);
 		if (!err && !write && !tidefs_copy(rq, rw->buffer, false))
 			err = -EIO;
 	}
@@ -309,7 +317,8 @@ static int tidefs_rw_ioctl(struct block_device *bdev, blk_mode_t mode,
 {
 	struct tidefs_checkpoint_job job;
 
-	if (cmd != TIDEFS_IOC_CHECKPOINT)
+	if (((struct tidefs_rw_disk *)bdev->bd_disk->queue->queuedata)->ordinary ||
+	    cmd != TIDEFS_IOC_CHECKPOINT)
 		return -ENOTTY;
 	if (arg)
 		return -EINVAL;
@@ -361,7 +370,7 @@ static const struct blk_mq_ops tidefs_rw_mq_ops = {
 };
 
 static struct tidefs_rw_disk *tidefs_disk_add(void *state, u64 capacity,
-					    u32 physical, bool read_only)
+					    u32 physical, bool read_only, bool ordinary)
 {
 	struct queue_limits limits = {
 		.logical_block_size = TIDEFS_SECTOR,
@@ -377,7 +386,8 @@ static struct tidefs_rw_disk *tidefs_disk_add(void *state, u64 capacity,
 		return ERR_PTR(-ENOMEM);
 	rw->state = state;
 	rw->read_only = read_only;
-	rw->workqueue = alloc_ordered_workqueue(read_only ? "tidefs-ordinary" : "tidefs-canonical",
+	rw->ordinary = ordinary;
+	rw->workqueue = alloc_ordered_workqueue(ordinary ? "tidefs-ordinary" : "tidefs-canonical",
 					       WQ_MEM_RECLAIM);
 	if (!rw->workqueue) {
 		err = -ENOMEM;
@@ -418,12 +428,12 @@ alloc_failed:
 
 struct tidefs_rw_disk *tidefs_rw_disk_add(void *state, u64 capacity)
 {
-	return tidefs_disk_add(state, capacity, TIDEFS_SECTOR, false);
+	return tidefs_disk_add(state, capacity, TIDEFS_SECTOR, false, false);
 }
 
-struct tidefs_rw_disk *tidefs_ro_disk_add(void *state, u64 capacity, u32 physical)
+struct tidefs_rw_disk *tidefs_ordinary_disk_add(void *state, u64 capacity, u32 physical, bool write)
 {
-	return tidefs_disk_add(state, capacity, physical, true);
+	return tidefs_disk_add(state, capacity, physical, !write, true);
 }
 
 void tidefs_rw_disk_del(struct tidefs_rw_disk *rw)

@@ -53,6 +53,14 @@ pub(crate) struct Choice {
 impl Choice {
     pub(crate) const EMPTY: Self = Self { generation: 0, receipt: None };
 
+    pub(crate) fn successor(self, receipt: Option<ReceiptBirth>) -> Option<Self> {
+        Some(Self { generation: self.generation.checked_add(1)?, receipt })
+    }
+
+    pub(crate) const fn first_normal(self) -> usize {
+        (self.generation & 1) as usize
+    }
+
     pub(crate) fn encode(self, id: BlockStoreIdentity) -> [u8; LEN] {
         let mut bytes = [0; LEN];
         bytes[..8].copy_from_slice(&self.generation.to_le_bytes());

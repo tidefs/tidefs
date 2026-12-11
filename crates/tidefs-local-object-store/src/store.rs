@@ -264,11 +264,7 @@ enum BlockFormatHeaderState {
     Current(BlockFormatHeader),
 }
 
-/// Raw append bytes available to Data, excluding the metadata and recovery
-/// reserve. Data admission, statfs, and checkpoint scheduling share this bound.
-pub(crate) fn data_append_credit(capacity: u64, remaining: u64) -> u64 {
-    remaining.saturating_sub((capacity / 32).min(8 * 1024 * 1024))
-}
+pub(crate) use raw_span_wire::data_append_credit;
 
 /// Offset where the pool commit-record region ends and the object-store
 /// data region begins.  The commit-record region occupies bytes
@@ -14277,10 +14273,6 @@ pub(crate) fn payload_len_u64(actual: usize, max: u64) -> Result<u64> {
     u64::try_from(actual).map_err(|_| StoreError::PayloadTooLarge { len: u64::MAX, max })
 }
 
-pub(crate) fn write_u16(dst: &mut [u8], value: u16) {
-    dst.copy_from_slice(&value.to_le_bytes());
-}
-
 pub(crate) fn write_u64(dst: &mut [u8], value: u64) {
     dst.copy_from_slice(&value.to_le_bytes());
 }
@@ -14337,23 +14329,16 @@ impl IntegrityTrailerV2 {
 
 /// Encode an `IntegrityTrailerV2` into a 112-byte buffer.
 pub fn encode_integrity_trailer_v2(trailer: &IntegrityTrailerV2) -> [u8; INTEGRITY_TRAILER_V2_LEN] {
-    let mut out = [0_u8; INTEGRITY_TRAILER_V2_LEN];
-    out[0..8].copy_from_slice(&INTEGRITY_TRAILER_V2_MAGIC_BYTES);
-    write_u16(&mut out[8..10], trailer.format_version);
-    write_u16(&mut out[10..12], trailer.digest_suite);
-    write_u16(
-        &mut out[12..14],
-        u16::try_from(INTEGRITY_TRAILER_V2_LEN).expect("INTEGRITY_TRAILER_V2_LEN fits in u16"),
-    );
-    write_u16(&mut out[14..16], 0); // reserved
-    out[16..48].copy_from_slice(&trailer.payload_digest.as_bytes32());
-    out[48..80].copy_from_slice(&trailer.record_digest.as_bytes32());
-    out[80] = trailer.shard_count;
-    out[81] = trailer.shard_index;
-    out[82] = trailer.ec_k;
-    out[83] = trailer.ec_m;
-    // bytes 84..112 are zero (reserved)
-    out
+    record_wire::encode_trailer(&record_wire::Trailer {
+        format_version: trailer.format_version,
+        digest_suite: trailer.digest_suite,
+        payload_digest: trailer.payload_digest.as_bytes32(),
+        record_digest: trailer.record_digest.as_bytes32(),
+        shard_count: trailer.shard_count,
+        shard_index: trailer.shard_index,
+        ec_k: trailer.ec_k,
+        ec_m: trailer.ec_m,
+    })
 }
 
 /// Decode an `IntegrityTrailerV2` from a 112-byte buffer.

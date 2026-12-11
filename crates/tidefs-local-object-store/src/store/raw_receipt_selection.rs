@@ -34,9 +34,8 @@ impl PreparedActivation {
         write: RawPositionedIo,
     ) -> Result<Self> {
         predecessor.verify_checkpoint_predecessor(file, path)?;
-        let generation = predecessor.choice.generation.checked_add(1)
+        let next = predecessor.choice.successor(receipt)
             .ok_or_else(|| invalid("raw receipt selector generation exhausted"))?;
-        let next = Choice { generation, receipt };
         Selection::write_choice(file, path, WITNESS, &next.encode(predecessor.id), write)?;
         Ok(Self { predecessor, next })
     }
@@ -48,7 +47,7 @@ impl PreparedActivation {
     fn execute(self, file: &File, path: &Path, prepared_barrier: bool) -> Result<VerifiedActivation> {
         let predecessor = self.predecessor;
         let bytes = self.next.encode(predecessor.id);
-        let first = (self.next.generation & 1) as usize;
+        let first = self.next.first_normal();
         if prepared_barrier {
             // Until this point the witness was not allowed to publish on
             // its own. It now covers a joint tear of the two live writes.
@@ -340,7 +339,7 @@ mod tests {
         let receipt = ReceiptBirth { sequence: 24, digest: [0x24; 32] };
         Selection::initialize(file, path, id).unwrap();
         let next = Choice { generation: 1, receipt: Some(receipt) };
-        let first = (next.generation & 1) as usize;
+        let first = next.first_normal();
         Selection::write_copy(file, path, first, &next.encode(id)).unwrap();
         Selection::write_copy(file, path, first ^ 1, &next.encode(id)).unwrap();
         file.write_all_at(&[0; LEN], OFFSETS[first]).unwrap();

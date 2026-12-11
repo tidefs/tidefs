@@ -14,12 +14,13 @@ pub(super) fn resolve(
     name: &str,
     device: [u8; 16],
     frontier: u64,
-) -> Result<Dataset> {
+    write: bool,
+) -> Result<(usize, Dataset)> {
     let root = Root::decode(bytes).map_err(|reason| {
         pr_err!("ordinary member: {}\n", reason);
         dirty()
     })?;
-    if root.replica.is_some() {
+    if root.replica.is_some() || (write && !root.properties.is_empty()) {
         return Err(unsupported());
     }
     if let Some(raw) = root.member_frontiers.get(..24) {
@@ -34,6 +35,7 @@ pub(super) fn resolve(
         if previous.is_some_and(|p| p >= row.id)
             || !matches!(row.kind, 1..=3)
             || (row.kind != 1 && row.reserved != 0)
+            || (write && row.reserved != 0)
         {
             return Err(dirty());
         }
@@ -56,6 +58,20 @@ pub(super) fn resolve(
             return Err(dirty());
         }
         previous = Some(row.path);
+        // The bounded writer does not yet resolve inherited properties.
+        // Unrelated properties on another dataset are not its authority.
+        if write
+            && (row.path == name
+                || name
+                    .strip_prefix(row.path)
+                    .is_some_and(|tail| tail.starts_with('/')))
+            && (!row.properties.is_empty()
+                || row.flags & 1 != 0
+                || row.sync != 0
+                || row.lifecycle != 0)
+        {
+            return Err(unsupported());
+        }
         let (index, typed) = by_id(&root, row.id).ok_or(dirty())?;
         if typed.kind != row.kind || core::mem::replace(&mut seen[index], true) {
             return Err(dirty());
@@ -67,7 +83,7 @@ pub(super) fn resolve(
                 pr_info!("ordinary member: selected catalog entry is not an active volume\n");
                 Err(unsupported())
             } else {
-                Ok(typed)
+                Ok((index, typed))
             });
         }
     }

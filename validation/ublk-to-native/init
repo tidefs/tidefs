@@ -98,7 +98,7 @@ ordinary-receipt-*)
     exit 0;;
 esac
 case "$mode" in
-ordinary-native-write|ordinary-native-write-reopen)
+ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen)
     export HOME=/root
     export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$(printf '%064d' 1)
     target=ordinary/volume
@@ -144,7 +144,11 @@ ordinary-native-write|ordinary-native-write-reopen)
         exec 8<>/dev/vda
         exec 9</dev/vda
         if $bb insmod /block.ko ordinary_member_fd=9 "ordinary_target=$target" "$nativemode" >/refusal 2>&1; then exit 70; fi
-        $bb grep -F 'Device or resource busy' /refusal
+        if ! $bb grep -F 'Device or resource busy' /refusal; then
+            $bb cat /refusal
+            $bb dmesg | $bb tail -30
+            exit 73
+        fi
         [ ! -e /sys/class/block/tidefs ] && [ ! -e /sys/module/tidefs_block_kmod ]
         exec 8<&-
         exec 9<&-
@@ -166,6 +170,10 @@ ordinary-native-write|ordinary-native-write-reopen)
     else
         [ "$($bb cat /sys/class/block/tidefs/ro)" = 0 ]
         indexed-cost ordinary-overwrite /dev/tidefs
+        if [ "$mode" = ordinary-native-write-cut ]; then
+            echo M3B:ordinary-native-write-flush-acked
+            while :; do $bb sleep 60; done
+        fi
         indexed-cost ordinary-verify-written /dev/tidefs
         echo M3B:ordinary-native-write-flush-acked
     fi

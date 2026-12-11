@@ -9,6 +9,8 @@ pub(crate) const BINDING_BYTES: usize = 16 + 32 * 3;
 const ROW_BYTES: usize = 16 + 1 + 8 + 32 + 32 + 8;
 
 pub(crate) struct Root<'a> {
+    #[allow(dead_code)] // Read by the bounded native writer.
+    version: u16,
     pub(crate) generation: u64,
     pub(crate) catalog: &'a [u8],
     pub(crate) properties: &'a [u8],
@@ -68,6 +70,7 @@ impl<'a> Root<'a> {
             0
         };
         let root = Self {
+            version,
             generation,
             catalog: take(&mut rest, catalog_len)?,
             properties: take(&mut rest, props_len)?,
@@ -105,8 +108,34 @@ impl<'a> Root<'a> {
             self.dataset_roots.get(at..at.checked_add(ROW_BYTES)?)?,
         ))
     }
+
+    /// Compute the two fixed offsets for a same-shape singleton update.
+    /// A caller must first check the exact predecessor and catalog access.
+    #[allow(dead_code)] // Used by the bounded native writer.
+    pub(crate) fn singleton_volume_offsets(&self, index: usize) -> Option<(usize, usize)> {
+        if self.replica.is_some()
+            || self.member_frontiers.len() != 24
+            || self.dataset(index)?.kind != 2
+        {
+            return None;
+        }
+        let prefix: usize = if self.version == POOL_ROOT_VERSION {
+            39
+        } else {
+            43
+        };
+        let start = prefix
+            .checked_add(self.catalog.len())?
+            .checked_add(self.properties.len())?;
+        let row = start.checked_add(index.checked_mul(ROW_BYTES)?)?;
+        let frontier = start
+            .checked_add(self.dataset_roots.len())?
+            .checked_add(self.reclaim_cursors.len())?;
+        Some((row, frontier))
+    }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Dataset {
     pub(crate) id: [u8; 16],
     pub(crate) kind: u8,
@@ -117,6 +146,20 @@ pub(crate) struct Dataset {
 }
 
 impl Dataset {
+    #[allow(dead_code)] // Used by the bounded native writer.
+    pub(crate) const LEN: usize = ROW_BYTES;
+
+    pub(crate) fn encode(self) -> [u8; ROW_BYTES] {
+        let mut row = [0; ROW_BYTES];
+        row[..16].copy_from_slice(&self.id);
+        row[16] = self.kind;
+        row[17..25].copy_from_slice(&self.generation.to_le_bytes());
+        row[25..57].copy_from_slice(&self.key);
+        row[57..89].copy_from_slice(&self.digest);
+        row[89..97].copy_from_slice(&self.reserved.to_le_bytes());
+        row
+    }
+
     fn decode(row: &[u8]) -> Self {
         Self {
             id: row[..16].try_into().unwrap(),

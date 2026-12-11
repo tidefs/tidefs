@@ -330,7 +330,7 @@ unsafe extern "C" fn tidefs_block_ioctl(
 impl kernel::Module for TidefsBlockModule {
     fn init(_module: &'static ThisModule) -> Result<Self> {
         let ordinary_fd = *module_parameters::ordinary_member_fd.value();
-        if ordinary_fd != -1 || !ordinary_member::target().is_empty() {
+        if ordinary_fd != -1 || !ordinary_member::target().is_empty() || ordinary_member::write_requested() {
             // SAFETY: module configuration is immutable after parameter parsing.
             let cluster = unsafe { matches!(BLOCK_CLUSTER_NODE_ID, Some(_)) || matches!(BLOCK_TRANSPORT_CARRIER, Some(_)) };
             if ordinary_fd < 0 || cluster || canonical_volume::writable::requested()
@@ -341,7 +341,7 @@ impl kernel::Module for TidefsBlockModule {
             {
                 return Err(code::EINVAL);
             }
-            let disk = ordinary_member::Disk::load(ordinary_fd as u32)?;
+            let disk = ordinary_member::Disk::load(ordinary_fd as u32, ordinary_member::write_requested())?;
             return Ok(Self {
                 _cluster_node_id: None,
                 _pool_core: None,

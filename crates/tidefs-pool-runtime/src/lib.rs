@@ -45,6 +45,7 @@ pub use replicated_volume::{CommittedVolumeWrite, PublishedVolumeWrite};
 use blake3;
 mod pool_root_wire;
 use pool_root_wire::{POOL_ROOT_MAGIC, POOL_ROOT_VERSION, POOL_ROOT_VERSION_RECLAIM};
+mod volume_keys_wire;
 mod volume_root_wire;
 mod volume_map_wire;
 use volume_root_wire::PAYLOAD_LEN as VOLUME_ROOT_PAYLOAD_LEN;
@@ -5296,13 +5297,7 @@ fn semantic_root_key(
     generation: u64,
     digest: [u8; 32],
 ) -> ObjectKey {
-    let mut bytes = Vec::with_capacity(80);
-    bytes.extend_from_slice(b"tidefs:semantic-root:v1\0");
-    bytes.extend_from_slice(id.as_bytes());
-    bytes.push(kind as u8);
-    bytes.extend_from_slice(&generation.to_le_bytes());
-    bytes.extend_from_slice(&digest);
-    ObjectKey::from_name(bytes)
+    volume_keys_wire::semantic(id.as_bytes(), kind as u8, generation, &digest, |name| ObjectKey::from_name(name))
 }
 
 fn volume_chunk_key(
@@ -5312,20 +5307,7 @@ fn volume_chunk_key(
     part: u16,
     digest: [u8; 32],
 ) -> ObjectKey {
-    let mut bytes = Vec::with_capacity(96);
-    bytes.extend_from_slice(if part == 0 {
-        b"tidefs:volume-chunk:v1\0"
-    } else {
-        b"tidefs:volume-chunk:v2\0"
-    });
-    bytes.extend_from_slice(id.as_bytes());
-    bytes.extend_from_slice(&chunk_index.to_le_bytes());
-    bytes.extend_from_slice(&generation.to_le_bytes());
-    if part != 0 {
-        bytes.extend_from_slice(&part.to_le_bytes());
-    }
-    bytes.extend_from_slice(&digest);
-    ObjectKey::from_name(bytes)
+    volume_keys_wire::chunk(id.as_bytes(), chunk_index, generation, part, &digest, |name| ObjectKey::from_name(name))
 }
 
 fn filesystem_reclaim_index_key(id: DatasetId, digest: &[u8; 32]) -> ObjectKey {
@@ -5350,12 +5332,7 @@ fn append_reclaim_update<'a>(
 }
 
 fn volume_map_node_key(id: DatasetId, level: u8, digest: [u8; 32]) -> ObjectKey {
-    let mut bytes = Vec::with_capacity(80);
-    bytes.extend_from_slice(b"tidefs:volume-map-node:v1\0");
-    bytes.extend_from_slice(id.as_bytes());
-    bytes.push(level);
-    bytes.extend_from_slice(&digest);
-    ObjectKey::from_name(bytes)
+    volume_keys_wire::node(id.as_bytes(), level, &digest, |name| ObjectKey::from_name(name))
 }
 
 fn volume_reclaim_plan_key(
@@ -5418,14 +5395,7 @@ fn prepare_volume_leaf(
     }
     let bytes = volume_ranges::encode(spans);
     let digest = *blake3::hash(&bytes).as_bytes();
-    let object_key = ObjectKey::from_name(
-        [
-            b"tidefs:volume-spans:v1\0".as_slice(),
-            id.as_bytes(),
-            &digest,
-        ]
-        .concat(),
-    );
+    let object_key = volume_keys_wire::leaf(id.as_bytes(), &digest, |name| ObjectKey::from_name(name));
     objects.push((object_key, bytes));
     Some(ImmutableObjectRef { object_key, digest })
 }
@@ -5992,13 +5962,14 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
     bytes.extend_from_slice(&catalog);
     bytes.extend_from_slice(&properties);
     for reference in root.dataset_roots.values() {
-        bytes.extend_from_slice(reference.dataset_id.as_bytes());
-        bytes.push(reference.kind as u8);
-        bytes.extend_from_slice(&reference.semantic_generation.to_le_bytes());
-        bytes.extend_from_slice(reference.object_key.as_bytes());
-        bytes.extend_from_slice(&reference.digest);
-        let reserved = root.file_reservations.bytes.get(&reference.dataset_id).copied().unwrap_or(0);
-        bytes.extend_from_slice(&reserved.to_le_bytes());
+        bytes.extend_from_slice(&pool_root_wire::Dataset {
+            id: *reference.dataset_id.as_bytes(),
+            kind: reference.kind as u8,
+            generation: reference.semantic_generation,
+            key: *reference.object_key.as_bytes(),
+            digest: reference.digest,
+            reserved: root.file_reservations.bytes.get(&reference.dataset_id).copied().unwrap_or(0),
+        }.encode());
     }
     for cursor in &root.volume_reclaim_cursors {
         bytes.extend_from_slice(cursor.plan.object_key.as_bytes());

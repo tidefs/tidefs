@@ -49,7 +49,7 @@ impl Span {
         Self {
             start,
             count: end - start,
-            offset: self.offset + (start - self.start),
+            offset: volume_map_wire::Span::slice_offset(self.offset, self.start, start),
             ..self
         }
     }

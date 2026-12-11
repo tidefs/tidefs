@@ -27,12 +27,16 @@ mod catalog_wire;
 mod ordinary_catalog;
 #[path = "ordinary_checkpoint.rs"]
 mod ordinary_checkpoint;
+#[path = "ordinary_publish.rs"]
+mod ordinary_publish;
 #[path = "ordinary_receipt.rs"]
 mod ordinary_receipt;
 #[path = "ordinary_root.rs"]
 mod ordinary_root;
 #[path = "ordinary_volume.rs"]
 mod ordinary_volume;
+#[path = "ordinary_write_graph.rs"]
+mod ordinary_write_graph;
 #[path = "../../tidefs-local-object-store/src/placement_receipt_wire.rs"]
 mod placement_receipt_wire;
 #[path = "../../tidefs-local-object-store/src/pool_keys_wire.rs"]
@@ -51,6 +55,9 @@ mod raw_span_wire;
 mod record_wire;
 #[path = "../../tidefs-placement-planner/src/replay_seal_wire.rs"]
 mod replay_seal_wire;
+#[path = "../../tidefs-pool-runtime/src/volume_keys_wire.rs"]
+#[allow(dead_code)]
+mod volume_keys_wire;
 #[path = "../../tidefs-pool-runtime/src/volume_map_wire.rs"]
 mod volume_map_wire;
 #[allow(dead_code)]
@@ -63,8 +70,16 @@ use label_wire::{features, PoolLabelV1, PoolRedundancyPolicy, PoolState, POOL_LA
 use raw_receipt_wire::BlockStoreIdentity;
 
 unsafe extern "C" {
+    fn tidefs_block_ordinary_write() -> bool;
     fn tidefs_block_ordinary_target() -> *const core::ffi::c_char;
-    fn tidefs_claim_ordinary_member(fd: u32, bytes: *mut u64) -> *mut c_void;
+    fn tidefs_claim_ordinary_member(fd: u32, bytes: *mut u64, write: bool) -> *mut c_void;
+    fn tidefs_write_ordinary_member(
+        file: *mut c_void,
+        at: u64,
+        buf: *const u8,
+        len: usize,
+    ) -> isize;
+    fn tidefs_sync_ordinary_member(file: *mut c_void) -> i32;
     fn tidefs_release_ordinary_member(file: *mut c_void);
     fn tidefs_read_ordinary_member(file: *mut c_void, at: u64, out: *mut u8, len: usize) -> isize;
 }
@@ -82,14 +97,41 @@ impl Drop for Member {
 }
 
 impl Member {
-    fn claim(fd: u32) -> Result<Self> {
+    fn claim(fd: u32, write: bool) -> Result<Self> {
         let mut bytes = 0;
         // SAFETY: valid mutable out parameter; C performs the fd lookup in the caller.
-        let file = from_err_ptr(unsafe { tidefs_claim_ordinary_member(fd, &mut bytes) })?;
+        let file = from_err_ptr(unsafe { tidefs_claim_ordinary_member(fd, &mut bytes, write) })?;
         Ok(Self {
             file: NonNull::new(file).ok_or(code::EIO)?,
             bytes,
         })
+    }
+
+    fn write_exact(&mut self, at: u64, buf: &[u8]) -> Result<()> {
+        if at
+            .checked_add(buf.len() as u64)
+            .is_none_or(|end| end > self.bytes)
+        {
+            return Err(code::EIO);
+        }
+        // SAFETY: only the ordered owner lends a live claimed file and this
+        // immutable, bounded slice. Short writes are never retried here.
+        let n = unsafe {
+            tidefs_write_ordinary_member(self.file.as_ptr(), at, buf.as_ptr(), buf.len())
+        };
+        if n != buf.len() as isize {
+            return Err(code::EIO);
+        }
+        Ok(())
+    }
+
+    fn sync(&mut self) -> Result<()> {
+        // SAFETY: the unique claim survives this synchronous call.
+        let n = unsafe { tidefs_sync_ordinary_member(self.file.as_ptr()) };
+        if n != 0 {
+            return Err(code::EIO);
+        }
+        Ok(())
     }
 
     fn read_exact(&self, at: u64, out: &mut [u8]) -> Result<()> {
@@ -152,6 +194,11 @@ fn clean_label(bytes: &[u8], capacity: u64) -> Result<PoolLabelV1> {
     Ok(label)
 }
 
+pub(super) fn write_requested() -> bool {
+    // SAFETY: immutable after module parameter parsing.
+    unsafe { tidefs_block_ordinary_write() }
+}
+
 pub(super) fn target() -> &'static kernel::str::CStr {
     // SAFETY: module parameters are immutable after parsing. C owns the
     // static NUL-terminated buffer and holds it for the life of the module.
@@ -159,7 +206,13 @@ pub(super) fn target() -> &'static kernel::str::CStr {
 }
 
 #[inline(never)]
-fn open(member: &Member) -> Result<ordinary_volume::Verified> {
+fn open(
+    member: &Member,
+    write: bool,
+) -> Result<(
+    ordinary_volume::Verified,
+    Option<ordinary_receipt::WriteBase>,
+)> {
     let target = core::str::from_utf8(target().to_bytes()).map_err(|_| code::EINVAL)?;
     let (pool, name) = target.split_once('/').ok_or(code::EINVAL)?;
     if pool.is_empty() || pool.len() > 63 || name.contains('@') {
@@ -208,5 +261,6 @@ fn open(member: &Member) -> Result<ordinary_volume::Verified> {
         id,
         label.topology_generation.max(1),
         name,
+        write,
     )
 }

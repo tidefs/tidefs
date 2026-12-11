@@ -27,7 +27,7 @@ pub(super) fn corrupt(at: u64, reason: &str) -> Error {
 // ordinary admission cannot afford a nested prefix clone in its deepest scan
 // frame. These sequential passes produce the same wire digest.
 #[inline(never)]
-fn production_payload_digest(record: Header, payload: &[u8]) -> [u8; 32] {
+pub(super) fn production_payload_digest(record: Header, payload: &[u8]) -> [u8; 32] {
     let context = match record.kind {
         RecordKind::Put => record_wire::DOMAIN_CONTEXT_PUT_RECORD,
         RecordKind::Delete | RecordKind::Retire => record_wire::DOMAIN_CONTEXT_DELETE_RECORD,
@@ -39,7 +39,7 @@ fn production_payload_digest(record: Header, payload: &[u8]) -> [u8; 32] {
 }
 
 #[inline(never)]
-fn production_record_digest(
+pub(super) fn production_record_digest(
     record: Header,
     payload_digest: [u8; 32],
     header: &[u8; RECORD_HEADER_LEN],
@@ -58,7 +58,7 @@ fn production_record_digest(
 
 // The caller reads these bytes from the checked offsets on the held member.
 #[inline(never)]
-fn verify_record(
+pub(super) fn verify_record(
     member: &Member,
     record: Header,
     header: &[u8; RECORD_HEADER_LEN],
@@ -98,7 +98,7 @@ fn verify_record(
     Ok(())
 }
 
-fn read_receipt_choice(member: &Member, id: BlockStoreIdentity) -> Result<ReceiptBirth> {
+fn read_receipt_choice(member: &Member, id: BlockStoreIdentity, write: bool) -> Result<Choice> {
     let mut copies = [None; 3];
     let mut raw = [0; raw_receipt_wire::LEN];
     for (offset, copy) in raw_receipt_wire::OFFSETS.into_iter().zip(&mut copies) {
@@ -107,19 +107,54 @@ fn read_receipt_choice(member: &Member, id: BlockStoreIdentity) -> Result<Receip
     }
     let choice = raw_receipt_wire::select(copies)
         .map_err(|_| corrupt(raw_receipt_wire::OFFSETS[0], "no consistent receipt choice"))?;
-    choice
-        .receipt
-        .ok_or_else(|| corrupt(raw_receipt_wire::OFFSETS[0], "no selected receipt birth"))
+    if write && copies != [Some(choice); 3] {
+        return Err(unsupported());
+    }
+    Ok(choice)
 }
 
 // Keep the exhaustive raw scan and proof separate from the graph walk:
 // kernel stacks must not hold both passes' scratch at once.
+pub(super) struct WriteBase {
+    pub(super) id: BlockStoreIdentity,
+    pub(super) placement_epoch: u64,
+    pub(super) window_epoch: u64,
+    pub(super) stop: u64,
+    pub(super) append_end: u64,
+    pub(super) member_end: u64,
+    pub(super) space_end: u64,
+    pub(super) next: u64,
+    pub(super) records: usize,
+    pub(super) choice: Choice,
+    pub(super) reference: super::pool_root_wire::Dataset,
+    pub(super) row: usize,
+    pub(super) frontier: usize,
+    pub(super) pool_root: KVVec<u8>,
+    pub(super) index: Index,
+    pub(super) reserved: u64,
+}
+
 struct Admitted {
     volume: super::volume_root_wire::Volume,
     index: Index,
     end: u64,
     canonical_receipt_key: [u8; 32],
     reserved: u64,
+    write: Option<WriteHeader>,
+}
+
+struct WriteHeader {
+    choice: Choice,
+    window_epoch: u64,
+    stop: u64,
+    append_end: u64,
+    space_end: u64,
+    next: u64,
+    records: usize,
+    reference: super::pool_root_wire::Dataset,
+    row: usize,
+    frontier: usize,
+    root: KVVec<u8>,
 }
 
 #[inline(never)]
@@ -129,8 +164,9 @@ pub(super) fn check(
     id: BlockStoreIdentity,
     epoch: u64,
     name: &str,
-) -> Result<Verified> {
-    let admitted = admit(member, limit, id, epoch, name)?;
+    write: bool,
+) -> Result<(Verified, Option<WriteBase>)> {
+    let admitted = admit(member, limit, id, epoch, name, write)?;
     let authority = super::ordinary_volume::Objects {
         index: &admitted.index,
         member,
@@ -148,7 +184,25 @@ pub(super) fn check(
         volume.capacity,
         extents.len()
     );
-    Ok(Verified { volume, extents })
+    let base = admitted.write.map(|w| WriteBase {
+        id,
+        placement_epoch: epoch,
+        window_epoch: w.window_epoch,
+        stop: w.stop,
+        append_end: w.append_end,
+        space_end: w.space_end,
+        member_end: limit,
+        next: w.next,
+        records: w.records,
+        choice: w.choice,
+        reference: w.reference,
+        row: w.row,
+        frontier: w.frontier,
+        pool_root: w.root,
+        index: admitted.index,
+        reserved: admitted.reserved,
+    });
+    Ok((Verified { volume, extents }, base))
 }
 
 #[inline(never)]
@@ -189,13 +243,20 @@ fn admit(
     id: BlockStoreIdentity,
     epoch: u64,
     name: &str,
+    write: bool,
 ) -> Result<Admitted> {
-    let birth = read_receipt_choice(member, id)?;
+    let choice = read_receipt_choice(member, id, write)?;
+    let birth = choice
+        .receipt
+        .ok_or_else(|| corrupt(raw_receipt_wire::OFFSETS[0], "no selected receipt birth"))?;
     let root_key = pool_keys_wire::canonical_root_key();
     let key = pool_keys_wire::placement_receipt_key(root_key);
     let reservation_key = pool_keys_wire::generation_high_water_key();
     let mut index = Index::new();
     let scan = ordinary_checkpoint::select(member, limit, id, key, birth.sequence, &mut index)?;
+    if write && !scan.settled {
+        return Err(unsupported());
+    }
     let mut records = scan.rows;
     let mut at = scan.start;
     let mut sequence = scan.next;
@@ -318,7 +379,8 @@ fn admit(
             "Pool root digest disagrees with selected receipt",
         ));
     }
-    let reference = ordinary_catalog::resolve(bytes.as_slice(), name, id.device_guid, sequence)?;
+    let (index_in_catalog, reference) =
+        ordinary_catalog::resolve(bytes.as_slice(), name, id.device_guid, sequence, write)?;
     let authority = super::ordinary_volume::Objects {
         index: &index,
         member,
@@ -341,12 +403,42 @@ fn admit(
     if volume.generation != reference.generation {
         return Err(dirty());
     }
+    let write = if write {
+        let root = super::pool_root_wire::Root::decode(bytes.as_slice()).map_err(|_| dirty())?;
+        let (row, frontier) = root
+            .singleton_volume_offsets(index_in_catalog)
+            .ok_or_else(unsupported)?;
+        // Never rotate or repair a serial span from this owner. An inventory
+        // window already bounds ordinary replay; genesis must not meet its
+        // first ordinary seal threshold at either write barrier.
+        let append_end = if scan.epoch == 0 {
+            scan_limit.min(scan.start.saturating_add(raw_span_wire::TARGET - 1))
+        } else {
+            scan_limit
+        };
+        Some(WriteHeader {
+            choice,
+            window_epoch: scan.epoch,
+            stop: at,
+            append_end,
+            space_end: scan.end,
+            next: sequence,
+            records,
+            reference,
+            row,
+            frontier,
+            root: bytes,
+        })
+    } else {
+        None
+    };
     Ok(Admitted {
         volume,
         index,
         end: limit,
         canonical_receipt_key: key,
         reserved,
+        write,
     })
 }
 

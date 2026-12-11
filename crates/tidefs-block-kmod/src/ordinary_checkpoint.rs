@@ -23,6 +23,7 @@ pub(super) struct Scan {
     pub(super) next: u64,
     pub(super) rows: usize,
     pub(super) receipt: Option<Row>,
+    pub(super) settled: bool,
 }
 
 #[inline(never)]
@@ -44,6 +45,7 @@ pub(super) fn select(
     let (span, predecessor) = raw_span_wire::select_pair(copies)
         .map_err(|why| corrupt(at, why))?
         .ok_or_else(|| corrupt(at, "no valid raw span selector"))?;
+    let settled = copies == [Some(span); 2];
     if span == Selector::GENESIS {
         return Ok(Scan {
             start: raw_receipt_wire::DATA_START,
@@ -52,6 +54,7 @@ pub(super) fn select(
             next: 1,
             rows: 0,
             receipt: None,
+            settled,
         });
     }
     let mut chain = Chain::new(id, span, predecessor, limit);
@@ -122,5 +125,6 @@ pub(super) fn select(
         next: inventory.next,
         rows: inventory.len(),
         receipt,
+        settled,
     })
 }
