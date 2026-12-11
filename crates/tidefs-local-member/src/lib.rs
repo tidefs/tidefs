@@ -99,6 +99,7 @@ pub enum Error {
     PackRetirementHeader(io::Error),
     ReadOnlyPackUnlink(io::Error),
     LinkedPackSync(io::Error),
+    LinkedPackReadback(io::Error),
     InvalidCapacity,
     LabelMismatch {
         offset: u64,
@@ -261,7 +262,8 @@ impl Error {
             | Self::PackRetirementSync(error)
             | Self::PackRetirementHeader(error)
             | Self::ReadOnlyPackUnlink(error)
-            | Self::LinkedPackSync(error) => error,
+            | Self::LinkedPackSync(error)
+            | Self::LinkedPackReadback(error) => error,
             Self::RootCopyUnconfirmed { ref cause, .. } => match cause.as_ref() {
                 Self::Io(error) => match error.raw_os_error() {
                     Some(errno) => io::Error::from_raw_os_error(errno),
@@ -282,6 +284,7 @@ impl fmt::Display for Error {
             Self::PackRetirementHeader(e) => write!(f, "read retiring auxiliary pack header: {e}"),
             Self::ReadOnlyPackUnlink(e) => write!(f, "unlink retiring auxiliary pack: {e}"),
             Self::LinkedPackSync(e) => write!(f, "sync newly linked auxiliary pack: {e}"),
+            Self::LinkedPackReadback(e) => write!(f, "read back newly linked auxiliary pack: {e}"),
             Self::UnconfirmedPackRetirement => {
                 f.write_str("auxiliary pack retirement could not be confirmed")
             }
@@ -332,7 +335,8 @@ impl std::error::Error for Error {
         match self {
             Self::Io(e) | Self::AnonymousPackCapacity(e) | Self::ReadOnlyPackCreate(e)
             | Self::PackRetirementSync(e) | Self::PackRetirementHeader(e)
-            | Self::ReadOnlyPackUnlink(e) | Self::LinkedPackSync(e) => Some(e),
+            | Self::ReadOnlyPackUnlink(e) | Self::LinkedPackSync(e)
+            | Self::LinkedPackReadback(e) => Some(e),
             Self::RootCopyUnconfirmed { cause, .. }
             | Self::RepairUnconfirmed { cause, .. }
             | Self::SnapshotUnconfirmed { cause, .. }
