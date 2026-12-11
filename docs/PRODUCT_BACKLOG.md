@@ -11656,10 +11656,18 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
-**Taken — snajpagent, one protected batch for a signed rebake chunk and layout.**
-Use the Pool's dependent encoder to bind the exact leaf receipt before
-staging. Compare the signed singleton fixture's barriers and refusal
-cases. Do not change mounted dispatch or root selection.
+**The signed rebake fixture seals the chunk and layout together.**
+The Pool supplies the chunk's exact receipt generation to the layout
+encoder. One protected batch covers both objects without spending
+foreground grants or selecting a root. On a Linux loop member, the fresh
+staging step fell from 10 reads, two writes, and two barriers to five
+reads, one write, and one barrier. An injected barrier error fenced the
+owner, refused an exact retry, and left the selected predecessor and its
+snapshot readable on reopen. A short capacity grant left neither object
+staged. Root selection and mounted dispatch did not change. This counts
+member calls, not elapsed time or power-loss recovery.
+Tested at `tidefs/tidefs@6d69a2e73`; run log SHA-256:
+`1a5649c6b8d178f9a63911f8a8b87f4e1ba9d40190785c8bc20a6aa9ee26887e`.
 
 **The signed rebake fixture copies the source outside the Pool owner.**
 A bounded worker reads and encodes the exact source. Before staging, the

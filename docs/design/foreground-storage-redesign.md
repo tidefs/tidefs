@@ -1718,16 +1718,23 @@ The permit stays with the worker until collection. Before the first
 staging I/O, the owner checks the original capture and every observed
 birth under the borrow that seals the copy. A changed birth refuses even
 if the new record contains the same bytes. This keeps 19 reads off the
-owner; staging still serializes 10 reads, two writes, and two barriers.
-A foreground append can complete during the source read, but this test
-does not qualify foreground tail latency.
+owner. A foreground append can complete during the source read, but this
+test does not qualify foreground tail latency.
 
-For a cheap single drive or many concurrent checkpoint writers, moving
-reads off-owner does not reduce device work. The next cut is to coalesce
-staging only if the owner can bind the new layout to the chunk's reserved
-receipt generation before either write, with one checked batch and the
-same readback. Keep that seal separate from root selection. Do not spend
-foreground credit or reuse a reservation across an uncertain write.
+The Pool now encodes the layout with the chunk placement's planned
+receipt generation, then checks the exact placement during append and
+verifies both objects after the batch barrier. The same combined Data
+admission protects foreground and selected file grants. A barrier or
+readback failure must not turn into an exact-key retry on that owner.
+The staging seal remains separate from root selection.
+
+On the loop fixture this cuts one serialized device barrier, one append,
+and five reads for the chunk and layout. Receipt-generation extensions
+or raw window transitions can add work; the count is not a universal
+bound. For a cheap drive this avoids one synchronous wait on this path.
+For concurrent checkpoints the remaining owner-held publication and
+flat signed graph are still limits. Qualify those with matched foreground
+tail and recovery tests rather than making the staging batch wider.
 
 The signed fixture now prepares existing inode and signed-key slots before
 Pool publication. An extra reference to the inode map refuses without I/O
