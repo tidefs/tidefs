@@ -29561,10 +29561,19 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — Pool cache delivery:** test shared host RAM admission for the
-canonical clustered FUSE directory captures, without changing file reads,
-the quorum barrier, or existing open cookies. Keep runtime experimental
-until the mounted performance gate is met.
+**Experimental shared RAM for clustered FUSE directory handles.**
+`tidefs/tidefs@f9e7a9d1a` on `experiment/quorum-fuse-directory-ram` ran
+ordinary and clustered FUSE against one shared Linux host slot. When
+ordinary FUSE held the slot, clustered directory opens returned `ENOMEM`
+and direct file reads stayed exact. When a clustered capture held a
+cell, ordinary FUSE read exactly without retaining payload. Existing
+directory offsets stayed valid across rename, and the quorum barrier
+refused reads during a minority. After all three voters restarted,
+listings and file bytes were exact. The last directory close freed the
+cell before unmount or writer-grant return, and the same mount could
+reacquire it. The no-policy regression and cluster-delegation checks
+passed. This test did not exhaust the candidate's 128 KiB capture limit
+or run a matched OpenZFS comparison. `master` ships no runtime change.
 
 Clustered FUSE shares retained directory listings only when all names,
 order, and inode numbers match a fresh quorum observation. The backing
