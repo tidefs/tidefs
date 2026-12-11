@@ -166,3 +166,41 @@ Theorem digest_insert_preserves_valid fresh :
   valid_entry (Some (fresh, digest fresh)).
 Proof. unfold valid_entry; intros ? ? H; now inversion H. Qed.
 End ByteMemo.
+
+(* The raw-frame memo stores only the outcome of checking a full wire
+   frame at its exact indexed location. The fresh input includes the
+   complete header and tail. A failed positioned read has no input to
+   compare; a current map and receipt must authorize the result separately. *)
+Section RawFrameMemo.
+Context {Frame : Type}.
+Variable verify : Frame -> bool.
+Variable same : Frame -> Frame -> bool.
+Hypothesis reflects : forall a b, same a b = true -> a = b.
+
+Definition read_verified_frame (saved : option Frame) (fresh : option Frame)
+    (current_map current_receipt : bool) : bool :=
+  match fresh with
+  | None => false
+  | Some bytes => current_map && current_receipt &&
+      digest_from verify same (option_map (fun prior => (prior, true)) saved) bytes
+  end.
+
+Theorem complete_frame_memo_preserves_live_checks saved fresh map receipt :
+  (forall prior, saved = Some prior -> verify prior = true) ->
+  read_verified_frame saved fresh map receipt =
+    match fresh with None => false | Some bytes => map && receipt && verify bytes end.
+Proof.
+  intros H; destruct fresh as [bytes|]; [|reflexivity].
+  unfold read_verified_frame.
+  rewrite (cached_digest_is_of_fresh_bytes verify same reflects); [reflexivity|].
+  destruct saved as [prior|]; simpl; unfold valid_entry; intros p v E; [|discriminate].
+  inversion E; subst. symmetry. apply H. reflexivity.
+Qed.
+
+Theorem unreadable_frame_cannot_reuse_verification saved map receipt :
+  read_verified_frame saved None map receipt = false.
+Proof. reflexivity. Qed.
+End RawFrameMemo.
+
+Print Assumptions complete_frame_memo_preserves_live_checks.
+Print Assumptions unreadable_frame_cannot_reuse_verification.
