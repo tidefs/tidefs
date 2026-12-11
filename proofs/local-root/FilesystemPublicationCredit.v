@@ -173,3 +173,51 @@ Section RetainedSnapshots.
   Qed.
 End RetainedSnapshots.
 Print Assumptions verified_retained_roots_can_remain_inherited.
+
+(* The mirror charges all possible dependencies to each member, as well
+   as its own root and handoff bound. The common owner keeps the roster,
+   frontiers and protected Data demand unchanged between quote and prepare.
+   No unused credit on the first member pays for the second member. *)
+Definition mirror_quote limit held
+    left_free left_root left_possible right_free right_root right_possible :=
+  quote_combined left_free limit held left_root left_possible &&
+  quote_combined right_free limit held right_root right_possible.
+
+Theorem mirror_combined_preserves_credit_on_both_members limit held
+    lf lr lp rf rr rp actual_lr actual_rr lspent rspent :
+  mirror_quote limit held lf lr lp rf rr rp = true ->
+  actual_lr <= lr -> actual_rr <= rr ->
+  actual_costs lspent lp -> actual_costs rspent rp ->
+  held <= lf - (actual_lr + fold_right Nat.add 0 lspent) /\
+  held <= rf - (actual_rr + fold_right Nat.add 0 rspent).
+Proof.
+  unfold mirror_quote. rewrite andb_true_iff.
+  intros [L R] Lroot Rroot Lcosts Rcosts. split;
+    eapply admitted_combined_preserves_held_credit; eauto.
+Qed.
+
+(* A sync on one member is not a selecting receipt or successful write.
+   Reuse the current mirror protocol: both prepares and both selections
+   must succeed, as must the existing final handoff. *)
+Definition mirror_combined_attempt admitted left_prepared right_prepared
+    left_selected right_selected handoff :=
+  combined_attempt admitted (left_prepared && right_prepared)
+    (left_selected && right_selected && handoff).
+
+Theorem mirror_combined_ack_needs_each_boundary admitted lp rp ls rs handoff :
+  mirror_combined_attempt admitted lp rp ls rs handoff = Published ->
+  admitted = true /\ lp = true /\ rp = true /\ ls = true /\ rs = true /\ handoff = true.
+Proof.
+  unfold mirror_combined_attempt. intros H.
+  apply combined_publication_requires_prepare_and_selection in H.
+  destruct H as [A [P S]]. rewrite andb_true_iff in P.
+  rewrite !andb_true_iff in S. intuition.
+Qed.
+
+Theorem mirror_combined_falls_back_only_before_attempt admitted lp rp ls rs handoff :
+  mirror_combined_attempt admitted lp rp ls rs handoff = Serial -> admitted = false.
+Proof. apply only_unattempted_combined_publication_falls_back. Qed.
+
+Print Assumptions mirror_combined_preserves_credit_on_both_members.
+Print Assumptions mirror_combined_ack_needs_each_boundary.
+Print Assumptions mirror_combined_falls_back_only_before_attempt.
