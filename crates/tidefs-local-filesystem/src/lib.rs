@@ -9705,10 +9705,7 @@ impl PoolDatasetOwner {
                 reason: "unpublished reclaim obligations require the configured redundancy width",
             });
         }
-        self.store
-            .pool_mut()
-            .sync_all()
-            .map_err(FileSystemError::from)
+        self.finish_mounted_sync()
     }
 
     pub fn sync_all(&mut self) -> Result<()> {
