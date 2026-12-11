@@ -25681,6 +25681,13 @@ look for ways to avoid repeated reads without reading more unneeded sectors
 or changing corruption refusal. Comparison log SHA-256:
 `9ab94c9de0d7dbf360dcf29eeb0f2ee642af4027b0b732c1ce12fa51dc0b56d6`.
 
+**Taken — session six, standalone named ublk range reads.** Let a bounded
+multi-block read on a standalone named export release the Pool mutex only
+when the mounted path's existing exact read plan can pin every needed
+allocation. Prove sibling-device progress during a held payload read and
+verify both volumes after clean reopen. This does not change ordinary write
+flushes, clustered reads, member executors, or detached FUSE placement.
+
 **Same-edit replayable ublk payload reuse did not improve ext4.** Installed
 candidate `dd0d5aab2` used exact payload templates only after the current
 edit reauthenticated all retained frames. It fell back to the original
