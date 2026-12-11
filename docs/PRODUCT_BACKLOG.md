@@ -4525,6 +4525,11 @@ Guarded reopen log SHA-256:
 Sparse recovery log SHA-256:
 `12ebeafd67fd76f8f89e34c2f5316ea5a2f10f10dad7b284dd52ca03e7bbcfb9`.
 
+**Taken — share the second FUSE predecessor read pin (snajpagent):** let
+an unrelated cold read use the other slot during bounded predecessor
+verification. Keep strict receipt checks and exclusive admission when an
+online checkpoint is due. Exercise both held reads and exact reopen.
+
 **Shared pin for the first FUSE predecessor manifest read:** the speculative
 read uses one of the two existing raw pins. In the [Linux FUSE regression](../validation/local-read-progress/README.md),
 the cold child returned exact nonzero-offset bytes while both a primary
