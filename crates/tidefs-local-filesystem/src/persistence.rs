@@ -2128,6 +2128,137 @@ mod prior_manifest_tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn selected_late_manifest_page_refuses_dirty_directory_fsync_and_readonly_import() {
+        use crate::{LocalFileSystem, RecoveryPolicy};
+        use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+        use tidefs_pool_runtime::ROOT_DATASET_ID;
+
+        for missing in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let devices = [dir.path().join("member.img")];
+            std::fs::File::create(&devices[0])
+                .unwrap()
+                .set_len(512 << 20)
+                .unwrap();
+            let auth = RootAuthenticationKey::demo_key();
+            let open = |policy| {
+                LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                    dir.path(),
+                    &devices,
+                    "tidefs",
+                    PoolRedundancyPolicy::default(),
+                    StoreOptions::default(),
+                    auth,
+                    policy,
+                )
+            };
+            let mut fs = open(RecoveryPolicy::default()).unwrap();
+            fs.stop_background_scheduler();
+            fs.set_max_uncommitted_mutations(8192).unwrap();
+            fs.set_auto_commit(false).unwrap();
+            // Directories cannot use packed inode records. The actual live
+            // writer emits at least two rows per directory, so no counterfeit
+            // root or synthetic manifest is needed to exercise a late page.
+            fs.create_dir("/fixture", 0o755).unwrap();
+            for i in 0..6100 {
+                fs.create_dir(format!("/fixture/d{i:04}"), 0o755).unwrap();
+            }
+            fs.create_file("/ack", 0o600).unwrap();
+            fs.write_file("/ack", 0, b"already acknowledged").unwrap();
+            fs.fsync_file("/ack").unwrap();
+            fs.fsync_directory("/").unwrap();
+            fs.close_mounted().unwrap();
+            drop(fs);
+
+            let clean = open(RecoveryPolicy::ReadOnly).unwrap();
+            assert_eq!(clean.read_file("/ack").unwrap(), b"already acknowledged");
+            assert!(clean.stat("/fixture/d6099").is_ok());
+            drop(clean);
+            let mut fs = open(RecoveryPolicy::default()).unwrap();
+            fs.stop_background_scheduler();
+            fs.set_auto_commit(false).unwrap();
+            let keyspace = FilesystemObjectKeyspace::new(ROOT_DATASET_ID);
+            let selected = fs
+                .pool_runtime()
+                .dataset_root(ROOT_DATASET_ID)
+                .unwrap()
+                .clone();
+            let root =
+                decode_root_commit(&fs.pool_runtime().load_root_reference(selected).unwrap())
+                    .unwrap();
+            let pool = fs.pool_runtime().pool();
+            let marker = get_pool_transaction_metadata(
+                pool,
+                keyspace.transaction_manifest(root.transaction_id),
+            )
+            .unwrap()
+            .unwrap();
+            let (_, pages) = manifest_page_keys(
+                keyspace,
+                root.transaction_id,
+                &marker,
+                Some(root.manifest_entry_count),
+            )
+            .unwrap()
+            .expect("actual directory tree must require manifest pages");
+            let pages: Vec<_> = pages.collect();
+            assert!(pages.len() >= 3);
+            let late = *pages.last().unwrap();
+            let mut changed = get_pool_transaction_metadata(pool, late).unwrap().unwrap();
+            fs.create_dir("/pending", 0o755).unwrap();
+            assert!(fs.directory_has_pending_sync_work(crate::ROOT_INODE_ID));
+            let ack = fs.latest_local_ack_receipt();
+            let pool = fs
+                .pool_runtime_mut("inject selected page fault in temporary QA member")
+                .unwrap()
+                .pool_mut();
+            if missing {
+                assert!(pool.delete(DeviceIoClass::Metadata, late).unwrap());
+                assert!(get_pool_transaction_metadata(pool, late).unwrap().is_none());
+            } else {
+                changed[9] ^= 0x40;
+                pool.put(DeviceIoClass::Metadata, late, &changed).unwrap();
+                // The Pool reads this replacement successfully under a valid
+                // receipt; only filesystem root authentication should refuse it.
+                assert_eq!(
+                    get_pool_transaction_metadata(pool, late).unwrap(),
+                    Some(changed)
+                );
+            }
+            pool.sync_all().unwrap();
+            let cause = if missing {
+                "filesystem transaction manifest page is missing"
+            } else {
+                "canonical filesystem transaction manifest failed root authentication"
+            };
+            assert!(
+                matches!(fs.fsync_directory("/"), Err(FileSystemError::CorruptState { reason }) if reason == cause)
+            );
+            assert_eq!(fs.latest_local_ack_receipt(), ack);
+            assert_eq!(
+                fs.pool_runtime().dataset_root(ROOT_DATASET_ID),
+                Some(&selected)
+            );
+            // This test must not let Drop try the unacknowledged operation.
+            fs.arm_mutation_reopen_fence();
+            drop(fs);
+
+            let error =
+                open(RecoveryPolicy::ReadOnly).expect_err("damaged selected root cannot open");
+            let cause = if missing {
+                cause
+            } else {
+                "transaction manifest checksum does not match root commit"
+            };
+            assert!(
+                matches!(error, FileSystemError::CorruptState { reason } if reason == cause),
+                "{error:?}"
+            );
+        }
+    }
+
     #[test]
     fn staged_successor_requires_exact_batch_objects_without_falling_back_to_disk() {
         use tidefs_local_object_store::{
