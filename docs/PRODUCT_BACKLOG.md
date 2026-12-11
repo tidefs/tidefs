@@ -11533,9 +11533,18 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
-**Taken — snajpagent, prepare the live install before signed rebake selection.**
-Use the signed filesystem acceptance path to separate fallible install
-admission from the durable selector. Keep mounted dispatch disabled.
+**The signed rebake fixture prepares the live inode slots before selection.**
+On a Linux loop member, an extra reference to the live inode map caused
+refusal with no member I/O, no publication debit, and no read-view
+withdrawal. After release, the same validated attempt selected and
+installed one changed inode and its signed key under the same owner.
+The selector still used 22 reads, four writes, and two barriers. Live
+installation did not call the general commit cleanup or copy the shared
+map. The success case verified exact bytes for an already-admitted old
+reader, a new reader, and a read-only reopen. Mounted dispatch remains
+disabled. The test binary at `tidefs/tidefs@450230634` ran four file-backed
+controls and two loop-device cases. Run log SHA-256:
+`4a2d88982512f67cffe5564e019a6f70508447aace429b29bb6ef86700471627`.
 
 **Signed rebake cancellation keeps the live pin through member read completion.**
 In two Linux loop-device runs, the signed validation worker held the

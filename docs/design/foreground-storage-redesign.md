@@ -1703,9 +1703,11 @@ state. Retained snapshots and admitted reads of the old birth still count
 against retirement. Use the same caller and durability sequence for the
 later worker comparison.
 
-The signed fixture installs the changed inode and metadata indexes by hand
-after Pool publication. For a live caller, prepare that bounded install
-before the selector can change. Bind it to the old and new typed
+The signed fixture now prepares existing inode and signed-key slots before
+Pool publication. An extra reference to the inode map refuses without I/O
+or view withdrawal, rather than copying the map. This covers the trusted
+single-file fixture, not a released move admission. For a live caller,
+prepare the bounded install before the selector can change. Bind it to the old and new typed
 filesystem roots and include the exact inode, content mapping, transaction
 indexes, and detached read-view changes. Validate it under the owner before
 selection. Close admission to the old view, without waiting for already
