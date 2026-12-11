@@ -964,7 +964,7 @@ impl PendingTakeover {
                 intent: Some(batch),
                 edit_source: None,
             };
-            owner.fold_intents(false)?;
+            owner.fold_intents()?;
             let (stamp, roots) = owner.member.head.ok_or(Error::NoPublishedRoot)?;
             let after = owner.member.reader().retained_roots(generation.get())?;
             after.check_takeover(&scanned, RecoveredRoot { stamp, roots })?;
@@ -1630,11 +1630,13 @@ impl LocalPool {
             let (mut edit, staged, map, frames) =
                 self.intent_edit(id, prior.updates().chain(std::iter::once((offset, update))))?;
             if self.member.can_batch(frames) {
-                prior
-                    .confirm_held(self.member.reader())
-                    .inspect_err(|_| self.member.fence())?;
                 match reserve(self, frames as u64, edit.retained.take()) {
                     Ok(()) => {
+                        if let Err(error) = self.verify_live_intent_fold(&prior) {
+                            self.intent = Some(prior);
+                            self.member.fence();
+                            return Err(error);
+                        }
                         let g = edit.generation;
                         return self
                             .publish_volume_edit(edit, id, staged, map, frames, g)
@@ -1760,32 +1762,30 @@ impl LocalPool {
         result.inspect_err(|_| self.member.fence())
     }
 
-    fn verify_intent_flush_source(&mut self) -> Result<(), Error> {
+    fn verify_live_intent_fold(&self, batch: &volume_intent::Batch) -> Result<(), Error> {
         self.member.require_writer()?;
-        let result = (|| {
-            let (stamp, roots) = self.member.head.ok_or(Error::NoPublishedRoot)?;
-            let reader = self.member.reader();
-            let scan = reader.retained_roots(stamp.generation.get())?;
-            scan.held_chain(reader, RecoveredRoot { stamp, roots })
-        })();
-        result.inspect_err(|_| self.member.fence())
+        let (stamp, roots) = self.member.head.ok_or(Error::NoPublishedRoot)?;
+        let reader = self.member.reader();
+        let scan = reader.retained_roots(stamp.generation.get())?;
+        include!("live_intent_fold.inc")
     }
 
     fn checkpoint_intents(&mut self) -> Result<(), Error> {
-        self.fold_intents(true)
+        if let Some(batch) = &self.intent {
+            self.verify_live_intent_fold(batch)
+                .inspect_err(|_| self.member.fence())?;
+        }
+        self.fold_intents()
     }
 
-    fn fold_intents(&mut self, held: bool) -> Result<(), Error> {
+    // Live callers confirm both sources first. Cold import already scanned
+    // the stable prefix and recovered the retained redo under the same lock.
+    fn fold_intents(&mut self) -> Result<(), Error> {
         self.member.require_writer()?;
         let Some(batch) = self.intent.take() else {
             return Ok(());
         };
         let result = (|| {
-            // Live commits must not silently heal a damaged acknowledged
-            // log from memory. Cold replay already scanned a stable prefix.
-            if held {
-                batch.confirm_held(self.member.reader())?;
-            }
             let (mut edit, staged, map, frames) =
                 self.intent_edit(batch.dataset, batch.updates())?;
             if self.member.head.map(|h| h.0) != Some(batch.base) || !self.member.can_batch(frames) {
@@ -1864,8 +1864,11 @@ impl LocalPool {
                 .as_ref()
                 .filter(|b| b.writes.len() == volume_intent::LIMIT)
             {
-                full.confirm_held(self.member.reader())
-                    .inspect_err(|_| self.member.fence())?;
+                if let Err(error) = self.verify_live_intent_fold(full) {
+                    self.intent = prior;
+                    self.member.fence();
+                    return Err(error);
+                }
                 let g = edit.generation;
                 return self
                     .publish_volume_edit(edit, id, staged, map, frames, g)
@@ -2399,8 +2402,7 @@ impl AttachedVolume {
         )
     }
     pub fn flush(&mut self) -> Result<RootStamp, Error> {
-        // Check the held redo copies before folding can age out the prior.
-        include!("intent_flush.inc");
+        self.owner.checkpoint_intents()?;
         let (id, capacity) = (self.id, self.capacity);
         self.owner
             .member

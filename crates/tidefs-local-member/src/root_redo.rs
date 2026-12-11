@@ -208,8 +208,8 @@ pub(super) struct Scan {
     kept: Vec<Copy>,
 }
 impl Scan {
-    // The held scan deliberately authenticates only headers. Unlike a
-    // foreground edit, a flush must confirm the complete retained copies.
+    // The held scan authenticates only headers. A flush or live intent
+    // fold must also confirm the complete retained copies.
     pub(super) fn confirm_backups(&self, reader: &MemberReader) -> Result<(), Error> {
         let confirm = |copy: &Copy| {
             payload(&reader.file, &copy.image, copy.offsets[1])?

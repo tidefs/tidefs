@@ -48,21 +48,28 @@ Proof.
  intros I F. destruct (redo_bodies exact retained) eqn:B; auto.
  apply redo_bodies_exact with (r:=r) in B; congruence.
 Qed.
-(* A flush may fold a stable intent into a successor, aging the old prior
-   out of the scan. Verify the held chain before allowing that mutation. *)
-Definition flush_with {P A} (before:P->A->A) (fold_and_check:A) (pending:P) :=
- before pending fold_and_check.
-Definition flush_steps pending held_ok folded_ok checked_ok :=
- flush_with (fun (needs:bool) proceed=>if needs then held_ok && proceed else proceed)
- (folded_ok && checked_ok) pending.
-Theorem pending_flush_exact pending held_ok folded_ok checked_ok :
- flush_steps pending held_ok folded_ok checked_ok = true <->
- (pending = true -> held_ok = true) /\ folded_ok = true /\ checked_ok = true.
-Proof. destruct pending, held_ok, folded_ok, checked_ok; simpl; intuition discriminate. Qed.
-(* On preflight error the continuation cannot consume the held intent. *)
-Theorem failed_pending_flush_does_not_fold {R} (continue:unit->option R) :
- flush_with (fun (needs:bool) next u=>if needs then None else next u) continue true tt = None.
-Proof. reflexivity. Qed.
+(* A live fold can age out the old predecessor. Both sources must still
+   authenticate while custody is exclusive, before any successor store. *)
+Definition live_fold_with {A B C} (then_check:A->B->C) chain intent := then_check chain intent.
+Theorem live_fold_sources_exact chain intent :
+ live_fold_with andb chain intent = true <-> chain = true /\ intent = true.
+Proof. apply andb_true_iff. Qed.
+Definition live_fold {E R} (chain: E+unit) (intent:unit->E+unit) (publish:unit->E+R) :=
+ match live_fold_with (fun a b=>match a with inl e=>inl e|inr _=>b tt end) chain intent with
+ | inl e=>inl e
+ | inr _=>publish tt
+ end.
+Theorem live_fold_receipt_exact {E R} chain intent publish (r:R) :
+ @live_fold E R chain intent publish = inr r <->
+ chain = inr tt /\ intent tt = inr tt /\ publish tt = inr r.
+Proof.
+ unfold live_fold,live_fold_with; destruct chain as [e|[]]; [intuition discriminate|].
+ destruct (intent tt) as [e|[]]; intuition discriminate.
+Qed.
+Theorem failed_live_fold_does_not_publish {E R} chain intent publish (e:E) :
+ (chain = inl e \/ chain = inr tt /\ intent tt = inl e) ->
+ @live_fold E R chain intent publish = inl e.
+Proof. unfold live_fold,live_fold_with; intros [->|[-> ->]]; reflexivity. Qed.
 (* The caller has exclusive custody and no in-flight or uncertain work.
    Only a plain local software volume may reuse its already stable writes. *)
 Definition needs_sync_with {A:Type} (any : A -> A -> A) volume_other clocked external :=
@@ -81,9 +88,8 @@ Definition sync_code := "if " ++ needs_sync_with (fun a b=>a++" || "++b)
 Definition redo_bodies_code := redo_bodies_with
  (fun check retained=>retained++".iter().try_for_each(|copy| "++check++"(copy))")
  "confirm" "self.kept".
-Definition flush_preflight := "if self.owner.intent.is_some() { self.owner.verify_intent_flush_source()?; }".
-Definition intent_flush_code := "{ " ++ flush_with (fun before after=>before++" "++after)
- "self.owner.checkpoint_intents()?;" flush_preflight ++ " }".
+Definition live_intent_fold_code := "{ " ++ live_fold_with (fun before after=>before++"?; "++after)
+ "scan.held_chain(reader, RecoveredRoot { stamp, roots })" "batch.confirm_held(reader)" ++ " }".
 Definition body := HeldBarrier.steps (D:=unit) (V:=string) (A:=string)
  (fun k=>"self.settle_held(volume)?; "++k tt)
  (fun _ k=>"let view = self.checked_pool_view(|scan, held| scan.held_chain(self.reader(), held))?; "++k "view")
@@ -94,5 +100,5 @@ Redirect "held-needs-sync" Eval vm_compute in sync_code.
 Redirect "held-priors" Eval vm_compute in prior_code.
 Redirect "held-tip" Eval vm_compute in tip_code.
 Redirect "held-redo-bodies" Eval vm_compute in redo_bodies_code.
-Redirect "intent-flush" Eval vm_compute in intent_flush_code.
+Redirect "live-intent-fold" Eval vm_compute in live_intent_fold_code.
 Redirect "joined-barrier" Eval vm_compute in barrier.

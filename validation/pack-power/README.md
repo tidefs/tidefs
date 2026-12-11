@@ -83,6 +83,15 @@ folding it. With predecessor backup damage, shutdown must refuse without
 changing the member, and the fresh guest must replay that write. The
 healthy arm must fold the intent and close successfully before the cut.
 
+Pass `--replayable-redo-fold` to test foreground folds, using either an
+8 KiB write or a 4 KiB write after filling the intent window. With only
+the retained predecessor backup body damaged, the write must return
+`EIO` and fence the attachment without changing the member. A fresh
+guest must replay the earlier acknowledged writes, not the refused
+write. With both sources intact, the same request must seal a successor
+that includes both writes. Every arm checks the exact live volume and
+snapshot after the cut and completes another synced write.
+
 Pass `--replayable-primary-order` to cut during the checkpoint after a full
 acknowledged intent window. The fixture writes only the intercepted primary
 header through the disposable guest disk at its FIEMAP-verified offset,
