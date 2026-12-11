@@ -21850,13 +21850,30 @@ mounted pricing, admission and retry. Linux patches, proofs and logs:
 `~/tidefs-session-handoffs/raw-protected-detached-20261211/linux-protected-detached.tar.gz`
 (SHA-256 `fbc70f540c997124e0672912eac54d98ddbf976ea72ebbbe68dc659a40d77f07`).
 
-**Taken — session three, select a bounded replay window before body
-placement.** Test an initial replay window with the existing full Data
-reserve and exact detached bodies. Keep the rest of the admissible address
-space in the Store's free complement, not in two fixed banks. Measure the
-first fill, subsequent ordinary copy, and both recovery profiles; do not
-claim the mounted admission or publication policy. Decline delivery if the
-layout only trades away capacity or moves the same stall.
+**Not shipped — bounded replay before the first body placement.** The
+private `7dc7ab24a` trial selected one 16 or 24 MiB replay window before the
+first bulk Data append, kept the existing reserve, and used the free
+complement rather than a second fixed bank. A 33-object batch could write
+4,204,436 bytes of framed bodies off-window for 3,168 replay bytes, excluding
+its receipts. On 256 MiB Linux loops both FUSE profiles filled 61 complete
+files (257,425,408 or 257,556,480 bytes) but wrote zero bytes on pass two.
+The 104 MiB control completed two passes and only 23 of 26 files on pass
+three, versus 25 without this layout. No recovery qualification.
+
+Keeping small records inline did not fix the shortfall. After the extra
+donor truncate, both profiles verified release of a contiguous 4,202,880
+body bytes. The first 128 KiB direct replacement still returned `ENOSPC`
+with 7,677,566 replay bytes left, below the unchanged 8,371,200-byte Data
+reserve. On the full copy Strict later had a 36,118,500-byte body gap and
+only 52,622 replay bytes left. That rules out body fragmentation alone:
+body space was reusable, but publication could not be funded. Do not retry
+this by resizing the initial split or letting writes spend the reserve.
+The next raw selector needs a predecessor-safe control successor, with an
+exact byte budget for both the current publication and the next turnover.
+Rocq checked the disjoint-interval and held-credit arithmetic, not the Rust
+or device. Reproducible VM patches and logs:
+`~/tidefs-session-handoffs/raw-initial-replay-20261211/linux-initial-replay.tar.gz`
+(SHA-256 `aa92835b8d88d07b7823bad1b6a4794aa733aa4496e886527c3ea2fa20d2f665`).
 
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
