@@ -27140,16 +27140,58 @@ and `range_get_at_location_reports_short_payload_eof` expects a different I/O
 error label. Keep these full-suite failures open; the targeted receipt,
 raw checkpoint, mirror prepare and compact inventory tests passed.
 
-**Taken — session six, inventory-owned canonical predecessors for mounted named ublk.**
-The complete mounted raw mirror now has a foreground and idle retirement path.
-Check whether a warm, bounded named-volume flush under that owner can use the
-existing direct-mirror inventory handoff instead of appending two per-write
-reclaim records. Retain the full path if the mounted owner cannot retire the
-exact predecessor, and keep both verified prepare/selector pairs and the full
-drain for outstanding Store work. Verify sustained mixed reuse, cut and error
-recovery, and measure the same mirrored durable-write row against its parent
-and OpenZFS. This does not claim FUSE payload preparation, singleton retry
-pacing, range placement, native writes, or distributed storage.
+**Landed — mounted named ublk uses the direct mirror inventories.**
+`185714529` lets eligible mounted flushes leave exact canonical predecessors
+for the existing retirement path. Both members still verify their prepared
+prefixes and both selector copies. The full barrier remains if either Store
+has other work. This changes neither the media format nor the acknowledgement
+contract. `MirrorCheckpointPrepare.v` checks the eligibility and two-member
+completion rules, not the Rust implementation or the device barriers.
+
+The default Nix install from `f823b30a8` passed the mounted mirror cuts
+before selection and after one member selected, in both file-first and
+volume-first order. Damage to the lagging prepare refused import without
+changing the members. Restoring it recovered the selected data. In the
+volume-first arm the exact witness recovered the successor after the fixture
+erased both ordinary selectors on the selecting member. The same build
+completed 12,288 synced named overwrites and 1,536 interleaved FUSE syncs on
+two 16 MiB members, then recovered the live data, snapshots and clone after a
+VM cut with both descriptors open. The separate joined-close fault surfaced
+the original `EIO`, fenced further mutation and preserved acknowledged data on
+cold reopen. These are Linux/KVM results, not physical power-cut qualification.
+
+The matched row used Linux `7.0.0-44-generic`, two 1 GiB virtio-blk members
+with `cache=none`, and 160 queue-depth-one 4 KiB `O_DIRECT` writes over 32
+positions, each followed by `fdatasync`. OpenZFS 2.4.1-1 used two copies,
+4 KiB zvol blocks, `ashift=12`, `sync=standard` and compression off. Each
+arm cleanly exported and reopened the whole 64 MiB image; TideFS also
+verified a FUSE file on the same Pool. Boot, setup and reopen were outside
+the identical timed boundaries.
+
+| Installed arm | Writes/s / p95 ms in round order | Medians | Flushes per member |
+| --- | --- | --- | ---: |
+| Parent `7ff7a0ab0` | 91.431 / 12.906; 80.454 / 14.641; 95.268 / 12.152 | 91.431 / 12.906 | 640 |
+| Landed `f823b30a8` | 138.822 / 8.204; 138.501 / 8.548; 153.849 / 7.193 | 138.822 / 8.204 | 320 |
+| OpenZFS | 268.009 / 5.951; 283.968 / 4.320; 340.237 / 3.774 | 283.968 / 4.320 | 162 |
+
+Rounds ran parent/landed/OpenZFS, OpenZFS/landed/parent, then
+landed/parent/OpenZFS. The landed build won each parent comparison. Each
+member wrote 8,600 sectors instead of 10,184; OpenZFS wrote 3,400–3,424.
+TideFS reached 49% of OpenZFS throughput at 1.90× its p95. The performance
+gate is not met; the remaining two TideFS round trips and write amplification
+are measurable costs, not permission to remove any durability edge.
+
+| Evidence | Identity |
+| --- | --- |
+| Landed archive SHA-256 | `9ee480dc42da768c1f3619eeb57e37a811a0a81453ceca0f52d006ba67a1e1fc` |
+| Landed CLI SHA-256 | `98abfb5d944644a3d3a5f6f6e9ff9114464f9fc85d2ad4262eb452d07570922d` |
+| Landed NAR | `sha256-4yjKNNcW8QsTI9SNDWgnG7xuFG9bj9bEDqaz7DmAQAo=` |
+| Parent CLI SHA-256 | `5a3f09957fb168aade87aca4c64d7f7e5d62f7240fa3d2b7d861cc0cb5e1e618` |
+| Paired timing log SHA-256 | `f1fa3dd683a053fc0ac0233e9d272c3d15d772fdd85c7a9070d98a2401ffc436` |
+| Prepare cut log SHA-256 | `db190b1e6ddb9de38eff133158af7e85383afbc7f7eb06b4a6acd08116bdaab0` |
+| Selection and witness cut log SHA-256 | `b334183f903d3db4da40356d7c7ef9e79f0eb62fac6a5abacb6fe053f4ebab0b` |
+| Sustained mixed reuse log SHA-256 | `56dd0518812b8fbcfb2cbd2cd8455007a79a0b2f1e8ca23927ed67d7e90d9285` |
+| Clean and failed close log SHA-256 | `972db2fee252e17ad07443ab8eff78127f822b88ace9b74ae0bc2e2253a9cd69` |
 
 **Landed — inventory-owned canonical predecessor on bounded direct mirrors.**
 Use the existing checked inventory to retire old canonical Pool root and
