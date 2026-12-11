@@ -674,7 +674,9 @@ fn detached_aligned_growth_refuses_a_stale_image() {
     let old = (g + g / 4, g / 4);
     let new = (16 * g, g / 2);
     check_detached_overwrite_is_rejected_after_an_overlapping_write(3 * g, &[old, new]);
-    let extents = [old, (g / 4, g / 4), new].map(|(start, len)| (start as u64, len));
+    let another = (g + 3 * g / 4, g / 4);
+    check_detached_overwrite_is_rejected_after_an_overlapping_write(3 * g, &[old, another, new]);
+    let extents = [(g / 4, g / 4), old, new].map(|(start, len)| (start as u64, len));
     assert!(aligned_growth_with_old_patch(g as u32, (3 * g) as u64,
         (new.0 + new.1) as u64, extents.into_iter()).is_none());
 }

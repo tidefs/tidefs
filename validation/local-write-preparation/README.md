@@ -143,6 +143,10 @@ and the sparse gap. With `--member-read-gate` and `--manifest-gate first`,
 partial old chunk plus a sparse extension. Use `serial` on the baseline and
 `overlap` on the candidate. `serial --extents extend-mixed-two-partial`
 adds a second partial old chunk and still waits.
+`extend-mixed-same-chunk` patches two separated ranges in one old chunk
+before extending the file. With the same gate, use `serial` on the baseline
+and `overlap` on the candidate. Reopen checks the bytes between the patches
+as well as the sparse gap before the extension.
 With the same gate, `extend-aligned-crossing` is one contiguous write
 starting in the last full old chunk and ending past EOF. Use `serial` on
 the baseline and `overlap` on the candidate. `extend-aligned-crossing-earlier`

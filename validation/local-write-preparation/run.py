@@ -51,7 +51,8 @@ APPENDS = ("append-aligned", "append-unaligned", "append-unaligned-crossing", "a
            "append-unaligned-over-limit", *SPARSE_APPENDS)
 APPEND_BYTES = CHILD[:64 << 10]
 DISJOINT_EXTENSIONS = ("extend-disjoint", "extend-disjoint-partial")
-MIXED_EXTENSIONS = ("extend-mixed", "extend-mixed-partial", "extend-mixed-two-partial")
+MIXED_EXTENSIONS = ("extend-mixed", "extend-mixed-partial", "extend-mixed-two-partial",
+                    "extend-mixed-same-chunk")
 ALIGNED_CROSSINGS = ("extend-aligned-crossing", "extend-aligned-crossing-earlier")
 TAIL_EXTENSIONS = ("extend-tail", "extend-tail-partial")
 SHORT_TAIL_GROWTH = ("extend-tail-gap", "extend-tail-gap-next-chunk",
@@ -186,6 +187,9 @@ def extension(shape):
         start = (256 if shape == "extend-tail" else 288) << 10
         return [(start, CHILD[start:]), tail]
     if shape in MIXED_EXTENSIONS:
+        if shape == "extend-mixed-same-chunk":
+            return [(160 << 10, CHILD[160 << 10:176 << 10]),
+                    (224 << 10, CHILD[224 << 10:256 << 10]), tail]
         start = (128 if shape == "extend-mixed" else 160) << 10
         earlier = [(32 << 10, CHILD[32 << 10:64 << 10])] if shape == "extend-mixed-two-partial" else []
         return [*earlier, (start, CHILD[start:256 << 10]), tail]
