@@ -3944,6 +3944,11 @@ lease and exact seal. On Linux root fsync finished during the held second
 manifest receipt read. The `deb9e444c` baseline and skipped-chunk control
 waited. Reopen verified exact bytes; durability ordering is unchanged.
 
+**Taken — inode-scoped withdrawal of parked FUSE read views (snajpagent):**
+keep a clean attached inode's open read view when a typed operation changes
+another inode on the dataset. Check an exact nonzero-offset read during a
+held root member barrier, rewritten-inode refusal, and exact reopen.
+
 **Short-tail FUSE growth with a full old replacement:** one lease reads
 the earlier partial chunk and the short old tail. The full old replacement
 and short new chunk need no predecessor reads. On Linux, root fsync finished
