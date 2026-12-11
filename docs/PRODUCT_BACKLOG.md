@@ -23683,6 +23683,37 @@ five retains mounted demand, admission and the whole-prefix oracle.
 checks the interval and authority conditions, not the Rust or device path.
 
 
+**Matched last-grain test for mounted admission.**
+On copies of both saved members, stock `3205f2ae` and the protected-writer
+trial rejected a 128 KiB direct write at byte 3,932,160. Killing the
+owner after the reply and before close or `fsync` left every file's
+exact pre-write data, inode, mode, owner, ACLs and xattrs on both
+writable and read-only reopens. Cold import advanced the next receipt
+from 2,335 to 4,100 without changing the raw range or next record birth.
+A successor must reprice from its new live receipt frontier; the oracle
+checks the whole grain and unchanged sibling state after a successful
+reply to the protected writer. It does not replace the live multi-copy gate.
+
+Combining the private compact address inventory with the protected writer
+reduced the projected inventory to 28,672 bytes, but accepted neither
+write. Staging that inventory in the high side range leaves only 123,808
+ordered bytes above the existing reserve and stop; the combined write and
+following-control bound is 360,768. The live turnover still refused.
+
+For Session three's successor test, the captured retained prefix
+`[294912, 539869)` has 30 contiguous frames, 244,957 bytes. Both
+projections reported no pinned or exact exclusions for those frames; each
+move still needs the actual custody checks. One 28,672-byte inventory
+fits at each of 268,103,680 and 268,132,352. After selecting and verifying
+an independent first inventory and fencing predecessor readers, the old
+253,952-byte inventory interval could hold the prefix. A second verified
+selection could then make `[294912, 9035776)` available as an ordered
+window: 369,568 bytes above reserve and stop, 8,800 above the mounted
+bound. These are geometry checks, not an installed transition or a claim
+that the next turnover will fit. Requote the mounted body, parent, signed
+control and following allowance after the switch; no bytes are admitted
+by either equivalent-root selection.
+
 **Taken — session three, successor inventory and bounded replay together.**
 Test whether staging the authenticated inventory outside the active replay
 window lets the bounded turnover path both fund the current write and leave

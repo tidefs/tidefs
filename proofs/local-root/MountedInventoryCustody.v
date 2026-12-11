@@ -50,3 +50,25 @@ Print Assumptions no_staging_inside_selectable_inventory.
 Print Assumptions captured_detached_body_in_projected_hole_is_not_safe.
 Print Assumptions captured_side_stage_is_separate.
 Print Assumptions full_inventory_cannot_stage_in_side_tail.
+
+(* One prospective repair for the captured cut. Both staging steps keep
+   the still-selectable inventory intact. The second requires a verified
+   first selection and reader fence; geometry alone grants no overwrite. *)
+Definition may_reuse_inventory (first_selected_both readers_fenced : bool) :=
+  first_selected_both = true /\ readers_fenced = true.
+
+Theorem no_old_inventory_reuse_without_first_selection_and_fence selected fenced :
+  may_reuse_inventory selected fenced -> (selected = false \/ fenced = false) -> False.
+Proof. unfold may_reuse_inventory. intros [-> ->] [H | H]; discriminate. Qed.
+
+Example captured_prefix_evacuates_only_after_handoff :
+  contains 268103680 268173312 268103680 28672 /\
+  contains 268103680 268173312 268132352 28672 /\
+  separate 268103680 268132352 268132352 268161024 /\
+  contains 21057536 21311488 21057536 (539869 - 294912) /\
+  9035776 - 540672 < 8371200 + 96 + 360768 /\
+  8371200 + 96 + 360768 <= 9035776 - 294912.
+Proof. unfold contains, separate. repeat split; lia. Qed.
+
+Print Assumptions no_old_inventory_reuse_without_first_selection_and_fence.
+Print Assumptions captured_prefix_evacuates_only_after_handoff.
