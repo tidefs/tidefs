@@ -44,7 +44,7 @@ def ublk_present():
 
 
 @contextlib.contextmanager
-def attach(args, log, packs=None, trace=None, short_root=None, *, expect_fenced=False):
+def attach(args, log, packs=None, trace=None, short_root=None, *, expect_fenced=False, with_pid=False):
     assert not ublk_present()
     if packs is not None:
         args = [*args, '--pack-copy-dir', packs, '--pack-bytes', '65536', '--pack-follow']
@@ -62,7 +62,8 @@ def attach(args, log, packs=None, trace=None, short_root=None, *, expect_fenced=
             match = re.search(r'^tidefs ublk carrier: serving (/dev/ublkb\d+)$', log.read_text(), re.M)
             return Path(match[1]) if match and Path(match[1]).is_block_device() else None
 
-        yield wait_for(serving, log.read_text)
+        disk = wait_for(serving, log.read_text)
+        yield (disk, child.pid) if with_pid else disk
         child.send_signal(signal.SIGTERM)
         status = child.wait(timeout=30)
         if expect_fenced:
