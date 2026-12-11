@@ -1305,6 +1305,14 @@ volumes exactly and exported cleanly.
 | Final-sync fault refuses clean export | `263de45160b30ab1baf94d605bea58e485c6e2b540ea752fb265db322763ea07` |
 | Exact cold reopen after final-sync fault | `8c3f6531de367df2b279752a8361c0f9819bd82f19fea54b330f4266e90f812c` |
 
+**Taken — session six, preserve the successor's local owner endpoint.**
+Check the handoff after an ordinary FUSE or standalone ublk shutdown.
+Both release the Pool claim before the live owner deletes the shared
+socket and manifest; stop and Drop can delete the same paths again.
+Retire the old endpoint under ownership before releasing the claim, with
+no later unlink by the old owner. This does not change member handles,
+queue admission, or durability barriers.
+
 ### Fresh standalone queue refusal releases the Pool for FUSE import
 
 On installed `dea779b74`, Linux granted two of eight requested queues and
