@@ -26282,6 +26282,12 @@ exact retained bytes and omitted the retired record. Rocq checked the
 [retry model](../proofs/local-root/RawCheckpointRetry.v); it does not verify
 the Rust atomics or disk I/O. This fix does not establish full-copy reuse.
 
+**Taken — session three, preserve no-fit results across raw reader collisions.**
+After a reader pins a planned checkpoint late, refund only that interrupted
+attempt, not other no-fit results at the same frontier. Exercise the exact
+racing pin, unchanged media, preserved attempt bound, and same-birth retry
+on a Linux loop member. No placement/admission policy or format changes.
+
 `d2eb0de0d` keeps pending append and reclaim work from consuming a raw
 checkpoint attempt. On a 64 MiB Linux loop member, `cb830b13e` closed an
 empty append batch without advancing the frontier. The retry selected a
