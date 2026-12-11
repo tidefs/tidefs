@@ -129,6 +129,16 @@ Use `--native-replay-write` for cuts after the first native write
 acknowledgment and after a full intent window rotates. Both cold boots check
 native refusal before ublk replay, then exact native read-only admission.
 
+Use `--native-replay-read` to acknowledge two writes on the same direct
+native descriptor. Damage the first intent's body in either copy, or leave
+both intact in the control. The original descriptor must read a disjoint
+hole, then return `EIO` and fence on a read of the second write if the
+prefix is damaged. The healthy case returns the exact pending bytes. The
+read cases keep the same disk sequence and do not write the member after
+fault injection. After the cut, native admission must refuse the pending
+prefix; ublk must replay both writes and accept another synced write. The
+reopened native read-only device must return all 128 sectors exactly.
+
 ## Rehearse loss of an auxiliary NVMe tier
 
 If the guest kernel builds NVMe as a module, set
