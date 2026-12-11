@@ -25,14 +25,45 @@ behind the Pool owner`. Both reads must return exact bytes, both attachments
 must stop cleanly, and a fresh reopen must verify both 64 KiB allocations.
 
 To hold the first read of the primary allocation's exact receipt instead,
-add `--hold-allocation-receipt`. The fixture finds the receipt by the key
-in the seeded allocation's frame, not by read size. On the tested
-`tidefs/tidefs@1bf853c60` build, the sibling completes during the 4 KiB
-hold (`--require-overlap`), but waits during the 32 KiB hold
-(`--primary-blocks 8`, without `--require-overlap`). With the payload held
-instead of the receipt, the sibling completes at both sizes.
+add `--hold-allocation-receipt`. The fixture matches the receipt by key,
+not by read size. For an eligible 32 KiB read, add `--primary-blocks 8`
+with `--require-overlap` on the fixed build and without it on the
+`tidefs/tidefs@1bf853c60` control. Both builds allow overlap during a 4 KiB
+receipt hold or a payload hold. Add `--check-range-fallback` for the 32 KiB
+case: verify exact bytes with an unreadable receipt, refuse damage outside
+the reply but within the allocation without touching the read buffer, and
+verify the restored bytes on the same descriptor and after reopen.
 
-This checks sibling progress during one verified member read. It does not
-measure throughput or latency, retain data across requests, change mapping or
-digest checks, cover writes during the held read, or exercise mounted and
-clustered carriers.
+The hold establishes sibling progress, not speed. It does not cover
+writes during the hold or mounted and clustered carriers.
+
+## Matched standalone range read
+
+On Linux `7.0.0-44-generic`, a separate trace of the 32 KiB request read
+one allocation receipt instead of two. Member calls fell from 8 to 7,
+and requested bytes fell from 68,908 to 68,415. Both builds verified the
+same 512 KiB working set and returned zeros for a sparse range. The trace
+was not part of timing.
+
+Three rotated timing orders each checked 4,096 warm direct reads at each
+size and per arm. Both TideFS builds read the same packed volume. The
+single-device OpenZFS 2.4.1 kernel reference used `ashift=12`, 4 KiB
+volblocks, `checksum=on`, `compression=off`, and `sync=standard`. All arms
+used equivalent loop backing. Medians were:
+
+| Arm | 4 KiB IOPS / p95 | 32 KiB IOPS / p95 |
+| --- | ---: | ---: |
+| Control | 2,648 / 0.450 ms | 2,497 / 0.454 ms |
+| Range handoff | 2,834 / 0.408 ms | 2,624 / 0.434 ms |
+| OpenZFS zvol | 13,376 / 0.083 ms | 10,790 / 0.098 ms |
+
+The 4 KiB read path did not change. At 32 KiB, the small timing difference
+between builds does not establish a general speedup. The reference exceeded
+the 5% noise allowance and remained far ahead. This check does not qualify
+other hardware, Ceph, or higher queue depths.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Control CLI, `tidefs/tidefs@1bf853c60` | `b825b590cfe6593b2bf08c0081a70ec69387491e45579e657f4dc70a7ba74928` |
+| Integrated CLI, `tidefs/tidefs@fbd5c3b58` | `30c7ea64c590798f73a710ada33042aa72fe09c1c25d2e366f60050fe34d4a8e` |
+| Integrated carrier and timing log | `661924c10329247bef0bc0c1aee2d1b055f7b667a2631b701f887a9d366a8dff` |

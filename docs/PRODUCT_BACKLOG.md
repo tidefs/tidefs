@@ -27612,11 +27612,23 @@ look for ways to avoid repeated reads without reading more unneeded sectors
 or changing corruption refusal. Comparison log SHA-256:
 `9ab94c9de0d7dbf360dcf29eeb0f2ee642af4027b0b732c1ce12fa51dc0b56d6`.
 
-**Taken — snajpagent, detach receipt verification for standalone single-allocation range reads.**
-Keep map selection and the guarded fallback. Check sibling progress and
-integrity on Linux without changing mounted reads or combining I/O calls.
+**Clean standalone named ublk ranges release the Pool before reading the receipt.**
+For a range within one published allocation, the owner pins the receipt and
+payload positions. The reader verifies both frames and the whole allocation
+before slicing the reply. A failed check returns to the guarded path.
+Map I/O, edited and multi-allocation ranges, mounted reads, and clustered
+reads are unchanged.
 
-**Standalone named ublk still holds the Pool while reading range receipts.**
+On Linux `7.0.0-44-generic`, a sibling read finished during the held 32 KiB
+allocation receipt; the control waited. Both builds returned exact bytes
+through the guarded fallback when only the receipt was unreadable. Both
+refused damage outside the reply but within the allocation without changing
+the caller buffer. Restored data and separate sparse reads were exact.
+The [carrier results](../validation/standalone-volume-read-progress/README.md)
+record one fewer member read (8 to 7, 68,908 to 68,415 bytes) and a remaining
+OpenZFS gap. The change fixes sibling progress, not the broader read target.
+
+**Before the range handoff, the first receipt read held the Pool.**
 On Linux `7.0.0-44-generic`, a release build from `tidefs/tidefs@1bf853c60`
 let a sibling volume read finish while the primary's 4 KiB read waited on
 its exact allocation receipt. The sibling waited behind the Pool owner
