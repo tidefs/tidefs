@@ -25797,6 +25797,16 @@ source: the Store owns checkpoint feasibility and exact replay; the
 filesystem owns file reachability and its durable retirement debt.
 A no-fit projection is not a selected checkpoint or an append grant.
 
+**Taken — session three, coalesce pressured raw singleton retirement.**
+On the 512 MiB Linux loop overwrite fixture, the refined Strict trace spent
+166.6 ms across 15 batches of up to 64 rows in the first reclaim drain.
+Online predecessor replay took 69.8 ms in that same 544.5 ms `fsync`; the
+previous dense replay trial is not a new candidate. Test fewer, wider
+funded serial deletion batches on the same singleton pressure path.
+Keep the existing verified retirement order, partial funding, queue replay,
+and mirror and quiescent close bounds. Session eight's selected page
+validation and native or standalone checkpoint admission are separate.
+
 **Taken — session three, mounted overwrite durability without per-sync root folding.**
 The remaining gap is about 20×. Test an authenticated, bounded successor
 batch for overwrites of already allocated file bytes on the ordinary raw
