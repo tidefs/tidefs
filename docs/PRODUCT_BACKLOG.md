@@ -26270,13 +26270,59 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
-**Taken — session six, mounted mirror selection:** reuse the prepared
-receipt witness for bounded shared checkpoints with the existing durable
-predecessor handoff. Keep the prepare barrier, exact prefix and handoff
-readback, and final drain; only test combining the two normal selector
-writes behind their already durable witness. Cover ordinary named ublk
-under a FUSE owner and mixed-carrier recovery. Standalone inventory,
-rebake, admission, and physical reuse are unchanged.
+**Landed — one fewer selector flush per member for mounted mirrored ublk.**
+`92fbfa80b` seals the exact receipt witness during the existing strict
+prepare for bounded shared checkpoints with a predecessor reclaim row.
+Both prepares still verify the appended prefix and their reclaim rows
+before selection; both activations and the final all-member drain still
+precede acknowledgement. Standalone inventory, rebake, admission and
+physical reuse are unchanged. Rocq checked `PreparedReceiptWitness` in
+`6e20c99f2` before implementation; this is a model of authenticated,
+disjoint records and successful barriers, not a proof of media behavior.
+
+The exact default Nix install from `22d45de9ae0280ebabacac2afcff7049db8fc3b2`
+passed `validation/power-cut/run.py --mixed-mirror --require-mirror-batch`
+with `--mixed-receipt prepare` and with
+`--mixed-receipt select --mixed-receipt-witness`. Cuts before selection
+kept the acknowledged predecessor. The volume-first selection cut held
+the other member before selection. With the guest off, the runner erased
+both normal copies on the first member and kept its separately durable
+witness. A fresh kernel recovered the exact successor, advanced both
+carriers, exported, and reopened exact. The file-first arm refused a
+separately damaged lagging prepare without modifying either image, then
+recovered after restore. The control failed the expected pair-at-one-barrier
+check. These are Linux VM crash and injected damage observations, not
+physical power-loss qualification.
+
+Three alternating QD1 rounds measured 160 direct 4 KiB overwrites at 32
+rotating offsets, each followed by `fdatasync`, on Linux `7.0.0-44-generic`
+KVM (two vCPUs, 1 GiB RAM, two 1 GiB `cache=none` virtio-blk members).
+TideFS attached the named volume through a live FUSE owner. OpenZFS 2.4.1-1
+(module 2.4.1-1ubuntu5.1) used a mirror with `ashift=12`, a 4 KiB zvol,
+`sync=standard` and compression off. All nine export/reopen runs checked
+the full 64 MiB image, and all six TideFS runs checked a synced FUSE file.
+Rates and p95 are timed only over the write-plus-sync loop.
+
+| Round | `d2615c4fd` writes/s / p95 ms | `22d45de9a` writes/s / p95 ms | OpenZFS writes/s / p95 ms |
+| --- | ---: | ---: | ---: |
+| 1 | 105.657 / 10.779 | 114.491 / 10.131 | 371.868 / 3.246 |
+| 2 | 105.555 / 10.863 | 117.937 / 10.020 | 368.470 / 3.171 |
+| 3 | 100.068 / 11.720 | 117.320 / 10.045 | 354.759 / 3.381 |
+| Median | 105.555 / 10.863 | 117.320 / 10.045 | 368.470 / 3.246 |
+
+Every TideFS run cut backing flushes from 800 to 640 per member, with the
+same 10,144 written sectors per member. OpenZFS used 162 flushes and
+3,376–3,384 sectors per member. Landed throughput rose 11.1% and p95 fell
+7.5% against the control, but OpenZFS still delivered 3.14× the throughput
+at about one-third the p95. The ordinary local performance gap remains open.
+
+| Installed evidence | SHA-256 |
+| --- | --- |
+| Landed CLI | `cfaaae425a5174c5a0780d39dde36ea37c55e71dc568e6990fe87594efba9a43` |
+| Control CLI | `1e994ca2ac322ee0ddfc459e5a5357b58550a26015e53fb5324c4e3b323e3da3` |
+| Landed prepare-cut log | `310c8fc27172502275ed452c4feceb58dab5e24696ca87b6b177c0ef30d5e83e` |
+| Landed selection and refusal log | `f081b8750296e74afd695234b5900d7e5f928218a7c07568361be4b3c1db1b46` |
+| Landed matched timing log | `8d79f5e3637e43edc2852f464979ece6d5cbd3b0f40ee902e1f422dcbb7a5678` |
 
 **Mounted named ublk reads the prepared singleton root once.** The installed
 `e9a9f9581` control read the new root frame twice before the first receipt
