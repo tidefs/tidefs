@@ -304,6 +304,15 @@ reads its unchanged pack. The test kills the first owner after observing
 live reuse, then separately checks exact member data and the saved snapshot.
 It injects the directory-sync error, not the kernel's allocation accounting.
 
+## Recover all failed packs after a signed gateway outage
+
+Run `mirror-overflow-s3` with `TIDEFS_TEST_VERSITYGW`. With no listener at
+the signed endpoint, the follow worker installs twelve one-frame packs.
+The test confirms foreground pack reads, then starts the gateway without
+writing to the volume. It checks all twelve exact objects and the original
+attachments before killing the owner. With the gateway stopped, separate
+cold live and snapshot attaches check every seeded sector.
+
 ## Retry after a newly linked pack cannot be read back
 
 Run `link-readback-s3` with `TIDEFS_TEST_VERSITYGW`. This arm completes the
