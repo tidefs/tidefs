@@ -24654,6 +24654,14 @@ CLI SHA-256: `7ce413a2f555b8af3ec23cb0f7fc06d5a1600e00b6facd23d07416b2a7013c7c`.
 Inventory-cut log: `a0d2416d50be27ec3165dbc0468fe20f219d2d42a6b4e9611800b9e7e5942750`.
 Live-reuse log: `ae49edca1ca656c6d1104f6e5c09a13542d6b35fcc707e7497232571d7f371c3`.
 
+**Taken — live-packs delivery, mounted release behind a scrub pin.**
+Pin a detached volume root with the installed scrub command, then release
+that volume and an unrelated one while a primary ublk write holds credit.
+Show which release is stranded after that credit settles. Let the same
+idle owner skip a parked cursor within one fixed total plan-read budget;
+verify the scrub, original FUSE and ublk handles, and cold recovery. This
+is not broader protection scanning, scrub acceleration, or a sync change.
+
 **Mounted release progresses behind an oversized plan.** On a disposable
 128 MiB singleton under Linux KVM, the predecessor left a 22-object plan
 behind a 1,067-object plan after the held primary ublk write synced. The
