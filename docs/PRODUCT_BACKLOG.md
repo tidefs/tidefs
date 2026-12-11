@@ -9809,6 +9809,11 @@ replica-copy executor also refused before fetching source bytes or writing
 the target, even when the source held the exact logical payload. This does
 not implement distributed shard reconstruction.
 
+**Taken — snajpagent, measure one missing shard against a full rewrite.**
+Test a same-member raw `2+1` refill against the existing repair. Check
+the exact new birth and unchanged survivors after reopen. Do not enable
+the selective repair path without the performance gate.
+
 **Local EC repair checks rebuilt shards against the predecessor receipt.**
 A Linux raw `2+1` fixture recovered the exact logical bytes from two data
 shards, but the rebuilt parity did not match its receipt. Repair refused
