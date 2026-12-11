@@ -9681,7 +9681,7 @@ impl LocalObjectStore {
             && sidecar_files_unavailable(&self.root)
     }
 
-    /// Called immediately after verified singleton checkpoint selection. Its
+    /// Called immediately after verified selection on this direct member. Its
     /// second selector sync reached the same raw file as a full Store sync.
     pub(crate) fn selector_covers_final_barrier(&self, birth: u64) -> bool {
         birth.checked_add(1).is_some_and(|frontier| {
