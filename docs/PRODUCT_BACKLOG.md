@@ -1276,6 +1276,15 @@ A valid retry recovered the same disk and all 64 MiB, then exported cleanly.
 | Writable startup recovery | `ef7022497dd178ec241b3ab7fc5e4c3bc60e5554e27bc45d540a73fdf7ebec0b` |
 | Exact-disk mirror retry | `263f79d2c86a7ffd43db69e2f2db6a6cd7400ec542d5f875dc1cf434b8adf4b7` |
 
+**Taken — session six, keep a cleaned-up attached ublk refusal out of Pool shutdown.**
+On installed `0ed3d42f6` with two Linux CPUs, `volume attach` asked for
+8 queues; Linux granted 2. TideFS correctly refused and deleted the
+unstarted disk, but the next normal FUSE Pool export failed. Preserve the
+exact shape refusal without treating a confirmed pre-start removal as a
+failed drain. Keep uncertain cleanup and started-carrier error handling.
+Baseline console SHA-256:
+`4e75b53b34db4eb2225d5c4dd97fcbe698ad9ffc7c6f61025538916db0e0371c`.
+
 ### Read-only standalone ublk preserves both mirror members
 
 The installed `c435bf889` owner presented a read-only Linux disk and
