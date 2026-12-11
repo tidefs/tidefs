@@ -246,6 +246,17 @@ impl SpaceAccounting {
         Ok(())
     }
 
+    /// Reconcile an already acknowledged edit from exact authenticated replay.
+    /// A later quota policy must not turn a durable receipt into a mount error.
+    pub fn record_replayed_delta(&mut self, delta: SpaceDelta) -> Result<(), SpaceAccountingError> {
+        let phys_cap = self.phys_total_capacity_bytes();
+        tidefs_types_space_accounting_core::apply_replayed_space_delta(
+            &mut self.counters, delta, phys_cap,
+        )?;
+        self.commit_group_commits += 1;
+        Ok(())
+    }
+
     // -- Delta accumulation (commit_group-scoped) --
 
     /// Accumulate a space delta into the pending buffer for the current commit_group.
@@ -254,6 +265,16 @@ impl SpaceAccounting {
     /// flushed on commit_group commit via [`SpaceAccounting::commit_pending`].
     pub fn accumulate_delta(&mut self, delta: SpaceDelta) {
         self.pending_delta.accumulate(delta);
+    }
+
+    /// Stage an exact delta without changing the pending group on overflow.
+    pub fn accumulate_exact_delta(&mut self, delta: SpaceDelta) -> Result<(), SpaceAccountingError> {
+        self.pending_delta = self.pending_delta.checked_add(delta).ok_or(
+            SpaceAccountingError::InconsistentCounters {
+                reason: "pending space delta does not fit its signed range",
+            },
+        )?;
+        Ok(())
     }
 
     /// Commit the accumulated pending delta and reset it to ZERO.
@@ -564,6 +585,27 @@ impl SpaceAccounting {
 
     // -- Physical byte tracking (direct counter updates) --
 
+    /// Apply an exact signed change to the accounted physical data bytes.
+    pub fn apply_physical_delta(&mut self, delta: i64) -> Result<(), SpaceAccountingError> {
+        let current = self.counters.physical_used_bytes;
+        self.counters.physical_used_bytes = current.checked_add_signed(delta).ok_or_else(|| {
+            if delta < 0 {
+                SpaceAccountingError::CounterUnderflow {
+                    counter_name: "physical_used_bytes",
+                    current_value: current,
+                    delta,
+                }
+            } else {
+                SpaceAccountingError::CounterOverflow {
+                    counter_name: "physical_used_bytes",
+                    current_value: current,
+                    delta,
+                }
+            }
+        })?;
+        Ok(())
+    }
+
     /// Add `bytes` to the physical used counter.
     pub fn track_physical_write(&mut self, bytes: u64) {
         self.counters.physical_used_bytes = self.counters.physical_used_bytes.saturating_add(bytes);
@@ -741,7 +783,8 @@ impl SpaceBook {
     /// Requeue a failed persistence batch. The next flush takes the current
     /// counters, not the snapshots from the failed attempt.
     pub fn retry_dirty_records(&mut self, records: &[DatasetSpaceUsage]) {
-        self.dirty.extend(records.iter().map(|record| record.dataset_id));
+        self.dirty
+            .extend(records.iter().map(|record| record.dataset_id));
     }
 
     /// Get the space usage for a single dataset.
@@ -6637,6 +6680,24 @@ mod tests {
     }
 
     // -- Pending-delta commit boundaries --
+
+    #[test]
+    fn exact_pending_delta_refuses_overflow_without_losing_earlier_delta() {
+        let pending = SpaceDelta {
+            reserved_delta: i64::MIN,
+            ..SpaceDelta::ZERO
+        };
+        let mut sa = SpaceAccounting::new(test_counters(), SpaceDomainId::NONE);
+        sa.accumulate_exact_delta(pending).unwrap();
+        assert!(sa.accumulate_exact_delta(SpaceDelta {
+            logical_used_delta: 9,
+            reserved_delta: -1,
+            ..SpaceDelta::ZERO
+        }).is_err());
+        assert_eq!(sa.pending_delta, pending);
+        sa.accumulate_exact_delta(SpaceDelta::new_reservation(1)).unwrap();
+        assert_eq!(sa.pending_delta.reserved_delta, i64::MIN + 1);
+    }
 
     #[test]
     fn statfs_excludes_pending_delta() {

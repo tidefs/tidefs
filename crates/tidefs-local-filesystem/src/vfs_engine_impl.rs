@@ -4886,7 +4886,7 @@ impl PoolDatasetOwner {
             .pool_mut()
             .finish_safe_replace_device(old_device_path)?;
         self.store.pool_mut().sync_all()?;
-        self.rebuild_capacity_authority_from_committed_content()?;
+        self.refresh_capacity_from_selected_accounting();
         Ok(result)
     }
 
@@ -4983,7 +4983,7 @@ impl PoolDatasetOwner {
                 .pool_mut()
                 .finish_missing_member_rebuild(missing_device_guid)?;
             self.store.pool_mut().sync_all()?;
-            self.rebuild_capacity_authority_from_committed_content()?;
+            self.refresh_capacity_from_selected_accounting();
             Ok(result)
         })();
         self.store.pool_mut().end_missing_member_rebuild_mutation();

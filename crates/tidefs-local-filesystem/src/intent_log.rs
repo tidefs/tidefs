@@ -4,6 +4,8 @@ use tidefs_local_object_store::pool::PlacementReceipt;
 use tidefs_local_object_store::{
     DeviceIoClass, IntegrityDigest64, LocalObjectStore, ObjectKey, Pool, StoredObject,
 };
+use tidefs_extent_map::ExtentAllocator;
+use tidefs_types_space_accounting_core::SpaceDelta;
 use tidefs_types_vfs_core::{Generation, InodeId, NodeKind};
 
 use crate::constants::*;
@@ -1229,9 +1231,7 @@ impl IntentLog {
     /// Reusing prior root verification is safe only when this append does
     /// not touch storage. Use the same boundaries as `append`.
     pub(crate) fn next_append_is_memory_only(&self) -> bool {
-        !self.has_log_device()
-            && !self.at_entry_pressure()
-            && !self.next_entry_fills_batch()
+        !self.has_log_device() && !self.at_entry_pressure() && !self.next_entry_fills_batch()
     }
 
     fn at_entry_pressure(&self) -> bool {
@@ -2010,6 +2010,7 @@ fn replay_metadata_setattr_intent_with_pool(
     state: &mut crate::FileSystemState,
     pool: &Pool,
     preceding_data: Option<&PoolReplayDataTransition>,
+    extents: &mut ReplayExtents,
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<()> {
     use std::sync::Arc;
@@ -2149,6 +2150,7 @@ fn replay_metadata_setattr_intent_with_pool(
         pool, updated, keyspace,
     )?;
 
+    extents.shrink(updated.inode_id, updated.size, current.size)?;
     Arc::make_mut(&mut state.inodes).insert(updated.inode_id, updated.clone());
     state.generation = state
         .generation
@@ -2377,7 +2379,7 @@ pub(crate) fn replay_uncommitted(
 // ReplayBatcher: bounded-cost replay under repeated writes
 // ---------------------------------------------------------------------------
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 struct UncommittedReplayContentStore<'a> {
     pool: &'a mut Pool,
@@ -2483,6 +2485,217 @@ impl crate::content::ContentWriteStore for UncommittedReplayContentStore<'_> {
 
     fn raw_store_mut(&mut self) -> &mut LocalObjectStore {
         self.pool.raw_primary_store_mut()
+    }
+}
+
+/// Detached extent-map and ledger edits for one selected Pool replay prefix.
+/// The cold path computes the locator floor from all authenticated maps, but
+/// rebuilds only selected inode maps. The live path already has that floor.
+struct ReplayExtents {
+    allocator: tidefs_extent_map::ExtentAllocator,
+    touched: BTreeSet<InodeId>,
+    logical_delta: i128,
+    reserved_delta: i128,
+}
+
+impl ReplayExtents {
+    fn prepare(
+        state: &crate::FileSystemState,
+        selected: BTreeSet<InodeId>,
+        live: Option<&tidefs_extent_map::ExtentAllocator>,
+    ) -> Result<Self> {
+        let allocator = if let Some(live) = live {
+            live.prepare_inode_edits(selected.iter().map(|inode| inode.get()))
+        } else {
+            let maps = state
+                .extent_maps
+                .lock()
+                .map_err(|_| FileSystemError::CorruptState {
+                    reason: "Pool replay cannot inspect authenticated extent maps",
+                })?;
+            let mut floor = 1;
+            let mut edited = Vec::new();
+            if !selected.is_empty() {
+                for (&inode, map) in maps.iter() {
+                    let entries = map.lookup_range(0, u64::MAX).map_err(|_| {
+                        FileSystemError::CorruptState {
+                            reason: "Pool replay could not enumerate a committed extent map",
+                        }
+                    })?;
+                    for entry in &entries {
+                        if entry.is_data() || entry.is_pending_data() {
+                            let end = entry.locator_id.0.checked_add(entry.length).ok_or(
+                                FileSystemError::CorruptState {
+                                    reason: "Pool replay extent locator has an invalid end",
+                                },
+                            )?;
+                            floor = floor.max(end);
+                        }
+                    }
+                    if selected.contains(&inode) {
+                        edited.push((inode, entries));
+                    }
+                }
+            }
+            let mut allocator = tidefs_extent_map::ExtentAllocator::with_initial_locator(floor);
+            for (inode, entries) in edited {
+                allocator
+                    .restore_inode_extents(inode.get(), &entries)
+                    .map_err(|_| FileSystemError::CorruptState {
+                        reason: "Pool replay could not restore the predecessor extent map",
+                    })?;
+            }
+            allocator
+        };
+        Ok(Self {
+            allocator,
+            touched: BTreeSet::new(),
+            logical_delta: 0,
+            reserved_delta: 0,
+        })
+    }
+
+    fn write(&mut self, inode: InodeId, write: &BatchedWrite, birth: u64) -> Result<()> {
+        if write.length == 0 {
+            return Ok(());
+        }
+        // Measure against the last edit, so overlapping writes charge each
+        // data or unwritten byte only once. The existing map split preserves
+        // both untouched fragments and their locators.
+        let change =
+            crate::data_write_space_delta(&self.allocator, inode, &[(write.offset, write.length)])?;
+        self.allocator
+            .allocate_extent(inode.get(), write.offset, write.length, None)
+            .map_err(|_| FileSystemError::CorruptState {
+                reason: "Pool replay could not allocate its exact write range",
+            })?;
+        self.allocator
+            .finalize_data_extent(
+                inode.get(),
+                write.offset,
+                write.length,
+                *blake3::hash(&write.data).as_bytes(),
+                birth,
+            )
+            .map_err(|_| FileSystemError::CorruptState {
+                reason: "Pool replay could not finalize its exact write range",
+            })?;
+        self.logical_delta += i128::from(change.logical_used_delta);
+        self.reserved_delta += i128::from(change.reserved_delta);
+        self.touched.insert(inode);
+        Ok(())
+    }
+
+    fn shrink(&mut self, inode: InodeId, size: u64, old_size: u64) -> Result<()> {
+        let Some(length) = old_size.checked_sub(size).filter(|length| *length > 0) else {
+            return Ok(());
+        };
+        let (data, unwritten) = crate::accounted_extent_bytes(&self.allocator, inode, size, length);
+        if data == 0 && unwritten == 0 {
+            return Ok(());
+        }
+        self.allocator
+            .free_extent(inode.get(), size, length)
+            .map_err(|_| FileSystemError::CorruptState {
+                reason: "Pool replay could not remove truncated extents",
+            })?;
+        self.logical_delta -= i128::from(data);
+        self.reserved_delta -= i128::from(unwritten);
+        self.touched.insert(inode);
+        Ok(())
+    }
+
+    fn install(
+        self,
+        state: &mut crate::FileSystemState,
+        live: Option<&mut ExtentAllocator>,
+    ) -> Result<(SpaceDelta, Option<LiveExtentUndo>)> {
+        if self.touched.is_empty() {
+            return Ok((SpaceDelta::ZERO, None));
+        }
+        let delta = SpaceDelta {
+            logical_used_delta: i64::try_from(self.logical_delta).map_err(|_| {
+                FileSystemError::SizeOverflow {
+                    requested: u64::MAX,
+                }
+            })?,
+            reserved_delta: i64::try_from(self.reserved_delta).map_err(|_| {
+                FileSystemError::SizeOverflow {
+                    requested: u64::MAX,
+                }
+            })?,
+            ..SpaceDelta::ZERO
+        };
+        let mut accounting = state.space_accounting.clone();
+        // Accounted physical bytes track net data ranges, not reservations or
+        // encoded/replicated allocator consumption. Refuse an inconsistent edit.
+        accounting
+            .apply_physical_delta(delta.logical_used_delta)
+            .map_err(|_| FileSystemError::CorruptState {
+                reason: "Pool replay accounted physical usage cannot represent the exact edit",
+            })?;
+        let undo = if let Some(live) = live {
+            // Keep the candidate's extent-table writes detached through selection.
+            let prior_maps = state.extent_maps.clone();
+            state.extent_maps = std::sync::Arc::new(std::sync::Mutex::new(
+                prior_maps.lock().map_err(|_| FileSystemError::CorruptState {
+                    reason: "Pool live replay cannot detach committed extent maps",
+                })?.clone(),
+            ));
+            let inodes: Vec<_> = self.touched.iter().map(|inode| inode.get()).collect();
+            let prior = live.prepare_inode_edits(inodes.iter().copied());
+            live.install_inode_edits(self.allocator, inodes.iter().copied());
+            Some(LiveExtentUndo { prior, inodes })
+        } else {
+            accounting
+                .record_replayed_delta(delta)
+                .map_err(|_| FileSystemError::CorruptState {
+                    reason: "Pool replay logical usage cannot represent the exact edit",
+                })?;
+            let mut prepared = Vec::with_capacity(self.touched.len());
+            for &inode in &self.touched {
+                let entries = self.allocator.lookup_extents(inode.get(), 0, u64::MAX);
+                let map = tidefs_extent_map::ExtentMap::from_committed_entries(&entries).map_err(
+                    |_| FileSystemError::CorruptState {
+                        reason: "Pool replay could not seal a changed extent map",
+                    },
+                )?;
+                prepared.push((inode, map));
+            }
+            state
+                .extent_maps
+                .lock()
+                .map_err(|_| FileSystemError::CorruptState {
+                    reason: "Pool replay could not install changed extent maps",
+                })?
+                .extend(prepared);
+            None
+        };
+        state.dirty_extent_maps.extend(self.touched);
+        state.space_accounting = accounting;
+        Ok((delta, undo))
+    }
+}
+
+#[derive(Debug)]
+struct LiveExtentUndo {
+    prior: ExtentAllocator,
+    inodes: Vec<u64>,
+}
+
+/// The exclusive owner holds this until the selecting publication returns.
+#[derive(Debug)]
+pub(crate) struct LivePoolReplayUndo {
+    state: crate::FileSystemState,
+    extents: LiveExtentUndo,
+}
+
+impl LivePoolReplayUndo {
+    pub(crate) fn restore(self, state: &mut crate::FileSystemState, live: &mut ExtentAllocator) {
+        *state = self.state;
+        // install_inode_edits restores the exact maps without reusing allocator
+        // identities consumed during an abandoned edit.
+        live.install_inode_edits(self.extents.prior, self.extents.inodes);
     }
 }
 
@@ -2676,6 +2889,7 @@ impl ReplayBatcher {
         pool: &mut Pool,
         planned_target_data_version: u64,
         base_data_versions: &BTreeMap<InodeId, u64>,
+        extents: &mut ReplayExtents,
         keyspace: FilesystemObjectKeyspace,
     ) -> Result<u64> {
         use std::sync::Arc;
@@ -2757,7 +2971,10 @@ impl ReplayBatcher {
                     all_keys_absent = false;
                     break;
                 }
-                for chunk_index in 0..crate::content::content_chunk_count(crate::constants::content_chunk_size(), new_size)? {
+                for chunk_index in 0..crate::content::content_chunk_count(
+                    crate::constants::content_chunk_size(),
+                    new_size,
+                )? {
                     let chunk_key = content_chunk_object_key_for_version(
                         inode_id,
                         target_data_version,
@@ -2839,6 +3056,9 @@ impl ReplayBatcher {
                 },
             )?;
 
+            for write in &writes {
+                extents.write(inode_id, write, target_data_version)?;
+            }
             Arc::make_mut(&mut state.inodes).insert(inode_id, record);
             state.dirty_inodes.insert(inode_id);
             state.dirty_content.insert(inode_id);
@@ -2967,6 +3187,7 @@ fn flush_planned_pool_replay_generation(
     generation: &PoolReplayGenerationPlan,
     effective_versions: &mut BTreeMap<(InodeId, u64), u64>,
     data_transitions: &mut BTreeMap<InodeId, PoolReplayDataTransition>,
+    extents: &mut ReplayExtents,
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<u64> {
     let mut actual_base_versions = BTreeMap::new();
@@ -2995,6 +3216,7 @@ fn flush_planned_pool_replay_generation(
         pool,
         generation.target_data_version,
         &actual_base_versions,
+        extents,
         keyspace,
     )?;
     for (&inode_id, &recorded_base_data_version) in &generation.base_data_versions {
@@ -3257,6 +3479,7 @@ pub(crate) fn replay_uncommitted_with_pool(
         pool,
         PoolReplaySelection::AfterCommittedBase,
         committed_base,
+        None,
     )
     .map(|result| result.entries)
 }
@@ -3265,6 +3488,8 @@ pub(crate) fn replay_uncommitted_with_pool(
 pub(crate) struct PoolReplayResult {
     pub(crate) entries: u64,
     pub(crate) data_inodes: Vec<InodeId>,
+    pub(crate) usage_delta: SpaceDelta,
+    pub(crate) undo: Option<LivePoolReplayUndo>,
 }
 
 /// Fold only data intents into the already-mutated live state before a normal
@@ -3274,6 +3499,7 @@ pub(crate) fn replay_live_data_with_pool(
     state: &mut crate::FileSystemState,
     pool: &mut Pool,
     committed_base: &IntentLogRootAnchor,
+    allocator: &mut tidefs_extent_map::ExtentAllocator,
 ) -> Result<PoolReplayResult> {
     replay_with_pool(
         log,
@@ -3281,6 +3507,7 @@ pub(crate) fn replay_live_data_with_pool(
         pool,
         PoolReplaySelection::LiveDataOnly,
         committed_base,
+        Some(allocator),
     )
 }
 
@@ -3294,6 +3521,7 @@ fn flush_active_pool_replay_generation(
     data_generation_index: &mut usize,
     effective_versions: &mut BTreeMap<(InodeId, u64), u64>,
     data_transitions: &mut BTreeMap<InodeId, PoolReplayDataTransition>,
+    extents: &mut ReplayExtents,
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<()> {
     let Some(active_data_version) = active_data_version.take() else {
@@ -3317,6 +3545,7 @@ fn flush_active_pool_replay_generation(
         generation,
         effective_versions,
         data_transitions,
+        extents,
         keyspace,
     )?;
     *data_generation_index = data_generation_index.saturating_add(1);
@@ -3329,6 +3558,7 @@ fn replay_with_pool(
     pool: &mut Pool,
     selection: PoolReplaySelection,
     committed_base: &IntentLogRootAnchor,
+    live_allocator: Option<&mut tidefs_extent_map::ExtentAllocator>,
 ) -> Result<PoolReplayResult> {
     let selected: Vec<&IntentLogEntry> = log
         .entries
@@ -3339,6 +3569,24 @@ fn replay_with_pool(
         return Ok(PoolReplayResult::default());
     }
     let replay_plan = plan_pool_replay(&selected, state, committed_base)?;
+    let edited = selected
+        .iter()
+        .filter_map(|entry| match &entry.entry_kind {
+            IntentLogEntryKind::SyncWriteRange { inode_id, .. }
+            | IntentLogEntryKind::OdsyncDataRange { inode_id, .. }
+            | IntentLogEntryKind::SharedMmapMsync { inode_id, .. } => Some(*inode_id),
+            IntentLogEntryKind::MetadataSetattrIntent(inode) if inode.is_file_like() => {
+                Some(inode.inode_id)
+            }
+            _ => None,
+        })
+        .collect();
+    let mut extents = ReplayExtents::prepare(state, edited, live_allocator.as_deref())?;
+    // Do not install partially applied inode and extent changes after a
+    // later receipt, validation or media failure in the same replay prefix.
+    let live_state = state;
+    let mut candidate = live_state.clone();
+    let state = &mut candidate;
 
     let mut batcher = ReplayBatcher::new();
     let mut data_generation_index = 0_usize;
@@ -3357,6 +3605,7 @@ fn replay_with_pool(
                 &mut data_generation_index,
                 &mut effective_versions,
                 &mut data_transitions,
+                &mut extents,
                 log.keyspace,
             )?;
         }
@@ -3395,6 +3644,7 @@ fn replay_with_pool(
                         &mut data_generation_index,
                         &mut effective_versions,
                         &mut data_transitions,
+                        &mut extents,
                         log.keyspace,
                     )?;
                     active_data_version = Some(*data_version);
@@ -3419,6 +3669,7 @@ fn replay_with_pool(
                     state,
                     pool,
                     data_transitions.get(&updated.inode_id),
+                    &mut extents,
                     log.keyspace,
                 )?;
             }
@@ -3440,6 +3691,7 @@ fn replay_with_pool(
         &mut data_generation_index,
         &mut effective_versions,
         &mut data_transitions,
+        &mut extents,
         log.keyspace,
     )?;
     if data_generation_index != replay_plan.data_generations.len() {
@@ -3448,8 +3700,12 @@ fn replay_with_pool(
         });
     }
     state.generation = state.generation.max(replay_plan.state_generation);
+    let (usage_delta, extents) = extents.install(state, live_allocator)?;
+    let previous = std::mem::replace(live_state, candidate);
     Ok(PoolReplayResult {
         entries: replayed,
+        usage_delta,
+        undo: extents.map(|extents| LivePoolReplayUndo { state: previous, extents }),
         data_inodes: match selection {
             PoolReplaySelection::AfterCommittedBase => Vec::new(),
             PoolReplaySelection::LiveDataOnly => data_transitions.into_keys().collect(),
@@ -5031,24 +5287,28 @@ mod tests {
     fn removed_durable_entry_does_not_make_following_creates_volatile() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = LocalObjectStore::open_with_options(
-            dir.path(), tidefs_local_object_store::StoreOptions::test_fast(),
-        ).unwrap();
+            dir.path(),
+            tidefs_local_object_store::StoreOptions::test_fast(),
+        )
+        .unwrap();
         let mut log = IntentLog::with_config(IntentLogConfig::default());
         sync_write_entry(&mut log, &mut store, 0);
         log.flush(&mut store).unwrap();
         log.remove_entries_for_inode_from_store(InodeId::new(100), &mut store);
         assert!(log.is_empty());
         let inode = special_inode(InodeId::new(105), NodeKind::File, S_IFREG | 0o640, 0);
-        assert!(log.append(
-            &mut store,
-            IntentLogEntryKind::NamespaceCreateIntent(NamespaceCreateIntentRecord {
-                parent_inode_id: ROOT_INODE_ID,
-                entry: namespace_entry("create-after-removal", &inode),
-                inode,
-            }),
-            test_root_anchor(),
-            test_timestamp(),
-        ).unwrap());
+        assert!(log
+            .append(
+                &mut store,
+                IntentLogEntryKind::NamespaceCreateIntent(NamespaceCreateIntentRecord {
+                    parent_inode_id: ROOT_INODE_ID,
+                    entry: namespace_entry("create-after-removal", &inode),
+                    inode,
+                }),
+                test_root_anchor(),
+                test_timestamp(),
+            )
+            .unwrap());
         assert_eq!(log.len(), log.pending_flush_count());
         assert!(!log.has_only_volatile_creates_for_dir(ROOT_INODE_ID));
     }

@@ -441,6 +441,7 @@ pub(crate) fn crash_matrix_root_for_staged_state(
         generation: staged.generation,
         inode_count,
         inode_allocation_bitmap,
+        space_counters: *staged.space_accounting.counters(),
         format_version_min: CURRENT_FORMAT_VERSION,
         format_version_max: CURRENT_FORMAT_VERSION,
     };

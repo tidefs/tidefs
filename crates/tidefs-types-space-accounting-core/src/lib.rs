@@ -301,6 +301,17 @@ impl SpaceDelta {
         }
     }
 
+    /// Return the exact sum, or refuse a field outside the signed delta range.
+    #[must_use]
+    pub fn checked_add(self, other: Self) -> Option<Self> {
+        Some(Self {
+            logical_used_delta: self.logical_used_delta.checked_add(other.logical_used_delta)?,
+            reserved_delta: self.reserved_delta.checked_add(other.reserved_delta)?,
+            orphan_delta: self.orphan_delta.checked_add(other.orphan_delta)?,
+            pinned_snapshot_delta: self.pinned_snapshot_delta.checked_add(other.pinned_snapshot_delta)?,
+        })
+    }
+
     /// Accumulate another delta into this one (commutative add).
     pub fn accumulate(&mut self, other: SpaceDelta) {
         self.logical_used_delta = self
@@ -948,6 +959,28 @@ pub fn apply_space_delta(
     delta: SpaceDelta,
     phys_capacity_bytes: u64,
 ) -> Result<(), SpaceAccountingError> {
+    apply_space_delta_with_quota(counters, delta, phys_capacity_bytes, true)
+}
+
+/// Account an exact edit that already has durable authenticated replay authority.
+///
+/// Current quota limits govern new work, not whether an acknowledged edit can
+/// be represented. Keep the configured quota, checked counters and the same
+/// physical ceiling. Callers must verify the intent and its placement first.
+pub fn apply_replayed_space_delta(
+    counters: &mut DatasetSpaceCountersV1,
+    delta: SpaceDelta,
+    phys_capacity_bytes: u64,
+) -> Result<(), SpaceAccountingError> {
+    apply_space_delta_with_quota(counters, delta, phys_capacity_bytes, false)
+}
+
+fn apply_space_delta_with_quota(
+    counters: &mut DatasetSpaceCountersV1,
+    delta: SpaceDelta,
+    phys_capacity_bytes: u64,
+    enforce_quota: bool,
+) -> Result<(), SpaceAccountingError> {
     let project = |counter_name, current_value: u64, delta: i64| {
         current_value.checked_add_signed(delta).ok_or_else(|| {
             if delta < 0 {
@@ -992,7 +1025,7 @@ pub fn apply_space_delta(
         let consumed =
             u128::from(logical_used_bytes) + u128::from(reserved_bytes) + u128::from(orphan_bytes);
         let quota_ceiling = counters.quota_bytes.saturating_sub(counters.slop_bytes);
-        let violation = if counters.quota_bytes > 0 && consumed > u128::from(quota_ceiling) {
+        let violation = if enforce_quota && counters.quota_bytes > 0 && consumed > u128::from(quota_ceiling) {
             Some((counters.quota_bytes, quota_ceiling))
         } else if consumed > u128::from(phys_capacity_bytes) {
             Some((phys_capacity_bytes, phys_capacity_bytes))

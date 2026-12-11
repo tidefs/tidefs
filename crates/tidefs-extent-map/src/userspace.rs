@@ -127,7 +127,9 @@ pub(crate) fn split_into_recordsize_chunks(
     let mut chunks = Vec::with_capacity((last_block - first_block + 1) as usize);
     for block in first_block..=last_block {
         let block_start = block * recordsize;
-        let block_end = block_start + recordsize;
+        // A valid range may end inside the last representable block, whose
+        // conceptual aligned end is outside the u64 logical address space.
+        let block_end = block_start.saturating_add(recordsize);
         let chunk_start = offset.max(block_start);
         let chunk_end = end.min(block_end);
         chunks.push((chunk_start, chunk_end - chunk_start));

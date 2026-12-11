@@ -433,7 +433,7 @@ use tidefs_types_claim_ledger_core::{
     BudgetDomainId, ClaimEntry, ClaimId, ClaimReason, ObligationLedger, StorageAuthorityToken,
 };
 use tidefs_types_space_accounting_core::{
-    AdmissionResult, DatasetSpaceCountersV1, DatasetSpaceUsage, PoolPhysicalCountersV1,
+    AdmissionResult, DatasetSpaceCountersV1, PoolPhysicalCountersV1,
     SpaceDelta, SpaceDomainId,
 };
 use tidefs_types_vfs_core::{
@@ -3164,10 +3164,6 @@ struct MountedRawStoreDiagnostics<'a> {
 }
 
 impl MountedRawStoreDiagnostics<'_> {
-    fn dataset_space_usage(&self, dataset_id: [u8; 16]) -> Option<DatasetSpaceUsage> {
-        self.store.get_dataset_usage(dataset_id)
-    }
-
     fn verify_file_checksum_tree(
         &self,
         record: &InodeRecord,
@@ -3791,14 +3787,6 @@ impl<'a> MountedOpenRecoveryAuthority<'a> {
     fn has_device_replacement_predecessor_resume(&self) -> bool {
         self.store.has_device_replacement_predecessor_resume()
     }
-
-    fn committed_content_used_bytes(&self, state: &FileSystemState) -> Result<u64> {
-        if let Some((bytes, _)) = committed_extent_usage(state)? {
-            return Ok(bytes);
-        }
-        content_allocation_entries_for_state_pool(self.store, state)
-            .and_then(|entries| allocation_bytes(&entries))
-    }
 }
 
 /// Measure the exact logical data and unwritten intervals in a committed root.
@@ -3828,6 +3816,75 @@ fn committed_extent_usage(state: &FileSystemState) -> Result<Option<(u64, u64)>>
         }
     }
     Ok(Some((data, unwritten)))
+}
+
+fn accounted_extent_bytes(
+    allocator: &ExtentAllocator,
+    inode_id: InodeId,
+    offset: u64,
+    length: u64,
+) -> (u64, u64) {
+    let mut data_bytes = 0u64;
+    let mut reserved_bytes = 0u64;
+    let range_end = offset.saturating_add(length);
+    for extent in allocator.lookup_extents(inode_id.0, offset, length)
+    {
+        let start = extent.logical_offset.max(offset);
+        let end = extent.end_offset().min(range_end);
+        let len = end.saturating_sub(start);
+        if extent.is_unwritten() {
+            reserved_bytes = reserved_bytes.saturating_add(len);
+        } else if extent.is_data() || extent.is_pending_data() {
+            data_bytes = data_bytes.saturating_add(len);
+        }
+    }
+    (data_bytes, reserved_bytes)
+}
+
+fn data_write_space_delta(
+    allocator: &ExtentAllocator,
+    inode_id: InodeId,
+    ranges: &[(u64, u64)],
+) -> Result<SpaceDelta> {
+    let mut written_bytes = 0_u64;
+    let mut replaced_data_bytes = 0_u64;
+    let mut replaced_reserved_bytes = 0_u64;
+    for &(offset, length) in ranges {
+        written_bytes =
+            written_bytes
+                .checked_add(length)
+                .ok_or(FileSystemError::SizeOverflow {
+                    requested: u64::MAX,
+                })?;
+        let (extent_data_bytes, reserved_bytes) =
+            accounted_extent_bytes(allocator, inode_id, offset, length);
+        replaced_data_bytes = replaced_data_bytes.checked_add(extent_data_bytes).ok_or(
+            FileSystemError::SizeOverflow {
+                requested: u64::MAX,
+            },
+        )?;
+        replaced_reserved_bytes = replaced_reserved_bytes.checked_add(reserved_bytes).ok_or(
+            FileSystemError::SizeOverflow {
+                requested: u64::MAX,
+            },
+        )?;
+    }
+
+    let logical_used_delta = i64::try_from(
+        i128::from(written_bytes).saturating_sub(i128::from(replaced_data_bytes)),
+    )
+    .map_err(|_| FileSystemError::SizeOverflow {
+        requested: written_bytes.max(replaced_data_bytes),
+    })?;
+    let reserved_delta = i64::try_from(i128::from(replaced_reserved_bytes).saturating_neg())
+        .map_err(|_| FileSystemError::SizeOverflow {
+            requested: replaced_reserved_bytes,
+        })?;
+    Ok(SpaceDelta {
+        logical_used_delta,
+        reserved_delta,
+        ..SpaceDelta::ZERO
+    })
 }
 
 fn allocator_from_committed_extents(state: &FileSystemState) -> Result<ExtentAllocator> {
@@ -5040,71 +5097,6 @@ impl PoolDatasetOwner {
     }
 }
 
-// Magic bytes for space counters binary encoding.
-// Stored as a 4-byte sentinel to detect corruption and version mismatches.
-/// Encode DatasetSpaceCountersV1 to a binary blob (magic + 8×u64 LE).
-///
-/// New fields appended at end for backward compatibility with 6-field records.
-pub(crate) fn encode_space_counters(counters: &DatasetSpaceCountersV1) -> Vec<u8> {
-    let mut out = Vec::with_capacity(8 + 8 * 8);
-    out.extend_from_slice(&SPACE_COUNTERS_MAGIC_BYTES);
-    out.extend_from_slice(&counters.logical_used_bytes.to_le_bytes());
-    out.extend_from_slice(&counters.pinned_snapshot_bytes.to_le_bytes());
-    out.extend_from_slice(&counters.reserved_bytes.to_le_bytes());
-    out.extend_from_slice(&counters.orphan_bytes.to_le_bytes());
-    out.extend_from_slice(&counters.quota_bytes.to_le_bytes());
-    out.extend_from_slice(&counters.slop_bytes.to_le_bytes());
-    out.extend_from_slice(&counters.physical_used_bytes.to_le_bytes());
-    out.extend_from_slice(&counters.quota_soft_limit.to_le_bytes());
-    out
-}
-
-/// Decode DatasetSpaceCountersV1 from a binary blob.
-///
-/// Accepts V1 (6-field, 56-byte) and V2 (8-field, 72-byte) formats.
-/// New fields default to 0 for older records.
-pub(crate) fn decode_space_counters(bytes: &[u8]) -> Result<DatasetSpaceCountersV1> {
-    let min_len = 8 + 6 * 8;
-    let full_len = 8 + 8 * 8;
-    if bytes.len() < min_len {
-        return Err(FileSystemError::Decode {
-            object: "space counters",
-            reason: "too short",
-        });
-    }
-    if bytes.len() < 8 || bytes[..8] != SPACE_COUNTERS_MAGIC_BYTES {
-        return Err(FileSystemError::Decode {
-            object: "space counters",
-            reason: "magic bytes do not match",
-        });
-    }
-    let read_u64 = |offset: usize| -> u64 {
-        let mut buf = [0u8; 8];
-        buf.copy_from_slice(&bytes[offset..offset + 8]);
-        u64::from_le_bytes(buf)
-    };
-    let physical_used_bytes = if bytes.len() >= 8 + 7 * 8 {
-        read_u64(56)
-    } else {
-        0
-    };
-    let quota_soft_limit = if bytes.len() >= full_len {
-        read_u64(64)
-    } else {
-        0
-    };
-    Ok(DatasetSpaceCountersV1 {
-        logical_used_bytes: read_u64(8),
-        pinned_snapshot_bytes: read_u64(16),
-        reserved_bytes: read_u64(24),
-        orphan_bytes: read_u64(32),
-        quota_bytes: read_u64(40),
-        slop_bytes: read_u64(48),
-        physical_used_bytes,
-        quota_soft_limit,
-    })
-}
-
 /// Derive a stable filesystem identifier from the root path.
 ///
 /// Uses a hash of the canonical path to produce a deterministic u64
@@ -6040,7 +6032,7 @@ impl PoolDatasetOwner {
             fs.reconcile_pending_replicated_repairs_before_owner(
                 pending_replicated_repair_reconciliations,
             )?;
-            fs.rebuild_capacity_authority_from_committed_content()?;
+            fs.refresh_capacity_from_selected_accounting();
         }
 
         if fs.store.pool().pending_device_removal_path()?.is_some() {
@@ -6062,7 +6054,7 @@ impl PoolDatasetOwner {
         }
 
         if pending_device_removal_recovery {
-            fs.rebuild_capacity_authority_from_committed_content()?;
+            fs.refresh_capacity_from_selected_accounting();
         }
 
         // Replay BLAKE3-verified namespace intent-log segments recorded by
@@ -6378,64 +6370,26 @@ impl PoolDatasetOwner {
         let recovered_generation = open_recovery.recover_commit_group_generation(state.generation);
 
         let generation = recovered_generation;
-        // Construct the filesystem dataset capacity projection from its
-        // configured logical ceiling and committed content usage. Physical
-        // capacity remains owned and queried live through PoolRuntime.
+        // A selected filesystem root already authenticated the usage ledger
+        // and its content graph. Do not repair either authority from a
+        // second count. While a target-only repair or member transition is
+        // pending, close local admission without modifying the selected ledger.
         let pending_device_removal_recovery = open_recovery.has_pending_device_removal()?;
         let pending_device_replacement_recovery =
             open_recovery.has_device_replacement_predecessor_resume();
-        let pending_device_lifecycle_recovery =
-            pending_device_removal_recovery || pending_device_replacement_recovery;
-        let dataset_capacity = {
-            let block_size = StatfsResult::DEFAULT_BLOCK_SIZE as u32;
-            let root_reserve_bytes = 0; // no root reserve in local-filesystem policy
-            let total_bytes = allocator_policy.content_capacity_bytes;
-            // Reconstruct committed content bytes from TideFS content objects
-            // rather than raw object-store usage. The raw pool counter includes
-            // metadata/log bytes, while LocalStorageAllocatorPolicy's capacity
-            // is the user-content ceiling enforced by fallocate/write paths.
-            let used_bytes =
-                if pending_device_lifecycle_recovery || pending_replicated_repair_recovery {
-                    // The authenticated predecessor state can temporarily carry
-                    // older embedded receipt generations during Pool lifecycle
-                    // or replicated-repair recovery.
-                    // Keep admission conservatively closed until mounted recovery
-                    // copy-on-writes those manifests and then rebuilds capacity
-                    // from ordinary exact receipt authority below.
-                    total_bytes
-                } else {
-                    open_recovery
-                        .committed_content_used_bytes(&state)?
-                        .min(total_bytes)
-                };
-            let mut counters = *state.space_accounting.counters();
-            if !pending_device_lifecycle_recovery
-                && !pending_replicated_repair_recovery
-                && counters.logical_used_bytes < used_bytes
-            {
-                counters.logical_used_bytes = used_bytes;
-                state.space_accounting =
-                    SpaceAccounting::new(counters, state.space_accounting.domain_id());
-            }
-            if pending_device_lifecycle_recovery || pending_replicated_repair_recovery {
-                counters.logical_used_bytes = used_bytes;
-                let provisional =
-                    SpaceAccounting::new(counters, state.space_accounting.domain_id());
-                DatasetCapacityProjection::from_committed_accounting(
-                    total_bytes,
-                    &provisional,
-                    block_size,
-                    root_reserve_bytes,
-                )
-            } else {
-                DatasetCapacityProjection::from_committed_accounting(
-                    total_bytes,
-                    &state.space_accounting,
-                    block_size,
-                    root_reserve_bytes,
-                )
-            }
-        };
+        let total_bytes = allocator_policy.content_capacity_bytes;
+        let provisional = (pending_device_removal_recovery
+            || pending_device_replacement_recovery
+            || pending_replicated_repair_recovery)
+            .then(|| {
+                let mut counters = *state.space_accounting.counters();
+                counters.logical_used_bytes = total_bytes;
+                SpaceAccounting::new(counters, state.space_accounting.domain_id())
+            });
+        let dataset_capacity = Self::capacity_from_selected_accounting(
+            total_bytes,
+            provisional.as_ref().unwrap_or(&state.space_accounting),
+        );
         drop(open_recovery);
         let reclaim_queue_inner = reclaim_persistence::load(
             &store,
@@ -6776,13 +6730,6 @@ impl PoolDatasetOwner {
             store: self.store.pool().raw_primary_store(),
             keyspace: self.object_keyspace(),
         }
-    }
-
-    /// Read the persisted dataset-space counters for a dataset without exposing
-    /// the mounted filesystem's lower raw object store.
-    pub fn dataset_space_usage(&self, dataset_id: [u8; 16]) -> Option<DatasetSpaceUsage> {
-        self.mounted_raw_store_diagnostics()
-            .dataset_space_usage(dataset_id)
     }
 
     /// Diagnostic checksum-tree projection for mounted validation callers.
@@ -9006,23 +8953,7 @@ impl PoolDatasetOwner {
     }
 
     fn accounted_extent_bytes(&self, inode_id: InodeId, offset: u64, length: u64) -> (u64, u64) {
-        let mut data_bytes = 0u64;
-        let mut reserved_bytes = 0u64;
-        let range_end = offset.saturating_add(length);
-        for extent in self
-            .extent_allocator
-            .lookup_extents(inode_id.0, offset, length)
-        {
-            let start = extent.logical_offset.max(offset);
-            let end = extent.end_offset().min(range_end);
-            let len = end.saturating_sub(start);
-            if extent.is_unwritten() {
-                reserved_bytes = reserved_bytes.saturating_add(len);
-            } else if extent.is_data() || extent.is_pending_data() {
-                data_bytes = data_bytes.saturating_add(len);
-            }
-        }
-        (data_bytes, reserved_bytes)
+        accounted_extent_bytes(&self.extent_allocator, inode_id, offset, length)
     }
 
     /// Project an inode record through this owner's live extent authority.
@@ -9036,50 +8967,8 @@ impl PoolDatasetOwner {
         attr
     }
 
-    fn data_write_space_delta(
-        &self,
-        inode_id: InodeId,
-        ranges: &[(u64, u64)],
-    ) -> Result<SpaceDelta> {
-        let mut written_bytes = 0_u64;
-        let mut replaced_data_bytes = 0_u64;
-        let mut replaced_reserved_bytes = 0_u64;
-        for &(offset, length) in ranges {
-            written_bytes =
-                written_bytes
-                    .checked_add(length)
-                    .ok_or(FileSystemError::SizeOverflow {
-                        requested: u64::MAX,
-                    })?;
-            let (extent_data_bytes, reserved_bytes) =
-                self.accounted_extent_bytes(inode_id, offset, length);
-            replaced_data_bytes = replaced_data_bytes.checked_add(extent_data_bytes).ok_or(
-                FileSystemError::SizeOverflow {
-                    requested: u64::MAX,
-                },
-            )?;
-            replaced_reserved_bytes = replaced_reserved_bytes.checked_add(reserved_bytes).ok_or(
-                FileSystemError::SizeOverflow {
-                    requested: u64::MAX,
-                },
-            )?;
-        }
-
-        let logical_used_delta = i64::try_from(
-            i128::from(written_bytes).saturating_sub(i128::from(replaced_data_bytes)),
-        )
-        .map_err(|_| FileSystemError::SizeOverflow {
-            requested: written_bytes.max(replaced_data_bytes),
-        })?;
-        let reserved_delta = i64::try_from(i128::from(replaced_reserved_bytes).saturating_neg())
-            .map_err(|_| FileSystemError::SizeOverflow {
-                requested: replaced_reserved_bytes,
-            })?;
-        Ok(SpaceDelta {
-            logical_used_delta,
-            reserved_delta,
-            ..SpaceDelta::ZERO
-        })
+    fn data_write_space_delta(&self, inode_id: InodeId, ranges: &[(u64, u64)]) -> Result<SpaceDelta> {
+        data_write_space_delta(&self.extent_allocator, inode_id, ranges)
     }
 
     fn unaccounted_extent_ranges(
@@ -9868,14 +9757,19 @@ impl PoolDatasetOwner {
             self.store.pool(), dataset_id, &root, self.filesystem.root_authentication_key,
         )?;
         let allocator = allocator_from_committed_extents(&restored)?;
-        let reserved = committed_extent_usage(&restored)?.unwrap_or_default().1;
+        let reserved = restored.space_accounting.counters().reserved_bytes;
+        if reserved != committed_extent_usage(&restored)?.unwrap_or_default().1 {
+            return Err(FileSystemError::CorruptState {
+                reason: "snapshot accounting does not match unwritten extents",
+            });
+        }
         let held = self.store.filesystem_reserved_bytes(dataset_id);
         if reserved > held {
             self.check_unwritten_growth(held, reserved - held)?;
         }
-        let mut counters = *restored.space_accounting.counters();
-        counters.reserved_bytes = reserved;
-        restored.space_accounting = SpaceAccounting::new(counters, previous_state.space_accounting.domain_id());
+        // Quota is current catalog policy, not part of snapshot rollback.
+        restored.space_accounting.set_quota(previous_state.space_accounting.counters().quota_bytes);
+        restored.space_accounting.set_domain(previous_state.space_accounting.domain_id());
         restored.snapshots = previous_state.snapshots.clone();
         restored.set_inode_authority_next_inode_id(
             restored
@@ -9883,11 +9777,10 @@ impl PoolDatasetOwner {
                 .max(previous_state.next_inode_id_raw()),
         );
         restored.generation = next_generation_after(previous_state.generation);
-        let restored_capacity = Self::capacity_authority_from_committed_content(
-            &self.store,
+        let restored_capacity = Self::capacity_from_selected_accounting(
             self.filesystem.allocator_policy.content_capacity_bytes,
-            &mut restored,
-        )?;
+            &restored.space_accounting,
+        );
         let report = SnapshotRollbackReport {
             spec: LOCAL_SNAPSHOT_ROLLBACK_SPEC,
             snapshot: snapshot.summary(),
@@ -17414,16 +17307,25 @@ impl PoolDatasetOwner {
 
     fn do_commit_with_snapshot_admission(&mut self, protect_snapshot_append: bool) -> Result<()> {
         let mut published = false;
-        let result = self.do_commit_inner(&mut published, protect_snapshot_append);
-        if published && result.is_err() && !self.filesystem.mutation_requires_reopen {
-            // The Pool has selected a root. Neither a readback error nor
-            // a later failure permits rollback or another live mutation.
-            self.arm_mutation_reopen_fence();
+        let mut replay_undo = None;
+        let result = self.do_commit_inner(&mut published, &mut replay_undo, protect_snapshot_append);
+        if result.is_err() && !self.filesystem.mutation_requires_reopen {
+            if published {
+                // A selected root is not subject to rollback, even if a later readback fails.
+                self.arm_mutation_reopen_fence();
+            } else if let Some(undo) = replay_undo {
+                undo.restore(&mut self.filesystem.state, &mut self.filesystem.extent_allocator);
+            }
         }
         result
     }
 
-    fn do_commit_inner(&mut self, published: &mut bool, protect_snapshot_append: bool) -> Result<()> {
+    fn do_commit_inner(
+        &mut self,
+        published: &mut bool,
+        replay_undo: &mut Option<intent_log::LivePoolReplayUndo>,
+        protect_snapshot_append: bool,
+    ) -> Result<()> {
         self.ensure_mutation_allowed("commit mounted filesystem state")?;
         #[cfg(not(feature = "data-policy"))]
         if feature_flags_select_data_policy(&self.filesystem.feature_flags) {
@@ -17448,6 +17350,7 @@ impl PoolDatasetOwner {
         let had_intent_log_entries = !self.filesystem.intent_log.is_empty();
         let mut intent_log_requires_commit = false;
         let mut replayed_data_inodes = Vec::new();
+        let mut replayed_usage = SpaceDelta::ZERO;
         if had_intent_log_entries {
             // Namespace and metadata mutations are already reflected in the
             // live state. Fold only data payloads, and do so through the Pool
@@ -17456,16 +17359,21 @@ impl PoolDatasetOwner {
             let committed_base = IntentLogRootAnchor::from_committed_root_summary(&committed_root);
             intent_log_requires_commit =
                 intent_log_requires_commit_after(&self.filesystem.intent_log, &committed_base);
-            replayed_data_inodes = replay_live_data_with_pool(
+            let replay = replay_live_data_with_pool(
                 &self.filesystem.intent_log,
                 &mut self.filesystem.state,
                 self.store.pool_mut(),
                 &committed_base,
-            )?
-            .data_inodes;
+                &mut self.filesystem.extent_allocator,
+            )?;
+            *replay_undo = replay.undo;
+            replayed_usage = replay.usage_delta;
+            replayed_data_inodes = replay.data_inodes;
         }
-        let must_persist =
-            self.is_state_dirty() || intent_log_requires_commit || flushed_write_buffers;
+        let must_persist = self.is_state_dirty()
+            || intent_log_requires_commit
+            || flushed_write_buffers
+            || self.filesystem.state.space_accounting.has_pending_delta();
 
         // The root ring retains commits, not mutation-count residues. Select
         // the successor publication slot explicitly while leaving filesystem
@@ -17534,6 +17442,31 @@ impl PoolDatasetOwner {
                 reason: "mounted commit lost its selected transaction identity",
             })?;
             let retain_reclaim_evidence = canonical_reclaim_evidence_enabled(self.store.pool());
+            let mut successor_accounting = self.filesystem.state.space_accounting.clone();
+            let capacity = self.derive_dataset_capacity_counters();
+            if !replayed_usage.is_zero() {
+                // Verify representability and the physical ceiling for already
+                // acknowledged bytes. Ordinary pending growth must still pass quota
+                // admission with the replayed consumption included.
+                successor_accounting.update_pool_counters(capacity);
+                successor_accounting.record_replayed_delta(replayed_usage).map_err(|_| {
+                    FileSystemError::CorruptState {
+                        reason: "Pool live replay logical usage cannot represent the exact edit",
+                    }
+                })?;
+            }
+            successor_accounting
+                .commit_pending(capacity)
+                .map_err(|_| FileSystemError::CorruptState {
+                    reason: "space accounting delta application failed",
+                })?;
+            // Prepare from the exact ledger selected with this root. On a
+            // failed attempt keep its unconsumed live delta for rollback or
+            // recovery; an uncertain selection still fences the owner.
+            let previous_accounting = std::mem::replace(
+                &mut self.filesystem.state.space_accounting,
+                successor_accounting,
+            );
             let publication = match persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
                 &mut self.store,
                 &self.filesystem.state,
@@ -17547,6 +17480,7 @@ impl PoolDatasetOwner {
             ) {
                 Ok(publication) => publication,
                 Err(error) => {
+                    self.filesystem.state.space_accounting = previous_accounting;
                     if matches!(&error, FileSystemError::PublishOutcomeUncertain { .. }) {
                         self.arm_mutation_reopen_fence();
                     }
@@ -17610,8 +17544,7 @@ impl PoolDatasetOwner {
             keyspace.scope(quota_table_object_key()),
             &self.filesystem.state.quota_table.encode(),
         )?;
-        // Apply and persist accumulated space delta
-        self.commit_space_delta()?;
+        self.refresh_selected_space_accounting();
 
         // Drain derivative markers only after the canonical state is durable.
         let pending: Vec<u64> = {
@@ -18117,49 +18050,27 @@ impl PoolDatasetOwner {
         self.arm_mutation_reopen_fence();
     }
 
-    /// Rebuild mounted admission and statfs authority after a device lifecycle
-    /// recovery has reconciled every embedded content receipt generation.
-    fn rebuild_capacity_authority_from_committed_content(&mut self) -> Result<()> {
-        // Pool lifecycle and repair recovery can replace receipt generations
-        // without changing an inode content identity. Do not carry an older
-        // authentication result across that authority boundary.
+    /// Reopen local admission after exact embedded receipt reconciliation.
+    fn refresh_capacity_from_selected_accounting(&mut self) {
         self.filesystem
             .authenticated_content_allocation_cache
             .invalidate();
-        let total_bytes = self.filesystem.allocator_policy.content_capacity_bytes;
-        self.filesystem.dataset_capacity = Self::capacity_authority_from_committed_content(
-            &self.store,
-            total_bytes,
-            &mut self.filesystem.state,
-        )?;
-        Ok(())
+        self.filesystem.dataset_capacity = Self::capacity_from_selected_accounting(
+            self.filesystem.allocator_policy.content_capacity_bytes,
+            &self.filesystem.state.space_accounting,
+        );
     }
 
-    fn capacity_authority_from_committed_content(
-        store: &PoolRuntime,
+    fn capacity_from_selected_accounting(
         total_bytes: u64,
-        state: &mut FileSystemState,
-    ) -> Result<DatasetCapacityProjection> {
-        let used_bytes = match committed_extent_usage(state)? {
-            Some((bytes, _)) => bytes,
-            None => allocation_bytes(&content_allocation_entries_for_state_pool(
-                store.pool(),
-                state,
-            )?)?,
-        }
-        .min(total_bytes);
-        let mut counters = *state.space_accounting.counters();
-        if counters.logical_used_bytes < used_bytes {
-            counters.logical_used_bytes = used_bytes;
-            state.space_accounting =
-                SpaceAccounting::new(counters, state.space_accounting.domain_id());
-        }
-        Ok(DatasetCapacityProjection::from_committed_accounting(
+        accounting: &SpaceAccounting,
+    ) -> DatasetCapacityProjection {
+        DatasetCapacityProjection::from_committed_accounting(
             total_bytes,
-            &state.space_accounting,
+            accounting,
             StatfsResult::DEFAULT_BLOCK_SIZE as u32,
             0,
-        ))
+        )
     }
 
     fn begin_mutation(&mut self, operation: &'static str) -> Result<()> {
@@ -18761,54 +18672,14 @@ impl PoolDatasetOwner {
         )
     }
 
-    /// Apply and persist the accumulated space delta.
-    fn commit_space_delta(&mut self) -> Result<()> {
-        let phys = self.derive_dataset_capacity_counters();
-        if !self.filesystem.state.space_accounting.has_pending_delta() {
-            self.filesystem
-                .dataset_capacity
-                .refresh_committed_accounting_after_commit(
-                    &self.filesystem.state.space_accounting,
-                    phys,
-                );
-            return Ok(());
-        }
-        self.filesystem
-            .state
-            .space_accounting
-            .commit_pending(phys)
-            .map_err(|_e| FileSystemError::CorruptState {
-                reason: "space accounting delta application failed",
-            })?;
-        // Persist space counters alongside committed state
-        let counters = self.filesystem.state.space_accounting.counters();
-        let bytes = encode_space_counters(counters);
-        let space_counters_key = self.object_keyspace().space_counters();
-        self.store
-            .pool_mut()
-            .put(DeviceIoClass::Data, space_counters_key, &bytes)?;
-
-        // Bridge to the store-layer SpaceBook so per-dataset usage
-        // counters are persisted through the segment write pipeline
-        // on the next sync_all() barrier.
-        self.store
-            .pool_mut()
-            .raw_primary_store_mut()
-            .sync_dataset_counters(
-                self.filesystem.mounted_dataset_id,
-                counters.logical_used_bytes,
-                counters.reserved_bytes,
-            );
-
-        let refreshed_phys = self.derive_dataset_capacity_counters();
+    fn refresh_selected_space_accounting(&mut self) {
+        let capacity = self.derive_dataset_capacity_counters();
         self.filesystem
             .dataset_capacity
             .refresh_committed_accounting_after_commit(
                 &self.filesystem.state.space_accounting,
-                refreshed_phys,
+                capacity,
             );
-
-        Ok(())
     }
 
     /// Return the current dataset space counters (logical used, reserved,

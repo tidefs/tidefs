@@ -7,6 +7,7 @@ use std::vec::Vec;
 use tidefs_local_object_store::IntegrityDigest64;
 #[cfg(feature = "replication-io")]
 use tidefs_local_object_store::ObjectKey;
+use tidefs_types_space_accounting_core::DatasetSpaceCountersV1;
 use tidefs_types_vfs_core::InodeId;
 
 use crate::types::*;
@@ -57,6 +58,8 @@ pub(crate) struct SuperblockRecord {
     /// Compact allocation bitmap: bit i corresponds to inode (i+1).
     /// ceil(next_inode_id / 64) words.
     pub(crate) inode_allocation_bitmap: Vec<u64>,
+    /// Usage selected and authenticated with this filesystem transaction.
+    pub(crate) space_counters: DatasetSpaceCountersV1,
     /// Minimum code format version that can mount this filesystem.
     pub(crate) format_version_min: u16,
     /// Format version of the most recent writer (downgrade fence).
