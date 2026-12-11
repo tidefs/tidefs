@@ -23714,13 +23714,29 @@ that the next turnover will fit. Requote the mounted body, parent, signed
 control and following allowance after the switch; no bytes are admitted
 by either equivalent-root selection.
 
-**Taken — session three, successor inventory and bounded replay together.**
-Test whether staging the authenticated inventory outside the active replay
-window lets the bounded turnover path both fund the current write and leave
-a usable next turnover. Keep the existing control reserve and exact
-retirement checks. Compare independent Linux loop mounts on the unchanged
-six-copy workload; a fit at one cut is not acceptance. Session five retains
-the mounted signed demand and admission policy.
+**Not shipped — header reconstruction cannot follow an in-place release.**
+On 256 MiB Strict and Writeback loop mounts, adding the address-only
+inventory to the exact bounded-turnover trial returned `EIO` on copy two.
+The selected inventory needed old record headers before replay could
+apply their release records. Applying the release to the live allocator
+before successor selection therefore made the predecessor unrecoverable.
+A private hybrid kept already-retired rows self-contained and refused
+release of newly retired rows while the selected inventory depended on
+their headers. That removed the observed `EIO`, but both profiles still
+stopped on copy two at 7,340,032 bytes and one complete file, down from
+238,682,112 bytes and 52 complete files in the prior exact-turnover trial.
+Neither reached the cold recovery phase. The checked custody implication
+assumes no other writer can change the protected headers; it does not
+establish mounted recovery or durability. Patch and Linux logs:
+`linux-successor-inventory-replay.tar.gz`, SHA-256
+`5980238bbc32241651333ab3bebb111651451c8934d09588b755f202a77a6fed`.
+
+**Taken — session three, preserve the selected prefix during two selections.**
+Start with the exact prefix move identified by session five above. Use
+independent successor inventories and permit no early body reuse while
+an inventory still depends on those bodies. Verify exact predecessor
+recovery across the two selections before returning durable ordered credit
+for repricing. Session five retains the mounted demand and admission.
 
 **Not shipped — reconstruct inventory rows from retained record headers.**
 The private `53b8ddf6d` trial stores each retained address and row flags,
