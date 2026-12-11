@@ -2153,6 +2153,33 @@ shutdown only if exact acknowledged state, durable reclaim obligations,
 label export and fresh reopen still verify. This excludes the foreground
 copy, rename, shared reclaim algorithm, and block carrier.
 
+### Combined local ublk recovery on `7acd46ee`
+
+The default Nix install from `7acd46eea84680fafff474e1cd91090eb4e5b951`
+passed three separate local Linux ublk checks on `7.0.0-44-generic` in
+KVM. The named `2+1` erasure volume recovered exact direct-read bytes with
+one unreadable raw shard. With two unreadable shards the read returned
+`EIO` without changing the caller buffer. A healthy read and a clean reopen
+both returned exact bytes. On a separate standalone volume, a sibling
+read completed during a held 32 KiB read; direct bytes matched after reopen.
+
+The unmodified canonical job fixture used the installed CLI in place of
+Cargo's CLI artifact. The refused startup could not dispatch work. The
+admitted owner reused the packed member range. After `SIGKILL`, the same
+socket path served a new instance and rejected the old token; both
+snapshots and the live data recovered byte-exact. The first run left one
+kernel-reported dead, tagged character slot and no block device. Four
+immediate repeats without a driver reload reused the same two device
+numbers, and still left one dead slot, not one more per cut. This does not
+establish immediate retirement or exhaustion limits. These are local Linux
+results, not native import, physical power-loss, or performance evidence.
+
+| Combined local ublk evidence | SHA-256 |
+| --- | --- |
+| Installed CLI | `f492c8e4dd072cdda1b53eecaf769f062d2cf9042bead1d0a2bb3385e8254025` |
+| Erasure and standalone range recovery log | `db5a9c0fa86ebd665dd38d5c71eb4913e696304288b42895845b6375953b5d0f` |
+| Four same-path restarts and control-slot observations | `3b522b1005342e4fa25da0695d051295d2290f9b7142f8931f3fdc9b249374f1` |
+
 ### Verified FUSE drain and standalone ublk on `ed9dc5b4`
 
 The default package from `tidefs/tidefs@ed9dc5b444c26c8f8a99ce7fa1df32e2d14653bc`
