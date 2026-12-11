@@ -6061,10 +6061,14 @@ result](../validation/performance/hosted-singleton/CURRENT-BODY-RANGE.md).
 The next port needs exact body allocation readmission from selected and
 retained roots, not an automatic capacity split.
 
-**Taken — snajpagent, detached singleton body readmission:** verify
-an exact live and retained body census selected through the current Pool
-root before reusing a range. Use existing receipt generation authority;
-leave mounted mapping, snapshot formats, and Pool admission unchanged.
+**Detached singleton body readmission, private:** on the current raw
+carrier a fresh owner reused an unselected body's exact address with a
+new birth, and skipped ranges named by the selected live and retained
+sets. Missing or invalid references refused without writing. Recovery
+could read the successor from one receipt selector copy, but allocation
+waited until the second copy was repaired. The [Linux fixture](../validation/performance/hosted-singleton/CURRENT-BODY-READMISSION.md)
+uses the actual Pool selector with test roots; ordinary FUSE and snapshot
+recovery do not yet supply these references.
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
