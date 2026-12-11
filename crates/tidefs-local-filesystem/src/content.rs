@@ -3975,26 +3975,26 @@ pub(crate) fn aligned_growth_with_old_patch(
     let (old_start, old_len) = extents.next()?;
     let index = old_start / stride;
     let old_end = old_start.checked_add(old_len as u64)?;
-    if let Some((mut new_start, mut new_len)) = extents.next() {
+    let mut extents = extents.peekable();
+    if let Some(&(second_start, second_len)) = extents.peek() {
         if old_start >= eof || old_len == 0 || old_len as u64 >= stride || old_end > (index + 1) * stride {
             return None;
         }
-        if new_start < eof {
+        if second_start < eof {
             // A second old patch may share this seed but not need another.
-            if new_start <= old_end || new_len == 0
-                || new_start.checked_add(new_len as u64)? > (index + 1) * stride
+            if second_start <= old_end || second_len == 0
+                || second_start.checked_add(second_len as u64)? > (index + 1) * stride
             {
                 return None;
             }
-            (new_start, new_len) = extents.next()?;
+            extents.next();
         }
-        if extents.next().is_some() || new_start < eof || new_len == 0
-            || new_start.checked_add(new_len as u64)? != next
-        {
+        if extents.peek()?.0 < eof {
             return None;
         }
         // Charge touched chunks, not the sparse gap.
-        let bytes = stride.checked_add(next - (new_start / stride) * stride)?;
+        let new_bytes = detached_replacement_bytes(grain, 0, next, extents)?;
+        let bytes = stride.checked_add(new_bytes)?;
         return (bytes <= 3 * stride).then_some((index, bytes));
     }
     // A single crossing must start inside the last full old chunk and

@@ -908,3 +908,20 @@ Proof.
   unfold mixed_growth_base. rewrite (proj2 (Nat.ltb_lt _ _) Old).
   apply andb_true_iff in Live as [Read Birth]. now apply Exact.
 Qed.
+
+(* The new chunk ranges are sorted. Charge only the part of each range
+   beyond the previous end, not the gap before it or an overlap. *)
+Definition additional_chunk_bytes previous_end first stop :=
+  stop - Nat.max previous_end first.
+
+Theorem aligned_growth_same_new_chunk_single_charge first stop :
+  first <= stop ->
+  additional_chunk_bytes 0 first stop + additional_chunk_bytes stop first stop = stop - first.
+Proof.
+  intros Ordered. unfold additional_chunk_bytes.
+  rewrite Nat.max_0_l, (Nat.max_l stop first) by exact Ordered. lia.
+Qed.
+
+Theorem aligned_growth_new_chunk_gap_is_uncharged previous_end first stop :
+  previous_end <= first -> additional_chunk_bytes previous_end first stop = stop - first.
+Proof. intros Ordered. unfold additional_chunk_bytes. now rewrite Nat.max_r. Qed.
