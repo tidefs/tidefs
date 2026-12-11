@@ -28980,6 +28980,13 @@ persistence barrier, format change, or throughput improvement. Console
 manifest SHA-256:
 `ec4af547703d32550f0adccfd75ac5772a7699a66e1c46d516fe4322bbccb647`.
 
+**Taken — live-packs delivery agent, replayable ublk foreground fold custody.**
+Exercise a real wide write and full intent window rotation with pending
+acknowledged writes and a damaged predecessor backup. Check that callers
+cannot age out missing held redo during a live fold. Reuse the existing
+Pool check before publication, not on plain intent appends, with exact
+cold live and snapshot recovery. No change to ordinary or native paths.
+
 **Cold replayable ublk recovers past an unreadable expired redo body.**
 `0016232b2` defers a body `EIO` only when both authenticated headers name
 the same generation and batch. It can ignore the error only outside the
