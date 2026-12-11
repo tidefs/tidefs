@@ -271,6 +271,51 @@ not as uninstrumented latency or as a breakdown of the gap to OpenZFS.
 The before and after intervals still combine kernel work, queuing, and
 wakeups. No runtime or cache policy changed.
 
+### Compare client and carrier placement without tracing
+
+Run the placement comparison in isolated Linux ublk QA on an ext4-backed
+scratch directory. Choose two allowed vCPUs on different guest cores:
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -B -u validation/auxiliary-pack-zvol/placement.py \
+  /absolute/path/to/tidefsctl \
+  d67f1e890cb6425a536f2515f5a8b770c28d625c1855cfe72ceeb8604f39b05a \
+  /absolute/path/to/new-scratch --cpus 2 4 --samples 8192
+```
+
+The runner rotates all six orders of default affinity, same-vCPU
+placement, and split-vCPU placement. Pinned trials swap the two vCPUs
+between client and carrier assignments. The runner checks the carrier's
+live task masks before and after each batch pair, reads the same offsets
+serially, and checks every reply. It does not change host or kernel-worker
+affinity. Keep the two guest placements distinct from physical CPU topology.
+
+On Linux `7.0.0-44-generic`, the optimized CLI at `tidefs/tidefs@98825692b`
+completed 1,179,648 exact warm reads across two six-trial runs with
+vCPU pairs 2/4 and 1/3. Each packed attachment logged the expected
+291,202 frame hits including warmup and zero fallbacks. Each cell below
+shows median IOPS and median batch p95 in milliseconds for six trials.
+
+| vCPU pair | Read | Source | Default | Same vCPU | Split vCPUs |
+| --- | ---: | --- | ---: | ---: | ---: |
+| 2/4 | 4 KiB | Member | 4,920 / 0.248 | 7,338 / 0.168 | 4,914 / 0.253 |
+| 2/4 | 4 KiB | Pack | 4,462 / 0.282 | 6,010 / 0.221 | 4,319 / 0.287 |
+| 2/4 | 128 KiB | Member | 1,819 / 0.657 | 2,568 / 0.513 | 1,983 / 0.628 |
+| 2/4 | 128 KiB | Pack | 1,994 / 0.629 | 2,420 / 0.530 | 1,979 / 0.635 |
+| 1/3 | 4 KiB | Member | 5,670 / 0.215 | 7,544 / 0.153 | 6,026 / 0.204 |
+| 1/3 | 4 KiB | Pack | 4,757 / 0.265 | 6,333 / 0.180 | 4,804 / 0.262 |
+| 1/3 | 128 KiB | Member | 2,251 / 0.560 | 2,729 / 0.362 | 2,257 / 0.584 |
+| 1/3 | 128 KiB | Pack | 2,101 / 0.627 | 2,549 / 0.390 | 2,133 / 0.560 |
+
+Same-vCPU placement raised throughput in 47 of 48 matched batches and
+lowered p95 in all 48. Split-vCPU placement did not reproduce the gain.
+Guest-wide CPU steal ranged from 0% to 7.9% across batches. The test
+shows that placement matters on this serial guest workload, but does
+not isolate wakeup, cache locality, or host scheduling costs. It has no
+matched pinned OpenZFS arm or concurrent-client test. Do not turn the
+result into a default pinning policy or a cache qualification.
+
 ## First measurement
 
 Linux `7.0.0-44-generic`, six vCPUs, OpenZFS userspace `2.2.2` and kernel
