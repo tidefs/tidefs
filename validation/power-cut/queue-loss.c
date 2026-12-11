@@ -6,6 +6,7 @@
 #include <linux/filter.h>
 #include <linux/io_uring.h>
 #include <linux/seccomp.h>
+#include <pthread.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -13,6 +14,21 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+
+int pthread_setname_np(pthread_t thread, const char *name)
+{
+    int (*real)(pthread_t, const char *) = dlsym(RTLD_NEXT, "pthread_setname_np");
+    if (!real) _exit(83);
+    int rc = real(thread, name);
+    if (rc || strcmp(name, "tidefs-ublk-try") || unlink("/arm-stop-worker")) return rc;
+    int marker = open("/stop-worker-held", O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (marker < 0 || close(marker)) _exit(84);
+    for (unsigned i = 0; i < 500; ++i) {
+        if (!access("/release-stop-worker", F_OK)) return rc;
+        usleep(10000);
+    }
+    _exit(85);
+}
 
 int statx(int fd, const char *path, int flags, unsigned mask, struct statx *st)
 {

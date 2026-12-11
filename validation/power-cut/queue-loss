@@ -30,9 +30,11 @@ attach() {
 }
 exited() { ! kill -0 "$1" 2>/dev/null; }
 slot_gone() { [ ! -e /dev/ublkb0 ] && [ ! -e /sys/class/block/ublkb0 ] && [ ! -e /sys/class/ublk-char/ublkc0 ]; }
+exists() { [ -e "$1" ]; }
+missing() { [ ! -e "$1" ]; }
 synchronous_delete_wait() { $bb grep -shq '^ublk_ctrl_del_dev$' /proc/"$owner"/task/*/wchan; }
 case "$1" in
-baseline|check)
+baseline|check|stop-baseline|stop-check)
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda
     tidefsctl volume create "$pool/v" --size 8388608 --devices /dev/vda
     export LD_PRELOAD=/queue-loss.so
@@ -48,7 +50,24 @@ baseline|check)
     rc=0; $bb timeout -s KILL 5 tidefsctl pool export "$pool" >/busy.log 2>&1 || rc=$?
     [ "$rc" = 1 ]; $bb grep -Fq 'is busy' /busy.log
     [ -b /dev/ublkb0 ]; kill -0 "$client"
-    : >/arm-queue-poll
+    case "$1" in
+    stop-baseline|stop-check)
+        : >/arm-stop-worker
+        tidefsctl volume detach "$pool/v" >/detach.log 2>&1 & detach=$!
+        wait_for exists /stop-worker-held
+        echo M2:named-detach-worker-held
+        : >/arm-queue-poll
+        wait_for missing /arm-queue-poll
+        # Keep the stop call in flight when the armed data poll returns EIO.
+        $bb sleep .3
+        kill -0 "$detach"
+        : >/release-stop-worker
+        wait_for exited "$detach"
+        rc=0; wait "$detach" || rc=$?
+        [ "$rc" = 1 ]; $bb grep -Fq 'ublk queue failed during normal export' /detach.log
+        ;;
+    *) : >/arm-queue-poll;;
+    esac
     if [ "$1" = baseline ]; then
         wait_for synchronous_delete_wait
         rc=0; $bb timeout -s KILL 2 tidefsctl volume detach "$pool/v" >/detach.log 2>&1 || rc=$?
@@ -60,19 +79,38 @@ baseline|check)
     fi
     wait_for exited "$client"
     rc=0; wait "$client" || rc=$?
-    [ "$rc" = 1 ]; $bb grep -Fq 'Input/output error' /client.log
+    [ "$rc" = 1 ]
+    case "$1" in
+    stop-*) $bb grep -Fq 'ublk queue failed during safe stop' /client.log;;
+    *) $bb grep -Fq 'Input/output error' /client.log;;
+    esac
     $bb timeout -s KILL 3 /bin/queue-loss-descriptor
     echo M2:old-descriptor-fenced
     rc=0; $bb timeout -s KILL 5 tidefsctl pool export "$pool" >/export.log 2>&1 || rc=$?
-    [ "$rc" = 1 ]; $bb grep -Fq 'unclean ublk close' /export.log
+    [ "$rc" = 1 ]
     wait_for exited "$owner"
     rc=0; wait "$owner" || rc=$?
-    [ "$rc" = 1 ]; $bb grep -Fq 'unclean ublk close' /owner.log
+    [ "$rc" = 1 ]
+    case "$1" in
+    stop-*) close_error='ublk queue failed during safe stop';;
+    *) close_error='unclean ublk close';;
+    esac
+    $bb grep -Fq "$close_error" /export.log
+    $bb grep -Fq "$close_error" /owner.log
     tidefsctl pool scan --devices /dev/vda >/scan.log
     $bb grep -Fx '  pool_state=ACTIVE' /scan.log
     exec 9>&-
-    wait_for slot_gone
-    echo M2:failed-close-reported-with-opener
+    case "$1" in
+    stop-baseline)
+        $bb sleep .2
+        [ ! -e /dev/ublkb0 ]; [ -e /sys/class/ublk-char/ublkc0 ]
+        echo M2:dead-slot-left-after-named-detach
+        ;;
+    *)
+        wait_for slot_gone
+        echo M2:failed-close-reported-with-opener
+        ;;
+    esac
     ;;
 cold)
     start

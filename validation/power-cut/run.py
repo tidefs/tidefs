@@ -1216,7 +1216,8 @@ def main():
                        help='scrub a live and retained volume after damage to one copy')
     modes.add_argument('--import-pid-reuse', choices=('fuse', 'ublk'),
                        help='recover a real local Pool owner after Linux reuses its PID')
-    modes.add_argument('--ordinary-ublk-queue-loss', choices=('check', 'baseline'),
+    modes.add_argument('--ordinary-ublk-queue-loss',
+                       choices=('check', 'baseline', 'stop-baseline', 'stop-check'),
                        help='test a fatal mounted data-queue poll with the original named ublk descriptor open')
     modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked', 'host-refused', 'queue-refused', 'queue-open-refused', 'allocation-refused', 'no-safe-stop'),
                        help='check standalone ublk startup admission and interrupted publication')
@@ -1849,6 +1850,15 @@ def main():
         if opts.ordinary_ublk_queue_loss == 'baseline':
             boot(opts, 'queue-loss-baseline', disk,
                  expect=('M2:queue-poll-fault-armed', 'M2:synchronous-delete-with-opener'))
+        elif opts.ordinary_ublk_queue_loss.startswith('stop-'):
+            arm = opts.ordinary_ublk_queue_loss
+            marker = ('M2:dead-slot-left-after-named-detach' if arm == 'stop-baseline'
+                      else 'M2:failed-close-reported-with-opener')
+            boot(opts, f'queue-loss-{arm}', disk,
+                 expect=('M2:named-detach-worker-held', 'M2:queue-poll-fault-armed',
+                         'M2:old-descriptor-fenced', marker))
+            boot(opts, 'queue-loss-cold', disk,
+                 expect=('M2:cold-live-file-and-entire-volume-exact',))
         else:
             boot(opts, 'queue-loss-check', disk,
                  expect=('M2:queue-poll-fault-armed', 'M2:old-descriptor-fenced',
