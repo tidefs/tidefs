@@ -143,3 +143,19 @@ Proof. reflexivity. Qed.
 Print Assumptions retirement_quote_never_queues_protected.
 Print Assumptions unique_old_births_produce_unique_queue_rows.
 Print Assumptions unqueued_old_birth_remains_protected.
+
+(* Same-member refill starts with a missing indexed body. The successful
+   result requires the barrier and a fresh check of the appended birth, not
+   just a readable logical payload under the unchanged receipt. *)
+Definition refill_ack absent matched written_birth observed_birth sealed :=
+  absent && matched && sealed && (written_birth =? observed_birth).
+
+Theorem refill_needs_the_exact_sealed_birth absent matched written observed sealed :
+  refill_ack absent matched written observed sealed = true ->
+  absent = true /\ matched = true /\ sealed = true /\ written = observed.
+Proof.
+  unfold refill_ack. rewrite !andb_true_iff, Nat.eqb_eq.
+  intros [[[A M] S] B]. auto.
+Qed.
+
+Print Assumptions refill_needs_the_exact_sealed_birth.
