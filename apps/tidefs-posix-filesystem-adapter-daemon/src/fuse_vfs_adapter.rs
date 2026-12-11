@@ -6609,7 +6609,7 @@ impl FuseVfsAdapter {
             offset,
             length: written,
             buffer_handle: 0,
-            content_hash64: staged_write_hash64(&data[..written as usize]),
+            content_hash64: 0,
             write_flags,
             _reserved: [0_u32; 1],
         };
@@ -6618,7 +6618,9 @@ impl FuseVfsAdapter {
             .lock()
             .unwrap()
             .dirty_scheduler_mut()
-            .submit_dirty_extent(outcome);
+            .submit_dirty_extent_with_fingerprint(outcome, || {
+                staged_write_hash64(&data[..written as usize])
+            });
         let mut ds = self.dirty_state.lock().unwrap();
         ds.entry(ino).or_default().mark_dirty(offset, written);
         drop(ds);
