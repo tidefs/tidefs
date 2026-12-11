@@ -11028,6 +11028,10 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
+**Taken — snajpagent, pace failed soft reclaim retries on raw singletons.**
+Keep idle and pressure retirement unchanged. Check sustained recycle and
+exact recovery, not just lower sync latency in the paced case.
+
 **Soft reclaim retries the protection walk without reaching retirement.**
 On the Linux paced singleton fixture, executable stack traces from
 `tidefs/tidefs@2261783e5` matched all 288 file `fsync` calls to successful
