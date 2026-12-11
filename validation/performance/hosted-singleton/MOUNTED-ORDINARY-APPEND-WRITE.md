@@ -202,10 +202,9 @@ resume file sync; it does not model kernel dispatch or persistence.
 The unchanged unmarked comparison still failed with four clients: three
 writable `open` calls returned `EAGAIN` in the same run. One client routed
 16/16 writes and reopened exactly at 0.186 MiB/s in a traced run; that is
-not a performance bracket. Next, separate registration of a nontruncating
-writable handle from the temporary append reservation, while preserving
-refusal on a failed owner and leaving `O_TRUNC` behind the mutation gate.
-This test does not qualify generic concurrent writes or OpenZFS parity.
+not a performance bracket. The follow-up below tests writable handle
+registration against that reservation. This test does not qualify generic
+concurrent writes or OpenZFS parity.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -214,3 +213,37 @@ This test does not qualify generic concurrent writes or OpenZFS parity.
 | Linux `tidefsctl` | `4ec3509e58f7141cccc2acb822d0c5e7332d1d34de6c1a6bb867398db02d4520` |
 | Linux provider | `1141d4751b4437978ecf2695cb087afab9282e01dd9f54304e0dc711e2765f9e` |
 | Retained log and trace manifest | `367a47683a33102d3064d9d560fc1c9542c27722a38a91c6399e72869083eee7` |
+
+## Writable open while an append is held
+
+The private VFS path now checks live owner authority before registering
+an existing nontruncating writable handle. That registration does not
+reserve member space or change the namespace. `O_TRUNC` and the later
+WRITE still require mutation admission. The Rocq model distinguishes
+registration from truncation while a reservation is held and refuses
+both when the owner is fenced.
+
+The disposable Linux test issued a fresh `O_RDWR` on a guard file while
+the provider was held and read the guard exactly through that handle.
+`O_RDWR | O_TRUNC` returned `EAGAIN`; neither operation changed the member
+image. After a readback mismatch, a fresh `O_RDWR` returned `EIO`. The
+file-sync ordering, cancellation, and exact cold-recovery checks also
+passed on this build.
+
+Both unchanged four-client runs still failed. Matching FUSE request IDs
+to replies found no failed OPEN in either trace, but found two 64 KiB
+WRITE requests refused with `EAGAIN` in the first run and one in the
+second. The timeline put those refusals after a write had already taken
+the one waiting-write slot. A single-client trace routed 16/16 writes and
+reopened exactly. This is not a throughput comparison. The next test must
+exercise sufficient bounded waiting-write admission for that workload,
+without adding application retries or letting later work overtake a
+queued sync. No runtime was promoted.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime | `5813aaa89eae64fb84a1ea650d214cb880197a32` |
+| Private fixture | `a18fd14d8c37fdbfda4c54e308f13fd54afb94f0` |
+| Linux `tidefsctl` | `caad6e63172057fabee28b192de672c1039654f889a1ae3088a85e04ec1bc5a5` |
+| Linux provider | `1141d4751b4437978ecf2695cb087afab9282e01dd9f54304e0dc711e2765f9e` |
+| Retained log and trace manifest | `351bcdbc24d49653579334081a5aba7d2eb481be3e1704329d7ed8f5120d80ae` |

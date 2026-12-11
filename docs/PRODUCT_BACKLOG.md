@@ -7019,10 +7019,13 @@ selection. The unchanged four-client comparison still refused writable
 `open` with `EAGAIN`. See the [mounted ordering and recovery test](../validation/performance/hosted-singleton/MOUNTED-ORDINARY-APPEND-WRITE.md#file-fsync-behind-the-append).
 No runtime was promoted.
 
-**Taken — snajpagent, writable open during a hosted singleton append:**
-separate nontruncating handle registration from the temporary member
-reservation. Exercise a fresh FUSE open, truncation refusal, failure and
-exact recovery, then rerun the unchanged four-client comparison.
+**Writable open during a hosted singleton append, private:** a new
+nontruncating writable handle registered while the provider was held.
+`O_TRUNC` was refused while held, and a new writable open was refused after
+provider failure. The unchanged four-client trials still failed, now at
+WRITE with `EAGAIN` while the single waiting-write slot was occupied. See the
+[mounted open and request trace](../validation/performance/hosted-singleton/MOUNTED-ORDINARY-APPEND-WRITE.md#writable-open-while-an-append-is-held).
+No runtime was promoted.
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
