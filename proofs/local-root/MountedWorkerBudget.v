@@ -16,3 +16,15 @@ Qed.
 Theorem join_preserves_cap cap used released :
   used <= cap -> used - released <= cap.
 Proof. lia. Qed.
+
+(* The optional CAS checks the total (foreground plus optional) at the
+   same point that it debits its one worker. A foreground CAS can use cap. *)
+Definition acquire_optional cap used :=
+  if S used <? cap then Some (S used) else None.
+
+Theorem optional_acquisition_leaves_one_slot cap used next :
+  acquire_optional cap used = Some next -> next = S used /\ S next <= cap.
+Proof.
+  unfold acquire_optional. destruct (S used <? cap) eqn:E; try discriminate.
+  apply Nat.ltb_lt in E. intros [= <-]. lia.
+Qed.

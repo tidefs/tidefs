@@ -32,3 +32,16 @@ Proof.
     + simpl in Unique. inversion Unique as [| y ys NotIn Tail]. now apply IH.
   - intros s Member. apply InRoster. apply in_or_app. now right.
 Qed.
+
+(* All Pool processes exclude the same last host slot for optional work.
+   Each successful flock adds a distinct slot; temporary claims follow
+   the same bound. Joining or rollback only removes claims. *)
+Theorem optional_locks_leave_one_slot cap held :
+  0 < cap -> bounded (pred cap) held ->
+  ~ In (pred cap) held /\ S (length held) <= cap.
+Proof.
+  intros Positive Bounds. split.
+  - intros Member. destruct Bounds as [_ InRoster].
+    apply InRoster, in_seq in Member. lia.
+  - pose proof (locks_bound_admission _ _ Bounds). lia.
+Qed.

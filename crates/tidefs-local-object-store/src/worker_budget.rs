@@ -20,6 +20,15 @@ struct Budget {
     active: AtomicUsize,
 }
 
+impl Budget {
+    fn try_reserve(self: &Arc<Self>, count: usize, cap: usize) -> Option<(Arc<Self>, usize)> {
+        self.active.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |active| {
+            active.checked_add(count).filter(|&next| next <= cap)
+        }).ok()?;
+        Some((Arc::clone(self), count))
+    }
+}
+
 /// Keep this reservation until the admitted work has joined.
 #[must_use]
 pub struct WorkerPermit {
@@ -82,16 +91,33 @@ impl WorkerBudget {
             node: None,
         };
         if let Some(pool) = &self.pool {
-            pool.active.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |active| {
-                active.checked_add(count).filter(|&next| next <= pool.cap)
-            }).ok()?;
-            permit.pool = Some((Arc::clone(pool), count));
+            permit.pool = Some(pool.try_reserve(count, pool.cap)?);
         }
         #[cfg(target_os = "linux")]
         if let Some(node) = &self.node {
             permit.node = Some((Arc::clone(node), node.try_reserve(count)?));
         }
         Some(permit)
+    }
+
+    /// Admit one optional worker without consuming the last Pool slot or
+    /// the last slot of the configured Linux host roster. Both limits must
+    /// exist. On refusal, defer rather than run inline. Keep the permit
+    /// until the work has terminated and been collected.
+    pub fn try_reserve_optional(&self) -> Option<WorkerPermit> {
+        #[cfg(target_os = "linux")]
+        {
+            let pool = self.pool.as_ref()?;
+            let node = self.node.as_ref()?;
+            let mut permit = WorkerPermit {
+                pool: Some(pool.try_reserve(1, pool.cap.checked_sub(1)?)?),
+                node: None,
+            };
+            permit.node = Some((Arc::clone(node), node.try_reserve_optional()?));
+            Some(permit)
+        }
+        #[cfg(not(target_os = "linux"))]
+        None
     }
 }
 
@@ -127,5 +153,102 @@ mod tests {
         assert!(owner.try_reserve(3).is_some());
         assert!(WorkerBudget::new(Some(0)).try_reserve(2).is_none());
         assert!(WorkerBudget::default().try_reserve(4).is_some());
+    }
+
+    #[test]
+    fn optional_worker_requires_a_configured_host() {
+        assert!(WorkerBudget::new(Some(2)).try_reserve_optional().is_none());
+        assert!(WorkerBudget::unlimited().try_reserve_optional().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires root to create a trusted Linux host-slot policy"]
+    fn optional_worker_reserves_headroom_across_processes() {
+        use std::{fs, process::Command};
+
+        let dir = tempfile::tempdir().unwrap();
+        let roster = |count: u8| {
+            let path = dir.path().join(count.to_string());
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("limit"), count.to_string()).unwrap();
+            for slot in 0..count {
+                fs::File::create(path.join(format!("slot-{slot}"))).unwrap();
+            }
+            path
+        };
+        let restricted = roster(2);
+        let owner = WorkerBudget::new(Some(4)).with_node_slots(&restricted).unwrap();
+        let optional = owner.try_reserve_optional().unwrap();
+        let probe = |expected| {
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "worker_budget::tests::optional_worker_process_probe"])
+                .env("TIDEFS_TEST_OPTIONAL_WORKER_ROSTER", &restricted)
+                .env("TIDEFS_TEST_OPTIONAL_WORKER_EXPECTED", expected)
+                .status().unwrap();
+            assert!(status.success());
+        };
+        probe("blocked");
+        drop(optional);
+        probe("admitted");
+        assert!(owner.try_reserve(2).is_some());
+
+        // The Pool refuses the last slot even when more optional host
+        // slots exist. Clones contend for the same atomic counter.
+        let roomy = roster(3);
+        let owner = WorkerBudget::new(Some(2)).with_node_slots(&roomy).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let (a, b) = std::thread::scope(|scope| {
+            let clone = owner.clone();
+            let gate = &barrier;
+            let a = scope.spawn(move || {
+                gate.wait();
+                clone.try_reserve_optional()
+            });
+            barrier.wait();
+            let b = owner.try_reserve_optional();
+            (a.join().unwrap(), b)
+        });
+        assert_ne!(a.is_some(), b.is_some());
+        let foreground = owner.try_reserve(1).unwrap();
+        assert!(owner.try_reserve(1).is_none());
+        drop((a, b));
+        // Foreground using the first Pool slot still denies optional work.
+        assert!(owner.try_reserve_optional().is_none());
+        drop(foreground);
+        assert!(owner.try_reserve_optional().is_some());
+
+        for cap in [None, Some(0), Some(1)] {
+            let budget = WorkerBudget::new(cap).with_node_slots(&roomy).unwrap();
+            assert!(budget.try_reserve_optional().is_none());
+        }
+        for count in [0, 1] {
+            let budget = WorkerBudget::new(Some(4)).with_node_slots(&roster(count)).unwrap();
+            assert!(budget.try_reserve_optional().is_none());
+            assert_eq!(budget.limit(4), usize::from(count));
+            assert_eq!(budget.try_reserve(1).is_some(), count == 1);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "subprocess for optional_worker_reserves_headroom_across_processes"]
+    fn optional_worker_process_probe() {
+        let Ok(roster) = std::env::var("TIDEFS_TEST_OPTIONAL_WORKER_ROSTER") else { return };
+        let budget = WorkerBudget::new(Some(2)).with_node_slots(roster.as_ref()).unwrap();
+        let optional = budget.try_reserve_optional();
+        match std::env::var("TIDEFS_TEST_OPTIONAL_WORKER_EXPECTED").as_deref() {
+            Ok("blocked") => {
+                assert!(optional.is_none());
+                // A failed host acquisition returns its Pool debit.
+                assert_eq!(budget.pool.as_ref().unwrap().active.load(Ordering::Relaxed), 0);
+            }
+            Ok("admitted") => assert!(optional.is_some()),
+            _ => panic!("missing probe expectation"),
+        }
+        let foreground = budget.try_reserve(1).expect("foreground-only host slot");
+        assert!(budget.try_reserve(1).is_none());
+        drop(foreground);
+        drop(optional);
     }
 }

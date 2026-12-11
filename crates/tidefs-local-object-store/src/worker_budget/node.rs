@@ -61,11 +61,20 @@ impl SlotSet {
     }
 
     pub(super) fn try_reserve(&self, count: usize) -> Option<u32> {
-        if count > self.len() {
+        self.try_reserve_in(count, &self.slots)
+    }
+
+    pub(super) fn try_reserve_optional(&self) -> Option<u32> {
+        let (_, optional) = self.slots.split_last()?;
+        self.try_reserve_in(1, optional)
+    }
+
+    fn try_reserve_in(&self, count: usize, slots: &[File]) -> Option<u32> {
+        if count > slots.len() {
             return None;
         }
         let mut mask = 0u32;
-        for (index, slot) in self.slots.iter().enumerate() {
+        for (index, slot) in slots.iter().enumerate() {
             if mask.count_ones() as usize == count {
                 return Some(mask);
             }
