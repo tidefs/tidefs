@@ -21,12 +21,17 @@ use std::collections::BTreeMap;
 
 use tidefs_incremental_job_core::IncrementalJob;
 use tidefs_replication_model::{
-    ReplicaMovementClass, ReplicaMovementIntentRecord, ReplicatedReceiptId,
+    PlacementReceiptRef, ReceiptRedundancyPolicy, ReplicaMovementClass,
+    ReplicaMovementIntentRecord, ReplicatedReceiptId,
 };
 use tidefs_types_incremental_job_core::{
     Checkpoint, CursorState, JobError, JobId, JobKind, JobProgress, StepResult, WorkBudget,
 };
 use tidefs_verification_engine::ObjectVerificationOutcome;
+
+fn is_erasure_receipt(receipt: PlacementReceiptRef) -> bool {
+    matches!(receipt.redundancy_policy, ReceiptRedundancyPolicy::Erasure { .. })
+}
 
 // ─ RebuildStats ───────────────────────────────────────────────────
 
@@ -391,12 +396,14 @@ impl IncrementalJob for RebuildRuntime {
                 break;
             }
 
-            match self.execute_intent(
-                intent_id,
-                movement_class,
-                payload_len,
-                verification_required,
-            ) {
+            let outcome = if is_erasure_receipt(intent.placement_receipt_ref) {
+                MovementOutcome::Failed {
+                    reason: "replica rebuild cannot reconstruct erasure shards",
+                }
+            } else {
+                self.execute_intent(intent_id, movement_class, payload_len, verification_required)
+            };
+            match outcome {
                 MovementOutcome::Completed { bytes_moved, .. } => {
                     items_processed += 1;
                     bytes_processed += bytes_moved;
@@ -599,6 +606,23 @@ mod tests {
         assert_eq!(rt.stats.objects_pending, 0);
         assert_eq!(rt.stats.bytes_pending, 0);
         assert_eq!(rt.completed_count(), 0);
+    }
+
+    #[test]
+    fn erasure_intent_cannot_report_a_completed_replica_rebuild() {
+        let mut intent = make_intent(
+            1, ReplicaMovementClass::RebuildLostOrSuspectCopy, 10, 20, 100, 4096,
+        );
+        intent.placement_receipt_ref.redundancy_policy = ReceiptRedundancyPolicy::Erasure {
+            data_shards: 2,
+            parity_shards: 1,
+        };
+        intent.placement_receipt_ref.target_count = 3;
+        let mut rt = RebuildRuntime::new(JobId(11), JobKind::Other(109), vec![intent]);
+        rt.step(WorkBudget::DEFAULT_TICK).unwrap();
+        assert_eq!(rt.completed_count(), 0);
+        assert_eq!(rt.stats().total_objects_processed(), 0);
+        assert_eq!(rt.stats().objects_failed, 1);
     }
 
     #[test]

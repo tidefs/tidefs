@@ -14,6 +14,7 @@ use tidefs_replication_model::{PlacementReceiptRef, ReceiptRedundancyPolicy};
 pub enum ReconstructionTaskReceiptError {
     SyntheticReceipt,
     MalformedRedundancyPolicy,
+    ErasureRequiresShardRebuild,
     UnderWidthReceipt {
         target_count: u16,
         required_count: u16,
@@ -83,6 +84,9 @@ impl ReconstructionTask {
         }
         if !placement_receipt_ref.redundancy_policy.is_well_formed() {
             return Err(ReconstructionTaskReceiptError::MalformedRedundancyPolicy);
+        }
+        if matches!(placement_receipt_ref.redundancy_policy, ReceiptRedundancyPolicy::Erasure { .. }) {
+            return Err(ReconstructionTaskReceiptError::ErasureRequiresShardRebuild);
         }
         let required_count = placement_receipt_ref.redundancy_policy.target_width();
         if placement_receipt_ref.target_count < required_count {

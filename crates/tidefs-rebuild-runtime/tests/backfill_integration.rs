@@ -547,6 +547,42 @@ fn receipt_source_execution_uses_receipt_key_not_logical_object_id() {
 }
 
 #[test]
+fn replica_copy_refuses_erasure_before_fetch_or_write() {
+    let payload = b"exact logical bytes do not prove a restored stripe";
+    let key = ObjectKey::from_name(b"erasure receipt copy");
+    let receipt = PlacementReceiptRef::erasure(
+        7, key.as_bytes32(), EpochId(7), 3, 2, 1, payload.len() as u64,
+        *blake3::hash(payload).as_bytes(),
+    );
+    let task = task_from_receipt(receipt, 10, 20);
+    let mut store = MemStore::default();
+    store.put(key, payload).unwrap();
+    let mut source = MockReceiptSource::default();
+    source.insert(key, payload);
+    let mut target = MemStore::default();
+    let mut progress = BackfillProgress::new(task.payload_len, task.max_retries);
+    progress.schedule().unwrap();
+    let engine = DataMovementEngine::new();
+    let before = progress.clone();
+    assert!(matches!(engine.execute(&task, &store, &mut target, &mut progress),
+        Err(EngineError::ErasureRequiresShardRebuild { object_id: 7 })));
+    assert!(matches!(engine.execute_from_receipt_source(&task, &mut source, &mut target, &mut progress),
+        Err(EngineError::ErasureRequiresShardRebuild { object_id: 7 })));
+    assert!(source.calls.is_empty());
+    assert!(target.objects.is_empty());
+    assert_eq!(progress, before);
+
+    let mut scheduler = BackfillScheduler::new();
+    let mut report = make_report(7, 10, &[20], task.movement_class, payload, 1000);
+    report.placement_receipt_ref = receipt;
+    scheduler.ingest(std::slice::from_ref(&report));
+    assert!(scheduler.is_idle());
+    report.placement_receipt_ref = receipt_ref_for_payload(7, key, payload, 4);
+    scheduler.ingest(&[report]);
+    assert_eq!(scheduler.drain_eligible().len(), 1);
+}
+
+#[test]
 fn receipt_source_execution_rejects_synthetic_receipt_before_fetch() {
     let data = b"synthetic receipt must not fetch";
     let mut source = MockReceiptSource::default();

@@ -81,6 +81,9 @@ impl BackfillScheduler {
     /// pairs are skipped.
     pub fn ingest(&mut self, reports: &[DegradedReplicaReport]) {
         for report in reports {
+            if crate::is_erasure_receipt(report.placement_receipt_ref) {
+                continue;
+            }
             let Some(source) = report.healthy_sources.first().copied() else {
                 continue;
             };
