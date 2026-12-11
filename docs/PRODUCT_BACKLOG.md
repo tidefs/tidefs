@@ -10354,9 +10354,13 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
-**Taken — snajpagent, fence serial rebake at the first possible tail write.**
-Distinguish a read-only refusal from failure after the empty dependency
-batch can write the member tail. Keep the ordinary checkpoint contract.
+**Serial rebake requires reopen after a possible dependency-tail write.**
+In two Linux loop-device runs, the real publisher wrote and read back the
+96-byte tail. An injected error before the first member `fsync` stopped
+publication before any successor or selector write. The owner refused a
+same-owner retry, and read-only reopen recovered the exact predecessor and
+retained snapshot. Ordinary checkpoint callers still use the root-append
+boundary. This is not a full publication I/O budget or a power-cut test.
 
 **Serial rebake bounds its first Pool authority check.** The Pool reads
 the indexed generation marker, then the selected receipt and its adjacent
