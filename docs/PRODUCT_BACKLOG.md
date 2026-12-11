@@ -13760,6 +13760,17 @@ at the lone-voter probe before attachment. The results show successful
 live reuse is possible, not why earlier runs failed or how often. The
 cap remains unmerged; these runs did not measure comparative performance.
 
+The refreshed peer RAM experiment (`tidefs/tidefs@b3639b9ab` on
+`experiment/ordered-peer-ram-deployment-refresh`) binds the fixed budget
+to the canonical block deployment and voter journal. The Linux replay
+test rejects a changed budget and restores the charge on the original
+grant. On direct Linux ublk with software RXE, zero slots left the host
+slot free and fetched the repeated block; one slot reserved host RAM
+and served that block without peer payload. Both configurations recovered
+after voter restart and refused reads in minority. These runs used one
+sink at a time. Cross-node contention, return and reuse on this refresh,
+and comparative performance remain unqualified. No runtime change landed.
+
 The ordered RAM port (`experiment/current-ordered-peer-ram`, `eb2e96e13`)
 passed the delegation proof audit, replay tests, and a journal compatibility
 test. Uncapped volume and filesystem domains kept their existing wire
