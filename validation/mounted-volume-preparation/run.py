@@ -355,6 +355,7 @@ def scenario(cli, work, mode):
     cross = mode.startswith('cross-')
     flush_discard = mode.startswith('flush-discard-')
     flat_rewrite = mode.startswith('flush-map-flat-rewrite-')
+    map_wait = mode.startswith('flush-map-flat-rewrite-read-')
     two_level_rewrite = mode.startswith('flush-map-two-rewrite-')
     three_level_rewrite = mode.startswith('flush-map-three-rewrite-')
     prefix_rewrite = mode.startswith('flush-map-three-rewrite-prefix-')
@@ -444,13 +445,16 @@ def scenario(cli, work, mode):
             nonlocal owner
             path = row / (phase + '.owner.log')
             mounted_env = env
-            if instrument and (cold or block_read):
+            if instrument and (cold or block_read or map_wait):
                 mounted_env = dict(env, LD_PRELOAD=str(interposer), TIDEFS_TEST_STALL_MEMBER=member,
                                    TIDEFS_TEST_STALL_ARM=str(row / 'arm'),
                                    TIDEFS_TEST_STALL_READY=str(row / 'held'),
                                    TIDEFS_TEST_STALL_RELEASE=str(row / 'release'))
                 if block_read and not pending_read:
                     mounted_env.update(TIDEFS_TEST_STALL_READ='1', TIDEFS_TEST_STALL_READ_MIN=str(len(SPAN)))
+                if map_wait:
+                    mounted_env.update(TIDEFS_TEST_STALL_MANIFEST='volume-map',
+                                       TIDEFS_TEST_STALL_MAP_OFFSET=str(row / 'map-offset'))
                 if clean_error:
                     mounted_env['TIDEFS_TEST_STALL_FAIL_SYNC'] = '1'
                 if mixed_read:
@@ -526,7 +530,7 @@ def scenario(cli, work, mode):
         try:
             sp.run(['udevadm', 'settle', '--timeout=10'], check=True, timeout=12)
             ok('pool', 'create', '--no-mount', pool, '--devices', member)
-            if cold or block_read:
+            if cold or block_read or map_wait:
                 sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
                         '-o', interposer, Path(__file__).parent.parent / 'local-read-progress/stall.c', '-ldl'],
                        check=True, timeout=30)
@@ -590,6 +594,15 @@ def scenario(cli, work, mode):
                     os.fsync(fd)
                 finally:
                     os.close(fd)
+            if map_wait:
+                # The seed created one flat map containing exactly two leaves.
+                # Target the frame payload, not a time delay or any member read.
+                with image.open('rb') as member_file, mmap.mmap(member_file.fileno(), 0, access=mmap.ACCESS_READ) as media:
+                    prefix = b'TFSVMAP1\x01\0\0\x02\0\0'
+                    at = media.find(prefix)
+                    assert at >= 96 and media[at - 96:at - 88] == b'VLOSREC1'
+                    assert media.find(prefix, at + 1) == -1
+                (row / 'map-offset').write_text(str(at))
             if saturated:
                 third = start('third', disks['third'])
             if dual:
@@ -891,6 +904,7 @@ if __name__ == '__main__':
                                              'flush-map-four-first-over-budget', 'flush-map-four-first-plain',
                                              'flush-map-flat-rewrite-serial', 'flush-map-flat-rewrite-overlap',
                                              'flush-map-flat-rewrite-plain',
+                                             'flush-map-flat-rewrite-read-serial', 'flush-map-flat-rewrite-read-overlap',
                                              'full-serial', 'full-overlap',
                                              'cold-serial', 'cold-overlap', 'cold-fallback',
                                              'cold-clean-serial', 'cold-clean-overlap',
