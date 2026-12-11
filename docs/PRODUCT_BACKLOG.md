@@ -2528,6 +2528,13 @@ qualify mirrored reuse, sustained refill, performance, or physical power loss.
 | Queue refusal and exact retry | `c6aa1a4b16a17cefb24fc4f6f6b8539a8a0256bd1fbba432e02743a1cac62ee5` |
 | Fresh inventory cut rerun | `0df632b5f41d434b374bd1ba173a3c5d5411418c855e2b570d08764ef2ce4f97` |
 
+**Taken — session six, preserve a terminal local FUSE carrier error.**
+An ordinary foreground mount lost its kernel FUSE connection and stopped
+serving, but the owner stayed alive and treated the session as clean on
+shutdown. Distinguish an abort from normal unmount, retain the joined error
+through mounted carrier cleanup, and refuse a clean Pool label advance.
+This slice does not change write admission or clustered authority policy.
+
 ### Installed queue cleanup, mounted reclaim, and sparse reads
 
 An independent default Nix install from `tidefs/tidefs@6619f149` passed all
