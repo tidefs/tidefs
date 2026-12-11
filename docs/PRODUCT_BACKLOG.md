@@ -23005,6 +23005,29 @@ ownership and cold replay on a real singleton member, then require a fresh
 price for the whole mounted publication and its next turnover. Session five
 and the append-admission owners still own their callers.
 
+**Private retired-payload reuse: replay works; allocation is still open.**
+On a 64 MiB Linux loop member (`c795a730d`), the test used the ordinary
+Pool retirement and canonical receipt to replace one 128 KiB body twice.
+It wrote 124 KiB and 4 KiB into sector-aligned interiors of two retired
+PUT payloads. Both PUTs' framing stayed byte-for-byte unchanged. Reopen
+before selection found the predecessor and the retained guard; reopen after
+selection returned the exact replacement only through the selected root.
+Damage to a selected fragment failed the test's digest check. The fixture
+owns both releases and supplies both addresses. It is not a mounted
+allocator, a snapshot reachability check, or a power-cut test. Do not write
+across a sector that contains needed framing.
+
+The saved single-publication and post-inventory-move cuts still do not
+fund the existing ordered control publication. After the recovery reserve
+and stop, their largest runs leave 3,576 and 2,946 bytes respectively,
+against 36,782 and 36,936 bytes of control demand. Giving the body a new
+address does not change those numbers. Price a bounded selecting update
+and its following turnover before wiring a mounted caller. No runtime or
+media format change landed. Private patch and Linux logs:
+`linux-sector-split-retired-payload.tar.gz` in the December 11 raw-release
+handoff, SHA-256
+`c96d6c49ddf5fb910bd849acac7f4c6c8702bda6639cae1de6c3b8f4a95263be`.
+
 The `3f2de55ae` partial-deletion build was rerun on separate 256 MiB
 Strict and Writeback loop mounts. Both initially wrote 257,687,552 bytes
 and 61 full files; both still refused the first aligned 128 KiB write
