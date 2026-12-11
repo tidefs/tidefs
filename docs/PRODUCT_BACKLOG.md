@@ -4113,11 +4113,13 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — detached manifest fetch at buffered FUSE truncate admission (snajpagent):**
-The mounted baseline reads the manifest inside `ftruncate`, before the
-later `fsync`. Move the first verified manifest fetch for an aligned shrink
-outside the Pool owner. Reprice the live dirty ranges under the owner and
-keep partial-tail shrink, removal of old rows, and publication unchanged.
+**Detached manifest fetch at buffered FUSE truncate admission:** on Linux,
+an unrelated writer synced during the held manifest read of a chunk-aligned
+`ftruncate`, on both the primary and attached mounts. The `7f047a07c`
+baselines and the partial-cut control waited. Reopen verified the retained
+bytes, and regrowth returned zeros beyond the cut. Only the admission
+manifest read moved outside the Pool owner; live repricing and publication
+remain guarded. A flush-only change did not reach this mounted path.
 
 **Bounded positioned FUSE write crossing clean EOF:** on Linux, an
 unrelated writer synced while a 32 KiB positioned write's manifest read

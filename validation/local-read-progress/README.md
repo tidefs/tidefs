@@ -74,6 +74,13 @@ starting 4 KiB below a clean EOF. Use `--expect-wait` on the baseline and
 starts 4 KiB past EOF and still uses `--expect-wait`. Reopen checks the
 exact prefix and suffix, including zero bytes in the gap control.
 
+Use `--overwrite-admission shrink-aligned` to buffer a full-chunk write
+and then hold `ftruncate` at its admission manifest. Require unrelated
+`fsync` before release with `--require-overlap`; use `--expect-wait` on the
+baseline and with the `shrink-partial` control. Reopen checks the retained
+bytes, then regrows the file and checks that the discarded suffix reads as
+zeros.
+
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
 the primary append and check the attached writer's progress. The handle
