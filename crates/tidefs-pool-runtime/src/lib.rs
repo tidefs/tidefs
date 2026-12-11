@@ -4004,6 +4004,60 @@ impl VolumeReadPlan {
 pub struct PreparedLocalVolumeFlush<'a> {
     volume: &'a mut PoolVolume,
     prepared: PreparedVolumeObjects,
+    map_predecessor: Option<PinnedFlushPredecessor>,
+}
+
+/// One committed node pinned for fresh reads, not for publication.
+#[must_use]
+pub struct PinnedLocalFlushMap {
+    owner: Arc<PendingPayload>,
+    root: DatasetRootRef,
+    key: ObjectKey,
+    read: PreparedMemberNodeWalk,
+}
+
+#[must_use]
+pub struct ReadLocalFlushMap {
+    predecessor: PinnedFlushPredecessor,
+    node: VolumeMapNode,
+}
+
+struct PinnedFlushPredecessor {
+    owner: Arc<PendingPayload>,
+    root: DatasetRootRef,
+    key: ObjectKey,
+    node: ObservedMemberNode,
+}
+
+impl PinnedFlushPredecessor {
+    fn is_current(&self, volume: &PoolVolume, runtime: &PoolRuntime) -> bool {
+        Arc::ptr_eq(&self.owner, &runtime.pending_payload)
+            && self.root == volume.committed_reference
+            && volume.root.map_root.is_some_and(|map| map.object_key == self.key)
+            && self.node.is_current(runtime.pool())
+    }
+}
+
+impl PinnedLocalFlushMap {
+    pub fn read(self) -> Option<ReadLocalFlushMap> {
+        let (observation, bytes) = self.read.read_root()?;
+        let node = decode_volume_map_at_level(&bytes, 0).ok()?;
+        Some(ReadLocalFlushMap {
+            predecessor: PinnedFlushPredecessor {
+                owner: self.owner, root: self.root, key: self.key, node: observation,
+            },
+            node,
+        })
+    }
+}
+
+impl ReadLocalFlushMap {
+    /// Pack privately; the flush must recheck the import, predecessor and
+    /// raw birth under the owner before it can publish this result.
+    pub fn prepare(self, volume: &mut PoolVolume) -> Result<PreparedLocalVolumeFlush<'_>> {
+        CapturedLocalMapFlush { volume, node: self.node, children: Vec::new(),
+            map_predecessor: Some(self.predecessor) }.prepare()
+    }
 }
 
 /// A verified predecessor and its touched paths. The exclusive handle
@@ -4013,11 +4067,12 @@ pub struct CapturedLocalMapFlush<'a> {
     volume: &'a mut PoolVolume,
     node: VolumeMapNode,
     children: Vec<(ImmutableObjectRef, VolumeMapNode)>,
+    map_predecessor: Option<PinnedFlushPredecessor>,
 }
 
 impl<'a> CapturedLocalMapFlush<'a> {
     pub fn prepare(self) -> Result<PreparedLocalVolumeFlush<'a>> {
-        let Self { volume, node, children } = self;
+        let Self { volume, node, children, map_predecessor } = self;
         let generation = next_generation(volume.root.generation)?;
         let mut objects = Vec::new();
         let edits = volume.pack_dirty_leaves(generation, volume_ranges::PAYLOAD_BLOCKS, &mut objects);
@@ -4025,7 +4080,9 @@ impl<'a> CapturedLocalMapFlush<'a> {
             &mut VolumeMapSource::Captured(children), volume.dataset_id, node, &edits, &mut objects,
         )?;
         let successor = PreparedVolumeSuccessor::Ready(volume.encode_successor(generation, map_root));
-        Ok(PreparedLocalVolumeFlush { volume, prepared: PreparedVolumeObjects { successor, objects } })
+        Ok(PreparedLocalVolumeFlush {
+            volume, prepared: PreparedVolumeObjects { successor, objects }, map_predecessor,
+        })
     }
 }
 
@@ -4060,7 +4117,11 @@ impl PreparedLocalVolumeFlush<'_> {
         inventory_retirement_active: bool,
         withdraw: &mut dyn FnMut(),
     ) -> Result<()> {
-        let result = self.volume.flush_inner(runtime, None, Some(self.prepared), inventory_retirement_active, withdraw);
+        // Packing also ran outside the owner. If the read birth has since
+        // changed, use ordinary guarded preparation, not the speculative map.
+        let prepared = self.map_predecessor.as_ref().is_none_or(|prior| prior.is_current(self.volume, runtime))
+            .then_some(self.prepared);
+        let result = self.volume.flush_inner(runtime, None, prepared, inventory_retirement_active, withdraw);
         if result.is_err() {
             withdraw();
         }
@@ -4964,6 +5025,24 @@ impl PoolVolume {
         true
     }
 
+    /// Select a bounded, published flat map without reading member bytes.
+    /// A refusal stays on the guarded capture path.
+    pub fn pin_local_flush_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
+        if !self.can_prepare_local_flush() || !self.can_capture_local_flush_map()
+            || self.root.geometry.map_level() != 0
+        {
+            return Ok(None);
+        }
+        self.check_flush_predecessor(runtime, false)?;
+        let map = self.root.map_root.expect("committed volume map");
+        let Some(read) = runtime.pool().prepare_published_member_node_walk(map.object_key, map.digest)
+            .ok().flatten() else { return Ok(None); };
+        Ok(Some(PinnedLocalFlushMap {
+            owner: Arc::clone(&runtime.pending_payload), root: self.committed_reference,
+            key: map.object_key, read,
+        }))
+    }
+
     /// Authenticate the root and only the touched paths before
     /// the caller releases the Pool to pack and encode the update.
     pub fn capture_local_flush_map(&mut self, runtime: &PoolRuntime) -> Result<CapturedLocalMapFlush<'_>> {
@@ -4980,7 +5059,7 @@ impl PoolVolume {
             let indices: Vec<_> = self.dirty_ranges.keys().copied().collect();
             capture_volume_map_paths(runtime.pool(), &node, &indices, &mut children)?;
         }
-        Ok(CapturedLocalMapFlush { volume: self, node, children })
+        Ok(CapturedLocalMapFlush { volume: self, node, children, map_predecessor: None })
     }
 
     /// Pack bounded edits across at most eight local leaves without touching the
@@ -5008,6 +5087,7 @@ impl PoolVolume {
         Some(PreparedLocalVolumeFlush {
             volume: self,
             prepared: PreparedVolumeObjects { successor, objects },
+            map_predecessor: None,
         })
     }
 
@@ -9857,6 +9937,34 @@ mod tests {
         for (start, byte) in [(0, 0), (stride, 2), (2 * stride, 4)] {
             assert_eq!(live.read_blocks(&owner, start, 2).unwrap(), [[byte; BLOCK], [0; BLOCK]].concat());
         }
+    }
+
+    #[test]
+    fn prepared_committed_flat_map_rereads_a_changed_birth_before_publication() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = create_volume(&mut owner, "vol", 6);
+        let mut volume = owner.open_volume("vol").unwrap();
+        volume.write_blocks(&owner, 0, &[1; BLOCK]).unwrap();
+        volume.write_blocks(&owner, u64::from(BLOCKS), &[2; BLOCK]).unwrap();
+        volume.flush(&mut owner).unwrap();
+        volume.write_blocks(&owner, 0, &[3; BLOCK]).unwrap();
+        let pinned = volume.pin_local_flush_map(&owner).unwrap().expect("raw flat map");
+        let read = pinned.read().expect("checked map read");
+        let key = read.predecessor.key;
+        let original = owner.pool().raw_receipt_identity(DeviceIoClass::Data, key).unwrap();
+        let prepared = read.prepare(&mut volume).unwrap();
+        // Publish a different, receipted payload at the same key without
+        // changing the selected volume root. Its original digest still binds.
+        owner.pool_mut().put_with_receipt(DeviceIoClass::Data, key, b"other bytes").unwrap();
+        assert_ne!(owner.pool().raw_receipt_identity(DeviceIoClass::Data, key), Some(original));
+        let root = *owner.dataset_root(id).unwrap();
+        let frontier = owner.pool().raw_member_next_records();
+        assert!(matches!(prepared.flush(&mut owner), Err(PoolRuntimeError::CorruptRoot(_))));
+        assert_eq!(*owner.dataset_root(id).unwrap(), root);
+        assert_eq!(owner.pool().raw_member_next_records(), frontier);
+        assert_eq!(volume.dirty_ranges.len(), 1);
     }
 
     #[test]

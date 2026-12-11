@@ -2319,6 +2319,12 @@ impl PreparedMemberNodeWalk {
         Ok(Some((ObservedMemberNode { birth, checksum }, bytes)))
     }
 
+    /// Verify only the root under the shared pin. The owner must recheck
+    /// the returned observation before using the bytes.
+    pub fn read_root(self) -> Option<(ObservedMemberNode, Vec<u8>)> {
+        self.read_node(self.root, self.digest).ok()?
+    }
+
     /// Select a child only from verified root bytes. An absent edge performs
     /// no child I/O. Both observations require owner revalidation on return.
     pub fn read(
