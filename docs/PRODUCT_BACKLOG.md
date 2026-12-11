@@ -24460,13 +24460,24 @@ latest exact-turnover control. Session five retains whole mounted demand,
 admission, and prefix recovery; named volumes and mirrored selection stay
 with their current owners. Do not ship a new layout based on a single retry.
 
-**Taken — session three, fund mounted raw deletion from ordinary credit.**
-Check the exact Pool batch used by mounted reclaim. Reserve the existing
-recovery allowance and any held payload or file credit before appending a
-prepared handoff. Leave standalone recovery and the close-time queue/root
-publisher unchanged. Verify the cutoff on an actual Linux raw member and
-repeat the unchanged Strict and Writeback copy gate. Session five retains
-truncate selection, mounted publication pricing, and retry.
+**Not shipped — fund the mounted raw deletion batch from ordinary credit.**
+The private `dd206c5de` trial debited exact append framing from the same
+ordinary bound as Data admission, after holding the recovery reserve,
+next receipt and outstanding claims. On an 8 MiB Linux loop member the
+one-byte-short attempt appended nothing. Exact fit retired one object for
+1,818 bytes and left 4,096 held bytes available. Read-only reopen verified
+the second object's exact receipt and bytes and the unrelated guard. The
+existing deletion prefix replay test passed. Rocq checked budget arithmetic,
+not Rust or media ordering.
+
+The unchanged 256 MiB Strict and Writeback six-copy runs again stopped on
+copy two at 3,145,728 bytes, zero complete files and 72 `ENOSPC` errors per
+profile. Neither reached cold readback. The patch also does not constrain
+the mirror's serial fallback after a declined batch. Keep it private: a
+budget on these handoffs does not fund a selecting truncate or release
+physical bytes for the next signed write. Session five retains the mounted
+publication and retry boundary. Handoff: `linux-mounted-deletion-ordinary-credit.tar.gz`,
+SHA-256 `d703706c9944be0f7e411773468efc46a3cba58d944cc67f3aededda1ad6b290`.
 
 **Matched mounted second refusal: retirement and window placement are separate.**
 After the successful write at 3,932,160, the next 128 KiB write at
