@@ -3541,6 +3541,25 @@ also change how unrelated malformed frames are treated. The model in
 checks the visibility condition assuming stable survivors and an unchanged
 receipt; it does not prove that the writer or medium enforces it.
 
+Cold Linux replay confirms the existing frame can express both states
+without changing the format. With the verified body and trailer in place,
+an absent or nonmatching footer kept the shard out of the replay index;
+the complete footer admitted the exact shard. The injected matching old
+footer exposed the incomplete frame, so merely writing the footer last
+is not enough. Treat this as a persisted-image result. A writer still
+needs to prove the invalid footer survives until preparation is durable,
+and to account for the zero successor header and the append frontier.
+
+Do not use the canonical Pool receipt selector to hide an ordinary shard
+PUT. Raw replay treats that selector's receipt key specially, but indexes
+ordinary PUTs by their own header and footer. Staging under a different
+key would also require a new mapping that ordinary reads, strict reads,
+and reclaim all honor. For an absent same-target shard, prefer the existing
+record shape if a funded writer can prove its ordering. Do not introduce
+another selector or background worker while there is no product repair
+caller for this path. This decision does not change the separate protocol
+needed to retire an already indexed bad birth.
+
 **Is this good enough?** A smaller repair write can help a cheap device
 and reduce rebuild traffic, but extra serial barriers can erase that
 win on small shards. Test isolated repair latency and sustained rebuild
