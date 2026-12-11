@@ -6908,6 +6908,12 @@ behind OpenZFS. See the [matched results and routing census](../validation/perfo
 Keep the runtime private. Separate body admission from final publication
 without weakening either before spending more work on provider copies.
 
+**Taken — snajpagent, ordinary hosted body admission versus Store commit:**
+measure the reasons the private unmarked singleton route falls back. If
+body-only safe geometry is being confused with dependency-barrier reuse,
+try the distinct admission rule and test exact recovery. No product runtime
+or raw format change.
+
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
 A pre-opened writer waited in the kernel privilege check and a fresh open
