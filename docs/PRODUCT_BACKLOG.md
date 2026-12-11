@@ -3030,6 +3030,10 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — clipped cold reads at EOF on attached FUSE (snajpagent):**
+serve 128 KiB requests that reach EOF after at least 64 KiB from the existing
+verified chunk window. Confirm the exact reply length and smaller-tail fallback.
+
 **Short crossing cold reads on attached FUSE:** a 128 KiB direct read can
 span two verified 128 KiB chunks. Linux passed both stall orders; `c257b921a`
 and the clipped-EOF control waited. After a same-file rewrite, the old handle
