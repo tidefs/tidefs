@@ -291,6 +291,7 @@ pub(crate) use raw_receipt_wire::{
 };
 mod raw_span;
 mod raw_span_wire;
+pub(crate) use raw_span_wire::TARGET as RAW_RELOCATION_COPY_LIMIT;
 #[cfg(all(test, target_os = "linux"))]
 mod selected_partial_reply_tests;
 

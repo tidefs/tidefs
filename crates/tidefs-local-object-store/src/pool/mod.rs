@@ -16462,13 +16462,27 @@ impl Pool {
             && self.has_raw_checkpoint_work_for_files()
     }
 
-    /// Whether this Pool may combine exact object retirement with a raw checkpoint.
-    pub fn has_single_raw_checkpoint_inventory(&self) -> bool {
+    // Geometry, not transient permission to checkpoint. A pin or a pending
+    // handoff cannot turn conversion workspace into a volume allocation.
+    fn has_single_raw_grant_layout(&self) -> bool {
         matches!(self.devices.as_slice(), [device] if device.has_single_raw_receipt_slot())
             && self.properties.redundancy_policy == (PoolRedundancyPolicy::Replicated { copies: 1 })
             && self.class_map.get(IoClass::Data) == [0]
             && self.class_map.get(IoClass::Metadata) == [0]
             && self.expected_device_count == 1
+    }
+
+    /// Bytes a competing volume must leave for a raw file-grant conversion,
+    /// in addition to the framed file records. One shared relocation, not
+    /// one per writer; a small remaining grant does not withhold a full span.
+    pub fn file_conversion_workspace(&self, unwritten: u64) -> u64 {
+        if unwritten == 0 || !self.has_single_raw_grant_layout() { return 0; }
+        unwritten.min(crate::store::RAW_RELOCATION_COPY_LIMIT)
+    }
+
+    /// Whether this Pool may combine exact object retirement with a raw checkpoint.
+    pub fn has_single_raw_checkpoint_inventory(&self) -> bool {
+        self.has_single_raw_grant_layout()
             && !self.locked
             && self.receipt_generation_authority_state == ReceiptGenerationAuthorityState::Converged
             && self.replacement.is_none()

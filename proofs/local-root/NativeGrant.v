@@ -47,3 +47,14 @@ Theorem carve_outside_window start stop width window_start window_end :
   (start + width <= window_start \/ window_end <= start) /\
   (stop <= window_start \/ window_end <= start + width).
 Proof. lia. Qed.
+
+(* Before admitting another volume edit, leave the file frames and room for
+   one bounded relocation. No credit for a future retirement is included.
+   This is a byte bound; it does not assert that a disjoint window exists. *)
+Definition conversion_workspace (unwritten copy_limit : nat) := Nat.min unwritten copy_limit.
+Theorem volume_growth_leaves_conversion_workspace free pending edit frames unwritten limit n :
+  pending + edit + frames + conversion_workspace unwritten limit <= free ->
+  n <= unwritten -> n <= limit -> pending + edit + frames + n <= free.
+Proof. unfold conversion_workspace; lia. Qed.
+Theorem conversion_workspace_without_grants limit : conversion_workspace 0 limit = 0.
+Proof. reflexivity. Qed.

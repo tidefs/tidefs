@@ -4992,9 +4992,13 @@ impl PoolVolume {
 
     fn reserve_volume_edit(&mut self, runtime: &PoolRuntime, next_bytes: u64, paths: u64, len: usize) -> Result<()> {
         let metadata = self.commit_bound(runtime, paths)?;
+        let unwritten = runtime.root.file_reservations.total;
+        let protected = runtime.file_append_floor(unwritten)?
+            .checked_add(runtime.pool.file_conversion_workspace(unwritten))
+            .ok_or(PoolRuntimeError::Bounds)?;
         self.claim.replace_protecting(
             runtime,
-            runtime.file_append_floor(runtime.root.file_reservations.total)?,
+            protected,
             next_bytes
                 .checked_add(metadata)
                 .ok_or(PoolRuntimeError::Bounds)?,
