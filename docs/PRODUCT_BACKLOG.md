@@ -10549,6 +10549,16 @@ suite. No mounted benefit was established. Keep the shipped decoder.
 Failure comparison log SHA-256:
 `47698cadeff53cf23bf4421204396402f3ecc25ecb0888e39526176467d2945b`.
 
+**Taken — session three, inherit identical reclaim pages on append-only singleton commits.**
+Try carrying exact unchanged page references through the existing root and
+queue selector. Freshly check pages the successor drops and reject the
+fast path if any old key disappears. Keep full readback before retirement,
+replacement with removals, and either mode of cold import. No new log,
+layout, or authority; no claim over off-owner receipt or candidate reads.
+Measure sustained Linux FUSE overwrites and check exact owner loss and
+inherited damage. Do not retain the change if it trades required integrity
+for the mounted speedup.
+
 **Reclaim freeze and fold contract, design only.**
 [The reclaim design](design/foreground-storage-redesign.md#keep-reclaim-debt-in-the-selected-commit)
 and `ReclaimDebtFold.v` check ordered replacement, bounded admission,
